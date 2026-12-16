@@ -237,6 +237,7 @@ describe('TUI product evidence', () => {
       ['component', 'render', 'recovery'],
     ],
     ['packages/core/src/config/config.ts', lanes],
+    ['packages/settings/src/config/settings.ts', lanes],
     ['packages/cli/src/llm.tsx', lanes],
     ['packages/cli/src/utils/tui-runtime.ts', lanes],
     ['packages/cli/src/utils/npm-runtime.ts', lanes],

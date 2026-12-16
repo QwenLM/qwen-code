@@ -593,137 +593,165 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
     ).toBeNull();
   });
 
-  it('keeps hover SessionDetailsTooltip mounted to show update feedback after an in-flight pointer-leave, then releases the keep-alive', async () => {
-    vi.useFakeTimers();
-    const container = document.createElement('div');
-    const portalRoot = document.createElement('div');
-    document.body.append(container, portalRoot);
-    const root = createRoot(container);
-    roots.push(root);
+  it.each([
+    {
+      outcome: 'resolved' as const,
+      feedbackKind: 'success' as const,
+      expectedSnippet: 'Branch updated',
+    },
+    {
+      outcome: 'rejected' as const,
+      feedbackKind: 'error' as const,
+      expectedSnippet: 'Branch protection rejected update',
+    },
+  ])(
+    'keeps hover SessionDetailsTooltip mounted to show $outcome update feedback after an in-flight pointer-leave, then releases the keep-alive',
+    async ({ outcome, feedbackKind, expectedSnippet }) => {
+      vi.useFakeTimers();
+      const container = document.createElement('div');
+      const portalRoot = document.createElement('div');
+      document.body.append(container, portalRoot);
+      const root = createRoot(container);
+      roots.push(root);
 
-    let resolveUpdate!: (value: { updated: boolean; message: string }) => void;
-    const pr = makePr({
-      activity: {
-        observedAt: nowIso,
-        headSha: 'a'.repeat(40),
-        mergeable: 'mergeable',
-        mergeStateStatus: 'behind',
-        reviewDecision: 'changes_requested',
-      },
-    });
-    const session: DaemonSessionSummary = {
-      sessionId: 'sess-feedback-keepalive',
-      displayName: 'Feedback Keepalive Session',
-      workspaceCwd: '/work/primary',
-      prs: [pr],
-    };
-    const prActions = makeActions({
-      updateBranch: vi.fn(
-        () =>
-          new Promise((resolve) => {
-            resolveUpdate = resolve;
-          }),
-      ),
-    });
-
-    act(() => {
-      root.render(
-        <I18nProvider language="en">
-          <WebShellPortalRootContext.Provider value={portalRoot}>
-            <SessionDetailsTooltip
-              session={session}
-              label="Feedback Keepalive Session"
-              time="now"
-              prActions={prActions}
-            >
-              <button type="button" data-test-anchor="">
-                Row
-              </button>
-            </SessionDetailsTooltip>
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      );
-    });
-
-    const anchor = container.querySelector<HTMLElement>(
-      '[data-slot="popover-anchor"]',
-    )!;
-    act(() => {
-      anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
-      vi.advanceTimersByTime(350);
-    });
-    const detailsContent = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-session-details-content]',
-    )!;
-    expect(detailsContent).not.toBeNull();
-    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(
-      new DOMRect(10, 40, 200, 32),
-    );
-    vi.spyOn(detailsContent, 'getBoundingClientRect').mockReturnValue(
-      new DOMRect(220, 40, 280, 180),
-    );
-
-    const updateButton = detailsContent.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
-    )!;
-    await act(async () => {
-      updateButton.click();
-      await Promise.resolve();
-    });
-    expect(prActions.updateBranch).toHaveBeenCalledTimes(1);
-
-    // Pointer leaves while the request is still in flight.
-    act(() => {
-      detailsContent.dispatchEvent(
-        new PointerEvent('pointerout', { bubbles: true }),
-      );
-      window.dispatchEvent(
-        new PointerEvent('pointermove', {
-          bubbles: true,
-          clientX: 640,
-          clientY: 400,
-        }),
-      );
-      vi.advanceTimersByTime(500);
-    });
-    expect(
-      portalRoot.querySelector('[data-web-shell-session-details-content]'),
-    ).not.toBeNull();
-
-    // Resolve: feedback lands while the pointer is already outside.
-    await act(async () => {
-      resolveUpdate({
-        updated: true,
-        message: 'Updating pull request branch.',
+      let resolveUpdate!: (value: {
+        updated: boolean;
+        message: string;
+      }) => void;
+      let rejectUpdate!: (reason?: unknown) => void;
+      const pr = makePr({
+        activity: {
+          observedAt: nowIso,
+          headSha: 'a'.repeat(40),
+          mergeable: 'mergeable',
+          mergeStateStatus: 'behind',
+          reviewDecision: 'changes_requested',
+        },
       });
-      await Promise.resolve();
-    });
-    expect(
-      portalRoot.querySelector(
-        '[data-web-shell-session-pr-action-feedback="success"]',
-      )?.textContent,
-    ).toContain('Branch updated');
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(
-      portalRoot.querySelector('[data-web-shell-session-details-content]'),
-    ).not.toBeNull();
+      const session: DaemonSessionSummary = {
+        sessionId: `sess-feedback-keepalive-${outcome}`,
+        displayName: 'Feedback Keepalive Session',
+        workspaceCwd: '/work/primary',
+        prs: [pr],
+      };
+      const prActions = makeActions({
+        updateBranch: vi.fn(
+          () =>
+            new Promise((resolve, reject) => {
+              resolveUpdate = resolve;
+              rejectUpdate = reject;
+            }),
+        ),
+      });
 
-    // Once the feedback keep-alive expires, the tooltip closes as usual.
-    act(() => {
-      vi.advanceTimersByTime(3_800);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
-    expect(
-      portalRoot.querySelector('[data-web-shell-session-details-content]'),
-    ).toBeNull();
-  });
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portalRoot}>
+              <SessionDetailsTooltip
+                session={session}
+                label="Feedback Keepalive Session"
+                time="now"
+                prActions={prActions}
+              >
+                <button type="button" data-test-anchor="">
+                  Row
+                </button>
+              </SessionDetailsTooltip>
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+
+      const anchor = container.querySelector<HTMLElement>(
+        '[data-slot="popover-anchor"]',
+      )!;
+      act(() => {
+        anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+        vi.advanceTimersByTime(350);
+      });
+      const detailsContent = portalRoot.querySelector<HTMLElement>(
+        '[data-web-shell-session-details-content]',
+      )!;
+      expect(detailsContent).not.toBeNull();
+      vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(10, 40, 200, 32),
+      );
+      vi.spyOn(detailsContent, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(220, 40, 280, 180),
+      );
+
+      const updateButton = detailsContent.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+      )!;
+      await act(async () => {
+        updateButton.click();
+        await Promise.resolve();
+      });
+      expect(prActions.updateBranch).toHaveBeenCalledTimes(1);
+
+      // Pointer leaves while the request is still in flight.
+      act(() => {
+        detailsContent.dispatchEvent(
+          new PointerEvent('pointerout', { bubbles: true }),
+        );
+        window.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            clientX: 640,
+            clientY: 400,
+          }),
+        );
+        vi.advanceTimersByTime(500);
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-session-details-content]'),
+      ).not.toBeNull();
+
+      // Settle while the pointer is already outside.
+      await act(async () => {
+        if (outcome === 'resolved') {
+          resolveUpdate({
+            updated: true,
+            message: 'Updating pull request branch.',
+          });
+        } else {
+          rejectUpdate(new Error('Branch protection rejected update'));
+        }
+        await Promise.resolve();
+      });
+      expect(
+        portalRoot.querySelector(
+          `[data-web-shell-session-pr-action-feedback="${feedbackKind}"]`,
+        )?.textContent,
+      ).toContain(expectedSnippet);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-session-details-content]'),
+      ).not.toBeNull();
+      expect(
+        portalRoot.querySelector(
+          `[data-web-shell-session-pr-action-feedback="${feedbackKind}"]`,
+        )?.textContent,
+      ).toContain(expectedSnippet);
+
+      // Once the feedback keep-alive expires, the tooltip closes as usual.
+      act(() => {
+        vi.advanceTimersByTime(3_800);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-session-details-content]'),
+      ).toBeNull();
+    },
+  );
 
   it('does not auto-close hover SessionDetailsTooltip when a non-PR-action aria-expanded watch trigger collapses', async () => {
     vi.useFakeTimers();

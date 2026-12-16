@@ -13,7 +13,7 @@ import {
   type ServeHookHealthStatus,
   type ServeWorkspaceHooksStatus,
 } from '@qwen-code/acp-bridge/status';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { computeHookKey } from './hooks-management-contract.js';
 import { enrichWorkspaceHooksStatus } from './workspace-hooks-status.js';
 

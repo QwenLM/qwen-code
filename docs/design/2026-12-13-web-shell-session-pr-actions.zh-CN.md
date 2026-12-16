@@ -2,7 +2,7 @@
 
 [English](2026-12-13-web-shell-session-pr-actions.md) | [简体中文](2026-12-13-web-shell-session-pr-actions.zh-CN.md)
 
-状态：已实现（2026-12-13）。
+状态：已实现 — 已合入 #20346（2026-12-15）。
 
 ## 问题与现状
 
@@ -62,7 +62,7 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
 1. `POST /workspaces/:workspace/session/:id/prs/:number/update-branch`
    - 所有权分类：**selected-runtime**；受 `mutate({ strict: true })` 与 `requireTrustedRuntimeForWorkspaceRoute` 保护。
    - 请求体：`{}` 或 `{ expectedHeadSha?: string }`；拒绝未知字段或非法类型（返回 `400`）。
-   - 严格从选定 runtime 中该会话的 PR sidecar 解析绑定（恰好 1 条匹配 `:number`、合法 GitHub URL、`isAllowedPrSelectorHost(..., { allowWorkspaceRemote: false })` 通过、非终态、generation guard 处于开启态）。
+   - 严格从选定 runtime 中该会话的 PR sidecar 解析绑定（恰好 1 条匹配 `:number`、合法 GitHub URL 且解析出的 PR 编号与 `:number` 一致、`isAllowedPrSelectorHost(..., { allowWorkspaceRemote: false })` 通过、非终态、generation guard 处于开启态）。
    - 使用 `runtime.env.effectiveEnv` 执行 `updateGitHubPullRequestBranch`，随后尽力而为调用 `sessionPrRefreshBound(runtime, sessionId, prNumber)`，返回 `{ updated: true, message, pr?: refreshedPr }`。
 2. `GET /workspaces/:workspace/session/:id/prs/:number/blocking-reviews`
    - 所有权分类：**selected-runtime**；受 `requireTrustedRuntimeForWorkspaceRoute` 与 `applyReadHeaders` 保护。
@@ -103,7 +103,7 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
    - 必填解除理由输入框，并附快捷填充短语芯片（`已在最新提交中修复`、`评审意见已过时`、`不再阻断合并`）。
    - 按顺序逐条提交，任意成功即刷新 `SessionDetailsContent`；若部分失败则保持弹窗打开，仅保留失败条目与逐条错误原因。
 4. **悬停浮层保活**：
-   - 当 PR 溢出菜单、Update Branch 确认弹窗、Dismiss Review 弹窗任一打开或 `Update branch` 请求进行中时（`data-web-shell-session-pr-action-open="true"`），`SessionDetailsTooltip` 抑制 `pointerLeave` 自动关闭，并通过 `MutationObserver` 监听上述属性/子树清除，在弹层关闭且指针未重新进入时自动恢复正常关闭延迟，既避免误卸载也不留下常驻卡片。
+   - 当 PR 溢出菜单、Update Branch 确认弹窗、Dismiss Review 弹窗任一打开、`Update branch` 请求进行中或有界 4 秒反馈保活（`FEEDBACK_KEEPALIVE_MS = 4_000`）生效期间（`data-web-shell-session-pr-action-open="true"`），`SessionDetailsTooltip` 抑制 `pointerLeave` 自动关闭，并通过 `MutationObserver` 监听上述属性/子树清除，在弹层或反馈保活结束且指针未重新进入时自动恢复正常关闭延迟，既避免误卸载也不留下常驻卡片。
 5. **国际化**：
    - 新增文案全部放在 `packages/web-shell/client/components/sidebar/pr-attention-messages.ts`（EN / ZH / RU）、`packages/web-shell/client/i18n-zh-tw.ts` 与 `packages/web-shell/client/i18n/ar-interactive.ts`，借助既有 `pr-attention-messages.transcript-stub.ts` 保持文档导出运行包体积增量严格为 `0 B`。
 
