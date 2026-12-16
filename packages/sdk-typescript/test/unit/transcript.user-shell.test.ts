@@ -411,11 +411,28 @@ describe('user shell transcript projection', () => {
         ),
       );
     };
+    const idlessOutput = (output: string) =>
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 's1',
+          update: {
+            sessionUpdate: 'shell_output',
+            output,
+            _meta: { source: 'user-shell', serverTimestamp: 1100 },
+          },
+        },
+      });
     assertBalanced([
       ...idlessCommand('exec-A'),
       ...outputEvents(1000, 'out\n', 'exec-A'),
     ]);
     assertBalanced([...idlessCommand(), ...outputEvents(1000, 'legacy\n')]);
+    assertBalanced([
+      ...idlessOutput('orphan\n'),
+      ...outputEvents(1000, 'more\n'),
+    ]);
   });
 
   it('settles the earlier command when its execution id result arrives first', () => {

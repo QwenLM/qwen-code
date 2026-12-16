@@ -1172,7 +1172,8 @@ it.each([
       aborted,
       truncated: true,
       durationMs: 1234,
-      executionId: 'exec-managed-1',
+      // Java `user_shell.completed` carries the execution id as `id`.
+      id: 'exec-managed-1',
     });
     const [message] = managedEventsToMessages([userShell], '[truncated]');
     expect(message).toMatchObject({

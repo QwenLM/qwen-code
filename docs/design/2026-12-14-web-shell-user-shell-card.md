@@ -151,7 +151,9 @@ cards could not render the same status presentation.
    output-only blocks still work; concurrent commands keep separate blocks,
    both result orders settle correctly by execution id, unknown execution-id
    output is dropped, over-cap output marks the block truncated, and terminal
-   event/block text includes command, outcome, and precedence.
+   event/block text includes command, outcome, and precedence; `retainedBytes`
+   stays equal to the block estimate after settle, truncation, and a late first
+   `eventId` on both execution-id and legacy output paths.
 2. **Bridge test** (`packages/acp-bridge/src/executeShellCommand-timeout.test.ts`):
    fake-timer timeout publishes `timedOut: true` and an execution identity on
    command/output/result events, normal completion publishes `timedOut: false`,

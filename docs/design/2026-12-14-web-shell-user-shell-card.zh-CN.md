@@ -117,7 +117,8 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
    `completed` / `failed` / `aborted` / `timed_out` 及退出码、信号、错误与耗时；
    无输出命令正常结算；旧的仅输出块仍兼容；并发命令保留独立块，两种结果顺序都
    按执行标识正确结算，未知执行标识输出被丢弃，超限输出标记截断，终端事件/块
-   文案包含命令、结局与优先级。
+   文案包含命令、结局与优先级；结算、截断以及执行标识与 legacy 输出两条路径上
+   迟到的首个 `eventId` 之后，`retainedBytes` 始终等于块估算值。
 2. **Bridge 测试**（`packages/acp-bridge/src/executeShellCommand-timeout.test.ts`）：
    fake timer 超时在命令/输出/结果事件上发布 `timedOut: true` 与同一执行标识，
    正常完成发布 `timedOut: false`，调用方中止发布 `timedOut: false` 且

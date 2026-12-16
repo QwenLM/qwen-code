@@ -189,6 +189,12 @@ function appendManagedEvents(
         const timedOut = data['timedOut'] === true;
         const aborted = data['aborted'] === true;
         const exitCode = data['exitCode'];
+        const executionId =
+          typeof data['executionId'] === 'string'
+            ? data['executionId']
+            : typeof data['id'] === 'string'
+              ? data['id']
+              : undefined;
         messages.push({
           id,
           role: 'user_shell',
@@ -205,9 +211,7 @@ function appendManagedEvents(
           ...(timedOut ? { timedOut: true } : {}),
           ...(aborted ? { aborted: true } : {}),
           ...(data['truncated'] === true ? { truncated: true } : {}),
-          ...(typeof data['executionId'] === 'string'
-            ? { executionId: data['executionId'] }
-            : {}),
+          ...(executionId !== undefined ? { executionId } : {}),
         });
       }
       continue;
