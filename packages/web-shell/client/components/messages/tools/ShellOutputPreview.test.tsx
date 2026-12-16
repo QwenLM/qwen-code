@@ -29,6 +29,7 @@ function render(
   rawOutput: unknown,
   status: ACPToolCall['status'] = 'completed',
   language: WebShellLanguage = 'en',
+  overrides: Partial<ACPToolCall> = {},
 ) {
   act(() =>
     root.render(
@@ -40,6 +41,7 @@ function render(
             status,
             args: { command },
             rawOutput,
+            ...overrides,
           }}
         />
       </I18nProvider>,
@@ -135,6 +137,38 @@ it('does not leak a CSI sequence when the tail window starts at its bracket', ()
   );
   expect(lines).toEqual(['…' + 'b'.repeat(159)]);
 });
+it.each([
+  ['non-SGR CSI', '\x1b[2J'],
+  ['private-mode CSI', '\x1b[?25l'],
+  ['CSI cursor final', '\x1b[31H'],
+  ['two-character escape', '\x1b7'],
+  ['C1 CSI', '\x9b2J'],
+])('does not leak a %s cut by the tail window boundary', (_, sequence) => {
+  render('P'.repeat(100) + sequence + '\n' + 'C'.repeat(4094));
+  const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines).toEqual(['…' + 'C'.repeat(159)]);
+});
+it('does not leak an OSC title cut inside its payload', () => {
+  render('P'.repeat(100) + '\x1b]0;mytitle\x07' + '\n' + 'C'.repeat(4090));
+  const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines).toEqual(['…' + 'C'.repeat(159)]);
+});
+it('strips complete CSI, OSC and two-character escapes from preview text', () => {
+  render('before\n\x1b[2J\x1b]0;mytitle\x07\x1b7ok');
+  const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines).toEqual(['before', 'ok']);
+});
+it('fails closed on an over-cap CSI parameter run without scanning its start', () => {
+  render('0'.repeat(4_000_000));
+  expect(container.textContent).toContain('No preview available');
+  expect(container.textContent).not.toContain('000000');
+});
 it('does not split a surrogate pair in a live frame tail', () => {
   render(
     {
@@ -187,7 +221,7 @@ it('drops a lone low surrogate at the joined live tail start', () => {
   );
   expect(
     [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
-  ).toEqual(['xxxxxxxxxx', 'two', '…' + 'z'.repeat(159)]);
+  ).toEqual(['…xxxxxxxxxx', 'two', '…' + 'z'.repeat(159)]);
 });
 it('drops consecutive leading lone low surrogates in a live tail', () => {
   render(
@@ -212,7 +246,7 @@ it('drops a lone high surrogate at the joined live tail start', () => {
   );
   expect(
     [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
-  ).toEqual(['ok', '…' + 'y'.repeat(159)]);
+  ).toEqual(['…ok', '…' + 'y'.repeat(159)]);
 });
 it('keeps a valid surrogate pair at the joined live tail start', () => {
   render(
@@ -348,4 +382,85 @@ it.each([
   expect(container.querySelector('[aria-expanded="true"]')?.textContent).toBe(
     hide,
   );
+});
+it('does not cut a control escape in half at the 160-character cap', () => {
+  render('A' + '\u0007'.repeat(100));
+  const line = container.querySelector('[dir="ltr"]')?.textContent ?? '';
+  expect(line).toMatch(/^…(?:\\u0007)+$/);
+  expect(line.length).toBeLessThanOrEqual(160);
+});
+it('marks a tail-window cut line with an ellipsis even when the fragment is short', () => {
+  render('A'.repeat(5000) + '\n' + 'b'.repeat(4000) + '\n' + 'c');
+  const rows = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent ?? '',
+  );
+  expect(rows.map((row) => row.length)).toEqual([94, 160, 1]);
+  expect(rows[0]).toBe('…' + 'A'.repeat(93));
+});
+it('marks a live-tail cut line with an ellipsis even when the fragment is short', () => {
+  render(
+    {
+      ansiOutput: [
+        [{ text: 'A'.repeat(5000) + '\n' + 'b'.repeat(4000) + '\n' + 'c' }],
+      ],
+    },
+    'in_progress',
+  );
+  const rows = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent ?? '',
+  );
+  expect(rows.map((row) => row.length)).toEqual([94, 160, 1]);
+  expect(rows[0]).toBe('…' + 'A'.repeat(93));
+});
+it.each([
+  ['malformed line', { ansiOutput: [null] }],
+  ['malformed token', { ansiOutput: [[null]] }],
+  ['non-string token text', { ansiOutput: [[{ text: 42 }]] }],
+])('degrades %s to the waiting label', (_, rawOutput) => {
+  render(rawOutput, 'in_progress');
+  expect(container.textContent).toContain('Waiting for output');
+  expect(container.querySelector('[dir="ltr"]')).toBeNull();
+});
+it('unmounts the preview header and tail while desktop details are expanded', () => {
+  render('ok');
+  expect(container.querySelectorAll('div[dir="ltr"]')).toHaveLength(1);
+  expect(
+    container.querySelectorAll('[class*="expandedCardHeader"]'),
+  ).toHaveLength(1);
+  toggle();
+  expect(container.querySelectorAll('div[dir="ltr"]')).toHaveLength(0);
+  expect(
+    container.querySelectorAll('[class*="expandedCardHeader"]'),
+  ).toHaveLength(1);
+  toggle();
+  expect(container.querySelectorAll('div[dir="ltr"]')).toHaveLength(1);
+  expect(
+    container.querySelectorAll('[class*="expandedCardHeader"]'),
+  ).toHaveLength(1);
+});
+it.each([
+  { name: 'signal', rawOutput: { ...result, exitCode: 0, signal: 9 } },
+  { name: 'error', rawOutput: { ...result, exitCode: 0, error: 'bad' } },
+  {
+    name: 'failed status',
+    rawOutput: { ...result, exitCode: 0 },
+    status: 'failed' as const,
+  },
+  {
+    name: 'cancelled',
+    rawOutput: { ...result, exitCode: 0 },
+    overrides: { wasCancelled: true },
+  },
+])(
+  'omits the preview exit code on $name',
+  ({ rawOutput, status, overrides }) => {
+    render(rawOutput, status, 'en', overrides);
+    expect(container.textContent).not.toContain('Exit code');
+  },
+);
+it('renders the preview signal row only for non-zero signals', () => {
+  render({ ...result, signal: 15 });
+  expect(container.textContent).toContain('Signal: 15');
+  render({ ...result, signal: 0 });
+  expect(container.textContent).not.toContain('Signal');
 });

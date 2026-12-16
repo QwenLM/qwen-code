@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 
 const SCOPED_SECONDARY_STYLESHEETS = [
   '../components/messages/tools/ToolChrome.module.css',
+  '../components/messages/tools/ShellOutputPreview.module.css',
   '../components/messages/tools/DiffView.module.css',
   '../components/messages/tools/SubAgentPanel.module.css',
   '../components/messages/tools/ParallelAgentsGroup.module.css',
