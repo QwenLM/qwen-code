@@ -548,6 +548,35 @@ describe('measureMobileLiveToolbarBudget unwrapped-width floor', () => {
         mobileLiveTriggerFits: false,
       });
 
+      // On desktop (!isMobile), both the inline-Live subtraction and the
+      // unwrapped-children floor stay off even when Live is enabled; only the
+      // desktop width toggle space is subtracted.
+      const toggleBtn = document.createElement('button');
+      toolbarRight.appendChild(toggleBtn);
+      rectMap.set(toggleBtn, 32);
+      rectMap.set(toolbarRight, 124);
+      const desktopLiveEnabled = measureMobileLiveToolbarBudget({
+        toolbarWidth: 320,
+        leadingWidth: 132,
+        currentExpansionWidth: 0,
+        gap: 8,
+        toolbarRight,
+        rightGap: 4,
+        toggle: toggleBtn,
+        isMobile: false,
+        showAddMenuAction: true,
+        mobileVoiceActive: false,
+        liveVoiceSupported: true,
+      });
+      // effectiveRightWidth = 124 - (32 + 4) = 88 -> availableWidth = 92
+      // (enabling the floor on desktop would measure unwrapped children >= 142
+      // and drop labelBudget well below 92).
+      expect(desktopLiveEnabled).toEqual({
+        labelBudget: 92,
+        mobileLiveTriggerFits: false,
+      });
+      toggleBtn.remove();
+
       // When Live is disabled on mobile, the unwrapped floor stays off so
       // non-Live toolbars keep the pre-PR rect formula unchanged.
       liveWrap.remove();

@@ -361,6 +361,17 @@ describe('mobile AddMenu Live UX (S1 + S3)', () => {
           '[data-web-shell-mobile-add-menu-scroll-fade]',
         ),
       ).toBeNull();
+
+      const closeBtn = portalRoot!.querySelector<HTMLButtonElement>(
+        'button[aria-label="close"]',
+      )!;
+      expect(closeBtn).not.toBeNull();
+      await act(async () => {
+        closeBtn.click();
+      });
+      expect(observers.every((observer) => observer.targets.size === 0)).toBe(
+        true,
+      );
     } finally {
       vi.stubGlobal('ResizeObserver', OriginalResizeObserver);
       if (origClientHeight) {

@@ -32,7 +32,7 @@
 
 ### S3：`+` 菜单媒体/文件操作压缩为双列网格（`AddMenu`）
 
-- 将照片、拍照、添加文件附件、上传到工作区 4 项合并为双列紧凑网格（`mobileQuickGrid`，`gap: 6px`），每格 `min-height: 52px`（与移动端抽屉统一 52px 触控行高契约一致），为 `.actionLabel` 启用 `overflow-wrap: anywhere` 防止 150% 大字号（Care Mode）下俄语等长词在双列格中横向溢出，并通过 `:last-child:nth-child(odd) { grid-column: 1 / -1; }` 使 1 项、3 项与 4 项均对称排布，兼顾俄语/阿拉伯语/英语等长文案不拥挤。
+- 将照片、拍照、添加文件附件、上传到工作区 4 项合并为双列紧凑网格（`mobileQuickGrid`，`gap: 6px`），每格 `min-height: 52px`（与移动端抽屉统一 52px 触控行高契约一致），为 `.mobileQuickTile .actionLabel` 启用 `overflow-wrap: anywhere` 防止 150% 大字号（Care Mode）下俄语等长词在双列格中横向溢出，并通过 `:last-child:nth-child(odd) { grid-column: 1 / -1; }` 使 1 项、3 项与 4 项均对称排布，兼顾俄语/阿拉伯语/英语等长文案不拥挤。
 - 根页总高度减少约 `100px`–`110px`，保留所有按钮原有可访问文本与点击行为。
 
 ### S4：启用 Live 时在手机端主导航前移 `Live`（`SidebarRail` + `WebShellSidebar`）
