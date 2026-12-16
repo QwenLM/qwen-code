@@ -1307,7 +1307,8 @@ const modelPicker: WebShellModelPickerOptions = {
 桌面端若同时配置了 `mountItemDetails`，行级上下文 `WebShellModelPickerItemContext` 会携带
 `hoverCardManaged: true`，宿主可在 `displayContentByModelId` 中跳过旧版自建桌面 hover 卡片，
 仅保留移动端的长按交互；若宿主暂未接入 `mountItemDetails`，Web Shell 会检测 `overlayContainer`
-中的可见宿主浮层并自动翻转或错位避让，避免双浮层重叠。`mountItemDetails` 返回
+中的可见宿主浮层并自动翻转或错位避让，避免双浮层重叠。支持深度思考的模型行还会通过
+`WebShellModelPickerItemContext.reasoningLabel` 传入已本地化的当前思考强度文案（例如 `高` / `High` / `关闭`），便于自定义行在未悬停时同步展示（原生行默认在模型名右侧紧邻展示）。`mountItemDetails` 返回
 `null`/`undefined` 或同步抛错时回退到原生模型详情（`hasReasoningControls` 表示卡片下方是否展示思考强度）。
 
 Web Shell 在模型行左侧显示模型图标或勾号，在不可用行末尾显示锁。宿主可以在

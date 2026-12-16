@@ -65,6 +65,20 @@ function getReasoningStatusLabel(
   return t('reasoning.thinking');
 }
 
+export function getReasoningRowLabel(
+  reasoning: DaemonReasoningControls,
+  t: Translate,
+): string {
+  if (!reasoning.enabled) return t('reasoning.effort.none');
+  if (reasoning.efforts.length === 0 || reasoning.enableValue === 'default') {
+    return t('reasoning.thinking');
+  }
+  if (reasoning.effort !== 'none' && reasoning.effort !== 'default') {
+    return t(`reasoning.effort.${reasoning.effort}`);
+  }
+  return t('reasoning.thinking');
+}
+
 function getStopLabel(value: ReasoningSelection, t: Translate): string {
   return t(`reasoning.effort.${value}`);
 }

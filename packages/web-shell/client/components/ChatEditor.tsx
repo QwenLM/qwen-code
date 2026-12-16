@@ -16,12 +16,10 @@ import {
 } from 'react';
 import type {
   CSSProperties,
-  ComponentProps,
   ReactNode,
   RefObject,
   DragEvent as ReactDragEvent,
   ChangeEvent as ReactChangeEvent,
-  KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -43,7 +41,10 @@ import type {
   SlashArgumentCompleter,
 } from '../completions/slashCompletion';
 import { useI18n } from '../i18n';
-import { ComposerReasoningControls } from './ComposerReasoningControls';
+import {
+  ComposerReasoningControls,
+  getReasoningRowLabel,
+} from './ComposerReasoningControls';
 import { useModelHoverCard } from './ModelHoverCard';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
@@ -55,7 +56,6 @@ import { useWebShellPortalRoot } from '../portalRoot';
 import { useTheme } from '../themeContext';
 import type {
   WebShellModelPickerContext,
-  WebShellModelPickerItemContext,
   WebShellModelPickerOptions,
 } from '../model-picker';
 import {
@@ -115,12 +115,11 @@ import { getContextUsageLevel } from '../utils/contextUsage';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { ContextUsagePopover } from './ContextUsagePopover';
-import { UnavailableModelTooltip } from './UnavailableModelTooltip';
 import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
-import { useModelShortcuts, type ModelShortcutItem } from './model-shortcuts';
+import { useModelShortcuts } from './model-shortcuts';
 import {
   ModelShortcutRow,
   ModelShortcutRows,
@@ -214,8 +213,13 @@ import {
   getToolbarItemVisibilityWithHysteresis,
   resolveMobileComposerRows,
   resolveToolbarModelLabel,
-  type ToolbarDropdownItem,
 } from './toolbarDropdown';
+import {
+  ModelIcon,
+  ToolbarDropdownRow,
+  type DropdownItem,
+  type ModelPickerContext,
+} from './ToolbarDropdownRow';
 import { ToolbarPopoverTooltip } from './ToolbarPopoverTooltip';
 import styles from './ChatEditor.module.css';
 import popoverStyles from './GitModePopover.module.css';
@@ -831,80 +835,6 @@ function ContextUsageRing({ pct }: { pct: number }) {
   );
 }
 
-function ModelIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        d="M12 3.5 19.4 7.8v8.4L12 20.5l-7.4-4.3V7.8L12 3.5Z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinejoin="round"
-      />
-      <path
-        d="m8.2 9.7 3.8 2.2 3.8-2.2M12 11.9v4.4"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-interface DropdownItem extends ToolbarDropdownItem, ModelShortcutItem {
-  description?: string;
-  reasoningPreview?: DaemonReasoningControls;
-  icon?: ReactNode;
-  disabled?: boolean;
-  tooltip?: string;
-  danger?: boolean;
-}
-
-function CheckIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="m3 8.3 3.1 3.1L13 4.6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function LockIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      data-web-shell-unavailable-model-lock=""
-    >
-      <rect
-        x="3.5"
-        y="7"
-        width="9"
-        height="7"
-        rx="1.5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-      />
-      <path
-        d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
 function getModeLabel(modeId: string, t: (key: string) => string): string {
   const labels: Record<string, string> = {
     plan: t('mode.label.plan'),
@@ -925,161 +855,6 @@ function getModeListLabel(modeId: string, t: (key: string) => string): string {
     yolo: t('mode.listLabel.yolo'),
   };
   return labels[modeId] ?? getModeLabel(modeId, t);
-}
-
-type ModelPickerContext = Omit<WebShellModelPickerContext, 'overlayContainer'>;
-
-function ToolbarDropdownRow({
-  item,
-  activeId,
-  hasRichItems,
-  hasCheckItems,
-  onSelect,
-  itemTooltipMount,
-  itemTooltipSide,
-  modelPicker,
-  pickerContext,
-  overlayRoot,
-  hoverCardManaged,
-  onHoverRow,
-  onFocusRow,
-  onClearHover,
-  onRowKeyDown,
-}: {
-  item: DropdownItem;
-  activeId: string;
-  hasRichItems: boolean;
-  hasCheckItems: boolean;
-  onSelect: (id: string) => void;
-  itemTooltipMount?: WebShellUnavailableModelTooltipMount;
-  itemTooltipSide?: ComponentProps<typeof UnavailableModelTooltip>['side'];
-  modelPicker?: WebShellModelPickerOptions;
-  pickerContext?: ModelPickerContext;
-  overlayRoot: HTMLElement | null;
-  hoverCardManaged?: boolean;
-  onHoverRow?: (id: string, rowElement: HTMLElement) => void;
-  onFocusRow?: (id: string, rowElement: HTMLElement) => void;
-  onClearHover?: () => void;
-  onRowKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
-}) {
-  const [rowElement, setRowElement] = useState<HTMLButtonElement | null>(null);
-  const [customActive, setCustomActive] = useState(false);
-  const selected = item.id === activeId && !item.disabled;
-  const entries = modelPicker?.displayContentByModelId;
-  const mount =
-    entries && Object.hasOwn(entries, item.id) ? entries[item.id] : undefined;
-  const context = useMemo(
-    () =>
-      pickerContext && rowElement
-        ? {
-            ...pickerContext,
-            model: {
-              id: item.id,
-              label: item.label,
-              disabled: Boolean(item.disabled),
-              tooltip: item.tooltip,
-            },
-            isSelected: selected,
-            rowElement,
-            ...(hoverCardManaged ? { hoverCardManaged: true } : {}),
-          }
-        : undefined,
-    [
-      pickerContext,
-      rowElement,
-      item.id,
-      item.label,
-      item.disabled,
-      item.tooltip,
-      selected,
-      hoverCardManaged,
-    ],
-  );
-  const nativeContent = hasCheckItems ? (
-    <>
-      {hasRichItems && (
-        <span className={styles.dropdownItemIcon}>{item.icon}</span>
-      )}
-      <span className={styles.dropdownItemContent}>
-        <span className={styles.dropdownItemLabel}>{item.label}</span>
-        {!pickerContext && item.description && (
-          <span className={styles.dropdownItemDesc}>{item.description}</span>
-        )}
-      </span>
-    </>
-  ) : (
-    item.label
-  );
-  const button = (
-    <button
-      ref={setRowElement}
-      type="button"
-      className={`${styles.dropdownItem} ${selected ? styles.dropdownItemActive : ''} ${item.danger ? styles.dropdownItemDanger : ''} ${customActive ? styles.modelPickerRow : ''}`}
-      title={item.disabled || customActive ? undefined : item.label}
-      aria-label={customActive ? item.label : undefined}
-      aria-pressed={pickerContext ? selected : undefined}
-      aria-disabled={item.disabled || undefined}
-      data-disabled={item.disabled ? '' : undefined}
-      data-web-shell-unavailable-model={item.disabled ? '' : undefined}
-      data-model-id={item.id}
-      onPointerEnter={(event) => {
-        if (event.pointerType === 'touch') return;
-        if (item.disabled) onClearHover?.();
-        else onHoverRow?.(item.id, event.currentTarget);
-      }}
-      onFocus={(event) => {
-        if (item.disabled) onClearHover?.();
-        else onFocusRow?.(item.id, event.currentTarget);
-      }}
-      onKeyDown={(event) => {
-        if (!item.disabled) onRowKeyDown?.(event);
-      }}
-      onClick={(event) => {
-        if (item.disabled) {
-          event.preventDefault();
-          event.stopPropagation();
-          return;
-        }
-        if (!event.defaultPrevented) onSelect(item.id);
-      }}
-    >
-      {pickerContext && (
-        <span className={styles.modelIndicator}>
-          {selected ? <CheckIcon /> : <ModelIcon />}
-        </span>
-      )}
-      {context && (mount || customActive) ? (
-        <ModelPickerContent<WebShellModelPickerItemContext>
-          mount={mount}
-          context={context}
-          overlayRoot={overlayRoot}
-          revision={entries}
-          fallback={nativeContent}
-          className={styles.modelPickerContent}
-          onActiveChange={setCustomActive}
-        />
-      ) : (
-        nativeContent
-      )}
-      {hasCheckItems && (!pickerContext || item.disabled) && (
-        <span className={styles.dropdownItemCheck}>
-          {item.disabled ? <LockIcon /> : selected ? <CheckIcon /> : null}
-        </span>
-      )}
-    </button>
-  );
-  return item.disabled ? (
-    <UnavailableModelTooltip
-      enabled={!customActive}
-      model={{ id: item.id, label: item.label, tooltip: item.tooltip }}
-      mount={itemTooltipMount}
-      side={itemTooltipSide}
-    >
-      {button}
-    </UnavailableModelTooltip>
-  ) : (
-    button
-  );
 }
 
 function ToolbarPopover({
@@ -1199,41 +974,53 @@ function ToolbarPopover({
       className={styles.modelPickerContent}
     />
   );
-  const renderDropdownItem = (item: DropdownItem, previous?: DropdownItem) => (
-    <ModelShortcutRow
-      key={JSON.stringify([scopeKey, item.id])}
-      item={item}
-      previous={previous}
-      mobile={touchSizing}
-    >
-      <ToolbarDropdownRow
+  const renderDropdownItem = (item: DropdownItem, previous?: DropdownItem) => {
+    const rowReasoning =
+      !pickerContext || item.disabled
+        ? undefined
+        : item.id === activeId
+          ? currentReasoning
+          : item.reasoningPreview;
+    const reasoningLabel = rowReasoning
+      ? getReasoningRowLabel(rowReasoning, t)
+      : undefined;
+    return (
+      <ModelShortcutRow
+        key={JSON.stringify([scopeKey, item.id])}
         item={item}
-        activeId={activeId}
-        hasRichItems={hasRichItems}
-        hasCheckItems={hasCheckItems}
-        onSelect={(id) => {
-          selectionRef.current = true;
-          hover.dismissHoverCard();
-          if (mobileSheet && !modePopover) {
-            setSearchQuery('');
-            sheetFooterRef.current?.focus();
-            onSelect(id, 'sheet');
-            return;
-          }
-          onSelect(id);
-        }}
-        itemTooltipMount={itemTooltipMount}
-        itemTooltipSide={mobileSheet ? 'top' : undefined}
-        modelPicker={modelPicker}
-        pickerContext={pickerContext}
-        overlayRoot={overlayRoot}
-        hoverCardManaged={Boolean(
-          !mobileSheet && modelPicker?.mountItemDetails,
-        )}
-        {...hover.rowHoverProps}
-      />
-    </ModelShortcutRow>
-  );
+        previous={previous}
+        mobile={touchSizing}
+      >
+        <ToolbarDropdownRow
+          item={item}
+          activeId={activeId}
+          hasRichItems={hasRichItems}
+          hasCheckItems={hasCheckItems}
+          onSelect={(id) => {
+            selectionRef.current = true;
+            hover.dismissHoverCard();
+            if (mobileSheet && !modePopover) {
+              setSearchQuery('');
+              sheetFooterRef.current?.focus();
+              onSelect(id, 'sheet');
+              return;
+            }
+            onSelect(id);
+          }}
+          itemTooltipMount={itemTooltipMount}
+          itemTooltipSide={mobileSheet ? 'top' : undefined}
+          modelPicker={modelPicker}
+          pickerContext={pickerContext}
+          overlayRoot={overlayRoot}
+          hoverCardManaged={Boolean(
+            !mobileSheet && modelPicker?.mountItemDetails,
+          )}
+          reasoningLabel={reasoningLabel}
+          {...hover.rowHoverProps}
+        />
+      </ModelShortcutRow>
+    );
+  };
   const dropdownItems = (
     <div
       className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}

@@ -113,6 +113,10 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
   content.dataset.demoModel = initial.model.id;
   content.style.cssText = 'display:flex;align-items:center;gap:10px;width:100%';
   const label = document.createElement('span');
+  const effort = document.createElement('span');
+  effort.dataset.webShellModelRowEffort = '';
+  effort.style.cssText =
+    'color:var(--muted-foreground);white-space:nowrap;flex:none';
   const badge = document.createElement('span');
   badge.textContent = 'New';
   badge.dataset.webShellModelNew = '';
@@ -124,7 +128,7 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
   description.className = 'sr-only';
   description.textContent = 'Special rate of 0.5×.';
   initial.rowElement.setAttribute('aria-describedby', description.id);
-  content.append(label, badge, rate, description);
+  content.append(label, effort, badge, rate, description);
   container.append(content);
 
   const card = document.createElement('div');
@@ -214,6 +218,8 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
   const update = (next: WebShellModelPickerItemContext) => {
     context = next;
     label.textContent = next.model.label;
+    effort.textContent = next.reasoningLabel ?? '';
+    effort.hidden = !next.reasoningLabel;
     content.dataset.selected = String(next.isSelected);
     content.dataset.sessionId = next.sessionId;
   };

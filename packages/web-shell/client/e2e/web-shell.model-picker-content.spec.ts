@@ -87,6 +87,15 @@ for (const query of ['', '?reasoning=1', '?reasoning=1&shadow=1&theme=light']) {
   }, testInfo) => {
     await openDemo(page, query);
     await openPicker(page);
+    if (query.includes('reasoning=1')) {
+      await expect(
+        row(page, alpha).locator('[data-web-shell-model-row-effort]'),
+      ).toHaveText('Medium');
+    } else {
+      await expect(
+        row(page, alpha).locator('[data-web-shell-model-row-effort]'),
+      ).toBeHidden();
+    }
     await row(page, alpha).focus();
     const overlay = page.locator(
       `[data-demo-overlay="${alpha}"][data-demo-pane="left"]`,

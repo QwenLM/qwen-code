@@ -554,4 +554,102 @@ describe('ChatEditor model hover card and mobile slider', () => {
       restoreMedia();
     }
   });
+
+  it('shows inline at-rest effort labels on native rows and passes reasoningLabel to host rows', () => {
+    let lastUpdatedContext: WebShellModelPickerItemContext | undefined;
+    const mountRow = vi.fn<
+      WebShellModelPickerMount<WebShellModelPickerItemContext>
+    >((cell, initial) => {
+      const span = document.createElement('span');
+      const sync = (ctx: WebShellModelPickerItemContext) => {
+        lastUpdatedContext = ctx;
+        span.textContent = ctx.reasoningLabel
+          ? `${ctx.model.label}:${ctx.reasoningLabel}`
+          : ctx.model.label;
+      };
+      sync(initial);
+      cell.append(span);
+      return {
+        update: sync,
+        dispose: () => span.remove(),
+      };
+    });
+
+    const props: RenderProps = {
+      visibleToolbarActions: ['model'],
+      currentModel: modelA.id,
+      availableModels: [
+        modelA,
+        {
+          id: 'non-active-effort',
+          label: 'Other Effort',
+          reasoningPreview: {
+            enabled: true,
+            effort: 'medium',
+            efforts: ['low', 'medium', 'high'],
+          },
+        },
+        {
+          id: 'toggle-only-model',
+          label: 'Toggle Only',
+          reasoningPreview: {
+            enabled: true,
+            effort: 'default',
+            efforts: [],
+          },
+        },
+        { id: 'plain-model', label: 'Plain Model' },
+      ],
+      modelPickerScope: scope,
+      reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
+      customization: {
+        modelPicker: {
+          displayContentByModelId: {
+            [modelA.id]: mountRow,
+          },
+        },
+      },
+    };
+
+    const container = renderChatEditor(props);
+    open(container);
+
+    // Host row receives reasoningLabel at rest without hovering.
+    expect(mountRow.mock.calls[0]?.[1].reasoningLabel).toBe('High');
+    expect(row(modelA.id).textContent).toContain('Shared Model:High');
+
+    // Native rows render inline effort at rest and omit for non-reasoning models.
+    expect(
+      row('non-active-effort').querySelector(
+        '[data-web-shell-model-row-effort]',
+      )?.textContent,
+    ).toBe('Medium');
+    expect(
+      row('toggle-only-model').querySelector(
+        '[data-web-shell-model-row-effort]',
+      )?.textContent,
+    ).toBe('Thinking');
+    expect(
+      row('plain-model').querySelector('[data-web-shell-model-row-effort]'),
+    ).toBeNull();
+
+    // Updates live when effort changes to disabled and when language changes.
+    rerenderChatEditor(container, {
+      ...props,
+      language: 'zh-CN',
+      reasoning: { enabled: false, effort: 'none', efforts: ['low', 'high'] },
+    });
+    expect(lastUpdatedContext?.reasoningLabel).toBe('关闭');
+    expect(row(modelA.id).textContent).toContain('Shared Model:关闭');
+    expect(
+      row('non-active-effort').querySelector(
+        '[data-web-shell-model-row-effort]',
+      )?.textContent,
+    ).toBe('中');
+    expect(
+      row('toggle-only-model').querySelector(
+        '[data-web-shell-model-row-effort]',
+      )?.textContent,
+    ).toBe('深度思考');
+  });
 });

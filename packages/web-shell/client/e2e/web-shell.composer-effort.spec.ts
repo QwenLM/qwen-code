@@ -228,6 +228,11 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   await expect(picker.getByRole('searchbox')).toHaveCount(0);
   await expect(picker.locator('[data-model-id="qwen-test-alt"]')).toBeVisible();
   await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
+  await expect(
+    picker.locator(
+      '[data-model-id="qwen3.8-max"] [data-web-shell-model-row-effort]',
+    ),
+  ).toHaveText('Extra High');
   await picker.locator('[data-model-id="qwen3.8-max"]').hover();
   const controls = page.locator('[data-web-shell-model-reasoning]');
   const off = controls.locator('[data-web-shell-effort="none"]');
@@ -253,6 +258,11 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Medium/);
   await openReasoning(page, 'qwen3.8-max');
+  await expect(
+    picker.locator(
+      '[data-model-id="qwen3.8-max"] [data-web-shell-model-row-effort]',
+    ),
+  ).toHaveText('Medium');
   await expect(medium).toHaveAttribute('aria-pressed', 'true');
 
   await off.click();
@@ -265,6 +275,11 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
   await openReasoning(page, 'qwen3.8-max');
+  await expect(
+    picker.locator(
+      '[data-model-id="qwen3.8-max"] [data-web-shell-model-row-effort]',
+    ),
+  ).toHaveText('Off');
   await expect(off).toHaveAttribute('aria-pressed', 'true');
   await expect(medium).toBeEnabled();
   await expect(medium).toHaveAttribute('aria-pressed', 'false');

@@ -2245,6 +2245,26 @@
   text-align: end;
 }
 
+.dropdownItemNameRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  min-width: 0;
+}
+
+.dropdownItemNameRow > .dropdownItemLabel {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dropdownItemEffort {
+  flex: none;
+  color: var(--muted-foreground);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
 .dropdownItemLabel {
   overflow: hidden;
   color: var(--foreground);
