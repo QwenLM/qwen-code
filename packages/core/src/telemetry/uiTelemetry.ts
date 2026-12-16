@@ -22,7 +22,10 @@ import type {
   ToolApiOverlapDelta,
 } from './tool-duration.js';
 import { MAIN_SOURCE } from '../utils/subagentNameContext.js';
-import { isInternalPromptId } from '../utils/internalPromptIds.js';
+import {
+  isAuxiliaryTimingPromptId,
+  isInternalPromptId,
+} from '../utils/internalPromptIds.js';
 import { outputIncludesThoughts, outputTokenCount } from './gen-ai-usage.js';
 
 export { MAIN_SOURCE } from '../utils/subagentNameContext.js';
@@ -1122,7 +1125,8 @@ export class UiTelemetryService extends EventEmitter {
       generationDurationMs === undefined ||
       !Number.isFinite(generationDurationMs) ||
       generationDurationMs < 0 ||
-      isInternalPromptId(event.prompt_id)
+      event.timing_excluded === true ||
+      isAuxiliaryTimingPromptId(event.prompt_id)
     ) {
       return;
     }

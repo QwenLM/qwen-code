@@ -15,7 +15,7 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { runQwenServe } from './run-qwen-serve.js';
 import * as serverModule from './server.js';
-import * as settingsRuntime from '../config/settings.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
 import type {
   ChannelWorkerSnapshot,

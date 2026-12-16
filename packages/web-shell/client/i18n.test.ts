@@ -39,6 +39,8 @@ import {
   READ_ALOUD_MESSAGES_ZH,
   READ_ALOUD_MESSAGES_ZH_TW,
 } from './read-aloud/messages';
+import * as workspaceRemovalStub from './components/workspaces/workspace-removal-messages.transcript-stub';
+import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 import { RU_PART3 } from './i18n-ru-part3';
@@ -465,6 +467,29 @@ describe('web-shell i18n catalog', () => {
       expect(value).not.toBe(en);
     }
   });
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'localizes empty panel states in %s',
+    async (language) => {
+      const { lazyCatalogs } =
+        await vi.importActual<typeof import('./i18n-catalogs.js')>(
+          './i18n-catalogs.js',
+        );
+      const catalog = await lazyCatalogs.get(language)?.();
+      for (const key of [
+        'sessionsOverview.empty',
+        'sessionsOverview.noData',
+        'changeOverview.emptyUncommitted',
+      ]) {
+        const text = getTranslator(language)(key);
+        expect(text).not.toBe(key);
+        if (language !== 'en') {
+          expect(catalog?.[key]).toBe(text);
+          expect(text).not.toBe(getTranslator('en')(key));
+        }
+      }
+    },
+  );
 
   it('keeps every change-overview translation in both locales', () => {
     const en = getTranslator('en');
@@ -1593,6 +1618,31 @@ const SETTINGS_NAV_KEYS = [
   'settings.localControl.openInSettings',
 ] as const;
 
+const MODEL_SHORTCUT_KEYS = [
+  'model.favorites',
+  'model.recent',
+  'model.pin',
+  'model.unpin',
+  'model.shortcuts',
+] as const;
+
+describe('model shortcut catalog parity', () => {
+  it('carries the favorite and shortcut labels in every shipped catalog', () => {
+    for (const key of MODEL_SHORTCUT_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 describe('settings navigation catalog parity', () => {
   it('carries the Review category and Daemon cross-link labels in every shipped catalog', () => {
     for (const key of SETTINGS_NAV_KEYS) {
@@ -1684,6 +1734,23 @@ describe('archived conversations catalog parity', () => {
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_EN).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_ZH).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_RU).toEqual({});
+    for (const key of Object.keys(WORKSPACE_REMOVAL_MESSAGES_EN) as Array<
+      keyof typeof WORKSPACE_REMOVAL_MESSAGES_EN
+    >) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
     for (const key of ARCHIVED_PANEL_KEYS) {
       const en = getTranslator('en')(key, { count: 2 });
       expect(en).not.toBe(key);
@@ -1718,6 +1785,7 @@ describe('PR attention catalog parity', () => {
       login: 'octocat',
       dismissed: 2,
       failed: 1,
+      method: 'Squash',
     };
     const varsB = {
       count: 99,
@@ -1728,6 +1796,7 @@ describe('PR attention catalog parity', () => {
       login: 'hubot',
       dismissed: 3,
       failed: 4,
+      method: 'Rebase',
     };
     const paramNames = [
       'count',
@@ -1738,6 +1807,7 @@ describe('PR attention catalog parity', () => {
       'login',
       'dismissed',
       'failed',
+      'method',
     ] as const;
     let interpolatedKeyCount = 0;
 
@@ -1772,8 +1842,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 30 parameterized PR attention & action keys were exercised.
-    expect(interpolatedKeyCount).toBe(30);
+    // Non-vacuity floor: all 34 parameterized PR attention & action keys were exercised.
+    expect(interpolatedKeyCount).toBe(34);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );

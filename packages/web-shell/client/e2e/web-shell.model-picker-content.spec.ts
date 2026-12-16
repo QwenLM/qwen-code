@@ -168,7 +168,7 @@ test('keeps search and effort fixed while scrolling the desktop list @smoke', as
   await openDemo(page, '?reasoning=1&manyModels=1');
   await openPicker(page);
   const search = page.getByRole('searchbox', { name: 'Search models' });
-  const effort = page.locator('[data-web-shell-model-submenu-trigger]');
+  const effort = page.locator('[data-web-shell-model-reasoning]');
   await expect(search).toBeFocused();
   await expect(effort).toBeVisible();
   const last = row(page, gamma);

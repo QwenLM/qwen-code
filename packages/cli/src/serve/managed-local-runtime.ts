@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getCliVersion } from '../utils/version.js';
 import { installManagedLocalRuntime } from './managed-local-download.js';
 
