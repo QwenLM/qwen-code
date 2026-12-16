@@ -166,7 +166,6 @@ import {
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  SearchIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
   Settings2Icon,
@@ -194,7 +193,6 @@ import {
   PopoverTrigger,
 } from './ui/popover';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
-import { Input } from './ui/input';
 import { Button } from './ui/button';
 import { Switch } from './ui/switch';
 import {
