@@ -853,6 +853,33 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(transcript).toContain('localFiles.blocker.insecureContext');
   });
 
+  it('keeps first-task welcome copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    const interactive = readPackageJavascript();
+    const en = getTranslator('en');
+    for (const key of [
+      'welcome.explore',
+      'welcome.explorePrompt',
+      'welcome.run',
+      'welcome.runPrompt',
+    ] as const) {
+      expect(transcript).not.toContain(`"${key}"`);
+      expect(transcript).not.toContain(`'${key}'`);
+      expect(interactive).toContain(key);
+      const values = [en(key), ZH[key]].filter(
+        (value): value is string => typeof value === 'string',
+      );
+      expect(values).toHaveLength(2);
+      for (const value of values) {
+        expect(value).not.toBe(key);
+        expect(transcript).not.toContain(value);
+        expect(interactive).toContain(value);
+      }
+    }
+    // Sibling welcome keys stay: only the first-task suggestions are pruned.
+    expect(transcript).toContain('welcome.taskSuggestions');
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();

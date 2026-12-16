@@ -1316,7 +1316,6 @@ export function AuthMessage({
     : [];
 
   const stepItems = useMemo(() => {
-    if (customForm) return [];
     const items = [t('auth.step.group'), t('auth.step.provider')];
     if (provider) {
       items.push(
@@ -1325,15 +1324,14 @@ export function AuthMessage({
       if (shouldReview) items.push(t('auth.review'));
     }
     return items;
-  }, [customForm, provider, shouldReview, steps, t]);
+  }, [provider, shouldReview, steps, t]);
 
   const activeStep = useMemo(() => {
-    if (customForm) return 0;
     if (view === 'groups') return 1;
     if (view === 'providers') return 2;
     if (view === 'step') return Math.min(3 + stepIndex, stepItems.length);
     return stepItems.length;
-  }, [customForm, stepIndex, stepItems.length, view]);
+  }, [stepIndex, stepItems.length, view]);
 
   const customFormPhase =
     view === 'review'

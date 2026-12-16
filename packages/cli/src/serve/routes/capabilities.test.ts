@@ -149,6 +149,25 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(res.body.firstTaskAvailable).toBeUndefined();
   });
 
+  it('keeps first tasks while the only other workspace is a live conversation', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'first-task-'));
+    tmpDirs.push(home);
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
+    vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 2 });
+    Object.assign(runtimes[0]!, { sessionRuntimeBaseDir: home });
+    Object.assign(runtimes[1]!, { provenance: 'live-conversation' as const });
+    const live = await request(app).get('/capabilities').expect(200);
+    expect(live.body.firstTaskAvailable).toBe(true);
+    Object.assign(runtimes[1]!, { provenance: undefined });
+    const persistent = await request(app)
+      .get('/capabilities')
+      .set('If-None-Match', live.headers['etag'] as string)
+      .expect(200);
+    expect(persistent.body.firstTaskAvailable).toBeUndefined();
+    expect(persistent.headers['etag']).not.toBe(live.headers['etag']);
+  });
+
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {
     const { app } = createCapabilitiesApp({ workspaceCount: 17 });
 
