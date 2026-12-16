@@ -110,7 +110,7 @@ const mockSessionServiceCtor = vi.hoisted(() =>
 );
 const mockConfigConstructorParams = vi.hoisted(() => vi.fn());
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStdoutLine: mockWriteStdoutLine,
   clearScreen: vi.fn(),

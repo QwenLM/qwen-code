@@ -7,7 +7,7 @@
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import type { Application, RequestHandler } from 'express';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { access, readFile, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, join } from 'node:path';

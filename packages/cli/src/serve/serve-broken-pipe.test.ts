@@ -17,19 +17,24 @@ import { runQwenServe } from './run-qwen-serve.js';
 // once-flag means only the first boot in a registry ever attaches.
 const counts = vi.hoisted(() => [] as number[]);
 
-vi.mock('../utils/stdioHelpers.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../utils/stdioHelpers.js')>();
-  return {
-    ...actual,
-    writeStdoutLine: (
-      ...args: Parameters<typeof actual.writeStdoutLine>
-    ): ReturnType<typeof actual.writeStdoutLine> => {
-      counts.push(process.stdout.listenerCount('error'));
-      return actual.writeStdoutLine(...args);
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+      >();
+    return {
+      ...actual,
+      writeStdoutLine: (
+        ...args: Parameters<typeof actual.writeStdoutLine>
+      ): ReturnType<typeof actual.writeStdoutLine> => {
+        counts.push(process.stdout.listenerCount('error'));
+        return actual.writeStdoutLine(...args);
+      },
+    };
+  },
+);
 
 describe('serve broken-pipe guard install order', () => {
   it('attaches the stdout/stderr EPIPE guard before the first stdout write', async () => {
