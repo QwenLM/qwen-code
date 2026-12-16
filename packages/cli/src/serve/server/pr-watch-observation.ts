@@ -476,20 +476,20 @@ export function detectPrTransitions(
         detectedAt,
       });
     }
+  }
 
-    if (previous?.state === 'open' && observation.state !== 'open') {
-      transitions.push({
-        type: 'state_change',
-        key: transitionKey(
-          identity,
-          'state_change',
-          `${previous.state}→${observation.state}`,
-          detectedAt,
-        ),
-        summary: summaryCopy.stateChange(observation.state),
+  if (primed && previous?.state === 'open' && observation.state !== 'open') {
+    transitions.push({
+      type: 'state_change',
+      key: transitionKey(
+        identity,
+        'state_change',
+        `${previous.state}→${observation.state}`,
         detectedAt,
-      });
-    }
+      ),
+      summary: summaryCopy.stateChange(observation.state),
+      detectedAt,
+    });
   }
 
   // An unsubscribed type is neither queued nor returned. `ciFired` above is

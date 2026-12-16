@@ -108,14 +108,23 @@ export function createAutofixWatchWiring(options: AutofixWatchWiringOptions) {
           import('./server/autofix-watch-reconciler.js'),
           import('./server/session-pr-refresh.js').catch(() => undefined),
         ]);
-      refreshModuleAvailable = sessionPrRefresh !== undefined;
+      let resolveInterval:
+        | ((
+            env: Readonly<Record<string, string | undefined>>,
+          ) => number | undefined)
+        | undefined;
+      try {
+        const candidate = sessionPrRefresh?.resolveSessionPrRefreshIntervalMs;
+        if (typeof candidate === 'function') resolveInterval = candidate;
+      } catch {
+        // A partial module mock in tests may expose only the timer factory.
+      }
+      refreshModuleAvailable = resolveInterval !== undefined;
       getSessionPrRefreshTimer = readSessionPrRefreshTimer;
       const configuredNativeIntervalMs =
-        options.hostedHarness || !sessionPrRefresh
+        options.hostedHarness || !resolveInterval
           ? undefined
-          : sessionPrRefresh.resolveSessionPrRefreshIntervalMs(
-              options.runtimeBaseEnv,
-            );
+          : resolveInterval(options.runtimeBaseEnv);
       const reconciler = createAutofixWatchReconciler(
         workspaceRegistry,
         fleet,
