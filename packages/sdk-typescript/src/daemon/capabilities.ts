@@ -352,6 +352,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // auth is reported per-request through the `github_cli_unavailable` /
   // `github_prs_failed` error codes.
   workspace_github_prs: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs` accepts `?refresh=1` (or
+  // `?refresh=true`) to bypass a warm TTL cache while still coalescing
+  // concurrent requests, and includes epoch-ms `fetchedAt` on `ok` responses.
+  // Older daemons ignore the query parameter, so clients preflight this tag
+  // before sending it or offering a refresh affordance.
+  workspace_github_prs_refresh: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/:number/files` returns one PR's
   // changed-file list and +/- scale for the delivery-unit change overview
   // (read-only). A separate tag so a client that preflighted
@@ -766,6 +772,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // acknowledging the effective policy (`'on' | 'off'`) on create/load/resume
   // and persisting it across daemon restarts and delegated child sessions.
   session_automatic_memory_opt_out: { since: 'v1' },
+  // `POST /session/:id/external-records` persists idempotent (`recordKey`)
+  // `agent_mention` and `agent_message` records natively in session JSONL
+  // under standard session mutation auth, without requiring
+  // `experimental.agentCollaboration`. Managed sessions refuse these writes
+  // explicitly (`managed_session_unsupported`).
+  session_external_records: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;
