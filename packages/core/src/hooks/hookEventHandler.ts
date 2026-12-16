@@ -24,6 +24,7 @@ import type {
 import { getSkillHookConfigKey } from './registerSkillHooks.js';
 import { hookRunsForIf } from './hook-if-condition.js';
 import { emitHookTerminalSequences } from './hook-terminal-sequence.js';
+import { getCustomSessionTitle } from './session-start-outputs.js';
 import { formatCommandHook, HookEventName, HookType } from './types.js';
 import type {
   HookConfig,
@@ -502,6 +503,7 @@ export class HookEventHandler {
       source,
       model,
       agent_type: agentType,
+      session_title: getCustomSessionTitle(this.config),
     };
 
     // Pass source as context for matcher filtering
