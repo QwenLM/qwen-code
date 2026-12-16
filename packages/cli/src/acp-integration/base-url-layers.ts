@@ -9,7 +9,7 @@ import {
   channelEndpointDigest,
   publicProviderBaseUrl,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
-import { buildModelBaseUrlOverrideLayers } from '../utils/modelConfigUtils.js';
+import { buildModelBaseUrlOverrideLayers } from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 
 type SettingsForLayers = Parameters<typeof buildModelBaseUrlOverrideLayers>[0];
 type LayerTarget = {
