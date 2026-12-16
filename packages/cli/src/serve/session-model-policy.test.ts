@@ -453,7 +453,20 @@ describe('workspace session model policy', () => {
       duplicateOptions.filter((option) => option.value === duplicate!.value),
     ).toHaveLength(1);
     vi.mocked(loadSettings).mockReturnValue({
-      ...duplicateRoutes,
+      merged: {
+        security: { auth: { selectedType: 'openai' } },
+        modelProviders: {
+          openai: [
+            { id: 'chat', name: 'A', envKey: 'LOCAL_KEY' },
+            {
+              id: 'chat',
+              name: 'B',
+              baseUrl: 'https://api.openai.com/v1',
+              envKey: 'LOCAL_KEY',
+            },
+          ],
+        },
+      },
       workspace: {
         settings: { serve: { newSessionModel: duplicate!.value } },
       },
