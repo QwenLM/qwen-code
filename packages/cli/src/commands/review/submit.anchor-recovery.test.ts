@@ -466,4 +466,22 @@ describe('COMMENT-only HTTP 422 anchor recovery and carried-ID accounting', () =
       writeStderrSpy.mock.calls.map((c) => String(c[0])).join(''),
     ).toContain('no inline comment was proven outside the diff');
   });
+
+  it('rethrows a non-422 publication failure without attempting anchor recovery', () => {
+    const forbidden = Object.assign(new Error('403'), {
+      stderr:
+        'gh: Resource not accessible by personal access token (HTTP 403)\n',
+    });
+    ghMock.mockImplementationOnce(() => {
+      throw forbidden;
+    });
+
+    expect(() => runSubmit(submitArgs())).toThrow(forbidden);
+    expect(ghMock).toHaveBeenCalledTimes(1);
+    expect(ghApiMock).not.toHaveBeenCalled();
+    expect(ghRawMock).not.toHaveBeenCalled();
+    expect(
+      writeStderrSpy.mock.calls.map((c) => String(c[0])).join(''),
+    ).not.toContain('anchor recovery');
+  });
 });

@@ -69,6 +69,48 @@ describe('validateGitHubAnchors — GitHub 422 recovery classifier', () => {
     ).toEqual(['valid', 'invalid', 'unknown']);
   });
 
+  it('keeps an unseen line unknown when supplied counts prove the diff lost lines', () => {
+    // Truncation immediately after a complete hunk: multi.ts keeps one
+    // self-consistent hunk while the hunk owning new-side lines 22-23 is gone,
+    // so line 22 is a real GitHub anchor the fetched text can no longer see.
+    const cutAfterHunk = MULTI_DIFF.slice(
+      0,
+      MULTI_DIFF.indexOf('@@ -20,0 +22,2 @@'),
+    );
+    expect(
+      validateGitHubAnchors(
+        cutAfterHunk,
+        [{ path: 'multi.ts', line: 22, side: 'RIGHT' }],
+        counts,
+      ),
+    ).toEqual(['unknown']);
+
+    // Truncation before the first hunk: the section header survives, so the
+    // file parses with zero hunks and `every` passes it vacuously.
+    const cutBeforeHunk = MULTI_DIFF.slice(
+      0,
+      MULTI_DIFF.indexOf('@@ -1,3 +1,4 @@'),
+    );
+    expect(
+      validateGitHubAnchors(
+        cutBeforeHunk,
+        [{ path: 'multi.ts', line: 2, side: 'RIGHT' }],
+        { changed_files: 1, additions: 3, deletions: 0 },
+      ),
+    ).toEqual(['unknown']);
+
+    // Both files present and every parsed hunk self-consistent, so only the
+    // unreconciled addition total says two added lines never arrived. The same
+    // anchor is `invalid` under reconciling counts in the first case above.
+    expect(
+      validateGitHubAnchors(
+        MULTI_DIFF,
+        [{ path: 'multi.ts', line: 10, side: 'RIGHT' }],
+        { changed_files: 2, additions: 5, deletions: 2 },
+      ),
+    ).toEqual(['unknown']);
+  });
+
   it('ignores git no-final-newline metadata when checking hunk completeness', () => {
     const diff = [
       'diff --git a/source.ts b/source.ts',

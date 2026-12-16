@@ -796,9 +796,11 @@ function lineInGitHubHunk(
  * Uses per-file completeness so a comment on a file present in the diff with
  * complete hunks is classified definitively even when other files were
  * truncated (e.g. >300 files) or when the PR head has moved (salvage mode).
- * A comment on a file absent from the diff is marked `invalid` only when
- * `counts` proves the entire PR diff is present; otherwise it stays `unknown`
- * so recovery fails closed instead of dropping a valid comment.
+ * A line no parsed hunk covers is `invalid` only when nothing proves it was
+ * cut out of the fetched text: an absent file needs `counts` to prove the
+ * whole PR diff arrived, and supplied `counts` that do not reconcile prove the
+ * opposite for every file. Otherwise the verdict stays `unknown`, so recovery
+ * fails closed instead of dropping a valid comment.
  */
 export function validateGitHubAnchors(
   diffText: string,
@@ -835,6 +837,10 @@ export function validateGitHubAnchors(
     files.reduce((sum, file) => sum + file.removedLines, 0) ===
       counts.deletions &&
     files.every((file) => isFileComplete(file));
+
+  // A cut lands on a hunk or header boundary as easily as mid-line, so a file
+  // whose parsed hunks all check out can still be missing later ones.
+  const diffProvenIncomplete = counts !== undefined && !diffComplete;
 
   return checks.map((check) => {
     const rawSide = check.side;
@@ -881,7 +887,8 @@ export function validateGitHubAnchors(
       if (check.startLine === undefined) return true;
       return lineInGitHubHunk(lines, hunk, check.startLine, startSide);
     });
-    return inside ? 'valid' : 'invalid';
+    if (inside) return 'valid';
+    return diffProvenIncomplete ? 'unknown' : 'invalid';
   });
 }
 
