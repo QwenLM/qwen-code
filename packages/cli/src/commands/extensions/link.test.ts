@@ -29,7 +29,7 @@ vi.mock('../../utils/errors.js', () => ({
   getErrorMessage: vi.fn((error: Error) => error.message),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),
@@ -106,7 +106,12 @@ describe('handleLink', () => {
       undefined,
       process.cwd(),
       undefined,
-      { scope: 'workspace', workspacePath: process.cwd(), versioned: true },
+      {
+        scope: 'workspace',
+        workspacePath: process.cwd(),
+        versioned: true,
+        declarationOwned: true,
+      },
     );
     expect(mockSetExtensionScope).not.toHaveBeenCalled();
 

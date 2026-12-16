@@ -164,13 +164,27 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     expect(canonicalPrUrl('ftp://github.com/o/r/pull/42')).toBeUndefined();
   });
 
-  it('canonicalizes session PR URLs case-insensitively across origin and path (matching core)', () => {
+  it('canonicalizes session PR URLs across case, trailing slashes, query, fragment, and whitespace', () => {
     expect(
       canonicalSessionPrUrl('https://GITHUB.COM/QwenLM/qwen-code/pull/42/'),
     ).toBe('https://github.com/qwenlm/qwen-code/pull/42');
     expect(
       canonicalSessionPrUrl('https://github.com/qwenlm/qwen-code/pull/42'),
     ).toBe('https://github.com/qwenlm/qwen-code/pull/42');
+    // An out-of-range port makes `new URL()` throw, so the fallback answers;
+    // it lowercases and strips trailing slashes the same way core does.
+    expect(canonicalSessionPrUrl('HTTPS://GitHub.com:99999/o/r/pull/42/')).toBe(
+      'https://github.com:99999/o/r/pull/42',
+    );
+    // The fallback drops the query and the fragment like the parse branch:
+    // a parser-refused URL and its cache-buster name the same PR.
+    expect(
+      canonicalSessionPrUrl('HTTPS://GitHub.com:99999/o/r/pull/42/?w=1#diff'),
+    ).toBe('https://github.com:99999/o/r/pull/42');
+    // The fallback also ignores surrounding whitespace, as the parser does.
+    expect(
+      canonicalSessionPrUrl('  HTTPS://GitHub.com:99999/o/r/pull/42/  '),
+    ).toBe('https://github.com:99999/o/r/pull/42');
   });
 
   it.each([

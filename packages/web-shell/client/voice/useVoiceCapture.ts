@@ -52,6 +52,8 @@ export interface UseVoiceCaptureOptions {
   baseUrl: string;
   token?: string;
   target: VoiceCaptureTarget | undefined;
+  /** Session the dictation's usage is recorded against, when there is one. */
+  sessionId?: string;
   /** Called with the final transcript (may be empty). */
   onFinal: (text: string) => void;
   onError?: (message: string) => void;
@@ -66,6 +68,7 @@ export interface UseVoiceCaptureReturn {
   errorMessage: string | undefined;
   start: () => void;
   stop: () => void;
+  releaseHold: () => void;
   abort: () => void;
   /**
    * Stop an active capture and resolve with its final transcript once the
@@ -101,6 +104,7 @@ interface CaptureSnapshot {
   generation: number;
   ownerKey: string;
   streamPath: string;
+  sessionId?: string;
   onFinal: (text: string) => void;
   onError?: (message: string) => void;
   onUnexpectedClose?: (event: VoiceUnexpectedClose) => void;
@@ -116,6 +120,7 @@ export function useVoiceCapture({
   baseUrl,
   token,
   target,
+  sessionId,
   onFinal,
   onError,
   onUnexpectedClose,
@@ -270,7 +275,12 @@ export function useVoiceCapture({
       setAudioLevel(0);
       applyStatus('transcribing');
       try {
-        ws.send(JSON.stringify({ type: 'stop' }));
+        ws.send(
+          JSON.stringify({
+            type: 'stop',
+            ...(snapshot.sessionId ? { sessionId: snapshot.sessionId } : {}),
+          }),
+        );
         clearTranscribeTimeout();
         resourcesRef.current.transcribeTimeout = setTimeout(() => {
           if (
@@ -324,6 +334,7 @@ export function useVoiceCapture({
       generation: ++generationRef.current,
       ownerKey: target.ownerKey,
       streamPath: target.streamPath,
+      ...(sessionId ? { sessionId } : {}),
       onFinal,
       ...(onError ? { onError } : {}),
       ...(onUnexpectedClose ? { onUnexpectedClose } : {}),
@@ -551,6 +562,7 @@ export function useVoiceCapture({
     onError,
     onFinal,
     onUnexpectedClose,
+    sessionId,
     snapshotIsCurrent,
     target,
     token,
@@ -572,6 +584,14 @@ export function useVoiceCapture({
     if (statusRef.current === 'transcribing') return;
     finalize(ws, snapshot);
   }, [abort, clearTranscribeTimeout, finalize, teardownAudio]);
+
+  const releaseHold = useCallback(() => {
+    if (!snapshotRef.current) return;
+    // Before audio setup completes there is nothing to flush. Waiting for a
+    // suspended context to resume could leave the microphone live after release.
+    if (!resourcesRef.current.ws) abort();
+    else stop();
+  }, [abort, stop]);
 
   const flush = useCallback((): Promise<string> => {
     if (flushRef.current) return flushRef.current.promise;
@@ -624,6 +644,7 @@ export function useVoiceCapture({
     errorMessage,
     start,
     stop,
+    releaseHold,
     abort,
     flush,
   };

@@ -100,6 +100,36 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     );
   });
 
+  it('scopes the visualViewport inset to the outer .chatPane and clears nested .chatPane padding', () => {
+    const outer = findRules(appCss, '.app[data-compact-sidebar] .chatPane');
+    expect(
+      outer.some((decls) =>
+        decls
+          .get('padding-bottom')
+          ?.includes('--web-shell-visual-viewport-inset-bottom'),
+      ),
+    ).toBe(true);
+    const outerOccluded = findRules(
+      appCss,
+      '.app[data-visual-viewport-occluded] .chatPane',
+    );
+    expect(outerOccluded.length).toBeGreaterThan(0);
+    const nested = findRules(
+      appCss,
+      '.app[data-compact-sidebar] .chatPane .chatPane',
+    );
+    expect(nested.some((decls) => decls.get('padding-bottom') === '0')).toBe(
+      true,
+    );
+    const nestedOccluded = findRules(
+      appCss,
+      '.app[data-visual-viewport-occluded] .chatPane .chatPane',
+    );
+    expect(
+      nestedOccluded.some((decls) => decls.get('padding-bottom') === '0'),
+    ).toBe(true);
+  });
+
   it('keeps .chatPane relative with inline-size containment and .content with inline-size containment', () => {
     const chatPaneRules = findRules(appCss, '.chatPane');
     expect(chatPaneRules).toHaveLength(1);
@@ -119,6 +149,13 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     expect(wrapRules[0]?.get('inset')).toBe('0');
     expect(wrapRules[0]?.get('contain')).toBe('layout size style');
     expect(wrapRules[0]?.get('container-type')).toBe('inline-size');
+  });
+
+  it('reserves space below an approval only when the slot has content', () => {
+    const [slot] = findRules(appCss, '.approvalOverlay');
+    const [active] = findRules(appCss, '.approvalOverlay:not(:empty)');
+    expect(slot?.has('margin-bottom')).toBe(false);
+    expect(active?.get('margin-bottom')).toBe('8px');
   });
 
   it('resets .chatViewWrap containment/positioning in empty state and scopes approval positioning there', () => {
@@ -230,5 +267,75 @@ describe('Collapsed composer FAB contract', () => {
     expect(reducedMotionRing!.get('border-color')).toContain(
       '--status-running-fg',
     );
+  });
+
+  it('optically sizes the collapsed expand icon to 15px', () => {
+    const iconRules = findRules(appCss, '.collapsedComposerIcon');
+    expect(iconRules).toHaveLength(1);
+    expect(iconRules[0]?.get('width')).toBe('15px');
+    expect(iconRules[0]?.get('height')).toBe('15px');
+  });
+
+  it('styles the multi-slot collapsed voice/live capsule without clipping overlays and stacks scroll-to-bottom + /btw up to 560px', () => {
+    const capsule = findRules(appCss, '.collapsedComposerBarCapsule');
+    expect(capsule.length).toBeGreaterThan(0);
+    expect(capsule[0]!.get('height')).toBe('48px');
+    expect(capsule[0]!.get('bottom')).toBe('calc(100% + 8px)');
+    expect(capsule[0]!.get('overflow')).toBeUndefined();
+    expect(capsule[0]!.get('border-radius')).toBe('999px');
+
+    const emptySlot = findRules(appCss, '.collapsedComposerSlot:empty');
+    expect(emptySlot.length).toBeGreaterThan(0);
+    expect(emptySlot[0]!.get('display')).toBe('none');
+
+    const hideInactiveLive = findRules(
+      appCss,
+      ".collapsedComposerBarVoiceActive [data-web-shell-collapsed-live-trigger][data-active='false']",
+    );
+    expect(hideInactiveLive.length).toBeGreaterThan(0);
+    expect(hideInactiveLive[0]!.get('display')).toBe('none');
+
+    const hideIdleVoiceDuringLive = findRules(
+      appCss,
+      '.collapsedComposerBarLiveActive [data-web-shell-collapsed-voice-trigger]',
+    );
+    expect(hideIdleVoiceDuringLive.length).toBeGreaterThan(0);
+    expect(hideIdleVoiceDuringLive[0]!.get('display')).toBe('none');
+
+    let stackedScrollRule: Map<string, string> | undefined;
+    let stackedBtwRule: Map<string, string> | undefined;
+    appCss.walkAtRules('media', (atRule) => {
+      if (!atRule.params.includes('max-width: 560px')) return;
+      atRule.walkRules((rule) => {
+        const selectors = rule.selectors.map(tidy);
+        if (selectors.includes('.scrollToBottomLayerCollapsedStacked')) {
+          stackedScrollRule = declarations(rule);
+        }
+        if (selectors.includes('.btwPanelCollapsedStacked')) {
+          stackedBtwRule = declarations(rule);
+        }
+      });
+    });
+    expect(stackedScrollRule).toBeDefined();
+    expect(stackedScrollRule!.get('bottom')).toContain(
+      '--web-shell-collapsed-composer-inset',
+    );
+    expect(stackedBtwRule).toBeDefined();
+    expect(stackedBtwRule!.get('padding-bottom')).toContain(
+      '--web-shell-collapsed-scroll-clearance',
+    );
+  });
+});
+
+describe('Scoped root font-scale contract', () => {
+  it('binds .app root font-size to the scale token so inherited shell text scales', () => {
+    const rules = findRules(appCss, '.app');
+    expect(rules.length).toBeGreaterThan(0);
+    expect(
+      rules.some(
+        (decls) =>
+          decls.get('font-size') === 'var(--web-shell-text-base, 14px)',
+      ),
+    ).toBe(true);
   });
 });

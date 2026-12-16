@@ -2,11 +2,11 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
-import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -110,12 +110,10 @@ final class ExternalWorkspaceSessionPolicies {
         if (requested == null) {
             return pin;
         }
-        if (!AgentSessionPolicies.availableApprovalModes(pin).contains(requested)
-                && !(supported && pin.digest() == null && "yolo".equals(requested)
-                        && WorkspaceToolProfiles.isPublicShell(pin.toolProfile()))) {
-            throw new ManagedAgentException(400,
-                    "unsupported_approval_mode",
-                    "The selected approval mode is not available for this Agent.");
+        List<String> available = AgentSessionPolicies.availableApprovalModes(pin, supported);
+        if (!available.contains(requested)) {
+            throw WorkspaceToolProfiles.unsupportedApprovalMode(
+                    "The selected approval mode is not available for this Agent.", available);
         }
         return new AgentSessionPolicies.AgentPin(pin.revision(), pin.digest(), requested, pin.toolProfile(),
                 pin.hooks(), pin.mcp(), pin.skills());

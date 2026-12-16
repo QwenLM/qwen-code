@@ -8,11 +8,18 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, promises as fsPromises } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
+import {
+  isPrCiFailure,
+  type PrCiFailure,
+} from '@qwen-code/channel-github/pr-ci-failure';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isValidSessionPrMergeStateStatus,
+  SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  SESSION_PR_REF_NAME_MAX_LENGTH,
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
@@ -25,12 +32,12 @@ import {
   readPidfileProcessToken,
 } from '../../commands/channel/pidfile.js';
 import { withChannelPidfileLockAsync } from '../../commands/channel/pidfile-lock.js';
+import {
+  PR_TRANSITION_TYPES,
+  type PrTransitionType,
+} from './pr-watch-config.js';
 
-export type PrTransitionType =
-  | 'ci_failure'
-  | 'merge_conflict'
-  | 'head_change'
-  | 'state_change';
+export { PR_TRANSITION_TYPES, type PrTransitionType };
 
 export type PrWatchRoleGroup = 'review' | 'verify' | 'fix' | 'untyped';
 
@@ -46,6 +53,7 @@ export interface PrWatchIdentity {
 }
 
 export interface PrWatchPendingEntry {
+  ciFailure?: PrCiFailure & { endpoint?: string };
   type: PrTransitionType;
   key: string;
   summary: string;
@@ -65,14 +73,27 @@ export interface PrWatchState {
   observedAt?: string;
   detailObservedAt?: string;
   commentsObservedAt?: string;
+  commentsChangedAt?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
+  /** The PR's head and base branches; the base names a stacked PR's upstream. */
+  headRefName?: string;
+  baseRefName?: string;
   isDraft?: boolean;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
+  /**
+   * Undefined means this snapshot never learned approvers (the comment query
+   * did not run, failed, or pre-dates the field); `[]` means a comment read
+   * observed no active approval and clears stored approvers.
+   */
+  approvedBy?: string[];
+  approvedByTotal?: number;
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: SessionPrMergeStateStatus;
@@ -82,23 +103,66 @@ export interface PrWatchState {
   ciFired?: string[];
   delivered?: string[];
   pending?: PrWatchPendingEntry[];
+  audit?: PrWatchAuditState;
 }
+
+export type PrWatchAuditPhase =
+  | 'idle'
+  | 'open_ended'
+  | 'adversarial'
+  | 'clean'
+  | 'findings_queued'
+  | 'needs_human';
+
+export type PrWatchAuditVerdict = 'clean' | 'findings' | 'inconclusive';
+
+export interface PrWatchAuditState {
+  phase: PrWatchAuditPhase;
+  targetHeadSha?: string;
+  auditedHeadSha?: string;
+  openEndedCleanRounds: number;
+  totalRounds: number;
+  lastVerdict?: PrWatchAuditVerdict;
+  lastModelServiceId?: string;
+  lastReasoningEffort?: string;
+  lastSummary?: string;
+  updatedAt?: string;
+}
+
+export const PR_WATCH_AUDIT_SHA_MAX_LENGTH = 128;
+export const PR_WATCH_AUDIT_MODEL_ID_MAX_LENGTH = 256;
+export const PR_WATCH_AUDIT_SUMMARY_MAX_LENGTH = 512;
+export const PR_WATCH_AUDIT_MAX_ROUNDS_PERSISTED = 100;
+
+const PR_WATCH_AUDIT_PHASES = new Set<PrWatchAuditPhase>([
+  'idle',
+  'open_ended',
+  'adversarial',
+  'clean',
+  'findings_queued',
+  'needs_human',
+]);
+
+const PR_WATCH_AUDIT_VERDICTS = new Set<PrWatchAuditVerdict>([
+  'clean',
+  'findings',
+  'inconclusive',
+]);
+
+const PR_WATCH_AUDIT_REASONING_EFFORTS = new Set<string>([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'default',
+  'none',
+]);
 
 export const PR_WATCH_CI_FIRED_CAP = 16;
 export const PR_WATCH_DELIVERED_CAP = 64;
 export const PR_WATCH_PENDING_CAP = 16;
 
-/**
- * The closed transition vocabulary. Exported so the operator setting's
- * validation and the persisted-entry check cannot drift apart.
- */
-export const PR_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
-  new Set<PrTransitionType>([
-    'ci_failure',
-    'merge_conflict',
-    'head_change',
-    'state_change',
-  ]);
 const ROLE_GROUPS = new Set<PrWatchRoleGroup>([
   'review',
   'verify',
@@ -208,6 +272,108 @@ function isSafeText(value: unknown, maxLength: number): value is string {
   );
 }
 
+function isAuditSafeText(value: unknown, maxLength: number): value is string {
+  return isSafeText(value, maxLength) && !/\p{Cc}/u.test(value);
+}
+
+function isAuditRoundCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= PR_WATCH_AUDIT_MAX_ROUNDS_PERSISTED
+  );
+}
+
+export function parsePrWatchAuditState(
+  value: unknown,
+): PrWatchAuditState | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const audit = value as Partial<PrWatchAuditState>;
+  if (
+    typeof audit.phase !== 'string' ||
+    !PR_WATCH_AUDIT_PHASES.has(audit.phase as PrWatchAuditPhase)
+  ) {
+    return null;
+  }
+  if (
+    !isAuditRoundCount(audit.openEndedCleanRounds) ||
+    !isAuditRoundCount(audit.totalRounds)
+  ) {
+    return null;
+  }
+  if (
+    audit.targetHeadSha !== undefined &&
+    !isAuditSafeText(audit.targetHeadSha, PR_WATCH_AUDIT_SHA_MAX_LENGTH)
+  ) {
+    return null;
+  }
+  if (
+    audit.auditedHeadSha !== undefined &&
+    !isAuditSafeText(audit.auditedHeadSha, PR_WATCH_AUDIT_SHA_MAX_LENGTH)
+  ) {
+    return null;
+  }
+  if (
+    audit.lastVerdict !== undefined &&
+    (typeof audit.lastVerdict !== 'string' ||
+      !PR_WATCH_AUDIT_VERDICTS.has(audit.lastVerdict as PrWatchAuditVerdict))
+  ) {
+    return null;
+  }
+  if (
+    audit.lastModelServiceId !== undefined &&
+    !isAuditSafeText(
+      audit.lastModelServiceId,
+      PR_WATCH_AUDIT_MODEL_ID_MAX_LENGTH,
+    )
+  ) {
+    return null;
+  }
+  if (
+    audit.lastReasoningEffort !== undefined &&
+    (typeof audit.lastReasoningEffort !== 'string' ||
+      !PR_WATCH_AUDIT_REASONING_EFFORTS.has(audit.lastReasoningEffort))
+  ) {
+    return null;
+  }
+  if (
+    audit.lastSummary !== undefined &&
+    !isAuditSafeText(audit.lastSummary, PR_WATCH_AUDIT_SUMMARY_MAX_LENGTH)
+  ) {
+    return null;
+  }
+  if (audit.updatedAt !== undefined && !isTimestamp(audit.updatedAt)) {
+    return null;
+  }
+  return {
+    phase: audit.phase as PrWatchAuditPhase,
+    ...(audit.targetHeadSha !== undefined
+      ? { targetHeadSha: audit.targetHeadSha }
+      : {}),
+    ...(audit.auditedHeadSha !== undefined
+      ? { auditedHeadSha: audit.auditedHeadSha }
+      : {}),
+    openEndedCleanRounds: audit.openEndedCleanRounds,
+    totalRounds: audit.totalRounds,
+    ...(audit.lastVerdict !== undefined
+      ? { lastVerdict: audit.lastVerdict as PrWatchAuditVerdict }
+      : {}),
+    ...(audit.lastModelServiceId !== undefined
+      ? { lastModelServiceId: audit.lastModelServiceId }
+      : {}),
+    ...(audit.lastReasoningEffort !== undefined
+      ? { lastReasoningEffort: audit.lastReasoningEffort }
+      : {}),
+    ...(audit.lastSummary !== undefined
+      ? { lastSummary: audit.lastSummary }
+      : {}),
+    ...(audit.updatedAt !== undefined ? { updatedAt: audit.updatedAt } : {}),
+  };
+}
+
 function isCommentActivity(value: unknown): value is SessionPrCommentActivity {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
@@ -271,6 +437,23 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
   }
   return {
     type: entry.type as PrTransitionType,
+    ...(entry.type === 'ci_failure' &&
+    isPrCiFailure(entry.ciFailure) &&
+    (!entry.headSha || entry.headSha === entry.ciFailure.headSha)
+      ? {
+          ciFailure: {
+            endpoint:
+              typeof entry.ciFailure.endpoint === 'string'
+                ? entry.ciFailure.endpoint
+                : undefined,
+            headSha: entry.ciFailure.headSha,
+            runId: entry.ciFailure.runId,
+            runAttempt: entry.ciFailure.runAttempt,
+            workflowName: entry.ciFailure.workflowName,
+            checkName: entry.ciFailure.checkName,
+          },
+        }
+      : {}),
     key: entry.key,
     summary: entry.summary,
     detectedAt: entry.detectedAt,
@@ -302,8 +485,10 @@ export function parsePrWatchState(
     return null;
   }
   if (
-    state.commentsObservedAt !== undefined &&
-    !isTimestamp(state.commentsObservedAt)
+    (state.commentsObservedAt !== undefined &&
+      !isTimestamp(state.commentsObservedAt)) ||
+    (state.commentsChangedAt !== undefined &&
+      !isTimestamp(state.commentsChangedAt))
   ) {
     return null;
   }
@@ -317,6 +502,18 @@ export function parsePrWatchState(
   }
   if (state.title !== undefined && typeof state.title !== 'string') return null;
   if (state.headSha !== undefined && !isNonEmptyString(state.headSha)) {
+    return null;
+  }
+  if (
+    state.headRefName !== undefined &&
+    !isSafeText(state.headRefName, SESSION_PR_REF_NAME_MAX_LENGTH)
+  ) {
+    return null;
+  }
+  if (
+    state.baseRefName !== undefined &&
+    !isSafeText(state.baseRefName, SESSION_PR_REF_NAME_MAX_LENGTH)
+  ) {
     return null;
   }
   if (state.isDraft !== undefined && typeof state.isDraft !== 'boolean') {
@@ -372,10 +569,48 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.pendingChecks !== undefined &&
+    (!Array.isArray(state.pendingChecks) ||
+      state.pendingChecks.length > SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT ||
+      !state.pendingChecks.every((name) =>
+        isSafeText(name, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.pendingChecksTotal !== undefined &&
+    (typeof state.pendingChecksTotal !== 'number' ||
+      !Number.isInteger(state.pendingChecksTotal) ||
+      state.pendingChecksTotal <= 0 ||
+      state.pendingChecksTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.reviewDecision !== undefined &&
     state.reviewDecision !== 'approved' &&
     state.reviewDecision !== 'changes_requested' &&
     state.reviewDecision !== 'review_required'
+  ) {
+    return null;
+  }
+  if (
+    state.approvedBy !== undefined &&
+    (!Array.isArray(state.approvedBy) ||
+      state.approvedBy.length > SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT ||
+      !state.approvedBy.every((login) =>
+        isSafeText(login, SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.approvedByTotal !== undefined &&
+    (typeof state.approvedByTotal !== 'number' ||
+      !Number.isInteger(state.approvedByTotal) ||
+      state.approvedByTotal <= 0 ||
+      state.approvedByTotal > 10_000)
   ) {
     return null;
   }
@@ -428,6 +663,12 @@ export function parsePrWatchState(
       pending.push(entry);
     }
   }
+  let audit: PrWatchAuditState | undefined;
+  if (state.audit !== undefined) {
+    const parsedAudit = parsePrWatchAuditState(state.audit);
+    if (!parsedAudit) return null;
+    audit = parsedAudit;
+  }
   return {
     pr: {
       host: state.pr.host,
@@ -444,9 +685,18 @@ export function parsePrWatchState(
     ...(state.commentsObservedAt !== undefined
       ? { commentsObservedAt: state.commentsObservedAt }
       : {}),
+    ...(state.commentsChangedAt !== undefined
+      ? { commentsChangedAt: state.commentsChangedAt }
+      : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.headRefName !== undefined
+      ? { headRefName: state.headRefName }
+      : {}),
+    ...(state.baseRefName !== undefined
+      ? { baseRefName: state.baseRefName }
+      : {}),
     ...(state.isDraft !== undefined ? { isDraft: state.isDraft } : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(state.failingChecks !== undefined
@@ -455,8 +705,20 @@ export function parsePrWatchState(
     ...(state.failingChecksTotal !== undefined
       ? { failingChecksTotal: state.failingChecksTotal }
       : {}),
+    ...(state.pendingChecks !== undefined
+      ? { pendingChecks: [...state.pendingChecks] }
+      : {}),
+    ...(state.pendingChecksTotal !== undefined
+      ? { pendingChecksTotal: state.pendingChecksTotal }
+      : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
+      : {}),
+    ...(state.approvedBy !== undefined
+      ? { approvedBy: [...state.approvedBy] }
+      : {}),
+    ...(state.approvedByTotal !== undefined
+      ? { approvedByTotal: state.approvedByTotal }
       : {}),
     ...(state.mergeable !== undefined ? { mergeable: state.mergeable } : {}),
     ...(state.mergeableObserved !== undefined
@@ -482,6 +744,7 @@ export function parsePrWatchState(
       ? { delivered: [...state.delivered] }
       : {}),
     ...(pending !== undefined ? { pending } : {}),
+    ...(audit !== undefined ? { audit } : {}),
   };
 }
 
@@ -658,6 +921,7 @@ export async function writePrWatchState(
   }
   await ensureWatchDir(watchDir);
   const filePath = prWatchFilePath(watchDir, identity);
+  let preserveExistingAudit: PrWatchAuditState | undefined;
   try {
     const stats = await fsPromises.lstat(filePath);
     const uid = effectiveUid();
@@ -670,11 +934,33 @@ export async function writePrWatchState(
         { code: 'ENOTREG' },
       );
     }
+    // Preserve persisted audit state when a writer (e.g. observation refresh)
+    // omits the `audit` property entirely; an explicit `audit: undefined`
+    // property clears it.
+    if (!Object.hasOwn(state, 'audit')) {
+      const existing = await readPrWatchState(watchDir, identity);
+      if (existing.kind === 'error') {
+        const code = (existing.error as NodeJS.ErrnoException | undefined)
+          ?.code;
+        if (code !== 'EFBIG') {
+          throw existing.error;
+        }
+      } else if (
+        existing.kind === 'state' &&
+        existing.state.audit !== undefined
+      ) {
+        preserveExistingAudit = existing.state.audit;
+      }
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw error;
     }
   }
+  const toWrite: PrWatchState =
+    preserveExistingAudit !== undefined
+      ? { ...validated, audit: preserveExistingAudit }
+      : validated;
   const tempPath = path.join(
     watchDir,
     `.${path.basename(filePath)}.${randomUUID()}.tmp`,
@@ -686,7 +972,7 @@ export async function writePrWatchState(
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o600,
     );
-    const data = Buffer.from(JSON.stringify(validated, null, 2), 'utf-8');
+    const data = Buffer.from(JSON.stringify(toWrite, null, 2), 'utf-8');
     let offset = 0;
     while (offset < data.length) {
       const { bytesWritten } = await handle.write(
@@ -721,6 +1007,22 @@ export async function writePrWatchState(
     }
     throw error;
   }
+}
+
+export async function updatePrWatchAuditState(
+  watchDir: string,
+  identity: PrWatchIdentity,
+  audit: PrWatchAuditState | undefined,
+): Promise<boolean> {
+  const existing = await readPrWatchState(watchDir, identity);
+  if (existing.kind !== 'state') {
+    return false;
+  }
+  await writePrWatchState(watchDir, identity, {
+    ...existing.state,
+    audit,
+  });
+  return true;
 }
 
 export interface DeletePrWatchStateOptions {

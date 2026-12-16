@@ -26,6 +26,7 @@ import {
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -419,6 +420,7 @@ describe('Session', () => {
     it.each(['retry', 'continue'] as const)(
       'preserves the stripped prompt identity when resending through %s',
       async (mode) => {
+        pinLegacyLoop();
         const promptId = 'test-session-id########7';
         const orphan: Content = {
           role: 'user',
@@ -458,6 +460,7 @@ describe('Session', () => {
     );
 
     it('preserves the orphaned turn when a continuation send fails (no data loss)', async () => {
+      pinLegacyLoop();
       // An interrupted prompt: an orphaned user turn the model never answered.
       const promptId = 'test-session-id########7';
       const orphan: Content = {
@@ -540,6 +543,7 @@ describe('Session', () => {
     });
 
     it('keeps a fresh turn rewindable when it is cancelled before the send', async () => {
+      pinLegacyLoop();
       // A fresh turn's mark used to be delegated to the send
       // (llm-chat.ts markApiHistoryPrompt), so a cancellation arriving
       // before the send left the pushed history entry unmarked — the turn
@@ -601,6 +605,7 @@ describe('Session', () => {
     });
 
     it("keeps a continued turn's stripped identity when cancelled before the send", async () => {
+      pinLegacyLoop();
       // A retry/continuation reuses the identity of the entries it stripped.
       // The pre-send cancel path used to re-stamp that entry with the
       // transport id — the previous turn's mark — which duplicated an earlier
@@ -648,6 +653,7 @@ describe('Session', () => {
     });
 
     it('does not lend a live prompt id to a retry that stripped nothing', async () => {
+      pinLegacyLoop();
       // A retry whose history tail is a model entry strips nothing, so it has
       // no identity of its own to reuse. Lending the last live id would stamp
       // a second entry with the previous turn's mark, and the unique-match
@@ -690,6 +696,7 @@ describe('Session', () => {
     });
 
     it('does not re-lend an id that is still live after a retry strips only a continuation', async () => {
+      pinLegacyLoop();
       // A fresh turn cancelled between tool laps pushes a continuation
       // stamped with the turn's own id. A retry then strips that trailing
       // continuation only: the prompt entry carrying the same id survives,
@@ -733,6 +740,7 @@ describe('Session', () => {
     });
 
     it('re-lends the newest stripped id when a retry strips two orphans', async () => {
+      pinLegacyLoop();
       // Two turns cancelled before their send leave an orphan run that the
       // strip hands back in history order, so the first dead id belongs to an
       // older turn. The recorder keys the retried turn by its newest id;
@@ -771,6 +779,7 @@ describe('Session', () => {
     });
 
     it('associates a recording-disabled fresh prompt with its admitted daemon identity', async () => {
+      pinLegacyLoop();
       vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(undefined);
       const snapshots: core.FileHistorySnapshot[] = [];
       vi.mocked(mockFileHistoryService.getSnapshots).mockImplementation(
@@ -1207,6 +1216,7 @@ describe('Session', () => {
       const sent = firstSentMessage();
       expect(sent[0]?.functionResponse?.id).toBe('call-auq');
       expect(sent[0]?.functionResponse?.name).toBe('ask_user_question');
+      expect(mockChatRecordingService.recordTurnStarted).not.toHaveBeenCalled();
     });
 
     it('on the shared loop, asks with its own executor and sends the answer as a Retry', async () => {
@@ -1593,9 +1603,7 @@ describe('Session', () => {
             name,
             args: auqArgs,
           }));
-          mockConfig.isUnifiedAgentLoopEnabled = vi
-            .fn()
-            .mockReturnValue(unified);
+          if (!unified) pinLegacyLoop();
           mockConfig.isEventBusAgentLoopEnabled = vi
             .fn()
             .mockReturnValue(eventBus);
@@ -1770,7 +1778,7 @@ describe('Session', () => {
           cancellation: 'stop' | 'escalate' | undefined = undefined,
         ) => {
           const admission = new AbortController();
-          mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
+          pinLegacyLoop();
           const functionCalls = Array.from(
             { length: questionCount },
             (_, i) => ({
@@ -1940,6 +1948,7 @@ describe('Session', () => {
     });
 
     it('carries a pending worktree notice on the post-answer model message', async () => {
+      pinLegacyLoop();
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -2032,6 +2041,7 @@ describe('Session', () => {
     });
 
     it('does not take the active-todo reminder on the restore turn', async () => {
+      pinLegacyLoop();
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -2320,6 +2330,7 @@ describe('Session', () => {
     });
 
     it('carries a pending recovered-agents notice on the post-answer message', async () => {
+      pinLegacyLoop();
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -2498,6 +2509,7 @@ describe('Session', () => {
     it.each([undefined, ApprovalMode.YOLO])(
       'consumes a missing or stale DAC policy (%s) as a tool error and keeps Plan',
       async (expectedPlanExecutionMode) => {
+        pinLegacyLoop();
         vi.mocked(mockClient.requestPermission).mockImplementationOnce(
           async () => {
             policy = ApprovalMode.AUTO_EDIT;
@@ -3091,6 +3103,7 @@ describe('Session', () => {
     }
 
     it('sends the active style reminder with every ACP prompt', async () => {
+      pinLegacyLoop();
       armStyle('Concise');
 
       await session.prompt({

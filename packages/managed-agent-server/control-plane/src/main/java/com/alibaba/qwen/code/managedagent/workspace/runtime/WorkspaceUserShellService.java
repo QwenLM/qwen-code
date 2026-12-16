@@ -39,22 +39,32 @@ public final class WorkspaceUserShellService {
     private final RuntimeBrokerOperations broker;
     private final WorkspaceTerminalRelayService terminal;
     private final ObjectMapper json;
-    private final HttpClient http = HttpClient.newBuilder()
-            // A cleartext HTTP/2 upgrade would enter the worker's WebSocket handler.
-            .version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(Duration.ofSeconds(5)).build();
+    private final HttpClient http;
 
     public WorkspaceUserShellService(ManagedAgentService sessions, RuntimeBrokerOperations broker,
             WorkspaceTerminalRelayService terminal, ObjectMapper json) {
+        this(sessions, broker, terminal, json, defaultHttpClient());
+    }
+
+    public WorkspaceUserShellService(ManagedAgentService sessions, RuntimeBrokerOperations broker,
+            WorkspaceTerminalRelayService terminal, ObjectMapper json, HttpClient http) {
         this.sessions = sessions;
         this.broker = broker;
         this.terminal = terminal;
         this.json = json;
+        this.http = http == null ? defaultHttpClient() : http;
+    }
+
+    private static HttpClient defaultHttpClient() {
+        return HttpClient.newBuilder()
+                // A cleartext HTTP/2 upgrade would enter the worker's WebSocket handler.
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(5)).build();
     }
 
     public UserShellCommandResult execute(String tenantId, String actorId,
             String sessionId, String command) {
-        RuntimeBindingRecord admitted = terminal.admit(tenantId, actorId, sessionId);
+        RuntimeBindingRecord admitted = terminal.admitUserShell(tenantId, actorId, sessionId);
         if (command == null || command.isBlank() || command.length() > 8192 || command.indexOf(0) >= 0) {
             throw new ManagedAgentException(400, "invalid_input", "Enter one non-empty shell command.");
         }
@@ -75,7 +85,7 @@ public final class WorkspaceUserShellService {
         boolean recorded = false;
         try {
             String cwd = sessions.requireIdleForUserShell(tenantId, sessionId, executionId);
-            RuntimeBindingRecord current = terminal.admit(tenantId, actorId, sessionId);
+            RuntimeBindingRecord current = terminal.admitUserShell(tenantId, actorId, sessionId);
             if (!sameBinding(admitted, current) || !hold.getBindingId().equals(current.getBindingId())
                     || hold.getRuntimeGeneration() != current.getGeneration()) {
                 throw unavailable("The Session runtime changed before shell execution.");

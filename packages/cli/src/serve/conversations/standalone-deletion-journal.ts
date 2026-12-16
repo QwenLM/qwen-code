@@ -14,7 +14,7 @@ import {
   getConversationDirectoryName,
   isSameConversationPath,
   type ConversationRootIdentity,
-} from '../../utils/conversation-directory-identity.js';
+} from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 
 const JOURNAL_DIRECTORY = 'deletions';
 const MAX_RECORD_BYTES = 8 * 1024;

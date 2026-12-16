@@ -79,6 +79,37 @@ function types(transitions: Array<{ type: string }>): string[] {
   return transitions.map((t) => t.type);
 }
 
+describe('pending check snapshots', () => {
+  const previous: PrWatchState = {
+    pr: identity,
+    observedAt: T0,
+    headSha: 'a'.repeat(40),
+    checks: 'pending',
+    pendingChecks: ['CI / queued'],
+    pendingChecksTotal: 3,
+  };
+
+  it('clears pending fields only for an authoritative non-pending observation', () => {
+    const cleared = detectPrTransitions(
+      identity,
+      previous,
+      obs({ checks: 'none', pendingChecks: [] }),
+      T1,
+    );
+    expect(cleared.state.pendingChecks).toBeUndefined();
+    expect(cleared.state.pendingChecksTotal).toBeUndefined();
+
+    const unnamedPending = detectPrTransitions(
+      identity,
+      previous,
+      obs({ checks: 'pending', pendingChecks: [], pendingChecksTotal: 3 }),
+      T1,
+    );
+    expect(unnamedPending.state.pendingChecks).toBeUndefined();
+    expect(unnamedPending.state.pendingChecksTotal).toBe(3);
+  });
+});
+
 describe('detectPrTransitions language', () => {
   const previous: PrWatchState = {
     pr: identity,
@@ -772,6 +803,7 @@ function okResult(
       state: 'open',
       checks: 'passing',
       failingChecks: [],
+      pendingChecks: [],
       ...overrides,
     },
   };
@@ -962,6 +994,61 @@ describe('observeWorkspacePrBindings', () => {
     if (recovered.kind === 'state') {
       expect(recovered.state.failingChecks).toBeUndefined();
       expect(recovered.state.failingChecksTotal).toBeUndefined();
+    }
+  });
+
+  it('persists pending details beside failing checks and clears both on recovery', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, {
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        pendingChecks: [
+          'CI / queued\u0007',
+          'CI / lint\nline2',
+          'CI / build\u0085\u202eevil\u2066\u200b\ufeff',
+          'CI / e2e',
+          'CI / types',
+          'CI / extra-6',
+          'CI / extra-7',
+          'CI / extra-8',
+        ],
+      }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    const mixed = await readPrWatchState(dir, id);
+    expect(mixed.kind).toBe('state');
+    if (mixed.kind === 'state') {
+      expect(mixed.state.checks).toBe('failing');
+      expect(mixed.state.failingChecks).toEqual(['CI / unit']);
+      expect(mixed.state.pendingChecks).toEqual([
+        'CI / queued',
+        'CI / lintline2',
+        'CI / buildevil',
+        'CI / e2e',
+        'CI / types',
+      ]);
+      expect(mixed.state.pendingChecksTotal).toBe(8);
+    }
+
+    view.mockImplementation(async (url: string) =>
+      okResult(url, {
+        checks: 'passing',
+        failingChecks: [],
+        pendingChecks: [],
+      }),
+    );
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T2) }),
+    );
+    const recovered = await readPrWatchState(dir, id);
+    expect(recovered.kind).toBe('state');
+    if (recovered.kind === 'state') {
+      expect(recovered.state.failingChecks).toBeUndefined();
+      expect(recovered.state.failingChecksTotal).toBeUndefined();
+      expect(recovered.state.pendingChecks).toBeUndefined();
+      expect(recovered.state.pendingChecksTotal).toBeUndefined();
     }
   });
 

@@ -18,7 +18,6 @@ import { ICON } from '../constants.js';
 import {
   getDialogSettingKeys,
   setPendingSettingValue,
-  getDisplayValue,
   saveModifiedSettings,
   getSettingDefinition,
   isDefaultValue,
@@ -31,6 +30,7 @@ import {
   nextBooleanSettingValue,
   validateSettingValue,
 } from '../../config/settingsUtils.js';
+import { getDisplayValue } from '../utils/settings-display-value.js';
 import {
   isAutoLanguage,
   writeOutputLanguageAndRegisterPath,

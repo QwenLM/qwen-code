@@ -25,6 +25,7 @@ const observed = vi.hoisted(() => ({
   hideRows: false,
 }));
 vi.mock('../daemon/session/DaemonSessionProvider', () => ({
+  useDaemonConnection: () => ({ sessionId: 'session' }),
   useDaemonHistoryNavigationStore: () => observed.store,
   useOptionalDaemonHistoryNavigationStore: () => observed.store,
 }));

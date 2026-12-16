@@ -22,6 +22,7 @@ import { t } from '../../i18n/index.js';
 interface InstallArgs {
   path: string;
   scope?: string;
+  localOnly?: boolean;
 }
 
 function saveLinkScope(manager: ExtensionManager, name: string): void {
@@ -53,7 +54,12 @@ export async function handleLink(args: InstallArgs) {
       workspaceDir,
       undefined,
       isWorkspaceScope
-        ? { scope: 'workspace', workspacePath: workspaceDir, versioned: true }
+        ? {
+            scope: 'workspace',
+            workspacePath: workspaceDir,
+            versioned: true,
+            declarationOwned: !args.localOnly,
+          }
         : { scope: 'user' },
     );
     if (!extension) {
@@ -104,11 +110,19 @@ export const linkCommand: CommandModule = {
         type: 'string',
         choices: ['user', 'project', 'workspace'],
       })
+      .option('local-only', {
+        describe: t(
+          'Keep a workspace-scoped link host-local in state.json instead of writing .qwen/extensions.json.',
+        ),
+        type: 'boolean',
+        default: false,
+      })
       .check((_) => true),
   handler: async (argv) => {
     await handleLink({
       path: argv['path'] as string,
       scope: argv['scope'] as string | undefined,
+      localOnly: argv['local-only'] as boolean | undefined,
     });
   },
 };

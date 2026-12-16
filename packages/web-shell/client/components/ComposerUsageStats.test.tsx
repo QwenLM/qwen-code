@@ -495,4 +495,121 @@ describe('ComposerUsageStats', () => {
     expect(container.textContent).not.toContain('turn');
     expect(container.querySelector('button')?.getAttribute('title')).toBeNull();
   });
+
+  it('suppresses cache hit when a per-model bucket marks cacheHitUnknown (partial coverage)', async () => {
+    const { container } = render({
+      loadStats: vi.fn(async () => ({
+        sessionId: 's-1',
+        promptCount: 0,
+        models: {
+          known: {
+            api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 1_000 },
+            tokens: {
+              prompt: 100_000,
+              candidates: 10_000,
+              total: 110_000,
+              cached: 40_000,
+              thoughts: 0,
+            },
+          },
+          unknown: {
+            cacheHitUnknown: true,
+            api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 1_000 },
+            tokens: {
+              prompt: 100_000,
+              candidates: 5_000,
+              total: 105_000,
+              cached: 0,
+              thoughts: 0,
+            },
+          },
+        },
+      })),
+    });
+    await flush();
+    expect(container.textContent).toContain('215K tok');
+    expect(container.textContent).not.toContain('cache hit');
+    expect(container.querySelector('button')?.getAttribute('title')).toBeNull();
+  });
+
+  it('tracks the active model recent main requests, excludes background agents, and localizes the speed tooltip', async () => {
+    const base = stats();
+    const multiModel = stats({
+      models: {
+        'qwen4-max': {
+          ...base.models['qwen-plus'],
+          timingSamples: [
+            {
+              // Strictly newer than the active model, so dropping currentModel
+              // scoping would fall back to this 50 tok/s bucket.
+              at: 5_000,
+              ttftMs: 1_000,
+              generationMs: 1_000,
+              outputTokens: 100,
+            },
+          ],
+        },
+        'deepseek-flash': {
+          ...base.models['qwen-max'],
+          timingSamples: [
+            { at: 2_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+            { at: 3_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+            {
+              at: 4_000,
+              ttftMs: 20_000,
+              generationMs: 5_000,
+              outputTokens: 50,
+              source: 'managed-auto-memory-extractor',
+            },
+          ],
+        },
+      },
+    });
+    const { container, update } = render(
+      {
+        loadStats: vi.fn(async () => multiModel),
+        currentModel: 'deepseek-flash(anthropic)',
+      },
+      'zh-CN',
+    );
+    await flush();
+    const button = container.querySelector('button')!;
+    expect(button.textContent).toContain('200 tok/s');
+    const title = button.getAttribute('title')!;
+    expect(title).toContain(
+      'deepseek-flash · 最近 2 次主对话有效速度（含首 token）：200 tok/s',
+    );
+    expect(title).toContain('纯生成 400 tok/s');
+    expect(title).toContain('会话均值 26 tok/s');
+
+    // Switching currentModel immediately updates the headline reading without waiting for new stats.
+    update({ currentModel: 'qwen4-max' });
+    expect(button.textContent).toContain('50 tok/s');
+    expect(button.getAttribute('title')).toContain(
+      'qwen4-max · 最近 1 次主对话有效速度',
+    );
+  });
+
+  it('keeps the speed tooltip while omitting unknown cache details when cacheHitUnknown is set', async () => {
+    const base = stats();
+    const { container } = render({
+      loadStats: vi.fn(async () => ({
+        ...stats({ promptCount: 0 }),
+        cacheHitUnknown: true,
+        models: {
+          'qwen-plus': {
+            ...base.models['qwen-plus'],
+            timingSamples: [
+              { at: 1_000, ttftMs: 500, generationMs: 500, outputTokens: 120 },
+            ],
+          },
+        },
+      })),
+      currentModel: 'qwen-plus',
+    });
+    await flush();
+    const title = container.querySelector('button')?.getAttribute('title');
+    expect(title).toContain('qwen-plus · Recent 1 main request');
+    expect(title).not.toContain('cache 0');
+  });
 });

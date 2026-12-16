@@ -18,12 +18,25 @@ export interface CleanupResult {
   bytesFreed: number;
   dirsRemoved: number;
   errors: number;
+  /**
+   * False when the root temp directory or any project subtree could not be
+   * enumerated (non-ENOENT). Deletion failures inside a readable subtree only
+   * raise `errors`, so a caller must check both to certify a full sweep.
+   */
+  completed?: boolean;
+}
+
+export interface CleanupOldToolResultsOptions {
+  /** When true, count removable files, bytes, and directories without deleting them. */
+  dryRun?: boolean;
 }
 
 export async function cleanupOldToolResults(
   globalTempDir: string,
   maxAgeMs: number,
+  options: CleanupOldToolResultsOptions = {},
 ): Promise<CleanupResult> {
+  const dryRun = options.dryRun === true;
   const result: CleanupResult = {
     filesDeleted: 0,
     bytesFreed: 0,
@@ -40,6 +53,10 @@ export async function cleanupOldToolResults(
   try {
     projectDirs = await fs.readdir(resolvedTempDir);
   } catch (error) {
+    if (getErrnoCode(error) !== 'ENOENT') {
+      result.errors++;
+      result.completed = false;
+    }
     debugLogger.debug(`Cannot read globalTempDir ${resolvedTempDir}:`, error);
     return result;
   }
@@ -49,6 +66,7 @@ export async function cleanupOldToolResults(
 
   for (const projectHash of projectDirs) {
     const projectDir = path.join(resolvedTempDir, projectHash);
+    const wouldRemove = dryRun ? new Set<string>() : undefined;
 
     let projectStat;
     try {
@@ -83,21 +101,41 @@ export async function cleanupOldToolResults(
       now - toolResultsStat.mtimeMs >= maxAgeMs;
 
     if (toolResultsIsRealDir) {
-      await cleanupDirectory(toolResultsDir, now, maxAgeMs, result);
+      await cleanupDirectory(
+        toolResultsDir,
+        now,
+        maxAgeMs,
+        result,
+        dryRun,
+        wouldRemove,
+      );
     }
-    await cleanupLegacyOutputFiles(projectDir, now, maxAgeMs, result);
+    await cleanupLegacyOutputFiles(
+      projectDir,
+      now,
+      maxAgeMs,
+      result,
+      dryRun,
+      wouldRemove,
+    );
 
     if (!PROJECT_TEMP_HASH_RE.test(projectHash)) {
       continue;
     }
 
     if (toolResultsIsRealDir && toolResultsWasOld) {
-      await tryRemoveEmptyDir(
-        resolvedTempDir,
-        realTempDir,
-        toolResultsDir,
-        result,
-      );
+      if (
+        await tryRemoveEmptyDir(
+          resolvedTempDir,
+          realTempDir,
+          toolResultsDir,
+          result,
+          dryRun,
+          wouldRemove,
+        )
+      ) {
+        wouldRemove?.add(toolResultsDir);
+      }
     }
 
     if (projectDirWasOld) {
@@ -107,6 +145,8 @@ export async function cleanupOldToolResults(
           realTempDir,
           projectDir,
           result,
+          dryRun,
+          wouldRemove,
         )
       ) {
         result.dirsRemoved++;
@@ -116,7 +156,9 @@ export async function cleanupOldToolResults(
 
   if (result.filesDeleted > 0 || result.dirsRemoved > 0) {
     debugLogger.debug(
-      `Cleaned up ${result.filesDeleted} tool result files (${result.bytesFreed} bytes freed) and ${result.dirsRemoved} empty temp directories`,
+      dryRun
+        ? `Would clean up ${result.filesDeleted} tool result files (${result.bytesFreed} bytes reclaimable) and ${result.dirsRemoved} empty temp directories`
+        : `Cleaned up ${result.filesDeleted} tool result files (${result.bytesFreed} bytes freed) and ${result.dirsRemoved} empty temp directories`,
     );
   }
   if (result.errors > 0) {
@@ -131,6 +173,8 @@ async function tryRemoveEmptyDir(
   realManagedRoot: string | undefined,
   dir: string,
   result: CleanupResult,
+  dryRun: boolean,
+  wouldRemove?: Set<string>,
 ): Promise<boolean> {
   const check = await verifyNoSymlinkAncestors(
     managedRoot,
@@ -143,6 +187,23 @@ async function tryRemoveEmptyDir(
   if (check === 'error') {
     result.errors++;
     return false;
+  }
+
+  if (dryRun) {
+    try {
+      const entries = await fs.readdir(dir);
+      return entries.every(
+        (entry) => wouldRemove?.has(path.join(dir, entry)) === true,
+      );
+    } catch (error) {
+      const code = getErrnoCode(error);
+      if (code === 'ENOENT' || code === 'EBUSY') {
+        return false;
+      }
+      debugLogger.debug(`Failed to inspect empty directory ${dir}:`, error);
+      result.errors++;
+      return false;
+    }
   }
 
   try {
@@ -169,17 +230,32 @@ async function cleanupDirectory(
   now: number,
   maxAgeMs: number,
   result: CleanupResult,
+  dryRun: boolean,
+  wouldRemove?: Set<string>,
 ): Promise<void> {
   let entries: string[];
   try {
     entries = await fs.readdir(dir);
   } catch (error) {
+    // A vanished directory is ordinary; anything else means this subtree was
+    // never enumerated, so the sweep must not be certified as complete.
+    if (getErrnoCode(error) !== 'ENOENT') {
+      result.errors++;
+      result.completed = false;
+    }
     debugLogger.debug(`Cannot read directory ${dir}:`, error);
     return;
   }
 
   for (const entry of entries) {
-    await tryDeleteIfOld(path.join(dir, entry), now, maxAgeMs, result);
+    await tryDeleteIfOld(
+      path.join(dir, entry),
+      now,
+      maxAgeMs,
+      result,
+      dryRun,
+      wouldRemove,
+    );
   }
 }
 
@@ -188,18 +264,33 @@ async function cleanupLegacyOutputFiles(
   now: number,
   maxAgeMs: number,
   result: CleanupResult,
+  dryRun: boolean,
+  wouldRemove?: Set<string>,
 ): Promise<void> {
   let entries: string[];
   try {
     entries = await fs.readdir(dir);
   } catch (error) {
+    // A vanished directory is ordinary; anything else means this subtree was
+    // never enumerated, so the sweep must not be certified as complete.
+    if (getErrnoCode(error) !== 'ENOENT') {
+      result.errors++;
+      result.completed = false;
+    }
     debugLogger.debug(`Cannot read directory ${dir}:`, error);
     return;
   }
 
   for (const entry of entries) {
     if (!entry.endsWith('.output')) continue;
-    await tryDeleteIfOld(path.join(dir, entry), now, maxAgeMs, result);
+    await tryDeleteIfOld(
+      path.join(dir, entry),
+      now,
+      maxAgeMs,
+      result,
+      dryRun,
+      wouldRemove,
+    );
   }
 }
 
@@ -208,13 +299,19 @@ async function tryDeleteIfOld(
   now: number,
   maxAgeMs: number,
   result: CleanupResult,
+  dryRun: boolean,
+  wouldRemove?: Set<string>,
 ): Promise<void> {
   try {
     const stat = await fs.lstat(filePath);
     if (!stat.isFile()) return;
     if (now - stat.mtimeMs < maxAgeMs) return;
 
-    await fs.unlink(filePath);
+    if (dryRun) {
+      wouldRemove?.add(filePath);
+    } else {
+      await fs.unlink(filePath);
+    }
     result.filesDeleted++;
     result.bytesFreed += stat.size;
   } catch (error) {

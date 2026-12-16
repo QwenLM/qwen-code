@@ -7,10 +7,10 @@
 import {
   ApprovalMode,
   APPROVAL_MODES,
-  createDebugLogger,
-  ModelsConfig,
-  tokenLimit,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { tokenLimit } from '@qwen-code/qwen-code-core/core/tokenLimits.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   captureReasoningSnapshot,
   resolveReasoningForModel,
@@ -27,9 +27,12 @@ import type {
   ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
-import type { LoadedSettings, Settings } from '../config/settings.js';
+import type {
+  LoadedSettings,
+  Settings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getModelPreferenceKey,
   type ModelPreference,
@@ -42,20 +45,20 @@ import {
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
-} from '../utils/modelConfigUtils.js';
-import type { CliGenerationConfigInputs } from '../utils/modelConfigUtils.js';
+} from '@qwen-code/serve/support/utils/modelConfigUtils.js';
+import type { CliGenerationConfigInputs } from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
   getCurrentAcpModelId,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
-} from '../utils/acpModelUtils.js';
-import { publicAuxModelSelectorValue } from '../utils/aux-model-selector.js';
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import { publicAuxModelSelectorValue } from '@qwen-code/serve/support/utils/aux-model-selector.js';
 import {
   buildModelReasoningRoutePreview,
   getGptReasoningOverrideState,
-} from '../acp-integration/model-configuration.js';
+} from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { snapshotProcessEnv } from './env-snapshot.js';
 import { getModelConfigurationKey } from './model-configuration.js';
 
@@ -70,6 +73,7 @@ export interface WorkspaceProvidersStatusProviderOptions {
   argv?: Partial<CliGenerationConfigInputs['argv']>;
   env?: Record<string, string | undefined>;
   workspaceTrusted?: boolean;
+  workspaceModelPreferences?: boolean;
 }
 
 export function createWorkspaceProvidersStatusProvider(
@@ -82,6 +86,8 @@ export function createWorkspaceProvidersStatusProvider(
 export interface WorkspacePreferenceModel {
   key: string;
   modelId: string;
+  providerModelId?: string;
+  registryRouteKey?: string;
   authType: string;
   name: string;
   provider?: string;
@@ -110,7 +116,7 @@ export function listWorkspacePreferenceModels(
     false,
     { env },
     loaded,
-    (generation, name, isCurrent, opaqueRoute) => {
+    (generation, name, isCurrent, providerModelId, registryRouteKey) => {
       const enforcedAuth = loaded.merged.security?.auth?.enforcedType;
       if (
         !generation.authType ||
@@ -132,7 +138,7 @@ export function listWorkspacePreferenceModels(
           generation,
           capabilities,
           fallback,
-          opaqueRoute,
+          providerModelId?.startsWith(ACP_ROUTE_ID_PREFIX) ?? false,
           preference,
         )?.[0];
       const option = preview();
@@ -168,13 +174,17 @@ export function listWorkspacePreferenceModels(
         Number.isSafeInteger(generation.contextWindowSize) &&
         generation.contextWindowSize > 0
           ? generation.contextWindowSize
-          : tokenLimit(generation.model, 'input');
+          : tokenLimit(generation.model, 'input', {
+              baseUrl: generation.baseUrl,
+            });
       const provider = URL.canParse(generation.baseUrl ?? '')
         ? new URL(generation.baseUrl!).host
         : undefined;
       models.set(key, {
         key,
         modelId: generation.model,
+        ...(providerModelId ? { providerModelId } : {}),
+        ...(registryRouteKey ? { registryRouteKey } : {}),
         authType: generation.authType,
         name,
         ...(provider ? { provider } : {}),
@@ -242,7 +252,8 @@ function buildWorkspaceProvidersStatus(
     generation: ContentGeneratorConfig,
     name: string,
     isCurrent: boolean,
-    opaqueRoute: boolean,
+    providerModelId?: string,
+    registryRouteKey?: string,
   ) => void,
 ): ServeWorkspaceProvidersStatus {
   try {
@@ -255,15 +266,21 @@ function buildWorkspaceProvidersStatus(
               skipLoadEnvironment: true,
               skipWorkspaceSettings: options.workspaceTrusted === false,
               workspaceTrusted: options.workspaceTrusted,
+              preserveInvalidWorkspaceSettings: true,
             }
           : {
               consumeCorruptionEnvVars: true,
               skipLoadEnvironment: options.workspaceTrusted === false,
               skipWorkspaceSettings: options.workspaceTrusted === false,
               workspaceTrusted: options.workspaceTrusted,
+              preserveInvalidWorkspaceSettings: true,
             },
       );
     const settings = loaded.merged;
+    const preferences =
+      loaded.isTrusted && options.workspaceModelPreferences !== false
+        ? settings.model?.preferences
+        : undefined;
     const env = options.env ?? snapshotProcessEnv();
     const selectedAuthType =
       settings.security?.auth?.selectedType ?? getAuthTypeFromEnv(env);
@@ -381,32 +398,52 @@ function buildWorkspaceProvidersStatus(
         reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
       };
       const opaqueRoute = modelId.startsWith(ACP_ROUTE_ID_PREFIX);
+      // The defaults catalog keys each route by this endpoint, so provider
+      // rows must resolve it the same way to carry a matching preferenceKey.
+      const preferenceBaseUrl = model.visionOnly
+        ? undefined
+        : (model.registryBaseUrl ??
+          resolveModelConfig({
+            authType: model.authType,
+            cli: { baseUrl: argv.openaiBaseUrl },
+            settings: { baseUrl: settings.security?.auth?.baseUrl },
+            env,
+          }).config.baseUrl ??
+          (collectPreferenceModel
+            ? generation.baseUrl
+            : modelsConfig.getResolvedModel(model.authType, model.id, null)
+                ?.baseUrl));
+      const registryRouteKey = model.visionOnly
+        ? undefined
+        : getModelPreferenceKey(authType, model.id, model.registryBaseUrl);
       if (collectPreferenceModel) {
         if (!model.visionOnly) {
-          const baseUrl =
-            model.registryBaseUrl ??
-            resolveModelConfig({
-              authType: model.authType,
-              cli: { baseUrl: argv.openaiBaseUrl },
-              settings: { baseUrl: settings.security?.auth?.baseUrl },
-              env,
-            }).config.baseUrl ??
-            generation.baseUrl;
           collectPreferenceModel(
-            { ...generation, baseUrl },
+            { ...generation, baseUrl: preferenceBaseUrl },
             model.label,
             isCurrent,
-            opaqueRoute,
+            modelId,
+            registryRouteKey,
           );
         }
         continue;
       }
+      const preferenceKey = model.visionOnly
+        ? undefined
+        : getModelPreferenceKey(authType, model.id, preferenceBaseUrl);
+      const preference = preferenceKey
+        ? preferences?.[preferenceKey]
+        : undefined;
+      const endpointHost =
+        preferenceBaseUrl && URL.canParse(preferenceBaseUrl)
+          ? new URL(preferenceBaseUrl).host
+          : undefined;
       const configOptions = buildModelReasoningRoutePreview(
         generation,
         resolveReasoningForModel(undefined, generation),
         settings.model?.reasoningEffort,
         opaqueRoute,
-        undefined,
+        preference?.reasoning,
         model.thinkingStrength,
       );
       const configurationKey = getModelConfigurationKey(
@@ -417,6 +454,9 @@ function buildWorkspaceProvidersStatus(
       );
       const providerModel: ServeWorkspaceProviderModel = {
         ...(configurationKey ? { configurationKey } : {}),
+        ...(preferenceKey ? { preferenceKey } : {}),
+        ...(registryRouteKey ? { registryRouteKey } : {}),
+        ...(endpointHost ? { endpointHost } : {}),
         modelId,
         baseModelId: parseAcpBaseModelId(effectiveModelId),
         name: model.label,
@@ -428,7 +468,9 @@ function buildWorkspaceProvidersStatus(
         contextLimit:
           model.contextWindowSize !== undefined && model.contextWindowSize > 0
             ? model.contextWindowSize
-            : tokenLimit(effectiveModelId),
+            : tokenLimit(effectiveModelId, 'input', {
+                baseUrl: model.baseUrl,
+              }),
         ...(model.modalities !== undefined
           ? { modalities: model.modalities }
           : {}),
@@ -460,7 +502,6 @@ function buildWorkspaceProvidersStatus(
         },
         currentModelId,
         true,
-        false,
       );
     }
 

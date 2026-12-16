@@ -388,7 +388,9 @@ public class SurfaceAdmissionAcceptanceTest {
         switch (entry.ruleClass()) {
             case ACP_ACTOR -> {
                 expect(entry, null, 401, "actor_required");
-                if (entry != SurfaceRegistry.PUBLIC_ACP_POST) {
+                if (entry == SurfaceRegistry.WEBSHELL_ACP_TICKET) {
+                    expect(entry, READER, 200, null);
+                } else if (entry != SurfaceRegistry.PUBLIC_ACP_POST) {
                     expect(entry, READER, 404, "acp_connection_not_found");
                 }
             }
@@ -427,6 +429,21 @@ public class SurfaceAdmissionAcceptanceTest {
             case PERSONAL_MEMORY -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 503, "memory_disabled");
+            }
+            case PERSONAL_INSTRUCTIONS -> {
+                expect(entry, null, 401, "actor_required");
+                expectAdmitted(entry, STRANGER);
+            }
+            case WORKSPACE_INSTRUCTIONS_READER -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "workspace_not_found");
+                expectAdmitted(entry, READER);
+            }
+            case WORKSPACE_INSTRUCTIONS_OPERATOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "workspace_not_found");
+                expect(entry, READER, 403, "workspace_forbidden");
+                expectAdmitted(entry, OPERATOR);
             }
             case SESSION_WORKTREE -> {
                 expect(entry, null, 401, "actor_required");
@@ -1688,7 +1705,8 @@ public class SurfaceAdmissionAcceptanceTest {
                     STORE_RECOVERY_BLOCK, STORE_EVENT_INGEST, STORE_TRANSACTION_COMMIT,
                     STORE_RESTORE, STORE_TOOL_RESULT_PUBLISH,
                     STORE_TRANSACTION_LIST, STORE_RESOURCE_GET, STORE_SNAPSHOT_PUBLISH,
-                    STORE_SNAPSHOT_GET, STORE_SNAPSHOT_PAGES, PUB_FINISHED,
+                    STORE_SNAPSHOT_GET, STORE_SNAPSHOT_PAGES, STORE_RECOVERY_IMAGE_PUBLISH,
+                    STORE_RECOVERY_IMAGE_GET, PUB_FINISHED,
                     PUB_ADMISSION_PREPARE, PUB_RECEIPT_VERIFY,
                     PUB_RANGE -> 403;
             case PUB_OPERATION_GET -> 404;
@@ -1845,6 +1863,7 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("artifactId", artifactId);
         variables.put("resourceId", "resource-0000000000000000");
         variables.put("snapshotId", "snapshot-probe");
+        variables.put("imageId", "image-probe");
         variables.put("publicationId", "publication-0000000000000000");
         variables.put("streamId", "stdout");
         variables.put("kind", "stdout.raw");
@@ -1919,7 +1938,8 @@ public class SurfaceAdmissionAcceptanceTest {
             default -> post(path);
         };
         request.header(TenantContextFilter.HEADER, headerTenant);
-        if (entry.capabilities().contains(Capability.MANAGED_ACP)) {
+        if (entry.capabilities().contains(Capability.MANAGED_ACP)
+                && entry != SurfaceRegistry.WEBSHELL_ACP_TICKET) {
             request.header("Acp-Connection-Id", "probe-connection");
         }
         if (entry == SurfaceRegistry.PUBLIC_EXTENSION_SOURCE_LOOKUP) {
@@ -1981,7 +2001,8 @@ public class SurfaceAdmissionAcceptanceTest {
         Capability capability = entry.capabilities().iterator().next();
         boolean publicSurface = entry.surface() == Surface.PUBLIC;
         return switch (capability) {
-            case MANAGED_ACP -> "{\"jsonrpc\":\"2.0\",\"method\":\"session/new\",\"id\":1}";
+            case MANAGED_ACP -> entry == SurfaceRegistry.WEBSHELL_ACP_TICKET
+                    ? "{}" : "{\"jsonrpc\":\"2.0\",\"method\":\"session/new\",\"id\":1}";
             case SIDE_QUERY_CREATE -> publicSurface ? "{\"kind\":\"btw\",\"question\":\"probe\"}"
                     : "{\"sessionId\":\"" + session + "\",\"kind\":\"btw\",\"question\":\"probe\",\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT -> "{\"sessionId\":\"" + session + "\"}";
@@ -2007,11 +2028,20 @@ public class SurfaceAdmissionAcceptanceTest {
                         : path.endsWith("/resources/read") ? ",\"resourceId\":\"missing\"" : "") + "}";
             }
             case MEMORY_STORE_CREATE, MEMORY_STORE_LIST -> "{}";
+            case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
+                    "{\"text\":\"probe\"}";
+            case WORKSPACE_INSTRUCTIONS_SYNC -> "{\"instructionFiles\":[]}";
             case STORE_MEMORY_QUERY -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"operation\":\"binding\"}";
             case SESSION_WORKTREE -> "{\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"worktreeId\":\"worktree-probe\",\"idempotencyKey\":\"cleanup-probe\"}";
             case STORE_SNAPSHOT_PUBLISH -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","
                     + "\"writerGeneration\":1,\"snapshotId\":\"snapshot-probe\",\"expectedJournalRevision\":1,"
                     + "\"expectedCommittedSequence\":0}";
+            case STORE_RECOVERY_IMAGE_PUBLISH -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","
+                    + "\"writerGeneration\":1,\"imageId\":\"image-probe\",\"expectedJournalRevision\":1,"
+                    + "\"expectedCommittedSequence\":0,\"expectedLastCommitDigest\":\"" + digest() + "\","
+                    + "\"expectedActivationEpoch\":0,\"format\":\"qwen-managed-recovery-image\","
+                    + "\"schemaVersion\":1,\"byteLength\":1,\"sha256\":\"" + digest() + "\","
+                    + "\"bytesBase64\":\"eA==\"}";
             case STORE_USER_MESSAGE_CLAIM -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"promptId\":\"prompt-probe\",\"initialOnly\":false}";
             case EXTENSION_CONFIG_GET -> entry.template().endsWith("/operations/lookup")
                     ? (publicSurface ? "{" : "{\"sessionId\":\"" + session + "\",")

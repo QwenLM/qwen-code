@@ -14,18 +14,23 @@ const mockExtensionManagerInstance = {
 };
 const mockLoadSettings = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    ExtensionManager: vi
-      .fn()
-      .mockImplementation(() => mockExtensionManagerInstance),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/extension/extensionManager.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/extension/extensionManager.js')
+      >();
+    return {
+      ...actual,
+      ExtensionManager: vi
+        .fn()
+        .mockImplementation(() => mockExtensionManagerInstance),
+    };
+  },
+);
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   SettingScope: {
     User: 'User',
     Workspace: 'Workspace',
@@ -35,7 +40,7 @@ vi.mock('../../config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn().mockReturnValue({ isTrusted: true }),
 }));
 

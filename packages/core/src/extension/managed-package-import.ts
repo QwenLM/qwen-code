@@ -375,14 +375,8 @@ export async function prepareManagedPackageImport(
           source = path.join(root, entries[0].name);
         }
         const skillFiles = await listManagedPackageFiles(source);
-        if (
-          skillFiles.filter(
-            (file) => file === 'SKILL.md' || file.endsWith('/SKILL.md'),
-          ).length !== 1
-        )
-          invalid(
-            'Standalone Skill archives must contain exactly one SKILL.md',
-          );
+        if (!skillFiles.includes('SKILL.md'))
+          invalid('Skill archive must contain one SKILL.md root');
         const skillFile = path.join(source, 'SKILL.md');
         if ((await fs.stat(skillFile)).size > 1024 * 1024)
           invalid('Skill manifest exceeds its size limit');

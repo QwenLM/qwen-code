@@ -8,6 +8,7 @@ import type {
   DaemonClient,
   DaemonSessionCatalogVersion,
   DaemonSessionGroupCatalog,
+  DaemonSessionLiveState,
   DaemonSessionLiveStateBatchError,
   DaemonSessionLiveStateBatchSnapshot,
   DaemonWorkspaceSessionLiveState,
@@ -35,6 +36,7 @@ export const SESSION_LIVE_STATE_RECONCILE_COOLDOWN_MS = 10_000;
 interface WorkspacePollState {
   workspaceCwd: string;
   acceptedVersion?: DaemonSessionCatalogVersion;
+  lastLiveSessionsDigest?: string;
   inFlight: boolean;
   liveRetryAt: number;
   reconcileRetryAt: number;
@@ -49,9 +51,11 @@ interface WorkspacePollState {
 interface WorkspaceSessionLiveStateOptions {
   enabled: boolean;
   batchEnabled?: boolean;
+  maxBatchWorkspaces?: number;
   pollIntervalMs?: number;
   workspaceCwds: readonly string[];
   groupWorkspaceCwds: readonly string[];
+  onCatalogVersionChange?: (workspaceCwd: string) => void;
 }
 
 interface ActivePollContext {
@@ -69,12 +73,59 @@ function isBatchUnsupportedError(error: unknown): boolean {
   return status === 404 || status === 405 || status === 501;
 }
 
+function isBatchLimitRejectedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    status?: unknown;
+    code?: unknown;
+    body?: { code?: unknown } | null;
+  };
+  if (candidate.status !== 400) return false;
+  return (
+    candidate.code === 'invalid_session_live_state_batch_request' ||
+    candidate.body?.code === 'invalid_session_live_state_batch_request'
+  );
+}
+
+function resolveBatchChunkLimit(configured: number | undefined): number {
+  return typeof configured === 'number' &&
+    Number.isInteger(configured) &&
+    configured >= 1
+    ? configured
+    : SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES;
+}
+
 function versionsEqual(
   left: DaemonSessionCatalogVersion | undefined,
   right: DaemonSessionCatalogVersion | undefined,
 ): boolean {
   return (
     left?.generation === right?.generation && left?.revision === right?.revision
+  );
+}
+
+// Canonical digest of UI-visible volatile live-state fields (omitting
+// `clientCount`, which does not affect sidebar status, sorting, or archive
+// guards) so consumers like RecentSessions wake promptly on running/permission/
+// error/activity changes that do not advance `catalogVersion`.
+function liveSessionsDigest(
+  sessions: readonly DaemonSessionLiveState[],
+): string {
+  return JSON.stringify(
+    [...sessions]
+      .sort((a, b) => a.sessionId.localeCompare(b.sessionId))
+      .map((s) => [
+        s.sessionId,
+        s.hasActivePrompt,
+        s.activeWorkState ?? null,
+        s.hasRunningBackgroundTasks ?? false,
+        s.backgroundTurn ?? null,
+        s.isWaitingForPermission,
+        s.isWaitingForUserQuestion,
+        s.hasTurnError ?? false,
+        s.updatedAt ?? null,
+        s.recencyAt ?? null,
+      ]),
   );
 }
 
@@ -106,9 +157,11 @@ export function useWorkspaceSessionLiveState(
   {
     enabled,
     batchEnabled = false,
+    maxBatchWorkspaces,
     pollIntervalMs: configuredPollIntervalMs,
     workspaceCwds,
     groupWorkspaceCwds,
+    onCatalogVersionChange,
   }: WorkspaceSessionLiveStateOptions,
 ): ReadonlyMap<string, DaemonSessionGroupCatalog> {
   const available = useDaemonAvailability() === 'available';
@@ -117,6 +170,12 @@ export function useWorkspaceSessionLiveState(
   availableRef.current = available;
   const batchEnabledRef = useRef(batchEnabled);
   batchEnabledRef.current = batchEnabled;
+  const maxBatchWorkspacesRef = useRef(
+    resolveBatchChunkLimit(maxBatchWorkspaces),
+  );
+  maxBatchWorkspacesRef.current = resolveBatchChunkLimit(maxBatchWorkspaces);
+  const onCatalogVersionChangeRef = useRef(onCatalogVersionChange);
+  onCatalogVersionChangeRef.current = onCatalogVersionChange;
   const catalogStore = useMemo(() => getSessionCatalogStore(client), [client]);
   const pollIntervalMs = resolveSessionLiveStatePollInterval(
     configuredPollIntervalMs,
@@ -290,10 +349,22 @@ export function useWorkspaceSessionLiveState(
           liveB.sessions,
           liveB.requestStartedAt,
         );
+        const previousAcceptedVersion = state.acceptedVersion;
+        const previousLiveDigest = state.lastLiveSessionsDigest;
+        const nextLiveDigest = liveSessionsDigest(liveB.sessions);
         state.acceptedVersion = liveB.catalogVersion;
+        state.lastLiveSessionsDigest = nextLiveDigest;
         state.reconcileRequested = false;
         state.invalidationRequested = false;
         publishGroups(state.workspaceCwd, groups);
+        if (
+          (previousAcceptedVersion !== undefined &&
+            !versionsEqual(previousAcceptedVersion, liveB.catalogVersion)) ||
+          (previousLiveDigest !== undefined &&
+            previousLiveDigest !== nextLiveDigest)
+        ) {
+          onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+        }
         return;
       }
       if (allowTrailing) await reconcile(state, liveB, false);
@@ -304,6 +375,11 @@ export function useWorkspaceSessionLiveState(
     };
 
     let batchDisabled = false;
+    let downgradedBatchLimit: number | undefined;
+    const effectiveBatchLimit = () =>
+      downgradedBatchLimit !== undefined
+        ? Math.min(maxBatchWorkspacesRef.current, downgradedBatchLimit)
+        : maxBatchWorkspacesRef.current;
 
     const isPollingPaused = (): boolean =>
       disposed ||
@@ -417,6 +493,10 @@ export function useWorkspaceSessionLiveState(
         }
       }
       consumeRefreshRequest(state);
+      const nextLiveDigest = liveSessionsDigest(live.sessions);
+      const liveDigestChanged =
+        state.lastLiveSessionsDigest !== undefined &&
+        state.lastLiveSessionsDigest !== nextLiveDigest;
       const bypassReconcileRetry =
         bypassRetry || state.interactiveRefreshRequested;
       state.interactiveRefreshRequested = false;
@@ -425,6 +505,10 @@ export function useWorkspaceSessionLiveState(
         !state.invalidationRequested &&
         versionsEqual(state.acceptedVersion, live.catalogVersion)
       ) {
+        state.lastLiveSessionsDigest = nextLiveDigest;
+        if (liveDigestChanged) {
+          onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+        }
         finishPoll(state);
         return;
       }
@@ -440,6 +524,10 @@ export function useWorkspaceSessionLiveState(
             : Date.now() - state.lastReconcileAt) <
             SESSION_LIVE_STATE_RECONCILE_COOLDOWN_MS)
       ) {
+        state.lastLiveSessionsDigest = nextLiveDigest;
+        if (liveDigestChanged) {
+          onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+        }
         finishPoll(state);
         return;
       }
@@ -452,9 +540,14 @@ export function useWorkspaceSessionLiveState(
       } catch (error) {
         if (
           !disposed &&
+          availableRef.current &&
           !isDaemonUnavailableError(error) &&
           (!controller || controller.getSnapshot() === 'available')
         ) {
+          if (liveDigestChanged) {
+            state.lastLiveSessionsDigest = nextLiveDigest;
+            onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+          }
           state.reconcileRetryAt =
             Date.now() + SESSION_LIVE_STATE_ERROR_RETRY_MS;
           console.warn('[session-live-state] reconciliation failed:', error);
@@ -496,6 +589,34 @@ export function useWorkspaceSessionLiveState(
             return;
           }
           await Promise.all(contexts.map((ctx) => pollSingleContext(ctx)));
+          return;
+        }
+        if (
+          contexts.length > SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES &&
+          isBatchLimitRejectedError(error)
+        ) {
+          downgradedBatchLimit = SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES;
+          if (isPollingPaused()) {
+            for (const ctx of contexts) finishPoll(ctx.state);
+            return;
+          }
+          const subChunks: Array<Promise<void>> = [];
+          for (
+            let i = 0;
+            i < contexts.length;
+            i += SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES
+          ) {
+            const sub = contexts.slice(
+              i,
+              i + SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES,
+            );
+            subChunks.push(
+              sub.length === 1
+                ? pollSingleContext(sub[0]!)
+                : pollBatchChunk(sub),
+            );
+          }
+          await Promise.all(subChunks);
           return;
         }
         await Promise.all(
@@ -602,15 +723,9 @@ export function useWorkspaceSessionLiveState(
         return;
       }
 
-      for (
-        let i = 0;
-        i < contexts.length;
-        i += SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES
-      ) {
-        const chunk = contexts.slice(
-          i,
-          i + SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES,
-        );
+      const chunkSize = effectiveBatchLimit();
+      for (let i = 0; i < contexts.length; i += chunkSize) {
+        const chunk = contexts.slice(i, i + chunkSize);
         if (chunk.length === 1) {
           void pollSingleContext(chunk[0]!);
         } else {

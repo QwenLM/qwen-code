@@ -398,6 +398,18 @@ describe('acpRouteTable – matchRoute', () => {
     expect(
       result!.mapping.extractParams(result!.segments, undefined, 'GET'),
     ).toEqual({ sessionId: 's8' });
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams('turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3'),
+      ),
+    ).toEqual({
+      sessionId: 's8',
+      turnId: 'turn-1',
+      turnIds: ['turn,2', 'turn-3'],
+    });
   });
 
   it('POST /session/:id/artifacts maps to _qwen/session/artifacts/add', () => {
@@ -708,6 +720,22 @@ describe('acpRouteTable – matchRoute', () => {
     const result = matchRoute('/workspace/voice', 'GET');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/workspace/voice');
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams(),
+      ),
+    ).toEqual({});
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams('includeModels=false'),
+      ),
+    ).toEqual({ includeModels: false });
   });
 
   it('POST /workspace/voice maps to _qwen/workspace/voice/set', () => {

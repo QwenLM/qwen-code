@@ -53,10 +53,9 @@ DRY_RUN="${REAP_DRY_RUN:-}"
 # Unique per invocation, not the pid: a daemon whose pid was reused from an
 # earlier reaper run would otherwise carry a matching marker and be skipped.
 SELF_MARKER="${REAP_SELF_MARKER:-$$-$(date +%s%N 2>/dev/null)-${RANDOM}${RANDOM}}"
-# Exported, not just set: `carries_marker` reads the marker out of
+# Exported, not just set: the scan reads the marker out of
 # `/proc/<pid>/environ`, so only a variable in the child's ENVIRONMENT can
-# exclude the helpers this script spawns (`cat`, `tr`, `grep`, and the daemons a
-# lane leaves behind). Unexported, the marker was invisible to that scan in
+# exclude this script's helpers. Unexported, the marker was invisible in
 # production — the workflows never pass `REAP_SELF_MARKER` — and self-exclusion
 # rested only on the helper's short lifetime relative to the glob expanding
 # before the loop. Exporting makes the protection independent of that timing.
@@ -139,45 +138,32 @@ while [ -n "$walk" ] && [ "$walk" != 0 ]; do
   case "$walk" in '' | *[!0-9]*) break ;; esac
 done
 
-# This script's own helpers (`cat`, `tr`, `grep`) receive the home path as an
-# argument, so they match the selection below. They are excluded by the MARKER
-# this script is invoked with, which they inherit at exec.
-#
-# Excluding them by PARENT does not work: pid 1 is on the ancestor chain, and a
-# detached daemon is reparented to pid 1 — the very shape this reaper exists to
-# stop. Measured on hz3: a parent-based exclusion matched every ppid=1 process
-# and the reaper selected nothing at all. The ancestor chain still excludes the
-# cleanup shell and the runner worker (and pid 1 itself), which is a different
-# question from "is this my helper".
-carries_marker() {
-  [ -n "$SELF_MARKER" ] || return 1
-  # `cat` is deliberate: `< file` makes the REDIRECTION fail noisily when the
-  # process exits mid-scan, which is exactly what this loop must tolerate.
-  # shellcheck disable=SC2002
-  cat "${PROC_ROOT}/$1/environ" 2>/dev/null | tr '\0' '\n' |
-    grep -qxF -- "REAP_SELF_MARKER=${SELF_MARKER}"
-}
-
 # The home-bearing variables the lanes publish. Only these keys are read, and
 # only when their VALUE is the home or a path inside it, so a process that
 # merely mentions the path in some other variable (PATH, a log prefix) is not
 # this run's daemon.
 HOME_KEYS='HOME USERPROFILE QWEN_HOME COREPACK_HOME NPM_CONFIG_CACHE XDG_CACHE_HOME XDG_DATA_HOME'
 
-# A process can exit between the directory listing and this read. The
-# REDIRECTION itself then fails, and `2>/dev/null` on the command does not
-# suppress that — bash reports it before the command runs (measured on hz3:
-# `/proc/95/environ: No such process` lines in the job log). Reading through
-# `cat` makes the failure an ordinary, quiet one.
-proc_read() {
-  # See carries_marker: `< file` would report a vanished process.
-  # shellcheck disable=SC2002
-  cat "${PROC_ROOT}/$1/$2" 2>/dev/null
-}
-
 references_home() {
-  local pid="$1"
-  local entry key value want
+  local pid="$1" entry key value want matched=0
+  local LC_ALL=C
+
+  # A helper may inherit HOME before the marker in the same environment.
+  # Read all NUL-delimited records once so the marker always takes precedence.
+  # Redirect stderr before opening proc files: the process may already be gone.
+  while IFS= read -r -d '' entry; do
+    if [ "$entry" = "REAP_SELF_MARKER=$SELF_MARKER" ]; then
+      return 1
+    fi
+    value=${entry#*=}
+    case "$value" in "$HOME_PATH" | "$HOME_PATH"/*)
+      key=${entry%%=*}
+      for want in $HOME_KEYS; do
+        if [ "$key" = "$want" ]; then matched=1; break; fi
+      done
+    esac
+  done 2>/dev/null < "${PROC_ROOT}/${pid}/environ"
+  if [ "$matched" -eq 1 ]; then return 0; fi
 
   # An argv entry counts only when it is the home itself or a path INSIDE it.
   # A substring match is not enough: `<home>-extra` belongs to a different run,
@@ -192,25 +178,17 @@ references_home() {
         case "$value" in "$HOME_PATH" | "$HOME_PATH"/*) return 0 ;; esac
         ;;
     esac
-  done < <(proc_read "$pid" cmdline)
+  done 2>/dev/null < "${PROC_ROOT}/${pid}/cmdline"
 
   # A daemon started inside the home keeps its cwd there even after the
   # directory is unlinked, which readlink reports with a ' (deleted)' suffix.
   # That suffix is kernel-appended, not part of the path, so strip it before
   # comparing — and only it, so a neighbour whose home is `<this>-extra` stays
   # out of the set.
+  [ -L "${PROC_ROOT}/${pid}/cwd" ] || return 1
   entry=$(readlink "${PROC_ROOT}/${pid}/cwd" 2>/dev/null) || entry=''
   entry=${entry% (deleted)}
   case "$entry" in "$HOME_PATH" | "$HOME_PATH"/*) return 0 ;; esac
-
-  while IFS= read -r -d '' entry; do
-    key=${entry%%=*}
-    value=${entry#*=}
-    for want in $HOME_KEYS; do
-      [ "$key" = "$want" ] || continue
-      case "$value" in "$HOME_PATH" | "$HOME_PATH"/*) return 0 ;; esac
-    done
-  done < <(proc_read "$pid" environ)
 
   return 1
 }
@@ -223,7 +201,6 @@ for proc_dir in "${PROC_ROOT}"/[0-9]*; do
   # Unreadable entries belong to another user; nothing unprivileged can signal
   # them either, so they are skipped rather than reported.
   [ -r "${proc_dir}/stat" ] || continue
-  carries_marker "$pid" && continue
   if references_home "$pid"; then
     selected="${selected}${pid} "
     echo "REAP pid[${pid}] home[${HOME_PATH}] runner[${RUNNER_NAME:-local}] run[${GITHUB_RUN_ID:-local}/${GITHUB_RUN_ATTEMPT:-1}]"

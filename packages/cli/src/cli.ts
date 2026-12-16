@@ -68,7 +68,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['board <command>', 'Share work with other agents through a board'],
   ['channel <command>', 'Manage messaging channels (Telegram, Discord, etc.)'],
   ['extensions <command>', 'Manage Qwen Code extensions.'],
-  ['hooks', 'Manage Qwen Code hooks (use /hooks in interactive mode).'],
+  ['hooks <command>', 'List, diagnose, disable, enable and remove hooks.'],
   ['mcp', 'Manage MCP servers'],
   ['memory', 'Preview and import external memories'],
   [
@@ -663,6 +663,41 @@ export async function runCliEntry(
     return;
   }
 
+  // Publish this process's managed-version lease. Only `qwen serve` acquired one
+  // before, so a live interactive session running an older version had no lease
+  // and the daemon pruner could delete the tree its next lazy import() reads.
+  // The npm wrapper re-stamps the pin before this entry runs; a null version
+  // (plain npm install) must not pay for loading the update module.
+  const managedNpmPin = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
+  if (managedNpmPin) {
+    let pinnedVersion: unknown;
+    try {
+      pinnedVersion = JSON.parse(managedNpmPin).version;
+    } catch {
+      pinnedVersion = undefined;
+    }
+    if (typeof pinnedVersion === 'string' && pinnedVersion.length > 0) {
+      void import('./utils/managed-npm-update.js')
+        .then((m) => m.ensureProcessManagedNpmVersionLease())
+        .catch(() => {});
+    }
+  }
+
+  if (route === 'serve' || route === 'default') {
+    // The bin launcher only enables the cache for its in-process fast paths;
+    // direct `node dist/cli.js serve` and default CLI launches pay for
+    // compiling every loaded chunk on each start without it. Publishing the
+    // directory also lets the ACP/tool children they spawn reuse the cache.
+    const { default: nodeModule } = await import('node:module');
+    const { publishEntryCompileCache } = await import(
+      './config/compile-cache.js'
+    );
+    publishEntryCompileCache(
+      nodeModule.enableCompileCache?.(),
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
+  }
+
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
     const { tryRunServeFastPath } = await import('./serve/fast-path.js');
@@ -721,10 +756,6 @@ export async function runCliEntry(
     : undefined;
   acpStartupProfiler?.initializeAcpStartupProfiler();
   acpStartupProfiler?.markAcpStartup('geminiImportStart');
-  // The bin launcher only enables the cache for its in-process fast paths;
-  // this route pays for compiling the whole CLI on every launch without it.
-  const { default: nodeModule } = await import('node:module');
-  nodeModule.enableCompileCache?.();
   const { main } = await import('./llm.js');
   acpStartupProfiler?.markAcpStartup('geminiImportEnd');
   await main();

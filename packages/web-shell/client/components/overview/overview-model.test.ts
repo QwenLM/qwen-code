@@ -1,0 +1,464 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { beforeEach, describe, expect, it } from 'vitest';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+  DaemonStatusReportSession,
+} from '@qwen-code/sdk/daemon';
+import {
+  buildOverviewDisplayRows,
+  countOverviewFilters,
+  deriveSessionCards,
+  deriveSessionPrSummary,
+  getSessionIdentity,
+  isCancellableCard,
+  isSessionLive,
+  matchesOverviewFilter,
+  readGroupByParentPreference,
+  STATUS_FILTERS,
+  writeGroupByParentPreference,
+} from './overview-model';
+
+function makeSession(
+  id: string,
+  extra: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId: id,
+    workspaceCwd: '/ws-a',
+    updatedAt: '2026-12-14T10:00:00.000Z',
+    ...extra,
+  };
+}
+
+function makeStatus(
+  id: string,
+  extra: Partial<DaemonStatusReportSession> = {},
+): DaemonStatusReportSession {
+  return {
+    sessionId: id,
+    workspaceCwd: '/ws-a',
+    createdAt: '2026-12-14T09:00:00.000Z',
+    clientCount: 0,
+    subscriberCount: 0,
+    attachCount: 0,
+    pendingPromptCount: 0,
+    pendingPermissionCount: 0,
+    hasActivePrompt: false,
+    lastEventId: 0,
+    eventRingCount: 0,
+    eventRingBytes: 0,
+    eventRingEvictedEvents: 0,
+    eventRingEvictedBytes: 0,
+    availableCommandsSnapshotBytes: 0,
+    ...extra,
+  };
+}
+
+function makePr(
+  number: number,
+  extra: Partial<DaemonSessionPrInfo> = {},
+): DaemonSessionPrInfo {
+  return {
+    number,
+    url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+    state: 'open',
+    ...extra,
+  };
+}
+
+describe('overview-model status & priority derivation', () => {
+  it('ranks needsApproval -> askUserQuestion -> error -> running -> idle and preserves background flag', () => {
+    const sessions: DaemonSessionSummary[] = [
+      makeSession('s-idle', {
+        displayName: 'Idle',
+        updatedAt: '2026-12-14T12:00:00.000Z',
+      }),
+      makeSession('s-bg-idle', {
+        displayName: 'Background idle',
+        hasRunningBackgroundTasks: true,
+        activeWorkState: 'idle',
+        updatedAt: '2026-12-14T11:00:00.000Z',
+      }),
+      makeSession('s-run', {
+        displayName: 'Running',
+        hasActivePrompt: true,
+        pendingPromptCount: 3,
+      }),
+      makeSession('s-err', {
+        displayName: 'Errored',
+        hasTurnError: true,
+      }),
+      makeSession('s-question', {
+        displayName: 'Question',
+        isWaitingForUserQuestion: true,
+      }),
+      makeSession('s-approval', {
+        displayName: 'Approval',
+        isWaitingForPermission: true,
+      }),
+    ];
+
+    const cards = deriveSessionCards(sessions, undefined);
+    expect(cards.map((c) => [c.sessionId, c.status])).toEqual([
+      ['s-approval', 'needsApproval'],
+      ['s-question', 'askUserQuestion'],
+      ['s-err', 'error'],
+      ['s-run', 'running'],
+      ['s-idle', 'idle'],
+      ['s-bg-idle', 'idle'],
+    ]);
+
+    const bgCard = cards.find((c) => c.sessionId === 's-bg-idle')!;
+    expect(bgCard.hasRunningBackgroundTasks).toBe(true);
+    expect(bgCard.isLive).toBe(true);
+
+    const runningCard = cards.find((c) => c.sessionId === 's-run')!;
+    expect(runningCard.pendingPromptCount).toBe(3);
+    expect(isCancellableCard(runningCard)).toBe(true);
+
+    const errorCard = cards.find((c) => c.sessionId === 's-err')!;
+    expect(isCancellableCard(errorCard)).toBe(false);
+  });
+
+  it('lets a fresh status report upgrade a stale persisted hasActivePrompt:false', () => {
+    // The persisted catalog projection pins an explicit `false`, so a nullish
+    // fallback would strand the card at idle and disable Stop mid-turn.
+    const stale = makeSession('stale-running', {
+      displayName: 'Stale running',
+      hasActivePrompt: false,
+      clientCount: 0,
+    });
+    const [card] = deriveSessionCards([stale], undefined, [
+      makeStatus('stale-running', { hasActivePrompt: true }),
+    ]);
+    expect(card!.hasActivePrompt).toBe(true);
+    expect(card!.status).toBe('running');
+    expect(isCancellableCard(card!)).toBe(true);
+
+    // Both sources false stays idle; a catalog-only true still runs.
+    const [quiet] = deriveSessionCards([stale], undefined, [
+      makeStatus('stale-running', { hasActivePrompt: false }),
+    ]);
+    expect(quiet!.status).toBe('idle');
+    const [catalogRunning] = deriveSessionCards(
+      [{ ...stale, hasActivePrompt: true }],
+      undefined,
+      [makeStatus('stale-running', { hasActivePrompt: false })],
+    );
+    expect(catalogRunning!.status).toBe('running');
+  });
+
+  it('falls back to statusSession pendingPromptCount and detects live detached sessions', () => {
+    const detachedLive = makeSession('detached', {
+      clientCount: 0,
+      activeWorkState: 'idle',
+    });
+    const coldDisk = makeSession('cold', {
+      clientCount: 0,
+    });
+    const statusBacked = makeSession('status-backed', {
+      clientCount: 0,
+    });
+
+    expect(isSessionLive(detachedLive)).toBe(true);
+    expect(isSessionLive(coldDisk)).toBe(false);
+    expect(
+      isSessionLive(
+        statusBacked,
+        makeStatus('status-backed', { pendingPromptCount: 2 }),
+      ),
+    ).toBe(true);
+
+    const cards = deriveSessionCards(
+      [detachedLive, coldDisk, statusBacked],
+      undefined,
+      [makeStatus('status-backed', { pendingPromptCount: 2 })],
+    );
+    expect(
+      cards.find((c) => c.sessionId === 'status-backed')?.pendingPromptCount,
+    ).toBe(2);
+    expect(cards.find((c) => c.sessionId === 'cold')?.isLive).toBe(false);
+    expect(cards.find((c) => c.sessionId === 'detached')?.isLive).toBe(true);
+  });
+});
+
+describe('overview-model PR summary & filters', () => {
+  it('prioritizes conflict > failingCi > changesRequested > unresolvedThreads > behind > mergeBlocked > mergeReady > pendingCi', () => {
+    const conflict = deriveSessionPrSummary('s1', [
+      makePr(10, {
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          checks: 'failing',
+          failingChecksTotal: 2,
+          mergeable: 'conflicting',
+          reviewDecision: 'changes_requested',
+        },
+      }),
+    ]);
+    expect(conflict.hasPrNeedsAction).toBe(true);
+    expect(conflict.prSummary?.kind).toBe('conflict');
+
+    const failingCi = deriveSessionPrSummary('s2', [
+      makePr(11, {
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          checks: 'failing',
+          failingChecksTotal: 3,
+          reviewDecision: 'changes_requested',
+        },
+      }),
+    ]);
+    expect(failingCi.hasPrNeedsAction).toBe(true);
+    expect(failingCi.prSummary).toMatchObject({
+      kind: 'failingCi',
+      count: 3,
+    });
+
+    const changesRequested = deriveSessionPrSummary('s3', [
+      makePr(12, {
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          reviewDecision: 'changes_requested',
+          unresolvedReviewThreads: 2,
+        },
+      }),
+    ]);
+    expect(changesRequested.hasPrNeedsAction).toBe(true);
+    expect(changesRequested.prSummary?.kind).toBe('changesRequested');
+
+    const unresolved = deriveSessionPrSummary('s4', [
+      makePr(13, {
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          unresolvedReviewThreads: 4,
+          mergeStateStatus: 'behind',
+        },
+      }),
+    ]);
+    expect(unresolved.hasPrNeedsAction).toBe(true);
+    expect(unresolved.prSummary).toMatchObject({
+      kind: 'unresolvedThreads',
+      count: 4,
+    });
+
+    const behind = deriveSessionPrSummary('s5', [
+      makePr(14, {
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          mergeStateStatus: 'behind',
+        },
+      }),
+    ]);
+    expect(behind.hasPrNeedsAction).toBe(true);
+    expect(behind.prSummary?.kind).toBe('behind');
+
+    const ready = deriveSessionPrSummary('s6', [
+      makePr(15, {
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          commentsObservedAt: '2026-12-14T10:00:00Z',
+          mergeStateStatus: 'clean',
+          unresolvedReviewThreads: 0,
+        },
+      }),
+    ]);
+    expect(ready.hasPrNeedsAction).toBe(false);
+    expect(ready.prSummary?.kind).toBe('mergeReady');
+  });
+
+  it('classifies merged-only sessions as prMerged without false-matching sessions with a follow-up open PR', () => {
+    const mergedOnly = deriveSessionPrSummary('s-merged', [
+      makePr(20, { state: 'closed' }),
+      makePr(21, { state: 'merged' }),
+    ]);
+    expect(mergedOnly.hasPrMergedPendingCleanup).toBe(true);
+    expect(mergedOnly.hasPrNeedsAction).toBe(false);
+    expect(mergedOnly.prSummary).toMatchObject({
+      kind: 'merged',
+      prNumber: 21,
+      mergedPendingCleanup: true,
+    });
+
+    const mergedWithOpenFollowup = deriveSessionPrSummary('s-followup', [
+      makePr(21, { state: 'merged' }),
+      makePr(22, {
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          checks: 'failing',
+        },
+      }),
+    ]);
+    expect(mergedWithOpenFollowup.hasPrMergedPendingCleanup).toBe(false);
+    expect(mergedWithOpenFollowup.hasPrNeedsAction).toBe(true);
+    expect(mergedWithOpenFollowup.prSummary?.kind).toBe('failingCi');
+  });
+
+  it('matches all triage filter chips accurately', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('err', { hasTurnError: true }),
+        makeSession('bg', { hasRunningBackgroundTasks: true }),
+        makeSession('pr-bad', {
+          prs: [
+            makePr(30, {
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+        makeSession('pr-done', {
+          prs: [makePr(31, { state: 'merged' })],
+        }),
+        makeSession('plain-idle'),
+      ],
+      undefined,
+    );
+
+    const byFilter = (filter: Parameters<typeof matchesOverviewFilter>[1]) =>
+      cards
+        .filter((c) => matchesOverviewFilter(c, filter))
+        .map((c) => c.sessionId);
+
+    expect(byFilter('attention')).toEqual(['err']);
+    expect(byFilter('error')).toEqual(['err']);
+    expect(byFilter('background')).toEqual(['bg']);
+    expect(byFilter('prAttention')).toEqual(['pr-bad']);
+    expect(byFilter('prMerged')).toEqual(['pr-done']);
+    expect(byFilter('idle')).toEqual(['bg', 'pr-bad', 'pr-done', 'plain-idle']);
+
+    const counts = countOverviewFilters(cards);
+    for (const filter of STATUS_FILTERS) {
+      expect(counts[filter]).toBe(byFilter(filter).length);
+    }
+  });
+});
+
+describe('overview-model parent/child grouping', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('folds children under same-workspace parent, aggregates child anomalies, promotes urgent groups, and isolates workspaces', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('quiet-root', {
+          workspaceCwd: '/ws-a',
+          updatedAt: '2026-12-14T12:00:00Z',
+        }),
+        makeSession('parent-1', {
+          workspaceCwd: '/ws-a',
+          updatedAt: '2026-12-14T09:00:00Z',
+        }),
+        makeSession('child-err', {
+          workspaceCwd: '/ws-a',
+          parentSessionId: 'parent-1',
+          hasTurnError: true,
+          updatedAt: '2026-12-14T09:05:00Z',
+        }),
+        makeSession('child-run', {
+          workspaceCwd: '/ws-a',
+          parentSessionId: 'parent-1',
+          hasActivePrompt: true,
+          hasRunningBackgroundTasks: true,
+          prs: [
+            makePr(99, {
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                reviewDecision: 'changes_requested',
+              },
+            }),
+          ],
+          updatedAt: '2026-12-14T09:10:00Z',
+        }),
+        // Same parentSessionId in a DIFFERENT workspace must NOT group under /ws-a's parent-1.
+        makeSession('other-ws-child', {
+          workspaceCwd: '/ws-b',
+          parentSessionId: 'parent-1',
+          updatedAt: '2026-12-14T08:00:00Z',
+        }),
+      ],
+      undefined,
+    );
+
+    const collapsed = buildOverviewDisplayRows(cards, {
+      groupByParent: true,
+      expandedParentIds: new Set(),
+    });
+
+    // parent-1 floats ahead of quiet-root because its child errored.
+    expect(collapsed.map((r) => r.card.sessionId)).toEqual([
+      'parent-1',
+      'quiet-root',
+      'other-ws-child',
+    ]);
+    expect(collapsed[0]!.isGroupParent).toBe(true);
+    expect(collapsed[0]!.isExpanded).toBe(false);
+    expect(collapsed[0]!.childAggregate).toEqual({
+      total: 2,
+      attention: 0,
+      error: 1,
+      running: 1,
+      background: 1,
+      prAttention: 1,
+    });
+    expect(collapsed[2]!.isOrphanChild).toBe(true);
+
+    const parentIdentity = getSessionIdentity(collapsed[0]!.card);
+    const expanded = buildOverviewDisplayRows(cards, {
+      groupByParent: true,
+      expandedParentIds: new Set([parentIdentity]),
+    });
+    expect(expanded.map((r) => [r.card.sessionId, r.depth])).toEqual([
+      ['parent-1', 0],
+      ['child-err', 1],
+      ['child-run', 1],
+      ['quiet-root', 0],
+      ['other-ws-child', 0],
+    ]);
+
+    // Time sorting keeps expanded children directly beneath their parent.
+    const sortedAsc = buildOverviewDisplayRows(cards, {
+      groupByParent: true,
+      expandedParentIds: new Set([parentIdentity]),
+      sortByTime: 'asc',
+    });
+    expect(sortedAsc.map((r) => [r.card.sessionId, r.depth])).toEqual([
+      ['other-ws-child', 0],
+      ['parent-1', 0],
+      ['child-err', 1],
+      ['child-run', 1],
+      ['quiet-root', 0],
+    ]);
+  });
+
+  it('guards against cyclic parent chains and persists group preference', () => {
+    const cyclic = deriveSessionCards(
+      [
+        makeSession('a', { parentSessionId: 'b' }),
+        makeSession('b', { parentSessionId: 'a' }),
+      ],
+      undefined,
+    );
+    const rows = buildOverviewDisplayRows(cyclic, {
+      groupByParent: true,
+      expandedParentIds: new Set(cyclic.map(getSessionIdentity)),
+    });
+    expect(rows.map((r) => r.card.sessionId).sort()).toEqual(['a', 'b']);
+
+    expect(readGroupByParentPreference()).toBe(false);
+    writeGroupByParentPreference(true);
+    expect(readGroupByParentPreference()).toBe(true);
+    writeGroupByParentPreference(false);
+    expect(readGroupByParentPreference()).toBe(false);
+  });
+});

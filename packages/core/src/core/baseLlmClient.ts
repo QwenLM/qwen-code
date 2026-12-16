@@ -249,7 +249,10 @@ function budgetOutputTokensForWindow(
     contentGeneratorConfig?.contextWindowSize,
   ].find((v): v is number => typeof v === 'number' && v > 0);
   const room =
-    (declaredWindow ?? tokenLimit(model, 'input')) -
+    (declaredWindow ??
+      tokenLimit(model, 'input', {
+        baseUrl: contentGeneratorConfig?.baseUrl,
+      })) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
@@ -380,6 +383,11 @@ export interface GenerateTextOptions {
    * the adapter deliberately excludes the final message from cache marking.
    */
   promptCacheSharing?: boolean;
+  /**
+   * Mark only the system prompt for prompt caching, for a request whose
+   * conversation no later request resends.
+   */
+  promptCacheSystemOnly?: boolean;
   /**
    * When true, throw instead of silently falling back to the main generator if
    * a distinct generator for `model` can't be created (model not registered, or
@@ -746,6 +754,7 @@ export class BaseLlmClient {
         config: budgetedConfig,
         contents: requestContents,
         ...(options.promptCacheSharing && { promptCacheSharing: true }),
+        ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
       };
 
       // Both branches resolve to the same `{ text, usage }` shape so a single
@@ -957,17 +966,33 @@ export class BaseLlmClient {
     // the generator that sends the request, even when the target differs.
     const fellBackToSessionGenerator =
       contentGeneratorConfig === mainGeneratorConfig;
+    const isForeignRouteFallback =
+      fellBackToSessionGenerator &&
+      ((resolvedModel !== undefined &&
+        (resolvedModel.authType !== mainAuthType ||
+          (resolvedModel.baseUrl || undefined) !==
+            (mainBaseUrl || undefined))) ||
+        (selector?.authType !== undefined &&
+          mainAuthType !== undefined &&
+          selector.authType !== mainAuthType) ||
+        (requested.baseUrl !== undefined && requested.baseUrl !== mainBaseUrl));
+    const effectiveModel =
+      isForeignRouteFallback && this.config.getModel()
+        ? mainModel
+        : targetModel;
 
     return {
       contentGenerator,
       contentGeneratorConfig,
       retryAuthType,
       retryErrorCodes,
-      model: targetModel,
+      model: effectiveModel,
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
         : (contentGeneratorConfig?.contextWindowSize ??
-          knownTokenLimit(targetModel, 'input')),
+          knownTokenLimit(effectiveModel, 'input', {
+            baseUrl: contentGeneratorConfig?.baseUrl,
+          })),
     };
   }
 

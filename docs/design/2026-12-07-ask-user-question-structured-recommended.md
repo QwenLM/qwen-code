@@ -2,7 +2,7 @@
 
 [English](2026-12-07-ask-user-question-structured-recommended.md) | [简体中文](2026-12-07-ask-user-question-structured-recommended.zh-CN.md)
 
-Status: implemented
+Status: merged (PR #19426, commit 67b04a5e515)
 
 ## Problem and Current State
 

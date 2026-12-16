@@ -42,19 +42,21 @@ import {
   SystemOverloadedError,
   TotalSessionLimitExceededError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
-  SessionOrganizationService,
-  SessionIdCaseConflictError,
-  SessionService,
-  Storage,
   readSessionPrs,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SessionIdCaseConflictError,
+  SessionService,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   resetHomeEnvBootstrapForTesting,
   SettingScope,
   SETTINGS_DIRECTORY_NAME,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
 import {
   clearPersistedSessionListCacheForTest,
@@ -109,7 +111,7 @@ import {
 import { AcpDispatcher } from './dispatch.js';
 import { ConnectionRegistry } from './connection-registry.js';
 import type { TransportStream } from './transport-stream.js';
-import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
 
 const stdioMocks = vi.hoisted(() => ({
   writeStderrLine: vi.fn(),
@@ -119,10 +121,10 @@ const setupGithubMocks = vi.hoisted(() => ({
   setupGithub: vi.fn(),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', async () => {
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', async () => {
   const actual = await vi.importActual<
-    typeof import('../../utils/stdioHelpers.js')
-  >('../../utils/stdioHelpers.js');
+    typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+  >('@qwen-code/serve/support/utils/stdioHelpers.js');
   return {
     ...actual,
     writeStderrLine: stdioMocks.writeStderrLine,
@@ -621,10 +623,12 @@ class FakeBridge {
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };
   }
-  lastSessionTasksOptions: { includeWorkflows?: boolean } | undefined;
+  lastSessionTasksOptions:
+    | { includeWorkflows?: boolean; includeMonitorEvents?: boolean }
+    | undefined;
   async getSessionTasksStatus(
     sessionId: string,
-    opts?: { includeWorkflows?: boolean },
+    opts?: { includeWorkflows?: boolean; includeMonitorEvents?: boolean },
   ) {
     this.lastSessionTasksOptions = opts;
     return { sessionId, tasks: [] };
@@ -745,6 +749,9 @@ class FakeBridge {
   lastArtifactListContext:
     | Parameters<HttpAcpBridge['getSessionArtifacts']>[1]
     | undefined;
+  lastArtifactListFilter:
+    | Parameters<HttpAcpBridge['getSessionArtifacts']>[2]
+    | undefined;
   lastRemovedArtifact:
     | {
         sessionId: string;
@@ -755,9 +762,11 @@ class FakeBridge {
   async getSessionArtifacts(
     sessionId: string,
     context: Parameters<HttpAcpBridge['getSessionArtifacts']>[1],
+    filter?: Parameters<HttpAcpBridge['getSessionArtifacts']>[2],
   ) {
     this.lastArtifactListSessionId = sessionId;
     this.lastArtifactListContext = context;
+    this.lastArtifactListFilter = filter;
     return {
       v: 1,
       sessionId,
@@ -9328,17 +9337,28 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
   });
 
   it('dispatches _qwen/workspace/voice', async () => {
+    const getSpy = vi.spyOn(fakeWorkspace, 'getWorkspaceVoiceStatus');
     const connId = await initialize();
     const connStream = await openStream(connId);
-    const got = takeFrames(connStream, 1);
+    const got = takeFrames(connStream, 2);
     await new Promise((r) => setTimeout(r, 50));
     await post(connId, {
       jsonrpc: '2.0',
       id: 219,
       method: '_qwen/workspace/voice',
-      params: {},
+      params: { includeModels: false },
     });
-    const frames = (await got) as Array<{ id: number; result?: unknown }>;
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 220,
+      method: '_qwen/workspace/voice',
+      params: { includeModels: 'no' },
+    });
+    const frames = (await got) as Array<{
+      id: number;
+      result?: unknown;
+      error?: { code: number; message: string };
+    }>;
     expect(frames[0]).toMatchObject({
       id: 219,
       result: {
@@ -9347,6 +9367,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         enabled: false,
       },
     });
+    expect(getSpy).toHaveBeenCalledWith(expect.anything(), {
+      includeModels: false,
+    });
+    expect(frames[1]).toMatchObject({
+      id: 220,
+      error: { code: -32602 },
+    });
+    getSpy.mockRestore();
   });
 
   it('dispatches _qwen/workspace/voice/set', async () => {
@@ -9922,12 +9950,15 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     // cancel (otherwise the bridge mediator is stuck forever). Retention is
     // observable as a SECOND cancel attempt during teardown.
     const calls: unknown[] = [];
+    const contexts: unknown[] = [];
     bridge.respondToSessionPermission = ((
       _s: string,
       _r: string,
       resp: unknown,
+      context: unknown,
     ) => {
       calls.push(resp);
+      contexts.push(context);
       throw new Error('mediator unavailable'); // vote AND every cancel fail
     }) as never;
     bridge.promptBehavior = async (_s, q) => {
@@ -9987,6 +10018,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       // would be exactly ONE cancel — so ≥2 is the retention invariant.
       expect(cancels.length).toBeGreaterThanOrEqual(2);
       expect(calls.length).toBeGreaterThanOrEqual(3);
+      expect(contexts[0]).not.toHaveProperty('abandonedPermission');
+      for (const context of contexts.slice(1)) {
+        expect(context).toMatchObject({ abandonedPermission: true });
+      }
     } finally {
       reader.close();
     }
@@ -9994,12 +10029,15 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   it('client error response to a permission request → cancellation', async () => {
     let resolvedWith: unknown;
+    let resolvedContext: unknown;
     bridge.respondToSessionPermission = ((
       _s: string,
       _r: string,
       resp: unknown,
+      context: unknown,
     ) => {
       resolvedWith = resp;
+      resolvedContext = context;
       return true;
     }) as never;
     bridge.promptBehavior = async (_s, q) => {
@@ -10035,6 +10073,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     });
     await new Promise((r) => setTimeout(r, 50));
     expect(resolvedWith).toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(resolvedContext).toMatchObject({ abandonedPermission: true });
   });
 
   it('DELETE without a connection id → 400', async () => {
@@ -10486,7 +10525,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 57,
         method: '_qwen/session/tasks',
-        params: { sessionId: 'sess-1', includeWorkflows: true },
+        params: {
+          sessionId: 'sess-1',
+          includeWorkflows: true,
+          includeMonitorEvents: true,
+        },
       });
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
@@ -10494,22 +10537,22 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       });
       expect(bridge.lastSessionTasksOptions).toEqual({
         includeWorkflows: true,
+        includeMonitorEvents: true,
       });
     });
 
-    it.each([
-      { sessionId: 'sess-1', taskId: 'bg_1', owned: true, valid: true },
-      { sessionId: 'sess-1', taskId: '', owned: true, valid: false },
-      { sessionId: 'sess-1', taskId: 123, owned: true, valid: false },
-      {
-        sessionId: 'other-session',
-        taskId: 'bg_1',
-        owned: false,
-        valid: false,
-      },
+    it.each<[string, unknown, unknown, boolean, boolean]>([
+      ['sess-1', 'bg_1', undefined, true, true],
+      ['sess-1', 'bg_1', 32768, true, true],
+      ['sess-1', 'bg_1', 0, true, false],
+      ['sess-1', 'bg_1', 1.5, true, false],
+      ['sess-1', 'bg_1', '8k', true, false],
+      ['sess-1', '', undefined, true, false],
+      ['sess-1', 123, undefined, true, false],
+      ['other-session', 'bg_1', undefined, false, false],
     ])(
-      '_qwen/session/task_runtime validates ownership and task id: $sessionId / $taskId',
-      async ({ sessionId, taskId, owned, valid }) => {
+      '_qwen/session/task_runtime validates ownership, task id, and tailBytes: %s / %s / %s',
+      async (sessionId, taskId, tailBytes, owned, valid) => {
         const read = vi.spyOn(bridge, 'getSessionTaskRuntime');
         const connId = await initialize();
         const streamRes = openStream(connId);
@@ -10525,19 +10568,33 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           jsonrpc: '2.0',
           id: 58,
           method: '_qwen/session/task_runtime',
-          params: { sessionId, taskId },
+          params: {
+            sessionId,
+            taskId,
+            ...(tailBytes !== undefined ? { tailBytes } : {}),
+          },
         });
         const frames = await takeFrames(await streamRes, 2);
         if (valid) {
           expect(frames[1]).toMatchObject({
             result: { sessionId, taskId, runtime: { outputTail: 'ready' } },
           });
-          expect(read).toHaveBeenCalledWith(sessionId, taskId);
+          expect(read).toHaveBeenCalledWith(
+            sessionId,
+            taskId,
+            ...(tailBytes !== undefined ? [{ tailBytes }] : []),
+          );
         } else {
           expect(frames[1]).toMatchObject({
             error: {
               code: -32602,
-              message: expect.stringContaining(owned ? 'taskId' : 'not owned'),
+              message: expect.stringContaining(
+                !owned
+                  ? 'not owned'
+                  : tailBytes !== undefined
+                    ? 'tailBytes'
+                    : 'taskId',
+              ),
             },
           });
           expect(read).not.toHaveBeenCalled();
@@ -11090,7 +11147,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 58,
         method: '_qwen/session/artifacts',
-        params: { sessionId: 'sess-1' },
+        params: {
+          sessionId: 'sess-1',
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        },
       });
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
@@ -11105,6 +11166,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(bridge.lastArtifactListContext).toEqual({
         clientId: 'client-1',
         fromLoopback: true,
+      });
+      expect(bridge.lastArtifactListFilter).toEqual({
+        turnId: 'turn-1',
+        turnIds: ['turn,2', 'turn-3'],
       });
     });
 
@@ -11132,6 +11197,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           metadata: { table: 'fact_orders' },
           retention: 'ephemeral',
           clientRetained: false,
+          turnId: 'turn-rpc-1',
           source: 'tool',
           trustedPublisher: true,
           clientId: 'forged-client',
@@ -11152,6 +11218,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         metadata: { table: 'fact_orders' },
         retention: 'ephemeral',
         clientRetained: false,
+        turnId: 'turn-rpc-1',
       });
       const artifact = bridge.lastAddedArtifact?.artifact as
         | Record<string, unknown>
@@ -14060,11 +14127,11 @@ describe('ACP WebSocket transport security', () => {
     );
   });
 
-  it('refuses Managed terminal upgrades on a non-loopback primary socket', async () => {
+  it('refuses Managed terminal upgrades on a non-loopback socket when bound to loopback', async () => {
     stdioMocks.writeStderrLine.mockClear();
     const forward = vi.fn();
     await startServer({
-      hostname: '0.0.0.0',
+      hostname: '127.0.0.1',
       token: 'runtime-token',
       webShellToken: 'device-token',
       reportedRemoteAddress: '203.0.113.10',
@@ -14072,11 +14139,8 @@ describe('ACP WebSocket transport security', () => {
     });
     const result = await wsConnectRaw(
       '127.0.0.1',
-      'http://qwen.test:4170',
-      {
-        Host: 'qwen.test:4170',
-        Authorization: 'Bearer device-token',
-      },
+      undefined,
+      { Authorization: 'Bearer device-token' },
       '/api/agent/web-shell/v1/sessions/sess-1/terminal?terminalId=t1&replay=1',
     );
     expect(result.code).toBe(403);
@@ -14107,12 +14171,11 @@ describe('ACP WebSocket transport security', () => {
     expect(forward).not.toHaveBeenCalled();
   });
 
-  it('keeps the Managed terminal Host allowlist on an authenticated non-loopback bind', async () => {
+  it('keeps the Managed terminal Host allowlist on loopback binds', async () => {
     const forwarded: string[] = [];
     await startServer({
-      hostname: '0.0.0.0',
+      hostname: '127.0.0.1',
       token: 'runtime-token',
-      webShellToken: 'device-token',
       managedTerminalUpgrade: {
         matches: isManagedTerminalUpgradePath,
         forward: (request, socket) => {

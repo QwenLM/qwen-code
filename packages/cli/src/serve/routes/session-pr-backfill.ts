@@ -16,25 +16,29 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import {
   SESSION_PR_LIST_LIMIT,
   canonicalSessionPrUrl,
+  isValidSessionPrUrl,
+  readSessionPrs,
+  replaceSessionPrs,
+  sessionPrSourceAuthority,
+  toSessionPrInfo,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import {
   fetchAttributionRepoKeys,
   fetchGitHubPullRequests,
   fetchRemoteWebUrl,
-  isValidSessionPrUrl,
-  readSessionPrs,
-  readWorktreeSession,
-  replaceSessionPrs,
   repoKeyFromWebUrl,
-  sessionPrSourceAuthority,
-  toSessionPrInfo,
-  type SessionArchiveState,
-  type SessionPr,
-  type SessionPrRole,
-  type SessionPrSource,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type {
+  SessionArchiveState,
+  SessionPr,
+  SessionPrRole,
+  SessionPrSource,
 } from '@qwen-code/qwen-code-core';
 import {
   hostsEquivalent,
   normalizeSegment,
-} from '../../commands/review/lib/remote-match.js';
+} from '@qwen-code/serve/support/commands/review/lib/remote-match.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,

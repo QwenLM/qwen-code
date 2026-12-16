@@ -8,7 +8,10 @@
 // subcommands. All callers go through `execFileSync` (no shell) so quoting
 // and escaping is consistent across macOS, Linux, and Windows.
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
+
+export { HOSTNAME_RE };
 
 // ---------------------------------------------------------------------------
 // Transient-error retry
@@ -80,12 +83,6 @@ function execGhWithRetry(
 }
 
 let ghHost: string | undefined;
-
-// First char must be alphanumeric: without it the class admits flag-shaped
-// values like `--help`/`-x`, which are interpolated into CLI invocations
-// downstream and misparsed as options (measured: a tampered plan carrying
-// host "--help" turned the welded issue-context call into a help print).
-export const HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/;
 
 // A leading dash makes the value flag-shaped on the command line
 // (`--repo -evil/repo` misparses as flags). Only the OWNER half bans it:
@@ -250,6 +247,74 @@ export function gh(...args: string[]): string {
   return execGhWithRetry(args, {});
 }
 
+function sleepAsync(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function execGhOnceAsync(args: string[], timeoutMs?: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'gh',
+      args,
+      {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        env: ghEnv(),
+        ...(timeoutMs !== undefined
+          ? { timeout: Math.max(1, Math.floor(timeoutMs)) }
+          : {}),
+      },
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve(stdout.replace(/\r\n/g, '\n').trim());
+          return;
+        }
+        if (stderr && !('stderr' in err && err.stderr)) {
+          (err as { stderr?: string }).stderr = stderr;
+        }
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
+ * Asynchronous `gh` invocation with the same transient 5xx retry semantics as
+ * {@link gh}, bounded by an optional total `timeoutMs` budget.
+ */
+export async function ghAsync(
+  args: string[],
+  options: { timeoutMs?: number } = {},
+): Promise<string> {
+  const deadline =
+    options.timeoutMs !== undefined
+      ? Date.now() + options.timeoutMs
+      : undefined;
+  for (let attempt = 0; ; attempt++) {
+    const remaining =
+      deadline !== undefined ? deadline - Date.now() : undefined;
+    if (remaining !== undefined && remaining <= 0) {
+      throw Object.assign(new Error('gh timed out'), { code: 'ETIMEDOUT' });
+    }
+    try {
+      return await execGhOnceAsync(args, remaining);
+    } catch (err) {
+      if (attempt < MAX_RETRIES && isTransientGhError(err)) {
+        const delay = BASE_DELAY_MS * (attempt + 1);
+        if (deadline !== undefined && Date.now() + delay >= deadline) {
+          throw err;
+        }
+        process.stderr.write(
+          `gh transient error (attempt ${attempt + 1}/${MAX_RETRIES}), retrying in ${delay}ms…\n`,
+        );
+        await sleepAsync(delay);
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 /**
  * Same transport with the bytes UNTOUCHED — runs with encoding 'buffer' and
  * decodes latin1 (1:1 byte→char), so no invalid-UTF-8 byte is lost to U+FFFD
@@ -412,7 +477,7 @@ export function parseNdjson(
 export const REVIEW_IDENTITY_ENV = 'REVIEW_IDENTITY_LOGIN';
 
 /** A GitHub login: the shape the API returns, and nothing an env can forge. */
-function configuredReviewIdentity(): string {
+export function configuredReviewIdentity(): string {
   const value = (process.env[REVIEW_IDENTITY_ENV] ?? '').trim();
   return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(value)
     ? value
@@ -431,6 +496,62 @@ export function currentUser(): string {
   const configured = configuredReviewIdentity();
   if (configured !== '') return configured;
   return gh('api', 'user', '--jq', '.login');
+}
+
+export const GH_NOT_AUTHENTICATED_MESSAGE =
+  'gh CLI is not authenticated. Run `gh auth login` and retry.';
+
+const GH_AUTH_ERROR_RE =
+  /\(HTTP 401\)|\bHTTP 401\b|Bad credentials|To get started with GitHub CLI, please run:\s*gh auth login|not logged into any GitHub hosts|no oauth token found/i;
+
+export function isGhAuthError(err: unknown): boolean {
+  const stderr =
+    typeof (err as { stderr?: unknown } | null)?.stderr === 'string'
+      ? (err as { stderr: string }).stderr
+      : '';
+  const msg = err instanceof Error ? err.message : '';
+  return GH_AUTH_ERROR_RE.test(stderr) || GH_AUTH_ERROR_RE.test(msg);
+}
+
+function isDotComOrGheCom(normalizedHost: string): boolean {
+  return normalizedHost === 'github.com' || normalizedHost.endsWith('.ghe.com');
+}
+
+function hasLocalAuthEnv(normalizedHost: string): boolean {
+  const keys = isDotComOrGheCom(normalizedHost)
+    ? ['GH_TOKEN', 'GITHUB_TOKEN']
+    : ['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
+  return keys.some((key) => (process.env[key]?.trim() ?? '') !== '');
+}
+
+/**
+ * Local, zero-network authentication check for hot-path helpers (`autofix-pr`).
+ * Accepts host-appropriate token environment variables without spawning `gh`,
+ * or falls back to `gh auth token --hostname <host>` with stdout discarded so
+ * credentials never enter Node memory. Expired/revoked tokens are caught when
+ * the subsequent `gh` call returns HTTP 401.
+ */
+export function ensureLocalAuth(): void {
+  const rawHost =
+    getGhHost() ?? (process.env['GH_HOST']?.trim() || 'github.com');
+  const host = normalizeGhHostForUrl(rawHost);
+  if (hasLocalAuthEnv(host)) return;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      execFileSync('gh', ['auth', 'token', '--hostname', host], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: ghEnv(),
+        timeout: 10_000,
+      });
+      return;
+    } catch (err) {
+      if (attempt === 0 && (err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        sleepSync(2_000);
+        continue;
+      }
+      throw new Error(GH_NOT_AUTHENTICATED_MESSAGE);
+    }
+  }
 }
 
 /**
@@ -453,9 +574,7 @@ export function ensureAuthenticated(): void {
         sleepSync(2_000);
         continue;
       }
-      throw new Error(
-        'gh CLI is not authenticated. Run `gh auth login` and retry.',
-      );
+      throw new Error(GH_NOT_AUTHENTICATED_MESSAGE);
     }
   }
 }
