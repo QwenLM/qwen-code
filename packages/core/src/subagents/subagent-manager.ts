@@ -90,19 +90,9 @@ import {
 } from '../tools/agent/agent.js';
 import { toolConfigAllowsSkill } from '../agents/runtime/subagent-plan-tool-policy.js';
 import { ToolMode } from '../tools/code-mode.js';
-import { filterMcpConfig } from '../extension/extension-manager-helpers.js';
+import { filterExtensionMcpServers } from '../extension/extension-manager-helpers.js';
 
 const AGENT_CONFIG_DIR = 'agents';
-
-function filterExtensionAgentMcpServers(
-  mcpServers: Record<string, unknown>,
-): Record<string, unknown> {
-  const filtered = Object.create(null) as Record<string, unknown>;
-  for (const [name, spec] of Object.entries(mcpServers)) {
-    filtered[name] = filterMcpConfig(spec as MCPServerConfig);
-  }
-  return filtered;
-}
 
 /**
  * Whether `mode` is valid on a subagent definition's `approvalMode`: any
@@ -2285,7 +2275,10 @@ function parseSubagentContent(
     }
     const mcpServers =
       parsedMcpServers && level === 'extension'
-        ? filterExtensionAgentMcpServers(parsedMcpServers)
+        ? filterExtensionMcpServers(
+            parsedMcpServers as Record<string, MCPServerConfig>,
+            { nullPrototype: true },
+          )
         : parsedMcpServers;
 
     // hooks: record-of-arrays shape (CC `TKO` shallow validation).
