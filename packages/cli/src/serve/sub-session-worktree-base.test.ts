@@ -24,6 +24,9 @@ function harness() {
       asked.push(sessionId);
       return `/runtime/chats/${sessionId}.worktree.json`;
     },
+    // No transcript in the active directory either, so the plain-session
+    // fallback refuses and the refusal still comes from the missing evidence.
+    readCatalogSessionItem: async () => null,
   } as unknown as SessionService;
   const bridge = {
     getSessionExecutionSnapshot(sessionId: string) {

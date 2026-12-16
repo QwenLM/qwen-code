@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import type { SubscriptionSceneCatalog } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
@@ -115,6 +116,50 @@ export function voiceSettingsScopeToWire(
   return scope === SettingScope.Workspace ? 'workspace' : 'user';
 }
 
+function readOwnNestedProperty(
+  root: unknown,
+  key: string,
+): { present: boolean; value: unknown } {
+  let current: unknown = root;
+  for (const segment of key.split('.')) {
+    if (
+      !current ||
+      typeof current !== 'object' ||
+      Array.isArray(current) ||
+      !Object.hasOwn(current, segment)
+    ) {
+      return { present: false, value: undefined };
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return { present: true, value: current };
+}
+
+function isSamePersistedValue(current: unknown, next: unknown): boolean {
+  if (isDeepStrictEqual(current, next)) return true;
+  if (
+    current &&
+    next &&
+    typeof current === 'object' &&
+    typeof next === 'object'
+  ) {
+    return isDeepStrictEqual(
+      JSON.parse(JSON.stringify(current)),
+      JSON.parse(JSON.stringify(next)),
+    );
+  }
+  return false;
+}
+
+function isWriteUnchangedInTargetScope(
+  settings: LoadedSettings,
+  write: WorkspaceVoiceSettingsWrite,
+): boolean {
+  const scopeFile = settings.forScope(write.scope);
+  const existing = readOwnNestedProperty(scopeFile.originalSettings, write.key);
+  return existing.present && isSamePersistedValue(existing.value, write.value);
+}
+
 export function buildWorkspaceVoiceSettingsWrites(
   settings: LoadedSettings,
   update: WorkspaceVoiceStateUpdate,
@@ -122,6 +167,7 @@ export function buildWorkspaceVoiceSettingsWrites(
     workspaceTrusted?: boolean;
     scopeOverride?: SettingScope;
     modelSource?: VoiceModelSource;
+    skipUnchanged?: boolean;
   } = {},
 ): WorkspaceVoiceSettingsWrite[] {
   const voiceSettingsScope =
@@ -172,7 +218,12 @@ export function buildWorkspaceVoiceSettingsWrites(
       value: update.enabled,
     });
   }
-  return writes;
+  if (!opts.skipUnchanged) {
+    return writes;
+  }
+  return writes.filter(
+    (write) => !isWriteUnchangedInTargetScope(settings, write),
+  );
 }
 
 export function createVoiceModelSource(
@@ -180,15 +231,19 @@ export function createVoiceModelSource(
   scenes?: SubscriptionSceneCatalog,
   onlyDiscovered = false,
 ): VoiceModelSource {
-  const registry = new ModelRegistry(
-    settings.merged.modelProviders,
-    settings.merged.providerProtocol,
-  );
-  if (scenes !== undefined) registry.setSubscriptionScenes(scenes);
-  const ids = new Set(scenes?.voice?.map(({ id }) => id));
+  let cachedModels:
+    | ReturnType<VoiceModelSource['getAllConfiguredModels']>
+    | undefined;
   return {
-    getAllConfiguredModels: () =>
-      Object.values(AuthType).flatMap((authType) =>
+    getAllConfiguredModels: () => {
+      if (cachedModels !== undefined) return cachedModels;
+      const registry = new ModelRegistry(
+        settings.merged.modelProviders,
+        settings.merged.providerProtocol,
+      );
+      if (scenes !== undefined) registry.setSubscriptionScenes(scenes);
+      const ids = new Set(scenes?.voice?.map(({ id }) => id));
+      cachedModels = Object.values(AuthType).flatMap((authType) =>
         registry
           .getModelsForAuthType(authType)
           .filter(
@@ -198,7 +253,9 @@ export function createVoiceModelSource(
               scenes === undefined ||
               ids.has(model.id),
           ),
-      ),
+      );
+      return cachedModels;
+    },
   };
 }
 
@@ -265,6 +322,7 @@ export function buildWorkspaceVoiceStatus(
   workspaceCwd: string,
   settings: LoadedSettings,
   modelSource?: VoiceModelSource,
+  opts: { includeModels?: boolean } = {},
 ): WorkspaceVoiceStatus {
   const voiceModel = readVoiceModel(settings);
   return {
@@ -274,7 +332,10 @@ export function buildWorkspaceVoiceStatus(
     mode: readVoiceMode(settings),
     language: readVoiceLanguage(settings),
     voiceModel: voiceModel ? publicAuxModelSelectorValue(voiceModel) : null,
-    availableVoiceModels: listAvailableVoiceModels(settings, modelSource),
+    availableVoiceModels:
+      opts.includeModels === false
+        ? []
+        : listAvailableVoiceModels(settings, modelSource),
   };
 }
 

@@ -27,9 +27,12 @@ import type {
   ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
-import type { LoadedSettings, Settings } from '../config/settings.js';
+import type {
+  LoadedSettings,
+  Settings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getModelPreferenceKey,
   type ModelPreference,
@@ -171,7 +174,9 @@ export function listWorkspacePreferenceModels(
         Number.isSafeInteger(generation.contextWindowSize) &&
         generation.contextWindowSize > 0
           ? generation.contextWindowSize
-          : tokenLimit(generation.model, 'input');
+          : tokenLimit(generation.model, 'input', {
+              baseUrl: generation.baseUrl,
+            });
       const provider = URL.canParse(generation.baseUrl ?? '')
         ? new URL(generation.baseUrl!).host
         : undefined;
@@ -261,12 +266,14 @@ function buildWorkspaceProvidersStatus(
               skipLoadEnvironment: true,
               skipWorkspaceSettings: options.workspaceTrusted === false,
               workspaceTrusted: options.workspaceTrusted,
+              preserveInvalidWorkspaceSettings: true,
             }
           : {
               consumeCorruptionEnvVars: true,
               skipLoadEnvironment: options.workspaceTrusted === false,
               skipWorkspaceSettings: options.workspaceTrusted === false,
               workspaceTrusted: options.workspaceTrusted,
+              preserveInvalidWorkspaceSettings: true,
             },
       );
     const settings = loaded.merged;
@@ -461,7 +468,9 @@ function buildWorkspaceProvidersStatus(
         contextLimit:
           model.contextWindowSize !== undefined && model.contextWindowSize > 0
             ? model.contextWindowSize
-            : tokenLimit(effectiveModelId),
+            : tokenLimit(effectiveModelId, 'input', {
+                baseUrl: model.baseUrl,
+              }),
         ...(model.modalities !== undefined
           ? { modalities: model.modalities }
           : {}),

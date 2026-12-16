@@ -40,6 +40,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   parentSessionId: true,
   sourceType: true,
   sourceId: true,
+  scheduledTaskPending: true,
   clientCount: true,
   hasActivePrompt: true,
   pendingPromptCount: true,
@@ -54,6 +55,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   turnError: true,
   pendingInteractions: true,
   isArchived: true,
+  archivedAt: true,
   isPinned: true,
   pinnedAt: true,
   groupId: true,
@@ -121,7 +123,8 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
     const sortKeys = request.properties.options.properties.sortBy.enum;
     expect([...sortKeys].sort()).toEqual([...SESSION_CATALOG_SORT_KEYS].sort());
     for (const key of SESSION_CATALOG_SORT_KEYS) {
-      expect(summary.properties!).toHaveProperty(key);
+      const summaryField = key === 'alphabetical' ? 'displayName' : key;
+      expect(summary.properties!).toHaveProperty(summaryField);
     }
     // The organized sidebar reads these off a replayed cached member too.
     for (const key of ['recencyAt', 'isPinned', 'groupId', 'color']) {

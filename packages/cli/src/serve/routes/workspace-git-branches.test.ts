@@ -23,6 +23,11 @@ import {
   registerWorkspaceQualifiedGitBranchRoutes,
   sendGitError,
 } from './workspace-git-branches.js';
+import {
+  registerWorktreeGitCache,
+  WorktreeGitCache,
+} from './worktree-git-cache.js';
+import type { GitWorkingTreeStatus } from '@qwen-code/qwen-code-core';
 
 const passthroughMutate = () =>
   ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
@@ -1836,5 +1841,52 @@ describe('workspace qualified Git branch routes (input validation)', () => {
     const names = response.body.local.map((b: { name: string }) => b.name);
     expect(names).toContain(response.body.head);
     expect(names).toContain('feature-x');
+  });
+
+  it('git checkout route invalidates the registered worktree status cache', async () => {
+    const dir = makeRepo();
+    git(dir, 'branch', 'feature-cache');
+    const cache = new WorktreeGitCache();
+    registerWorktreeGitCache(cache);
+    let loads = 0;
+    const load = async (): Promise<{
+      status: GitWorkingTreeStatus | null;
+      computedAt: number;
+    }> => ({
+      status: {
+        branch: `route-${++loads}`,
+        hasHead: true,
+        detached: false,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+        hasUpstream: false,
+        ahead: 0,
+        behind: 0,
+        stashCount: 0,
+        operation: undefined,
+      },
+      computedAt: Date.now(),
+    });
+    await cache.getStatus(dir, load);
+    expect(loads).toBe(1);
+    const invalidateSpy = vi.spyOn(cache, 'invalidate');
+
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedGitBranchRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([trustedRuntime(dir)]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+    const res = await request(app)
+      .post('/workspaces/primary/git/checkout')
+      .send({ ref: 'feature-cache' });
+    expect(res.status).toBe(200);
+    expect(invalidateSpy).toHaveBeenCalled();
+    expect(invalidateSpy.mock.calls.some(([arg]) => arg === dir)).toBe(true);
+    await cache.getStatus(dir, load);
+    expect(loads).toBe(2);
   });
 });

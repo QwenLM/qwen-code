@@ -30,13 +30,15 @@ vi.mock('../../../utils/stdioHelpers.js', async (importOriginal) => {
     writeStderrLineSafe: stderrSafe,
   };
 });
-vi.mock('../../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return { ...actual, loadSettings: loadSettingsMock };
 });
 import { operatorReviewSettings } from './review-settings.js';
-import { getDialogSettingKeys } from '../../../config/settingsUtils.js';
+import { getDialogSettingKeys } from '@qwen-code/settings/config/settingsUtils.js';
 
 function setReview(review: unknown): void {
   loadSettingsMock.mockReturnValue({ merged: { review } });

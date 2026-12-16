@@ -31,6 +31,7 @@ import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { ShellToolOutput } from './tools/ShellToolOutput';
+import { projectShellHistory, ShellHistory } from './ShellHistory';
 import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
 import {
   extractTodosFromToolCall,
@@ -104,6 +105,7 @@ import {
   type ToolHeaderKind,
   useWebShellCustomization,
 } from '../../customization';
+import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './tools/ToolChrome.module.css';
 import {
@@ -124,6 +126,8 @@ import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
+  /** Persisted records of the owning message; disambiguates repeated call ids. */
+  sourceRecordIds?: readonly string[];
   compactSummary?: boolean;
   /**
    * Thinking aggregated with the tools in this summary (compact mode), in
@@ -659,6 +663,7 @@ function TodoToolBody({
 
 interface ToolLineProps {
   tool: ACPToolCall;
+  sourceRecordIds?: readonly string[];
   approval?: PermissionRequest | null;
   workspaceCwd?: string;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -1033,21 +1038,46 @@ function SingleToolSummary({
   );
 }
 
-export function formatCompletedToolSummary(
+export type ToolSummaryKind =
+  | 'editedFiles'
+  | 'ranCommands'
+  | 'readFiles'
+  | 'searched'
+  | 'ranAgents'
+  | 'updatedTodos'
+  | 'askedQuestions'
+  | 'otherTools';
+
+export interface ToolSummaryEntry {
+  kind: ToolSummaryKind;
+  count: number;
+  text: string;
+}
+
+export function collectCompletedToolSummaryEntries(
   tools: ACPToolCall[],
   t: ReturnType<typeof useI18n>['t'],
   summarizeAgents: boolean,
   compact = false,
-): string {
+): ToolSummaryEntry[] {
   const agents = summarizeAgents ? tools.filter(isSubAgentToolCall).length : 0;
   if (agents > 0) {
     const otherTools = tools.length - agents;
-    return [
-      t('toolGroup.summary.ranAgents', { count: agents }),
-      otherTools ? t('toolGroup.summary', { count: otherTools }) : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const entries: ToolSummaryEntry[] = [
+      {
+        kind: 'ranAgents',
+        count: agents,
+        text: t('toolGroup.summary.ranAgents', { count: agents }),
+      },
+    ];
+    if (otherTools > 0) {
+      entries.push({
+        kind: 'otherTools',
+        count: otherTools,
+        text: t('toolGroup.summary', { count: otherTools }),
+      });
+    }
+    return entries;
   }
 
   let edited = 0;
@@ -1093,21 +1123,44 @@ export function formatCompletedToolSummary(
     }
   }
 
-  const part = (key: string, count: number) =>
-    count &&
-    t(`toolGroup.summary.${key}`, compact ? { count, compact: 1 } : { count });
-  return [
-    part('editedFiles', edited),
-    part('ranCommands', commands),
-    part('readFiles', read),
-    part('searched', searched),
-    part('ranAgents', agentCalls),
-    part('updatedTodos', todos),
-    part('askedQuestions', askedQuestions),
-    part('otherTools', other),
-  ]
-    .filter(Boolean)
-    .join(compact ? ' · ' : ' ');
+  const entries: ToolSummaryEntry[] = [];
+  const push = (kind: ToolSummaryKind, count: number) => {
+    if (!count) return;
+    entries.push({
+      kind,
+      count,
+      text: t(
+        `toolGroup.summary.${kind}`,
+        compact ? { count, compact: 1 } : { count },
+      ),
+    });
+  };
+  push('editedFiles', edited);
+  push('ranCommands', commands);
+  push('readFiles', read);
+  push('searched', searched);
+  push('ranAgents', agentCalls);
+  push('updatedTodos', todos);
+  push('askedQuestions', askedQuestions);
+  push('otherTools', other);
+  return entries;
+}
+
+export function formatCompletedToolSummary(
+  tools: ACPToolCall[],
+  t: ReturnType<typeof useI18n>['t'],
+  summarizeAgents: boolean,
+  compact = false,
+): string {
+  const entries = collectCompletedToolSummaryEntries(
+    tools,
+    t,
+    summarizeAgents,
+    compact,
+  );
+  const joinWithDot =
+    compact || (summarizeAgents && tools.some(isSubAgentToolCall));
+  return entries.map((entry) => entry.text).join(joinWithDot ? ' · ' : ' ');
 }
 
 function getAskUserQuestionCount(tool: ACPToolCall): number {
@@ -1424,6 +1477,7 @@ function renderWithSessionLinks(
 
 export const ToolLine = memo(function ToolLine({
   tool,
+  sourceRecordIds,
   approval,
   workspaceCwd,
   onTurnOutputOpen,
@@ -1811,6 +1865,15 @@ export const ToolLine = memo(function ToolLine({
 
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
+      {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
+        <TrajectoryLink
+          target={{
+            callId: tool.callId,
+            records: tool.sourceRecordIds ?? sourceRecordIds,
+          }}
+          className={styles.trajectoryLink}
+        />
+      )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
           <ToolHeaderExtra
@@ -2223,6 +2286,7 @@ const ThoughtLine = memo(function ThoughtLine({
 
 export const ToolGroup = memo(function ToolGroup({
   tools,
+  sourceRecordIds,
   compactSummary = false,
   thoughts,
   pendingApproval,
@@ -2337,12 +2401,13 @@ export const ToolGroup = memo(function ToolGroup({
   const setRevealTarget = useCallback((element: HTMLElement | null) => {
     revealTargetRef.current = element;
   }, []);
+  const revealTool = (callId: string) => {
+    setChatExpanded(true);
+    setReveal({ callId, seq: ++revealSequence.current });
+  };
   useToolRevealRequest(
     (callId) => tools.some((tool) => toolContainsCallId(tool, callId)),
-    (callId) => {
-      setChatExpanded(true);
-      setReveal({ callId, seq: ++revealSequence.current });
-    },
+    revealTool,
   );
   useLayoutEffect(() => {
     const target = revealTargetRef.current;
@@ -2379,6 +2444,16 @@ export const ToolGroup = memo(function ToolGroup({
   };
 
   if (!hasApprovalTool) {
+    const history =
+      import.meta.env.MODE !== 'transcript' &&
+      transcriptRenderMode === 'interactive' &&
+      !hasRunningTool &&
+      !streamingThought
+        ? projectShellHistory(tools, thoughts, reveal?.callId)
+        : undefined;
+    const renderRows =
+      history?.renderRows ??
+      ((render: (tool: ACPToolCall) => ReactNode[]) => tools.flatMap(render));
     const renderThoughts = (beforeToolCallId?: string) =>
       (thoughts ?? [])
         .filter((thought) => thought.beforeToolCallId === beforeToolCallId)
@@ -2398,6 +2473,15 @@ export const ToolGroup = memo(function ToolGroup({
         ));
     return (
       <div className={isLocateFlashing ? flashStyles.flash : undefined}>
+        {singleTool && !compactToolLines && !documentMode && (
+          <TrajectoryLink
+            target={{
+              callId: singleTool.callId,
+              records: singleTool.sourceRecordIds ?? sourceRecordIds,
+            }}
+            className={styles.trajectoryLink}
+          />
+        )}
         <button
           ref={setRevealTarget}
           type="button"
@@ -2473,6 +2557,13 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        {import.meta.env.MODE !== 'transcript' && history && (
+          <ShellHistory
+            history={history}
+            expanded={showGroupContent}
+            reveal={revealTool}
+          />
+        )}
         {(showGroupContent || hasMcpApp || hasWorkflow) && (
           <div
             aria-hidden={!showGroupContent}
@@ -2499,7 +2590,7 @@ export const ToolGroup = memo(function ToolGroup({
             <div className={styles.chatSummaryContentInner}>
               <div className={`${styles.group} ${styles.chatSummaryGroup}`}>
                 {[
-                  ...tools.flatMap((tool) => {
+                  ...renderRows((tool) => {
                     if (groupedAgentCallIds.has(tool.callId)) return [];
                     const beforeTool = renderThoughts(tool.callId);
                     const parallelAgents = parallelAgentsByFirstCallId.get(
@@ -2528,6 +2619,7 @@ export const ToolGroup = memo(function ToolGroup({
                       <ToolLine
                         key={`tool:${tool.callId}`}
                         tool={tool}
+                        sourceRecordIds={sourceRecordIds}
                         approval={pendingApproval}
                         workspaceCwd={workspaceCwd}
                         onTurnOutputOpen={onTurnOutputOpen}
@@ -2564,6 +2656,7 @@ export const ToolGroup = memo(function ToolGroup({
         <ToolLine
           key={tool.callId}
           tool={tool}
+          sourceRecordIds={sourceRecordIds}
           approval={pendingApproval}
           workspaceCwd={workspaceCwd}
           onTurnOutputOpen={onTurnOutputOpen}

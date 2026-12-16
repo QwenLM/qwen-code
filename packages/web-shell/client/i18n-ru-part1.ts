@@ -1,9 +1,11 @@
 import { ruPlural } from './utils/plural.js';
+import { OAUTH_SESSION_MESSAGES_RU } from './components/oauth-session-messages.js';
 
 export const RU_PART1: Record<
   string,
   string | ((vars?: Record<string, string | number>) => string)
 > = {
+  ...OAUTH_SESSION_MESSAGES_RU,
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
       `Недельный лимит кредитов исчерпан.${v?.['reset'] ?? ''} Можно подождать или выполнить /upgrade, чтобы получить больше кредитов.`,
@@ -264,6 +266,12 @@ export const RU_PART1: Record<
   'managed.queue.blocked': 'Доставка требует восстановления',
   'managed.queue.imagesIdleOnly':
     'Дождитесь окончания текущего Turn, прежде чем отправлять изображения.',
+  'managed.acp.attachments.imageUnsupported':
+    'Вложения изображений не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileUnsupported':
+    'Вложения файлов не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `Файловое вложение «${v?.name ?? ''}» нельзя отправить как текст UTF-8.`,
   'managed.queue.placeholder': 'Добавить указания к текущему Turn',
   'managed.runtime': 'Среда',
   'managed.unavailable': 'Управляемые агенты недоступны на этом daemon.',

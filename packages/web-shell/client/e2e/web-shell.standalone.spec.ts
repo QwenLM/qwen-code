@@ -538,6 +538,10 @@ for (const isArchived of [false, true]) {
 test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently @smoke', async ({
   page,
 }, testInfo) => {
+  // Four full app boots against the Vite dev server (initial load plus three
+  // reloads) can exceed the default 60s timeout on a loaded CI host even when
+  // every assertion passes.
+  test.setTimeout(120_000);
   const sessionId = '33333333-3333-4333-8333-333333333333';
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -575,11 +579,13 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await expect(row).toBeVisible();
 
   await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(row).toHaveCount(0);
   await projects.click();
+  await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');

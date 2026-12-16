@@ -25,6 +25,8 @@ import {
   agentMessageChunks,
   channelWorkflowOrigin,
   pinLegacyLoop,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -46,6 +48,7 @@ import * as core from '@qwen-code/qwen-code-core';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { portableGrant } from '@qwen-code/qwen-code-core/extension/agent-plugins-v1/hook-protocol.js';
 
 import type { PromptRequest } from '@agentclientprotocol/sdk';
 
@@ -218,13 +221,15 @@ describe('Session', () => {
       describe('PermissionDenied hook', () => {
         it('fires PermissionDenied hooks for AUTO classifier blocks', async () => {
           const hookSystem = {
-            firePermissionDeniedEvent: vi.fn().mockResolvedValue(undefined),
+            firePermissionDeniedEvent: vi
+              .fn()
+              .mockResolvedValue({ hookSpecificOutput: { retry: true } }),
           };
           mockConfig.getHookSystem = vi.fn().mockReturnValue(hookSystem);
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           const signal = new AbortController().signal;
 
-          await fireSessionPermissionDeniedForAutoMode(
+          const outcome = await fireSessionPermissionDeniedForAutoMode(
             mockConfig,
             {
               via: 'classifier',
@@ -253,6 +258,9 @@ describe('Session', () => {
             signal,
             'auto-denied-acp',
           );
+          expect(outcome).toMatchObject({
+            errorMessage: expect.stringMatching(/^blocked\nA PermissionDenied/),
+          });
         });
 
         it('does not fire PermissionDenied hooks for classifier unavailability', async () => {
@@ -1229,9 +1237,12 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
               },
             },
           });
@@ -1244,6 +1255,7 @@ describe('Session', () => {
               output: {
                 decision: 'block',
                 reason: 'Continue after Stop hook',
+                systemMessage: 'Warning: bash: /gone/hook.sh: not found',
               },
             }),
           };
@@ -1277,9 +1289,24 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              },
+            },
+          });
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+            sessionId: 'test-session-id',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason: 'Warning: bash: /gone/hook.sh: not found',
               },
             },
           });
@@ -1666,38 +1693,6 @@ describe('Session', () => {
             return { tool, executed, confirmed };
           }
 
-          /**
-           * Answers hook requests with raw hook outputs by event name, as the
-           * hook runner does, and lists the inputs each event was fired with.
-           */
-          function hookBus(outputs: Record<string, object> = {}) {
-            const request = vi.fn(async (req: core.HookExecutionRequest) => ({
-              success: true,
-              output: outputs[req.eventName] ?? {},
-            }));
-            mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
-            const calls = (eventName: string) =>
-              request.mock.calls
-                .map(([req], index) => ({
-                  input: req.input,
-                  order: request.mock.invocationCallOrder[index],
-                  eventName: req.eventName,
-                }))
-                .filter((call) => call.eventName === eventName);
-            return {
-              inputs: (eventName: string) =>
-                calls(eventName).map((call) => call.input),
-              order: (eventName: string) => calls(eventName)[0]?.order,
-            };
-          }
-
-          /** A PermissionRequest hook output that allows the call. */
-          const allowOutput = (decision: object = {}) => ({
-            hookSpecificOutput: {
-              decision: { behavior: 'allow', ...decision },
-            },
-          });
-
           async function promptWith(
             args: Record<string, unknown>,
             approvalMode = ApprovalMode.DEFAULT,
@@ -1733,6 +1728,22 @@ describe('Session', () => {
               ]),
               expect.objectContaining({ status: 'error' }),
             );
+
+          it('honors portable approval for the checked replacement only', async () => {
+            const hooks = hookBus({
+              PreToolUse: {
+                hookSpecificOutput: {
+                  [portableGrant]: true,
+                  updatedInput: { path: '/tmp/new.txt' },
+                },
+              },
+            });
+            const { executed } = writeTool();
+            await promptWith({ path: '/tmp/old.txt' });
+            expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
+            expect(mockClient.requestPermission).not.toHaveBeenCalled();
+            expect(executed).toEqual(['/tmp/new.txt']);
+          });
 
           it('builds, confirms and runs the replacement once', async () => {
             const hooks = hookBus({
@@ -2097,7 +2108,6 @@ describe('Session', () => {
               }
 
               it('when the replacement runs', async () => {
-                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool();
                 await promptWith({ path: '/tmp/a.txt' });
 
@@ -2108,7 +2118,6 @@ describe('Session', () => {
               });
 
               it('when a permission rule denies the replacement', async () => {
-                pinLegacyLoop();
                 mockConfig.getPermissionManager = vi.fn().mockReturnValue({
                   isToolEnabled: vi.fn().mockResolvedValue(true),
                   hasRelevantRules: () => true,
@@ -2128,7 +2137,6 @@ describe('Session', () => {
               });
 
               it('when the call is cancelled while checking the replacement', async () => {
-                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool((params) => ({
                   getDefaultPermission: vi.fn(async () => {
                     if (params['path'] === '/tmp/c.txt') {
@@ -2590,7 +2598,6 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
-          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
@@ -2710,6 +2717,8 @@ describe('Session', () => {
             // Not a cancellation: the session is blocked.
             expect(await outcome).toMatchObject({
               code: -32603,
+              // No cause: the message is not suffixed with "(undefined)".
+              message: unknown.message,
               data: { errorKind: 'managed_runtime_outcome_unknown' },
             });
             expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
@@ -2819,6 +2828,27 @@ describe('Session', () => {
           expect(
             tool.build.mock.results[0]!.value.execute,
           ).not.toHaveBeenCalled();
+        });
+
+        it('keeps the error kind of a raw unknown outcome that carries a cause', async () => {
+          // A raw error can reach the prompt catch by a route that bypasses
+          // the tool batch, such as a cancelled turn's settlement.
+          const unknown = new ManagedRuntimeOutcomeUnknownError(
+            'The Runtime worker stopped answering for a tool call.',
+            { cause: new Error('read ECONNRESET') },
+          );
+          mockChat.sendMessageStream = vi.fn().mockRejectedValue(unknown);
+
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'continue' }],
+            }),
+          ).rejects.toMatchObject({
+            code: -32603,
+            message: `${unknown.message} (read ECONNRESET)`,
+            data: { errorKind: 'managed_runtime_outcome_unknown' },
+          });
         });
 
         it('refuses a turn in a session that is blocked', async () => {
@@ -3265,7 +3295,6 @@ describe('Session', () => {
         ] as const)(
           'drops PreToolUse context when the turn is cancelled while notifying %s',
           async (_label, decision, updateStatus, recordedStatus) => {
-            pinLegacyLoop();
             const execute = vi.fn().mockResolvedValue({
               llmContent: 'done',
               returnDisplay: 'done',
@@ -3315,9 +3344,12 @@ describe('Session', () => {
                 mockChatRecordingService.recordToolResult.mock.calls,
               ),
             ).not.toContain('P02A_PRE');
-            expect(
-              JSON.stringify(vi.mocked(mockChat.addHistory).mock.calls),
-            ).not.toContain('P02A_PRE');
+            // History keeps the result, only without the context.
+            const history = JSON.stringify(
+              vi.mocked(mockChat.addHistory).mock.calls,
+            );
+            expect(history).toContain('"id":"call-ctx"');
+            expect(history).not.toContain('P02A_PRE');
             expect(
               JSON.stringify(vi.mocked(mockChat.sendMessageStream).mock.calls),
             ).not.toContain('P02A_PRE');

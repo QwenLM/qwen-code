@@ -270,8 +270,8 @@ describe('parseGhPrList', () => {
 
   it('maps the gh state field to merged/closed, falling back to isDraft', () => {
     const result = parse(
-      ghPrEntry({ number: 1, state: 'MERGED' }),
-      ghPrEntry({ number: 2, state: 'CLOSED' }),
+      ghPrEntry({ number: 1, state: 'MERGED', isDraft: true }),
+      ghPrEntry({ number: 2, state: 'CLOSED', isDraft: true }),
       ghPrEntry({ number: 3, state: 'OPEN' }),
       ghPrEntry({ number: 4, state: 'OPEN', isDraft: true }),
     );
@@ -2385,6 +2385,23 @@ describe('createGitHubPullRequest', () => {
     expect(seenEnv?.['SSH_ASKPASS']).toBe('/tmp/ssh-askpass');
     expect(seenEnv).not.toHaveProperty('GIT_DIR');
   });
+
+  it('appends --draft only when draft is explicitly true', async () => {
+    const dir = tmp.repo();
+    const seenArgs: string[][] = [];
+    mockExec((cb, args) => {
+      seenArgs.push(args as string[]);
+      cb(null, 'https://github.com/o/r/pull/88\n', '');
+    });
+
+    await createGitHubPullRequest(dir, { title: 'Draft PR', draft: true });
+    await createGitHubPullRequest(dir, { title: 'Ready PR', draft: false });
+    await createGitHubPullRequest(dir, { title: 'Default PR' });
+
+    expect(seenArgs[0]).toContain('--draft');
+    expect(seenArgs[1]).not.toContain('--draft');
+    expect(seenArgs[2]).not.toContain('--draft');
+  });
 });
 
 describe('normalizeRemoteToWebUrl', () => {
@@ -3537,14 +3554,14 @@ describe('GitHub PR comment activity', () => {
       ),
     ).toEqual({ unresolvedReviewThreads: 3 });
 
-    // All resolved explicitly reports 0 (clears persisted counts upstream).
-    expect(
-      parseGhPrCommentActivity(
-        withThreads([{ isResolved: true }, { isResolved: true }], true),
-      ),
-    ).toEqual({ unresolvedReviewThreads: 0 });
-
-    // Truncation flag is set only when unresolved > 0 and earlier pages exist.
+    const resolved = [{ isResolved: true }, { isResolved: true }];
+    expect(parseGhPrCommentActivity(withThreads(resolved))).toEqual({
+      unresolvedReviewThreads: 0,
+    });
+    expect(parseGhPrCommentActivity(withThreads(resolved, true))).toEqual({
+      unresolvedReviewThreads: 0,
+      reviewThreadsHasPreviousPage: true,
+    });
     expect(
       parseGhPrCommentActivity(
         withThreads([{ isResolved: false }, { isResolved: true }], true),
@@ -3552,6 +3569,7 @@ describe('GitHub PR comment activity', () => {
     ).toEqual({
       unresolvedReviewThreads: 1,
       unresolvedReviewThreadsTruncated: true,
+      reviewThreadsHasPreviousPage: true,
     });
   });
 });

@@ -31,6 +31,8 @@ export type SessionActionSheetItemId =
   | 'copyLink'
   | 'pin'
   | 'rename'
+  | 'branch'
+  | 'forkToManaged'
   | 'pullRequests'
   | 'bindPr'
   | 'autofixOpen'
@@ -79,12 +81,15 @@ export interface SessionActionSheetProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
   stack?: SessionStackDetails;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
+  prActions?: SessionDetailsContentProps['prActions'];
+  details?: SessionDetailsContentProps['details'];
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -99,12 +104,15 @@ export function SessionActionSheet({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot,
   workspaceLabel,
   parentSession,
   childSessionCount,
   stack,
   readOnly = false,
   onRefreshPr,
+  prActions,
+  details,
   showDetails,
   actions,
   groupPicker,
@@ -316,12 +324,15 @@ export function SessionActionSheet({
             time={time}
             completedUnread={completedUnread}
             statusLabel={statusLabel}
+            suppressStatusDot={suppressStatusDot}
             workspaceLabel={workspaceLabel}
             parentSession={parentSession}
             childSessionCount={childSessionCount}
             stack={stack}
             readOnly={readOnly}
             onRefreshPr={onRefreshPr}
+            prActions={prActions}
+            details={details}
             variant="sheet"
             resetSignal={open}
             onActionTriggered={() => onOpenChange(false)}

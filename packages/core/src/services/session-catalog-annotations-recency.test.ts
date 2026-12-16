@@ -156,7 +156,7 @@ describe.skipIf(!hasLocalScanner)(
           annotations: [
             reference('  keep\nthis   spacing ', 0, {
               id: 'built-in',
-              kind: 'session',
+              kind: 'file',
               label: 'Ignored built-in label',
             }),
           ],

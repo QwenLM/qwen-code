@@ -5,8 +5,16 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type {
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
+} from '@qwen-code/web-shell';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
-import { formatDiskDiagnosticsText } from './daemon-disk-copy';
+import {
+  ENGLISH_FRESHNESS_LABELS,
+  formatDiskDiagnosticsText,
+} from './daemon-disk-copy';
+import { healthyMount } from './daemon-status-freshness-fixtures';
 import { makeDaemonStatusReport } from './daemon-status-test-fixtures';
 
 const makeSummaryReport = makeDaemonStatusReport;
@@ -187,12 +195,15 @@ describe('daemon-status-export disk freshness', () => {
       issues: [],
     });
     expect(text).toContain(
-      'Level: warning | mounts=2 (last complete 2026-12-10T09:59:59.000Z)',
+      'Level: warning | mounts=2 (sampled 2026-12-10T10:00:29.000Z; last complete: 2026-12-10T09:59:59.000Z)',
     );
     expect(text).toContain(
       '/home/dev [warning] [last real reading 2026-12-10T09:59:59.000Z]',
     );
     expect(text).not.toContain('/tmp [ok] [last real reading');
+    // The re-read mount's stamp equals the tick, so its row carries no age
+    // clause; the header is the only place the newest reading can appear.
+    expect(text).toContain('2026-12-10T10:00:29.000Z');
   });
 
   it('mirrors the pending attempt clock and the stalled partial qualifier', () => {
@@ -257,7 +268,120 @@ describe('daemon-status-export disk freshness', () => {
         },
       ],
     });
-    expect(stalledPartial).toContain('(partial sample; no reading since');
+    // Both instants are pinned with distinct values: the reading is t0 and the
+    // attempt is t0+30s, so swapping the two interpolations cannot ship green.
+    expect(stalledPartial).toContain(
+      '(partial sample; no reading since 2026-12-10T09:59:59.000Z; last attempt 2026-12-10T10:00:29.000Z)',
+    );
+  });
+
+  it('reads every shared freshness phrase in the export from the table, not a local literal', () => {
+    // The rendered strings are identical either way, so only a table edit can
+    // tell the wirings apart: re-inlining any phrase the export reads must fail
+    // here. The table is also the English card table, so every assertion below
+    // reads the export's own output.
+    const base = makeSummaryReport();
+    const t0 = Date.parse('2026-12-10T09:59:59.000Z');
+    const t1 = t0 + 30_000;
+    const iso0 = '2026-12-10T09:59:59.000Z';
+    const iso1 = '2026-12-10T10:00:29.000Z';
+    const render = (disk: DaemonDiskSpaceSnapshot) =>
+      formatDaemonDiagnosticsSummary({
+        report: makeSummaryReport({
+          runtime: { ...base.runtime, diskSpace: disk },
+        }),
+        effectiveStatus: 'ok',
+        issues: [],
+      });
+    // The shared fixture carries no per-mount stamp; newestReading is the max
+    // of the snapshot stamp and every mount stamp, so the reading needs one.
+    const mount: DaemonDiskSpaceMountSnapshot = {
+      ...healthyMount,
+      sampledAtMs: t0,
+    };
+    const l = ENGLISH_FRESHNESS_LABELS;
+    const original = {
+      lastAttempt: l.lastAttempt,
+      noReadingSince: l.noReadingSince,
+      partial: l.partial,
+      lastComplete: l.lastComplete,
+    };
+    l.lastAttempt = (iso) => `ATTEMPT-TAG ${iso}`;
+    l.noReadingSince = (iso) => `SINCE-TAG ${iso}`;
+    l.partial = 'PARTIAL-TAG';
+    l.lastComplete = (iso) => `COMPLETE-TAG ${iso}`;
+    try {
+      // Pending: only the attempt clock has advanced.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          tickSampledAtMs: t0,
+          mounts: [],
+        }),
+      ).toContain(`Level: not yet sampled (ATTEMPT-TAG ${iso0})`);
+
+      // A completed sample at t0 with a later attempt clock: the stalled arm.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: t0,
+          tickSampledAtMs: t1,
+          mounts: [mount],
+        }),
+      ).toContain(`(SINCE-TAG ${iso0}; ATTEMPT-TAG ${iso1})`);
+
+      // Never completed, one mount read at t0: the stalled-partial arm.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          tickSampledAtMs: t1,
+          mounts: [mount],
+        }),
+      ).toContain(`(PARTIAL-TAG; SINCE-TAG ${iso0}; ATTEMPT-TAG ${iso1})`);
+
+      // A first tick that stamped its mount: the timed partial arm.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          tickSampledAtMs: t0,
+          mounts: [mount],
+        }),
+      ).toContain(`(PARTIAL-TAG; sampled ${iso0})`);
+
+      // Older daemons omit per-mount stamps: the bare partial arm.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          tickSampledAtMs: 0,
+          mounts: [healthyMount],
+        }),
+      ).toContain('(PARTIAL-TAG)');
+
+      // A mount re-read after the last complete sample: partialAfterComplete.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: t0,
+          tickSampledAtMs: t1,
+          mounts: [{ ...mount, sampledAtMs: t1 }],
+        }),
+      ).toContain(`(sampled ${iso1}; COMPLETE-TAG ${iso0})`);
+    } finally {
+      l.lastAttempt = original.lastAttempt;
+      l.noReadingSince = original.noReadingSince;
+      l.partial = original.partial;
+      l.lastComplete = original.lastComplete;
+    }
   });
 
   it('uses one spelling of each reading-age clause across both paste surfaces', () => {
@@ -358,5 +482,58 @@ describe('daemon-status-export disk freshness', () => {
     expect(exportText).toContain('(partial sample)');
     expect(cardText).not.toContain('pending');
     expect(exportText).not.toContain('not yet sampled');
+  });
+
+  it('keeps the reading time a timed first partial tick already has', () => {
+    // The aggregate sentinel is still 0 because no complete sample landed, but
+    // this mount was stamped on the current tick. The card prints that time;
+    // the export must not drop evidence the client holds.
+    const base = makeSummaryReport();
+    const t0 = Date.parse('2026-12-10T09:59:59.000Z');
+    const snapshot = {
+      enabled: true,
+      level: 'warning' as const,
+      sampledAtMs: 0,
+      tickSampledAtMs: t0,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/home/dev',
+          paths: ['/home/dev/.qwen'],
+          roles: ['qwen_home'],
+          level: 'warning' as const,
+          reason: 'bytes' as const,
+          freeBytes: 2 * 1024 ** 3,
+          totalBytes: 100 * 1024 ** 3,
+          freeRatio: 0.02,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 5 * 1024 ** 3,
+          warnExitBytes: 6 * 1024 ** 3,
+          critEnterBytes: 1024 ** 3,
+          critExitBytes: 1.5 * 1024 ** 3,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+          sampledAtMs: t0,
+        },
+      ],
+    };
+    const exportText = formatDaemonDiagnosticsSummary({
+      report: makeSummaryReport({
+        runtime: { ...base.runtime, diskSpace: snapshot as never },
+      }),
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    const cardText = formatDiskDiagnosticsText(snapshot as never);
+    expect(cardText).toContain(
+      'Sampled at: 2026-12-10T09:59:59.000Z (partial sample)',
+    );
+    expect(exportText).toContain(
+      '(partial sample; sampled 2026-12-10T09:59:59.000Z)',
+    );
   });
 });

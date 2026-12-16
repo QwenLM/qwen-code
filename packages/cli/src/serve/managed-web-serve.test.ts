@@ -437,6 +437,86 @@ describe('dedicated Managed Web gateway', () => {
     peerSocket?.destroy();
   });
 
+  it('forwards ticket-authenticated /acp WebSocket upgrades and rejects non-ticket or query-bearing /acp upgrades', async () => {
+    let peerPath: string | undefined;
+    let peerProtocol: string | undefined;
+    let peerAuthorization: string | undefined;
+    let peerSocket: import('node:stream').Duplex | undefined;
+    peer.on('upgrade', (req, socket) => {
+      peerSocket = socket;
+      peerPath = req.url;
+      peerProtocol = req.headers['sec-websocket-protocol'];
+      peerAuthorization = req.headers['authorization'];
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Accept: test-accept\r\n' +
+          'Sec-WebSocket-Protocol: qwen-ws\r\n\r\n',
+      );
+    });
+    await start();
+    const upgraded = await new Promise<{ status: number; protocol?: string }>(
+      (resolve, reject) => {
+        const upgrade = request(`${gateway!.url}/acp`, {
+          headers: {
+            Connection: 'Upgrade',
+            Upgrade: 'websocket',
+            'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            'Sec-WebSocket-Version': '13',
+            'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.acp-ticket-xyz',
+            Authorization: `Bearer ${browserToken}`,
+          },
+        });
+        upgrade.on('upgrade', (res, socket) => {
+          socket.destroy();
+          resolve({
+            status: res.statusCode ?? 0,
+            protocol: res.headers['sec-websocket-protocol'],
+          });
+        });
+        upgrade.on('response', (res) =>
+          resolve({ status: res.statusCode ?? 0 }),
+        );
+        upgrade.on('error', reject);
+        upgrade.end();
+      },
+    );
+    expect(upgraded).toEqual({ status: 101, protocol: 'qwen-ws' });
+    expect(peerPath).toBe('/acp');
+    expect(peerProtocol).toBe('qwen-ws, qwen-bearer.acp-ticket-xyz');
+    expect(peerAuthorization).toBeUndefined();
+    peerSocket?.destroy();
+
+    for (const bad of [
+      {
+        url: `${gateway!.url}/acp?extra=1`,
+        protocol: 'qwen-ws, qwen-bearer.acp-ticket-xyz',
+      },
+      {
+        url: `${gateway!.url}/acp`,
+        protocol: 'qwen-ws',
+      },
+    ]) {
+      await new Promise<void>((resolve, reject) => {
+        const upgrade = request(bad.url, {
+          headers: {
+            Connection: 'Upgrade',
+            Upgrade: 'websocket',
+            'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            'Sec-WebSocket-Version': '13',
+            'Sec-WebSocket-Protocol': bad.protocol,
+          },
+        });
+        upgrade.on('upgrade', () =>
+          reject(new Error(`Unexpectedly upgraded ${bad.url}`)),
+        );
+        upgrade.on('error', () => resolve());
+        upgrade.end();
+      });
+    }
+  });
+
   it('rejects dot-only selectors at the standalone gateway while preserving ordinary dotted ids', async () => {
     const peerPaths: string[] = [];
     const peerSockets = new Set<import('node:stream').Duplex>();
@@ -805,5 +885,24 @@ describe('dedicated Managed Web gateway', () => {
     vi.stubEnv('QWEN_SERVER_TOKEN', browserToken);
     await start({ token: undefined });
     expect((await get('/health')).ok).toBe(true);
+  });
+
+  it('mounts the authenticated image-proxy route between bearerAuth and the 404 catch-all', async () => {
+    await start();
+    const probe = `/image-proxy?url=${encodeURIComponent('http://127.0.0.1/x.png')}`;
+    // Unauthenticated and wrong-bearer probes must die at bearerAuth, not at
+    // the route (400) or the catch-all (404).
+    expect((await fetch(`${gateway!.url}${probe}`)).status).toBe(401);
+    expect(
+      (await get(probe, { headers: { Authorization: 'Bearer wrong' } })).status,
+    ).toBe(401);
+    // With the browser token the route validates and refuses the private
+    // target without touching the control plane.
+    expect((await get(probe)).status).toBe(400);
+    expect(
+      (await get(probe, { headers: { 'Sec-Fetch-Site': 'cross-site' } }))
+        .status,
+    ).toBe(403);
+    expect(calls).toHaveLength(0);
   });
 });

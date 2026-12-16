@@ -26,6 +26,18 @@ interface ManagedTerminalPanelProps {
   clientId: string;
   onClose(): void;
   restoreFocus(): void;
+  /** Render directly inside the shared right panel without a modal Dialog. */
+  embedded?: boolean;
+  /** True when the embedded terminal tab is currently visible. */
+  active?: boolean;
+  /**
+   * Whether unmounting should send a `{ type: 'release' }` frame to destroy
+   * the remote PTY. Defaults to `!embedded` so embedded tabs detach on
+   * session/mode/panel switches and release only on explicit tab close.
+   */
+  releaseOnUnmount?: boolean;
+  /** Registers an imperative release callback invoked on explicit tab close. */
+  onRegisterRelease?: (release: (() => void) | null) => void;
 }
 
 interface ManagedTerminalSurfaceProps {
@@ -33,6 +45,9 @@ interface ManagedTerminalSurfaceProps {
   sessionId: string;
   terminalId: string;
   clientId: string;
+  active?: boolean;
+  releaseOnUnmount: boolean;
+  onRegisterRelease?: (release: (() => void) | null) => void;
 }
 
 function admissionRefused(error: unknown): boolean {
@@ -62,12 +77,19 @@ function ManagedTerminalSurface({
   sessionId,
   terminalId,
   clientId,
+  active = true,
+  releaseOnUnmount,
+  onRegisterRelease,
 }: ManagedTerminalSurfaceProps) {
   const theme = useTheme();
   const { t } = useI18n();
   const runtime = useTerminalRuntime();
   const tRef = useRef(t);
   tRef.current = t;
+  const releaseOnUnmountRef = useRef(releaseOnUnmount);
+  releaseOnUnmountRef.current = releaseOnUnmount;
+  const onRegisterReleaseRef = useRef(onRegisterRelease);
+  onRegisterReleaseRef.current = onRegisterRelease;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -75,6 +97,19 @@ function ManagedTerminalSurface({
   useEffect(() => {
     surfaceRef.current?.setTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!active) return;
+    const frame = requestAnimationFrame(() => {
+      try {
+        surfaceRef.current?.fit();
+        surfaceRef.current?.sendResize();
+      } catch {
+        // Container may still be hidden during layout transitions.
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -263,6 +298,28 @@ function ManagedTerminalSurface({
       };
     }
 
+    function performRelease() {
+      if (releaseRequested || surface.ended) return;
+      releaseRequested = true;
+      ticketRequest?.abort();
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+      const ws = wsRef.current;
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
+        releaseDelivered = true;
+        ws.close();
+      } else if (!ws || ws.readyState !== WebSocket.CONNECTING) {
+        if (connectStarted) {
+          startReleaseFallback();
+        }
+      }
+    }
+
+    onRegisterReleaseRef.current?.(performRelease);
+
     const connectFrame = requestAnimationFrame(() => {
       try {
         surface.fit();
@@ -274,34 +331,42 @@ function ManagedTerminalSurface({
     });
 
     return () => {
+      onRegisterReleaseRef.current?.(null);
       disposed = true;
       ticketRequest?.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       cancelAnimationFrame(connectFrame);
-      releaseRequested = !surface.ended;
+      const shouldRelease = releaseOnUnmountRef.current || releaseRequested;
       const ws = wsRef.current;
       if (surface.ended) {
         // The PTY already exited; there is nothing to release. A release
         // connection would re-create a fresh PTY under the reused terminal
         // id only to kill it again.
         ws?.close();
-      } else if (ws?.readyState === WebSocket.OPEN) {
-        ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
-        releaseDelivered = true;
-        ws.close();
-      } else if (!ws || ws.readyState !== WebSocket.CONNECTING) {
-        // No live socket can carry the release frame (ticket still in
-        // flight, reconnect backoff, or an already-closed socket). A plain
-        // close only detaches the worker's listeners, so the dedicated
-        // connection must deliver the release instead — but only for a
-        // terminal that actually began connecting: a StrictMode mount that
-        // never connected must not release the id the surviving mount uses.
-        if (connectStarted) {
-          startReleaseFallback();
+      } else if (!shouldRelease) {
+        // Embedded tab detach (panel close, session switch, mode switch):
+        // close only the client socket so the remote PTY keeps running.
+        ws?.close();
+      } else if (!releaseDelivered) {
+        releaseRequested = true;
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
+          releaseDelivered = true;
+          ws.close();
+        } else if (!ws || ws.readyState !== WebSocket.CONNECTING) {
+          // No live socket can carry the release frame (ticket still in
+          // flight, reconnect backoff, or an already-closed socket). A plain
+          // close only detaches the worker's listeners, so the dedicated
+          // connection must deliver the release instead — but only for a
+          // terminal that actually began connecting: a StrictMode mount that
+          // never connected must not release the id the surviving mount uses.
+          if (connectStarted) {
+            startReleaseFallback();
+          }
         }
       }
-      // A CONNECTING socket is deliberately left open: closing it would
-      // abort the handshake, and its onopen delivers the release instead.
+      // A CONNECTING socket when releasing is deliberately left open: closing
+      // it would abort the handshake, and its onopen delivers the release.
       surface.dispose();
       surfaceRef.current = null;
       wsRef.current = null;
@@ -338,8 +403,28 @@ export function ManagedTerminalPanel({
   clientId,
   onClose,
   restoreFocus,
+  embedded = false,
+  active = true,
+  releaseOnUnmount,
+  onRegisterRelease,
 }: ManagedTerminalPanelProps) {
   const { t } = useI18n();
+  const shouldReleaseOnUnmount = releaseOnUnmount ?? !embedded;
+  if (embedded) {
+    return (
+      <div className="flex h-full min-h-0 flex-col p-2">
+        <ManagedTerminalSurface
+          terminal={terminal}
+          sessionId={sessionId}
+          terminalId={terminalId}
+          clientId={clientId}
+          active={active}
+          releaseOnUnmount={shouldReleaseOnUnmount}
+          onRegisterRelease={onRegisterRelease}
+        />
+      </div>
+    );
+  }
   return (
     <Dialog
       open
@@ -377,6 +462,9 @@ export function ManagedTerminalPanel({
           sessionId={sessionId}
           terminalId={terminalId}
           clientId={clientId}
+          active={active}
+          releaseOnUnmount={shouldReleaseOnUnmount}
+          onRegisterRelease={onRegisterRelease}
         />
       </DialogContent>
     </Dialog>

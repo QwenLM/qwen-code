@@ -329,8 +329,12 @@ export function applyConfigOptions(
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
+  modelsAtReadStart: DaemonConnectionState['models'],
 ): DaemonConnectionState {
-  const models = mapSessionContextModels(context);
+  const models =
+    current.models === modelsAtReadStart
+      ? mapSessionContextModels(context)
+      : undefined;
   const mode = getCurrentMode(context);
   return applyConfigOptions(
     {

@@ -8,7 +8,7 @@
 // subcommands. All callers go through `execFileSync` (no shell) so quoting
 // and escaping is consistent across macOS, Linux, and Windows.
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
 
 export { HOSTNAME_RE };
@@ -247,6 +247,74 @@ export function gh(...args: string[]): string {
   return execGhWithRetry(args, {});
 }
 
+function sleepAsync(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function execGhOnceAsync(args: string[], timeoutMs?: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'gh',
+      args,
+      {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        env: ghEnv(),
+        ...(timeoutMs !== undefined
+          ? { timeout: Math.max(1, Math.floor(timeoutMs)) }
+          : {}),
+      },
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve(stdout.replace(/\r\n/g, '\n').trim());
+          return;
+        }
+        if (stderr && !('stderr' in err && err.stderr)) {
+          (err as { stderr?: string }).stderr = stderr;
+        }
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
+ * Asynchronous `gh` invocation with the same transient 5xx retry semantics as
+ * {@link gh}, bounded by an optional total `timeoutMs` budget.
+ */
+export async function ghAsync(
+  args: string[],
+  options: { timeoutMs?: number } = {},
+): Promise<string> {
+  const deadline =
+    options.timeoutMs !== undefined
+      ? Date.now() + options.timeoutMs
+      : undefined;
+  for (let attempt = 0; ; attempt++) {
+    const remaining =
+      deadline !== undefined ? deadline - Date.now() : undefined;
+    if (remaining !== undefined && remaining <= 0) {
+      throw Object.assign(new Error('gh timed out'), { code: 'ETIMEDOUT' });
+    }
+    try {
+      return await execGhOnceAsync(args, remaining);
+    } catch (err) {
+      if (attempt < MAX_RETRIES && isTransientGhError(err)) {
+        const delay = BASE_DELAY_MS * (attempt + 1);
+        if (deadline !== undefined && Date.now() + delay >= deadline) {
+          throw err;
+        }
+        process.stderr.write(
+          `gh transient error (attempt ${attempt + 1}/${MAX_RETRIES}), retrying in ${delay}ms…\n`,
+        );
+        await sleepAsync(delay);
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 /**
  * Same transport with the bytes UNTOUCHED — runs with encoding 'buffer' and
  * decodes latin1 (1:1 byte→char), so no invalid-UTF-8 byte is lost to U+FFFD
@@ -409,7 +477,7 @@ export function parseNdjson(
 export const REVIEW_IDENTITY_ENV = 'REVIEW_IDENTITY_LOGIN';
 
 /** A GitHub login: the shape the API returns, and nothing an env can forge. */
-function configuredReviewIdentity(): string {
+export function configuredReviewIdentity(): string {
   const value = (process.env[REVIEW_IDENTITY_ENV] ?? '').trim();
   return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(value)
     ? value

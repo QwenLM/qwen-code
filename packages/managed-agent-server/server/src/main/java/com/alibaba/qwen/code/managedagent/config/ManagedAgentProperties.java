@@ -1288,6 +1288,9 @@ public class ManagedAgentProperties
         // Unit-less operator overrides must bind in the annotated unit.
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration ownerReconcileInterval = Duration.ofSeconds(1);
+        // Bounded in-memory producer retry buffer capacity during broker outages (#14250).
+        // 0 disables buffering and drops failed sends immediately.
+        private int producerRetryBufferCapacity = 1024;
     }
 
     /** Built-in optional OpenTelemetry tracing and OTLP metrics configuration. */

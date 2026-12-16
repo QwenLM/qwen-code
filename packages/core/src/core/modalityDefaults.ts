@@ -199,6 +199,23 @@ export function isTieredEffortQwenPrefix(model: string | undefined): boolean {
 }
 
 /**
+ * Qwen4 models that use the Qwen4 native three-tier effort ladder
+ * (`low`, `high`, `xhigh`, default `high`) instead of the legacy
+ * `qwen3.8-max` ladder (`low`, `medium`, `xhigh`, default `xhigh`).
+ * Shared by the CLI manifest fallback and the default OpenAI-compatible
+ * provider clamp so both surfaces stay aligned.
+ */
+export function isQwen4NativeEffortModel(model: string | undefined): boolean {
+  if (!model) {
+    return false;
+  }
+  const normalized = model.toLowerCase();
+  return (
+    normalized.startsWith('qwen4-max') || normalized.startsWith('qwen4-35b')
+  );
+}
+
+/**
  * A configured Qwen reasoning protocol takes precedence over the legacy
  * qwen3.8-max/flash family fallback. Other providers use independent wire
  * rules.

@@ -50,6 +50,7 @@ export interface RetentionRegistration<
 export interface SharedSchedulerHooks<TScope extends RetentionScopeDescriptor> {
   discoverScopes: (
     registry: WorkspaceRegistry,
+    options?: { fresh?: boolean },
   ) => Promise<{ scopes: TScope[]; logSignature: string }>;
   snapshotPruneIntervalMs: number;
 }
@@ -68,6 +69,7 @@ interface SharedRetentionScheduler<
   inFlightCycle: Promise<void> | undefined;
   initialMicrotaskQueued: boolean;
   rerunRequested: boolean;
+  freshDiscoveryRequested: boolean;
   lastScopeLogSignature: string | undefined;
 }
 
@@ -153,16 +155,23 @@ function scheduleSchedulerCycle<
   TBackoff,
 >(
   scheduler: SharedRetentionScheduler<TScope, TBackoff>,
-  options: { coalesceIfBusy: boolean },
+  options: { coalesceIfBusy: boolean; freshDiscovery?: boolean },
 ): void {
   if (scheduler.registrations.size === 0) return;
+  if (options.freshDiscovery) {
+    scheduler.freshDiscoveryRequested = true;
+  }
   if (scheduler.inFlightCycle !== undefined) {
     if (options.coalesceIfBusy) {
       scheduler.rerunRequested = true;
     }
     return;
   }
-  scheduler.inFlightCycle = runSchedulerCycle(scheduler).finally(() => {
+  const freshDiscovery = scheduler.freshDiscoveryRequested;
+  scheduler.freshDiscoveryRequested = false;
+  scheduler.inFlightCycle = runSchedulerCycle(scheduler, {
+    freshDiscovery,
+  }).finally(() => {
     scheduler.inFlightCycle = undefined;
     if (scheduler.rerunRequested && scheduler.registrations.size > 0) {
       scheduler.rerunRequested = false;
@@ -227,7 +236,10 @@ function orderTargetsByRepoTop<
 async function runSchedulerCycle<
   TScope extends RetentionScopeDescriptor,
   TBackoff,
->(scheduler: SharedRetentionScheduler<TScope, TBackoff>): Promise<void> {
+>(
+  scheduler: SharedRetentionScheduler<TScope, TBackoff>,
+  options: { freshDiscovery: boolean },
+): Promise<void> {
   const initialRegs = [...scheduler.registrations].filter((r) => !r.stopped);
   if (initialRegs.length === 0) return;
 
@@ -257,6 +269,7 @@ async function runSchedulerCycle<
     try {
       const discovered = await scheduler.hooks.discoverScopes(
         scheduler.registry,
+        options.freshDiscovery ? { fresh: true } : undefined,
       );
       preloadedScopes = discovered.scopes;
       if (discovered.logSignature !== scheduler.lastScopeLogSignature) {
@@ -296,10 +309,17 @@ async function runSchedulerCycle<
       holders.every((holder) => isRegisteredActiveRuntime(holder.runtime)),
   };
 
-  // Sweep only registrations captured in `initialRegs` so workspaces added
+  // Sweep only registrations captured in `initialRegs` that resolved to a
+  // retention scope (skipping plain non-Git workspaces) so workspaces added
   // mid-discovery receive a fresh `discoverScopes` pass via `rerunRequested`,
   // and group siblings sharing a repository to run contiguously in serial.
-  const targets = orderTargetsByRepoTop(initialRegs, preloadedScopes);
+  const scopedRuntimes = new Set(
+    (preloadedScopes ?? []).map((scope) => scope.runtime),
+  );
+  const targets = orderTargetsByRepoTop(
+    initialRegs.filter((reg) => scopedRuntimes.has(reg.runtime)),
+    preloadedScopes,
+  );
   for (const reg of targets) {
     if (reg.stopped) continue;
     const now = Date.now();
@@ -359,6 +379,7 @@ export function registerWorkspaceRetention<
       inFlightCycle: undefined,
       initialMicrotaskQueued: false,
       rerunRequested: false,
+      freshDiscoveryRequested: false,
       lastScopeLogSignature: undefined,
     };
     schedulersByRegistry.set(
@@ -416,7 +437,10 @@ export function triggerWorktreeRetentionSweep(
   if (!scheduler || scheduler.registrations.size === 0) {
     return false;
   }
-  scheduleSchedulerCycle(scheduler, { coalesceIfBusy: true });
+  scheduleSchedulerCycle(scheduler, {
+    coalesceIfBusy: true,
+    freshDiscovery: true,
+  });
   return true;
 }
 

@@ -154,6 +154,8 @@ spec:
               value: {{ default "" .Values.eventTransport.ownerGroup | toString | trim | quote }}
             - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_RECONCILE_INTERVAL
               value: {{ default "" .Values.eventTransport.ownerReconcileInterval | toString | trim | quote }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY
+              value: {{ int .Values.eventTransport.producerRetryBufferCapacity | quote }}
             {{- $eventTransportSecret := default "" .Values.eventTransport.existingSecret | toString | trim }}
             {{- if $eventTransportSecret }}
             {{- range $env, $key := dict "QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ACCESS_KEY" "access-key" "QWEN_MANAGED_AGENT_EVENT_TRANSPORT_SECRET_KEY" "secret-key" }}

@@ -1,17 +1,25 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.druid.pool.DruidDataSource;
+import com.alibaba.qwen.code.managedagent.api.ApiExceptionHandler;
 import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
+import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.api.TraceIdResponseFilter;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.http.RuntimeBrokerHttpController;
+import io.micrometer.common.KeyValue;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.tracing.Tracer;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
@@ -23,6 +31,7 @@ import io.opentelemetry.sdk.trace.export.SpanExporter;
 import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.autoconfigure.observation.ObservationAutoConfiguration;
 import org.springframework.boot.actuate.autoconfigure.opentelemetry.OpenTelemetryAutoConfiguration;
 import org.springframework.boot.actuate.autoconfigure.tracing.MicrometerTracingAutoConfiguration;
@@ -32,8 +41,12 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.server.observation.ServerRequestObservationContext;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.servlet.HandlerMapping;
+
+import javax.sql.DataSource;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -225,10 +238,26 @@ class ManagedTelemetryIntegrationTest {
 
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/health")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/health/readiness")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/info")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/internal/managed-harness-work/v1/poll")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/session/s1/heartbeat")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/internal/runtime-broker/v1/executions")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("GET", "/v1/agents/sessions/s1/events")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("POST", "/api/agent/web-shell/v1/events/stream")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("GET", "/acp")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("POST", "/acp")).isFalse();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("GET", "/v1/agents/sessions/s1/side-queries/q1/events")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("POST", "/api/agent/web-shell/v1/session-side-queries/stream")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("POST", "/api/agent/web-shell/v1/client-files/requests/stream")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("POST", "/internal/managed-session-store/v1/sessions/s1/writers:renew")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("POST", "/internal/managed-session-store/v1/sessions/s1/user-messages:claim")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("POST", "/internal/managed-session-store/v1/sessions/s1/events:ingest")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyRequest("POST", "/internal/managed-channels/v1/channels/c1/deliveries:claim")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/v1/sessions/s1/turns")).isFalse();
-        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/internal/runtime-broker/v1/executions")).isFalse();
+        assertThat(ManagedTelemetryConfiguration.classifySurface("/v1/agents/sessions")).isEqualTo("public");
+        assertThat(ManagedTelemetryConfiguration.classifySurface("/api/agent/web-shell/v1/sessions/list")).isEqualTo("webshell");
+        assertThat(ManagedTelemetryConfiguration.classifySurface("/acp")).isEqualTo("acp");
+        assertThat(ManagedTelemetryConfiguration.classifySurface("/internal/managed-session-store/v1/sessions/s1/transactions:commit")).isEqualTo("internal");
     }
 
     @Test
@@ -524,6 +553,7 @@ class ManagedTelemetryIntegrationTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(OpenTelemetry.class);
                     assertThat(context).hasSingleBean(SdkTracerProvider.class);
+                    assertThat(context).hasSingleBean(io.opentelemetry.sdk.trace.export.BatchSpanProcessor.class);
                     assertThat(context).hasSingleBean(Tracer.class);
                     assertThat(context.getBean(ManagedTracer.class).isEnabled()).isTrue();
 
@@ -544,6 +574,110 @@ class ManagedTelemetryIntegrationTest {
                     assertThat(spans).extracting(SpanData::getName)
                             .contains("http.server.request", "managed_agent.turn.admit");
                 });
+    }
+
+    @Test
+    void managedServerRequestObservationConventionSetsSurfaceAndHighCardinalityKeys() {
+        var convention = new ManagedTelemetryConfiguration.ManagedServerRequestObservationConvention();
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/agents/sessions/sess-42/turns");
+        request.setAttribute(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant-7", "actor-1"));
+        request.setAttribute(RequestIdFilter.class.getName(), "req-99");
+        request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, Map.of("sessionId", "sess-42"));
+        ServerRequestObservationContext ctx = new ServerRequestObservationContext(
+                request, new MockHttpServletResponse());
+
+        assertThat(convention.getLowCardinalityKeyValues(ctx))
+                .contains(KeyValue.of("managed_agent.surface", "public"));
+        assertThat(convention.getHighCardinalityKeyValues(ctx))
+                .contains(
+                        KeyValue.of("managed_agent.tenant_id", "tenant-7"),
+                        KeyValue.of("session.id", "sess-42"),
+                        KeyValue.of("managed_agent.request_id", "req-99"));
+    }
+
+    @Test
+    void druidMetricsBindsPoolGauges() {
+        DruidDataSource dataSource = new DruidDataSource();
+        dataSource.setMaxActive(16);
+        dataSource.setMinIdle(2);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        @SuppressWarnings("unchecked")
+        ObjectProvider<DataSource> provider = mock(ObjectProvider.class);
+        when(provider.orderedStream()).thenReturn(java.util.stream.Stream.of(dataSource));
+        new ManagedTelemetryConfiguration.DruidMetrics()
+                .managedDruidDataSourceMeterBinder(provider)
+                .bindTo(registry);
+
+        assertThat(registry.find("jdbc.connections.max").gauge()).isNotNull();
+        assertThat(registry.find("jdbc.connections.max").gauge().value()).isEqualTo(16.0);
+        assertThat(registry.find("jdbc.connections.min").gauge()).isNotNull();
+        assertThat(registry.find("jdbc.connections.min").gauge().value()).isEqualTo(2.0);
+        assertThat(registry.find("jdbc.connections.active").gauge()).isNotNull();
+        assertThat(registry.find("jdbc.connections.idle").gauge()).isNotNull();
+        assertThat(registry.find("druid.connections.wait_threads").gauge()).isNotNull();
+        assertThat(registry.find("druid.connections.connect_error_count").gauge()).isNotNull();
+    }
+
+    @Test
+    void traceIdResponseFilterAndApiExceptionHandlerExposeActiveTraceId() throws Exception {
+        SpanRecorder recorder = new SpanRecorder();
+        TraceIdResponseFilter filter = new TraceIdResponseFilter(recorder.tracer);
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/agents/sessions/sess-1");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<Map<String, Object>> errorBody = new AtomicReference<>();
+
+        try (ManagedTracer.SpanScope scope = recorder.tracer.spanBuilder("http.server")
+                .parent(TraceContext.parse("00-" + TRACE_ID + "-" + SPAN_ID + "-01", null))
+                .start()) {
+            filter.doFilter(request, response, (req, res) -> {
+                var entity = new ApiExceptionHandler().api(
+                        new ManagedAgentException(404, "session_not_found", "missing"),
+                        (jakarta.servlet.http.HttpServletRequest) req,
+                        (jakarta.servlet.http.HttpServletResponse) res);
+                errorBody.set(entity.getBody());
+            });
+        }
+
+        assertThat(response.getHeader(TraceIdResponseFilter.HEADER)).isEqualTo(TRACE_ID);
+        assertThat(errorBody.get()).isNotNull();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> error = (Map<String, Object>) errorBody.get().get("error");
+        assertThat(error).containsEntry("trace_id", TRACE_ID);
+    }
+
+    @Test
+    void otelManagedTracerPropagatesRequestIdMdcAndRestoresNestedRootMdc() throws Exception {
+        SpanRecorder recorder = new SpanRecorder();
+        ExecutorService raw = Executors.newVirtualThreadPerTaskExecutor();
+        ExecutorService wrapped = recorder.tracer.wrap(raw);
+        AtomicReference<String> childRequestId = new AtomicReference<>();
+        AtomicReference<String> clearedTraceId = new AtomicReference<>("unset");
+        MDC.clear();
+        try {
+            Runnable rootTask = recorder.tracer.wrap(() -> clearedTraceId.set(MDC.get("traceId")));
+            MDC.put("requestId", "req-virtual-1");
+            try (ManagedTracer.SpanScope outer = recorder.tracer.spanBuilder("outer").root().start()) {
+                String outerTraceId = outer.traceContext().orElseThrow().traceId();
+                wrapped.submit(() -> childRequestId.set(MDC.get("requestId"))).get(5, TimeUnit.SECONDS);
+                rootTask.run();
+                assertThat(MDC.get("traceId")).isEqualTo(outerTraceId);
+            }
+        } finally {
+            MDC.clear();
+            wrapped.shutdownNow();
+        }
+        assertThat(childRequestId.get()).isEqualTo("req-virtual-1");
+        assertThat(clearedTraceId.get()).isNull();
+    }
+
+    @Test
+    void managedTracerErrorCodeOfExtractsSafeCodesFromContractExceptions() {
+        assertThat(ManagedTracer.errorCodeOf(new ManagedAgentException(409, "turn_conflict", "secret")))
+                .isEqualTo("turn_conflict");
+        assertThat(ManagedTracer.errorCodeOf(new RuntimeBrokerException(503, "runtime_busy", "secret", true)))
+                .isEqualTo("runtime_busy");
+        assertThat(ManagedTracer.errorCodeOf(new IllegalStateException("raw internal detail")))
+                .isNull();
     }
 
     @Configuration(proxyBeanMethods = false)

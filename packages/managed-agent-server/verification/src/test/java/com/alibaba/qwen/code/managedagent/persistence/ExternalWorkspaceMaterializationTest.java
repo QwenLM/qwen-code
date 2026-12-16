@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.api.ApiExceptionHandler;
 import com.alibaba.qwen.code.managedagent.api.ExternalStorageRegistrationController;
+import com.alibaba.qwen.code.managedagent.api.PublicAgentController;
 import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
@@ -17,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -571,6 +573,68 @@ class ExternalWorkspaceMaterializationTest {
     @Test
     void explicitExternalFilesCreationKeepsItsProfileWhenDefaultExtensionPinsAreAvailable() {
         store.materialize("tenant", "workspace", "Name", "owner", "materialize", null);
+        configureExternalExtensionExecution();
+        var harness = mock(HarnessConnector.class);
+        var warmer = mock(RuntimeWarmer.class);
+        for (String profile : List.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.EXTERNAL_FILES)) {
+            when(harness.supportsLifecycle(profile)).thenReturn(true);
+            when(warmer.supportsWorkspaceClose(profile)).thenReturn(true);
+        }
+        when(harness.supportsSessionExtensions()).thenReturn(true);
+        var packages = mock(ExtensionPackages.class);
+        when(packages.hasSkillCatalog()).thenReturn(true);
+        when(packages.defaultImportsSupported("tenant", "owner", "workspace")).thenReturn(true);
+        when(packages.defaultSkillPins("tenant", "owner", "workspace", "create-files"))
+                .thenReturn(List.of(new Pin("available", 1, "a".repeat(64), null)));
+        var rules = new SdkHarnessRules();
+        var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules);
+        try (var context = externalSessionContext(harness, warmer, packages, sessions, rules)) {
+            assertThat(registry.externalExtensionsAvailable()).isTrue();
+            var transaction = new TransactionTemplate(manager);
+            String defaultProfile = transaction.execute(status ->
+                    sessions.creationToolProfile("tenant", "owner", "qwen-code", null, "workspace"));
+            assertThat(defaultProfile).isEqualTo(WorkspaceToolProfiles.SHELL);
+            var service = context.getBean(ManagedAgentService.class);
+            var created = transaction.execute(status -> service.createWorkspaceSession(
+                    "tenant", "owner", "create-files", "qwen-code", null, "Files", null,
+                    List.of(), new WorkspaceSelection("workspace", "."), null, null, List.of(),
+                    null, null, null, null, null, WorkspaceToolProfiles.EXTERNAL_FILES));
+
+            assertThat(sessions.requireSession("tenant", created.sessionId()).toolProfile())
+                    .isEqualTo(WorkspaceToolProfiles.EXTERNAL_FILES);
+            verify(packages, never()).defaultSkillPins("tenant", "owner", "workspace", "create-files");
+        }
+    }
+
+    @Test
+    void fullShellAloneAdmitsEphemeralWorkspaceThroughDefaultSkillDiscovery() throws Exception {
+        configureExternalExtensionExecution();
+        registerEphemeralWorkspace();
+        var harness = mock(HarnessConnector.class);
+        var warmer = mock(RuntimeWarmer.class);
+        when(harness.supportsLifecycle(WorkspaceToolProfiles.SHELL)).thenReturn(true);
+        when(harness.supportsSessionExtensions()).thenReturn(true);
+        when(warmer.supportsWorkspaceClose(WorkspaceToolProfiles.SHELL)).thenReturn(true);
+        var packages = mock(ExtensionPackages.class);
+        when(packages.hasSkillCatalog()).thenReturn(true);
+        when(packages.defaultImportsSupported("tenant", "owner", "ephemeral-workspace")).thenReturn(true);
+        var rules = new SdkHarnessRules();
+        var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules);
+        try (var context = externalSessionContext(harness, warmer, packages, sessions, rules)) {
+            assertEphemeralDiscovery(true);
+            var api = new PublicAgentController(context.getBean(ManagedAgentService.class), null, null, null, null, null);
+            var request = json.readValue("""
+                    {"agent_id":"qwen-code","workspace":{"workspace_id":"ephemeral-workspace"},"tool_profile":"hosted-workspace-shell/1"}
+                    """, CreateSessionRequest.class);
+            var response = new TransactionTemplate(manager).execute(status ->
+                    api.create(new TenantContext("tenant", "owner"), "shell", request));
+            assertThat(response.getStatusCode().value()).isEqualTo(202);
+            assertThat(sessions.requireSession("tenant", response.getBody().id()).toolProfile()).isEqualTo(WorkspaceToolProfiles.SHELL);
+            verify(packages).defaultSkillPins("tenant", "owner", "ephemeral-workspace", "shell");
+        }
+    }
+
+    private void configureExternalExtensionExecution() {
         properties.getHarness().setEnabled(true);
         properties.getHarness().setApprovalMode("default");
         properties.getHarness().setWorkspaceFilesEnabled(true);
@@ -589,47 +653,22 @@ class ExternalWorkspaceMaterializationTest {
         properties.getManagedExtensions().setEnabled(true);
         properties.getManagedExtensions().setMode("developer-process-group");
         properties.getManagedExtensions().setCacheDirectory("/worker/extension-cache");
+    }
 
-        var harness = mock(HarnessConnector.class);
-        var warmer = mock(RuntimeWarmer.class);
-        for (String profile : List.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.EXTERNAL_FILES)) {
-            when(harness.supportsLifecycle(profile)).thenReturn(true);
-            when(warmer.supportsWorkspaceClose(profile)).thenReturn(true);
-        }
-        when(harness.supportsSessionExtensions()).thenReturn(true);
-        var packages = mock(ExtensionPackages.class);
-        when(packages.hasSkillCatalog()).thenReturn(true);
-        when(packages.defaultImportsSupported("tenant", "owner", "workspace")).thenReturn(true);
-        when(packages.defaultSkillPins("tenant", "owner", "workspace", "create-files"))
-                .thenReturn(List.of(new Pin("available", 1, "a".repeat(64), null)));
-        var rules = new SdkHarnessRules();
-        var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules);
-        try (var context = new AnnotationConfigApplicationContext()) {
-            context.registerBean(ManagedAgentProperties.class, () -> properties);
-            context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
-            context.registerBean(HarnessConnector.class, () -> harness);
-            context.registerBean(RuntimeWarmer.class, () -> warmer);
-            context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
-            context.registerBean(ManagedArtifactReader.class, () -> mock(ManagedArtifactReader.class));
-            context.registerBean(ExtensionPackages.class, () -> packages);
-            context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
-                    sessions, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, rules));
-            context.refresh();
-            assertThat(registry.externalExtensionsAvailable()).isTrue();
-            var transaction = new TransactionTemplate(manager);
-            String defaultProfile = transaction.execute(status ->
-                    sessions.creationToolProfile("tenant", "owner", "qwen-code", null, "workspace"));
-            assertThat(defaultProfile).isEqualTo(WorkspaceToolProfiles.SHELL);
-            var service = context.getBean(ManagedAgentService.class);
-            var created = transaction.execute(status -> service.createWorkspaceSession(
-                    "tenant", "owner", "create-files", "qwen-code", null, "Files", null,
-                    List.of(), new WorkspaceSelection("workspace", "."), null, null, List.of(),
-                    null, null, null, null, null, WorkspaceToolProfiles.EXTERNAL_FILES));
-
-            assertThat(sessions.requireSession("tenant", created.sessionId()).toolProfile())
-                    .isEqualTo(WorkspaceToolProfiles.EXTERNAL_FILES);
-            verify(packages, never()).defaultSkillPins("tenant", "owner", "workspace", "create-files");
-        }
+    private AnnotationConfigApplicationContext externalSessionContext(HarnessConnector harness, RuntimeWarmer warmer,
+            ExtensionPackages packages, ManagedAgentStore sessions, SdkHarnessRules rules) {
+        var context = new AnnotationConfigApplicationContext();
+        context.registerBean(ManagedAgentProperties.class, () -> properties);
+        context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
+        context.registerBean(HarnessConnector.class, () -> harness);
+        context.registerBean(RuntimeWarmer.class, () -> warmer);
+        context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
+        context.registerBean(ManagedArtifactReader.class, () -> mock(ManagedArtifactReader.class));
+        context.registerBean(ExtensionPackages.class, () -> packages);
+        context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
+                sessions, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, rules));
+        context.refresh();
+        return context;
     }
 
     @Test
@@ -731,17 +770,8 @@ class ExternalWorkspaceMaterializationTest {
             context.registerBean(com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer.class, () -> warmer);
             context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
             context.refresh();
-            new ExternalWorkspaceRegistrationService(registrations, store).ensureEphemeralRegistered(
-                    "tenant", "owner", "ephemeral",
-                    new EphemeralWorkspaceRegistration(
-                            properties.getRuntimeBroker().getExternalProviderId(),
-                            "ephemeral-workspace", "/worker/ephemeral", 1),
-                    "Ephemeral");
-
-            assertThat(registry.findReadable("tenant", "owner", "ephemeral-workspace").canCreateSession())
-                    .isTrue();
-            assertThat(registry.findReadable("tenant", "owner", List.of("ephemeral-workspace"))
-                    .get("ephemeral-workspace").canCreateSession()).isTrue();
+            registerEphemeralWorkspace();
+            assertEphemeralDiscovery(true);
             var ephemeral = new ContextBinding("tenant", "ephemeral-workspace", 1, "ephemeral-workspace",
                     ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
             assertThat(registry.externalFilesAllowed(ephemeral)).isTrue();
@@ -751,6 +781,11 @@ class ExternalWorkspaceMaterializationTest {
                     ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
             assertThat(registry.externalShellAllowed(durable)).isTrue();
 
+            when(harness.supportsLifecycle(WorkspaceToolProfiles.EXTERNAL_FILES)).thenReturn(false);
+            assertEphemeralDiscovery(false);
+            assertThat(registry.findReadable("tenant", "owner", "workspace").canCreateSession()).isTrue();
+            when(harness.supportsLifecycle(WorkspaceToolProfiles.EXTERNAL_FILES)).thenReturn(true);
+
             jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE storage_id = ?",
                     "ephemeral-workspace".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             assertThat(registry.findReadable("tenant", "owner", "ephemeral-workspace").canCreateSession())
@@ -758,6 +793,20 @@ class ExternalWorkspaceMaterializationTest {
             assertThat(registry.findReadable("tenant", "owner", List.of("ephemeral-workspace"))
                     .get("ephemeral-workspace").canCreateSession()).isFalse();
         }
+    }
+
+    private void registerEphemeralWorkspace() {
+        new ExternalWorkspaceRegistrationService(registrations, store).ensureEphemeralRegistered(
+                "tenant", "owner", "ephemeral", new EphemeralWorkspaceRegistration(
+                        properties.getRuntimeBroker().getExternalProviderId(), "ephemeral-workspace", "/worker/ephemeral", 1), "Ephemeral");
+    }
+
+    private void assertEphemeralDiscovery(boolean expected) {
+        String id = "ephemeral-workspace";
+        assertThat(registry.findReadable("tenant", "owner", id).canCreateSession()).isEqualTo(expected);
+        assertThat(registry.findReadable("tenant", "owner", List.of(id)).get(id).canCreateSession()).isEqualTo(expected);
+        assertThat(registry.listReadable("tenant", "owner", null, 10)).filteredOn(row -> id.equals(row.workspaceId()))
+                .singleElement().satisfies(row -> assertThat(row.canCreateSession()).isEqualTo(expected));
     }
 
     @Test

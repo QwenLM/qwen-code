@@ -13,10 +13,8 @@ import { createRef, type RefObject } from 'react';
 import { act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Footer } from './Footer.js';
-import {
-  ApprovalMode,
-  type BackgroundApproval,
-} from '@qwen-code/qwen-code-core';
+import type { BackgroundApproval } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import * as useTerminalSize from '../hooks/useTerminalSize.js';
 import * as useStatusLineModule from '../hooks/use-ink-status-line.js';
 import * as useMCPHealthModule from '../hooks/useMCPHealth.js';
@@ -41,19 +39,6 @@ const useStatusLineMock = vi.mocked(useStatusLineModule.useStatusLine);
 
 vi.mock('../hooks/useMCPHealth.js');
 const useMCPHealthMock = vi.mocked(useMCPHealthModule.useMCPHealth);
-
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  const registry = {
-    list: vi.fn(() => []),
-    subscribe: vi.fn(() => () => {}),
-  };
-  return {
-    ...actual,
-    getManagedAutoMemoryDreamTaskRegistry: vi.fn(() => registry),
-  };
-});
 
 const defaultProps = {
   model: 'gemini-pro',

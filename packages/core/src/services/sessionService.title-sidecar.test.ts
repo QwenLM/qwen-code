@@ -28,6 +28,11 @@ import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
+import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
+} from './session-cwd-sidecar.js';
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000';
 
@@ -253,6 +258,23 @@ describe('SessionService - title sidecar fallback', () => {
         sessionTitleSidecarPath(path.dirname(transcriptPath), forkId),
       ),
     ).toMatchObject({ displayName: '无头的源会话', source: 'manual' });
+  });
+
+  it('copies the source cwd marker into a fork', async () => {
+    writeHeadlessTranscript([record('system', { subtype: 'ui_telemetry' })]);
+    writeSessionCwdSidecar(
+      sessionCwdSidecarPath(path.dirname(transcriptPath), SESSION_ID),
+      root,
+    );
+    const forkId = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+
+    await service.forkSession(SESSION_ID, forkId);
+
+    expect(
+      readSessionCwdSidecar(
+        sessionCwdSidecarPath(path.dirname(transcriptPath), forkId),
+      ),
+    ).toEqual({ version: 1, cwd: root });
   });
 
   it('finds a session whose name lives only in the sidecar', async () => {
