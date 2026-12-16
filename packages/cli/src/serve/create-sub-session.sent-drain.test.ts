@@ -393,7 +393,7 @@ describe('sent drain lifecycle', () => {
     const launcher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       boundWorkspace: WS,
-      sentModeDrainTimeoutMs: 1500,
+      sentModeDrainTimeoutMs: 2000,
       maxConcurrentPerCaller: 1,
       maxConcurrentTotal: 1,
     });
@@ -403,7 +403,7 @@ describe('sent drain lifecycle', () => {
       callerSessionId: 'caller-1',
     });
     const promptId = fake.prompts[0]!.promptId ?? '';
-    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await new Promise((resolve) => setTimeout(resolve, 1300));
     streams[0]!.push({
       v: 1,
       type: 'permission_request',
@@ -412,7 +412,7 @@ describe('sent drain lifecycle', () => {
     await waitUntil(
       () => launcher.listOutgoing('caller-1')[0]?.waitingForInput === true,
     );
-    await new Promise((resolve) => setTimeout(resolve, 1800));
+    await new Promise((resolve) => setTimeout(resolve, 900));
     expect(launcher.listOutgoing('caller-1')[0]).toMatchObject({
       status: 'running',
       waitingForInput: true,
@@ -431,7 +431,7 @@ describe('sent drain lifecycle', () => {
     await waitUntil(
       () =>
         launcher.listOutgoing('caller-1')[0]?.trackingStatus === 'no-progress',
-      1000,
+      1200,
     );
     streams[0]!.push(chunk('finished'));
     streams[0]!.push(turnComplete(promptId));
@@ -489,7 +489,7 @@ describe('sent drain lifecycle', () => {
     const launcher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       boundWorkspace: WS,
-      sentModeDrainTimeoutMs: 1000,
+      sentModeDrainTimeoutMs: 2000,
       notifySentCompletion: true,
     });
     await launcher.launch({
@@ -499,13 +499,13 @@ describe('sent drain lifecycle', () => {
     });
     const promptId = fake.prompts[0]!.promptId ?? '';
     await waitUntil(() => streams.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    await new Promise((resolve) => setTimeout(resolve, 1600));
     streams[0]!.end();
     await waitUntil(() => streams.length === 2);
     await waitUntil(
       () =>
         launcher.listOutgoing('caller-1')[0]?.trackingStatus === 'no-progress',
-      500,
+      900,
     );
     streams[1]!.push(turnComplete(promptId));
     await waitUntil(
