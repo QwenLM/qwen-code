@@ -544,6 +544,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_input_history_metadata',
       'workspace_mcp_restart',
       'session_recap',
+      'session_recap_cached',
       'session_title_suggestion',
       'session_mod_rows',
       'session_generation',
@@ -613,6 +614,7 @@ describe('qwen serve — capabilities envelope', () => {
       'web_terminal',
       'session_search_stream',
       'session_automatic_memory_opt_out',
+      'session_external_records',
     ]);
   });
 

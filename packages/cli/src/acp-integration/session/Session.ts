@@ -534,6 +534,7 @@ import {
   resolveAcpModelOption,
 } from '../../utils/acpModelUtils.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
+import { assertGuardedModelSwitchRoute } from './model-switch-route.js';
 import {
   getPersistScopeForModelSelection,
   getWritableScopes,
@@ -548,6 +549,7 @@ import {
   settingExistsInScope,
 } from '../../config/settingsUtils.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
   recordDaemonSessionApprovalModeFromConfig,
@@ -627,6 +629,7 @@ import {
 import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
+  managedOutcomeUnknownError,
   resetAcpToolRetryCounts,
   runAcpToolBatch,
   startAcpSharedLoopRound,
@@ -1102,20 +1105,6 @@ function recordDaemonLoopDetected(
     }
   }
   return true;
-}
-
-/**
- * A Managed session whose Runtime tool call ended without a known outcome:
- * the turn fails, and so does every later one.
- */
-function managedOutcomeUnknownError(error: Error): RequestError {
-  // The cause, such as the socket failure, is what tells an operator why.
-  const cause = error.cause instanceof Error ? error.cause.message : undefined;
-  return new RequestError(
-    -32603,
-    cause ? `${error.message} (${cause})` : error.message,
-    { errorKind: MANAGED_RUNTIME_OUTCOME_UNKNOWN },
-  );
 }
 
 /** The error a model stream reported, thrown as a failed send throws it. */
@@ -5313,6 +5302,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    disposeSessionRecap(this);
     this.disposed = true;
     this.closing = true;
     this.followupAbort?.abort();
@@ -6614,6 +6604,9 @@ export class Session implements SessionContext {
         throw new RequestError(error.rpcCode, error.message, {
           errorKind: error.errorKind,
         });
+      }
+      if (error instanceof ManagedRuntimeOutcomeUnknownError) {
+        throw managedOutcomeUnknownError(error);
       }
       rejectedByLoopProtection = isLoopDetectedTurnError(error);
       // Preserve error.cause (e.g. UND_ERR_SOCKET: other side closed) across
@@ -14447,6 +14440,7 @@ export class Session implements SessionContext {
       subtype: request.kind,
       payload: request.payload,
       timestamp: written.timestamp,
+      recordKey: request.recordKey,
     });
     if (update) {
       try {
@@ -14460,11 +14454,12 @@ export class Session implements SessionContext {
     // A send receipt can be written after its reply was accepted. The
     // reply already carries its context into the caller's model history.
     if (
-      request.kind !== 'agent_mention' ||
-      !request.payload.sentTo ||
-      !this.persistedBackgroundNotificationTaskIds.has(
-        request.recordKey.slice('send:'.length),
-      )
+      request.payload.includeInModelContext !== false &&
+      (request.kind !== 'agent_mention' ||
+        !request.payload.sentTo ||
+        !this.persistedBackgroundNotificationTaskIds.has(
+          request.recordKey.slice('send:'.length),
+        ))
     ) {
       this.pendingExternalAgentContext.set(
         request.recordKey,
@@ -15909,6 +15904,7 @@ export class Session implements SessionContext {
       );
     }
     const parsed = resolvedRoute ?? parseAcpModelOption(rawModelId);
+    assertGuardedModelSwitchRoute(params, resolvedRoute?.routeMeta);
     const previousAuthType = this.config.getAuthType?.();
     const previousModelId =
       this.config.getActiveRuntimeModelSnapshot?.()?.id ??

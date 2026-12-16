@@ -246,7 +246,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'extension_batch_activation_v2', 'extension_activation_explicit_refresh',
  'extension_state',
  'workspace_settings', 'workspace_init', 'workspace_mcp_restart',
- 'session_recap', 'session_mod_rows', 'session_generation', 'session_btw', 'session_btw_stream', 'session_shell_command',
+ 'session_recap', 'session_recap_cached', 'session_mod_rows', 'session_generation', 'session_btw', 'session_btw_stream', 'session_shell_command',
  'standalone_sessions_v1', 'standalone_session_options_v1',
  'mcp_workspace_pool', 'mcp_pool_restart',
  'require_auth', 'allow_origin', 'auth_device_flow',
@@ -3484,6 +3484,8 @@ history entry only when it is reported.
 
 ### `GET /session/:id/lsp`
 
+Returns structured per-session LSP status. Enable LSP for spawned agent sessions with `--experimental-lsp` or the user/system-scoped `tools.lspEnabled` setting. Each spawned session resolves the setting itself, so a host that builds its own argv (the Desktop client) can opt in without the daemon forwarding anything; the daemon reads the same setting when it decides whether a session may run on a paired managed engine host. Otherwise the route returns `enabled: false` with no servers.
+
 ```json
 {
   "v": 1,
@@ -4171,7 +4173,7 @@ Session summaries may include `lastUserPromptAt`, the ISO 8601 recorded time of 
 
 `session_created_at_sort` enables `sortBy=createdAt` for workspace, standalone and batch catalogs, including live-only workspace lists. Sort by descending creation time before pagination, with zero for missing or invalid values and session ID for ties. Organized lists retain pinned-first order. Activity updates do not change this order. See the [creation time design](../design/session-created-at-sort.md).
 
-`session_archived_at_sort` advertises durable `archivedAt` timestamps on archived session summaries (recorded in `<chatsDir>/archive/archive-meta.jsonl`; omitted for active and pre-upgrade legacy archived sessions without fabricating from file mtime) and enables `sortBy=archivedAt` (archived queries only) and `sortBy=alphabetical` across workspace, standalone, and batch session catalogs. `sortBy=archivedAt` sorts recorded archive times descending before legacy archived sessions (which fall back to `updatedAt`/`createdAt` descending) with `sessionId` ties; `sortBy=alphabetical` sorts titled sessions case-insensitively A–Z ahead of untitled sessions with `sessionId` ties. Requests combining `sortBy=archivedAt` with `archiveState !== 'archived'`, or `sortBy=archivedAt|alphabetical` with `liveOnly=1`, return `400`. Cursors remain bound to the requested `sortBy` and cannot be reused across sorts. See the [archived conversations design](../design/2026-11-25-web-shell-archived-conversations.md).
+`session_archived_at_sort` advertises durable `archivedAt` timestamps on archived session summaries (recorded in `<chatsDir>/archive/archive-meta.jsonl` and compacted generation files `<chatsDir>/archive/archive-meta.gen-<N>.jsonl`, forwarded on REST, batch catalog, standalone, and ACP `session/list` summaries; omitted for active and pre-upgrade legacy archived sessions without fabricating from file mtime) and enables `sortBy=archivedAt` (archived queries only) and `sortBy=alphabetical` across workspace, standalone, and batch session catalogs. `sortBy=archivedAt` sorts recorded archive times descending before legacy archived sessions (which fall back to `updatedAt`/`createdAt` descending) with `sessionId` ties; `sortBy=alphabetical` sorts titled sessions case-insensitively A–Z ahead of untitled sessions with `sessionId` ties. Requests combining `sortBy=archivedAt` with `archiveState !== 'archived'`, or `sortBy=archivedAt|alphabetical` with `liveOnly=1`, return `400`. Cursors remain bound to the requested `sortBy` and cannot be reused across sorts. See the [archived conversations design](../design/2026-11-25-web-shell-archived-conversations.md).
 
 `session_recency_sort` advertises the optional ISO 8601 `recencyAt` field and the explicit `sortBy=recencyAt` query for workspace, standalone, and batch session catalogs. The field records the start of the latest logical turn, rather than the latest mutation. A new user or automatic turn advances it; retries, question/permission continuations, restore, streamed output, tool results, completion, and metadata maintenance do not. Session creation initializes it. See the [recency design](../design/session-recency.md) for turn boundaries and compatibility details.
 
@@ -5141,33 +5143,39 @@ After persistence the session publishes `session_messages_deleted` with data `{s
 
 ### `POST /session/:id/recap`
 
-Capability tag: `session_recap`. Bridge → ACP extMethod `qwen/control/session/recap`.
+Capability tag: `session_recap`; automatic result reuse requires `session_recap_cached`. Bridge → ACP extMethod `qwen/control/session/recap`.
 
-Generate a one-sentence "where did I leave off" summary of the session. Wraps core's `generateSessionRecap` (`packages/core/src/services/sessionRecap.ts`), which runs a side-query against the fast model with tools disabled, `maxOutputTokens: 300`, and a strict `<recap>...</recap>` output format. The side-query reads the session's existing GeminiClient chat history and does **not** add to it.
+Generate a one-sentence "where did I leave off" summary of the session. Wraps core's `SessionRecapGenerator` (`packages/core/src/services/sessionRecap.ts`), which runs a side-query against the fast model with tools disabled, `maxOutputTokens: 300`, and a strict `<recap>...</recap>` output format. The generator filters the session's existing GeminiClient chat history to visible user/model text, keeps at most the 30 most recent messages, and bounds input text to 8192 UTF-8 bytes including instructions and language. It hashes that budgeted dialog into `contentVersion`, coalesces concurrent identical generations, and — only for `trigger: 'automatic'` — reuses the last successful result for the same dialog version and model/provider/language key. The side-query does **not** add to the chat history.
 
-Request body is ignored (send `{}` or empty). Non-strict mutation gate — posture mirrors `/session/:id/prompt` (the call costs tokens but mutates no state). No SSE event is published.
+Request body:
+
+```json
+{
+  "trigger": "automatic"
+}
+```
+
+`trigger` is optional; omit it (or send `{}`) to request a manual refresh, which never reads the completed cache and starts (or joins) a fresh generation. Any value other than `"automatic"` is treated as manual. Non-strict mutation gate — posture mirrors `/session/:id/prompt` (the call costs tokens but mutates no state). No SSE event is published.
 
 Response (200):
 
 ```json
 {
   "sessionId": "sess:42",
-  "recap": "Debugging the auth retry race. Next: add deterministic timing to the integration test."
+  "recap": "Debugging the auth retry race. Next: add deterministic timing to the integration test.",
+  "outcome": "success",
+  "contentVersion": "64-hex-sha256"
 }
 ```
 
-`recap` is `null` (a normal 200, not an error) when:
-
-- the session has fewer than two dialog turns yet,
-- the side-query returned no extractable `<recap>...</recap>` payload,
-- or any underlying model error occurred (the core helper is best-effort and never throws).
+`recap` is `null` (a normal 200, not an error) when the session has fewer than two visible dialog messages after filtering (or instructions exhaust the input budget), the model/provider is unavailable, the side-query returned no extractable `<recap>...</recap>` payload, generation failed, or the request was cancelled. The core helper is best-effort and never throws. Optional `outcome` is one of `success`, `insufficient_context`, `model_unavailable`, `generation_failed`, or `cancelled`; optional `contentVersion` identifies the effective budgeted dialog and is not derived from the model, provider, or generated text. Older daemons omit both fields.
 
 Errors:
 
 - `400 {code: 'invalid_client_id'}` — malformed `X-Qwen-Client-Id` header.
 - `404` — session unknown.
 
-Cancellation: **none in v1**. The route does not listen for HTTP client disconnect, no `AbortSignal` is plumbed into the bridge, and the ACP child runs the side-query to completion regardless of whether the caller has disconnected. The only ceilings are the bridge's 60s backstop timeout (`SESSION_RECAP_TIMEOUT_MS`) and the transport-closed race against ACP channel death. This is acceptable because recap is short (single-attempt, `maxOutputTokens: 300`, ~1–5s typical); a request-id-based cancel ext-method can plumb full end-to-end cancellation in a future release if the bandwidth cost ever justifies it.
+Cancellation: no HTTP-disconnect cancellation is plumbed through the bridge; each call in the child uses a 55s per-call deadline shorter than the bridge's 60s backstop timeout (`SESSION_RECAP_TIMEOUT_MS`), while shared in-flight work stays alive across a creator's deadline as long as another caller is waiting (up to a 110s shared ceiling or until all waiters leave or the live session is disposed). The transport-closed race covers ACP channel death. HTTP disconnect stops waiting on the response but does not cancel shared child work; a request-id-based cancel ext-method can plumb full end-to-end cancellation in a future release if the bandwidth cost ever justifies it.
 
 ### `POST /session/:id/mod-row`
 
@@ -5719,6 +5727,134 @@ Errors:
 
 SSE event (workspace-scoped, on every runtime's session buses): `language_changed` with `{language, outputLanguage, userLevel: true, originatorClientId?}`. The `userLevel: true` marker distinguishes this fan-out from the session route's per-session event, which carries `sessionId` instead.
 
+### Runtime MCP server management
+
+Add or remove MCP servers at runtime without restarting the daemon. Runtime entries live in an ephemeral overlay that **shadows** settings-defined servers of the same name; the underlying `settings.json` / `mcpServers` config is never written to.
+
+**Pre-flight:** check `caps.features` for `mcp_server_runtime_mutation` before calling either route. Older daemons without this tag return `404`.
+
+#### `POST /workspace/mcp/servers` — add a runtime MCP server
+
+Strict-gated (trusted-loopback primary or operator credentials required). Connects the server immediately via the live `McpClientManager` and discovers its tools.
+
+Request:
+
+```json
+{
+  "name": "my-server",
+  "config": {
+    "command": "npx",
+    "args": ["-y", "@my-org/mcp-server"]
+  }
+}
+```
+
+`name` must be alphanumeric plus `_` and `-` (max 256 characters). `config` is the same MCP server configuration object used in `settings.json` `mcpServers` entries (transport-dependent fields: `command`/`args` for stdio, `url` for SSE/HTTP). Security-sensitive fields (`trust`, `env`, `cwd`, `oauth`, `headers`, `authProviderType`, `includeTools`, `excludeTools`, `type`) are stripped by the daemon and ignored.
+
+Response (200) — success:
+
+```json
+{
+  "name": "my-server",
+  "transport": "stdio",
+  "replaced": false,
+  "shadowedSettings": false,
+  "toolCount": 3,
+  "originatorClientId": "client-1"
+}
+```
+
+- `replaced: true` — a runtime entry with the same name already existed and the config fingerprint differs; old connection torn down, new one established. When the fingerprint matches (idempotent re-add), `replaced` is `false`.
+- `shadowedSettings: true` — a settings-defined server with the same name exists; the runtime entry now shadows it. The settings entry is untouched and re-emerges if the runtime entry is later removed.
+- `toolCount` — number of tools discovered on the newly connected server.
+
+Response (200) — soft refuse (budget warning mode):
+
+```json
+{
+  "name": "my-server",
+  "skipped": true,
+  "reason": "budget_warning_only"
+}
+```
+
+Returned when `--mcp-budget-mode=warn` and adding the server would exceed the configured `--mcp-client-budget`. The server is NOT connected. Callers should surface the budget pressure to the user.
+
+Errors:
+
+| Status | Code                      | When                                                                                               |
+| ------ | ------------------------- | -------------------------------------------------------------------------------------------------- |
+| `400`  | `invalid_server_name`     | Name empty, exceeds 256 chars, or contains characters outside `[A-Za-z0-9_-]`                      |
+| `400`  | `missing_required_field`  | `config` missing or not a non-null object                                                          |
+| `400`  | `invalid_client_id`       | `X-Qwen-Client-Id` header present but not registered for this workspace                            |
+| `400`  | `invalid_config`          | Config shape rejected by the MCP transport validator                                               |
+| `401`  | `token_required`          | Non-trusted token-less request denied by the strict gate                                           |
+| `409`  | `mcp_budget_would_exceed` | `--mcp-budget-mode=enforce` and budget is full                                                     |
+| `502`  | `mcp_server_spawn_failed` | Server process exited or timed out during connect; body carries `serverName`, `exitCode`, `stderr` |
+| `503`  | `acp_channel_unavailable` | No live ACP child (no session has been created yet)                                                |
+
+#### `DELETE /workspace/mcp/servers/:name` — remove a runtime MCP server
+
+Strict-gated. Disconnects the server and removes it from the runtime overlay. Idempotent — removing a name that was never added returns a skip response (not an error).
+
+The `:name` path parameter is the URL-encoded server name.
+
+Response (200) — success:
+
+```json
+{
+  "name": "my-server",
+  "removed": true,
+  "wasShadowingSettings": false,
+  "originatorClientId": "client-1"
+}
+```
+
+- `wasShadowingSettings: true` — the removed runtime entry was shadowing a settings-defined server of the same name. That settings entry is now un-shadowed and will be used on next discovery/restart.
+
+Response (200) — idempotent skip:
+
+```json
+{
+  "name": "ghost",
+  "skipped": true,
+  "reason": "not_present"
+}
+```
+
+Returned when the name was not in the runtime overlay (it may still exist in settings — settings entries cannot be removed via this route).
+
+Errors:
+
+| Status | Code                      | When                                                                          |
+| ------ | ------------------------- | ----------------------------------------------------------------------------- |
+| `400`  | `invalid_server_name`     | Name empty, exceeds 256 chars, or contains characters outside `[A-Za-z0-9_-]` |
+| `400`  | `invalid_client_id`       | `X-Qwen-Client-Id` header present but not registered for this workspace       |
+| `401`  | `token_required`          | Non-trusted token-less request denied by the strict gate                      |
+| `503`  | `acp_channel_unavailable` | No live ACP child                                                             |
+
+#### Shadow semantics
+
+Runtime entries form an ephemeral overlay on top of settings-defined MCP servers:
+
+- **Adding** a runtime server with the same name as a settings entry **shadows** it — the runtime config takes precedence. The original settings entry is not modified.
+- **Removing** a runtime server that was shadowing a settings entry **un-shadows** it — the settings-defined config becomes active again on next connection.
+- **Daemon restart** loses all runtime entries. Only settings-defined servers survive across restarts. Runtime servers are session-lifetime scoped.
+- **`GET /workspace/mcp`** reports the merged view — both settings-defined and runtime servers appear in the `servers[]` array. There is no wire-level distinction between the two origins in the snapshot today.
+
+#### Events
+
+Both routes emit **workspace-scoped** SSE events (all active session buses receive them):
+
+| Event                | Emitted when                    | Payload fields                                                                         |
+| -------------------- | ------------------------------- | -------------------------------------------------------------------------------------- |
+| `mcp_server_added`   | `POST` succeeds (not skipped)   | `name`, `transport`, `replaced`, `shadowedSettings`, `toolCount`, `originatorClientId` |
+| `mcp_server_removed` | `DELETE` succeeds (not skipped) | `name`, `wasShadowingSettings`, `originatorClientId`                                   |
+
+Skipped responses (`budget_warning_only`, `not_present`) do NOT emit events.
+
+Budget-related events from the existing `mcp_guardrail_events` surface (`mcp_budget_warning`, `mcp_child_refused_batch`) also fire when runtime additions cross the budget threshold.
+
 ### `GET /session/:id/events` (SSE)
 
 Subscribe to the session's event stream.
@@ -5914,7 +6050,7 @@ v1: `qwen-oauth`.
 >
 > Qwen OAuth free tier was discontinued on 2026-04-15. `qwen-oauth` is the legacy v1 provider identifier for the routes below.
 
-**Runtime locality.** The daemon never spawns a browser — even if it can. The client decides whether to call `open(verificationUri)` locally; on a headless pod (the canonical Mode B deployment) the user opens the URL on whatever device they have a browser on. See `docs/users/qwen-serve.md` for the recommended UX.
+**Runtime locality.** The daemon never spawns a browser — even if it can. The client decides whether to call `open(verificationUri)` locally; on a headless pod (the canonical Mode B deployment) the user opens the URL on whatever device they have a browser on. See `docs/users/qwen-serve-sessions.md` for the recommended UX.
 
 **No token leakage in events.** `auth_device_flow_started` carries `{deviceFlowId, providerId, expiresAt}` only. The user code and verification URL come back point-to-point in the POST 201 body and via `GET /workspace/auth/device-flow/:id`; they are never broadcast on SSE.
 

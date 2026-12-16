@@ -113,8 +113,8 @@ import { applyOpenWithAuth } from './open-with-auth.js';
 import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import * as environmentRuntime from '@qwen-code/settings/config/environment.js';
 import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
-import * as trustPolicyRuntime from '../config/daemon-trust-policy.js';
-import * as trustPolicyMonitorRuntime from '../config/daemon-trust-policy-monitor.js';
+import * as trustPolicyRuntime from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import * as trustPolicyMonitorRuntime from '@qwen-code/serve/support/config/daemon-trust-policy-monitor.js';
 import * as workspaceServiceRuntime from './workspace-service/index.js';
 import type { QueryWorkspaceStatusFn } from './workspace-service/types.js';
 import {
@@ -2963,6 +2963,25 @@ describe('extractContextFilename (#4297 fold-in 7 P2-1 helper)', () => {
 });
 
 describe('subSessionConcurrencyCapsFromSettings', () => {
+  it.each([1, 2, 100])('passes through depth %i', (maxSubSessionDepth) => {
+    expect(
+      subSessionConcurrencyCapsFromSettings({ maxSubSessionDepth }),
+    ).toEqual({ maxSubSessionDepth });
+  });
+
+  it.each([0, -1, 1.5, '2', 101, Infinity])(
+    'rejects depth %s',
+    (maxSubSessionDepth) => {
+      const warn = vi.fn();
+      expect(
+        subSessionConcurrencyCapsFromSettings({ maxSubSessionDepth }, warn),
+      ).toEqual({});
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('maxSubSessionDepth'),
+      );
+    },
+  );
+
   it('passes through positive integer caps', () => {
     expect(
       subSessionConcurrencyCapsFromSettings({

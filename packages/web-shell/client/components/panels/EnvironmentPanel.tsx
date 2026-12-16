@@ -439,7 +439,8 @@ export function EnvironmentPanel({
           .some(
             (target) =>
               target instanceof Element &&
-              target.hasAttribute('data-web-shell-environment-toggle'),
+              (target.hasAttribute('data-web-shell-environment-toggle') ||
+                target.hasAttribute('data-web-shell-environment-menu')),
           )
       ) {
         return;

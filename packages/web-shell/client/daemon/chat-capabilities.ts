@@ -164,6 +164,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_input_history_metadata: [],
   workspace_mcp_restart: [],
   session_recap: [],
+  session_recap_cached: [],
   session_title_suggestion: [],
   session_mod_rows: [],
   session_generation: [],
@@ -252,6 +253,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   web_terminal: ['terminal'],
   session_search_stream: [],
   session_automatic_memory_opt_out: [],
+  session_external_records: [],
 };
 
 /**
