@@ -434,6 +434,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mid_turn_message_mutation',
       'session_mid_turn_message_query',
       'session_mid_turn_send_now',
+      'session_mid_turn_reorder',
       'session_async_user_questions',
       'session_cancel',
       'session_events',

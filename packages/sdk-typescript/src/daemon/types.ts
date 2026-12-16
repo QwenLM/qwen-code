@@ -5180,6 +5180,10 @@ export interface DaemonRemoveMidTurnMessageResult {
   removed: boolean;
 }
 
+export interface DaemonReorderMidTurnMessagesResult {
+  reordered: boolean;
+}
+
 /**
  * `requested` is true when user messages were waiting in the mid-turn queue
  * and the agent was asked to deliver them now; false when none were waiting.
