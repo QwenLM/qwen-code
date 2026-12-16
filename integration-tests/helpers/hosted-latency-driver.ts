@@ -135,6 +135,11 @@ const proxy = createServer(async (req, res) => {
   try {
     const route = req.url!;
     const isModel = route.startsWith('/model/');
+    if (isModel && req.method !== 'POST') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end('{}');
+      return;
+    }
     const isStore = route.startsWith('/store/');
     const isWarm = route.endsWith('/runtimes:warm');
     const isAcquire = route.endsWith('/tool-sessions:acquire');

@@ -755,6 +755,13 @@ class HostedShellLifecycleRecoveryIT {
 
         private void modelReply(HttpExchange exchange) throws IOException {
             try {
+                if (!"POST".equals(exchange.getRequestMethod())) {
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    byte[] notFound = "{}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(404, notFound.length);
+                    exchange.getResponseBody().write(notFound);
+                    return;
+                }
                 JsonNode request = JSON.readTree(exchange.getRequestBody());
                 int call = models.getAndIncrement();
                 assertThat(call).isLessThan(2);
