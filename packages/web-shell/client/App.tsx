@@ -4750,6 +4750,9 @@ export function App({
   const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const showSidebarResourceStrip =
+    workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
+      ?.values.effective === true;
   const sidebarPrimaryNav = useMemo(() => {
     const hiddenItems = new Set<WebShellSidebarPrimaryNavItem>();
     if (hidePrWatchesEntry) hiddenItems.add('prWatches');
@@ -11597,7 +11600,10 @@ export function App({
     overloadDetail,
     overloadHintSource,
     overloadLiveAnnouncement,
+    activeLoadAdmission,
+    activeHostMemory,
     activeDiskSpace,
+    activeResourceHealth,
     daemonHealthStatus,
     daemonIssueCount,
     syncDaemonSummary,
@@ -26433,7 +26439,20 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
-  const leadingTail = useStatusTail({
+  const { leadingTail, prDetails } = useStatusTail({
+    prOptions:
+      sessionIsStandalone ||
+      hasQueuedPrompts ||
+      !canStartAutofixInWorkspace(activeWorkspaceCwd)
+        ? undefined
+        : {
+            language: selectedLanguage,
+            watch: autofixPrContextValue,
+            compact: compactShell,
+            submit: (prompt, commit) =>
+              editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+            clear: clearFollowup,
+          },
     leading: sessionAgentTail,
     blocked: tailDisabled || !connected || sessionHasActivePrompt,
     idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
@@ -26466,6 +26485,7 @@ export function App({
         handleRetry,
       ),
       leadingTailKey: 'session-agent-runs',
+      hidden: !!prDetails,
       suggestions: followupSuggestions,
       disabled: tailDisabled,
       editorRef,
@@ -28224,7 +28244,10 @@ export function App({
                     }));
                     openPanel('status');
                   }}
+                  loadAdmission={activeLoadAdmission}
+                  hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
+                  showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
@@ -28646,6 +28669,7 @@ export function App({
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
                             onRefreshPr={headerPrRefreshAction}
+                            prDetails={prDetails}
                             onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
@@ -28757,6 +28781,7 @@ export function App({
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
                                     onRefreshPr={headerPrRefreshAction}
+                                    prDetails={prDetails}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
                                 ) : null}
@@ -29447,6 +29472,14 @@ export function App({
                               }
                             : undefined
                         }
+                        resourceHealth={activeResourceHealth}
+                        onInspectDaemonResource={(tab) => {
+                          setDaemonStatusTabRequest((p) => ({
+                            tab,
+                            key: p.key + 1,
+                          }));
+                          openPanel('status');
+                        }}
                       />
                     )}
                     </ShadowDomBoundary>
