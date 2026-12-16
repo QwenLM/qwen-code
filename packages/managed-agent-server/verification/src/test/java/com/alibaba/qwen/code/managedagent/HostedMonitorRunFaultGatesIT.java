@@ -4,9 +4,9 @@ import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
-import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -35,6 +35,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
 
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
 
 // FG8 (issues #14054/#14163): multi-process fault gates for monitor_run
@@ -155,13 +156,13 @@ class HostedMonitorRunFaultGatesIT {
                 "fg8-cases", letter);
         deleteRecursively(casesRoot);
         Files.createDirectories(casesRoot);
-        String tenant = "hosted-monitor-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Path cli = cliEntry();
         String node = System.getProperty("node.executable");
         Files.createDirectory(temporary.resolve("runtime"));
         // The publication service base-url must name the public connector
         // before boot, so the port is pinned rather than ephemeral.
-        int port = freePort();
+        int port = reservePort();
 
         var arguments = new ArrayList<>(List.of("--server.address=127.0.0.1",
                 "--server.port=" + port,
@@ -179,7 +180,6 @@ class HostedMonitorRunFaultGatesIT {
                 "--qwen.managed-agent.harness.capability-digest=sha256:"
                         + "a".repeat(64),
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=hosted-tools-broker-token",
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -247,25 +247,7 @@ class HostedMonitorRunFaultGatesIT {
             // finished registration leaves behind, or claim() refuses every
             // acquire as workspace_unavailable.
             for (int index = 0; index < cases.size(); index++) {
-                String physical = UUID.randomUUID().toString()
-                        .replace("-", "");
-                jdbc.update("INSERT INTO ma_storage (alias_key,"
-                        + " tenant_key, storage_key, tenant_id, storage_id,"
-                        + " physical_key, storage_kind, registration_state,"
-                        + " registration_revision, registration_json) VALUES"
-                        + " (?, ?, ?, ?, ?, ?, 'LOCAL', 'REGISTERED', 1,"
-                        + " '{}')",
-                        JdbcRuntimeBindingRepository.storageAliasKey(tenant,
-                                "storage-" + index),
-                        JdbcRuntimeBindingRepository.storageFenceKey(tenant),
-                        JdbcRuntimeBindingRepository.storageFenceKey(
-                                "storage-" + index),
-                        tenant, "storage-" + index, physical);
-                jdbc.update("INSERT INTO ma_storage_owner (storage_key,"
-                        + " physical_key, storage_kind, tenant_id,"
-                        + " storage_id, mount_state) VALUES (?, ?, 'LOCAL',"
-                        + " ?, ?, 'READY')",
-                        physical, physical, tenant, "storage-" + index);
+                WorkspaceTestStorage.register(jdbc, tenant, "storage-" + index);
             }
         }
         var sessions = new ArrayList<Map<String, Object>>();
@@ -312,7 +294,8 @@ class HostedMonitorRunFaultGatesIT {
             driverConfig.put("tenantId", tenant);
             driverConfig.put("storeUrl", "http://127.0.0.1:"
                     + spring.getWebServer().getPort());
-            driverConfig.put("brokerUrl", broker.getBaseUri().toString());
+            driverConfig.put("brokerUrl", "http://127.0.0.1:"
+                    + spring.getWebServer().getPort());
             driverConfig.put("statusGateUrl", "http://127.0.0.1:"
                     + gateServer.getAddress().getPort());
             driverConfig.put("cases", sessions);
@@ -484,7 +467,7 @@ class HostedMonitorRunFaultGatesIT {
                 : json.readTree(process.get("result_json").toString())
                         .path("evidence");
         var bindings = jdbc.queryForList(
-                "SELECT CAST(binding_id AS CHAR) AS binding_id, request_key,"
+                "SELECT CAST(binding_id AS CHAR) AS binding_id, request_id,"
                         + " binding_state, runtime_generation,"
                         + " stop_evidence_json IS NOT NULL AS stopped,"
                         + " loss_evidence_json IS NOT NULL AS lost FROM"
@@ -498,8 +481,8 @@ class HostedMonitorRunFaultGatesIT {
                 .as(name + " generation").isEqualTo(1);
         var slot = jdbc.queryForMap("SELECT last_generation,"
                 + " CAST(active_binding_id AS CHAR) AS active_binding_id"
-                + " FROM ma_runtime_slot WHERE request_key = ?",
-                binding.get("request_key"));
+                + " FROM ma_runtime_slot WHERE request_id = ?",
+                binding.get("request_id"));
         assertThat(((Number) slot.get("last_generation")).longValue())
                 .as(name + " slot generation").isEqualTo(1);
         assertThat(slot.get("active_binding_id")).as(name + " slot binding")
@@ -550,8 +533,13 @@ class HostedMonitorRunFaultGatesIT {
                 assertThat(report.path("reload").path("status").asInt())
                         .as(name + " a settled launch reloads").isEqualTo(200);
                 // The reload restored the held Runtime and dispatched nothing.
-                assertThat(report.path("reloadOps").findValuesAsText("op"))
-                        .containsExactly("active-holds");
+                assertThat(report.path("reloadOps")).hasSize(3);
+                assertThat(report.path("reloadOps").get(0).path("op").asText())
+                        .isEqualTo("publisher");
+                assertThat(report.path("reloadOps").get(1).path("op").asText())
+                        .isEqualTo("/internal/runtime-broker/v1/harness-sessions/" + sessionId + "/staged-deliveries/list");
+                assertThat(report.path("reloadOps").get(2).path("op").asText())
+                        .isEqualTo("active-holds");
                 assertThat(report.path("bgAliveAfterReload").asBoolean())
                         .isTrue();
                 // The restored obligation: the reloaded close drained the
@@ -1109,7 +1097,7 @@ class HostedMonitorRunFaultGatesIT {
         // streamed.
         Integer events = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_public_event WHERE stream_kind ="
-                        + " 'SESSION' AND stream_id = X'' AND tenant_id = ?"
+                        + " 'SESSION' AND stream_id = '' AND tenant_id = ?"
                         + " AND session_id = ?", Integer.class, tenant,
                 sessionId);
         assertThat(events).as(name + " projected events").isNotNull();
@@ -1248,23 +1236,23 @@ class HostedMonitorRunFaultGatesIT {
         var byId = new HashMap<String, Map<String, Object>>();
         for (var row : jdbc.queryForList(
                 "SELECT resource_id, kind, byte_length, sha256 FROM"
-                        + " ma_resource WHERE session_scope_key = ? AND"
+                        + " ma_resource WHERE tenant_id = ? AND session_id = ? AND"
                         + " tenant_id = ? AND session_id = ? AND kind LIKE"
                         + " 'managed-tool-result-%'",
-                com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenant, sessionId),
+                tenant, sessionId,
                 tenant, sessionId)) {
             byId.put(row.get("resource_id").toString(), row);
         }
         var bodies = new HashMap<String, JsonNode>();
         for (var row : jdbc.queryForList(
                 "SELECT resource_id, CONVERT(inline_bytes USING utf8mb4) AS"
-                        + " body FROM ma_resource WHERE session_scope_key = ?"
+                        + " body FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
                         + " AND tenant_id = ? AND session_id = ? AND (kind IN"
                         + " ('managed-tool-result-manifest',"
                         + " 'managed-tool-result-page') OR (kind ="
                         + " 'managed-tool-result-content' AND byte_length <"
                         + " 1024))",
-                com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenant, sessionId),
+                tenant, sessionId,
                 tenant, sessionId)) {
             String body = row.get("body").toString();
             // The producers' short tail segment is raw bytes, not JSON;
@@ -1520,30 +1508,6 @@ class HostedMonitorRunFaultGatesIT {
         assertThat(cli).as("Build and bundle the packaged CLI first")
                 .isRegularFile();
         return cli;
-    }
-
-    // A port from the ephemeral range can be stolen by any outgoing
-    // connection between this probe and Spring's bind. Stay below Linux's
-    // 32768-60999 and macOS's 49152-65535 ephemeral ranges.
-    private static final java.util.concurrent.atomic.AtomicInteger NEXT_PORT =
-            new java.util.concurrent.atomic.AtomicInteger(20_000
-                    + java.util.concurrent.ThreadLocalRandom.current()
-                            .nextInt(8_000));
-
-    private static int freePort() throws java.io.IOException {
-        for (int attempt = 0; attempt < 1000; attempt++) {
-            int candidate = NEXT_PORT.getAndUpdate(
-                    port -> port >= 28_000 ? 20_000 : port + 1);
-            try (java.net.ServerSocket socket = new java.net.ServerSocket(
-                    candidate, 0,
-                    java.net.InetAddress.getLoopbackAddress())) {
-                return candidate;
-            } catch (java.io.IOException ignored) {
-                // Occupied; try the next candidate.
-            }
-        }
-        throw new java.io.IOException(
-                "No free port below the ephemeral range");
     }
 
     private static Path repoRoot() {

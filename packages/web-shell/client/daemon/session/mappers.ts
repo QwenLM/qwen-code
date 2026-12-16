@@ -11,6 +11,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type {
   DaemonAvailableCommand,
+  DaemonClient,
   DaemonEvent,
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
@@ -20,6 +21,7 @@ import type {
   GoalSnapshotV2,
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
+import { peekKnownSessionDisplayName } from '../../session-catalog/session-catalog-store.js';
 import type {
   DaemonCommandInfo,
   DaemonConnectionState,
@@ -83,10 +85,15 @@ export function mapProviderStatus(
       if (seen.has(modelKey)) continue;
       seen.add(modelKey);
       const reasoningPreview = mapReasoningControls(model.configOptions);
+      const description =
+        typeof model.description === 'string' && model.description.trim()
+          ? model.description.trim()
+          : undefined;
       models.push({
         id: model.modelId,
         baseModelId: model.baseModelId,
         label: model.name || model.modelId,
+        ...(description ? { description } : {}),
         authType: provider.authType,
         ...(model.contextLimit !== undefined
           ? { contextWindow: model.contextLimit }
@@ -133,6 +140,17 @@ export function mapSessionContextModels(
         getString(model, 'value');
       if (!modelId) continue;
       const meta = getRecord(model?.['_meta']);
+      const rawModalities = getRecord(meta?.['modalities']);
+      const modalities: DaemonModelInfo['modalities'] = rawModalities
+        ? {}
+        : undefined;
+      if (rawModalities && modalities) {
+        for (const key of ['image', 'pdf', 'audio', 'video'] as const) {
+          if (typeof rawModalities[key] === 'boolean') {
+            modalities[key] = rawModalities[key];
+          }
+        }
+      }
       const modelContextWindow =
         getNumber(meta, 'contextLimit') ??
         getNumber(meta, 'contextWindow') ??
@@ -145,19 +163,41 @@ export function mapSessionContextModels(
       ) {
         contextWindow = modelContextWindow;
       }
+      const description = getString(model, 'description')?.trim();
+      const reasoningPreview = mapReasoningControls(
+        meta?.['configOptions'] ?? model?.['configOptions'],
+      );
       models.push({
         id: modelId,
         baseModelId:
-          getString(model, 'baseModelId') ?? stripAcpAuthSuffix(modelId),
+          getString(meta, 'baseModelId') ??
+          getString(model, 'baseModelId') ??
+          stripAcpAuthSuffix(modelId),
         label: getString(model, 'name') ?? getString(model, 'label') ?? modelId,
+        ...(description ? { description } : {}),
+        ...(getString(meta, 'authType') !== undefined
+          ? { authType: getString(meta, 'authType') }
+          : {}),
         ...(modelContextWindow !== undefined
           ? { contextWindow: modelContextWindow }
           : {}),
+        ...(modalities !== undefined ? { modalities } : {}),
+        ...(getString(meta, 'baseUrl') !== undefined
+          ? { baseUrl: getString(meta, 'baseUrl') }
+          : {}),
+        ...(getString(meta, 'envKey') !== undefined
+          ? { envKey: getString(meta, 'envKey') }
+          : {}),
+        ...(typeof meta?.['isRuntime'] === 'boolean'
+          ? { isRuntime: meta['isRuntime'] }
+          : {}),
+        ...(reasoningPreview ? { reasoningPreview } : {}),
       });
     }
   }
 
-  if (!currentModel && models.length === 0) return undefined;
+  if (!currentModel && models.length === 0 && !Array.isArray(availableModels))
+    return undefined;
   return { models, currentModel, contextWindow };
 }
 
@@ -217,6 +257,180 @@ export function mapReasoningControls(
   };
 }
 
+export function mapWorkflowMode(
+  configOptions: unknown,
+): Pick<DaemonConnectionState, 'workflowMode' | 'workflowModeStatus'> {
+  const unknown = {
+    workflowMode: undefined,
+    workflowModeStatus: 'unknown' as const,
+  };
+  if (!Array.isArray(configOptions)) return unknown;
+  const matches = configOptions
+    .map(getRecord)
+    .filter((item) => item?.['id'] === 'workflow_mode');
+  if (matches.length === 0) {
+    return { workflowMode: undefined, workflowModeStatus: 'unsupported' };
+  }
+  if (matches.length !== 1) return unknown;
+  const option = matches[0];
+  const value = option?.['currentValue'];
+  const choices = option?.['options'];
+  const meta = getRecord(getRecord(option?.['_meta'])?.['qwen.workflowMode']);
+  if (
+    option?.['type'] !== 'select' ||
+    (value !== 'on' && value !== 'off') ||
+    !Array.isArray(choices) ||
+    !['on', 'off'].every((choice) =>
+      choices.some((item) => getRecord(item)?.['value'] === choice),
+    ) ||
+    typeof meta?.['available'] !== 'boolean' ||
+    typeof meta['effective'] !== 'boolean' ||
+    meta['effective'] !== (value === 'on' && meta['available']) ||
+    (meta['reason'] !== undefined && typeof meta['reason'] !== 'string')
+  )
+    return unknown;
+  return {
+    workflowModeStatus: 'ready',
+    workflowMode: {
+      requested: value === 'on',
+      available: meta['available'],
+      effective: meta['effective'],
+      ...(typeof meta['reason'] === 'string' ? { reason: meta['reason'] } : {}),
+    },
+  };
+}
+
+export function getConfigOptionsUpdate(
+  event: DaemonEvent,
+): { configOptions: unknown; reasoningPersisted?: true } | undefined {
+  if (event.type !== 'session_update') return undefined;
+  const update = getSessionUpdatePayload(event.data);
+  if (update?.sessionUpdate !== 'config_option_update') return undefined;
+  return {
+    configOptions: update.configOptions,
+    ...(getRecord(update['_meta'])?.['qwenCode/reasoningSelectionPersisted'] ===
+    true
+      ? { reasoningPersisted: true }
+      : {}),
+  };
+}
+
+export function applyConfigOptions(
+  current: DaemonConnectionState,
+  configOptions: unknown,
+): DaemonConnectionState {
+  const mode = mapWorkflowMode(configOptions);
+  return {
+    ...current,
+    ...mode,
+    ...(mode.workflowModeStatus === 'unknown'
+      ? { workflowMode: current.workflowMode }
+      : {}),
+    reasoning: mapReasoningControls(configOptions),
+    context:
+      current.context && Array.isArray(configOptions)
+        ? {
+            ...current.context,
+            state: { ...current.context.state, configOptions },
+          }
+        : current.context,
+  };
+}
+
+export function mergeModelMetadata(
+  models: DaemonModelInfo[],
+  fallbackModels: readonly DaemonModelInfo[] | undefined,
+): DaemonModelInfo[] {
+  if (models.length === 0 || !fallbackModels || fallbackModels.length === 0) {
+    return models;
+  }
+  const byId = new Map<string, DaemonModelInfo>();
+  for (const candidate of fallbackModels) {
+    if (!candidate.reasoningPreview && !candidate.description) continue;
+    const existing = byId.get(candidate.id);
+    if (!existing) {
+      byId.set(candidate.id, candidate);
+      continue;
+    }
+    if (!existing.reasoningPreview && candidate.reasoningPreview) {
+      byId.set(candidate.id, {
+        ...existing,
+        reasoningPreview: candidate.reasoningPreview,
+      });
+    }
+    if (!existing.description && candidate.description) {
+      byId.set(candidate.id, {
+        ...byId.get(candidate.id)!,
+        description: candidate.description,
+      });
+    }
+  }
+  if (byId.size === 0) return models;
+  return models.map((model) => {
+    const fallback = byId.get(model.id);
+    if (!fallback) return model;
+    const description = model.description ?? fallback.description;
+    const reasoningPreview =
+      model.reasoningPreview ?? fallback.reasoningPreview;
+    if (
+      description === model.description &&
+      reasoningPreview === model.reasoningPreview
+    ) {
+      return model;
+    }
+    return {
+      ...model,
+      ...(description ? { description } : {}),
+      ...(reasoningPreview ? { reasoningPreview } : {}),
+    };
+  });
+}
+
+export function applySessionConfigContext(
+  current: DaemonConnectionState,
+  context: DaemonSessionContextStatus,
+  modelsAtReadStart: DaemonConnectionState['models'],
+): DaemonConnectionState {
+  const models =
+    current.models === modelsAtReadStart
+      ? mapSessionContextModels(context)
+      : undefined;
+  const fallbackModels =
+    models && models.models.length > 0
+      ? [
+          ...(current.providers
+            ? mapProviderStatus(current.providers).models
+            : []),
+          ...(current.models ?? []),
+        ]
+      : undefined;
+  const mergedModels =
+    models &&
+    (models.models.length > 0 ||
+      Array.isArray(getRecord(context.state.models)?.['availableModels']))
+      ? mergeModelMetadata(models.models, fallbackModels)
+      : undefined;
+  const mode = getCurrentMode(context);
+  return applyConfigOptions(
+    {
+      ...current,
+      ...(mergedModels ? { models: mergedModels } : {}),
+      currentModel: models?.currentModel ?? current.currentModel,
+      currentMode: mode ?? current.currentMode,
+      planExecutionMode:
+        mode !== undefined
+          ? getPlanExecutionMode(context)
+          : current.planExecutionMode,
+      contextWindow: models?.contextWindow ?? current.contextWindow,
+      context: {
+        ...context,
+        recovery: current.context?.recovery ?? context.recovery,
+      },
+    },
+    context.state.configOptions ?? [],
+  );
+}
+
 export function mapSessionContextReasoning(
   status: DaemonSessionContextStatus | undefined,
 ): DaemonReasoningControls | undefined {
@@ -239,21 +453,36 @@ export function mapSupportedCommands(
     ...mapCommandMeta(command._meta),
     raw: command,
   }));
-  const skillCommands = status.availableSkills.map((skill) => ({
-    name: skill,
-    description: '',
-    raw: {
-      name: skill,
-      description: '',
-      input: null,
-      _meta: { source: 'skill' },
-    } satisfies DaemonAvailableCommand,
-  }));
-
   return {
-    commands: mergeCommands(commands, skillCommands),
+    commands: mergeAvailableSkills(commands, status.availableSkills),
     skills: status.availableSkills,
   };
+}
+
+function mergeAvailableSkills(
+  commands: DaemonCommandInfo[],
+  skills: readonly string[],
+): DaemonCommandInfo[] {
+  const byName = new Map(commands.map((command) => [command.name, command]));
+  const skillCommands: DaemonCommandInfo[] = [];
+  for (const name of skills) {
+    const command = byName.get(name);
+    // Older daemons report skill membership separately. An explicit non-skill
+    // command wins when a file command and a skill share the same name.
+    if (
+      command?.source === 'builtin-command' ||
+      command?.raw._meta?.['isSkill'] === false
+    ) {
+      continue;
+    }
+    skillCommands.push({
+      name,
+      description: '',
+      displayCategory: 'skill',
+      raw: { name, description: '', input: null, _meta: { source: 'skill' } },
+    });
+  }
+  return mergeCommands(commands, skillCommands);
 }
 
 /**
@@ -282,6 +511,7 @@ export function mapWorkspaceSkills(
   const commands = availableSkills.map((skill) => ({
     name: skill.name,
     description: skill.description || '',
+    displayCategory: 'skill' as const,
     ...(skill.argumentHint ? { argumentHint: skill.argumentHint } : {}),
     raw: {
       name: skill.name,
@@ -350,6 +580,18 @@ export function updateConnectionFromDaemonEvent(
         tokenCount: getTokenCountFromUsage(tokenUsage),
       }));
     }
+    const usageUpdate = getUsageUpdateContext(update);
+    if (usageUpdate) {
+      setConnection((current) => ({
+        ...current,
+        ...(usageUpdate.size !== undefined
+          ? { contextWindow: usageUpdate.size }
+          : {}),
+        ...(usageUpdate.used !== undefined
+          ? { tokenCount: usageUpdate.used }
+          : {}),
+      }));
+    }
     const goalState = getGoalState(update);
     if (goalState) {
       setConnection((current) => ({
@@ -376,18 +618,32 @@ export function updateConnectionFromDaemonEvent(
   switch (event.type) {
     case 'turn_complete':
     case 'turn_error': {
-      const promptId =
-        getString(getRecord(event.data), 'promptId') ?? event.promptId;
-      setConnection((current) =>
-        current.backgroundTurn?.turnId === promptId
-          ? {
-              ...current,
-              backgroundTurn: undefined,
-              finishedBackgroundTurnId: promptId,
-              backgroundTurnObservedAt: performance.now(),
-            }
-          : current,
-      );
+      const data = getRecord(event.data);
+      const promptId = getString(data, 'promptId') ?? event.promptId;
+      const usageUpdate =
+        event.type === 'turn_complete'
+          ? getTurnCompleteUsageUpdate(data)
+          : undefined;
+      setConnection((current) => {
+        const clearBackground = current.backgroundTurn?.turnId === promptId;
+        if (!clearBackground && !usageUpdate) return current;
+        return {
+          ...current,
+          ...(clearBackground
+            ? {
+                backgroundTurn: undefined,
+                finishedBackgroundTurnId: promptId,
+                backgroundTurnObservedAt: performance.now(),
+              }
+            : {}),
+          ...(usageUpdate?.size !== undefined
+            ? { contextWindow: usageUpdate.size }
+            : {}),
+          ...(usageUpdate?.used !== undefined
+            ? { tokenCount: usageUpdate.used }
+            : {}),
+        };
+      });
       break;
     }
     case 'git_branch_changed': {
@@ -426,6 +682,12 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           displayName,
+          ...(displayName
+            ? {
+                displayNameHint: undefined,
+                displayNameHintSessionId: undefined,
+              }
+            : {}),
           titleSource:
             displayName && (titleSource === 'manual' || titleSource === 'auto')
               ? titleSource
@@ -442,11 +704,12 @@ export function updateConnectionFromDaemonEvent(
       break;
     }
     case 'model_switched': {
-      const modelId = getString(getRecord(event.data), 'modelId');
-      if (modelId) {
+      const modelId = getRecord(event.data)?.['modelId'];
+      if (typeof modelId === 'string') {
         setConnection((current) => ({
           ...current,
-          currentModel: modelId,
+          currentModel: modelId || undefined,
+          ...(modelId ? {} : { contextWindow: undefined }),
           reasoning:
             current.currentModel === modelId ? current.reasoning : undefined,
         }));
@@ -467,14 +730,26 @@ export function updateConnectionFromDaemonEvent(
     }
     case 'approval_mode_changed': {
       const data = getRecord(event.data);
+      const eventSessionId = getString(data, 'sessionId');
       const mode = getString(data, 'next') ?? getString(data, 'mode');
       if (mode) {
-        setConnection((current) => ({
-          ...current,
-          currentMode: mode,
-          planExecutionMode:
-            mode === 'plan' ? getString(data, 'planExecutionMode') : undefined,
-        }));
+        setConnection((current) => {
+          if (
+            eventSessionId &&
+            current.sessionId &&
+            eventSessionId !== current.sessionId
+          ) {
+            return current;
+          }
+          return {
+            ...current,
+            currentMode: mode,
+            planExecutionMode:
+              mode === 'plan'
+                ? getString(data, 'planExecutionMode')
+                : undefined,
+          };
+        });
       }
       break;
     }
@@ -761,9 +1036,75 @@ function getGoalState(
 
 export function getSessionDisplayName(
   state: Record<string, unknown> | undefined,
+  session?: { displayName?: string },
 ): string | undefined {
-  const displayName = getString(state, 'displayName');
-  return displayName?.trim() ? displayName : undefined;
+  const stateName = getString(state, 'displayName');
+  if (stateName?.trim()) return stateName;
+  const sessionName =
+    typeof session?.displayName === 'string' ? session.displayName : undefined;
+  return sessionName?.trim() ? sessionName : undefined;
+}
+
+export function getActiveSessionDisplayName(activeSession: {
+  state?: Record<string, unknown>;
+  session?: { displayName?: string };
+}): string | undefined {
+  return getSessionDisplayName(activeSession.state, activeSession.session);
+}
+
+export function resolveSwitchDisplayNameHint(
+  client: DaemonClient | undefined,
+  sessionId: string,
+  targetWorkspaceCwd: string | undefined,
+  explicitHint?: string,
+  restoredDisplayName?: string,
+): Pick<DaemonConnectionState, 'displayNameHint' | 'displayNameHintSessionId'> {
+  const displayNameHint = explicitHint?.trim()
+    ? explicitHint
+    : restoredDisplayName?.trim()
+      ? restoredDisplayName
+      : client
+        ? peekKnownSessionDisplayName(client, sessionId, targetWorkspaceCwd)
+        : undefined;
+  return {
+    displayNameHint,
+    displayNameHintSessionId:
+      displayNameHint !== undefined ? sessionId : undefined,
+  };
+}
+
+export function getConnectedDisplayNameFields(
+  current: DaemonConnectionState,
+  activeSession: {
+    sessionId: string;
+    state?: Record<string, unknown>;
+    session?: { displayName?: string };
+  },
+): Pick<
+  DaemonConnectionState,
+  'displayName' | 'displayNameHint' | 'displayNameHintSessionId'
+> {
+  const displayName =
+    getSessionDisplayName(activeSession.state, activeSession.session) ??
+    (current.sessionId === activeSession.sessionId
+      ? current.displayName
+      : undefined);
+  if (
+    displayName ||
+    current.displayNameHintSessionId !== activeSession.sessionId ||
+    !current.displayNameHint
+  ) {
+    return {
+      displayName,
+      displayNameHint: undefined,
+      displayNameHintSessionId: undefined,
+    };
+  }
+  return {
+    displayName,
+    displayNameHint: current.displayNameHint,
+    displayNameHintSessionId: current.displayNameHintSessionId,
+  };
 }
 
 export function getCurrentMode(
@@ -814,6 +1155,115 @@ export function getTokenCountFromUsage(
     0,
   );
   return total > 0 ? total : undefined;
+}
+
+export function getReplayUsageSummary(events: readonly DaemonEvent[]): {
+  tokenUsage?: DaemonTokenUsage;
+  tokenCount?: number;
+  contextWindow?: number;
+} {
+  const tokenUsage = getReplayTokenUsage(events);
+  const contextUsage = getReplayContextUsage(events);
+  return {
+    tokenUsage,
+    contextWindow: contextUsage?.contextWindow,
+    tokenCount: contextUsage?.tokenCount ?? getTokenCountFromUsage(tokenUsage),
+  };
+}
+
+export function reconcileContextUsageSnapshot(
+  current: DaemonConnectionState,
+  snapshot: {
+    sessionId: string;
+    usage: { totalTokens: number; contextWindowSize: number };
+  },
+  syncCounters: boolean | undefined,
+  syncContextWindow: boolean | undefined,
+): DaemonConnectionState {
+  const shouldBackfillWindow =
+    syncContextWindow === true &&
+    !(current.contextWindow && current.contextWindow > 0);
+  if (
+    !(syncCounters || shouldBackfillWindow) ||
+    snapshot.sessionId !== current.sessionId ||
+    snapshot.usage.contextWindowSize <= 0 ||
+    !(snapshot.usage.totalTokens > 0 || shouldBackfillWindow)
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    ...(snapshot.usage.totalTokens > 0
+      ? { tokenCount: snapshot.usage.totalTokens }
+      : {}),
+    ...(shouldBackfillWindow
+      ? { contextWindow: snapshot.usage.contextWindowSize }
+      : {}),
+  };
+}
+
+export function getReplayContextUsage(
+  events: readonly DaemonEvent[],
+): { tokenCount?: number; contextWindow?: number } | undefined {
+  let tokenCount: number | undefined;
+  let contextWindow: number | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    try {
+      const event = events[i];
+      const usageUpdate =
+        event.type === 'session_update'
+          ? getUsageUpdateContext(getSessionUpdatePayload(event.data))
+          : event.type === 'turn_complete'
+            ? getTurnCompleteUsageUpdate(getRecord(event.data))
+            : undefined;
+      if (!usageUpdate) continue;
+      tokenCount ??= usageUpdate.used;
+      contextWindow ??= usageUpdate.size;
+      if (tokenCount !== undefined && contextWindow !== undefined) break;
+    } catch {
+      // Skip malformed historical events so session reload stays resilient.
+    }
+  }
+  if (tokenCount === undefined && contextWindow === undefined) return undefined;
+  return {
+    ...(tokenCount !== undefined ? { tokenCount } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+  };
+}
+
+function getTurnCompleteUsageUpdate(
+  data: Record<string, unknown> | undefined,
+): { used?: number; size?: number } | undefined {
+  const meta = getRecord(data?.['_meta']);
+  if (meta?.['parentToolCallId'] !== undefined) return undefined;
+  const usageUpdate = getRecord(meta?.['usageUpdate']);
+  if (!usageUpdate) return undefined;
+  const size = getNumber(usageUpdate, 'size');
+  const used = getNumber(usageUpdate, 'used');
+  const validSize = size !== undefined && size > 0 ? size : undefined;
+  const validUsed = used !== undefined && used >= 0 ? used : undefined;
+  if (validSize === undefined && validUsed === undefined) return undefined;
+  return {
+    ...(validUsed !== undefined ? { used: validUsed } : {}),
+    ...(validSize !== undefined ? { size: validSize } : {}),
+  };
+}
+
+function getUsageUpdateContext(
+  update: Record<string, unknown> | undefined,
+): { used?: number; size?: number } | undefined {
+  if (getString(update, 'sessionUpdate') !== 'usage_update') return undefined;
+  const meta = getRecord(update?.['_meta']);
+  if (meta?.['parentToolCallId'] !== undefined) return undefined;
+  const size = getNumber(update, 'size');
+  const used = getNumber(update, 'used');
+  const validSize = size !== undefined && size > 0 ? size : undefined;
+  const validUsed = used !== undefined && used >= 0 ? used : undefined;
+  if (validSize === undefined && validUsed === undefined) return undefined;
+  return {
+    ...(validUsed !== undefined ? { used: validUsed } : {}),
+    ...(validSize !== undefined ? { size: validSize } : {}),
+  };
 }
 
 export function getReplayTokenUsage(
@@ -906,26 +1356,15 @@ function mapAvailableCommandsUpdate(
   const skills = rawSkills.filter(
     (skill): skill is string => typeof skill === 'string',
   );
-  const skillCommands = skills.map((skill) => ({
-    name: skill,
-    description: '',
-    raw: {
-      name: skill,
-      description: '',
-      input: null,
-      _meta: { source: 'skill' },
-    } satisfies DaemonAvailableCommand,
-  }));
-
   return {
-    commands: mergeCommands(commands, skillCommands),
+    commands: mergeAvailableSkills(commands, skills),
     skills,
   };
 }
 
 function mapCommandMeta(
   meta: Record<string, unknown> | null | undefined,
-): Pick<DaemonCommandInfo, 'source' | 'altNames'> {
+): Pick<DaemonCommandInfo, 'source' | 'displayCategory' | 'altNames'> {
   const record = meta ?? undefined;
   const source = getString(record, 'source');
   const altNames = Array.isArray(record?.['altNames'])
@@ -935,6 +1374,7 @@ function mapCommandMeta(
     : [];
   return {
     ...(source ? { source } : {}),
+    ...(record?.['isSkill'] === true ? { displayCategory: 'skill' } : {}),
     ...(altNames.length > 0 ? { altNames } : {}),
   };
 }

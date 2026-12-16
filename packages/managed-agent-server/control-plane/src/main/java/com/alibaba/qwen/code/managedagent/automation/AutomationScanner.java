@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.automation;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceRow;
@@ -44,7 +46,7 @@ import java.util.function.Supplier;
  * definition the node works (#15667). A
  * claim whose answer was lost is re-driven by later ticks with bounded
  * backoff and, past the bound, recorded unknown — never guessed; a scanner
- * that lost its lease cannot move the ledger. See
+ * whose lease another claim has taken cannot move the ledger. See
  * docs/design/2026-10-07-managed-automation-runtime.md, decisions 5–8.
  */
 @Service
@@ -79,6 +81,12 @@ public class AutomationScanner {
     private final Supplier<Long> clock;
     private final String owner;
     private final Executor executor;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     @Autowired
     public AutomationScanner(AutomationLedgerStore store,
@@ -251,7 +259,9 @@ public class AutomationScanner {
         for (OccurrenceRow firing : store.findFiring(row.tenantId(),
                 row.scheduleId(), now)) {
             try {
-                if (fire(row, firing, owner, fence, now)) {
+                if (fireSpan(row, firing.occurrenceKey(), firing.trigger()).root()
+                        .link(firing.traceContext())
+                        .call(span -> fire(row, firing, owner, fence, now))) {
                     fired++;
                 }
             } catch (RuntimeException error) {
@@ -399,24 +409,40 @@ public class AutomationScanner {
                     AutomationLedgerStore.OUTCOME_SKIPPED, refusal, now);
             return false;
         }
-        Optional<OccurrenceRow> occurrence = record(row, fence, key, slot,
-                trigger, AutomationLedgerStore.OUTCOME_FIRING, null, now);
-        if (occurrence.isEmpty() || !AutomationLedgerStore.OUTCOME_FIRING
-                .equals(occurrence.get().outcome())) {
-            return false;
-        }
-        try {
-            return fire(row, occurrence.get(), owner, fence, now);
-        } catch (RuntimeException error) {
-            defer(row, occurrence.get(), owner, fence, error, now);
-            return false;
-        }
+        // Recorded inside the span, so a re-drive links to this first fire.
+        return fireSpan(row, key, trigger).root().call(span -> {
+            Optional<OccurrenceRow> occurrence = record(row, fence, key, slot,
+                    trigger, AutomationLedgerStore.OUTCOME_FIRING, null, now);
+            if (occurrence.isEmpty() || !AutomationLedgerStore.OUTCOME_FIRING
+                    .equals(occurrence.get().outcome())) {
+                return false;
+            }
+            try {
+                return fire(row, occurrence.get(), owner, fence, now);
+            } catch (RuntimeException error) {
+                span.recordSafeError(error);
+                defer(row, occurrence.get(), owner, fence, error, now);
+                return false;
+            }
+        });
+    }
+
+    ManagedTracer.SpanBuilder fireSpan(ScheduleRow row, String occurrenceKey,
+            String trigger) {
+        // A manual key holds the caller's Idempotency-Key: name the run instead.
+        return tracer.spanBuilder("managed_agent.automation.fire")
+                .attribute("managed_agent.tenant_id", row.tenantId())
+                .attribute("session.id", row.sessionId())
+                .attribute("managed_agent.schedule_id", row.scheduleId())
+                .attribute("managed_agent.run_id", AutomationLedgerStore
+                        .automationRunId(row.scheduleId(), occurrenceKey))
+                .attribute("managed_agent.trigger", trigger);
     }
 
     /**
      * What one decision learned by reconciling: the occurrence keys whose
-     * runs the pass provably unblocked, and whether the Harness told the
-     * definition — or its Session — is gone for good.
+     * runs the pass provably unblocked, and whether the definition — or its
+     * Session, as the Store confirms — is gone for good.
      */
     private record ReconcileOutcome(Set<String> resolved,
             boolean definitionEnded) {
@@ -462,7 +488,7 @@ public class AutomationScanner {
                 String code = errorCode(error);
                 if ("automation_retired".equals(code)
                         || "automation_not_found".equals(code)
-                        || "hosted_session_not_found".equals(code)) {
+                        || sessionEnded(row, code)) {
                     // The chain — or its Session — is gone for good:
                     // refresh the mirror like a fired answer does instead
                     // of recording skipped-overlap for every future slot.
@@ -503,6 +529,22 @@ public class AutomationScanner {
         }
         return countRefusal(row,
                 store.countActive(row.tenantId(), row.scheduleId()));
+    }
+
+    /**
+     * Whether a {@code hosted_session_not_found} refusal means the Session
+     * ended. It proves only that the answering Harness does not hold the
+     * Session — a pool member that drained and released it answers the same
+     * (#15795) — so the Store decides. A Session that left ACTIVE never
+     * returns to it, and admission skips every slot it would fire, so its
+     * definitions end with it. One still ACTIVE takes a transient refusal's
+     * path — the fire's bounded backoff, the reconcile's standing refusal —
+     * and its mirror stays live.
+     */
+    private boolean sessionEnded(ScheduleRow row, String code) {
+        return "hosted_session_not_found".equals(code)
+                && !"ACTIVE".equals(store.sessionStatus(row.tenantId(),
+                        row.sessionId()));
     }
 
     /** The count-based arm of the admission, priced against {@code active}. */
@@ -581,7 +623,7 @@ public class AutomationScanner {
             }
             if ("automation_retired".equals(code)
                     || "automation_not_found".equals(code)
-                    || "hosted_session_not_found".equals(code)) {
+                    || sessionEnded(row, code)) {
                 store.settleOccurrence(row.tenantId(), row.scheduleId(),
                         occurrence.occurrenceKey(),
                         AutomationLedgerStore.OUTCOME_SKIPPED,
@@ -675,15 +717,8 @@ public class AutomationScanner {
     }
 
     static String errorCode(HarnessHttpFailure error) {
-        String body = error.getResponseBody();
-        if (body == null) {
-            return null;
-        }
-        int at = body.indexOf("\"code\":\"");
-        if (at < 0) {
-            return null;
-        }
-        int end = body.indexOf('"', at + 8);
-        return end > at ? body.substring(at + 8, end) : null;
+        String code = error.getErrorCode();
+        return code != null ? code
+                : HarnessConflictCodes.bodyCode(error.getResponseBody());
     }
 }

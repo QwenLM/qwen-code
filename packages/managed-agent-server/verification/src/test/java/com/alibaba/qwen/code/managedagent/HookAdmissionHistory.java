@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedSessionStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -66,11 +65,13 @@ final class HookAdmissionHistory {
                 inTransaction(
                         () ->
                                 new ExtensionRecordJournal(
-                                                com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedSessionStore(jdbc)),
+                                                com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc),
                                                 tenantId,
                                                 workspaceId,
                                                 sessionId)
-                                        .open());
+                                        // Admitting thousands of revisions can outlive the
+                                        // default 60 s grant on a busy MySQL.
+                                        .open(300_000L));
         JsonNode templates = ManagedHookRecordContractTest.fixtures().get("templates");
         byte[] data = "{}".getBytes(StandardCharsets.UTF_8);
         CommitResource resource =
@@ -208,19 +209,18 @@ final class HookAdmissionHistory {
         try (var insert =
                 connection.prepareStatement(
                         "INSERT INTO"
-                                + " ma_session_record (session_scope_key,"
-                                + " record_key, tenant_id, workspace_id, session_id, domain,"
-                                + " record_id, operation_hash, revision, record_resource_id,"
-                                + " gmt_create, hook_once_key_hash) SELECT session_scope_key, ?,"
+                                + " ma_session_record ("
+                                + "tenant_id, workspace_id, session_id, domain,"
+                                + " record_id, operation_id, revision, record_resource_id,"
+                                + " gmt_create, hook_once_key) SELECT"
                                 + " tenant_id, workspace_id, session_id, 'hook_execution',"
                                 + " 'intruder', ?, 1, record_resource_id, gmt_create, ? FROM"
                                 + " ma_session_record WHERE session_id = ?"
                                 + " AND record_id = ?")) {
-            insert.setString(1, ExtensionRecordJournal.sha256("intruder"));
-            insert.setString(2, ExtensionRecordJournal.sha256("intruder-command"));
-            insert.setString(3, ExtensionRecordJournal.sha256(onceKey));
-            insert.setString(4, sessionId);
-            insert.setString(5, "registration-1");
+            insert.setString(1, "intruder-command");
+            insert.setString(2, onceKey);
+            insert.setString(3, sessionId);
+            insert.setString(4, "registration-1");
             insert.executeUpdate();
         } catch (SQLException error) {
             throw new IllegalStateException(error);

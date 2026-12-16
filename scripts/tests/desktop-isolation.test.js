@@ -23,7 +23,17 @@
 // `package-scripts.test.js` ("mirrors the npm workspace boundaries in
 // pnpm-workspace.yaml"), so these tests read `package.json` only.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -76,6 +86,211 @@ const stepNamed = (name) =>
   desktopJob.steps.find((step) => step.name === name) ??
   desktopJob.steps.find((step) => String(step.uses ?? '').includes(name));
 
+it('applies the linuxdeploy exclusions on both AppImage release legs', () => {
+  const { steps, strategy } = release.jobs.build;
+  const command = steps.find(
+    (step) => step.name === 'Build desktop installers',
+  ).run;
+  const appImageLegs = strategy.matrix.include.filter((leg) =>
+    leg.tauri_args.includes('--bundles appimage,deb'),
+  );
+
+  expect(appImageLegs.map((leg) => leg.rust_target)).toEqual([
+    'x86_64-unknown-linux-gnu',
+    'aarch64-unknown-linux-gnu',
+  ]);
+  expect(
+    strategy.matrix.include.filter(
+      (leg) => leg.os.startsWith('ubuntu') && leg.rpm === 'false',
+    ),
+  ).toEqual(appImageLegs);
+  expect(command).toContain(
+    `if [ "$RUNNER_OS" = 'Linux' ] && [ '\${{ matrix.rpm }}' = 'false' ]; then\n` +
+      '  bash scripts/run-appimage-build.sh npm run tauri -- build "${args[@]}"',
+  );
+});
+
+describe('desktop rpm build-root dependencies', () => {
+  it('checks a versioned EPEL release before installing it', () => {
+    const install = release.jobs.build.steps.find(
+      (step) => step.name === 'Install rpm build-root dependencies',
+    );
+    const source = install.run;
+    const download = source.match(/curl[^\n]+ '(https:\/\/[^']+)'/);
+    expect(download).not.toBeNull();
+    // Re-derive both literals from the real RPM (`sha256sum <rpm>`) whenever
+    // the versioned filename moves; nothing offline can prove they agree.
+    expect(download[1]).toBe(
+      'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/e/epel-release-10-9.el10_3.noarch.rpm',
+    );
+    expect(source).toContain(
+      'f567aa5c3cde55f579ba5c41c79df97da692a391efddd14b123a4eec0824fbc0',
+    );
+    const filename = new URL(download[1]).pathname.split('/').pop();
+    expect(source).toContain(`epel_rpm="$RUNNER_TEMP/${filename}"`);
+    expect(source).toMatch(
+      /echo '[0-9a-f]{64} {2}'"\$epel_rpm" \| sha256sum -c -/,
+    );
+    expect(source).toContain('set -euo pipefail');
+    expect(source.indexOf('sha256sum -c -')).toBeGreaterThan(
+      source.indexOf('curl '),
+    );
+    expect(source.indexOf('dnf install -y "$epel_rpm"')).toBeGreaterThan(
+      source.indexOf('sha256sum -c -'),
+    );
+  });
+
+  it('pins the RHEL 10 build root to the clean-container image', () => {
+    const buildLeg = release.jobs.build.strategy.matrix.include.find(
+      (leg) => leg.artifact_suffix === 'linux-x64-rpm-rhel10',
+    );
+    const verifyLeg =
+      release.jobs.verify_rpm_install.strategy.matrix.include.find(
+        (leg) => leg.artifact === 'desktop-linux-x64-rpm-rhel10',
+      );
+    expect(buildLeg).toBeDefined();
+    expect(verifyLeg).toBeDefined();
+    // The build root and the clean-container install image are the same CentOS
+    // Stream 10 snapshot; the Fedora pair intentionally differs, so only this
+    // leg must agree. A partial re-pin that edits one site only would build and
+    // install-test against different digests while the suite stays green.
+    expect(buildLeg.container).toBe(verifyLeg.image);
+  });
+
+  it('keeps the smoke runnable on rpm roots without Xvfb', () => {
+    const install = release.jobs.build.steps.find(
+      (step) => step.name === 'Install rpm build-root dependencies',
+    );
+    // The display server a leg can install is a matrix property: EPEL, which
+    // supplies weston, is only enabled on the leg that has no Xvfb.
+    const displays = Object.fromEntries(
+      release.jobs.build.strategy.matrix.include.map((leg) => [
+        leg.name,
+        leg.display,
+      ]),
+    );
+    expect(displays['Linux x64 (rpm, Fedora 44)']).toBe('xvfb');
+    expect(displays['Linux x64 (rpm, RHEL 10)']).toBe('weston');
+
+    // Fedora 44 ships weston from its own updates repo, so "weston ⇒ EPEL" is
+    // not the rule; the rule is that a non-Fedora root taking the weston arm
+    // has the EPEL bootstrap above enabled. Read the coupling from the matrix
+    // so a new leg with `display: 'weston'` and `epel: 'false'` turns this red
+    // instead of dying at `dnf install` in a release run.
+    const containerLegs = release.jobs.build.strategy.matrix.include.filter(
+      (leg) => leg.container,
+    );
+    expect(containerLegs.length).toBeGreaterThan(0);
+    for (const leg of containerLegs) {
+      expect(['xvfb', 'weston']).toContain(leg.display);
+      if (
+        leg.display !== 'xvfb' &&
+        !String(leg.artifact_suffix).includes('fedora')
+      ) {
+        expect(leg.epel).toBe('true');
+      }
+    }
+
+    // Bound the shared package list by the arm switch that follows it, not by
+    // a prose comment: rewording the comment must not move the bound.
+    const switchAt = install.run.indexOf("case '${{ matrix.display }}' in");
+    expect(switchAt).toBeGreaterThan(-1);
+    const sharedInstalls = install.run
+      .slice(0, switchAt)
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    expect(sharedInstalls).not.toContain('Xvfb');
+    // Each arm is bounded by its own pattern and terminating `;;`, so another
+    // `case`/`if` above cannot re-point the slice.
+    const installArm = (pattern) => {
+      const start = install.run.indexOf(`\n  ${pattern})`, switchAt);
+      expect(start).toBeGreaterThan(switchAt);
+      const end = install.run.indexOf(';;', start);
+      expect(end).toBeGreaterThan(start);
+      return install.run.slice(start, end);
+    };
+    const xvfbArm = installArm('xvfb');
+    const westonArm = installArm('weston');
+    expect(xvfbArm).toContain('xorg-x11-server-Xvfb');
+    expect(xvfbArm).not.toContain('weston');
+    expect(westonArm).toContain('weston xorg-x11-server-Xwayland');
+    expect(westonArm).not.toContain('xorg-x11-server-Xvfb');
+    // An unrecognised `matrix.display` must fail closed: defaulting it to the
+    // weston arm installs packages the root may have no repository for.
+    const fallbackArm = installArm('*');
+    expect(fallbackArm).toContain('exit 1');
+
+    const smoke = release.jobs.build.steps.find(
+      (step) =>
+        step.name === 'Smoke packaged application' &&
+        String(step.if).includes("runner.os == 'Linux'"),
+    );
+    expect(smoke.run).toContain('command -v xvfb-run');
+    expect(smoke.run).not.toContain('GDK_BACKEND=dummy');
+    // Both arms must run the same smoke under the step's own -e -u -o pipefail;
+    // a function shipped through `declare -f` into a child shell drops them.
+    expect(smoke.run).not.toContain('declare -f');
+    expect(
+      smoke.run.match(/npm run smoke:packaged -- "\$executable"/gu),
+    ).toHaveLength(2);
+
+    // The compositor socket the step exports has to be the one weston opens,
+    // and the export has to precede the launch: Xwayland reads its own
+    // environment at startup.
+    const socket = /--socket=(\S+)/u.exec(smoke.run)?.[1];
+    expect(socket).toBeTruthy();
+    // Without this flag weston finds no DRM device in the container and the
+    // leg dies in a release run, where nothing else reads this step.
+    expect(smoke.run).toContain(
+      `weston --backend=headless-backend.so --socket=${socket}`,
+    );
+    expect(smoke.run).toContain('XDG_RUNTIME_DIR');
+    const waylandExport = `export WAYLAND_DISPLAY=${socket}`;
+    expect(smoke.run).toContain(waylandExport);
+    expect(smoke.run.indexOf(waylandExport)).toBeLessThan(
+      smoke.run.indexOf('Xwayland :'),
+    );
+
+    // Xwayland must not start before its compositor exists, so the weston
+    // readiness wait has to sit between the two launches.
+    const westonWait = `wait_for_socket "$XDG_RUNTIME_DIR/${socket}" weston`;
+    expect(smoke.run).toContain(westonWait);
+    expect(smoke.run.indexOf(westonWait)).toBeGreaterThan(
+      smoke.run.indexOf('weston_pid=$!'),
+    );
+    expect(smoke.run.indexOf(westonWait)).toBeLessThan(
+      smoke.run.indexOf('Xwayland :'),
+    );
+
+    // Both daemons have to be reaped, or the runner hangs on the sockets.
+    expect(smoke.run).toContain("trap 'kill ${xwayland_pid:-} $weston_pid");
+
+    // A timed-out wait must fail the step: `[ -S ... ] && break` is exempt
+    // from `set -e`, so a helper that only prints would blame the app.
+    const helper = /wait_for_socket\(\) \{([\s\S]*?)\n\}/u.exec(smoke.run);
+    expect(helper).not.toBeNull();
+    expect(helper[1]).toContain('return 1');
+
+    // The display Xwayland serves, the socket the step waits on and the
+    // DISPLAY the app receives must all name the same number.
+    const display = /Xwayland :(\d+)/u.exec(smoke.run)?.[1];
+    expect(display).toBeTruthy();
+    expect(smoke.run).toContain(`wait_for_socket /tmp/.X11-unix/X${display}`);
+    const displayExport = `export DISPLAY=:${display}`;
+    expect(smoke.run).toContain(displayExport);
+    expect(smoke.run.indexOf(displayExport)).toBeGreaterThan(
+      smoke.run.indexOf('Xwayland :'),
+    );
+
+    // With both displays exported GTK3 prefers Wayland, which would leave the
+    // X11 bridge above unused; the app has to be pinned to it.
+    expect(smoke.run.indexOf('export GDK_BACKEND=x11')).toBeGreaterThan(
+      smoke.run.indexOf('Xwayland :'),
+    );
+  });
+});
+
 describe('desktop isolation guard — nativePrefixes coverage', () => {
   it('matches every negated native workspace entry', () => {
     expect(npmNegations.length).toBeGreaterThan(0);
@@ -118,6 +333,171 @@ describe('desktop isolation guard — nativePrefixes coverage', () => {
       existsSync(join(root, 'packages', 'desktop-shell', 'package.json')),
       'packages/desktop-shell holds a package.json again, so `packages/*` pulls the pre-rename path back into the root npm workspace set.',
     ).toBe(false);
+  });
+});
+
+describe('desktop rpm clean-container installation', () => {
+  const verify = release.jobs.verify_rpm_install;
+  const script = read('.github', 'scripts', 'verify-desktop-rpm.sh');
+  const install = verify.steps.find((step) =>
+    step.name?.startsWith('Install the published RPM in a clean'),
+  );
+
+  it('checks the release key and requires a package signature before installing a signed RPM', () => {
+    expect(install.env.RPM_PUBLIC_KEY).toBe(
+      '${{ needs.prepare.outputs.rpm_public_key }}',
+    );
+    expect(install.run).toContain(
+      'base64 --decode | cmp - rpm/RPM-GPG-KEY-Qwen-Code',
+    );
+    const checks = [
+      'set -euo pipefail',
+      'cd "$1"',
+      'rpms=(./*.rpm)',
+      '[ "${#rpms[@]}" -ne 1 ]',
+      'if [ "$3" = true ] && [ ! -f RPM-GPG-KEY-Qwen-Code ]; then',
+      'rpmkeys --dbpath "$keydb" --import RPM-GPG-KEY-Qwen-Code',
+      'rpmkeys --dbpath "$keydb" --define "_pkgverify_level all" --checksig ./*.rpm',
+      'rpmkeys --import RPM-GPG-KEY-Qwen-Code',
+      '--setopt=localpkg_gpgcheck=1 ./*.rpm',
+    ];
+    let previous = -1;
+    for (const check of checks) {
+      const index = script.indexOf(check);
+      expect(index, check).toBeGreaterThan(previous);
+      previous = index;
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects invalid signed RPM inputs before DNF can install',
+    () => {
+      const probe = `
+        set -eu
+        fixture="$(mktemp -d)"
+        trap 'rm -rf "$fixture"' EXIT
+        export TMPDIR="$fixture"
+        for file in "$@"; do touch "$fixture/$file"; done
+        rpmkeys() { [[ "$*" != *--checksig* ]] || return "$SIGNATURE_STATUS"; }
+        dnf() { echo "dnf $*"; exit 0; }
+        set -- "$fixture" fedora44 true
+        ${script}
+      `;
+      const key = 'RPM-GPG-KEY-Qwen-Code';
+      const rpm = 'desktop.rpm';
+      const run = (files, signature = 0) =>
+        spawnSync('bash', ['-c', probe, '--', ...files], {
+          encoding: 'utf8',
+          env: { SIGNATURE_STATUS: String(signature) },
+        });
+      const signed = run([key, rpm]);
+      expect(signed.status).toBe(0);
+      expect(signed.stdout).toContain(
+        '--setopt=localpkg_gpgcheck=1 ./desktop.rpm',
+      );
+      for (const result of [
+        run([key, rpm], 1),
+        run([rpm]),
+        run([key]),
+        run([key, rpm, 'other.rpm']),
+      ]) {
+        expect(result.status).toBe(1);
+        expect(result.stdout).not.toContain('dnf ');
+      }
+    },
+  );
+
+  it('runs the same clean images locally in signed verification without downloading installers', () => {
+    const verifyStep = release.jobs.build.steps.find(
+      (step) => step.uses === './.github/actions/verify-desktop-rpm',
+    );
+    expect(verifyStep?.if).toBe("inputs.verify_only && matrix.rpm == 'true'");
+    expect(verifyStep.with.target).toBe('${{ matrix.artifact_suffix }}');
+    const action = parseYaml(
+      read('.github', 'actions', 'verify-desktop-rpm', 'action.yml'),
+    );
+    expect(action.runs.using).toBe('composite');
+    for (const { root, image, artifact } of verify.strategy.matrix.include) {
+      const step = action.runs.steps.find(
+        (candidate) => candidate.uses === `docker://${image}`,
+      );
+      expect(step?.if).toBe(
+        `inputs.target == '${artifact.slice('desktop-'.length)}'`,
+      );
+      expect(step.with).toEqual({
+        entrypoint: '/bin/bash',
+        args: `.github/scripts/verify-desktop-rpm.sh rpm ${root} true`,
+      });
+    }
+  });
+
+  it('installs each delivered RPM in a clean target-distro container before publishing', () => {
+    expect(verify.needs).toEqual(['prepare', 'build']);
+    expect(verify.if).toBe(
+      "${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}",
+    );
+    expect(verify['runs-on']).toBe('ubuntu-latest');
+    expect(release.jobs.publish.needs).toContain('verify_rpm_install');
+
+    expect(verify.strategy.matrix.include).toEqual([
+      {
+        target: 'Fedora 45',
+        artifact: 'desktop-linux-x64-rpm-fedora44',
+        image:
+          'docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88',
+        root: 'fedora44',
+      },
+      {
+        target: 'CentOS Stream 10',
+        artifact: 'desktop-linux-x64-rpm-rhel10',
+        // The stream10 digest is renewed automatically; the build-root parity
+        // and composite-action parity tests pin all three sites to the same
+        // digest without requiring every renewal PR to churn this test file.
+        image: expect.stringMatching(
+          /^quay\.io\/centos\/centos@sha256:[0-9a-f]{64}$/,
+        ),
+        root: 'rhel10',
+      },
+    ]);
+    const checkout = verify.steps.find((step) =>
+      step.uses?.startsWith('actions/checkout@'),
+    );
+    expect(checkout.with.ref).toBe('${{ github.workflow_sha }}');
+    const download = verify.steps.find((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+    expect(download.with).toEqual({
+      name: '${{ matrix.artifact }}',
+      path: 'rpm',
+    });
+
+    expect(install.run).toContain('docker run --rm -i');
+    expect(install.run).toContain('--volume "$PWD/rpm:/rpms:ro"');
+    expect(install.run).toContain("'${{ matrix.image }}'");
+    expect(install.run).toContain(
+      "bash -s -- /rpms '${{ matrix.root }}' '${{ github.event_name == 'release' || inputs.dry_run == false }}'",
+    );
+    expect(install.run).toContain('< .github/scripts/verify-desktop-rpm.sh');
+    expect(script).toContain('if [ "$2" = rhel10 ]; then');
+    expect(script).toContain(
+      'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/e/epel-release-10-9.el10_3.noarch.rpm',
+    );
+    expect(script).toContain(
+      'f567aa5c3cde55f579ba5c41c79df97da692a391efddd14b123a4eec0824fbc0',
+    );
+    expect(script).toContain(
+      'echo "$epel_sha256  /tmp/epel-release.rpm" | sha256sum -c -',
+    );
+    expect(script).toContain('dnf config-manager --set-enabled crb');
+    expect(script).toContain(
+      'dnf install -y --setopt=install_weak_deps=False ./*.rpm',
+    );
+    expect(script).toContain('rpm -q qwen-code-desktop');
+    expect(script).toContain('test -x /usr/bin/qwen-code-desktop');
+    expect(script).toContain(
+      'ldd_output="$(ldd /usr/bin/qwen-code-desktop 2>&1)" || { echo "::error::$ldd_output"; exit 1; }',
+    );
+    expect(script).toContain(`grep -q 'not found' <<< "$ldd_output"`);
   });
 });
 
@@ -221,6 +601,7 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
       'prepare',
       'desktop_shell',
       'build',
+      'verify_rpm_install',
     ]);
     for (const name of ['desktop_shell', 'build', 'publish']) {
       const checkout = release.jobs[name].steps.find((step) =>
@@ -242,5 +623,145 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
     expect(lane.if).toBe(
       "${{ steps.filter.outputs.changed == 'true' && runner.os == 'Linux' }}",
     );
+  });
+
+  it('notarizes, staples, and verifies the macOS DMG after app signature verification and before artifact collection', () => {
+    const { steps } = release.jobs.build;
+    const verifyApp = steps.find(
+      (step) => step.name === 'Verify macOS signature',
+    );
+    const notarizeDmg = steps.find(
+      (step) => step.name === 'Notarize, staple, and verify macOS DMG',
+    );
+    const collect = steps.find((step) => step.name === 'Collect artifacts');
+    expect(verifyApp).toBeDefined();
+    expect(notarizeDmg).toBeDefined();
+    expect(collect).toBeDefined();
+    expect(notarizeDmg.if).toBe(verifyApp.if);
+    expect(notarizeDmg.run).toContain('.github/scripts/notarize-macos-dmg.sh');
+    expect(steps.indexOf(verifyApp)).toBeLessThan(steps.indexOf(notarizeDmg));
+    expect(steps.indexOf(notarizeDmg)).toBeLessThan(steps.indexOf(collect));
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'notarize-macos-dmg.sh submits, staples, and Gatekeeper-verifies the DMG and dumps the notary log on rejection',
+    () => {
+      const work = mkdtempSync(join(tmpdir(), 'qwen-notarize-dmg-'));
+      try {
+        const binDir = join(work, 'bin');
+        const dmgDir = join(work, 'dmg');
+        const logFile = join(work, 'calls.log');
+        const keyFile = join(work, 'AuthKey_TEST.p8');
+        const dmgFile = join(dmgDir, 'Qwen Code Desktop_0.29.10_aarch64.dmg');
+        mkdirSync(binDir, { recursive: true });
+        mkdirSync(dmgDir, { recursive: true });
+        writeFileSync(keyFile, 'FAKE-KEY');
+        writeFileSync(dmgFile, 'FAKE-DMG');
+
+        const stub = (name, body) => {
+          const p = join(binDir, name);
+          writeFileSync(p, `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`);
+          chmodSync(p, 0o755);
+        };
+        stub(
+          'xcrun',
+          `echo "xcrun $*" >> "$STUB_LOG"
+if [ "$1" = "notarytool" ] && [ "$2" = "submit" ]; then
+  printf '{"id":"sub-123","status":"%s"}\\n' "$STUB_STATUS"
+  exit "\${STUB_SUBMIT_EXIT:-0}"
+fi
+if [ "$1" = "notarytool" ] && [ "$2" = "log" ]; then
+  echo "notary-log-details-for-$3"
+  exit 0
+fi`,
+        );
+        stub('codesign', 'echo "codesign $*" >> "$STUB_LOG"');
+        stub('spctl', 'echo "spctl $*" >> "$STUB_LOG"');
+
+        const script = join(
+          root,
+          '.github',
+          'scripts',
+          'notarize-macos-dmg.sh',
+        );
+        const baseEnv = {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          APPLE_API_KEY_PATH: keyFile,
+          APPLE_API_KEY: 'KEYID123',
+          APPLE_API_ISSUER: 'ISSUER456',
+          STUB_LOG: logFile,
+        };
+
+        const ok = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'Accepted' },
+        });
+        expect(ok.status, ok.stderr).toBe(0);
+        const okCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(okCalls).toEqual([
+          `xcrun notarytool submit ${dmgFile} --key ${keyFile} --key-id KEYID123 --issuer ISSUER456 --wait --timeout 20m --output-format json`,
+          `xcrun stapler staple ${dmgFile}`,
+          `codesign --verify --strict --verbose=2 ${dmgFile}`,
+          `xcrun stapler validate ${dmgFile}`,
+          `spctl --assess --type open --context context:primary-signature --verbose=2 ${dmgFile}`,
+        ]);
+
+        writeFileSync(logFile, '');
+        const bad = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'Invalid' },
+        });
+        expect(bad.status).not.toBe(0);
+        expect(bad.stderr).toContain('notary-log-details-for-sub-123');
+        const badCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(badCalls.some((c) => c.startsWith('xcrun stapler staple'))).toBe(
+          false,
+        );
+        expect(
+          badCalls.some((c) => c.startsWith('xcrun notarytool log sub-123')),
+        ).toBe(true);
+
+        // `In Progress` is a documented status, and it contains a space: the
+        // submission id must survive it or the fetched log names nothing.
+        writeFileSync(logFile, '');
+        const pending = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'In Progress' },
+        });
+        expect(pending.status).not.toBe(0);
+        expect(pending.stderr).toContain('status=In Progress, id=sub-123');
+        const pendingCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(
+          pendingCalls.some((c) =>
+            c.startsWith('xcrun notarytool log sub-123'),
+          ),
+        ).toBe(true);
+
+        writeFileSync(logFile, '');
+        const submitFailed = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'Accepted', STUB_SUBMIT_EXIT: '1' },
+        });
+        expect(submitFailed.status).not.toBe(0);
+        const submitCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(
+          submitCalls.some((c) => c.startsWith('xcrun stapler staple')),
+        ).toBe(false);
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('uses a blobless checkout in prepare so self-hosted ECS runners do not time out fetching historical blobs', () => {
+    const checkout = release.jobs.prepare.steps.find((step) =>
+      String(step.uses ?? '').startsWith('actions/checkout@'),
+    );
+    expect(checkout).toBeDefined();
+    expect(checkout.with).toMatchObject({
+      'fetch-depth': 0,
+      filter: 'blob:none',
+    });
   });
 });

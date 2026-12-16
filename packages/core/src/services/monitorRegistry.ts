@@ -18,7 +18,11 @@
 import * as path from 'node:path';
 import { sanitizeFilenameComponent } from '../agents/agent-transcript.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { todoWorkChainContext } from '../utils/promptIdContext.js';
+import { getInvocationContext } from '../utils/invocation-context.js';
+import {
+  promptIdContext,
+  todoWorkChainContext,
+} from '../utils/promptIdContext.js';
 import {
   stripDisplayControlChars,
   truncateNotificationLabel,
@@ -31,6 +35,14 @@ const debugLogger = createDebugLogger('MONITOR_REGISTRY');
 const EVENT_LINE_TRUNCATE = 2000;
 export const MAX_CONCURRENT_MONITORS = 16;
 export const MAX_RETAINED_TERMINAL_MONITORS = 128;
+export const MAX_RECENT_MONITOR_EVENTS = 50;
+export const MAX_RECENT_MONITOR_EVENT_LINE_CHARS = 500;
+export const MAX_RECENT_MONITOR_EVENTS_BYTES = 8 * 1024;
+
+export interface MonitorRecentEvent {
+  at: number;
+  line: string;
+}
 
 export type MonitorStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -64,6 +76,8 @@ export function getMonitorOutputPath(
  * is attached today — events stream into the parent's chat record.
  */
 export interface MonitorTask extends TaskBase {
+  /** Turn that registered this monitor. */
+  sourceTurnId?: string;
   kind: 'monitor';
   /**
    * @deprecated Read `id` instead; kept as a synonym during the back-compat
@@ -71,6 +85,7 @@ export interface MonitorTask extends TaskBase {
    */
   monitorId: string;
   command: string;
+  cwd?: string;
   status: MonitorStatus;
   pid?: number;
   toolUseId?: string;
@@ -81,6 +96,7 @@ export interface MonitorTask extends TaskBase {
   idleTimeoutMs: number;
   idleTimer?: ReturnType<typeof setTimeout>;
   droppedLines: number;
+  recentEvents?: MonitorRecentEvent[];
   /** Exit code from the underlying process, when known. */
   exitCode?: number;
   /**
@@ -122,6 +138,7 @@ export interface MonitorNotificationMeta {
   toolUseId?: string;
   ownerAgentId?: string;
   todoWorkChainId?: string;
+  sourceTurnId?: string;
 }
 
 export type MonitorNotificationCallback = (
@@ -188,7 +205,10 @@ export class MonitorRegistry {
     entry.kind = 'monitor';
     entry.outputOffset = 0;
     entry.notified = false;
+    entry.recentEvents ??= [];
     entry.todoWorkChainId ??= todoWorkChainContext.getStore();
+    entry.sourceTurnId ??=
+      getInvocationContext()?.promptId ?? promptIdContext.getStore();
     this.monitors.set(entry.monitorId, entry);
     debugLogger.info(`Registered monitor: ${entry.monitorId}`);
     this.resetIdleTimer(entry);
@@ -218,13 +238,39 @@ export class MonitorRegistry {
     if (!entry || entry.status !== 'running') return;
 
     entry.eventCount++;
-    entry.lastEventTime = Date.now();
+    const now = Date.now();
+    entry.lastEventTime = now;
     this.resetIdleTimer(entry);
 
     const truncatedLine =
       line.length > EVENT_LINE_TRUNCATE
         ? line.slice(0, EVENT_LINE_TRUNCATE) + '...[truncated]'
         : line;
+
+    const safeRecentLine = stripDisplayControlChars(line);
+    const recentChars = Array.from(safeRecentLine);
+    const boundedRecentLine =
+      recentChars.length > MAX_RECENT_MONITOR_EVENT_LINE_CHARS
+        ? `${recentChars.slice(0, MAX_RECENT_MONITOR_EVENT_LINE_CHARS - 1).join('')}…`
+        : safeRecentLine;
+    entry.recentEvents ??= [];
+    entry.recentEvents.push({ at: now, line: boundedRecentLine });
+    while (entry.recentEvents.length > MAX_RECENT_MONITOR_EVENTS) {
+      entry.recentEvents.shift();
+    }
+    // Enforce aggregate UTF-8 byte budget alongside the event-count cap while
+    // always keeping at least the newest event.
+    let totalBytes = 0;
+    for (const ev of entry.recentEvents) {
+      totalBytes += Buffer.byteLength(ev.line, 'utf8');
+    }
+    while (
+      entry.recentEvents.length > 1 &&
+      totalBytes > MAX_RECENT_MONITOR_EVENTS_BYTES
+    ) {
+      const removed = entry.recentEvents.shift()!;
+      totalBytes -= Buffer.byteLength(removed.line, 'utf8');
+    }
 
     this.emitNotification(entry, truncatedLine);
 
@@ -532,6 +578,7 @@ export class MonitorRegistry {
       toolUseId: entry.toolUseId,
       ownerAgentId: entry.ownerAgentId,
       todoWorkChainId: entry.todoWorkChainId,
+      sourceTurnId: entry.sourceTurnId,
     };
 
     this.dispatchNotification(entry, displayLine, xmlParts.join('\n'), meta);
@@ -584,6 +631,7 @@ export class MonitorRegistry {
       toolUseId: entry.toolUseId,
       ownerAgentId: entry.ownerAgentId,
       todoWorkChainId: entry.todoWorkChainId,
+      sourceTurnId: entry.sourceTurnId,
     };
 
     this.dispatchNotification(entry, displayLine, xmlParts.join('\n'), meta);

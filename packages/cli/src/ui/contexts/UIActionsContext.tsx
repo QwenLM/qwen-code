@@ -12,10 +12,11 @@ import { type IdeIntegrationNudgeResult } from '../IdeIntegrationNudge.js';
 import { type CommandMigrationNudgeResult } from '../CommandFormatMigrationNudge.js';
 import { type FolderTrustChoice } from '../components/FolderTrustDialog.js';
 import { type McpApprovalChoice } from '../components/mcp/MCPServerApprovalDialog.js';
-import {
-  type EditorType,
-  type ApprovalMode,
-  type ReasoningEffort,
+import { type ProjectHooksApprovalChoice } from '../components/hooks/ProjectHooksApprovalDialog.js';
+import type {
+  EditorType,
+  ApprovalMode,
+  ReasoningEffort,
 } from '@qwen-code/qwen-code-core';
 import { type SettingScope } from '../../config/settings.js';
 import type { AuthController } from '../auth/useAuth.js';
@@ -54,6 +55,9 @@ export interface UIActions {
   closeSettingsDialog: () => void;
   closeStatusLineDialog: () => void;
   notifyStatusLineSettingsChanged: (config: StatusLinePresetConfig) => void;
+  setStatusLinePreviewConfig: (
+    config: StatusLinePresetConfig | undefined,
+  ) => void;
   closeMemoryDialog: () => void;
   closeModelDialog: () => void;
   openModelDialog: (options?: {
@@ -75,7 +79,11 @@ export interface UIActions {
   handleCommandMigrationComplete: (result: CommandMigrationNudgeResult) => void;
   handleFolderTrustSelect: (choice: FolderTrustChoice) => void;
   handleMcpApprovalSelect: (choice: McpApprovalChoice) => void;
+  handleProjectHooksApprovalSelect: (
+    choice: ProjectHooksApprovalChoice,
+  ) => void;
   setConstrainHeight: (value: boolean) => void;
+  setInputPrefixWidth?: (width: number) => void;
   onEscapePromptChange: (show: boolean) => void;
   onTabConsumerChange: (active: boolean) => void;
   refreshStatic: () => void;

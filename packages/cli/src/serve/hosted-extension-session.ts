@@ -25,6 +25,7 @@ import {
   type ManagedExtensionMcpSelection,
   type ManagedExtensionPrepareResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
+import { managedSessionInlineResourceBytes } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedPackageContributions } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import type { ManagedHookCatalogPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
@@ -116,6 +117,15 @@ export class HostedExtensionSession {
   get enabled(): boolean {
     return this.history.length > 0;
   }
+  /**
+   * Every configRevision the durable chain names. A resident whose bootstrap
+   * never completed builds no Hooks/MCP object, yet a hold row may still sit
+   * under one of these revisions' owner ids (R5-1).
+   */
+  get configRevisions(): readonly number[] {
+    return [...new Set(this.history.map((entry) => entry.configRevision))];
+  }
+
   get activeBundleRef(): ManagedSessionDurableRef | undefined {
     return (
       this.history.findLast((entry) => entry.phase === 'active')?.bundleRef ??
@@ -301,9 +311,11 @@ export class HostedExtensionSession {
       return;
     if (latest.phase === 'failed') throw new HostedExtensionRecoveryRequired();
     const broker = await this.runtime(operationId, latest.rootSnapshotRef);
+    let preparedInPass = false;
     if (latest.phase === 'preparing') {
       try {
         latest = await this.prepare(latest, broker);
+        preparedInPass = true;
       } catch (cause) {
         if (latest.mode === 'apply')
           await this.commit({
@@ -329,7 +341,18 @@ export class HostedExtensionSession {
         operationId: phaseOperationId,
       });
       if (status['state'] === 'prepared') {
-        await this.prepareRuntime(current, broker);
+        if (preparedInPass) {
+          if (
+            status['revision'] !== current.configRevision ||
+            status['executionMode'] !== this.executionMode(broker)
+          ) {
+            throw new HostedExtensionRecoveryRequired();
+          }
+        } else {
+          // Recovery continuations may meet a Worker whose on-disk receipt
+          // survived without in-memory settings/staged state or valid assets.
+          await this.prepareRuntime(current, broker);
+        }
         await this.callbacks.drain(
           await this.bundle(current.bundleRef!),
           current.mode === 'apply' &&
@@ -627,6 +650,9 @@ export class HostedExtensionSession {
           this.session.resources,
           entry.contributions,
         ),
+        ...(entry.degradedComponents?.length
+          ? { degradedComponents: entry.degradedComponents }
+          : {}),
       })),
     );
     this.callbacks.validate(
@@ -648,15 +674,19 @@ export class HostedExtensionSession {
         ? previous.mcpRevision + 1
         : baseline.mcpRevision + (record.command.mcpChange ? 1 : 0),
       independentMcpSelections: selected,
-      ...(record.mode === 'apply' && record.command.mcpChange
-        ? { mcpChange: record.command.mcpChange }
-        : {}),
       baseMcpServers,
       baseHookCatalog: baseline.baseHookCatalog,
       packages,
       mcpServers: prepared.mcpServers,
       hookCatalog: prepared.hookCatalog,
     });
+    if (
+      Buffer.byteLength(JSON.stringify(bundle)) >
+      managedSessionInlineResourceBytes('managed-extension-config-bundle')
+    )
+      throw new HostedMcpConflictError(
+        'Extension configuration exceeds its inline resource capacity.',
+      );
     const bundleRef = await this.publish(
       'managed-extension-config-bundle',
       bundle,

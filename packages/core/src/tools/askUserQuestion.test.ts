@@ -59,9 +59,9 @@ describe('AskUserQuestionTool', () => {
     questions: Question[],
     outcome: ToolConfirmationOutcome,
     answers?: Record<string, string>,
+    signal: AbortSignal = new AbortController().signal,
   ) => {
     const invocation = tool.build({ questions });
-    const signal = new AbortController().signal;
     const confirmation = await invocation.getConfirmationDetails(signal);
     await confirmation.onConfirm(outcome, answers && { answers });
     return invocation.execute(signal);
@@ -302,6 +302,22 @@ describe('AskUserQuestionTool', () => {
         ToolConfirmationOutcome.Cancel,
       );
       expect(result.llmContent).toContain('declined to answer');
+      // A decline is a completed decision, not interrupted work.
+      expect(result.interruptedBeforeCompletion).toBeUndefined();
+    });
+
+    it('marks the unanswered questions as interrupted when the turn is aborted', async () => {
+      const controller = new AbortController();
+      controller.abort();
+
+      const result = await answerAndRun(
+        [testQuestion({ multiSelect: false })],
+        ToolConfirmationOutcome.Cancel,
+        undefined,
+        controller.signal,
+      );
+      expect(result.llmContent).toContain('declined to answer');
+      expect(result.interruptedBeforeCompletion).toBe(true);
     });
 
     it('should return formatted answers when user provides them', async () => {
@@ -374,6 +390,50 @@ describe('AskUserQuestionTool', () => {
 
       expect(result.llmContent).not.toContain(rejected);
       expect(result.llmContent).toContain('No valid answers were provided.');
+    });
+
+    it('accepts optional boolean recommended on options and rejects non-booleans', () => {
+      expect(
+        tool.validateToolParams({
+          questions: [
+            {
+              question: 'Pick a database?',
+              header: 'Database',
+              options: [
+                {
+                  label: 'PostgreSQL',
+                  description: 'Relational database',
+                  recommended: true,
+                },
+                {
+                  label: 'SQLite',
+                  description: 'Embedded database',
+                  recommended: false,
+                },
+              ],
+            },
+          ],
+        }),
+      ).toBeNull();
+
+      expect(
+        tool.validateToolParams({
+          questions: [
+            {
+              question: 'Pick a database?',
+              header: 'Database',
+              options: [
+                {
+                  label: 'PostgreSQL',
+                  description: 'Relational database',
+                  recommended: 'yes' as unknown as boolean,
+                },
+                { label: 'SQLite', description: 'Embedded database' },
+              ],
+            },
+          ],
+        }),
+      ).toContain('"recommended" must be a boolean');
     });
   });
 });

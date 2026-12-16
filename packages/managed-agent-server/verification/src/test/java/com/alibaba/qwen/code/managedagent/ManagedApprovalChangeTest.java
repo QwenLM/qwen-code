@@ -5,16 +5,19 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WakeStamp;
+import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedSessionStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -28,21 +31,31 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigInteger;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
@@ -54,9 +67,9 @@ import static org.mockito.Mockito.when;
 class ManagedApprovalChangeTest {
     @Autowired private @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc;
     @Autowired private ObjectMapper json;
-    @Autowired private ManagedWorkspaceRegistry registry;
+    @Autowired private JdbcManagedWorkspaceRegistry registry;
     @Autowired private PlatformTransactionManager manager;
-    @Autowired private ManagedAgentDefinitionStore definitions;
+    @Autowired private JdbcManagedAgentDefinitionStore definitions;
     private String tenant;
     private String session;
     private ManagedAgentStore store;
@@ -65,7 +78,7 @@ class ManagedApprovalChangeTest {
 
     @BeforeEach
     void setup() {
-        tenant = "approval-change-" + UUID.randomUUID();
+        tenant = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO ma_workspace (tenant_id,workspace_id,workspace_generation,storage_id,"
                 + "display_name,config_ref,policy_ref,state) VALUES (?,'ws',1,'storage','Workspace',?,?,'ACTIVE')",
                 tenant, WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
@@ -78,6 +91,29 @@ class ManagedApprovalChangeTest {
         service = service(store);
         session = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "create",
                 "qwen-code", null, null, null, List.of(), new WorkspaceSelection("ws", "."))).sessionId();
+    }
+
+    @Test
+    void externalDeploymentProjectsTheNegotiatedSkillsCapabilityWithoutOtherLanes() {
+        // The external lane admits the caller catalog, so the Web Shell projection
+        // must ask the Harness instead of hard-coding false; plan mode and input
+        // attachments stay closed. Dropping `harness.supportsSessionSkills()` for
+        // `false` reddens both assertions.
+        var properties = new ManagedAgentProperties();
+        properties.getRuntimeBroker().setProvisioner(
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE);
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "configureExternalFiles", properties);
+
+        when(harness.supportsSessionSkills()).thenReturn(true);
+        var enabled = service.queryWebShellSessionOptions(tenant, "actor", "qwen-code");
+        assertThat(enabled.skillsSupported()).isTrue();
+        assertThat(enabled.planModeSupported()).isFalse();
+        assertThat(enabled.inputAttachments()).isFalse();
+
+        when(harness.supportsSessionSkills()).thenReturn(false);
+        assertThat(service.queryWebShellSessionOptions(tenant, "actor", "qwen-code").skillsSupported())
+                .isFalse();
     }
 
     @Test
@@ -111,16 +147,20 @@ class ManagedApprovalChangeTest {
         var admitted = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN", "live-turn", "digest",
                 session, input, SubmitHarnessTurn.computePayloadDigest(input)));
         var turn = store.findTurn(tenant, session, admitted.turnId()).orElseThrow();
-        jdbc.update("INSERT INTO ma_session_record (session_scope_key,record_key,tenant_id,session_id,"
+        jdbc.update("UPDATE ma_turn SET error_code = ?, retry_after = 1234 WHERE tenant_id = ? AND session_id = ?"
+                + " AND turn_id = ?", TurnExecutionStore.HARNESS_ACTION_PARKED, tenant, session, turn.turnId());
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,"
                 + "domain,record_id,revision,gmt_create,record_kind,state,action_id,action_version,options_json)"
-                + " VALUES (?,?,?,?,'action','action',1,1,'ACTION','requested','action',1,?)",
-                com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenant, session), "a".repeat(64), tenant, session,
+                + " VALUES (?,?,'action','action',1,1,'ACTION','requested','action',1,?)", tenant, session,
                 "{\"expiresAt\":" + (System.currentTimeMillis() + 100_000) + "}");
         assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).liveSupported()).isTrue();
         assertThat(change("actor", "live-change", "yolo", 0).approvalRevision()).isEqualTo(1);
         assertThat(change("actor", "live-change", "yolo", 0).replayed()).isTrue();
         assertThat(store.findTurnApprovalSelection(tenant, session, turn.promptId()))
                 .isEqualTo(new WebShellApprovalSelection("default", 0));
+        var unParked = store.findTurn(tenant, session, turn.turnId()).orElseThrow();
+        assertThat(unParked.errorCode()).isNull();
+        assertThat(unParked.retryAfter()).isNull();
         assertThat(jdbc.queryForObject("SELECT state FROM ma_session_record WHERE tenant_id=? AND session_id=?"
                 + " AND record_kind='ACTION'", String.class, tenant, session)).isEqualTo("requested");
         when(harness.supportsPlanMode()).thenReturn(true);
@@ -132,8 +172,177 @@ class ManagedApprovalChangeTest {
     }
 
     @Test
+    void aMatchingParkedCertificateAdmitsTheApprovalChangeAndUnparks() {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(true);
+        String turnId = parkedApprovalTurn();
+
+        assertThat(change("actor", "parked-change", "yolo", 0).approvalRevision()).isEqualTo(1);
+
+        var unParked = store.findTurn(tenant, session, turnId).orElseThrow();
+        assertThat(unParked.errorCode()).isNull();
+        assertThat(unParked.retryAfter()).isNull();
+    }
+
+    @Test
+    void aMismatchedParkedCertificateStillRefusesTheApprovalChange() {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(true);
+        String turnId = parkedApprovalTurn();
+        jdbc.update("UPDATE ma_session_head SET wake_seal_parked_approval_revision=99"
+                + " WHERE tenant_id=? AND session_id=?", tenant, session);
+
+        assertCode(() -> change("actor", "parked-mismatch", "yolo", 0), "session_context_busy");
+
+        assertThat(store.findTurn(tenant, session, turnId).orElseThrow().errorCode())
+                .isEqualTo(TurnExecutionStore.HARNESS_ACTION_PARKED);
+    }
+
+    @Test
+    void aSecondLiveTurnKeepsTheParkedCertificateFromExemptingTheApprovalChange() {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(true);
+        String turnId = parkedApprovalTurn();
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,"
+                + "status,gmt_create,gmt_modified) VALUES (?,?,'second-turn','second-prompt','[]','digest2','RUNNING',0,0)",
+                tenant, session);
+
+        assertCode(() -> change("actor", "parked-second-turn", "yolo", 0), "session_context_busy");
+
+        assertThat(store.findTurn(tenant, session, turnId).orElseThrow().errorCode())
+                .isEqualTo(TurnExecutionStore.HARNESS_ACTION_PARKED);
+    }
+
+    @Test
+    void aForeignRequestedActionKeepsTheParkedCertificateFromExemptingTheApprovalChange() {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(true);
+        String turnId = parkedApprovalTurn();
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,"
+                + "domain,record_id,revision,gmt_create,record_kind,state,action_id,action_version,options_json,prompt_id)"
+                + " VALUES (?,?,'action','action2',1,1,'ACTION','requested','action2',1,'{}','other-prompt')",
+                tenant, session);
+
+        assertCode(() -> change("actor", "parked-foreign-action", "yolo", 0), "session_context_busy");
+
+        assertThat(store.findTurn(tenant, session, turnId).orElseThrow().errorCode())
+                .isEqualTo(TurnExecutionStore.HARNESS_ACTION_PARKED);
+    }
+
+    @Test
+    void aRulesCarryingChangeIsAdmittedOnAMatchingParkedCertificateAndUnparks() {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(true);
+        when(harness.supportsPermissionRules()).thenReturn(true);
+        String turnId = parkedApprovalTurn();
+        var rules = Map.of("allow", List.of("Read"), "ask", List.of("WebFetch(domain:example.com)"),
+                "deny", List.of("mcp__private__*"));
+
+        var changed = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor", session,
+                "parked-rules", "default", 0, null, rules));
+
+        assertThat(changed.approvalRevision()).isEqualTo(1);
+        assertThat(changed.permissionRules()).isEqualTo(rules);
+        var unParked = store.findTurn(tenant, session, turnId).orElseThrow();
+        assertThat(unParked.errorCode()).isNull();
+        assertThat(unParked.retryAfter()).isNull();
+    }
+
+    @Test
+    void aRulesCarryingChangeOnAMismatchedParkedCertificateStillRefuses() {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(true);
+        when(harness.supportsPermissionRules()).thenReturn(true);
+        parkedApprovalTurn();
+        jdbc.update("UPDATE ma_session_head SET wake_seal_parked_approval_revision=99"
+                + " WHERE tenant_id=? AND session_id=?", tenant, session);
+        var rules = Map.of("allow", List.of("Read"), "ask", List.of("WebFetch(domain:example.com)"),
+                "deny", List.of("mcp__private__*"));
+
+        assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor", session,
+                "parked-rules-mismatch", "default", 0, null, rules)), "turn_active");
+    }
+
+    // S4 (#18149): a wake-started Turn's park has no Turn row to unpark, so
+    // the change makes its head due for the wake scan instead.
+    @Test
+    void aWakeOwnedParkCertificateAdmitsTheApprovalChangeAndMakesItsWakeDue() {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(true);
+        wakeParkedApproval();
+        long before = System.currentTimeMillis();
+
+        assertThat(change("actor", "wake-parked-change", "yolo", 0).approvalRevision()).isEqualTo(1);
+
+        assertThat(jdbc.queryForObject("SELECT wake_retry_at FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                Long.class, tenant, session)).isLessThanOrEqualTo(before + 1_000);
+    }
+
+    @Test
+    void aLiveTurnKeepsAWakeOwnedCertificateFromExemptingTheApprovalChange() {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(true);
+        long due = wakeParkedApproval();
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,"
+                + "status,gmt_create,gmt_modified) VALUES (?,?,'live-turn','live-prompt','[]','digest2','RUNNING',0,0)",
+                tenant, session);
+
+        assertCode(() -> change("actor", "wake-parked-live-turn", "yolo", 0), "session_context_busy");
+
+        assertThat(jdbc.queryForObject("SELECT wake_retry_at FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                Long.class, tenant, session)).isEqualTo(due);
+    }
+
+    private long wakeParkedApproval() {
+        String prompt = "monitor-1:notify:1";
+        long due = System.currentTimeMillis() + 100_000;
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                Integer.class, tenant, session) == 0) {
+            jdbc.update("INSERT INTO ma_session_head (tenant_id, session_id, harness_session_id, head_kind,"
+                    + " state, writer_generation, journal_revision, committed_sequence, activation_epoch,"
+                    + " compacted_through_revision, gmt_create, gmt_modified)"
+                    + " VALUES (?,?,?,'MANAGED_SESSION','SEALED',1,1,1,0,0,0,0)", tenant, session, session);
+        }
+        jdbc.update("UPDATE ma_session_head SET state='SEALED', activation_phase='released',"
+                + " journal_revision=1, wake_seal_revision=1, wake_head_revision=1, is_wake_pending=1,"
+                + " wake_retry_at=?, wake_seal_parked_prompt_id=?, wake_seal_parked_until=?,"
+                + " wake_seal_parked_approval_revision=0, wake_seal_parked_owner='wake'"
+                + " WHERE tenant_id=? AND session_id=?",
+                due, prompt, due, tenant, session);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,"
+                + "domain,record_id,revision,gmt_create,record_kind,state,action_id,action_version,options_json,prompt_id)"
+                + " VALUES (?,?,'action','action',1,1,'ACTION','requested','action',1,?,?)",
+                tenant, session, "{\"expiresAt\":" + due + "}", prompt);
+        return due;
+    }
+
+    // A real parked seal through the production park guard: the head
+    // certificate, the claimed Turn and the projected Action row all carry
+    // the identities the guard joins, never a hand-written Turn error code.
+    private String parkedApprovalTurn() {
+        var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
+        var admitted = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN",
+                "park-turn", "digest-park", session, input, SubmitHarnessTurn.computePayloadDigest(input)));
+        String turnId = admitted.turnId();
+        assertThat(store.claimTurn(tenant, session, turnId, "owner", java.time.Duration.ofMinutes(1))).isPresent();
+        store.recordAdmission(tenant, session, turnId, "owner", "epoch-park", 0);
+        String prompt = store.findTurn(tenant, session, turnId).orElseThrow().promptId();
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                Integer.class, tenant, session) == 0) {
+            jdbc.update("INSERT INTO ma_session_head (tenant_id, session_id, harness_session_id, head_kind,"
+                    + " state, writer_generation, journal_revision, committed_sequence, activation_epoch,"
+                    + " compacted_through_revision, gmt_create, gmt_modified)"
+                    + " VALUES (?,?,?,'MANAGED_SESSION','SEALED',1,1,1,0,0,0,0)", tenant, session, session);
+        }
+        jdbc.update("UPDATE ma_session_head SET state='SEALED', activation_phase='released',"
+                + " journal_revision=1, wake_seal_revision=1, wake_seal_parked_prompt_id=?,"
+                + " wake_seal_parked_until=?, wake_seal_parked_approval_revision=0"
+                + " WHERE tenant_id=? AND session_id=?",
+                prompt, System.currentTimeMillis() + 100_000, tenant, session);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,"
+                + "domain,record_id,revision,gmt_create,record_kind,state,action_id,action_version,options_json,prompt_id)"
+                + " VALUES (?,?,'action','action',1,1,'ACTION','requested','action',1,?,?)",
+                tenant, session,
+                "{\"expiresAt\":" + (System.currentTimeMillis() + 100_000) + "}", prompt);
+        assertThat(store.parkTurnForAction(tenant, session, turnId, "owner")).isTrue();
+        return turnId;
+    }
+
+    @Test
     void liveApprovalReadsRequireTheCurrentWriterAndReturnTheDurableSelection() {
-        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedSessionStore(jdbc));
+        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
         String token = "live-approval-writer-token-0123456789";
         var grant = transaction().execute(status -> privateStore.acquireWriter(tenant, session, token,
                 new AcquireWriterRequest("ws", "writer", 60_000L)));
@@ -155,7 +364,7 @@ class ManagedApprovalChangeTest {
     @Test
     void liveApprovalReadsReturnTheSelectionForTheFilesV3Profile() throws Exception {
         session = customSession("hosted-workspace-files/3", "default");
-        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedSessionStore(jdbc));
+        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
         String token = "live-approval-v3-writer-token-0123456789";
         var grant = transaction().execute(status -> privateStore.acquireWriter(tenant, session, token,
                 new AcquireWriterRequest("ws", "writer", 60_000L)));
@@ -191,7 +400,8 @@ class ManagedApprovalChangeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"hosted-workspace-files/1", "hosted-workspace-shell/1"})
+    @ValueSource(strings = {"hosted-workspace-files/1", "hosted-workspace-shell/1",
+            "hosted-workspace-shell/3", "hosted-workspace-shell/4"})
     void persistsPlanIndependentlyAndFreezesItWithTheTurnPolicy(String profile) throws Exception {
         when(harness.supportsPlanMode()).thenReturn(true);
         session = customSession(profile, "default");
@@ -379,7 +589,8 @@ class ManagedApprovalChangeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = "hosted-workspace-files/3")
+    @ValueSource(strings = {"hosted-workspace-files/3", "hosted-workspace-files/4",
+            "hosted-workspace-shell/4"})
     void snapshotsTheApprovalSelectionOnTurnsOfTheNewProfileVersions(String profile) throws Exception {
         session = customSession(profile, "default");
         var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
@@ -484,10 +695,10 @@ class ManagedApprovalChangeTest {
         var created = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "legacy-create",
                 definition.agentId(), null, null, null, input, new WorkspaceSelection("ws", ".")));
         session = created.sessionId();
-        jdbc.update("UPDATE ma_turn SET status='COMPLETED',approval_mode=NULL,approval_revision=NULL,plan_enabled=NULL WHERE tenant_id=? AND session_id=?",
+        jdbc.update("UPDATE ma_turn SET status='COMPLETED',approval_mode=NULL,approval_revision=NULL,is_plan_enabled=NULL WHERE tenant_id=? AND session_id=?",
                 tenant, session);
         var submitted = transaction().execute(status -> service.submitTurn(tenant, "actor", "legacy-submit", session, input));
-        jdbc.update("UPDATE ma_turn SET status='COMPLETED',approval_mode=NULL,approval_revision=NULL,plan_enabled=NULL WHERE tenant_id=? AND session_id=?",
+        jdbc.update("UPDATE ma_turn SET status='COMPLETED',approval_mode=NULL,approval_revision=NULL,is_plan_enabled=NULL WHERE tenant_id=? AND session_id=?",
                 tenant, session);
         change("actor", "new-policy", "yolo", 0);
         assertThat(transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "legacy-create",
@@ -509,7 +720,7 @@ class ManagedApprovalChangeTest {
         var admitted = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN", "legacy", "legacy-digest",
                 session, input, SubmitHarnessTurn.computePayloadDigest(input)));
         var turn = store.findTurn(tenant, session, admitted.turnId()).orElseThrow();
-        jdbc.update("UPDATE ma_turn SET approval_mode=NULL, approval_revision=NULL, plan_enabled=NULL, status='COMPLETED'"
+        jdbc.update("UPDATE ma_turn SET approval_mode=NULL, approval_revision=NULL, is_plan_enabled=NULL, status='COMPLETED'"
                 + " WHERE tenant_id=? AND turn_id=?", tenant, admitted.turnId());
         assertThat(store.findTurnApprovalSelection(tenant, session, turn.promptId()))
                 .isNull();
@@ -580,26 +791,121 @@ class ManagedApprovalChangeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void concurrentChangesCannotBothWinTheSameRevision(boolean custom) throws Exception {
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void concurrentChangesCommitOnlyOnceFromAnEarlierSnapshot(boolean custom, boolean sameKey) throws Exception {
         if (custom) {
             session = customSession("hosted-workspace-shell/1", "default");
         }
-        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch snapshots = new CountDownLatch(2);
+        AtomicInteger replays = new AtomicInteger();
         try (var executor = Executors.newFixedThreadPool(2)) {
             Callable<String> call = () -> {
-                start.await();
                 try {
-                    return Long.toString(change("actor", UUID.randomUUID().toString(), "yolo", 0).approvalRevision());
+                    return transaction().execute(status -> {
+                        assertThat(jdbc.queryForObject("SELECT approval_revision FROM ma_session WHERE tenant_id=? AND session_id=?",
+                                Long.class, tenant, session)).isZero();
+                        snapshots.countDown();
+                        try {
+                            assertThat(snapshots.await(10, TimeUnit.SECONDS)).isTrue();
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                        var result = change("actor", sameKey ? "same-key" : UUID.randomUUID().toString(), "yolo", 0);
+                        if (result.replayed()) {
+                            replays.incrementAndGet();
+                        }
+                        return Long.toString(result.approvalRevision());
+                    });
                 } catch (ManagedAgentException conflict) {
                     return conflict.getCode();
                 }
             };
             var first = executor.submit(call);
             var second = executor.submit(call);
-            start.countDown();
-            assertThat(List.of(first.get(), second.get())).containsExactlyInAnyOrder("1", "approval_selection_conflict");
+            assertThat(List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder("1", sameKey ? "1" : "approval_selection_conflict");
         }
+        assertThat(replays.get()).isEqualTo(sameKey ? 1 : 0);
+        assertThat(jdbc.queryForObject("SELECT approval_revision FROM ma_session WHERE tenant_id=? AND session_id=?",
+                Long.class, tenant, session)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id=? AND session_id=? AND operation='SET_APPROVAL'",
+                Integer.class, tenant, session)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id=? AND session_id=? AND event_type='session.approval.changed'",
+                Integer.class, tenant, session)).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentChangesToDifferentSessionsDoNotGapLockMissingReceipts() throws Exception {
+        String other = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "other-session",
+                "qwen-code", null, null, null, List.of(), new WorkspaceSelection("ws", "."))).sessionId();
+        var targets = List.of(session, other);
+        var bounds = new ArrayList<String>();
+        bounds.add("0".repeat(64));
+        bounds.addAll(jdbc.queryForList("SELECT receipt_key FROM ma_request_receipt ORDER BY receipt_key", String.class));
+        bounds.add("f".repeat(64));
+        BigInteger width = BigInteger.ZERO;
+        int gap = 1;
+        for (int i = 1; i < bounds.size(); i++) {
+            var candidate = new BigInteger(bounds.get(i), 16).subtract(new BigInteger(bounds.get(i - 1), 16));
+            if (candidate.compareTo(width) > 0) {
+                width = candidate;
+                gap = i;
+            }
+        }
+        String lower = bounds.get(gap - 1);
+        String upper = bounds.get(gap);
+        var keys = new ArrayList<String>();
+        for (String target : targets) {
+            String scope = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key("SET_APPROVAL", target, "actor");
+            keys.add(IntStream.range(0, bounds.size() * 100).mapToObj(i -> "parallel-receipt-" + i).filter(key -> {
+                String hash = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.receiptKey(
+                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace.SESSION_COMMAND,
+                        tenant, com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope.ACTOR, scope, key);
+                return hash.compareTo(lower) > 0 && hash.compareTo(upper) < 0;
+            }).findFirst().orElseThrow());
+        }
+        CountDownLatch ready = new CountDownLatch(2);
+        var arrived = ConcurrentHashMap.<Long>newKeySet();
+        Runnable synchronize = () -> {
+            if (arrived.add(Thread.currentThread().threadId())) {
+                ready.countDown();
+                try {
+                    assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+            }
+        };
+        var observed = spy(jdbc);
+        doAnswer(call -> {
+            List<?> rows = (List<?>) call.callRealMethod();
+            if (call.getArgument(0, String.class).contains("FROM ma_request_receipt WHERE receipt_key") && rows.isEmpty()) {
+                synchronize.run();
+            }
+            return rows;
+        }).when(observed).query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<Object>>any(), any(Object[].class));
+        doAnswer(call -> {
+            if (call.getArgument(0, String.class).startsWith("INSERT INTO ma_request_receipt")) {
+                synchronize.run();
+            }
+            return call.callRealMethod();
+        }).when(observed).update(anyString(), any(Object[].class));
+        VerificationFixtures.setAgentStoreField(store, "jdbc", observed);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var futures = IntStream.range(0, 2).mapToObj(i -> executor.submit(() -> transaction().execute(status ->
+                    service.changeWebShellSessionApproval(tenant, "actor", targets.get(i), keys.get(i), "yolo", 0)))).toList();
+            for (var future : futures) {
+                assertThat(future.get(20, TimeUnit.SECONDS).approvalRevision()).isEqualTo(1);
+            }
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id=? AND operation='SET_APPROVAL' AND state='COMPLETED'",
+                Integer.class, tenant)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id=? AND operation='SET_APPROVAL' AND state='PENDING'",
+                Integer.class, tenant)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id=? AND event_type='session.approval.changed'",
+                Integer.class, tenant)).isEqualTo(2);
     }
 
     @ParameterizedTest
@@ -616,14 +922,13 @@ class ManagedApprovalChangeTest {
             when(harness.supportsApprovalSelection()).thenReturn(false);
         }
         if (shape.equals("approval")) {
-            jdbc.update("INSERT INTO ma_session_record (session_scope_key,record_key,tenant_id,session_id,"
+            jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,"
                     + "domain,record_id,revision,gmt_create,record_kind,state,action_id,action_version,options_json)"
-                    + " VALUES (?,?,?,?,'action','action',1,1,'ACTION','requested','action',1,?)",
-                    com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenant, session), "a".repeat(64), tenant, session,
+                    + " VALUES (?,?,'action','action',1,1,'ACTION','requested','action',1,?)", tenant, session,
                     "{\"expiresAt\":" + (System.currentTimeMillis() + 100_000) + "}");
         }
         if (shape.equals("recovery")) {
-            transaction().execute(status -> com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedSessionStore(jdbc)).acquireWriter(tenant, session,
+            transaction().execute(status -> com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc).acquireWriter(tenant, session,
                     "model-selection-writer-token-0123456789", new AcquireWriterRequest("ws", "writer", 60_000L)));
             jdbc.update("UPDATE ma_session_head SET recovery_status='BLOCKED' WHERE tenant_id=?", tenant);
         }
@@ -660,14 +965,15 @@ class ManagedApprovalChangeTest {
     private ManagedAgentStore store() {
         var properties = new ManagedAgentProperties();
         properties.setDefinitionToolProfiles(List.of("hosted-workspace-files/1", "hosted-workspace-shell/1",
-                "hosted-workspace-files/2", "hosted-workspace-files/3", "hosted-workspace-read/1"));
+                "hosted-workspace-shell/3", "hosted-workspace-shell/4", "hosted-workspace-files/2",
+                "hosted-workspace-files/3", "hosted-workspace-files/4", "hosted-workspace-mcp/1",
+                "hosted-workspace-read/1"));
         properties.getHarness().setWorkspaceFilesEnabled(true);
         properties.getHarness().setWorkspaceShellEnabled(true);
         properties.getHarness().setApprovalMode("default");
         properties.getRuntimeBroker().setWorkspaceMounts(List.of(
                 new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(tenant, "storage", "/tmp")));
-        var result = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules()));
-        result.setManagedAgentDefinitionStore(definitions);
+        var result = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules(), definitions, null);
         return result;
     }
 
@@ -719,7 +1025,7 @@ class ManagedApprovalChangeTest {
         when(harness.supportsLiveApprovalSelection()).thenReturn(true);
         transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor", session,
                 "stored-rules", "default", 0, null, rules));
-        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedSessionStore(jdbc));
+        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
         String token = "rules-writer-token-01234567890123456789";
         var grant = transaction().execute(status -> privateStore.acquireWriter(tenant, session, token,
                 new AcquireWriterRequest("ws", "writer", 60_000L)));
@@ -746,15 +1052,416 @@ class ManagedApprovalChangeTest {
                     "invalid-" + invalid, "default", 0, null,
                     Map.of("allow", List.of(invalid), "ask", List.of(), "deny", List.of()))), "invalid_permission_rules");
         }
-        assertCode(() -> change("actor", "auto-unsupported", "auto", 0), "unsupported_approval_mode");
+        assertUnsupportedMode(() -> change("actor", "auto-unsupported", "auto", 0),
+                List.of("default", "auto-edit", "yolo"));
         when(harness.supportsAutoApproval()).thenReturn(true);
         assertThat(change("actor", "auto", "auto", 0).approvalMode()).isEqualTo("auto");
         when(harness.supportsAutoApproval()).thenReturn(false);
         assertThat(service.getWebShellSession(tenant, "actor", session).capabilities().workspaceTurns()).isFalse();
+        // Readback keeps the withdrawn effective mode listed for the WebShell selector; change still refuses it.
+        assertUnsupportedMode(() -> change("actor", "auto-withdrawn", "auto", 1),
+                List.of("default", "auto-edit", "yolo"));
         assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).approvalMode()).isEqualTo("auto");
+        assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).availableApprovalModes())
+                .containsExactly("default", "auto", "auto-edit", "yolo");
     }
 
-    private ManagedAgentDefinitionStore.DefinitionRevision define(String profile, String mode) throws Exception {
+    @Test
+    void externalShellReadbackAndMutationAgreeOnAskingModesOnly() {
+        var extRegistry = spy(new JdbcManagedWorkspaceRegistry(jdbc));
+        org.mockito.Mockito.doReturn(true).when(extRegistry).isExternal(any());
+        org.mockito.Mockito.doReturn(true).when(extRegistry).externalShellAvailable();
+        org.mockito.Mockito.doReturn(true).when(extRegistry).externalShellAllowed(any());
+        org.mockito.Mockito.doReturn(true).when(extRegistry).externalExecutionAllowed(any());
+        when(harness.supportsAutoApproval()).thenReturn(true);
+        when(harness.supportsSavedLifecycle("hosted-workspace-external-shell/1")).thenReturn(true);
+        when(harness.supportsLifecycle("hosted-workspace-external-shell/1")).thenReturn(true);
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getHarness().setApprovalMode("default");
+        properties.getRuntimeBroker().setProvisioner(
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE);
+        properties.getRuntimeBroker().setWorkspaceMounts(List.of(
+                new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(tenant, "storage", "/tmp")));
+        var extStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(
+                jdbc, json, Clock.systemUTC(), ignored -> {}, extRegistry, properties,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules(), definitions, null);
+        var extService = new ManagedAgentService(extStore, new RequestDigests(),
+                mock(HarnessCoordinator.class), harness, extRegistry,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(extService,
+                "configureExternalFiles", properties);
+        assertUnsupportedMode(() -> transaction().execute(status -> extService.createWorkspaceSession(
+                tenant, "actor", "ext-shell-create-yolo", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "yolo", null, null, null, null, null, null, null,
+                "hosted-workspace-external-shell/1")), List.of("default", "auto-edit"));
+        String extSession = transaction().execute(status -> extService.createWorkspaceSession(
+                tenant, "actor", "ext-shell-create-default", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "default", null, null, null, null, null, null, null,
+                "hosted-workspace-external-shell/1")).sessionId();
+        var readback = extService.queryWebShellSessionApproval(tenant, "actor", extSession);
+        assertThat(readback.supported()).isTrue();
+        assertThat(readback.approvalMode()).isEqualTo("default");
+        assertThat(readback.availableApprovalModes()).containsExactly("default", "auto-edit");
+        for (String rejected : List.of("yolo", "auto")) {
+            assertUnsupportedMode(() -> transaction().execute(status -> extService.changeWebShellSessionApproval(
+                    tenant, "actor", extSession, "ext-shell-" + rejected, rejected, 0)),
+                    List.of("default", "auto-edit"));
+        }
+        assertThat(transaction().execute(status -> extService.changeWebShellSessionApproval(
+                tenant, "actor", extSession, "ext-shell-auto-edit", "auto-edit", 0)).approvalMode())
+                .isEqualTo("auto-edit");
+        assertThat(extService.getWebShellSession(tenant, "actor", extSession).approvalMode()).isEqualTo("auto-edit");
+        var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
+        var turn = transaction().execute(status -> extStore.insertTurnCommand(tenant, "SUBMIT_TURN", "ext-shell-turn",
+                "ext-shell-digest", extSession, input, SubmitHarnessTurn.computePayloadDigest(input), "actor"));
+        String prompt = extStore.findTurn(tenant, extSession, turn.turnId()).orElseThrow().promptId();
+        assertThat(extStore.findTurnApprovalSelection(tenant, extSession, prompt))
+                .isEqualTo(new WebShellApprovalSelection("auto-edit", 1));
+    }
+
+    @Test
+    void extensionEnabledPinnedDefinitionsKeepConsistentReadbackRejectionAndTurnSelection() throws Exception {
+        var shellDef = defineWithExtensions("hosted-workspace-shell/1", "auto-edit");
+        var shellOptions = service.queryWebShellSessionOptions(tenant, "actor", shellDef.agentId());
+        assertThat(shellOptions.approvalMode()).isEqualTo("auto-edit");
+        assertThat(shellOptions.availableApprovalModes()).containsExactly("auto-edit");
+        assertUnsupportedMode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "ext-pin-bad-yolo", shellDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "yolo")), List.of("auto-edit"));
+        String extSession = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "ext-pin-ok", shellDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "auto-edit")).sessionId();
+        assertThat(service.getWebShellSession(tenant, "actor", extSession).approvalMode()).isEqualTo("auto-edit");
+        assertThat(service.getWebShellSession(tenant, "actor", extSession).initialApprovalMode()).isEqualTo("auto-edit");
+        var approval = service.queryWebShellSessionApproval(tenant, "actor", extSession);
+        assertThat(approval.supported()).isTrue();
+        assertThat(approval.approvalMode()).isEqualTo("auto-edit");
+        assertThat(approval.availableApprovalModes()).containsExactly("default", "auto-edit", "yolo");
+        var changed = transaction().execute(status -> service.changeWebShellSessionApproval(
+                tenant, "actor", extSession, "ext-pin-yolo", "yolo", 0));
+        assertThat(changed.approvalMode()).isEqualTo("yolo");
+        assertThat(changed.approvalRevision()).isEqualTo(1L);
+        var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
+        var turn = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN", "ext-pin-turn",
+                "ext-pin-turn-digest", extSession, input, SubmitHarnessTurn.computePayloadDigest(input)));
+        String prompt = store.findTurn(tenant, extSession, turn.turnId()).orElseThrow().promptId();
+        assertThat(store.findTurnApprovalSelection(tenant, extSession, prompt))
+                .isEqualTo(new WebShellApprovalSelection("yolo", 1));
+        assertThat(service.getWebShellSession(tenant, "actor", extSession).approvalMode()).isEqualTo("yolo");
+        assertThat(service.getWebShellSession(tenant, "actor", extSession).initialApprovalMode()).isEqualTo("auto-edit");
+        assertThat(service.queryWebShellSessionApproval(tenant, "actor", extSession).approvalMode()).isEqualTo("yolo");
+
+        var mcpDef = defineWithExtensions("hosted-workspace-mcp/1", "auto-edit");
+        assertUnsupportedMode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "mcp-pin-bad-yolo", mcpDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "yolo")), List.of("auto-edit"));
+        String mcpSession = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "mcp-pin-ok", mcpDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "auto-edit")).sessionId();
+        var mcpApproval = service.queryWebShellSessionApproval(tenant, "actor", mcpSession);
+        assertThat(mcpApproval.supported()).isFalse();
+        assertThat(mcpApproval.approvalMode()).isEqualTo("auto-edit");
+        assertThat(mcpApproval.availableApprovalModes()).containsExactly("auto-edit");
+        assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(
+                tenant, "actor", mcpSession, "mcp-pin-change", "yolo", 0)), "unsupported_feature");
+    }
+
+    private JdbcManagedAgentDefinitionStore.DefinitionRevision defineWithExtensions(
+            String profile, String mode) throws Exception {
+        String agent = "agent_" + UUID.randomUUID().toString().replace("-", "");
+        var content = Map.of(
+                "model", Map.of(),
+                "instructions", "Review the project",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", profile)),
+                "permission_policy", Map.of("approval_mode", mode),
+                "skills", List.of(Map.of("name", "review", "description", "Review skill", "body", "Inspect changes.")),
+                "mcp_servers", List.of(Map.of("server_id", "mcp-ro", "server_revision", 1,
+                        "definition_digest", "a".repeat(64))));
+        String body = json.writeValueAsString(content);
+        String digest = new RequestDigests().digest(content);
+        return definitions.create(tenant, "definition-" + agent, digest, agent, digest.substring(7), body, 1).revision();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true,false", "false,true,false", "true,false,false", "false,false,false",
+            "true,true,true", "false,true,true"})
+    void admitsApprovalTighteningOnCleanlyIdleSuspendedSessionAndPersistsAcrossResumption(
+            boolean live, boolean wakeStamped, boolean wakePending) {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(live);
+        assertThat(change("actor", "initial-yolo", "yolo", 0).approvalRevision()).isEqualTo(1);
+        jdbc.update("UPDATE ma_session SET model_id='qwen-max', model_revision=3"
+                + " WHERE tenant_id=? AND session_id=?", tenant, session);
+        for (int i = 1; i <= 2; i++) {
+            int turnNumber = i;
+            var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "turn-" + turnNumber));
+            var admitted = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN",
+                    "settled-" + turnNumber, "digest-" + turnNumber, session, input,
+                    SubmitHarnessTurn.computePayloadDigest(input)));
+            jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND session_id=? AND turn_id=?",
+                    tenant, session, admitted.turnId());
+        }
+        String token = "idle-suspend-writer-token-0123456789012";
+        sealCleanIdleSuspension(token, wakeStamped, wakePending);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,domain,record_id,revision,"
+                + "record_resource_id,gmt_create,record_kind,state,runtime_state)"
+                + " VALUES (?,'ws',?,'shell','settled-run',1,'res-settled',1,'DOMAIN','settled',NULL)",
+                tenant, session);
+        jdbc.update("INSERT INTO ma_user_message (tenant_id,session_id,message_id,sequence_number,revision,"
+                + "actor_id,input_json,state) VALUES (?,?,'consumed-1',1,1,'actor','[]','consumed')",
+                tenant, session);
+
+        var sealedHead = jdbc.queryForMap("SELECT * FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                tenant, session);
+        assertThat(sealedHead.get("state")).isEqualTo("SEALED");
+        assertThat(sealedHead.get("activation_phase")).isEqualTo("released");
+        assertThat(sealedHead.get("wake_seal_revision")).isEqualTo(wakeStamped ? 1L : null);
+        assertThat(jdbc.queryForObject("SELECT is_wake_pending FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                Integer.class, tenant, session)).isEqualTo(wakePending ? 1 : 0);
+        ManagedAgentStore modelStore = storeWithModel("qwen-max");
+        assertCode(() -> transaction().execute(status -> modelStore.changeSessionModel(tenant, "actor", session,
+                "model-while-suspended", "digest-model", "qwen-max", 3, true)), "session_context_busy");
+
+        grant("reader", "READER");
+        assertCode(() -> change("reader", "reader-suspended", "default", 1), "session_operation_forbidden");
+        assertCode(() -> change("stranger", "stranger-suspended", "default", 1), "session_not_found");
+        assertCode(() -> change("actor", "stale-suspended", "default", 0), "approval_selection_conflict");
+
+        var tightened = change("actor", "require-approval", "default", 1);
+        assertThat(tightened.approvalMode()).isEqualTo("default");
+        assertThat(tightened.approvalRevision()).isEqualTo(2);
+        assertThat(tightened.replayed()).isFalse();
+
+        var replayed = change("actor", "require-approval", "default", 1);
+        assertThat(replayed.replayed()).isTrue();
+        assertThat(replayed.approvalMode()).isEqualTo("default");
+        assertThat(replayed.approvalRevision()).isEqualTo(2);
+
+        assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).approvalMode()).isEqualTo("default");
+        assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).approvalRevision()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=?",
+                Integer.class, tenant, session)).isEqualTo(2);
+        assertThat(jdbc.queryForMap("SELECT model_id, model_revision FROM ma_session WHERE tenant_id=? AND session_id=?",
+                tenant, session)).containsEntry("model_id", "qwen-max").containsEntry("model_revision", 3L);
+        // Asserted before acquireWriter, which flips the head back to ACTIVE and clears wake_seal_*.
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                tenant, session)).isEqualTo(sealedHead);
+
+        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
+        var resumed = transaction().execute(status -> privateStore.acquireWriter(tenant, session, token,
+                new AcquireWriterRequest("ws", "writer-2", 60_000L)));
+        assertThat(resumed.writerGeneration()).isEqualTo(2L);
+        var selection = transaction().execute(status -> privateStore.approvalSelection(tenant, session, token,
+                new AuthorizeLifecycleRequest("ws", "writer-2", resumed.writerGeneration())));
+        assertThat(selection).containsEntry("mode", "default").containsEntry("revision", 2L);
+        assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).approvalMode()).isEqualTo("default");
+        assertThat(service.getWebShellSession(tenant, "actor", session).approvalMode()).isEqualTo("default");
+
+        var nextInput = List.<Map<String, Object>>of(Map.of("type", "text", "text", "after-resume"));
+        var nextTurn = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN",
+                "after-resume", "digest-3", session, nextInput, SubmitHarnessTurn.computePayloadDigest(nextInput)));
+        var turnRecord = store.findTurn(tenant, session, nextTurn.turnId()).orElseThrow();
+        assertThat(store.findTurnApprovalSelection(tenant, session, turnRecord.promptId()))
+                .isEqualTo(new WebShellApprovalSelection("default", 2));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"unreleased-activation,true", "unreleased-activation,false",
+            "lagging-activation,true", "lagging-activation,false",
+            "recovery-blocked-head,true", "recovery-blocked-head,false",
+            "background-hold,true", "background-hold,false",
+            "unproven-wake,true", "unproven-wake,false",
+            "stale-wake-stamp,true", "stale-wake-stamp,false",
+            "parked-metadata,true", "parked-metadata,false",
+            "parked-approval-revision,true", "parked-approval-revision,false",
+            "parked-owner,true", "parked-owner,false",
+            "open-operation,true", "open-operation,false",
+            "pending-session-command,true", "pending-session-command,false",
+            "active-turn,true", "active-turn,false",
+            "decidable-action,true", "decidable-action,false",
+            "retained-runtime,true", "retained-runtime,false",
+            "user-shell-hold,true", "user-shell-hold,false",
+            "live-domain-run,true", "live-domain-run,false",
+            "owed-cleanup,true", "owed-cleanup,false",
+            "staged-wake,true", "staged-wake,false",
+            "queued-user-message,true", "queued-user-message,false",
+            "recovery-blocked-turn,true", "recovery-blocked-turn,false",
+            "closed,true", "closed,false"})
+    void refusesApprovalChangeOnUncleanOrUnsettledSealedSession(String shape, boolean live) {
+        when(harness.supportsLiveApprovalSelection()).thenReturn(live);
+        assertThat(change("actor", "initial-yolo", "yolo", 0).approvalRevision()).isEqualTo(1);
+        sealCleanIdleSuspension("unclean-seal-writer-token-0123456789012", true);
+        switch (shape) {
+            case "unreleased-activation" -> jdbc.update(
+                    "UPDATE ma_session_head SET activation_phase='active' WHERE tenant_id=? AND session_id=?",
+                    tenant, session);
+            case "lagging-activation" -> jdbc.update(
+                    "UPDATE ma_session_head SET activation_head_revision=0 WHERE tenant_id=? AND session_id=?",
+                    tenant, session);
+            case "recovery-blocked-head" -> jdbc.update(
+                    "UPDATE ma_session_head SET recovery_status='BLOCKED' WHERE tenant_id=? AND session_id=?",
+                    tenant, session);
+            case "background-hold" -> jdbc.update(
+                    "UPDATE ma_session_head SET wake_seal_background=1 WHERE tenant_id=? AND session_id=?",
+                    tenant, session);
+            case "unproven-wake" -> jdbc.update(
+                    "UPDATE ma_session_head SET is_wake_pending=1, wake_seal_revision=NULL"
+                            + " WHERE tenant_id=? AND session_id=?", tenant, session);
+            case "stale-wake-stamp" -> jdbc.update(
+                    "UPDATE ma_session_head SET is_wake_pending=1, wake_seal_revision=0"
+                            + " WHERE tenant_id=? AND session_id=?", tenant, session);
+            case "parked-metadata" -> jdbc.update(
+                    "UPDATE ma_session_head SET wake_seal_parked_prompt_id='other-prompt',"
+                            + " wake_seal_parked_until=9999999999999 WHERE tenant_id=? AND session_id=?",
+                    tenant, session);
+            case "parked-approval-revision" -> jdbc.update(
+                    "UPDATE ma_session_head SET wake_seal_parked_approval_revision=0"
+                            + " WHERE tenant_id=? AND session_id=?", tenant, session);
+            case "parked-owner" -> jdbc.update(
+                    "UPDATE ma_session_head SET wake_seal_parked_owner='wake'"
+                            + " WHERE tenant_id=? AND session_id=?", tenant, session);
+            case "open-operation" -> transaction().execute(status -> LegacyCwdOperations.seed(
+                    jdbc, store, tenant, session, "actor", "actor-digest", "cwd", "digest-cwd", "sub", 1));
+            case "pending-session-command" -> jdbc.update(
+                    "INSERT INTO ma_request_receipt (receipt_key,namespace,tenant_id,scope_kind,scope_ref,scope_id,"
+                            + "idempotency_key,idempotency_digest,request_digest,operation,state,session_id,"
+                            + "gmt_create,gmt_modified) VALUES (?,?,?,'SESSION',?,?,'pending-cmd',?,?,'RENAME',"
+                            + "'PENDING',?,1,1)",
+                    org.apache.commons.codec.digest.DigestUtils.sha256Hex("receipt-" + tenant),
+                    "SESSION_COMMAND", tenant,
+                    ("scope-" + tenant).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    session.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    org.apache.commons.codec.digest.DigestUtils.sha256Hex("key-" + tenant),
+                    "sha256:" + "0".repeat(64), session);
+            case "active-turn" -> {
+                var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "running"));
+                transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN", "running-turn",
+                        "digest-running", session, input, SubmitHarnessTurn.computePayloadDigest(input)));
+            }
+            case "decidable-action" -> jdbc.update(
+                    "INSERT INTO ma_session_record (tenant_id,session_id,domain,record_id,revision,gmt_create,"
+                            + "record_kind,state,action_id,action_version,options_json)"
+                            + " VALUES (?,?,'action','action-sealed',1,1,'ACTION','requested','action-sealed',1,?)",
+                    tenant, session, "{\"expiresAt\":" + (System.currentTimeMillis() + 100_000) + "}");
+            case "retained-runtime" -> jdbc.update(
+                    "INSERT INTO ma_runtime_session (scope_id,runtime_session_id,tenant_id,workspace_id,"
+                            + "workspace_generation,canonical_cwd,capability_digest,isolation_class,"
+                            + "harness_session_id,turn_kind,binding_id,runtime_generation,session_state,"
+                            + "record_version,last_active_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("scope-" + tenant).getBytes(java.nio.charset.StandardCharsets.UTF_8), "rt-" + tenant, tenant, "ws",
+                    "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), ".",
+                    "cap".getBytes(java.nio.charset.StandardCharsets.UTF_8), "standard",
+                    session, "shell", "binding-1", 1L, "ACTIVE", 1L, 0L);
+            // The runtime session stays RELEASED so hasRetainedRuntimeSession
+            // does not fire first: this shape decides on the shell hold alone.
+            case "user-shell-hold" -> {
+                jdbc.update(
+                        "INSERT INTO ma_runtime_session (scope_id,runtime_session_id,tenant_id,workspace_id,"
+                            + "workspace_generation,canonical_cwd,capability_digest,isolation_class,"
+                            + "harness_session_id,turn_kind,binding_id,runtime_generation,session_state,"
+                            + "record_version,last_active_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("scope-" + tenant).getBytes(java.nio.charset.StandardCharsets.UTF_8), "rt-" + tenant, tenant, "ws",
+                        "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), ".",
+                        "cap".getBytes(java.nio.charset.StandardCharsets.UTF_8), "standard",
+                        session, "terminal", "binding-1", 1L, "RELEASED", 1L, 0L);
+                jdbc.update(
+                        "INSERT INTO ma_tool_execution (execution_call_id,idempotency_key,binding_id,"
+                            + "runtime_generation,harness_session_id,runtime_session_id,turn_id,tool_call_id,"
+                            + "request_digest,reference_json,execution_state,last_sequence,is_cancel_requested,"
+                            + "dispatch_generation,record_version) VALUES (?,?, 'binding-1',1,?,?,'turn-1',"
+                            + "'cmd-1','sha256:digest','{}','PREPARED',0,0,0,0)",
+                        "call-shell-" + tenant, "idem-shell-" + tenant, session, "rt-" + tenant);
+            }
+            case "live-domain-run" -> jdbc.update(
+                    "INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,domain,record_id,revision,"
+                            + "record_resource_id,gmt_create,record_kind,state,runtime_state)"
+                            + " VALUES (?,'ws',?,'shell','run-1',1,'res-run',1,'DOMAIN','running','ready')",
+                    tenant, session);
+            case "owed-cleanup" -> {
+                jdbc.update("INSERT INTO ma_resource (tenant_id,workspace_id,session_id,resource_id,kind,"
+                        + "schema_version,byte_length,sha256,storage_kind,state,gmt_create)"
+                        + " VALUES (?,'ws',?,'res-1',?,1,2,?,'INLINE','REFERENCED',1)",
+                        tenant, session, "cleanup".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        "0".repeat(64));
+                jdbc.update("INSERT INTO ma_resource_ref (owner_kind,owner_ref,owner_revision,tenant_id,"
+                        + "workspace_id,session_id,resource_id,gmt_create,runtime_binding_id)"
+                        + " VALUES ('HOSTED_CLEANUP',?,1,?,'ws',?,'res-1',1,'binding-1')",
+                        "cleanup-1".getBytes(java.nio.charset.StandardCharsets.UTF_8), tenant, session);
+            }
+            case "staged-wake" -> jdbc.update(
+                    "INSERT INTO ma_runtime_stage (execution_call_id_hash,execution_call_id,delivery_seq,"
+                            + "runtime_session_key,binding_id,runtime_generation,entry_kind,entry_json,"
+                            + "is_wake_worthy,staged_bytes,gmt_create)"
+                            + " VALUES (?,?,1,?,?,1,'terminal','{}',1,0,1)",
+                    org.apache.commons.codec.digest.DigestUtils.sha256Hex("call-" + tenant),
+                    ("call-" + tenant).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    ManagedSessionStore.sessionScopeKey(tenant, session),
+                    "binding-1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            case "queued-user-message" -> jdbc.update(
+                    "INSERT INTO ma_user_message (tenant_id,session_id,message_id,sequence_number,revision,"
+                            + "actor_id,input_json,state) VALUES (?,?,'msg-1',1,1,'actor','[]','queued')",
+                    tenant, session);
+            case "recovery-blocked-turn" -> {
+                var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "blocked"));
+                transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN", "blocked-turn",
+                        "digest-blocked", session, input, SubmitHarnessTurn.computePayloadDigest(input)));
+                jdbc.update("UPDATE ma_turn SET status='RECOVERY_BLOCKED' WHERE tenant_id=? AND session_id=?",
+                        tenant, session);
+            }
+            case "closed" -> jdbc.update(
+                    "UPDATE ma_session SET status='CLOSED' WHERE tenant_id=? AND session_id=?", tenant, session);
+            default -> throw new IllegalArgumentException(shape);
+        }
+
+        // A CLOSED Session is refused by the unconditional status guard in
+        // requirePolicyChange, which runs before the relaxed sealed-head check.
+        String expected = shape.equals("closed") ? "session_state_conflict"
+                : !live && (shape.equals("active-turn") || shape.equals("decidable-action"))
+                        ? "turn_active" : "session_context_busy";
+        assertCode(() -> change("actor", "refused-" + shape, "default", 1), expected);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id=?"
+                + " AND operation='SET_APPROVAL'", Integer.class, tenant)).isEqualTo(1);
+        assertThat(store.findApprovalSelections(tenant, List.of(session)).get(session))
+                .isEqualTo(new WebShellApprovalSelection("yolo", 1));
+    }
+
+    private ManagedAgentStore storeWithModel(String modelId) {
+        var properties = new ManagedAgentProperties();
+        properties.setDefinitionToolProfiles(List.of("hosted-workspace-files/1", "hosted-workspace-shell/1",
+                "hosted-workspace-shell/3", "hosted-workspace-shell/4", "hosted-workspace-files/2",
+                "hosted-workspace-files/3", "hosted-workspace-files/4", "hosted-workspace-read/1"));
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getHarness().setApprovalMode("default");
+        var model = new ManagedAgentProperties.ModelOption();
+        model.setModelId(modelId);
+        model.setLabel("Test model");
+        properties.setModelCatalog(List.of(model));
+        properties.getRuntimeBroker().setWorkspaceMounts(List.of(
+                new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(tenant, "storage", "/tmp")));
+        return com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(),
+                ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules(),
+                definitions, null);
+    }
+
+    private void sealCleanIdleSuspension(String token, boolean wakeStamped) {
+        sealCleanIdleSuspension(token, wakeStamped, false);
+    }
+
+    private void sealCleanIdleSuspension(String token, boolean wakeStamped, boolean wakePending) {
+        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
+        var grant = transaction().execute(status -> privateStore.acquireWriter(tenant, session, token,
+                new AcquireWriterRequest("ws", "writer-1", 60_000L)));
+        jdbc.update("UPDATE ma_session_head SET journal_revision=1, wake_head_revision=1,"
+                + " activation_phase='released', activation_head_revision=1, is_wake_pending=0"
+                + " WHERE tenant_id=? AND session_id=?", tenant, session);
+        WakeStamp wake = wakeStamped ? new WakeStamp(1, wakePending, 0, false, null) : null;
+        transaction().execute(status -> privateStore.sealWriter(tenant, session, token,
+                new SealWriterRequest("ws", "writer-1", grant.writerGeneration(), wake)));
+    }
+
+    private JdbcManagedAgentDefinitionStore.DefinitionRevision define(String profile, String mode) throws Exception {
         String agent = "agent_" + UUID.randomUUID().toString().replace("-", "");
         var content = Map.of("model", Map.of(), "instructions", "Review the project",
                 "tools", List.of(Map.of("type", "hosted_profile", "profile", profile)),
@@ -789,5 +1496,12 @@ class ManagedApprovalChangeTest {
     private void assertCode(Runnable action, String code) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo(code));
+    }
+
+    private void assertUnsupportedMode(Runnable action, List<String> expectedModes) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getCode()).isEqualTo("unsupported_approval_mode");
+            assertThat(error.getDetails()).containsEntry("availableApprovalModes", expectedModes);
+        });
     }
 }

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type Root } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -9,62 +11,19 @@ import {
   probeDesktopRelay,
 } from '../../desktop-relay/desktop-relay-client';
 import type { WebShellSidebarFooterItem } from './WebShellSidebar';
+import {
+  DAEMON_APPROVAL_MODES,
+  createSidebarMocks,
+  installSidebarDomShims,
+  sidebarSessionPage,
+  staticSidebarSessionCatalogQuery,
+} from '../../test/sidebarHarness';
 
-const { connection, workspace, workspaceActions, active, pinned, archived } =
-  vi.hoisted(() => {
-    const makeSessions = () => {
-      const state = {
-        sessions: [] as never[],
-        loading: false,
-        error: null as Error | null,
-        data: [] as never[] | undefined,
-        reload: vi.fn().mockResolvedValue(undefined),
-        deleteSession: vi.fn().mockResolvedValue(true),
-        archiveSession: vi.fn().mockResolvedValue(true),
-        unarchiveSession: vi.fn().mockResolvedValue(true),
-        exportSession: vi.fn(),
-      };
-      state.data = state.sessions;
-      return state;
-    };
-    return {
-      connection: {
-        status: 'connected',
-        sessionId: null as string | null,
-        workspaceCwd: '/tmp/project',
-        capabilities: undefined,
-      },
-      workspace: {
-        baseUrl: '',
-        capabilities: undefined as { features?: string[] } | undefined,
-        client: {
-          workspaceByCwd: vi.fn(() => ({
-            listWorkspaceSessions: vi.fn().mockResolvedValue([]),
-            listSessionGroups: vi.fn().mockResolvedValue({
-              groups: [],
-              colorOptions: [],
-            }),
-          })),
-        },
-        refreshCapabilities: vi.fn(),
-      },
-      workspaceActions: {
-        addWorkspace: vi.fn(),
-        removeWorkspace: vi.fn(),
-        listSessionGroups: vi.fn().mockResolvedValue({
-          groups: [],
-          colorOptions: [],
-        }),
-        createSessionGroup: vi.fn(),
-        updateSessionGroup: vi.fn(),
-        deleteSessionGroup: vi.fn(),
-        updateSessionOrganization: vi.fn(),
-      },
-      active: makeSessions(),
-      pinned: makeSessions(),
-      archived: makeSessions(),
-    };
-  });
+const mocks = createSidebarMocks({
+  workspaceBaseUrl: '',
+  connection: { capabilities: undefined },
+});
+const { connection, workspace } = mocks;
 
 // Counts every mount of the browser-local bridge hook. The sidebar gate is the
 // only thing between a remote daemon and a client directory, so pin the hook
@@ -92,63 +51,35 @@ vi.mock('../../local-files/useLocalFilesBridge', () => ({
 }));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  DAEMON_APPROVAL_MODES: ['default', 'plan', 'auto-edit', 'auto', 'yolo'],
-  useConnection: () => connection,
-  useActions: () => ({ renameSession: vi.fn() }),
-  useWorkspace: () => workspace,
-  useWorkspaceActions: () => workspaceActions,
-  useChannels: () => ({ data: undefined, catalog: [], channels: {} }),
-  useSessions: (options?: { archiveState?: string; group?: string }) => {
-    if (options?.archiveState === 'archived') return archived;
-    if (options?.group === 'pinned') return pinned;
-    return active;
-  },
+  DAEMON_APPROVAL_MODES,
+  useConnection: () => mocks.connection,
+  useActions: () => mocks.actions,
+  useWorkspace: () => mocks.workspace,
+  useWorkspaceActions: () => mocks.workspaceActions,
+  useChannels: () => mocks.channels,
+  useSessions: (options?: { archiveState?: string; group?: string }) =>
+    sidebarSessionPage(mocks, options),
 }));
 
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
-  useWebShellSessions: (options?: {
-    archiveState?: string;
-    group?: string;
-  }) => {
-    if (options?.archiveState === 'archived') return archived;
-    if (options?.group === 'pinned') return pinned;
-    return active;
-  },
+  useWebShellSessions: (options?: { archiveState?: string; group?: string }) =>
+    sidebarSessionPage(mocks, options),
   useSessionCatalogController: () => ({
-    refreshQueries: vi.fn(),
+    refreshQueries: mocks.refreshSessionCatalogQueries,
     invalidateWorkspace: vi.fn(),
     refreshWorkspace: vi.fn(),
     renamed: vi.fn(),
   }),
   useSessionCatalogPolling: () => undefined,
-  useSessionCatalogQuery: () => ({
-    sessions: [],
-    loading: false,
-    error: undefined,
-    reload: vi.fn(),
-  }),
-  useSessionCatalogQueries: vi.fn(() => []),
+  useSessionCatalogQuery: () => staticSidebarSessionCatalogQuery(),
+  useSessionCatalogQueries: mocks.useSessionCatalogQueries,
 }));
 
 const { I18nProvider } = await import('../../i18n');
-const { WebShellSidebar } = await import('./WebShellSidebar');
+const { DEFAULT_FOOTER_ITEMS, WebShellSidebar, resolveDefaultFooterItems } =
+  await import('./WebShellSidebar');
 
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-if (!globalThis.PointerEvent) {
-  globalThis.PointerEvent = MouseEvent as typeof PointerEvent;
-}
-if (!Element.prototype.hasPointerCapture) {
-  Element.prototype.hasPointerCapture = () => false;
-}
-if (!Element.prototype.setPointerCapture) {
-  Element.prototype.setPointerCapture = () => {};
-}
-if (!Element.prototype.releasePointerCapture) {
-  Element.prototype.releasePointerCapture = () => {};
-}
-if (!Element.prototype.scrollIntoView) {
-  Element.prototype.scrollIntoView = () => {};
-}
+installSidebarDomShims();
 
 const LOCAL_FILES_LABEL = 'Local files';
 const DESKTOP_RELAY_LABEL = 'Use this computer';
@@ -204,6 +135,64 @@ function setDesktopShell(enabled: boolean) {
   }
 }
 
+// The default footer now gates the relay on a macOS desktop, so the suites
+// that exercise its probe/connect flow must present a mac rather than jsdom's
+// empty platform. Define own props shadowing the prototype getters; deleting
+// them in afterEach restores jsdom's defaults.
+const PLATFORM_KEYS = [
+  'userAgent',
+  'platform',
+  'maxTouchPoints',
+  'userAgentData',
+] as const;
+
+function stubNavigatorPlatform(nav: Record<string, unknown>): void {
+  // Define every key, including absent ones as undefined, so a stub cannot
+  // inherit a stale userAgentData/platform from the beforeEach mac default.
+  for (const key of PLATFORM_KEYS) {
+    Object.defineProperty(window.navigator, key, {
+      value: nav[key],
+      configurable: true,
+    });
+  }
+}
+
+function restoreNavigatorPlatform(): void {
+  for (const key of PLATFORM_KEYS) {
+    delete (window.navigator as unknown as Record<string, unknown>)[key];
+  }
+}
+
+const MAC_DESKTOP = {
+  userAgent:
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  platform: 'MacIntel',
+  maxTouchPoints: 0,
+  userAgentData: { platform: 'macOS', mobile: false },
+};
+
+const IPHONE = {
+  userAgent:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  platform: 'iPhone',
+  maxTouchPoints: 5,
+};
+
+const ANDROID_CHROME = {
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+  platform: 'Linux armv8l',
+  maxTouchPoints: 5,
+  userAgentData: { platform: 'Android', mobile: true },
+};
+
+const LINUX_DESKTOP = {
+  userAgent:
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  platform: 'Linux x86_64',
+  maxTouchPoints: 0,
+};
+
 beforeEach(() => {
   window.localStorage.clear();
   workspace.baseUrl = window.location.origin;
@@ -219,6 +208,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   setDesktopShell(false);
+  stubNavigatorPlatform(MAC_DESKTOP);
 });
 
 afterEach(() => {
@@ -227,6 +217,9 @@ afterEach(() => {
   });
   container.remove();
   vi.unstubAllGlobals();
+  restoreNavigatorPlatform();
+  delete (window as unknown as { showDirectoryPicker?: unknown })
+    .showDirectoryPicker;
   setDesktopShell(false);
 });
 
@@ -359,4 +352,121 @@ it('withholds browser-local files on a remote daemon for standalone and embedded
   renderSidebar(undefined, true);
   expect(localFilesTrigger()).not.toBeNull();
   expect(bridgeHookCalls.count).toBeGreaterThan(0);
+});
+
+describe('platform-aware default footer', () => {
+  it('keeps both bridges on a macOS desktop', () => {
+    stubNavigatorPlatform(MAC_DESKTOP);
+    const items = resolveDefaultFooterItems();
+    expect(items).toEqual(DEFAULT_FOOTER_ITEMS);
+    expect(items).toContain('localFiles');
+    expect(items).toContain('desktopRelay');
+  });
+
+  it('drops only the relay on a non-mac desktop', () => {
+    stubNavigatorPlatform(LINUX_DESKTOP);
+    const items = resolveDefaultFooterItems();
+    expect(items).toContain('settings');
+    expect(items).toContain('collapse');
+    expect(items).toContain('localFiles');
+    expect(items).not.toContain('desktopRelay');
+  });
+
+  it('drops both bridges on a phone', () => {
+    stubNavigatorPlatform(IPHONE);
+    const items = resolveDefaultFooterItems();
+    expect(items).toContain('settings');
+    expect(items).toContain('collapse');
+    expect(items).not.toContain('localFiles');
+    expect(items).not.toContain('desktopRelay');
+  });
+
+  it('filters a smaller host fallback without replacing its other entries', () => {
+    stubNavigatorPlatform(IPHONE);
+    expect(
+      resolveDefaultFooterItems([
+        'settings',
+        'localFiles',
+        'desktopRelay',
+        'collapse',
+      ]),
+    ).toEqual(['settings', 'collapse']);
+  });
+
+  it('drops both bridges inside the desktop shell', () => {
+    setDesktopShell(true);
+    const items = resolveDefaultFooterItems();
+    expect(items).not.toContain('localFiles');
+    expect(items).not.toContain('desktopRelay');
+  });
+
+  it('hides both triggers and never mounts the bridge or probes on a phone', () => {
+    stubNavigatorPlatform(IPHONE);
+    workspace.capabilities = { features: ['client_mcp_over_ws'] };
+    connection.sessionId = 's1';
+    renderSidebar();
+    expect(localFilesTrigger()).toBeNull();
+    expect(desktopRelayTrigger()).toBeNull();
+    expect(bridgeHookCalls.count).toBe(0);
+    expect(probeDesktopRelay).not.toHaveBeenCalled();
+  });
+
+  it('keeps local files but hides the relay on a Linux desktop', () => {
+    stubNavigatorPlatform(LINUX_DESKTOP);
+    workspace.capabilities = { features: ['client_mcp_over_ws'] };
+    renderSidebar();
+    expect(localFilesTrigger()).not.toBeNull();
+    expect(desktopRelayTrigger()).toBeNull();
+  });
+
+  it('honors an explicit footer.items override on a phone', () => {
+    stubNavigatorPlatform(IPHONE);
+    workspace.capabilities = { features: ['client_mcp_over_ws'] };
+    renderSidebar({ items: ['localFiles', 'desktopRelay'] });
+    expect(localFilesTrigger()).not.toBeNull();
+    expect(desktopRelayTrigger()).not.toBeNull();
+  });
+
+  it('keeps the local-files trigger on a phone paired over plain http', () => {
+    stubNavigatorPlatform(ANDROID_CHROME);
+    vi.stubGlobal('isSecureContext', false);
+    workspace.capabilities = { features: ['client_mcp_over_ws'] };
+    connection.sessionId = 's1';
+    renderSidebar();
+    // The picker is [SecureContext]-only, so its absence here is the origin's
+    // doing; the entry must survive to carry the panel's HTTPS remedy.
+    expect(localFilesTrigger()).not.toBeNull();
+    expect(desktopRelayTrigger()).toBeNull();
+    expect(probeDesktopRelay).not.toHaveBeenCalled();
+  });
+
+  it('keeps local files but hides the relay on Android Chrome when showDirectoryPicker is available', () => {
+    stubNavigatorPlatform(ANDROID_CHROME);
+    (
+      window as unknown as { showDirectoryPicker?: unknown }
+    ).showDirectoryPicker = vi.fn();
+    workspace.capabilities = { features: ['client_mcp_over_ws'] };
+    renderSidebar();
+    expect(localFilesTrigger()).not.toBeNull();
+    expect(desktopRelayTrigger()).toBeNull();
+    expect(probeDesktopRelay).not.toHaveBeenCalled();
+  });
+});
+
+describe('footer helper module direction', () => {
+  it('keeps footerDefaults free of any back-edge to WebShellSidebar', () => {
+    const source = readFileSync(
+      resolve(__dirname, 'footerDefaults.ts'),
+      'utf8',
+    );
+    // Strip comments rather than scan line-anchored statements: a multi-line
+    // `import type {\n X,\n} from './WebShellSidebar'` puts the specifier on a
+    // line that does not start with `import`, so a per-line scan would miss the
+    // very form Prettier produces. Commented-out imports must still not count.
+    const code = source
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:])\/\/.*$/gm, '$1');
+    expect(code).toContain('resolveDefaultFooterItems');
+    expect(code).not.toContain('./WebShellSidebar');
+  });
 });

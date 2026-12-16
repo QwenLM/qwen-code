@@ -1,0 +1,658 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useId, type ReactNode } from 'react';
+import {
+  AlertTriangleIcon,
+  ArchiveIcon,
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  GitBranchIcon,
+  PowerOffIcon,
+  SquareIcon,
+  XIcon,
+} from 'lucide-react';
+import {
+  DaemonSessionProvider,
+  useConnection,
+  useSession,
+  useWorkspace,
+} from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonProductSessionContext } from '../../daemon/session/types';
+import { AssistantTurnSettlementObserver } from '../../assistant-turn-settlement';
+import { WebShellCustomizationProvider } from '../../customization';
+import { useI18n } from '../../i18n';
+import { McpAppVisibilityContext } from '../../mcpAppHostContext';
+import {
+  WEB_SHELL_HISTORY_PAGE_SIZE,
+  WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+} from '../../constants/sessions';
+import { workspaceLabelForCwd } from '../../utils/workspace';
+import { ChatPane } from '../ChatPane';
+import { ErrorBoundary } from '../ErrorBoundary';
+import { SessionPrBadge } from '../SessionPrBadge';
+import { openSessionContext } from '../overview/overview-model';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import {
+  canEmbedCardInSidePane,
+  type InboxQueueNavigation,
+} from './event-inbox-model';
+import {
+  formatEventDetailChip,
+  formatEventHeadline,
+} from './event-inbox-presentation';
+import type {
+  EventInboxSessionActionCapabilities,
+  EventInboxSessionMutation,
+} from './event-inbox-actions';
+import type {
+  EventInboxItem,
+  EventInboxSideSessionHost,
+} from './event-inbox-types';
+import styles from './EventInboxSidePane.module.css';
+
+export interface SidePaneLiveSessionReport {
+  sessionId: string;
+  workspaceCwd?: string;
+  isStandalone: boolean;
+}
+
+function SidePaneLiveReporter({
+  sessionId,
+  workspaceCwd,
+  isStandalone,
+  onReport,
+}: {
+  sessionId: string;
+  workspaceCwd?: string;
+  isStandalone: boolean;
+  onReport: (report: SidePaneLiveSessionReport | null) => void;
+}) {
+  const { connection } = useSession();
+  const live =
+    connection.status === 'connected' && connection.sessionId === sessionId;
+  useEffect(() => {
+    if (!live) return;
+    onReport({ sessionId, workspaceCwd, isStandalone });
+    return () => onReport(null);
+  }, [isStandalone, live, onReport, sessionId, workspaceCwd]);
+  return null;
+}
+
+function TerminalArchivedReporter({
+  sessionId,
+  onArchived,
+}: {
+  sessionId: string;
+  onArchived: (sessionId: string) => void;
+}) {
+  const { connection } = useSession();
+  const archived =
+    connection.sessionArchived === true &&
+    connection.status === 'disconnected' &&
+    connection.sessionId === undefined;
+  useEffect(() => {
+    if (!archived) return;
+    onArchived(sessionId);
+  }, [archived, onArchived, sessionId]);
+  return null;
+}
+
+export interface EventInboxSidePaneProps {
+  item: EventInboxItem;
+  isResolved: boolean;
+  resolvedReason?: 'auto_resolved' | 'acked';
+  narrow: boolean;
+  navigation: InboxQueueNavigation;
+  actionCapabilities: EventInboxSessionActionCapabilities;
+  actionBusy: boolean;
+  actionError: string | null;
+  sideSessionHost?: EventInboxSideSessionHost;
+  onSelectEventId: (eventId: string) => void;
+  onDoneAndNext: (item: EventInboxItem) => void;
+  onAck: (item: EventInboxItem) => void;
+  onSessionMutation: (
+    item: EventInboxItem,
+    mutation: EventInboxSessionMutation,
+  ) => void;
+  onOpenSessionFull: (
+    sessionId: string,
+    workspaceCwd?: string,
+    sessionContext?: DaemonProductSessionContext,
+  ) => void;
+  onOpenDaemonStatus?: () => void;
+  onClose: () => void;
+  onLiveSessionChange: (report: SidePaneLiveSessionReport | null) => void;
+  onTerminalArchived: (sessionId: string) => void;
+}
+
+export function EventInboxSidePane({
+  item,
+  isResolved,
+  resolvedReason,
+  narrow,
+  navigation,
+  actionCapabilities,
+  actionBusy,
+  actionError,
+  sideSessionHost,
+  onSelectEventId,
+  onDoneAndNext,
+  onAck,
+  onSessionMutation,
+  onOpenSessionFull,
+  onOpenDaemonStatus,
+  onClose,
+  onLiveSessionChange,
+  onTerminalArchived,
+}: EventInboxSidePaneProps) {
+  const { t } = useI18n();
+  const instanceId = useId();
+  const outerConnection = useConnection();
+  const workspace = useWorkspace();
+  const card = item.card;
+  const registeredWorkspaces =
+    outerConnection.capabilities?.workspaces ??
+    workspace.capabilities?.workspaces;
+  const multiWorkspace = (registeredWorkspaces?.length ?? 0) > 1;
+  const isStandalone = card?.sourceType === 'standalone';
+  const sessionContext = card ? openSessionContext(card) : undefined;
+  const providerWorkspaceCwd =
+    card && !isStandalone && multiWorkspace ? card.workspaceCwd : undefined;
+  const embedCheck = card ? canEmbedCardInSidePane(card) : undefined;
+  const headline = formatEventHeadline(item, t);
+  const detailChip = formatEventDetailChip(item, t);
+
+  const wsLabel =
+    card && !isStandalone && card.workspaceCwd
+      ? workspaceLabelForCwd(card.workspaceCwd, registeredWorkspaces)
+      : card && isStandalone
+        ? t('eventInbox.workspaceStandalone')
+        : undefined;
+
+  const contextToneClass = isResolved
+    ? styles.contextResolved
+    : item.severity === 'p0'
+      ? styles.contextP0
+      : item.severity === 'p1'
+        ? styles.contextP1
+        : styles.contextP2;
+
+  const renderEmbeddedBody = (): ReactNode => {
+    if (item.daemonIssue) {
+      return (
+        <div
+          className={styles.fallbackCard}
+          data-testid="event-inbox-daemon-issue-detail"
+        >
+          <div className={styles.fallbackTitle}>
+            <AlertTriangleIcon size={18} aria-hidden="true" />
+            <span>{t('eventInbox.side.daemonIssueTitle')}</span>
+          </div>
+          <div className={styles.metaRow}>
+            <Badge
+              variant={
+                item.daemonIssue.severity === 'error'
+                  ? 'destructive'
+                  : 'secondary'
+              }
+            >
+              {t('eventInbox.side.daemonIssueCode', {
+                code: item.daemonIssue.code,
+              })}
+            </Badge>
+            {item.daemonIssue.section ? (
+              <span>{item.daemonIssue.section}</span>
+            ) : null}
+          </div>
+          <p className={styles.fallbackMessage}>{item.daemonIssue.message}</p>
+          <div className={styles.fallbackActions}>
+            {onOpenDaemonStatus ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={onOpenDaemonStatus}
+                data-testid="event-inbox-open-daemon-status"
+              >
+                {t('eventInbox.side.openDaemonStatus')}
+              </Button>
+            ) : null}
+            {item.ackable && !isResolved ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onDoneAndNext(item)}
+              >
+                {t('eventInbox.side.doneAndNext')}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+
+    if (!card) return null;
+
+    if (embedCheck && !embedCheck.ok) {
+      return (
+        <div
+          className={styles.fallbackCard}
+          data-testid="event-inbox-fallback-detail"
+        >
+          <div className={styles.fallbackTitle}>
+            <AlertTriangleIcon size={18} aria-hidden="true" />
+            <span>{card.label}</span>
+          </div>
+          <p className={styles.fallbackMessage}>
+            {embedCheck.reason === 'liveVoice'
+              ? t('eventInbox.side.liveVoiceUnsupported')
+              : t('eventInbox.side.removedWorktreeUnsupported')}
+          </p>
+          <div className={styles.fallbackActions}>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() =>
+                onOpenSessionFull(
+                  card.sessionId,
+                  isStandalone ? undefined : card.workspaceCwd,
+                  sessionContext,
+                )
+              }
+              data-testid="event-inbox-fallback-open-full"
+            >
+              <ArrowUpRightIcon size={14} aria-hidden="true" />
+              {t('eventInbox.side.openFull')}
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
+    const providerKey = isStandalone
+      ? `standalone:${card.sessionId}`
+      : `${card.workspaceCwd}:${card.sessionId}`;
+
+    const chatTree = (
+      <ErrorBoundary
+        label={`event-inbox-side:${providerKey}`}
+        resetKeys={[providerKey]}
+        fallback={(error) => (
+          <div className={styles.fallbackCard} role="alert">
+            <div className={styles.fallbackTitle}>
+              <AlertTriangleIcon size={18} aria-hidden="true" />
+              <span>{t('eventInbox.side.paneError')}</span>
+            </div>
+            <p className={styles.fallbackMessage}>{error.message}</p>
+            <div className={styles.fallbackActions}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  onOpenSessionFull(
+                    card.sessionId,
+                    isStandalone ? undefined : card.workspaceCwd,
+                    sessionContext,
+                  )
+                }
+              >
+                {t('eventInbox.side.openFull')}
+              </Button>
+            </div>
+          </div>
+        )}
+      >
+        <DaemonSessionProvider
+          key={providerKey}
+          sessionId={card.sessionId}
+          workspaceCwd={providerWorkspaceCwd}
+          sessionContext={sessionContext}
+          clientId={`event-inbox:${instanceId}:${card.sessionId}`}
+          historyPageSize={
+            sideSessionHost?.historyPageSize ?? WEB_SHELL_HISTORY_PAGE_SIZE
+          }
+          subagentTranscriptMode="summary"
+          maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
+          suppressOwnUserEcho
+          autoConnect
+          restartEventStreamOnPrompt={sideSessionHost?.restartSseOnPrompt}
+        >
+          <SidePaneLiveReporter
+            sessionId={card.sessionId}
+            workspaceCwd={isStandalone ? undefined : card.workspaceCwd}
+            isStandalone={isStandalone}
+            onReport={onLiveSessionChange}
+          />
+          <TerminalArchivedReporter
+            sessionId={card.sessionId}
+            onArchived={onTerminalArchived}
+          />
+          {sideSessionHost?.onAssistantTurnSettled ? (
+            <AssistantTurnSettlementObserver
+              onAssistantTurnSettled={sideSessionHost.onAssistantTurnSettled}
+            />
+          ) : null}
+          <ChatPane
+            sessionId={card.sessionId}
+            title={card.label}
+            workspaceCwd={isStandalone ? undefined : card.workspaceCwd}
+            embedded
+            isActive
+            reportCatalogTurnCompletion={
+              card.sessionId !== outerConnection.sessionId ||
+              (isStandalone
+                ? outerConnection.sessionContext?.kind !== 'standalone'
+                : outerConnection.sessionContext?.kind === 'standalone' ||
+                  card.workspaceCwd !== outerConnection.workspaceCwd)
+            }
+            onOpenInChat={() =>
+              onOpenSessionFull(
+                card.sessionId,
+                isStandalone ? undefined : card.workspaceCwd,
+                sessionContext,
+              )
+            }
+            onError={sideSessionHost?.onError}
+            onImageIngestionNotice={sideSessionHost?.onImageIngestionNotice}
+            onSlashCommand={sideSessionHost?.onSlashCommand}
+            modelManagement={sideSessionHost?.modelManagement}
+            unavailableModels={sideSessionHost?.unavailableModels}
+            mountUnavailableModelTooltip={
+              sideSessionHost?.mountUnavailableModelTooltip
+            }
+            onOpenGoals={sideSessionHost?.onOpenGoals}
+            onRightPanelOpen={sideSessionHost?.onRightPanelOpen}
+            onOpenMonitor={sideSessionHost?.onOpenMonitor}
+            onPaneArtifactsChange={sideSessionHost?.onPaneArtifactsChange}
+            registerContextUsageControls={
+              sideSessionHost?.registerContextUsageControls
+            }
+            onBeforeContextCompress={sideSessionHost?.onBeforeContextCompress}
+            onOpenContextUsage={sideSessionHost?.onOpenContextUsage}
+            messageTurnOutputs={sideSessionHost?.messageTurnOutputs}
+            voiceUserRevision={sideSessionHost?.voiceUserRevision}
+            voiceWorkspaceRevisions={sideSessionHost?.voiceWorkspaceRevisions}
+            voiceWorkspaces={sideSessionHost?.voiceWorkspaces}
+            sessionWorkflowEnabled={sideSessionHost?.sessionWorkflowEnabled}
+            showResponseTokensPerSecond={
+              sideSessionHost?.showResponseTokensPerSecond
+            }
+            planControlVisible={sideSessionHost?.planControlVisible}
+          />
+        </DaemonSessionProvider>
+      </ErrorBoundary>
+    );
+
+    const withMcpVisibility = (
+      <McpAppVisibilityContext.Provider
+        value={sideSessionHost?.mcpAppsVisible ?? true}
+      >
+        {chatTree}
+      </McpAppVisibilityContext.Provider>
+    );
+
+    return sideSessionHost?.customization ? (
+      <WebShellCustomizationProvider value={sideSessionHost.customization}>
+        {withMcpVisibility}
+      </WebShellCustomizationProvider>
+    ) : (
+      withMcpVisibility
+    );
+  };
+
+  return (
+    <section
+      className={styles.pane}
+      aria-label={card ? card.label : headline}
+      data-testid="event-inbox-side-pane"
+      data-session-id={card?.sessionId}
+      data-event-id={item.id}
+    >
+      <header className={styles.header}>
+        <div className={styles.headerTop}>
+          {narrow ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onClose}
+              aria-label={t('eventInbox.side.backToInbox')}
+              data-testid="event-inbox-side-back"
+            >
+              <ArrowLeftIcon size={16} aria-hidden="true" />
+              <span>{t('eventInbox.side.backToInbox')}</span>
+            </Button>
+          ) : null}
+
+          <div className={styles.titleGroup}>
+            <div className={styles.titleRow}>
+              <span
+                className={styles.title}
+                data-testid="event-inbox-side-title"
+              >
+                {card ? card.label : headline}
+              </span>
+            </div>
+            {card ? (
+              <div className={styles.metaRow}>
+                {wsLabel ? (
+                  <span className={styles.metaPill}>{wsLabel}</span>
+                ) : null}
+                {card.gitBranch ? (
+                  <span className={styles.metaPill}>
+                    <GitBranchIcon size={12} aria-hidden="true" />
+                    <span>{card.gitBranch}</span>
+                  </span>
+                ) : null}
+                {card.prs && card.prs.length > 0 ? (
+                  <SessionPrBadge
+                    prs={card.prs}
+                    sessionId={card.sessionId}
+                    compact
+                  />
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          <div className={styles.headerActions}>
+            {navigation.total > 0 && navigation.index >= 0 ? (
+              <span
+                className={styles.queueCounter}
+                data-testid="event-inbox-queue-position"
+              >
+                {t('eventInbox.side.queuePosition', {
+                  current: navigation.index + 1,
+                  total: navigation.total,
+                })}
+              </span>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              disabled={!navigation.previousId}
+              aria-label={t('eventInbox.side.previous')}
+              title={`${t('eventInbox.side.previous')} (Alt+↑)`}
+              onClick={() => {
+                if (navigation.previousId) {
+                  onSelectEventId(navigation.previousId);
+                }
+              }}
+              data-testid="event-inbox-side-prev"
+            >
+              <ChevronUpIcon size={16} aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              disabled={!navigation.nextId}
+              aria-label={t('eventInbox.side.next')}
+              title={`${t('eventInbox.side.next')} (Alt+↓)`}
+              onClick={() => {
+                if (navigation.nextId) {
+                  onSelectEventId(navigation.nextId);
+                }
+              }}
+              data-testid="event-inbox-side-next"
+            >
+              <ChevronDownIcon size={16} aria-hidden="true" />
+            </Button>
+            {card ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('eventInbox.side.openFull')}
+                title={t('eventInbox.side.openFull')}
+                onClick={() =>
+                  onOpenSessionFull(
+                    card.sessionId,
+                    isStandalone ? undefined : card.workspaceCwd,
+                    sessionContext,
+                  )
+                }
+                data-testid="event-inbox-side-open-full"
+              >
+                <ArrowUpRightIcon size={16} aria-hidden="true" />
+              </Button>
+            ) : null}
+            {!narrow ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('eventInbox.side.close')}
+                title={`${t('eventInbox.side.close')} (Esc)`}
+                onClick={onClose}
+                data-testid="event-inbox-side-close"
+              >
+                <XIcon size={16} aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        <div
+          className={`${styles.contextBar} ${contextToneClass}`}
+          data-testid="event-inbox-side-context"
+        >
+          <div className={styles.contextLeft}>
+            <Badge
+              variant={
+                isResolved
+                  ? 'secondary'
+                  : item.severity === 'p0'
+                    ? 'destructive'
+                    : 'outline'
+              }
+            >
+              {isResolved
+                ? t(
+                    resolvedReason === 'acked'
+                      ? 'eventInbox.resolved.acked'
+                      : 'eventInbox.resolved.auto_resolved',
+                  )
+                : t(`eventInbox.severity.${item.severity}`)}
+            </Badge>
+            <span className={styles.contextHeadline}>
+              {isResolved ? t('eventInbox.side.eventResolvedBanner') : headline}
+            </span>
+            {detailChip && !isResolved ? (
+              <Badge variant="secondary">{detailChip}</Badge>
+            ) : null}
+          </div>
+
+          <div className={styles.contextOps}>
+            {item.ackable && !isResolved ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="default"
+                onClick={() => onDoneAndNext(item)}
+                title={t('eventInbox.side.doneAndNextHint')}
+                data-testid="event-inbox-done-and-next"
+              >
+                <CheckIcon size={12} aria-hidden="true" />
+                <span>{t('eventInbox.side.doneAndNext')}</span>
+              </Button>
+            ) : null}
+            {card && actionCapabilities.canStop ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={actionBusy}
+                onClick={() => onSessionMutation(item, 'cancel')}
+                data-testid="event-inbox-side-stop"
+              >
+                <SquareIcon size={11} aria-hidden="true" />
+                <span>{t('eventInbox.side.stop')}</span>
+              </Button>
+            ) : null}
+            {card && actionCapabilities.canRelease ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={actionBusy}
+                onClick={() => onSessionMutation(item, 'release')}
+                data-testid="event-inbox-side-release"
+              >
+                <PowerOffIcon size={12} aria-hidden="true" />
+                <span>{t('eventInbox.side.release')}</span>
+              </Button>
+            ) : null}
+            {card && actionCapabilities.canArchive ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={actionBusy}
+                onClick={() => onSessionMutation(item, 'archive')}
+                data-testid="event-inbox-side-archive"
+              >
+                <ArchiveIcon size={12} aria-hidden="true" />
+                <span>{t('eventInbox.side.archive')}</span>
+              </Button>
+            ) : null}
+            {item.ackable && !isResolved ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => onAck(item)}
+                title={t('eventInbox.side.ackHint')}
+                data-testid="event-inbox-side-ack"
+              >
+                <span>{t('eventInbox.side.ack')}</span>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {actionError ? (
+          <div
+            className={styles.actionError}
+            role="alert"
+            data-testid="event-inbox-side-error"
+          >
+            {actionError}
+          </div>
+        ) : null}
+      </header>
+
+      <div className={styles.body}>{renderEmbeddedBody()}</div>
+    </section>
+  );
+}

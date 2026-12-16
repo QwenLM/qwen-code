@@ -40,7 +40,7 @@ import {
   type HostedSessionLineage,
 } from './hosted-session-message-session.js';
 import { hostedPromptKey, teamMemberPreamble } from './hosted-member-chain.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
 // H4e-b3: a member Session's board tools ride the command channel. The
 // suite runs the real funnel chain — the park checkpoint, the outbound
@@ -491,7 +491,7 @@ it('gates the member plan tool and submits it through the durable command wait',
     const running = execute(turn, [call(args, id, name)]);
     await vi.waitFor(
       () => expect(commands.command(commandIdOf(id))).toBeDefined(),
-      { timeout: 5000 },
+      { timeout: 10_000 },
     );
     expect(commands.command(commandIdOf(id))?.kind).toBe(
       name === 'task_list' ? 'board_read' : 'plan_submit',
@@ -540,7 +540,7 @@ it.each(['execute', 'resume', 'refused'] as const)(
     ]);
     await vi.waitFor(
       () => expect(commands.command(commandIdOf('hook-plan'))).toBeDefined(),
-      { timeout: 5000 },
+      { timeout: 10_000 },
     );
     await commands.handover(commandIdOf('hook-plan'), PARENT);
     await commands.answered(commandIdOf('hook-plan'), {

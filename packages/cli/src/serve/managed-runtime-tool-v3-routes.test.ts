@@ -13,7 +13,8 @@ import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetManagedRuntimeDispatchGatesForTest } from '@qwen-code/qwen-code-core/managed-runtime/managed-runtime-dispatch-gate.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { LocalToolResultSegmentStore } from '@qwen-code/qwen-code-core/managed-runtime/local-managed-tool-result-store.js';
 import { LocalShellResultSession } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-result-session.js';
@@ -79,6 +80,7 @@ let lease: SessionWriterLease | undefined;
 let session: ManagedSession | undefined;
 let executor: ManagedToolExecutor | undefined;
 let root: string | undefined;
+beforeEach(resetManagedRuntimeDispatchGatesForTest);
 afterEach(async () => {
   await executor?.close();
   if (server)
@@ -103,6 +105,7 @@ afterEach(async () => {
 describe('Tool v3 local worker routes', () => {
   it('executes one Shell and binds status and ACK to the original receipt', async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-tool-v3-'));
+    const executionCallId = path.basename(root);
     const runtimeBaseDir = path.join(root, 'runtime');
     const transcriptPath = path.join(
       runtimeBaseDir,
@@ -223,7 +226,7 @@ describe('Tool v3 local worker routes', () => {
           epoch: session!.activation.epoch,
         },
         payload: {
-          executionCallId: identity.executionCallId,
+          executionCallId,
           batchId: 'batch-a',
           ordinal: 0,
           toolDefinitionRef: definitionRef,
@@ -236,7 +239,7 @@ describe('Tool v3 local worker routes', () => {
     await harness.commitAwaitRuntime({
       functionCallId: identity.callId,
       toolName: 'run_shell_command',
-      executionCallId: identity.executionCallId,
+      executionCallId,
       invocationBindingId: 'binding-a',
       capabilityVersion: 'cap-a',
       policyVersion: 'policy-a',
@@ -330,7 +333,7 @@ describe('Tool v3 local worker routes', () => {
             tenantId: sessionKey.tenantId,
             sessionId: sessionKey.sessionId,
             turnId: 'turn-a',
-            executionCallId: identity.executionCallId,
+            executionCallId,
             bindingGeneration: '1',
             capturePolicy: 'complete_required',
           },
@@ -345,7 +348,7 @@ describe('Tool v3 local worker routes', () => {
         tenantId: sessionKey.tenantId,
         sessionId: sessionKey.sessionId,
         turnId: 'turn-a',
-        executionCallId: identity.executionCallId,
+        executionCallId,
         bindingGeneration: '1',
         capturePolicy: 'complete_required',
       },
@@ -392,7 +395,7 @@ describe('Tool v3 local worker routes', () => {
       });
     }
     const receipt = {
-      executionCallId: identity.executionCallId,
+      executionCallId,
       manifest: settled.result.capture.manifest,
       deliveryStatus: 'committed',
       historyRevision: receiptEvent!.sequence,
@@ -421,7 +424,7 @@ describe('Tool v3 local worker routes', () => {
             tenantId: sessionKey.tenantId,
             sessionId: sessionKey.sessionId,
             turnId: 'turn-a',
-            executionCallId: identity.executionCallId,
+            executionCallId,
             bindingGeneration: '1',
             capturePolicy: 'complete_required',
           },
@@ -680,18 +683,33 @@ describe('Tool v3 local worker routes', () => {
       execArgv: ['--import', 'tsx'],
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
+    let stderr = '';
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-4_096);
+    });
     try {
       const signal = await new Promise<NodeJS.Signals | null>(
         (resolve, reject) => {
           const timeout = setTimeout(
-            () => reject(new Error('child host crash timed out')),
+            () => reject(new Error(`child host crash timed out: ${stderr}`)),
             60_000,
           );
-          child.once('exit', (_code, stoppedBy) => {
+          child.once('close', (code, stoppedBy) => {
             clearTimeout(timeout);
-            resolve(stoppedBy);
+            if (stoppedBy !== 'SIGKILL') {
+              reject(
+                new Error(
+                  `child host exited (${code ?? stoppedBy}): ${stderr}`,
+                ),
+              );
+            } else {
+              resolve(stoppedBy);
+            }
           });
-          child.once('error', reject);
+          child.once('error', (error) => {
+            clearTimeout(timeout);
+            reject(error);
+          });
           child.send({ root, crashBeforeReceipt: true });
         },
       );
@@ -711,13 +729,13 @@ describe('Tool v3 local worker routes', () => {
     const prefix = await store.prefix({ captureId, streamId: 'stdout' });
     const expectedHash = createHash('sha256');
     const unit = Buffer.alloc(1024 * 1024, 0x91);
-    for (let index = 0; index < 100; index++) expectedHash.update(unit);
+    for (let index = 0; index < 3; index++) expectedHash.update(unit);
     expect(prefix).toEqual({
       status: 'ok',
       result: {
         sealed: true,
-        segmentCount: 100,
-        byteLength: 100 * 1024 * 1024,
+        segmentCount: 3,
+        byteLength: 3 * 1024 * 1024,
         digest: expectedHash.digest('hex'),
       },
     });

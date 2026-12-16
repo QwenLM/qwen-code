@@ -73,7 +73,8 @@ Verified against `origin/main` at `38337f7257` (2026-10-30):
   output) answers `false`: the round goes on without the hint.
 - `runSnapshot` (the prepared, non-gate path), after `buildSnapshot`: when
   the snapshot's action is `fix` and its events hold at least one
-  `ci_failed` that is not a `startupFailure`, call `baseIsBehind`; when it
+  `ci_failed` that is not a `startupFailure` and not `exhausted` (a check
+  out of fix pushes, which is not fixed this round), call `baseIsBehind`; when it
   answers `true`, add `baseBehind: true` to the snapshot written to the
   snapshot file and to the one-line stdout summary.
 - `Snapshot` gains `baseBehind?: true`, documented as prepared-mode only:
@@ -108,7 +109,8 @@ Verified against `origin/main` at `38337f7257` (2026-10-30):
   pattern of `snapshot.gate.test.ts`): `baseIsBehind` over mocked `gh`
   (`behind`, `diverged`, `ahead`, `identical`, thrown error); the
   `runSnapshot` flag conditions (failed check present → compare asked;
-  no failures / only `startupFailure` / `lagging` → compare not asked).
+  no failures / only `startupFailure` / only `exhausted` / `lagging` →
+  compare not asked).
 - `SKILL.test.ts`: pins for the new sentences, following the existing
   flattened-text assertion style.
 
@@ -156,7 +158,7 @@ Verified against `origin/main` at `38337f7257` (2026-10-30):
   verification round). The round path has no read budget to exceed; the
   gate's 15 s budget is untouched.
 - A false positive adds one merge commit and consumes one of the watch's
-  `MAX_PUSHES` (10). Accepted: the merge is what a behind branch needs to
+  `MAX_PUSHES` (20). Accepted: the merge is what a behind branch needs to
   become mergeable anyway.
 - The merge commit moves the head, so every `synchronize`-triggered
   workflow re-runs — the same cost profile as any fix push.

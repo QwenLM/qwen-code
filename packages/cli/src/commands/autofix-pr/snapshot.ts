@@ -9,7 +9,9 @@
 //
 // Two modes share the reading and the trust rules:
 // - Prepared mode compares against the state file `prepare` wrote and never
-//   moves the cursor: only a later push, reply, re-run or sync does.
+//   moves the cursor: only a later push, reply, re-run or sync does. It
+//   records only which checks it saw fail and pass, for the budget of fix
+//   pushes per failing check.
 // - `--gate` is the probe behind a scheduled task's gate
 //   (docs/design/2026-10-21-scheduled-task-gate.md): it needs no worktree,
 //   keeps its own cursor of what it already reported, prints only the
@@ -17,6 +19,7 @@
 //   so the session is woken only for them.
 
 import type { CommandModule } from 'yargs';
+import { randomUUID } from 'node:crypto';
 import {
   lstatSync,
   mkdirSync,
@@ -26,20 +29,47 @@ import {
 } from 'node:fs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { dirname } from 'node:path';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
-  ensureAuthenticated,
+  ensureLocalAuth,
   gh,
   isOwnerRepo,
   resolveGhHost,
   setGhHost,
 } from '../review/lib/gh.js';
 import {
+  buildProbeFingerprint,
+  computeNextBackoff,
+  fetchGateProbe,
+  gateDeferredSig,
+  isProbeSettled,
+  isUnsupportedProbeFieldError,
+  shouldSkipForBackoff,
+  type GateProbeCommitStatus,
+  type GateProbeStateCount,
+} from './gate-probe.js';
+import {
+  computeCommentRevision,
+  DEFAULT_TRUSTED_BOT_REPORT_MARKERS,
+  isActionableTrustedBotReportComment,
+  isNewOrUpdatedComment,
+  isTrackedReportComment,
+  mergeGateCommentRevisions,
+} from './bot-report-comments.js';
+import { pruneNeedsHumanIfChanged } from './needs-human-dedup.js';
+import { loadWatchProfile } from './watch-profile.js';
+import {
   GATE_OUTPUT_BUDGET_BYTES,
   jsonBytes,
 } from '../review/lib/gate-budget.js';
 import { normalizeSegment } from '../review/lib/remote-match.js';
 import {
+  MAX_CHECK_FIX_PUSHES,
+  MAX_FAILING_CHECKS,
+  MAX_PUSHES,
   REPLY_MARKER,
   assertWatching,
   autofixPrPaths,
@@ -53,17 +83,19 @@ import {
   requireState,
   rerunFloors,
   sameRepository,
+  withWatchLock,
+  recordActivity,
   writeGateCursor,
+  writeState,
   type AutofixPrGateCursor,
   type AutofixPrState,
+  type FailingCheck,
+  type UnansweredHead,
 } from './state.js';
+import type { ActivityKind } from './activity.js';
 import { remoteRef } from './worktree.js';
-import {
-  assertNoFixInFlight,
-  fixInFlight,
-  freshAttempt,
-  readFixMarker,
-} from './fix.js';
+import { assertNoFixInFlight, freshAttempt, readFixMarker } from './fix.js';
+import { AutofixPrRefusal } from './refusal.js';
 
 const CHECK_CONTEXT_FIELDS = `nodes {
   __typename
@@ -74,14 +106,38 @@ const CHECK_CONTEXT_FIELDS = `nodes {
   ... on StatusContext { context state targetUrl createdAt }
 }`;
 
-// Suites are listed oldest first, and those a push created are the oldest
-// of a head: every review comment can add one after them.
-const CHECK_SUITE_FIELDS = `pageInfo { hasPreviousPage startCursor }
+const CHECK_SUITE_FIELDS_LEGACY = `pageInfo { hasPreviousPage startCursor }
 nodes {
   databaseId
   conclusion
   app { databaseId }
   workflowRun { databaseId url event workflow { databaseId name } }
+}`;
+
+// Suites are listed oldest first, and those a push created are the oldest
+// of a head: every review comment can add one after them.
+const CHECK_SUITE_FIELDS = `pageInfo { hasPreviousPage startCursor }
+nodes {
+  databaseId
+  status
+  conclusion
+  updatedAt
+  app { databaseId }
+  workflowRun { databaseId url event workflow { databaseId name } }
+}`;
+
+const REVIEW_THREAD_FIELDS_LEGACY = `pageInfo { hasNextPage endCursor }
+nodes {
+  id
+  isResolved
+  isOutdated
+  path
+  line
+  root: comments(first: 1) { nodes { databaseId } }
+  comments(last: 100) {
+    pageInfo { hasPreviousPage }
+    nodes { id databaseId author { __typename login } authorAssociation body url state replyTo { id } }
+  }
 }`;
 
 // `last: 100`: a thread's newest replies are the ones that can be new; the
@@ -96,11 +152,69 @@ nodes {
   root: comments(first: 1) { nodes { databaseId } }
   comments(last: 100) {
     pageInfo { hasPreviousPage }
+    totalCount
     nodes { id databaseId author { __typename login } authorAssociation body url state replyTo { id } }
   }
 }`;
 
 const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state
+      isDraft
+      title
+      url
+      updatedAt
+      headRefOid
+      mergeable
+      author { login }
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              state
+              contexts(first: 100) {
+                pageInfo { hasNextPage endCursor }
+                totalCount
+                checkRunCountsByState { state count }
+                statusContextCountsByState { state count }
+                ${CHECK_CONTEXT_FIELDS}
+              }
+            }
+            checkSuites(last: 100) {
+              totalCount
+              ${CHECK_SUITE_FIELDS}
+            }
+            status {
+              contexts { context state createdAt }
+            }
+          }
+        }
+      }
+      reviewThreads(first: 100) {
+        totalCount
+        ${REVIEW_THREAD_FIELDS}
+      }
+      reviews(last: 100) {
+        pageInfo { hasPreviousPage }
+        totalCount
+        nodes { id author { __typename login } authorAssociation state body url }
+      }
+      comments(last: 100) {
+        pageInfo { hasPreviousPage }
+        totalCount
+        nodes { id author { __typename login } authorAssociation body url updatedAt }
+      }
+    }
+  }
+}`;
+
+// Pre-probe schema fallback for older GHES instances that lack newer probe
+// metadata fields (`checkRunCountsByState`, `statusContextCountsByState`,
+// `totalCount`, `updatedAt`, `checkSuites.status`, `commit.status`).
+const PR_QUERY_LEGACY = `query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -122,13 +236,13 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
               }
             }
             checkSuites(last: 100) {
-              ${CHECK_SUITE_FIELDS}
+              ${CHECK_SUITE_FIELDS_LEGACY}
             }
           }
         }
       }
       reviewThreads(first: 100) {
-        ${REVIEW_THREAD_FIELDS}
+        ${REVIEW_THREAD_FIELDS_LEGACY}
       }
       reviews(last: 100) {
         pageInfo { hasPreviousPage }
@@ -142,6 +256,39 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
+// Lightweight PR read for `reply` when no live check validation is required:
+// omits `commits` (`statusCheckRollup` and `checkSuites`) and all check/suite
+// pagination while preserving comments, reviews, threads, state and mergeable.
+// Uses the legacy thread field set so older GHES hosts succeed on the first call.
+const PR_REPLY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state
+      isDraft
+      title
+      url
+      headRefOid
+      mergeable
+      author { login }
+      reviewThreads(first: 100) {
+        ${REVIEW_THREAD_FIELDS_LEGACY}
+      }
+      reviews(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes { id author { __typename login } authorAssociation state body url }
+      }
+      comments(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes { id author { __typename login } authorAssociation body url updatedAt }
+      }
+    }
+  }
+}`;
+const PR_REPLY_QUERY_LEGACY = PR_REPLY_QUERY.replace(' updatedAt', '');
+
+// Pagination past page 1 (>100 suites) never feeds Stage 1 fingerprinting, so
+// it stays on the legacy field set for full older-GHES compatibility.
 const SUITES_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $before: String!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -150,7 +297,7 @@ const SUITES_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!,
           commit {
             oid
             checkSuites(last: 100, before: $before) {
-              ${CHECK_SUITE_FIELDS}
+              ${CHECK_SUITE_FIELDS_LEGACY}
             }
           }
         }
@@ -184,12 +331,13 @@ const CHECKS_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!,
 }`;
 
 // Threads come oldest first, so a new one on a PR past 100 threads is on a
-// later page.
+// later page. Page 2+ never feeds Stage 1 fingerprinting, so it stays on the
+// legacy field set for full older-GHES compatibility.
 const THREADS_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $after) {
-        ${REVIEW_THREAD_FIELDS}
+        ${REVIEW_THREAD_FIELDS_LEGACY}
       }
     }
   }
@@ -210,6 +358,7 @@ export interface CommentNode {
   authorAssociation: string;
   body: string;
   url: string;
+  updatedAt?: string;
   state?: string;
   /** Thread comments: the comment this one answers, when it is a reply. */
   replyTo?: { id: string } | null;
@@ -245,13 +394,18 @@ type CheckContext =
     };
 
 interface CheckRollup {
+  state?: string;
   contexts: {
+    totalCount?: number;
+    checkRunCountsByState?: GateProbeStateCount[] | null;
+    statusContextCountsByState?: GateProbeStateCount[] | null;
     pageInfo: { hasNextPage: boolean; endCursor?: string | null };
     nodes: CheckContext[];
   };
 }
 
 interface CheckSuites {
+  totalCount?: number;
   pageInfo?: { hasPreviousPage: boolean; startCursor?: string | null };
   nodes: CheckSuite[];
 }
@@ -259,7 +413,9 @@ interface CheckSuites {
 /** A check suite: what is left of a workflow GitHub could not start. */
 interface CheckSuite {
   databaseId: number;
+  status?: string | null;
   conclusion: string | null;
+  updatedAt?: string | null;
   app?: { databaseId: number } | null;
   workflowRun: {
     databaseId: number;
@@ -270,6 +426,7 @@ interface CheckSuite {
 }
 
 interface ReviewThreads {
+  totalCount?: number;
   pageInfo: { hasNextPage: boolean; endCursor?: string | null };
   nodes: Array<{
     id: string;
@@ -280,6 +437,7 @@ interface ReviewThreads {
     root: { nodes: Array<{ databaseId: number }> };
     // `last: 100`: what is cut is the oldest replies.
     comments: {
+      totalCount?: number;
       pageInfo: { hasPreviousPage: boolean };
       nodes: CommentNode[];
     };
@@ -291,6 +449,7 @@ export interface PrData {
   isDraft: boolean;
   title?: string;
   url: string;
+  updatedAt?: string;
   headRefOid: string;
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   author?: { login: string } | null;
@@ -300,16 +459,19 @@ export interface PrData {
         oid: string;
         statusCheckRollup: CheckRollup | null;
         checkSuites?: CheckSuites;
+        status?: GateProbeCommitStatus | null;
       };
     }>;
   };
   reviewThreads: ReviewThreads;
   // `last: 100`: what is cut is the oldest entries.
   reviews: {
+    totalCount?: number;
     pageInfo: { hasPreviousPage: boolean };
     nodes: CommentNode[];
   };
   comments: {
+    totalCount?: number;
     pageInfo: { hasPreviousPage: boolean };
     nodes: CommentNode[];
   };
@@ -337,12 +499,20 @@ export type SnapshotEvent =
       check: string;
       url: string | null;
       runId: number | null;
+      /** Actions job id (`CheckRun.databaseId`), when the check is a GitHub
+       * Actions job: lets `ci-log --job-ids` fetch its log directly without
+       * paginating every job of the run. */
+      jobId?: number;
       /** Prepared mode only: the attempt's key, which `reply` records for a
        * failure handled without a push. */
       key?: string;
       /** GitHub could not start the workflow: no job ran, so there is no
        * log to fix from and nothing `gh run rerun --failed` re-runs. */
       startupFailure?: true;
+      /** Prepared mode only: the check failed again on the heads of
+       * `MAX_CHECK_FIX_PUSHES` of the watch's own pushes with no pass seen
+       * between, so it is not fixed again but left for a person. */
+      exhausted?: true;
     }
   | {
       type: 'review_thread';
@@ -354,7 +524,14 @@ export type SnapshotEvent =
       outdated: boolean;
       comments: CommentRef[];
     }
-  | ({ type: 'review'; state: string } & CommentRef)
+  | ({
+      type: 'review';
+      state: string;
+      /** Set when an `APPROVED` review carries a deferred checklist (such as
+       * `<!-- qwen-review-deferred -->`): surfaced for accounting while
+       * preserving the items' non-blocking deferred status. */
+      deferredOnly?: true;
+    } & CommentRef)
   | ({ type: 'issue_comment' } & CommentRef)
   | {
       type: 'untrusted_comment';
@@ -396,6 +573,8 @@ const TRUSTED_ASSOCIATIONS: Record<string, Trust> = {
 const FAILED_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE']);
 const FAILED_STATUSES = new Set(['FAILURE', 'ERROR']);
 const PENDING_STATUSES = new Set(['PENDING', 'EXPECTED']);
+/** What a check run ends in when it passed; a status passes on `SUCCESS`. */
+const PASSED_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL']);
 /** Comment bodies in gate output are cut to this many characters. */
 const GATE_BODY_CHARS = 1000;
 /** Reported comment ids the query no longer returns are bounded to this
@@ -411,10 +590,14 @@ export function classify(
   node: CommentNode,
   kind: 'review' | 'thread' | 'issue_comment',
   prAuthor: string,
+  trustedBotReportMarkers?: readonly string[],
 ): Trust | 'untrusted' | 'ignore' {
   if (!node.author) return 'untrusted';
   if (node.author.__typename === 'Bot') {
-    return kind === 'issue_comment' ? 'ignore' : 'bot';
+    return kind !== 'issue_comment' ||
+      isActionableTrustedBotReportComment(node.body, trustedBotReportMarkers)
+      ? 'bot'
+      : 'ignore';
   }
   const association = TRUSTED_ASSOCIATIONS[node.authorAssociation];
   if (association) return association;
@@ -603,16 +786,22 @@ export function checkEvents(
     if (ctx.__typename === 'CheckRun') {
       if (ctx.status !== 'COMPLETED') pending.push(ctx.name);
       else if (ctx.conclusion && FAILED_CONCLUSIONS.has(ctx.conclusion)) {
+        const runId = runIdFrom(
+          ctx.detailsUrl,
+          runsPrefix,
+          Boolean(ctx.checkSuite?.workflowRun),
+        );
         failed.push({
           event: {
             type: 'ci_failed',
             check: ctx.name,
             url: ctx.detailsUrl,
-            runId: runIdFrom(
-              ctx.detailsUrl,
-              runsPrefix,
-              Boolean(ctx.checkSuite?.workflowRun),
-            ),
+            runId,
+            ...(runId !== null &&
+            Number.isSafeInteger(ctx.databaseId) &&
+            ctx.databaseId > 0
+              ? { jobId: ctx.databaseId }
+              : {}),
           },
           attempt: checkRunAttempt(ctx, pr.headRefOid, rerun),
           identity: checkIdentity(ctx),
@@ -648,6 +837,334 @@ export function checkEvents(
       contexts.pageInfo.hasNextPage ||
       Boolean(commit.checkSuites?.pageInfo?.hasPreviousPage),
   };
+}
+
+/** What a commit's checks ended in, by check identity: `pending` for one
+ * still running; one that was cancelled or skipped, or is not listed, has
+ * no entry. `running`: a check of the commit has not ended, so one not
+ * listed yet may still come (a job that needs another, a status posted
+ * once CI ends). */
+export type CheckResults = ReadonlyMap<string, CheckResult> & {
+  readonly running?: boolean;
+};
+export type CheckResult = 'passed' | 'failed' | 'pending';
+
+/** Commits a read asks GitHub about for the fix budget, at most. */
+export const MAX_CHECK_LOOKUPS = 4;
+
+/** `floors`: by identity, the check run a re-run of the check on this
+ * commit must come after (`rerunFrom`); until GitHub lists a later one,
+ * the re-run is still to come. */
+function checkResults(
+  contexts: CheckContext[],
+  floors: ReadonlyMap<string, number> = new Map(),
+): Map<string, CheckResult> {
+  const results = new Map<string, CheckResult>();
+  for (const ctx of latestContexts(contexts)) {
+    const identity = checkIdentity(ctx);
+    const result = checkResult(ctx, floors.get(identity));
+    if (result) results.set(identity, result);
+  }
+  return results;
+}
+
+function checkResult(
+  ctx: CheckContext,
+  floor: number | undefined,
+): CheckResult | undefined {
+  if (ctx.__typename !== 'CheckRun') {
+    if (PENDING_STATUSES.has(ctx.state)) return 'pending';
+    if (FAILED_STATUSES.has(ctx.state)) return 'failed';
+    return ctx.state === 'SUCCESS' ? 'passed' : undefined;
+  }
+  if (
+    ctx.status !== 'COMPLETED' ||
+    (floor !== undefined && ctx.databaseId <= floor)
+  ) {
+    return 'pending';
+  }
+  if (FAILED_CONCLUSIONS.has(ctx.conclusion ?? '')) return 'failed';
+  return PASSED_CONCLUSIONS.has(ctx.conclusion ?? '') ? 'passed' : undefined;
+}
+
+/**
+ * The watch's red checks once a round has read `pr`: the budget of fix
+ * pushes per failing check (Section 10). A check is recorded on the first
+ * head a round sees it fail on, and every later push of the watch it fails
+ * on spends one of its pushes; a pass ends the record, and a head someone
+ * else pushed gives every check its pushes back. A rollup cut short (at
+ * the page limit, the time limit, or by the head moving while it was
+ * paged) may hold a later run of a check on the pages not read: it changes
+ * nothing.
+ *
+ * The gate wakes no round for a pass, so a round may never read one: the
+ * watch can push again (for a comment) before its fix's checks end, or a
+ * re-run can pass after the round moved on. When a recorded check fails on
+ * a later push of the watch, `resultsOn` therefore says what it ended in on
+ * the watch's pushes in between that the record has not counted — and, when
+ * a round re-ran it there, on the head it last failed on. A pass there ends
+ * the record as a pass a round reads would, so this failure is a first one
+ * again; a failure on a push in between spends one (a re-run that failed
+ * again on the last head spends nothing more). A head with no result
+ * spends nothing; one still running (a re-run GitHub has not listed yet
+ * included) or not answered — GitHub not replying, or past a read's
+ * lookups — is asked about again on the record's next push, at most
+ * MAX_PUSHES of them: a pass found there then leaves only the pushes
+ * counted since a round next saw the check fail, and a failure spends
+ * nothing.
+ * A return to a push of the watch older than the latest one the record
+ * counted spends nothing.
+ */
+export function trackFailingChecks(
+  pr: PrData,
+  state: AutofixPrState,
+  resultsOn: (sha: string) => CheckResults | null = () => null,
+): FailingCheck[] {
+  const records = state.failingChecks ?? [];
+  const commit = pr.commits.nodes[0]?.commit;
+  if (
+    pr.state !== 'OPEN' ||
+    !commit ||
+    commit.oid !== pr.headRefOid ||
+    commit.statusCheckRollup?.contexts.pageInfo.hasNextPage
+  ) {
+    return records;
+  }
+  const head = pr.headRefOid;
+  // Where a head stands among the watch's pushes, oldest first; -1 for one
+  // someone else pushed.
+  const pushOrder = (sha: string | undefined) =>
+    sha === undefined ? -1 : state.pushedShas.lastIndexOf(sha);
+  const at = pushOrder(head);
+  // A count starts from the latest push of the watch: a return to an older
+  // one is no new push.
+  const baseline = at >= 0 ? head : state.pushedShas.at(-1);
+  const now = checkResults(commit.statusCheckRollup?.contexts.nodes ?? []);
+  // `<identity>@<head>` of the checks a round re-ran on a head. Not the
+  // held ones: a re-run held for a run still going starts only on its own
+  // head, which the push this counts has left.
+  const reran = new Set(
+    (state.rerunChecks ?? []).map((entry) => entry.replace(/@\d+$/, '')),
+  );
+  const fresh = (identity: string, check: string): FailingCheck => ({
+    identity,
+    check,
+    head,
+    pushes: 0,
+    ...(baseline === undefined ? {} : { lastPush: baseline }),
+  });
+  // What a check ended in on a head, `pending` while GitHub may still
+  // answer: the run has not ended, the check is not listed while others
+  // there still run, or GitHub did not reply.
+  const resultOn = (sha: string, identity: string) => {
+    const on = resultsOn(sha);
+    if (on === null) return 'pending';
+    return on.get(identity) ?? (on.running ? 'pending' : undefined);
+  };
+  // A recorded check failing on a later push of the watch: what it ended
+  // in where no round read it — first on the head it last failed on when a
+  // round re-ran it there, the likeliest to have passed since, then on the
+  // watch's pushes in between, newest first. A pass on any of them ends
+  // the record, so the rest are not asked about.
+  const spends = (record: FailingCheck) =>
+    at >= 0 &&
+    now.get(record.identity) === 'failed' &&
+    at > pushOrder(record.lastPush);
+  const recent = (record: FailingCheck) => {
+    const asked = { passed: false, failed: 0, open: [] as string[] };
+    if (
+      record.head !== head &&
+      reran.has(`${record.identity}@${record.head}`)
+    ) {
+      const there = resultOn(record.head, record.identity);
+      if (there === 'passed') return { ...asked, passed: true };
+      // Failed again: that head is counted already.
+      if (there === 'pending') asked.open.push(record.head);
+    }
+    const open: string[] = [];
+    for (const sha of state.pushedShas
+      .slice(pushOrder(record.lastPush) + 1, at)
+      .reverse()) {
+      const there = resultOn(sha, record.identity);
+      if (there === 'passed') return { ...asked, passed: true };
+      if (there === 'failed') asked.failed += 1;
+      else if (there === 'pending') open.unshift(sha);
+    }
+    asked.open.push(...open);
+    return asked;
+  };
+  // Every record's recent heads are asked about first, so heads asked about
+  // again do not take the reads a push in between needs.
+  const asked = new Map(
+    records.filter(spends).map((record) => [record.identity, recent(record)]),
+  );
+  const spend = (record: FailingCheck, check: string): FailingCheck => {
+    const { passed, failed, open } = asked.get(record.identity)!;
+    if (passed) return fresh(record.identity, check);
+    // What earlier reads got no result for, newest first.
+    const earlier: UnansweredHead[] = [];
+    let since = 0;
+    for (const entry of [...(record.unanswered ?? [])].reverse()) {
+      const there = resultOn(entry.sha, record.identity);
+      if (there === 'passed') {
+        since = entry.pushes;
+        break;
+      }
+      if (there === 'pending') earlier.unshift(entry);
+    }
+    const pushes = Math.max(record.pushes - since, 0) + failed + 1;
+    // Asked again on the next push; a watch has no more pushes than this.
+    const unanswered = [
+      ...earlier.map((entry) => ({
+        sha: entry.sha,
+        pushes: Math.max(entry.pushes - since, 0),
+      })),
+      ...open.map((sha) => ({ sha, pushes })),
+    ].slice(-MAX_PUSHES);
+    return {
+      identity: record.identity,
+      check,
+      head,
+      pushes,
+      lastPush: head,
+      ...(unanswered.length ? { unanswered } : {}),
+    };
+  };
+  const names = new Map<string, string>();
+  for (const ctx of latestContexts(
+    commit.statusCheckRollup?.contexts.nodes ?? [],
+  )) {
+    names.set(
+      checkIdentity(ctx),
+      ctx.__typename === 'CheckRun' ? ctx.name : ctx.context,
+    );
+  }
+  const kept: FailingCheck[] = [];
+  const updated: FailingCheck[] = [];
+  const seen = new Set<string>();
+  for (const record of records) {
+    seen.add(record.identity);
+    const result = now.get(record.identity);
+    if (result === 'passed') continue;
+    let next: FailingCheck;
+    if (at < 0) {
+      // Someone else pushed: whatever it holds, the check is theirs again.
+      next =
+        result === 'failed'
+          ? fresh(record.identity, names.get(record.identity)!)
+          : {
+              identity: record.identity,
+              check: record.check,
+              head: record.head,
+              pushes: 0,
+              ...(baseline === undefined ? {} : { lastPush: baseline }),
+            };
+    } else if (spends(record)) {
+      next = spend(record, names.get(record.identity)!);
+    } else if (result === 'failed') {
+      // A round sees it fail here: a head it had no result for has one.
+      const { unanswered, ...rest } = record;
+      const left = unanswered?.filter((entry) => entry.sha !== head) ?? [];
+      next = {
+        ...rest,
+        check: names.get(record.identity)!,
+        head,
+        ...(left.length ? { unanswered: left } : {}),
+      };
+    } else {
+      kept.push(record);
+      continue;
+    }
+    // The ones a read changed go last, so the cap drops the stalest.
+    if (JSON.stringify(next) === JSON.stringify(record)) kept.push(record);
+    else updated.push(next);
+  }
+  for (const [identity, result] of now) {
+    if (result === 'failed' && !seen.has(identity)) {
+      updated.push(fresh(identity, names.get(identity)!));
+    }
+  }
+  return [...kept, ...updated].slice(-MAX_FAILING_CHECKS);
+}
+
+const COMMIT_CHECKS_QUERY = `query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        statusCheckRollup {
+          contexts(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            ${CHECK_CONTEXT_FIELDS}
+          }
+        }
+      }
+    }
+  }
+}`;
+
+/**
+ * What the checks of one commit of the PR's repository ended in, paged as
+ * the PR's own checks are; null when GitHub does not answer, which the
+ * budget takes for no result.
+ */
+export function commitCheckResults(
+  target: Pick<PrTarget, 'owner' | 'repo'>,
+  sha: string,
+  floors?: ReadonlyMap<string, number>,
+): CheckResults | null {
+  const contexts: CheckContext[] = [];
+  let after: string | null = null;
+  // A rollup cut at the page limit may hold a later run of a check on the
+  // pages not read: no answer, rather than a wrong one.
+  let cut = true;
+  try {
+    for (let page = 0; page < MAX_CHECK_PAGES; page += 1) {
+      const data = JSON.parse(
+        gh(
+          'api',
+          'graphql',
+          '-f',
+          `query=${COMMIT_CHECKS_QUERY}`,
+          '-f',
+          `owner=${target.owner}`,
+          '-f',
+          `name=${target.repo}`,
+          '-f',
+          `oid=${sha}`,
+          ...(after === null ? [] : ['-f', `after=${after}`]),
+        ),
+      ) as {
+        data?: {
+          repository?: {
+            object?: {
+              statusCheckRollup?: {
+                contexts: {
+                  pageInfo: { hasNextPage: boolean; endCursor?: string | null };
+                  nodes: CheckContext[];
+                };
+              } | null;
+            } | null;
+          } | null;
+        };
+      };
+      const rollup = data.data?.repository?.object?.statusCheckRollup;
+      if (rollup) contexts.push(...rollup.contexts.nodes);
+      after = rollup?.contexts.pageInfo.hasNextPage
+        ? (rollup.contexts.pageInfo.endCursor ?? null)
+        : null;
+      if (after === null) {
+        cut = Boolean(rollup?.contexts.pageInfo.hasNextPage);
+        break;
+      }
+    }
+  } catch {
+    return null;
+  }
+  if (cut) return null;
+  const results = checkResults(contexts, floors);
+  return Object.assign(results, {
+    running: [...results.values()].includes('pending'),
+  });
 }
 
 /**
@@ -816,6 +1333,94 @@ function startupFailures(suites: CheckSuite[]): FailedCheck[] {
   return failed;
 }
 
+interface MdastNode {
+  type: string;
+  value?: string;
+  checked?: boolean | null;
+  children?: MdastNode[];
+}
+
+const approvalMarkdownParser = unified().use(remarkParse).use(remarkGfm);
+
+function mdastHasNonWhitespaceText(node: MdastNode): boolean {
+  if (node.type === 'text' || node.type === 'inlineCode') {
+    return /\S/.test(node.value ?? '');
+  }
+  return Array.isArray(node.children)
+    ? node.children.some(mdastHasNonWhitespaceText)
+    : false;
+}
+
+function mdastPlainText(node: MdastNode): string {
+  if (node.type === 'text' || node.type === 'inlineCode') {
+    return node.value ?? '';
+  }
+  return Array.isArray(node.children)
+    ? node.children.map(mdastPlainText).join('')
+    : '';
+}
+
+function mdastHasDeferredMarker(node: MdastNode): boolean {
+  if (
+    node.type === 'code' ||
+    node.type === 'inlineCode' ||
+    node.type === 'blockquote'
+  ) {
+    return false;
+  }
+  if (
+    node.type === 'html' &&
+    /<!--\s*qwen-review-deferred\s*-->/i.test(node.value ?? '')
+  ) {
+    return true;
+  }
+  return Array.isArray(node.children)
+    ? node.children.some(mdastHasDeferredMarker)
+    : false;
+}
+
+function mdastListHasUncheckedTask(list: MdastNode): boolean {
+  for (const item of list.children ?? []) {
+    if (item.type !== 'listItem') continue;
+    if (item.checked === false && mdastHasNonWhitespaceText(item)) return true;
+    for (const child of item.children ?? []) {
+      if (child.type === 'list' && mdastListHasUncheckedTask(child)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether an `APPROVED` review body carries a deferred checklist that should
+ * be surfaced for accounting, decided from its CommonMark + GFM AST so
+ * indented code blocks, over-long closing fences, inline code spans, and
+ * quoted blockquotes are handled accurately while plain approvals stay quiet.
+ */
+export function approvalHasDeferredChecklist(body: string): boolean {
+  if (!body.trim()) return false;
+  const root = approvalMarkdownParser.parse(body) as unknown as MdastNode;
+  const children = root.children ?? [];
+  for (let i = 0; i < children.length; i += 1) {
+    const node = children[i]!;
+    if (node.type === 'code' || node.type === 'blockquote') continue;
+    if (mdastHasDeferredMarker(node)) return true;
+    if (node.type === 'list' && mdastListHasUncheckedTask(node)) return true;
+    if (
+      (node.type === 'heading' || node.type === 'paragraph') &&
+      /^\s*deferred\b/i.test(mdastPlainText(node)) &&
+      children[i + 1]?.type === 'list' &&
+      (children[i + 1]!.children ?? []).some(
+        (item) => item.type === 'listItem' && mdastHasNonWhitespaceText(item),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Review threads, reviews and conversation comments that `isNew` admits,
  * classified by trust. `ids` lists every admitted comment, trusted or not,
@@ -824,10 +1429,12 @@ function startupFailures(suites: CheckSuite[]): FailedCheck[] {
 function commentEvents(
   pr: PrData,
   prAuthor: string,
-  isNew: (node: CommentNode) => boolean,
+  isNew: (node: CommentNode, isTrackedReport?: boolean) => boolean,
+  trustedBotReportMarkers?: readonly string[],
 ): {
   events: SnapshotEvent[];
   ids: string[];
+  reportRevisions: Map<string, string>;
   /** Bot replies, which are never requests: the gate keeps them as seen. */
   skipped: string[];
   truncated: string[];
@@ -847,6 +1454,7 @@ function commentEvents(
   });
   const events: SnapshotEvent[] = [];
   const ids: string[] = [];
+  const reportRevisions = new Map<string, string>();
   const skipped: string[] = [];
   const truncated: string[] = [];
 
@@ -897,14 +1505,14 @@ function commentEvents(
 
   // A review's inline comments arrive through its threads; only a review
   // with a body of its own says something the threads do not. A dismissed
-  // review was withdrawn, and an approval's body ("LGTM") accepts the PR:
-  // neither asks for anything.
+  // review was withdrawn, and a plain approval ("LGTM") accepts the PR
+  // without asking for anything — except an approval carrying a deferred
+  // checklist, which is surfaced for accounting with `deferredOnly: true`.
   for (const node of pr.reviews.nodes) {
-    if (
-      node.state === 'PENDING' ||
-      node.state === 'DISMISSED' ||
-      node.state === 'APPROVED'
-    ) {
+    if (node.state === 'PENDING' || node.state === 'DISMISSED') {
+      continue;
+    }
+    if (node.state === 'APPROVED' && !approvalHasDeferredChecklist(node.body)) {
       continue;
     }
     if (!node.body.trim() || !isNew(node)) continue;
@@ -913,22 +1521,41 @@ function commentEvents(
     ids.push(node.id);
     if (trust === 'untrusted') events.push(untrusted(node));
     else
-      events.push({ type: 'review', state: node.state!, ...ref(node, trust) });
+      events.push({
+        type: 'review',
+        state: node.state!,
+        ...(node.state === 'APPROVED' ? { deferredOnly: true as const } : {}),
+        ...ref(node, trust),
+      });
   }
 
   for (const node of pr.comments.nodes) {
-    if (!isNew(node)) continue;
-    const trust = classify(node, 'issue_comment', prAuthor);
+    const trust = classify(
+      node,
+      'issue_comment',
+      prAuthor,
+      trustedBotReportMarkers,
+    );
     if (trust === 'ignore') continue;
+    const tracked = isTrackedReportComment(
+      node.body,
+      trust,
+      trustedBotReportMarkers,
+    );
+    if (!isNew(node, tracked)) continue;
     ids.push(node.id);
-    if (trust === 'untrusted') events.push(untrusted(node));
-    else events.push({ type: 'issue_comment', ...ref(node, trust) });
+    if (tracked) reportRevisions.set(node.id, computeCommentRevision(node));
+    events.push(
+      trust === 'untrusted'
+        ? untrusted(node)
+        : { type: 'issue_comment', ...ref(node, trust) },
+    );
   }
 
   if (pr.reviewThreads.pageInfo.hasNextPage) truncated.push('reviewThreads');
   if (pr.reviews.pageInfo.hasPreviousPage) truncated.push('reviews');
   if (pr.comments.pageInfo.hasPreviousPage) truncated.push('comments');
-  return { events, ids, skipped, truncated };
+  return { events, ids, reportRevisions, skipped, truncated };
 }
 
 /** The id of every comment, review and thread comment the query returned. */
@@ -958,7 +1585,11 @@ function isActionable(event: SnapshotEvent): boolean {
  */
 export function isOwnReply(node: CommentNode, viewer: string): boolean {
   return (
-    node.author?.login === viewer && node.body.trimEnd().endsWith(REPLY_MARKER)
+    // `stateDefect` does not require `viewer`, so an absent one must read as
+    // "not own" rather than throw here.
+    node.author?.login?.toLowerCase() ===
+      (typeof viewer === 'string' ? viewer : '').toLowerCase() &&
+    node.body.trimEnd().endsWith(REPLY_MARKER)
   );
 }
 
@@ -975,10 +1606,12 @@ export function buildSnapshot(
   pr: PrData,
   state: AutofixPrState,
   branchHead?: string | null,
+  trustedBotReportMarkers: readonly string[] = DEFAULT_TRUSTED_BOT_REPORT_MARKERS,
 ): Snapshot {
   const seen = new Set([...state.handledCommentIds, ...state.postedCommentIds]);
-  const isNew = (node: CommentNode) =>
-    !seen.has(node.id) && !isOwnReply(node, state.viewer);
+  const isNew = (node: CommentNode, isTrackedReport = false) =>
+    !isOwnReply(node, state.viewer) &&
+    isNewOrUpdatedComment(node, seen, isTrackedReport, state.commentRevisions);
 
   const known = state.lastKnownHeadSha;
   const lagging =
@@ -1030,11 +1663,25 @@ export function buildSnapshot(
   // A run the round could not re-run yet is offered again once it ended.
   const deferredRuns = new Set(state.deferredRuns ?? []);
   const held = new Set(state.heldChecks ?? []);
+  // A check the watch's last pushes did not turn green is offered once
+  // more per head, to be answered as a person's, not fixed again.
+  const exhausted = new Set(
+    (state.failingChecks ?? [])
+      .filter((record) => record.pushes >= MAX_CHECK_FIX_PUSHES)
+      .map((record) => record.identity),
+  );
   for (const failure of checks.failed) {
     if (heldByDeferral(failure, pr.headRefOid, deferredRuns, held)) continue;
     const { event, attempt } = failure;
     const key = checkAttemptKey(event.check, pr.headRefOid, attempt);
-    if (!handledChecks.has(key)) events.push({ ...event, key });
+    if (handledChecks.has(key)) continue;
+    events.push({
+      ...event,
+      key,
+      ...(exhausted.has(failure.identity) && !event.startupFailure
+        ? { exhausted: true as const }
+        : {}),
+    });
   }
   if (checks.pending.length > 0) {
     events.push({ type: 'ci_pending', checks: checks.pending });
@@ -1043,7 +1690,12 @@ export function buildSnapshot(
 
   // The author GitHub names now, as the gate asks: a login can change
   // hands after a rename.
-  const comments = commentEvents(pr, pr.author?.login ?? state.prAuthor, isNew);
+  const comments = commentEvents(
+    pr,
+    pr.author?.login ?? state.prAuthor,
+    isNew,
+    trustedBotReportMarkers,
+  );
   events.push(...comments.events);
   truncated.push(...comments.truncated);
 
@@ -1105,6 +1757,10 @@ export interface GateWatch {
   /** Runs a round wanted re-run while they were still in progress: their
    * failures are reported once more when the run has ended. */
   deferredRuns?: number[];
+  /** Revision watermarks of trusted bot reports already handled by the watch. */
+  commentRevisions?: Record<string, string>;
+  /** Extra user-configured trusted bot report markers. */
+  trustedBotReportMarkers?: readonly string[];
 }
 
 /**
@@ -1286,12 +1942,21 @@ export function buildGateSnapshot(
     ...next.reportedCommentIds,
     ...watch.seenCommentIds,
   ]);
+  const trustedMarkers =
+    watch.trustedBotReportMarkers ?? DEFAULT_TRUSTED_BOT_REPORT_MARKERS;
   // The viewer's own comments count as the round counts them (Section 8):
   // the viewer is often the PR author, answering a "Needs a human decision"
   // or asking for more; only the tool's own replies are left out.
-  const isNew = (node: CommentNode) =>
-    !reportedComments.has(node.id) && !isOwnReply(node, cursor.viewer);
-  const comments = commentEvents(pr, cursor.prAuthor, isNew);
+  const isNew = (node: CommentNode, tracked = false) =>
+    !isOwnReply(node, cursor.viewer) &&
+    isNewOrUpdatedComment(
+      node,
+      reportedComments,
+      tracked,
+      next.commentRevisions,
+      watch.commentRevisions,
+    );
+  const comments = commentEvents(pr, cursor.prAuthor, isNew, trustedMarkers);
   candidates.push(...comments.events.map(withShortBodies));
   truncated.push(...comments.truncated);
 
@@ -1335,16 +2000,25 @@ export function buildGateSnapshot(
   const adopted = new Set(
     watch.seenCommentIds.filter((id) => onPage.has(id) && !known.has(id)),
   );
-  const printed = new Set(printedIds);
   next.reportedCommentIds = [
-    ...gone.slice(-MAX_OFF_PAGE_COMMENT_IDS),
-    ...kept,
-    ...adopted,
-    ...printedIds,
-    ...comments.skipped.filter(
-      (id) => !known.has(id) && !adopted.has(id) && !printed.has(id),
-    ),
+    ...new Set([
+      ...gone.slice(-MAX_OFF_PAGE_COMMENT_IDS),
+      ...kept,
+      ...adopted,
+      ...printedIds,
+      ...comments.skipped,
+    ]),
   ];
+  const nextRevisions = mergeGateCommentRevisions({
+    cursorRevisions: next.commentRevisions,
+    watchRevisions: watch.commentRevisions,
+    liveComments: pr.comments.nodes,
+    printedIds,
+    reportRevisions: comments.reportRevisions,
+    onPageIds: onPage,
+  });
+  next.commentRevisions = nextRevisions;
+  if (!nextRevisions) delete next.commentRevisions;
 
   // A cut that hides what a later poll will not see is a transition itself:
   // reported when it appears, quiet while it lasts. Only connections read
@@ -1516,6 +2190,10 @@ export interface ReplyCheck {
   /** Where the answers are kept: one never changes, so each comment is
    * asked about once. */
   cachePath: string;
+  /** The absolute time this check must stop asking. A composite helper
+   * shares one call with other stages, so it caps this one by what the call
+   * has left instead of by a budget sized for a call of its own. */
+  deadlineMs?: number;
 }
 
 function readReplyCache(path: string): Record<string, string | null> {
@@ -1561,9 +2239,10 @@ function markOrphanReplies(
       NO_FOLLOW,
     );
   };
-  const deadline = check.strict
-    ? Date.now() + ROUND_REPLY_CHECK_BUDGET_MS
-    : gateDeadline;
+  const deadline = Math.min(
+    check.deadlineMs ?? Infinity,
+    check.strict ? Date.now() + ROUND_REPLY_CHECK_BUDGET_MS : gateDeadline,
+  );
   let asked = 0;
   let failed = false;
   for (const thread of pr.reviewThreads.nodes) {
@@ -1583,7 +2262,8 @@ function markOrphanReplies(
       first.id in cache ? cache[first.id] : undefined;
     if (parent === undefined) {
       if (check.strict && Date.now() > deadline) {
-        throw new Error(
+        throw new AutofixPrRefusal(
+          'partial',
           `asked GitHub about ${asked} bot comments on PR #${target.prNumber} and kept the answers; run snapshot again to go on`,
         );
       }
@@ -1621,32 +2301,107 @@ function markOrphanReplies(
   }
 }
 
+export interface FetchPrDataOptions {
+  /** Include `commits` (`statusCheckRollup` and `checkSuites`) and their
+   * pagination. Defaults to true; `reply` sets false when no live check
+   * validation is needed. */
+  includeChecks?: boolean;
+  /** Skip newer probe metadata fields up front (set after a host rejected
+   * them so older GHES instances incur zero rejected calls). */
+  legacySchema?: boolean;
+}
+
+type PrQueryPayload = {
+  errors?: Array<{ message?: string }>;
+  data?: {
+    viewer?: { login: string };
+    repository?: { pullRequest?: PrData | null } | null;
+  };
+};
+
+function hasUnsupportedFieldGraphQlErrors(payload: PrQueryPayload): boolean {
+  return (
+    Array.isArray(payload.errors) &&
+    payload.errors.length > 0 &&
+    payload.errors.some((entry) =>
+      isUnsupportedProbeFieldError(new Error(entry.message ?? '')),
+    )
+  );
+}
+
 export function fetchPrData(
   target: PrTarget,
   replyCheck?: ReplyCheck,
   deadline = Number.POSITIVE_INFINITY,
+  options?: FetchPrDataOptions,
 ): {
   pr: PrData;
   viewer: string;
   partial?: 'checks' | 'suites' | 'threads';
+  page1Probeable?: boolean;
+  hasUnknownReplies?: boolean;
+  usedLegacySchema?: boolean;
 } {
-  const data = graphql(PR_QUERY, target, []) as {
-    data: {
-      viewer: { login: string };
-      repository: { pullRequest: PrData | null } | null;
-    };
-  };
-  const pr = data.data.repository?.pullRequest;
+  const includeChecks = options?.includeChecks !== false;
+  let legacySchema = options?.legacySchema === true;
+  const primaryQuery = includeChecks
+    ? legacySchema
+      ? PR_QUERY_LEGACY
+      : PR_QUERY
+    : legacySchema
+      ? PR_REPLY_QUERY_LEGACY
+      : PR_REPLY_QUERY;
+  const fallbackQuery = includeChecks ? PR_QUERY_LEGACY : PR_REPLY_QUERY_LEGACY;
+  let data: PrQueryPayload;
+  try {
+    data = graphql(primaryQuery, target, []) as PrQueryPayload;
+    if (
+      !legacySchema &&
+      !data.data?.repository?.pullRequest &&
+      hasUnsupportedFieldGraphQlErrors(data)
+    ) {
+      legacySchema = true;
+      data = graphql(fallbackQuery, target, []) as PrQueryPayload;
+    }
+  } catch (err) {
+    if (legacySchema || !isUnsupportedProbeFieldError(err)) {
+      throw err;
+    }
+    legacySchema = true;
+    data = graphql(fallbackQuery, target, []) as PrQueryPayload;
+  }
+  const pr = data.data?.repository?.pullRequest;
   if (!pr) {
     throw new Error(
       `PR #${target.prNumber} not found in ${target.owner}/${target.repo}`,
     );
   }
+  const viewer = data.data?.viewer?.login ?? '';
+  if (!includeChecks) {
+    pr.commits ??= { nodes: [] };
+  }
+  // Capture page-1 overflow before pagination mutates `pageInfo`: if threads
+  // or checkSuites overflow page 1 (>100), Stage 1's single-page probe cannot
+  // observe later pages safely.
+  let page1Probeable =
+    includeChecks &&
+    !legacySchema &&
+    (pr.state !== 'OPEN' ||
+      (pr.reviewThreads.pageInfo.hasNextPage !== true &&
+        pr.commits.nodes[0]?.commit.checkSuites?.pageInfo?.hasPreviousPage !==
+          true));
   // A merged or closed PR is a stop, which needs nothing past the first
   // page: on a busy head the paging took most of a gate's time, on every
   // fire after the stop as well.
-  if (pr.state !== 'OPEN') return { pr, viewer: data.data.viewer.login };
-  const head = pr.commits.nodes[0]?.commit;
+  if (pr.state !== 'OPEN') {
+    return {
+      pr,
+      viewer,
+      page1Probeable,
+      ...(legacySchema ? { usedLegacySchema: true } : {}),
+    };
+  }
+  const head = includeChecks ? pr.commits.nodes[0]?.commit : undefined;
   const rollup = head?.statusCheckRollup;
   // Each loop's page count tells a page cap, which every run meets alike,
   // from the time running out.
@@ -1682,7 +2437,10 @@ export function fetchPrData(
     ).data.repository?.pullRequest?.commits.nodes[0]?.commit;
     // The head moved between the two calls: what is left stays `truncated`
     // and the next run reads the new head whole.
-    if (!more?.statusCheckRollup || more.oid !== head!.oid) break;
+    if (!more?.statusCheckRollup || more.oid !== head!.oid) {
+      page1Probeable = false;
+      break;
+    }
     rollup.contexts.nodes.push(...more.statusCheckRollup.contexts.nodes);
     rollup.contexts.pageInfo = more.statusCheckRollup.contexts.pageInfo;
   }
@@ -1714,7 +2472,10 @@ export function fetchPrData(
         };
       }
     ).data.repository?.pullRequest?.commits.nodes[0]?.commit;
-    if (!more?.checkSuites || more.oid !== head!.oid) break;
+    if (!more?.checkSuites || more.oid !== head!.oid) {
+      page1Probeable = false;
+      break;
+    }
     suites.nodes.unshift(...more.checkSuites.nodes);
     suites.pageInfo = more.checkSuites.pageInfo;
   }
@@ -1771,10 +2532,16 @@ export function fetchPrData(
       Math.min(deadline, Date.now() + GATE_READ_BUDGET_MS),
     );
   }
+  const hasUnknownReplies = pr.reviewThreads.nodes.some(
+    (thread) => thread.comments.nodes[0]?.replyUnknown === true,
+  );
   return {
     pr,
-    viewer: data.data.viewer.login,
+    viewer,
     ...(partial ? { partial } : {}),
+    page1Probeable,
+    hasUnknownReplies,
+    ...(legacySchema ? { usedLegacySchema: true } : {}),
   };
 }
 
@@ -1789,6 +2556,9 @@ export interface SnapshotArgs {
   /** The task, as `schedule` minted it: with `--gate`, the task whose gate
    * this is; without, the task that woke the round. */
   task?: string;
+  /** The absolute time this snapshot must finish by, when a composite
+   * helper shares one call with other stages. */
+  deadlineMs?: number;
 }
 
 /** Creates or touches `path`; a link is not followed. */
@@ -1903,6 +2673,9 @@ function runGate(args: SnapshotArgs): void {
           deferredRuns: state.deferredRuns ?? [],
           rerunChecks: state.rerunChecks ?? [],
           heldChecks: state.heldChecks ?? [],
+          ...(state.commentRevisions
+            ? { commentRevisions: state.commentRevisions }
+            : {}),
         }
       : { knownHeads: [], seenCommentIds: [] };
 
@@ -1925,21 +2698,130 @@ function runGate(args: SnapshotArgs): void {
   // attempt ends, so a fire costs no turn, and the cursor keeps what changed
   // meanwhile for the round after it (Section 6.14).
   const ownFix = state !== null && sameRepository(state, target);
-  if (ownFix && fixInFlight(paths)) {
+  const ownState = ownFix ? state : null;
+  const abandonedKeyOf = (m: ReturnType<typeof readFixMarker>) =>
+    !m || freshAttempt(m)
+      ? null
+      : (m.attempt?.attempt ?? `unreadable@${m.mtimeMs}`);
+  const preMarker = ownFix ? readFixMarker(paths) : null;
+  if (freshAttempt(preMarker)) {
     // The watch is running: `status` must not read it as left behind.
     if (session !== '') markChecked(paths.checkedPath);
     return;
   }
+  const preAbandonedKey = session !== '' ? abandonedKeyOf(preMarker) : null;
+  const hasUnreportedAbandonedFix =
+    preAbandonedKey !== null &&
+    preAbandonedKey !== existing?.reportedAbandonedFix;
+
+  // Stage 0: stepped idle backoff for scheduled ticks. Skips remote queries
+  // (and `ensureLocalAuth`) while refreshing `checkedPath` so `status` and
+  // Web Shell keep `checkedRecently` accurate.
+  if (
+    shouldSkipForBackoff({
+      session,
+      state: ownState,
+      backoff: existing?.backoff,
+      hasProbeFingerprint: existing?.probeFingerprint !== undefined,
+      hasUnreportedAbandonedFix,
+      nowMs: Date.now(),
+    })
+  ) {
+    markChecked(paths.checkedPath);
+    return;
+  }
 
   setGhHost(target.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
+
+  // Stage 1: minimal 1-point GraphQL probe when a complete baseline
+  // fingerprint exists and no abandoned fix needs reporting.
+  const deferredKey = gateDeferredSig(ownState);
+  let forceLegacySchema = existing?.legacySchema === true;
+  if (
+    existing &&
+    !forceLegacySchema &&
+    existing.probeFingerprint !== undefined &&
+    !hasUnreportedAbandonedFix
+  ) {
+    const probeResult = fetchGateProbe({ ...target, prNumber: args.pr });
+    if (!probeResult.ok) {
+      forceLegacySchema = true;
+    } else if (probeResult.probe !== null) {
+      const probeFp = buildProbeFingerprint(probeResult.probe, deferredKey);
+      if (probeFp !== undefined && probeFp === existing.probeFingerprint) {
+        const postState = readState(paths.statePath);
+        const restale = staleTask(postState, target, session, args.task);
+        if (restale) {
+          writeStdoutLine(
+            JSON.stringify({ action: 'stop', events: [restale] }),
+          );
+          return;
+        }
+        const postOwnState =
+          postState !== null && sameRepository(postState, target)
+            ? postState
+            : null;
+        const postMarker = postOwnState !== null ? readFixMarker(paths) : null;
+        if (freshAttempt(postMarker)) {
+          if (session !== '') markChecked(paths.checkedPath);
+          return;
+        }
+        const postAbandonedKey =
+          session !== '' ? abandonedKeyOf(postMarker) : null;
+        const postAbandonedPending =
+          postAbandonedKey !== null &&
+          postAbandonedKey !== existing.reportedAbandonedFix;
+        if (
+          !postAbandonedPending &&
+          gateDeferredSig(postOwnState) === deferredKey
+        ) {
+          const settled = isProbeSettled(
+            probeResult.probe,
+            postOwnState?.deferredRuns ?? [],
+          );
+          let nextCursor: AutofixPrGateCursor;
+          if (session !== '' && postOwnState !== null && settled) {
+            nextCursor = {
+              ...existing,
+              backoff: computeNextBackoff({
+                state: postOwnState,
+                previous: existing.backoff,
+                stopped: existing.stopped,
+                nowMs: Date.now(),
+              }),
+            };
+          } else if (existing.backoff !== undefined) {
+            const { backoff: _cleared, ...rest } = existing;
+            nextCursor = rest;
+          } else {
+            nextCursor = existing;
+          }
+          if (JSON.stringify(nextCursor) !== JSON.stringify(existing)) {
+            mkdirSync(dirname(paths.gatePath), { recursive: true });
+            writeGateCursor(paths.gatePath, nextCursor);
+          }
+          if (session !== '') markChecked(paths.checkedPath);
+          return;
+        }
+      }
+    }
+  }
+
   const reportedBefore = new Set([
     ...(existing?.reportedCommentIds ?? []),
     ...watch.seenCommentIds,
   ]);
   // The gate goes on without an answer: the comment is asked about again
   // at the next fire.
-  const { pr, viewer, partial } = fetchPrData(
+  const {
+    pr,
+    viewer,
+    partial,
+    page1Probeable,
+    hasUnknownReplies,
+    usedLegacySchema,
+  } = fetchPrData(
     { ...target, prNumber: args.pr },
     {
       known: (id) => reportedBefore.has(id),
@@ -1947,6 +2829,7 @@ function runGate(args: SnapshotArgs): void {
       cachePath: paths.repliesPath,
     },
     deadline,
+    { legacySchema: forceLegacySchema },
   );
   // When this run finished reading the PR: a round's snapshot that began
   // to read later saw everything it may report.
@@ -1968,6 +2851,7 @@ function runGate(args: SnapshotArgs): void {
   };
   const result = buildGateSnapshot(pr, cursor, {
     ...watch,
+    trustedBotReportMarkers: loadWatchProfile().trustedBotReportMarkers,
     ...(partial ? { partial } : {}),
   });
   // A take-over while GitHub was asked: what this gate saw is the new
@@ -2000,9 +2884,26 @@ function runGate(args: SnapshotArgs): void {
   // A run that reports wakes a round: when it finished reading the PR says
   // whether a round's snapshot saw what it reported (`fix-start`). A quiet
   // run, which may still move the cursor, wakes none.
-  const next = snapshot
-    ? { ...reported.cursor, reportedAt: new Date(readAt).toISOString() }
-    : reported.cursor;
+  const canCacheProbe =
+    !usedLegacySchema &&
+    partial === undefined &&
+    !hasUnknownReplies &&
+    (snapshot?.deferred ?? 0) === 0;
+  const freshProbeFp = canCacheProbe
+    ? buildProbeFingerprint(pr, deferredKey, page1Probeable !== false)
+    : undefined;
+  const {
+    probeFingerprint: _prevFp,
+    backoff: _prevBackoff,
+    legacySchema: _prevLegacy,
+    ...cursorWithoutProbe
+  } = reported.cursor;
+  const next: AutofixPrGateCursor = {
+    ...cursorWithoutProbe,
+    ...(snapshot ? { reportedAt: new Date(readAt).toISOString() } : {}),
+    ...(freshProbeFp !== undefined ? { probeFingerprint: freshProbeFp } : {}),
+    ...(usedLegacySchema ? { legacySchema: true } : {}),
+  };
   // The cursor lands before the output: a probe that prints and then dies
   // would otherwise report the same transitions on the next fire.
   if (JSON.stringify(next) !== JSON.stringify(existing)) {
@@ -2013,6 +2914,35 @@ function runGate(args: SnapshotArgs): void {
   // file, which `cleanup` removes with the watch; a gate with no session is
   // no watch's, and shares only the cursor.
   if (session !== '') markChecked(paths.checkedPath);
+  if (snapshot && session !== '') {
+    const changes: ActivityKind[] = [];
+    for (const { type } of snapshot.events) {
+      if (type === 'closed' || type === 'merged') changes.push(type);
+      if (type === 'ci_failed') changes.push('ciFailed');
+      if (
+        type === 'review' ||
+        type === 'review_thread' ||
+        type === 'issue_comment'
+      )
+        changes.push('review');
+      if (type === 'abandoned_fix') changes.push('abandoned');
+    }
+    if (changes.length) {
+      try {
+        withWatchLock(paths, args.pr, () => {
+          const current = readState(paths.statePath);
+          if (
+            current?.prNumber === args.pr &&
+            !staleTask(current, target, session, args.task)
+          ) {
+            recordActivity(paths, current, ...changes);
+          }
+        });
+      } catch {
+        // A busy or removed watch must not suppress the gate's output.
+      }
+    }
+  }
   if (snapshot) writeStdoutLine(JSON.stringify(snapshot));
 }
 
@@ -2059,54 +2989,143 @@ export function withAbandonedFix(
   };
 }
 
-export function runSnapshot(args: SnapshotArgs): void {
-  if (args.gate) {
-    runGate(args);
-    return;
-  }
+export interface SnapshotSummary {
+  headSha: string;
+  isDraft: boolean;
+  url: string;
+  title?: string;
+  action: Snapshot['action'];
+  baseBehind?: boolean;
+  lagging?: boolean;
+  truncated: string[];
+  events: number;
+  eventTypes: Array<SnapshotEvent['type']>;
+  snapshot: string;
+  roundId: string;
+}
+
+export interface SnapshotTakeResult {
+  snapshot: Snapshot;
+  snapshotPath: string;
+  roundId: string;
+  summary: SnapshotSummary;
+}
+
+export function takeSnapshot(
+  args: Omit<SnapshotArgs, 'gate'>,
+): SnapshotTakeResult {
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   const state = requireState(paths.statePath, args.pr);
   assertWatching(state, args.task);
   // The snapshot file is the one the agent working now reads.
   assertNoFixInFlight(paths, args.pr);
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
   // When this snapshot began to read the PR: the gate's runs that read it
   // later may have reported what it does not hold (`fix-start`).
   const readAt = new Date().toISOString();
-  const { pr } = fetchPrData(state, roundReplyCheck(state));
+  const { pr } = fetchPrData(
+    state,
+    roundReplyCheck(state, true, args.deadlineMs),
+  );
   // Asked only when the API disagrees with the watch: whether the branch
   // moved, or the API has yet to see the head `sync` or `push` recorded.
   let branchHead: string | null | undefined;
   if (pr.state === 'OPEN' && pr.headRefOid !== state.lastKnownHeadSha) {
     branchHead = remoteRef(state.pushTarget, `refs/heads/${state.headRefName}`);
   }
+  // What this read says of each check counts toward its fix budget before
+  // the round sees it — a read of the head the watch knows only: any other
+  // is the API lagging behind the branch, or a push the round syncs to and
+  // reads again.
+  const known = (watch: AutofixPrState) =>
+    pr.headRefOid === watch.lastKnownHeadSha;
+  const unchanged = (watch: AutofixPrState, next: FailingCheck[]) =>
+    JSON.stringify(next) === JSON.stringify(watch.failingChecks ?? []);
+  // Asked only for a recorded check failing on a later push, at most
+  // MAX_CHECK_LOOKUPS commits a read, each once.
+  const looked = new Map<string, CheckResults | null>();
+  // The re-runs the watch started, as `trackFailingChecks` asks about.
+  const reruns = rerunFrom(state.rerunChecks ?? []);
+  const resultsOn = (sha: string) => {
+    if (!looked.has(sha)) {
+      const floors = new Map(
+        [...reruns]
+          .filter(([key]) => key.endsWith(`@${sha}`))
+          .map(([key, run]) => [key.slice(0, -sha.length - 1), run]),
+      );
+      looked.set(
+        sha,
+        looked.size < MAX_CHECK_LOOKUPS
+          ? commitCheckResults(state, sha, floors)
+          : null,
+      );
+    }
+    return looked.get(sha) ?? null;
+  };
+  // Most reads change no record (a merged PR, a head read before, a green
+  // one): those leave the lock to the other helpers, as before.
+  const shouldUpdate =
+    (known(state) &&
+      !unchanged(state, trackFailingChecks(pr, state, resultsOn))) ||
+    pruneNeedsHumanIfChanged(pr, state, branchHead) !== null;
+  const current = !shouldUpdate
+    ? state
+    : withWatchLock(paths, args.pr, () => {
+        const fresh = requireState(paths.statePath, args.pr);
+        const failing = known(fresh)
+          ? trackFailingChecks(pr, fresh, resultsOn)
+          : null;
+        const checksChanged = failing !== null && !unchanged(fresh, failing);
+        const pruned = pruneNeedsHumanIfChanged(pr, fresh, branchHead);
+        if (!checksChanged && pruned === null) return fresh;
+        const next: AutofixPrState = {
+          ...fresh,
+          ...(checksChanged ? { failingChecks: failing } : {}),
+          ...(pruned !== null ? { needsHuman: pruned } : {}),
+        };
+        writeState(paths.statePath, next);
+        return next;
+      });
   // The comments' bodies run past what a line of tool output shows on a PR
   // with any history: the snapshot goes to a file the round reads, and the
   // line says what to do and where it is.
-  const built = buildSnapshot(pr, state, branchHead);
+  const markers = loadWatchProfile().trustedBotReportMarkers;
+  const built = buildSnapshot(pr, current, branchHead, markers);
   // A failed check on a branch behind its base may be the base's fault:
   // one lazy compare tells the brief to merge the base first. A workflow
-  // that never started has no log to blame on the base, and a lagging
-  // snapshot carries no checks at all.
+  // that never started has no log to blame on the base, a check left for a
+  // person is not fixed this round, and a lagging snapshot carries no
+  // checks at all.
   const staleBase =
     built.action === 'fix' &&
     built.events.some(
-      (event) => event.type === 'ci_failed' && !event.startupFailure,
+      (event) =>
+        event.type === 'ci_failed' && !event.startupFailure && !event.exhausted,
     ) &&
-    baseIsBehind(state, pr.headRefOid);
+    baseIsBehind(current, pr.headRefOid);
   const snapshot: Snapshot = staleBase ? { ...built, baseBehind: true } : built;
   // A body is written as its lines, and a long line folded: `read_file`
   // pages a file by lines and cuts what one read returns at 25,000
   // characters, and GitHub takes bodies of 65,536.
   // With the task whose round took it: only that round's fix may run in
   // the background (`fix-start`).
+  const roundId = randomUUID();
+  const roundCommentRevisions = Object.fromEntries(
+    pr.comments.nodes
+      .filter((c) => isActionableTrustedBotReportComment(c.body, markers))
+      .map((c) => [c.id, computeCommentRevision(c)]),
+  );
   atomicWriteFileSync(
     paths.snapshotPath,
     `${JSON.stringify(
       {
         ...snapshot,
+        roundId,
         readAt,
+        ...(Object.keys(roundCommentRevisions).length > 0
+          ? { commentRevisions: roundCommentRevisions }
+          : {}),
         ...(args.task === undefined ? {} : { task: args.task }),
       },
       (key, value: unknown) =>
@@ -2116,14 +3135,23 @@ export function runSnapshot(args: SnapshotArgs): void {
     NO_FOLLOW,
   );
   const { events, ...rest } = snapshot;
-  writeStdoutLine(
-    JSON.stringify({
-      ...rest,
-      events: events.length,
-      eventTypes: [...new Set(events.map((event) => event.type))],
-      snapshot: paths.snapshotPath,
-    }),
-  );
+  const summary: SnapshotSummary = {
+    ...rest,
+    events: events.length,
+    eventTypes: [...new Set(events.map((event) => event.type))],
+    snapshot: paths.snapshotPath,
+    roundId,
+  };
+  return { snapshot, snapshotPath: paths.snapshotPath, roundId, summary };
+}
+
+export function runSnapshot(args: SnapshotArgs): void {
+  if (args.gate) {
+    runGate(args);
+    return;
+  }
+  const taken = takeSnapshot(args);
+  writeStdoutLine(JSON.stringify(taken.summary));
 }
 
 /** The longest line a body keeps in the snapshot file; longer ones fold. */
@@ -2150,6 +3178,7 @@ export function bodyLines(body: string): Array<string | string[]> {
 export function roundReplyCheck(
   state: AutofixPrState,
   strict = true,
+  deadlineMs?: number,
 ): ReplyCheck {
   const seen = new Set([...state.handledCommentIds, ...state.postedCommentIds]);
   return {
@@ -2157,6 +3186,7 @@ export function roundReplyCheck(
     strict,
     cachePath: autofixPrPaths(resolveWatchRoot(state.prNumber), state.prNumber)
       .repliesPath,
+    ...(deadlineMs === undefined ? {} : { deadlineMs }),
   };
 }
 

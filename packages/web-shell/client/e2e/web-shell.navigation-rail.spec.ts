@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -21,7 +21,9 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   const home = rail.locator('[data-web-shell-home-trigger]');
   await expect(home.locator('svg')).toHaveCSS('width', '17px');
   await expect(page.locator(homeColumn)).toBeVisible();
-  expect((await page.locator(homeColumn).boundingBox())!.width).toBe(300);
+  await expect
+    .poll(async () => (await page.locator(homeColumn).boundingBox())?.width)
+    .toBe(300);
   expect((await rail.boundingBox())!.width).toBe(56);
   await expect(
     page.locator(homeColumn).getByText('v0.0.0-e2e', { exact: true }),
@@ -83,6 +85,15 @@ test('click opens Home and functional pages while collapse retains the draft @sm
     'Plugins',
   );
   await expect(
+    page.getByTestId('inline-panel').getByRole('tab', { name: 'Extensions' }),
+  ).toBeFocused();
+  await expect(
+    page.getByTestId('inline-panel').getByRole('button', {
+      name: 'Back to conversation',
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await expect(
     rail.getByRole('button', { name: 'Plugins', exact: true }),
   ).toHaveAttribute('aria-current', 'page');
   await page.screenshot({ path: info.outputPath('plugins-dark.png') });
@@ -96,15 +107,16 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   await home.click();
   await page.keyboard.press('ControlOrMeta+b');
   await expect(page.locator(homeColumn)).toBeHidden();
-  await rail.getByRole('button', { name: 'More', exact: true }).click();
-  await page
-    .locator('[data-web-shell-sidebar-more]')
-    .getByRole('button', { name: 'Settings', exact: true })
-    .click();
+  await rail.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByTestId('inline-panel')).toHaveAttribute(
     'aria-label',
     'Settings',
   );
+  await expect(
+    page
+      .getByTestId('inline-panel')
+      .getByRole('navigation', { name: 'Settings' }),
+  ).toBeVisible();
   // Opening Settings must not have rewritten the persisted collapse, so this
   // toggles it off; the column stays hidden because a page is open.
   await page.keyboard.press('ControlOrMeta+b');
@@ -142,7 +154,11 @@ test('Home hover supports search and dismissal without persisting expansion', as
   await preview
     .getByRole('button', { name: 'Search sessions', exact: true })
     .click();
-  const search = preview.getByRole('textbox', {
+  const searchDialog = page.getByRole('dialog', {
+    name: 'Search sessions',
+    exact: true,
+  });
+  const search = searchDialog.getByRole('textbox', {
     name: 'Search sessions',
     exact: true,
   });
@@ -152,9 +168,10 @@ test('Home hover supports search and dismissal without persisting expansion', as
   await expect(preview).toBeVisible();
   await expect(search).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(preview).toHaveCount(0);
-  await expect(home).toBeFocused();
-  await home.hover();
+  await expect(searchDialog).toHaveCount(0);
+  await expect(
+    preview.getByRole('button', { name: 'Search sessions', exact: true }),
+  ).toBeFocused();
   await expect(preview).toBeVisible();
   await expect(
     preview.getByRole('textbox', { name: 'Search sessions', exact: true }),
@@ -182,11 +199,8 @@ for (const theme of ['dark', 'light']) {
     const home = rail.locator('[data-web-shell-home-trigger]');
     await rail.getByRole('button', { name: 'Plugins', exact: true }).click();
     await home.hover();
-    await expect(page.getByRole('tooltip')).toHaveText('Home');
-    await expect(page.locator('[data-web-shell-home-popover]')).toHaveCount(0);
-    await rail.getByRole('button', { name: 'Collapse', exact: true }).click();
-    await home.hover();
     const preview = page.locator('[data-web-shell-home-popover]');
+    await expect(preview).toBeVisible();
     await expect(
       preview.getByText('Host brand', { exact: true }),
     ).toBeVisible();
@@ -222,7 +236,9 @@ test('narrow embedded container uses a contained drawer on a wide viewport @smok
     .locator(homeColumn)
     .getByText('Qwen Code', { exact: true });
   await expect(brand).toBeVisible();
-  await expect(brand.locator('..').locator('svg')).toBeVisible();
+  await expect(
+    brand.locator('..').locator('span[aria-hidden="true"] svg'),
+  ).toBeVisible();
   const host = await page.getByTestId('host-shell').boundingBox();
   const bounds = await drawer.boundingBox();
   expect(bounds!.x).toBeGreaterThanOrEqual(host!.x);
@@ -355,10 +371,9 @@ test('Home-only hosts retain secondary collapse and hosts with another item show
   await page.getByTestId('host-shell').evaluate((element) => {
     element.style.width = '1100px';
   });
-  await expect(rail).toBeVisible();
-  await rail.getByRole('button', { name: 'More', exact: true }).click();
+  await expect(page.locator(railSelector)).toHaveCount(0);
   await expect(
-    page.getByRole('button', { name: 'Split View', exact: true }),
+    sidebar.getByRole('button', { name: 'Split View', exact: true }),
   ).toBeVisible();
 });
 
@@ -384,6 +399,96 @@ test('split view keeps the home column and a working collapse control', async ({
   await expect(page.locator(homeColumn)).toBeHidden();
   await rail.getByRole('button', { name: 'Expand', exact: true }).click();
   await expect(page.locator(homeColumn)).toBeVisible();
+});
+
+test('narrow Plugins page keeps a visible back control to the conversation', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  await page.goto('/e2e/navigation-rail-harness.html?narrow');
+  await expect(page.locator(homeColumn)).toBeHidden();
+  await page.getByRole('button', { name: 'Toggle menu' }).click();
+  await page
+    .getByRole('dialog', { name: 'Workspace sidebar' })
+    .getByRole('button', { name: 'Plugins', exact: true })
+    .click();
+
+  const panel = page.getByTestId('inline-panel');
+  await expect(panel).toHaveAttribute('aria-label', 'Plugins');
+  const back = panel.getByRole('button', {
+    name: 'Back to conversation',
+    exact: true,
+  });
+  await expect(back).toBeVisible();
+  await back.click();
+  await expect(panel).toHaveCount(0);
+});
+
+test('narrow Plugins header keeps the workspace picker clear of the tabs', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const scenario = createWebShellDaemonScenario();
+  scenario.capabilities.workspaces = [
+    {
+      id: 'primary',
+      cwd: scenario.workspaceCwd,
+      displayName: 'Primary',
+      primary: true,
+      trusted: true,
+    },
+    {
+      id: 'secondary',
+      cwd: '/tmp/qwen-web-shell-e2e-secondary',
+      displayName: 'Secondary',
+      primary: false,
+      trusted: true,
+    },
+  ];
+  await installMockDaemon(page, scenario, { baseURL });
+  await page.goto('/e2e/navigation-rail-harness.html?narrow');
+  await page.getByRole('button', { name: 'Toggle menu' }).click();
+  await page
+    .getByRole('dialog', { name: 'Workspace sidebar' })
+    .getByRole('button', { name: 'Plugins', exact: true })
+    .click();
+
+  const panel = page.getByTestId('inline-panel');
+  await panel.getByRole('tab', { name: 'MCP', exact: true }).click();
+  const select = panel.getByRole('combobox', {
+    name: 'Workspace',
+    exact: true,
+  });
+  await expect(select).toBeVisible();
+  const host = page.getByTestId('host-shell');
+  const lastTab = panel.getByRole('tab').last();
+
+  for (const width of [500, 390]) {
+    await host.evaluate((element, next) => {
+      element.style.width = `${next}px`;
+    }, width);
+    await page.waitForTimeout(50);
+    const tabBox = (await lastTab.boundingBox())!;
+    const selectBox = (await select.boundingBox())!;
+    const hostBox = (await host.boundingBox())!;
+    expect(selectBox.width).toBeGreaterThan(0);
+    const overlaps =
+      tabBox.x < selectBox.x + selectBox.width &&
+      selectBox.x < tabBox.x + tabBox.width &&
+      tabBox.y < selectBox.y + selectBox.height &&
+      selectBox.y < tabBox.y + tabBox.height;
+    expect(overlaps).toBe(false);
+    // Wrapping the header must not push the picker out of the host: a build
+    // that only shrinks the tab group keeps the tabs off the picker but leaves
+    // it clipped at the host's right edge.
+    expect(selectBox.x).toBeGreaterThanOrEqual(hostBox.x);
+    expect(selectBox.x + selectBox.width).toBeLessThanOrEqual(
+      hostBox.x + hostBox.width + 1,
+    );
+  }
 });
 
 test('a very narrow host still contains the compact drawer', async ({
@@ -414,10 +519,18 @@ test('local management commands keep Home visible and selected', async ({
   await page.route('**/workspaces/*/runtime/mcp', (route) =>
     route.fulfill({ json: scenario.mcp }),
   );
-  for (const command of ['mcp', 'skills', 'agents', 'extensions']) {
+  for (const [command, name] of [
+    ['mcp', 'MCP Servers'],
+    ['skills', 'Skills'],
+    ['agents', 'Agents'],
+    ['extensions', 'Manage Extensions'],
+  ]) {
     await page.goto('/?language=en-US');
     await submitLocalCommand(page, `/${command}`);
     await expect(page.getByTestId('inline-panel')).toBeVisible();
+    await expect(
+      page.getByTestId('inline-panel').getByRole('heading', { level: 1, name }),
+    ).toBeVisible();
     await expect(page.locator(homeColumn)).toBeVisible();
     await expect(
       page

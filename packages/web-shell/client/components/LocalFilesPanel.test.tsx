@@ -9,9 +9,18 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import {
+  I18nProvider,
+  WEB_SHELL_LANGUAGES,
+  getTranslator,
+  type WebShellLanguage,
+} from '../i18n';
 import type { LocalFilesStatus } from '../local-files/useLocalFilesBridge';
-import { LocalFilesPanel } from './LocalFilesControl';
+import {
+  LocalFilesPanel,
+  getLocalFilesTooltip,
+  type LocalFilesPanelProps,
+} from './LocalFilesPanel';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -51,6 +60,7 @@ afterEach(() => {
   container?.remove();
   root = null;
   container = null;
+  vi.unstubAllGlobals();
 });
 
 function text(): string {
@@ -288,4 +298,549 @@ describe('LocalFilesPanel affordances', () => {
     expect(handlers.onDisconnect).toHaveBeenCalledOnce();
     expect(handlers.onConnect).not.toHaveBeenCalled();
   });
+});
+
+describe('LocalFilesPanel usability affordances', () => {
+  function mountExtra(
+    status: LocalFilesStatus,
+    extra: Partial<LocalFilesPanelProps> = {},
+    language: 'en' | 'zh-CN' = 'en',
+  ): void {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const handlers = {
+      onConnect: vi.fn(),
+      onDisconnect: vi.fn(),
+      onOpenInNewTab: vi.fn(),
+    };
+    act(() => {
+      root!.render(
+        <I18nProvider language={language}>
+          <LocalFilesPanel status={status} {...handlers} {...extra} />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  const connected: LocalFilesStatus = {
+    phase: 'connected',
+    blocker: null,
+    rootName: 'ai_coding',
+    toolCount: 4,
+  };
+
+  it('offers change directory only while connected and fires the prop', () => {
+    const onChangeDirectory = vi.fn();
+    mountExtra(connected, { onChangeDirectory });
+    const button = buttonByLabel('Change directory…');
+    expect(button).toBeDefined();
+    act(() => {
+      button!.click();
+    });
+    expect(onChangeDirectory).toHaveBeenCalledOnce();
+  });
+
+  it('does not offer change directory when another tab owns the bridge', () => {
+    mountExtra(
+      { phase: 'held-elsewhere', blocker: null, rootName: 'ai_coding' },
+      { onChangeDirectory: vi.fn() },
+    );
+    expect(buttonByLabel('Change directory…')).toBeUndefined();
+  });
+
+  it('omits change directory when the host does not provide it', () => {
+    mountExtra(connected);
+    expect(buttonByLabel('Change directory…')).toBeUndefined();
+  });
+
+  it('names the bound session when connected', () => {
+    mountExtra(connected, { sessionName: 'My task' });
+    expect(text()).toContain('Session');
+    expect(text()).toContain('My task');
+  });
+
+  it('omits the session row when no name is known', () => {
+    mountExtra(connected);
+    expect(text()).not.toContain('Session');
+  });
+
+  it('offers new session in needs-session and fires the prop', () => {
+    const onNewSession = vi.fn();
+    mountExtra({ phase: 'needs-session', blocker: null }, { onNewSession });
+    const button = buttonByLabel('New session');
+    expect(button).toBeDefined();
+    act(() => {
+      button!.click();
+    });
+    expect(onNewSession).toHaveBeenCalledOnce();
+  });
+
+  it('omits new session when the host does not provide it', () => {
+    mountExtra({ phase: 'needs-session', blocker: null });
+    expect(buttonByLabel('New session')).toBeUndefined();
+  });
+
+  it('omits new session outside needs-session even when provided (R4-4)', () => {
+    mountExtra(connected, { onNewSession: vi.fn() });
+    expect(buttonByLabel('New session')).toBeUndefined();
+  });
+
+  it('omits the session row outside connected even when named (R4-4)', () => {
+    mountExtra(
+      { phase: 'needs-session', blocker: null, rootName: 'ai_coding' },
+      { sessionName: 'My task' },
+    );
+    expect(text()).not.toContain('Session');
+    expect(text()).not.toContain('My task');
+  });
+
+  it('keeps a substitutable port in the port-less insecure instruction (R4-1)', () => {
+    // The Managed surface renders this blocker with no tunnel command and no
+    // port; pointing at bare http://localhost would land on port 80 where
+    // nothing serves the shell.
+    mountExtra({ phase: 'unavailable', blocker: 'insecure-context' });
+    expect(text()).toContain('http://localhost:<port>');
+  });
+
+  it('labels a failed bridge with a stored grant as Retry', () => {
+    mountExtra({
+      phase: 'failed',
+      blocker: null,
+      rootName: 'ai_coding',
+      message: 'boom',
+    });
+    expect(buttonByLabel('Retry')).toBeDefined();
+    expect(buttonByLabel('Connect a directory…')).toBeUndefined();
+  });
+
+  it('keeps Connect a directory for a failed bridge without a grant', () => {
+    mountExtra({ phase: 'failed', blocker: null, message: 'boom' });
+    expect(buttonByLabel('Connect a directory…')).toBeDefined();
+    expect(buttonByLabel('Retry')).toBeUndefined();
+  });
+
+  it('copies the daemon startup command for unsupported-daemon', () => {
+    const onCopyCommand = vi.fn();
+    mountExtra(
+      { phase: 'unavailable', blocker: 'unsupported-daemon' },
+      { onCopyCommand },
+    );
+    const button = buttonByLabel('Copy startup command');
+    expect(button).toBeDefined();
+    act(() => {
+      button!.click();
+    });
+    // Pin the literal, not the exported constant (R1-12): a command that does
+    // not enable the reverse channel must make this go red.
+    expect(onCopyCommand).toHaveBeenCalledWith(
+      'QWEN_SERVE_CLIENT_MCP_OVER_WS=1 qwen serve',
+    );
+  });
+
+  it('copies the platform-specific startup command when provided (R5-3)', () => {
+    const onCopyCommand = vi.fn();
+    mountExtra(
+      { phase: 'unavailable', blocker: 'unsupported-daemon' },
+      {
+        onCopyCommand,
+        daemonCommand: '$env:QWEN_SERVE_CLIENT_MCP_OVER_WS=1; qwen serve',
+      },
+    );
+    act(() => {
+      buttonByLabel('Copy startup command')!.click();
+    });
+    // PowerShell cannot parse the POSIX env-prefix form.
+    expect(onCopyCommand).toHaveBeenCalledWith(
+      '$env:QWEN_SERVE_CLIENT_MCP_OVER_WS=1; qwen serve',
+    );
+  });
+
+  it('copies the tunnel command for insecure-context when provided', () => {
+    const onCopyCommand = vi.fn();
+    const tunnelCommand = 'ssh -L 4170:localhost:4170 daemon.example';
+    mountExtra(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      { onCopyCommand, tunnelCommand },
+    );
+    const button = buttonByLabel('Copy SSH tunnel command');
+    expect(button).toBeDefined();
+    act(() => {
+      button!.click();
+    });
+    expect(onCopyCommand).toHaveBeenCalledWith(tunnelCommand);
+  });
+
+  it('renders no tunnel copy button without a command', () => {
+    mountExtra(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      { onCopyCommand: vi.fn() },
+    );
+    expect(buttonByLabel('Copy SSH tunnel command')).toBeUndefined();
+  });
+
+  it('names the local tunnel port in the instruction (R3-15)', () => {
+    // With the privileged-port clamp the command's only 'localhost' token is
+    // the REMOTE side; the instruction must name the local bind to open.
+    mountExtra(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      {
+        onCopyCommand: vi.fn(),
+        tunnelCommand: 'ssh -L 8080:localhost:80 host',
+        tunnelLocalPort: 8080,
+      },
+    );
+    expect(text()).toContain('not a secure context');
+    expect(text()).toContain('http://localhost:8080');
+  });
+
+  it('names the local tunnel port in Chinese (R3-15)', () => {
+    mountExtra(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      {
+        onCopyCommand: vi.fn(),
+        tunnelCommand: 'ssh -L 8080:localhost:80 host',
+        tunnelLocalPort: 8080,
+      },
+      'zh-CN',
+    );
+    expect(text()).not.toContain('localFiles.');
+    expect(text()).toContain('安全上下文');
+    expect(text()).toContain('http://localhost:8080');
+  });
+
+  it('renders no copy buttons when the host provides no copy handler', () => {
+    mountExtra({ phase: 'unavailable', blocker: 'unsupported-daemon' });
+    expect(buttonByLabel('Copy startup command')).toBeUndefined();
+  });
+
+  it('states the next step for an ineligible workspace', () => {
+    mountExtra({ phase: 'unavailable', blocker: 'workspace-ineligible' });
+    expect(text()).toContain('trusted, regular workspace');
+  });
+
+  it('renders the new affordances fully translated in Chinese', () => {
+    const onCopyCommand = vi.fn();
+    mountExtra(
+      connected,
+      {
+        onChangeDirectory: vi.fn(),
+        sessionName: '我的任务',
+        onCopyCommand,
+      },
+      'zh-CN',
+    );
+    expect(text()).not.toContain('localFiles.');
+    expect(text()).toContain('更换目录…');
+    expect(text()).toContain('会话');
+    expect(text()).toContain('我的任务');
+  });
+
+  it('renders the new-session and retry affordances in Chinese', () => {
+    mountExtra(
+      { phase: 'needs-session', blocker: null },
+      { onNewSession: vi.fn() },
+      'zh-CN',
+    );
+    expect(text()).not.toContain('localFiles.');
+    expect(text()).toContain('新建会话');
+  });
+
+  it('renders the copy buttons in Chinese', () => {
+    mountExtra(
+      { phase: 'unavailable', blocker: 'unsupported-daemon' },
+      { onCopyCommand: vi.fn() },
+      'zh-CN',
+    );
+    expect(text()).not.toContain('localFiles.');
+    expect(text()).toContain('复制启动命令');
+  });
+});
+
+describe('LocalFilesPanel mobile platform copy', () => {
+  const IPHONE = {
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    platform: 'iPhone',
+    maxTouchPoints: 5,
+  };
+  const LINUX = {
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    platform: 'Linux x86_64',
+    maxTouchPoints: 0,
+  };
+
+  function mountWith(
+    status: LocalFilesStatus,
+    extra: Partial<LocalFilesPanelProps> = {},
+    language: WebShellLanguage = 'en',
+  ): (nextStatus: LocalFilesStatus, nextMobile?: boolean) => void {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const handlers = {
+      onConnect: vi.fn(),
+      onDisconnect: vi.fn(),
+      onOpenInNewTab: vi.fn(),
+    };
+    const renderPanel = (
+      nextStatus: LocalFilesStatus,
+      nextMobile?: boolean,
+    ) => {
+      act(() => {
+        root!.render(
+          <I18nProvider language={language}>
+            <LocalFilesPanel
+              status={nextStatus}
+              {...handlers}
+              {...extra}
+              mobile={nextMobile ?? extra.mobile}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    renderPanel(status);
+    return renderPanel;
+  }
+
+  it('replaces the unsupported-browser guidance on a phone', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    mountWith({ phase: 'unavailable', blocker: 'unsupported-browser' });
+    expect(text()).toContain('This mobile browser cannot mount');
+    expect(text()).not.toContain('File System Access API');
+    expect(text()).not.toContain('Use Chrome or Edge to connect');
+  });
+
+  it('localizes the mobile blocker in Chinese', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    mountWith(
+      { phase: 'unavailable', blocker: 'unsupported-browser' },
+      {},
+      'zh-CN',
+    );
+    expect(text()).toContain('当前移动浏览器无法挂载本地目录');
+  });
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'uses the existing not-connected state and localized guidance in %s',
+    (language) => {
+      vi.stubGlobal('navigator', IPHONE);
+      const status: LocalFilesStatus = {
+        phase: 'unavailable',
+        blocker: 'unsupported-browser',
+      };
+      const guidance = getTranslator(language)(
+        'localFiles.blocker.mobileUnsupported',
+      );
+      if (language !== 'en') {
+        expect(guidance).not.toBe(
+          getTranslator('en')('localFiles.blocker.mobileUnsupported'),
+        );
+      }
+      mountWith(status, {}, language);
+      expect(text()).toContain(guidance);
+      expect(text()).toContain(
+        getTranslator(language)('localFiles.status.idle'),
+      );
+      expect(text()).not.toContain(
+        getTranslator(language)('localFiles.status.unavailable'),
+      );
+    },
+  );
+
+  it('does not reread navigator when the same panel renders again', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    const status: LocalFilesStatus = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    };
+    const rerender = mountWith(status);
+    vi.stubGlobal('navigator', LINUX);
+    rerender(status);
+    expect(text()).toContain('This mobile browser cannot mount');
+    expect(text()).not.toContain('File System Access API');
+  });
+
+  it('uses the container-supplied mobile value instead of re-detecting it', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    mountWith(
+      { phase: 'unavailable', blocker: 'unsupported-browser' },
+      { mobile: false },
+    );
+    expect(text()).toContain('File System Access API');
+    expect(text()).toContain('Use Chrome or Edge');
+    expect(text()).not.toContain('This mobile browser cannot mount');
+  });
+
+  it('updates the supplied mobile value on rerender', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    const status: LocalFilesStatus = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    };
+    const renderPanel = mountWith(status, { mobile: false });
+    expect(text()).toContain('File System Access API');
+    renderPanel(status, true);
+    expect(text()).toContain('This mobile browser cannot mount');
+    renderPanel(status, false);
+    expect(text()).toContain('File System Access API');
+  });
+
+  it.each([
+    { name: 'iPhone Safari', nav: IPHONE },
+    {
+      name: 'Android Chrome 132+',
+      nav: {
+        userAgent:
+          'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+        userAgentData: { platform: 'Android', mobile: true },
+      },
+    },
+  ])(
+    'explains HTTPS without an SSH tunnel button for insecure-context on $name',
+    ({ nav }) => {
+      vi.stubGlobal('navigator', nav);
+      const status: LocalFilesStatus = {
+        phase: 'unavailable',
+        blocker: 'insecure-context',
+      };
+      mountWith(status, {
+        onCopyCommand: vi.fn(),
+        tunnelCommand: 'ssh -L 12170:localhost:4170 devbox',
+        tunnelLocalPort: 12170,
+      });
+      expect(text()).toContain('not a secure context');
+      expect(text()).toContain('https');
+      expect(text()).toContain('Chrome 132+ on Android');
+      expect(text()).toContain('iOS');
+      expect(text()).toContain('Unavailable here');
+      expect(text()).not.toContain('in a supported browser');
+      expect(text()).not.toContain('SSH');
+      expect(text()).not.toContain('localhost');
+      expect(text()).not.toContain('cannot mount a local directory');
+      expect(buttonByLabel('Copy SSH tunnel command')).toBeUndefined();
+      expect(getLocalFilesTooltip(status, getTranslator('en'), true)).toBe(
+        'Local files — Unavailable here',
+      );
+    },
+  );
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'localizes mobile insecure-context guidance without SSH tunnel in %s',
+    (language) => {
+      vi.stubGlobal('navigator', IPHONE);
+      const status: LocalFilesStatus = {
+        phase: 'unavailable',
+        blocker: 'insecure-context',
+      };
+      const guidance = getTranslator(language)(
+        'localFiles.blocker.mobileInsecureContext',
+      );
+      if (language !== 'en') {
+        expect(guidance).not.toBe(
+          getTranslator('en')('localFiles.blocker.mobileInsecureContext'),
+        );
+      }
+      expect(guidance).toContain('Chrome 132+');
+      expect(guidance).toContain('Android');
+      expect(guidance).toContain('iOS');
+      mountWith(
+        status,
+        {
+          onCopyCommand: vi.fn(),
+          tunnelCommand: 'ssh -L 12170:localhost:4170 devbox',
+          tunnelLocalPort: 12170,
+        },
+        language,
+      );
+      expect(text()).toContain(guidance);
+      expect(text()).not.toContain('SSH');
+      expect(
+        buttonByLabel(getTranslator(language)('localFiles.copyTunnelCommand')),
+      ).toBeUndefined();
+    },
+  );
+
+  it('keeps the tunnel when ARM input does not distinguish phone from desktop', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+    });
+    const onCopyCommand = vi.fn();
+    const tunnel = 'ssh -L 12170:localhost:4170 devbox';
+    mountWith(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      { onCopyCommand, tunnelCommand: tunnel, tunnelLocalPort: 12170 },
+    );
+    expect(text()).toContain('not a secure context');
+    expect(text()).toContain('SSH');
+    expect(text()).not.toContain('cannot mount a local directory');
+    buttonByLabel('Copy SSH tunnel command')!.click();
+    expect(onCopyCommand).toHaveBeenCalledWith(tunnel);
+  });
+
+  it('keeps the desktop insecure-context guidance and tunnel button off mobile', () => {
+    vi.stubGlobal('navigator', LINUX);
+    mountWith(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      {
+        onCopyCommand: vi.fn(),
+        tunnelCommand: 'ssh -L 12170:localhost:4170 devbox',
+        tunnelLocalPort: 12170,
+      },
+    );
+    expect(text()).toContain('not a secure context');
+    expect(text()).toContain('SSH');
+    expect(buttonByLabel('Copy SSH tunnel command')).toBeDefined();
+  });
+
+  it.each([
+    {
+      blocker: 'unsupported-daemon' as const,
+      expectedStatus: 'Unavailable here',
+      expectedCopy: 'QWEN_SERVE_CLIENT_MCP_OVER_WS=1',
+      expectedButton: 'Copy startup command',
+    },
+    {
+      blocker: 'workspace-ineligible' as const,
+      expectedStatus: 'Unavailable here',
+      expectedCopy: 'untrusted or live workspace',
+      expectedButton: undefined,
+    },
+    {
+      blocker: 'workspace-resolving' as const,
+      expectedStatus: 'Resolving…',
+      expectedCopy: 'not known yet',
+      expectedButton: undefined,
+    },
+    {
+      blocker: 'cross-origin-frame' as const,
+      expectedStatus: 'Unavailable here',
+      expectedCopy: 'cross-origin frame',
+      expectedButton: 'Open in a new tab',
+    },
+  ])(
+    'preserves non-capability blocker $blocker on mobile without substituting mobile copy',
+    ({ blocker, expectedStatus, expectedCopy, expectedButton }) => {
+      vi.stubGlobal('navigator', IPHONE);
+      const onCopyCommand = vi.fn();
+      const status: LocalFilesStatus = { phase: 'unavailable', blocker };
+      mountWith(status, { mobile: true, onCopyCommand });
+      expect(text()).toContain(expectedStatus);
+      expect(text()).toContain(expectedCopy);
+      expect(text()).not.toContain('cannot mount a local directory');
+      if (expectedButton) {
+        expect(buttonByLabel(expectedButton)).toBeDefined();
+      }
+      expect(getLocalFilesTooltip(status, getTranslator('en'), true)).toContain(
+        expectedStatus,
+      );
+    },
+  );
 });

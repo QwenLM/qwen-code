@@ -5,6 +5,11 @@
  */
 
 import {
+  parseHookLifecycle,
+  type HookLifecycleEvent,
+} from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
+
+import {
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   parseBackgroundNotificationTurn,
 } from './bridgeTypes.js';
@@ -32,6 +37,10 @@ import {
   EVENT_API_RESPONSE,
   EVENT_TOOL_CALL,
 } from '@qwen-code/qwen-code-core/telemetryConstants';
+// Node-free like the subpaths above: the compaction utils' only runtime
+// import is the pure shell-result helper, so the browser replay bundle
+// stays Node-free.
+import { compactToolResultDisplayForRecording } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import {
   GOAL_PAUSE_REASON_COMMAND,
   isGoalCheckpointBookkeepingRecord,
@@ -44,10 +53,13 @@ import {
 } from '@qwen-code/qwen-code-core/goalWire';
 // Type-only (erased): this module ships in the browser replay bundle.
 import type {
+  AgentMentionRemoteTarget,
+  AgentMessageTokenUsage,
   QwenAgentMessageMeta,
   SessionAgentAuthor,
   SessionAgentStep,
   SessionAgentTerminalStatus,
+  ToolResultDisplay,
 } from '@qwen-code/qwen-code-core';
 
 export const MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE =
@@ -101,6 +113,8 @@ export interface TranscriptReplayStateV1 {
 
 export interface TranscriptReplayToolMetadata {
   readonly title: string;
+  /** Present when the producer knows whether this title is machine text. */
+  readonly titleIsMachine?: boolean;
   readonly locations: readonly ToolCallLocation[];
   readonly kind: ToolKind;
 }
@@ -319,6 +333,7 @@ const AGENT_TERMINAL_STATUSES: ReadonlySet<string> = new Set([
   'failed',
   'cancelled',
   'offline',
+  'indeterminate',
 ] satisfies SessionAgentTerminalStatus[]);
 
 /** `SubagentValidator`'s name constraint, re-checked on the replay side. */
@@ -367,6 +382,73 @@ function parseAgentSteps(value: unknown): SessionAgentStep[] | undefined {
   return steps.length > 0 ? steps : undefined;
 }
 
+function parseAgentTimestamp(value: unknown): string | number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string' && value.length > 0 && value.length <= 64) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseAgentMessageUsage(
+  value: unknown,
+): AgentMessageTokenUsage | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  const out: AgentMessageTokenUsage = {};
+  const keys = [
+    'inputTokens',
+    'outputTokens',
+    'totalTokens',
+    'thoughtTokens',
+    'cachedReadTokens',
+  ] as const;
+  let hasField = false;
+  for (const key of keys) {
+    const raw = value[key];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+      out[key] = raw;
+      hasField = true;
+    }
+  }
+  return hasField ? out : undefined;
+}
+
+function parseAgentRemoteTarget(
+  value: unknown,
+): AgentMentionRemoteTarget | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (
+    typeof value['targetKey'] !== 'string' ||
+    value['targetKey'].length === 0 ||
+    typeof value['displayName'] !== 'string' ||
+    value['displayName'].length === 0
+  ) {
+    return undefined;
+  }
+  return {
+    targetKey: value['targetKey'],
+    displayName: value['displayName'],
+    ...(typeof value['remoteSessionId'] === 'string' &&
+    value['remoteSessionId'].length > 0
+      ? { remoteSessionId: value['remoteSessionId'] }
+      : {}),
+    ...(typeof value['remotePromptId'] === 'string' &&
+    value['remotePromptId'].length > 0
+      ? { remotePromptId: value['remotePromptId'] }
+      : {}),
+    ...(typeof value['workspaceCwd'] === 'string' &&
+    value['workspaceCwd'].length > 0
+      ? { workspaceCwd: value['workspaceCwd'] }
+      : {}),
+    ...(typeof value['instanceLabel'] === 'string' &&
+    value['instanceLabel'].length > 0
+      ? { instanceLabel: value['instanceLabel'] }
+      : {}),
+  };
+}
+
 export interface AgentRecordTranscriptUpdateInput {
   /** uuid of the `agent_message` / `agent_mention` record. */
   readonly recordId: string;
@@ -374,6 +456,8 @@ export interface AgentRecordTranscriptUpdateInput {
   /** The record's `systemPayload`; validated here. */
   readonly payload: unknown;
   readonly timestamp?: string | number;
+  /** Durable idempotency key persisted on the record, when known. */
+  readonly recordKey?: string;
 }
 
 /**
@@ -395,6 +479,14 @@ export function createAgentRecordTranscriptUpdate(
   if (!payload || typeof payload['displayText'] !== 'string') return undefined;
   const displayText = payload['displayText'];
   const author = parseAgentAuthor(payload['author']);
+  const recordKey =
+    typeof input.recordKey === 'string' && input.recordKey.length > 0
+      ? input.recordKey
+      : undefined;
+  const includeInModelContext =
+    typeof payload['includeInModelContext'] === 'boolean'
+      ? payload['includeInModelContext']
+      : undefined;
   if (input.subtype === 'agent_message') {
     const runId =
       typeof payload['runId'] === 'string' && payload['runId'].length > 0
@@ -410,11 +502,30 @@ export function createAgentRecordTranscriptUpdate(
         ? payload['error']
         : undefined;
     const steps = parseAgentSteps(payload['steps']);
+    const nativeSessionId =
+      typeof payload['nativeSessionId'] === 'string' &&
+      payload['nativeSessionId'].length > 0
+        ? payload['nativeSessionId']
+        : undefined;
+    const triggerRecordId =
+      typeof payload['triggerRecordId'] === 'string' &&
+      payload['triggerRecordId'].length > 0
+        ? payload['triggerRecordId']
+        : undefined;
     const totalTokens =
       typeof payload['totalTokens'] === 'number' &&
       Number.isFinite(payload['totalTokens'])
         ? payload['totalTokens']
         : undefined;
+    const startedAt = parseAgentTimestamp(payload['startedAt']);
+    const endedAt = parseAgentTimestamp(payload['endedAt']);
+    const durationMs =
+      typeof payload['durationMs'] === 'number' &&
+      Number.isFinite(payload['durationMs']) &&
+      payload['durationMs'] >= 0
+        ? payload['durationMs']
+        : undefined;
+    const usage = parseAgentMessageUsage(payload['usage']);
     // A failed run can end with no reply text; show why instead of nothing.
     // TODO(multi-agent): UI copy for an empty failed reply is a placeholder.
     const squadOutcome =
@@ -433,13 +544,21 @@ export function createAgentRecordTranscriptUpdate(
     if (text.length === 0) return undefined;
     const agentMeta: QwenAgentMessageMeta = {
       kind: 'agent_message',
+      ...(recordKey ? { recordId: input.recordId, recordKey } : {}),
       ...(author ? { author } : {}),
       ...(runId ? { runId } : {}),
       ...(status ? { status } : {}),
       ...(error ? { error } : {}),
       ...(steps ? { steps } : {}),
+      ...(nativeSessionId ? { nativeSessionId } : {}),
+      ...(triggerRecordId ? { triggerRecordId } : {}),
       ...(totalTokens !== undefined ? { totalTokens } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(endedAt !== undefined ? { endedAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(usage ? { usage } : {}),
       ...(squadOutcome ? { squadOutcome } : {}),
+      ...(includeInModelContext === false ? { includeInModelContext } : {}),
     };
     return createTranscriptMessageUpdate({
       role: 'assistant',
@@ -470,12 +589,32 @@ export function createAgentRecordTranscriptUpdate(
     typeof payload['error'] === 'string' && payload['error'].length > 0
       ? payload['error']
       : undefined;
+  const sentTo = isObjectRecord(payload['sentTo'])
+    ? payload['sentTo']
+    : undefined;
+  const remoteTarget = parseAgentRemoteTarget(payload['remoteTarget']);
   const mentionMeta: QwenAgentMessageMeta = {
     kind: 'agent_mention',
+    ...(recordKey ? { recordId: input.recordId, recordKey } : {}),
     mentionedAgentIds,
+    ...(sentTo &&
+    typeof sentTo['sessionId'] === 'string' &&
+    typeof sentTo['workspaceCwd'] === 'string'
+      ? {
+          sentTo: {
+            sessionId: sentTo['sessionId'],
+            workspaceCwd: sentTo['workspaceCwd'],
+            ...(typeof sentTo['title'] === 'string'
+              ? { title: sentTo['title'] }
+              : {}),
+          },
+        }
+      : {}),
+    ...(remoteTarget ? { remoteTarget } : {}),
     ...(mentionedSquadIds.length > 0 ? { mentionedSquadIds } : {}),
     ...(mentionError ? { error: mentionError } : {}),
     ...(author ? { author } : {}),
+    ...(includeInModelContext === false ? { includeInModelContext } : {}),
   };
   return createTranscriptMessageUpdate({
     role: 'user',
@@ -549,9 +688,24 @@ export function createTranscriptUsageUpdate(
         }
       : {}),
   };
+  // ACP's usage fields are numeric, so an unreported side is sent as 0. The
+  // marker keeps "not reported" distinguishable from a measured zero for
+  // readers that chart or rank per-request usage.
+  const usageMissing = [
+    ...(finiteNumber(usageMetadata.promptTokenCount) === undefined
+      ? ['input']
+      : []),
+    ...(finiteNumber(usageMetadata.candidatesTokenCount) === undefined
+      ? ['output']
+      : []),
+  ];
   const meta = buildUpdateMeta({
     ...options,
-    extra: { usage, ...(options.extra ?? {}) },
+    extra: {
+      usage,
+      ...(usageMissing.length > 0 ? { usageMissing } : {}),
+      ...(options.extra ?? {}),
+    },
   });
   return {
     sessionUpdate: 'agent_message_chunk',
@@ -583,6 +737,8 @@ export interface TranscriptTimingMeta {
   readonly durationMs: number;
   /** `kind === 'request'`: dispatch to first user-visible content. */
   readonly ttftMs?: number;
+  /** `kind === 'request'`: request start to first user-visible content. */
+  readonly firstVisibleOffsetMs?: number;
   /** `kind === 'request'`: 'error' comes from an `api_error` record. */
   readonly status?: 'ok' | 'error';
   readonly responseId?: string;
@@ -840,6 +996,20 @@ export function parseExecutionLifecycle(
   };
 }
 
+export function createTranscriptHookLifecycleUpdate(
+  hookLifecycle: HookLifecycleEvent,
+  options: UpdateMetaOptions = {},
+): SessionUpdate {
+  return {
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: '' },
+    _meta: buildUpdateMeta({
+      ...options,
+      extra: { ...(options.extra ?? {}), hookLifecycle },
+    }),
+  } as SessionUpdate;
+}
+
 export function createTranscriptExecutionLifecycleUpdate(
   executionLifecycle: TranscriptExecutionLifecycle,
   options: UpdateMetaOptions = {},
@@ -896,7 +1066,8 @@ function parseTelemetryTiming(
       ? payload['uiEvent']
       : undefined
     : undefined;
-  if (!uiEvent) return undefined;
+  // Classifier API metrics are replayed into session stats only.
+  if (!uiEvent || uiEvent['permission_classifier'] === true) return undefined;
   const eventName = uiEvent['event.name'];
   if (
     eventName !== EVENT_API_RESPONSE &&
@@ -950,6 +1121,7 @@ function parseTelemetryTiming(
   }
 
   const ttftMs = finiteNumber(uiEvent['ttft_ms']);
+  const firstVisibleOffsetMs = finiteNumber(uiEvent['first_visible_offset_ms']);
   const model = nonEmptyString(uiEvent['model']);
   // A request is logged the moment its stream ends, so its `event.timestamp`
   // really is this span's end and the start time follows from the duration.
@@ -971,6 +1143,11 @@ function parseTelemetryTiming(
     status: eventName === EVENT_API_RESPONSE ? 'ok' : 'error',
     ...(ttftMs !== undefined && ttftMs >= 0 && ttftMs <= durationMs
       ? { ttftMs }
+      : {}),
+    ...(firstVisibleOffsetMs !== undefined &&
+    firstVisibleOffsetMs >= 0 &&
+    firstVisibleOffsetMs <= durationMs
+      ? { firstVisibleOffsetMs }
       : {}),
     ...(model !== undefined ? { model } : {}),
   };
@@ -996,6 +1173,9 @@ export function createTranscriptToolCallStartUpdate(
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
+        ...(options.metadata.titleIsMachine !== undefined
+          ? { titleIsMachine: options.metadata.titleIsMachine }
+          : {}),
       },
     }),
   } as SessionUpdate;
@@ -1005,7 +1185,17 @@ export function createTranscriptToolCallResultUpdate(
   options: TranscriptToolCallResultOptions,
 ): SessionUpdate {
   const provenance = resolveToolProvenance(options.toolName);
-  const content = buildToolResultContent(options);
+  // Live results reach the daemon's replay journal uncompacted, and every
+  // session/load embeds that journal. A single edit of a large file carries
+  // the whole old and new file contents twice (diff content + rawOutput),
+  // which ballooned one observed load response to ~40 MB (#16171). Emit the
+  // same bounded display the recorder persists, so warm replay matches what
+  // cold replay from the transcript already shows. Idempotent for the
+  // already-sanitized displays cold replay passes in.
+  const resultDisplay = compactToolResultDisplayForRecording(
+    options.resultDisplay as ToolResultDisplay | undefined,
+  );
+  const content = buildToolResultContent({ ...options, resultDisplay });
   const update: Record<string, unknown> = {
     sessionUpdate: 'tool_call_update',
     toolCallId: options.callId,
@@ -1026,7 +1216,7 @@ export function createTranscriptToolCallResultUpdate(
       },
     }),
   };
-  const rawOutput = getReplayRawOutput(options.resultDisplay);
+  const rawOutput = getReplayRawOutput(resultDisplay);
   if (rawOutput !== undefined) update['rawOutput'] = rawOutput;
   return update as unknown as SessionUpdate;
 }
@@ -1223,7 +1413,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           role: 'assistant',
           text: this.formatGap(gap),
           ...meta,
-          extra: { qwenDiscreteMessage: true },
+          extra: { source: 'history_gap', qwenDiscreteMessage: true },
         }),
       );
     }
@@ -1344,6 +1534,9 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         subtype: record.subtype,
         payload: record.systemPayload,
         timestamp: record.timestamp,
+        ...(typeof record.externalRecordKey === 'string'
+          ? { recordKey: record.externalRecordKey }
+          : {}),
       });
       if (update) yield emit(update);
       return;
@@ -1725,6 +1918,15 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       const uiEvent = isObjectRecord(payload) ? payload['uiEvent'] : undefined;
       if (
         isObjectRecord(uiEvent) &&
+        uiEvent['event.name'] === 'hook_lifecycle'
+      ) {
+        const lifecycle = parseHookLifecycle(uiEvent);
+        if (lifecycle)
+          yield emit(createTranscriptHookLifecycleUpdate(lifecycle, meta));
+        return;
+      }
+      if (
+        isObjectRecord(uiEvent) &&
         uiEvent['event.name'] === 'request_lifecycle'
       ) {
         const lifecycle = parseExecutionLifecycle(uiEvent);
@@ -1800,7 +2002,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ...meta,
           extra: {
             qwenDiscreteMessage: true,
-            promptCancelled: { promptId, cancelledAt, elapsedMs },
+            promptCancelled: {
+              promptId,
+              cancelledAt,
+              elapsedMs,
+              ...(payload['cancelReason'] === 'user' ? { reason: 'user' } : {}),
+            },
           },
         }),
       );

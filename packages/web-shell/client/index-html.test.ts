@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { extractInlineScript, readIndexHtml } from './test/indexHtmlTestUtils';
 
@@ -334,6 +336,53 @@ describe('built-in brand document contract', () => {
     expect(html.indexOf('qwen-code-web-shell-brand')).toBeGreaterThan(
       html.indexOf('<title>'),
     );
+  });
+});
+
+describe('iOS home-screen document contract', () => {
+  // Outside the EU-only iOS 17.4+ manifest install path, Add-to-Home-Screen
+  // reads the apple-* tags rather than the manifest: a missing icon link
+  // leaves a page screenshot as the home-screen icon, and a missing capable
+  // meta launches the installed app as a browser tab.
+
+  it('points apple-touch-icon at a committed public PNG', () => {
+    const href = /rel="apple-touch-icon"[^>]*href="([^"]+)"/.exec(
+      readIndexHtml(),
+    )?.[1];
+
+    expect(href).toBe('/assets/icon-192.png');
+    expect(existsSync(resolve(__dirname, 'public', href!.slice(1)))).toBe(true);
+  });
+
+  it('declares standalone launch for iOS and legacy Android', () => {
+    const html = readIndexHtml();
+
+    expect(html).toMatch(
+      /<meta\s+name="apple-mobile-web-app-capable"\s+content="yes"\s*\/>/,
+    );
+    expect(html).toMatch(
+      /<meta\s+name="mobile-web-app-capable"\s+content="yes"\s*\/>/,
+    );
+  });
+
+  // black-translucent forces white status-bar text even on the light theme;
+  // the opaque black bar stays readable in both themes.
+  it('uses an opaque status bar readable in both themes', () => {
+    expect(readIndexHtml()).toMatch(
+      /<meta\s+name="apple-mobile-web-app-status-bar-style"\s+content="black"\s*\/>/,
+    );
+  });
+
+  it('labels the home-screen icon with the manifest short_name', () => {
+    const title =
+      /name="apple-mobile-web-app-title"[^>]*content="([^"]+)"/.exec(
+        readIndexHtml(),
+      )?.[1];
+    const manifest = JSON.parse(
+      readFileSync(resolve(__dirname, 'public/manifest.webmanifest'), 'utf8'),
+    ) as { short_name: string };
+
+    expect(title).toBe(manifest.short_name);
   });
 });
 

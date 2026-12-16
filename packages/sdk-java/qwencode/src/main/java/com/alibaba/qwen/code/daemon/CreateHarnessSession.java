@@ -15,7 +15,11 @@ public final class CreateHarnessSession {
     private final Long approvalTimeoutMs;
     private final Long captureBytes;
     private final Map<String, Object> agentDefinition;
+    private final String modelConfigDigest;
+    private final String memoryStoreId;
     private final Map<String, Object> sessionSkillsRef;
+    private final Map<String, Object> workspaceInstructionsRef;
+    private final Map<String, Object> userInstructionsRef;
     private final Map<String, Object> initialSelection;
     private final List<Map<String, Object>> mcpServers;
     private final Map<String, Object> hookCatalog;
@@ -38,7 +42,17 @@ public final class CreateHarnessSession {
         this.approvalTimeoutMs = builder.approvalTimeoutMs;
         this.captureBytes = builder.captureBytes;
         this.agentDefinition = builder.agentDefinition;
+        this.modelConfigDigest = builder.modelConfigDigest;
+        this.memoryStoreId = builder.memoryStoreId;
+        if (memoryStoreId != null && managedSessionStore == null) {
+            throw new IllegalArgumentException("Personal memory requires a Managed Session Store");
+        }
+        if (modelConfigDigest != null && managedSessionStore == null) {
+            throw new IllegalArgumentException("Session model configuration requires a Managed Session Store");
+        }
         this.sessionSkillsRef = builder.sessionSkillsRef;
+        this.workspaceInstructionsRef = builder.workspaceInstructionsRef;
+        this.userInstructionsRef = builder.userInstructionsRef;
         this.initialSelection = builder.initialSelection;
         this.mcpServers = builder.mcpServers;
         this.hookCatalog = builder.hookCatalog;
@@ -97,11 +111,23 @@ public final class CreateHarnessSession {
         if (agentDefinition != null) {
             result.put("agentDefinition", agentDefinition);
         }
+        if (modelConfigDigest != null) {
+            result.put("modelConfigDigest", modelConfigDigest);
+        }
+        if (memoryStoreId != null) {
+            result.put("memoryStoreId", memoryStoreId);
+        }
         if (initialSelection != null) {
             result.put("initialSelection", initialSelection);
         }
         if (sessionSkillsRef != null) {
             result.put("sessionSkillsRef", sessionSkillsRef);
+        }
+        if (workspaceInstructionsRef != null) {
+            result.put("workspaceInstructionsRef", workspaceInstructionsRef);
+        }
+        if (userInstructionsRef != null) {
+            result.put("userInstructionsRef", userInstructionsRef);
         }
         if (mcpServers != null) {
             result.put("mcpServers", mcpServers);
@@ -133,7 +159,11 @@ public final class CreateHarnessSession {
         private Long approvalTimeoutMs;
         private Long captureBytes;
         private Map<String, Object> agentDefinition;
+        private String modelConfigDigest;
+        private String memoryStoreId;
         private Map<String, Object> sessionSkillsRef;
+        private Map<String, Object> workspaceInstructionsRef;
+        private Map<String, Object> userInstructionsRef;
         private Map<String, Object> initialSelection;
         private List<Map<String, Object>> mcpServers;
         private Map<String, Object> hookCatalog;
@@ -176,6 +206,19 @@ public final class CreateHarnessSession {
 
         public Builder agentDefinition(Map<String, Object> value) {
             this.agentDefinition = Map.copyOf(value);
+            return this;
+        }
+
+        public Builder memoryStoreId(String value) {
+            if (value != null && !value.matches("[A-Za-z0-9_-]{1,128}")) {
+                throw new IllegalArgumentException("Invalid memoryStoreId");
+            }
+            this.memoryStoreId = value;
+            return this;
+        }
+
+        public Builder modelConfigDigest(String value) {
+            this.modelConfigDigest = value == null ? null : HostedHarnessClient.requireDigest(value, "modelConfigDigest");
             return this;
         }
 
@@ -249,6 +292,18 @@ public final class CreateHarnessSession {
 
         public Builder sessionSkillsRef(Map<String, Object> value) {
             this.sessionSkillsRef = value == null ? null : Map.copyOf(value);
+            return this;
+        }
+
+        /** The Workspace instruction layer the Session pins; null for an empty layer, which is omitted. */
+        public Builder workspaceInstructionsRef(Map<String, Object> value) {
+            this.workspaceInstructionsRef = value == null ? null : Map.copyOf(value);
+            return this;
+        }
+
+        /** The user instruction layer the Session pins; null for an empty layer, which is omitted. */
+        public Builder userInstructionsRef(Map<String, Object> value) {
+            this.userInstructionsRef = value == null ? null : Map.copyOf(value);
             return this;
         }
 
