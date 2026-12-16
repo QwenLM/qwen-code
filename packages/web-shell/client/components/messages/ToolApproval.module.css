@@ -336,7 +336,15 @@ button.menuTrigger {
   z-index: calc(var(--web-shell-dialog-backdrop-z-index, 50) + 11);
   width: max-content;
   max-width: min(22rem, var(--radix-dropdown-menu-content-available-width));
+  font-family: var(--font-sans, system-ui, sans-serif);
   overflow-wrap: anywhere;
+}
+
+.approvalMenu .approvalMenuItem {
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
 }
 
 .option:hover {
