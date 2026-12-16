@@ -2,7 +2,7 @@
 
 [English](model-retry-visibility-and-backoff.md) | [简体中文](model-retry-visibility-and-backoff.zh-CN.md)
 
-状态：进行中（S1–S4 分片推进；基线 `origin/main @ 8c7e1097e5f7`，2026-12-16）
+状态：已实现（S1–S4 已在本地集成分支 `feat/retry-ux-integration` 合流；基线 `origin/main @ 8c7e1097e5f7`，2026-12-16）
 
 ## 问题陈述
 
@@ -51,7 +51,7 @@
 ### S4：机群状态投影
 
 - **工作区会话列表**：`session-list.ts` 与 `session-list-live-fingerprint.ts` 将内存瞬时 `retryStatus` 投影至工作区会话摘要（纯内存态，零磁盘 I/O）。
-- **侧栏与 Session Overview**：复用既有单个状态圆点槽位（`retryStatus` 活跃时切换为琥珀色脉冲，配无障碍标签与 tooltip 展示状态码及剩余时间），并支持在 Session Overview 快速识别重试中会话、配合批量切模型统一迁移。
+- **侧栏与 Session Overview**：复用既有单个状态圆点槽位（`retryStatus` 活跃时切换为琥珀色脉冲，配无障碍标签与 tooltip 展示状态码及剩余时间）。重试中会话仍归属现有「运行中」筛选（不新增独立筛选按钮以防加宽筛选条），以琥珀圆点与重试文案做视觉区分并配合批量切模型统一迁移。
 
 ## 约束与风险
 

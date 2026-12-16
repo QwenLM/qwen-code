@@ -2,7 +2,7 @@
 
 [English](model-retry-visibility-and-backoff.md) | [简体中文](model-retry-visibility-and-backoff.zh-CN.md)
 
-Status: In Progress (S1–S4 slice rollout; baseline `origin/main @ 8c7e1097e5f7`, 2026-12-16)
+Status: Implemented (S1–S4 integrated locally on `feat/retry-ux-integration`; baseline `origin/main @ 8c7e1097e5f7`, 2026-12-16)
 
 ## Problem Statement
 
@@ -51,7 +51,7 @@ When a model provider or proxy gateway returns sustained HTTP `429` or `503` res
 ### S4: Fleet Status Projection
 
 - **Workspace session list**: `session-list.ts` and `session-list-live-fingerprint.ts` project ephemeral live `retryStatus` onto workspace session summaries (live-only, zero disk I/O).
-- **Sidebar & Session Overview**: Reuse the existing single status dot slot (amber pulse when `retryStatus` is active, with accessible label and tooltip showing status code and remaining wait) and support filtering/spotting retrying sessions in Session Overview alongside bulk model switching.
+- **Sidebar & Session Overview**: Reuse the existing single status dot slot (amber pulse when `retryStatus` is active, with accessible label and tooltip showing status code and remaining wait). Retrying sessions remain under the existing Running filter (no extra filter chip added) so stalled sessions are visually distinguished without widening the filter bar and can be bulk-migrated with model switching.
 
 ## Constraints & Risks
 

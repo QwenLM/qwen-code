@@ -149,6 +149,7 @@ export class RetryStatusNotifier {
     const skipDelay = this.activeSkipDelay;
     this.activeSkipDelay = undefined;
     if (!skipDelay) return false;
+    this.clear();
     skipDelay();
     return true;
   }

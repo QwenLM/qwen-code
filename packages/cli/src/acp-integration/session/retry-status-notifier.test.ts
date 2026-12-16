@@ -127,6 +127,12 @@ describe('retry-status-notifier', () => {
       skipDelay,
     });
     expect(notifier.skipRetryDelay()).toBe(true);
+    expect(notifier.isActive).toBe(false);
+    expect(notify).toHaveBeenLastCalledWith(RETRY_STATUS_NOTIFICATION_METHOD, {
+      v: 1,
+      sessionId: 'session-5',
+      active: false,
+    });
     expect(notifier.skipRetryDelay()).toBe(false);
     expect(skipDelay).toHaveBeenCalledOnce();
 

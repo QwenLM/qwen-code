@@ -16013,13 +16013,6 @@ export class Session implements SessionContext {
       throw error;
     }
 
-    const hasLockedModelOverride = [
-      ...this.activeModelSendOverrides.values(),
-    ].some(Boolean);
-    if (!hasLockedModelOverride) {
-      this.skipRetryDelay();
-    }
-
     const after = this.config.getContentGeneratorConfig?.();
     const effectiveAuthType = after?.authType ?? selectedAuthType;
     const effectiveModelId = after?.model ?? parsed.modelId;
@@ -16060,6 +16053,12 @@ export class Session implements SessionContext {
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault,
     });
+    const hasLockedModelOverride = [
+      ...this.activeModelSendOverrides.values(),
+    ].some(Boolean);
+    if (!hasLockedModelOverride) {
+      this.skipRetryDelay();
+    }
     void recordDaemonSessionModel(this.config, {
       modelId: isRuntime
         ? (resolvedRoute?.modelId ?? parsed.modelId)
