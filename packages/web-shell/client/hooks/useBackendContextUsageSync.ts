@@ -25,12 +25,13 @@ export function isBackendSlashCommandBlocked(
   capabilities: Pick<
     ResolvedWebShellBackendCapabilities,
     'plan' | 'contextUsage' | 'approval'
-  >,
+  > & { tasks?: boolean },
 ): boolean {
   return (
     (commandName === 'plan' && !capabilities.plan) ||
     (commandName === 'context' && !capabilities.contextUsage) ||
-    (commandName === 'approval-mode' && !capabilities.approval)
+    (commandName === 'approval-mode' && !capabilities.approval) ||
+    (commandName === 'tasks' && capabilities.tasks === false)
   );
 }
 

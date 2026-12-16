@@ -66,7 +66,7 @@ import {
   loadServeFastPathEnvironment,
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
-import { loadEnvironment } from '../config/environment.js';
+import { loadEnvironment } from '@qwen-code/settings/config/environment.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import { isOwnInterfaceAddress } from './local-bind-addresses.js';
@@ -109,9 +109,9 @@ import * as pemCertificateBlocks from './pem-certificate-blocks.js';
 import * as webShellResolver from './web-shell-resolver.js';
 import * as webShellStatic from './web-shell-static.js';
 import { applyOpenWithAuth } from './open-with-auth.js';
-import * as settingsRuntime from '../config/settings.js';
-import * as environmentRuntime from '../config/environment.js';
-import * as trustedFoldersRuntime from '../config/trustedFolders.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
+import * as environmentRuntime from '@qwen-code/settings/config/environment.js';
+import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
 import * as trustPolicyRuntime from '../config/daemon-trust-policy.js';
 import * as trustPolicyMonitorRuntime from '../config/daemon-trust-policy-monitor.js';
 import * as workspaceServiceRuntime from './workspace-service/index.js';
