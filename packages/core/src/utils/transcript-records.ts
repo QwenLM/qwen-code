@@ -174,6 +174,7 @@ export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'turn_result',
   'turn_attempt',
   'user_text_elements',
+  'instruction',
   'agent_mention',
   'agent_message',
   ...ARTIFACT_RECORD_SUBTYPES,

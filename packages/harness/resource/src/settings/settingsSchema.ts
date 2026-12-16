@@ -645,6 +645,16 @@ export function createSettingsSchema({
           description: 'Enable Vim keybindings',
           showInDialog: true,
         },
+        systemInstructionRecording: {
+          type: 'boolean',
+          label: 'Record System Instruction',
+          category: 'General',
+          requiresRestart: true,
+          default: false,
+          description:
+            'Record the model-facing system instruction into the chat transcript. Off by default.',
+          showInDialog: false,
+        },
         defaultPermissionMode: {
           type: 'string',
           label: 'Default Permission Mode',

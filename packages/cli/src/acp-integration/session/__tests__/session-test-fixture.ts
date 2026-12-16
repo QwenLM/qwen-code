@@ -399,6 +399,7 @@ let mockChatRecordingService: {
   recordToolResult: ReturnType<typeof vi.fn>;
   recordSlashCommand: ReturnType<typeof vi.fn>;
   recordBackgroundTaskCompleted: ReturnType<typeof vi.fn>;
+  recordSystemInstruction: ReturnType<typeof vi.fn>;
   recordBackgroundNotificationDelivery: ReturnType<typeof vi.fn>;
   recordNotification: ReturnType<typeof vi.fn>;
   recordNotificationStrict: ReturnType<typeof vi.fn>;
@@ -1176,6 +1177,7 @@ export function setupSessionTests() {
       findExternalAgentRecord: vi.fn().mockResolvedValue(undefined),
       recordRealtimeConversation: vi.fn().mockResolvedValue(undefined),
       recordFileHistorySnapshot: vi.fn(),
+      recordSystemInstruction: vi.fn(),
       getRewindTurnIndex: vi.fn((promptId: string) =>
         ['p1', 'p2', 'p3'].indexOf(promptId),
       ),

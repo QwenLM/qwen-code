@@ -4118,6 +4118,60 @@ describe('Gemini Client (client.ts)', () => {
       );
     });
 
+    it('records the system instruction and goal runtime message for a goal turn', () => {
+      const recordSystemInstruction = vi.fn();
+      const recordGoalRuntimeMessage = vi.fn();
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue({
+        recordSystemInstruction,
+        recordGoalRuntimeMessage,
+      } as unknown as ReturnType<Config['getChatRecordingService']>);
+      vi.mocked(mockConfig.getLlmClient).mockReturnValue({
+        getChat: () => ({
+          getGenerationConfig: () => ({
+            systemInstruction: 'Goal system prompt',
+          }),
+        }),
+      } as unknown as ReturnType<Config['getLlmClient']>);
+
+      const goalPermit = { goalId: 'goal-1', revision: 1, turnId: 'turn-1' };
+      recordUserTurn(mockConfig, {
+        kind: 'goal',
+        message: [{ text: 'goal prompt' }],
+        goalPermit,
+      });
+
+      expect(recordSystemInstruction).toHaveBeenCalledWith(
+        'Goal system prompt',
+      );
+      expect(recordGoalRuntimeMessage).toHaveBeenCalledWith(
+        [{ text: 'goal prompt' }],
+        goalPermit,
+      );
+    });
+
+    it('still records the goal runtime message when reading the system instruction throws', () => {
+      const recordSystemInstruction = vi.fn();
+      const recordGoalRuntimeMessage = vi.fn();
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue({
+        recordSystemInstruction,
+        recordGoalRuntimeMessage,
+      } as unknown as ReturnType<Config['getChatRecordingService']>);
+      vi.mocked(mockConfig.getLlmClient).mockReturnValue({
+        getChat: () => {
+          throw new Error('chat unavailable');
+        },
+      } as unknown as ReturnType<Config['getLlmClient']>);
+
+      recordUserTurn(mockConfig, {
+        kind: 'goal',
+        message: [{ text: 'goal prompt' }],
+        goalPermit: { goalId: 'goal-1', revision: 1, turnId: 'turn-1' },
+      });
+
+      expect(recordSystemInstruction).not.toHaveBeenCalled();
+      expect(recordGoalRuntimeMessage).toHaveBeenCalledOnce();
+    });
+
     it("marks a Retry's request with the identity the host gives it", async () => {
       await runTurn(SendMessageType.Retry, [{ text: 'hello' }], 'prompt-new', {
         historyPromptId: 'prompt-original',

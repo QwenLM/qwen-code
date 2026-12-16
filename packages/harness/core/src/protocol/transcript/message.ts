@@ -335,6 +335,7 @@ export type SystemSubtype =
   | 'session_state_changed'
   | 'status'
   | 'success'
+  | 'instruction'
   | 'task_notification'
   | 'task_progress'
   | 'task_started'

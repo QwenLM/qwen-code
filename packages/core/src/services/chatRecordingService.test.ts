@@ -219,6 +219,9 @@ describe('ChatRecordingService', () => {
     uuidCounter = 0;
     boundaryObserveMock.mockClear();
     vi.mocked(writeFencedSessionAttributionSidecar).mockClear();
+    // System-instruction recording is opt-in via
+    // general.systemInstructionRecording; this suite's mock config leaves it
+    // off, so no instruction record is appended.
 
     const returns = (value: unknown) => vi.fn().mockReturnValue(value);
     mockConfig = {
@@ -246,6 +249,7 @@ describe('ChatRecordingService', () => {
       }),
       getResumedSessionData: returns(undefined),
       getSessionService: vi.fn(),
+      getSystemPrompt: returns('Test system prompt'),
     } as unknown as Config;
 
     vi.mocked(randomUUID).mockImplementation(
