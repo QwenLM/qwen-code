@@ -1316,7 +1316,7 @@ try {
     'aggregate-token-ledger must return fallback on FIFO without blocking',
   );
 
-  // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 parity
+  // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 / default-threads parity
   const prCmdFile = path.join(tmp, 'pr-cmd.jsonl');
   fs.writeFileSync(
     prCmdFile,
@@ -1468,6 +1468,26 @@ try {
     parsePrFrames(prRebuilt4),
     prByIdx,
     'rebuilt scan-pr-commands --threads 4 diverges from --threads 1',
+  );
+  const prCommittedDefault = runHelper(
+    committed,
+    ['scan-pr-commands', '--files-stdin'],
+    { input: prStdin, encoding: 'utf8', timeout: helperTimeout },
+  );
+  const prRebuiltDefault = runHelper(
+    rebuilt,
+    ['scan-pr-commands', '--files-stdin'],
+    { input: prStdin, encoding: 'utf8', timeout: helperTimeout },
+  );
+  assert.deepEqual(
+    parsePrFrames(prCommittedDefault),
+    prByIdx,
+    'committed scan-pr-commands default threads diverges from --threads 1',
+  );
+  assert.deepEqual(
+    parsePrFrames(prRebuiltDefault),
+    prByIdx,
+    'rebuilt scan-pr-commands default threads diverges from --threads 1',
   );
 
   // project-export parity: active-chain projection, internal-system exclusion

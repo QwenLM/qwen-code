@@ -25,6 +25,7 @@ let pendingPermission: any;
 let blocksState: any[] = [];
 let messagesState: any[];
 let sessionHasActivePromptValue: boolean;
+let paneWorkspaceContext: any;
 
 const loadSession = vi.fn(async () => {});
 const catalogController = {
@@ -286,6 +287,16 @@ vi.mock('./messages/AskUserQuestion', () => ({
   ),
 }));
 
+vi.mock(
+  '../daemon/workspace/DaemonWorkspaceProvider',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../daemon/workspace/DaemonWorkspaceProvider')
+    >()),
+    useOptionalDaemonWorkspace: () => paneWorkspaceContext,
+  }),
+);
+
 const { ChatPane } = await import('./ChatPane');
 
 let root: Root | null = null;
@@ -306,6 +317,7 @@ beforeEach(() => {
   blocksState = [];
   messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
   sessionHasActivePromptValue = false;
+  paneWorkspaceContext = undefined;
   loadSession.mockReset();
   loadSession.mockResolvedValue(undefined);
   transcriptScrollToBottom.mockClear();
@@ -733,5 +745,37 @@ describe('ChatPane split header and reconnect', () => {
         container!.querySelector('[data-slot="popover-anchor"]'),
       ).not.toBeNull();
     });
+  });
+
+  it('hides the transcript compact action in a read-only pane', () => {
+    paneWorkspaceContext = {
+      baseUrl: 'https://pane.example/daemon/proxy',
+      token: 'tok',
+      workspaceCwd: '/primary',
+      client: paneWorkspaceClient,
+    };
+    connectionState = {
+      ...connectionState,
+      capabilities: { features: ['session_transcript_compact'] },
+      transcriptTooLarge: { sessionId: 'sess-1', message: 'too large' },
+    };
+
+    render();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-compact"]'),
+    ).not.toBeNull();
+
+    // A read-only pane must not offer an action that rewrites the persisted
+    // transcript; the card and its non-mutating escape actions stay.
+    rerender({ readOnly: true });
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-notice"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-compact"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-reopen"]'),
+    ).not.toBeNull();
   });
 });
