@@ -121,7 +121,7 @@ import {
   isValidSessionId,
   normalizeSessionIdForLookup,
 } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,

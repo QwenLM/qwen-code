@@ -50,7 +50,7 @@ const { stderrLines, updateSessionOrganization } = vi.hoisted(() => ({
   stderrLines: [] as string[],
   updateSessionOrganization: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: (line: string) => stderrLines.push(line),
 }));
 vi.mock('./session-organization-helpers.js', () => ({
