@@ -6,43 +6,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  useConnection,
-  useWorkspace,
-  type DaemonProductSessionContext,
-} from '@qwen-code/web-shell/daemon-react-sdk';
-import {
-  STANDALONE_SESSIONS_CAPABILITY,
-  type DaemonStandaloneSessionSummary,
-} from '@qwen-code/sdk/daemon';
-import {
   Columns2Icon,
   FolderClosedIcon,
   GitForkIcon,
-  RefreshCwIcon,
-  SearchIcon,
   XIcon,
 } from 'lucide-react';
-import {
-  useDaemonAvailability,
-  useDaemonAvailabilityController,
-} from '../../daemon/availability-context';
-import { isDaemonUnavailableError } from '../../daemon/availability';
-import {
-  SESSION_LIST_PAGE_SIZE,
-  SESSION_ORGANIZATION_FEATURE,
-} from '../../constants/sessions';
 import { useI18n } from '../../i18n';
-import { useOtherWorkspaceSessions } from '../../hooks/useOtherWorkspaceSessions';
-import { useScopedSessions } from '../../hooks/useScopedSessions';
-import { useWorkspaceLiveStateCoverage } from '../../session-catalog/session-catalog-hooks';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
-import { mergeSessionsById } from '../../utils/workspace';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { Input } from '../ui/input';
 import { LiveMonitorCardItem } from './LiveMonitorCardItem';
 import {
-  deriveLiveMonitorCards,
   filterLiveMonitorCards,
   groupLiveMonitorByLineage,
   groupLiveMonitorByWorkspace,
@@ -54,33 +28,38 @@ import {
   type LiveMonitorViewMode,
 } from './live-monitor-model';
 
-const FALLBACK_POLL_MS = 3_000;
-const STANDALONE_POLL_MS = 10_000;
+const EMPTY_NOT_READY_CWDS: readonly string[] = [];
 
 export interface LiveMonitorGridProps {
-  onOpenSession: (
-    sessionId: string,
-    workspaceCwd?: string,
-    sessionContext?: DaemonProductSessionContext,
-  ) => void;
+  cards: readonly LiveMonitorCard[];
+  loading?: boolean;
+  error?: Error | null;
+  notReadyCwds?: readonly string[];
+  /** Host-owned search query; the overview toolbar owns the only search input. */
+  searchQuery?: string;
+  onOpenCard: (card: LiveMonitorCard) => void;
+  onStopCard?: (card: LiveMonitorCard) => Promise<void>;
+  canStopCard?: (card: LiveMonitorCard) => boolean;
   onOpenSplit?: (sessionIds: string[]) => void;
-  workspaceCwd?: string;
+  compact?: boolean;
 }
 
 export function LiveMonitorGrid({
-  onOpenSession,
+  cards,
+  loading = false,
+  error,
+  notReadyCwds = EMPTY_NOT_READY_CWDS,
+  searchQuery = '',
+  onOpenCard,
+  onStopCard,
+  canStopCard,
   onOpenSplit,
-  workspaceCwd,
+  compact = false,
 }: LiveMonitorGridProps) {
   const { t } = useI18n();
-  const connection = useConnection();
-  const workspace = useWorkspace();
-  const available = useDaemonAvailability() === 'available';
-  const availability = useDaemonAvailabilityController();
 
   const [viewMode, setViewMode] = useState<LiveMonitorViewMode>('active');
   const [includeIdle, setIncludeIdle] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
   const [focusedLineageRootId, setFocusedLineageRootId] = useState<
     string | null
   >(null);
@@ -97,169 +76,22 @@ export function LiveMonitorGrid({
     };
   }, []);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const registeredWorkspaces =
-    connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces;
-  const organizationEnabled =
-    connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE) ??
-    false;
-  const primaryCwd =
-    registeredWorkspaces?.find((entry) => entry.primary)?.cwd ??
-    workspace.capabilities?.workspaceCwd ??
-    connection.capabilities?.workspaceCwd ??
-    connection.workspaceCwd;
-
-  const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
-  const isWorkspaceCovered = useCallback(
-    (cwd: string | undefined) =>
-      cwd ? liveStateCoverage.isEnabled(cwd) : false,
-    [liveStateCoverage],
-  );
-
-  const scopedCwd = workspaceCwd || primaryCwd;
-  const { sessions, loading, error, reload } = useScopedSessions(workspaceCwd, {
-    autoLoad: true,
-    pollIntervalMs: isWorkspaceCovered(scopedCwd)
-      ? undefined
-      : FALLBACK_POLL_MS,
-    pageSize: SESSION_LIST_PAGE_SIZE,
-    archiveState: 'active',
-    ...(organizationEnabled
-      ? { view: 'organized' as const, group: 'all' }
-      : {}),
-  });
-
-  const shouldPollOtherWorkspace = useCallback(
-    (cwd: string) => !isWorkspaceCovered(cwd),
-    [isWorkspaceCovered],
-  );
-  const {
-    sessions: otherSessions,
-    loading: otherLoading,
-    notReadyCwds,
-    reload: reloadOther,
-  } = useOtherWorkspaceSessions(
-    !workspaceCwd,
-    FALLBACK_POLL_MS,
-    shouldPollOtherWorkspace,
-  );
-
-  const standaloneSupported =
-    !workspaceCwd &&
-    (connection.capabilities?.features?.includes(
-      STANDALONE_SESSIONS_CAPABILITY,
-    ) ??
-      false) &&
-    typeof workspace.client.listStandaloneSessionsPage === 'function';
-  const [standaloneSessions, setStandaloneSessions] = useState<
-    DaemonStandaloneSessionSummary[]
-  >([]);
-  const standaloneGenerationRef = useRef(0);
-
-  const reloadStandalone = useCallback(async () => {
-    if (!standaloneSupported) {
-      setStandaloneSessions((prev) => (prev.length === 0 ? prev : []));
-      return;
-    }
-    if (
-      !available ||
-      (availability && availability.getSnapshot() !== 'available')
-    ) {
-      return;
-    }
-    const generation = ++standaloneGenerationRef.current;
-    const collected: DaemonStandaloneSessionSummary[] = [];
-    try {
-      let cursor: string | undefined;
-      for (let page = 0; page < 5; page += 1) {
-        const res = await workspace.client.listStandaloneSessionsPage({
-          pageSize: SESSION_LIST_PAGE_SIZE,
-          archiveState: 'active',
-          ...(cursor ? { cursor } : {}),
-        });
-        if (standaloneGenerationRef.current !== generation) return;
-        collected.push(...res.sessions);
-        if (!res.nextCursor) break;
-        cursor = res.nextCursor;
-      }
-      if (standaloneGenerationRef.current === generation) {
-        setStandaloneSessions((prev) =>
-          prev.length === 0 && collected.length === 0 ? prev : collected,
-        );
-      }
-    } catch (err) {
-      if (standaloneGenerationRef.current !== generation) return;
-      if (isDaemonUnavailableError(err)) return;
-      console.warn(
-        '[LiveMonitorGrid] failed to list standalone sessions:',
-        err,
-      );
-      if (collected.length > 0) {
-        setStandaloneSessions(collected);
-      }
-    }
-  }, [availability, available, standaloneSupported, workspace.client]);
-
-  useEffect(() => {
-    if (!standaloneSupported || !available) {
-      standaloneGenerationRef.current += 1;
-      setStandaloneSessions((prev) => (prev.length === 0 ? prev : []));
-      return;
-    }
-    void reloadStandalone();
-    const timer = window.setInterval(
-      () => void reloadStandalone(),
-      STANDALONE_POLL_MS,
-    );
-    return () => {
-      standaloneGenerationRef.current += 1;
-      window.clearInterval(timer);
-    };
-  }, [available, reloadStandalone, standaloneSupported]);
-
-  const mergedWorkspaceSessions = useMemo(
-    () => mergeSessionsById(sessions, otherSessions),
-    [otherSessions, sessions],
-  );
-
-  const allCards = useMemo(
-    () =>
-      deriveLiveMonitorCards(mergedWorkspaceSessions, {
-        standaloneSessions,
-        workspaces: registeredWorkspaces,
-        currentSessionId: connection.sessionId,
-        currentIsStandalone: connection.sessionContext?.kind === 'standalone',
-        standaloneLabel: t('monitor.card.standalone'),
-      }),
-    [
-      connection.sessionContext?.kind,
-      connection.sessionId,
-      mergedWorkspaceSessions,
-      registeredWorkspaces,
-      standaloneSessions,
-      t,
-    ],
-  );
 
   const allCardsById = useMemo(
-    () => new Map(allCards.map((card) => [card.sessionId, card] as const)),
-    [allCards],
+    () => new Map(cards.map((card) => [card.sessionId, card] as const)),
+    [cards],
   );
 
-  const summary = useMemo(
-    () => summarizeLiveMonitorCounts(allCards),
-    [allCards],
-  );
+  const summary = useMemo(() => summarizeLiveMonitorCounts(cards), [cards]);
 
   const visibleCards = useMemo(
     () =>
-      filterLiveMonitorCards(allCards, {
+      filterLiveMonitorCards(cards, {
         viewMode,
         includeIdle,
         searchQuery,
       }),
-    [allCards, includeIdle, searchQuery, viewMode],
+    [cards, includeIdle, searchQuery, viewMode],
   );
 
   const workspaceGroups = useMemo(
@@ -294,40 +126,15 @@ export function LiveMonitorGrid({
     );
   }, [allCardsById]);
 
-  const handleOpenCard = useCallback(
-    (card: LiveMonitorCard) => {
-      if (card.isStandalone) {
-        onOpenSession(card.sessionId, undefined, { kind: 'standalone' });
-        return;
-      }
-      onOpenSession(card.sessionId, card.workspaceCwd || undefined);
-    },
-    [onOpenSession],
-  );
-
-  const handleRefresh = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      await Promise.allSettled([reload(), reloadOther(), reloadStandalone()]);
-    } finally {
-      setRefreshing(false);
-    }
-  }, [reload, reloadOther, reloadStandalone]);
-
-  const canStopSessions = typeof workspace.client.cancel === 'function';
-
   const handleStopCard = useCallback(
     async (card: LiveMonitorCard) => {
-      if (typeof workspace.client.cancel !== 'function') return;
+      if (!onStopCard) return;
       if (cancellingIdsRef.current.has(card.sessionId)) return;
       cancellingIdsRef.current.add(card.sessionId);
       setActionError(null);
       setCancellingIds(new Set(cancellingIdsRef.current));
       try {
-        await workspace.client.cancel(card.sessionId, undefined, {
-          cancelReason: 'user',
-        });
-        await Promise.allSettled([reload(), reloadOther(), reloadStandalone()]);
+        await onStopCard(card);
       } catch (err) {
         if (!mountedRef.current) return;
         setActionError(
@@ -342,7 +149,7 @@ export function LiveMonitorGrid({
         }
       }
     },
-    [reload, reloadOther, reloadStandalone, t, workspace.client],
+    [onStopCard, t],
   );
 
   const handleFocusLineage = useCallback(
@@ -370,6 +177,9 @@ export function LiveMonitorGrid({
     ? (allCardsById.get(focusedLineageRootId)?.label ??
       focusedLineageRootId.slice(0, 8))
     : null;
+  const cardGridClass = compact
+    ? 'grid grid-cols-1 gap-2.5 sm:grid-cols-2'
+    : 'grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5';
 
   const viewTabs: ReadonlyArray<{
     id: LiveMonitorViewMode;
@@ -395,18 +205,22 @@ export function LiveMonitorGrid({
       cancelling={cancellingIds.has(card.sessionId)}
       showWorkspaceLabel={showWorkspaceLabel}
       onToggleSplitSelect={onOpenSplit ? handleToggleSplitSelect : undefined}
-      onOpen={handleOpenCard}
-      onStop={canStopSessions ? handleStopCard : undefined}
+      onOpen={onOpenCard}
+      onStop={
+        onStopCard && (!canStopCard || canStopCard(card))
+          ? handleStopCard
+          : undefined
+      }
       onFocusLineage={handleFocusLineage}
     />
   );
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col bg-background text-foreground"
+      className="flex min-w-0 flex-col bg-background text-foreground"
       data-testid="live-monitor-grid"
     >
-      <div className="shrink-0 space-y-2.5 border-b border-border px-3 py-3 sm:px-5">
+      <div className="shrink-0 space-y-2 border-b border-border pb-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs tabular-nums">
             <Badge variant="secondary" data-testid="monitor-summary-active">
@@ -438,8 +252,8 @@ export function LiveMonitorGrid({
             )}
           </div>
 
-          <div className="ms-auto flex flex-wrap items-center gap-1.5">
-            {viewMode !== 'attention' && (
+          {viewMode !== 'attention' && (
+            <div className="ms-auto flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
                 size="xs"
@@ -451,23 +265,8 @@ export function LiveMonitorGrid({
               >
                 {includeIdle ? t('monitor.hideIdle') : t('monitor.showIdle')}
               </Button>
-            )}
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={refreshing}
-              className="min-h-11 px-2.5 sm:min-h-7"
-              data-testid="monitor-refresh"
-              onClick={() => void handleRefresh()}
-            >
-              <RefreshCwIcon
-                className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{t('monitor.refresh')}</span>
-            </Button>
-          </div>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -505,33 +304,8 @@ export function LiveMonitorGrid({
             })}
           </div>
 
-          <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
-            <SearchIcon
-              className="pointer-events-none absolute top-1/2 start-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <Input
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder={t('monitor.searchPlaceholder')}
-              aria-label={t('monitor.searchPlaceholder')}
-              data-testid="monitor-search-input"
-              className="h-11 ps-8 pe-8 text-sm sm:h-8"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                aria-label={t('monitor.searchClear')}
-                className="absolute top-1/2 end-0 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground sm:end-1.5 sm:size-6"
-                onClick={() => setSearchQuery('')}
-              >
-                <XIcon className="size-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
           {onOpenSplit && (
-            <div className="flex flex-wrap items-center gap-1.5 ms-auto">
+            <div className="ms-auto flex flex-wrap items-center gap-1.5">
               {selectedSplitIds.length > 0 ? (
                 <>
                   <span className="text-xs text-muted-foreground tabular-nums">
@@ -638,9 +412,9 @@ export function LiveMonitorGrid({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-5">
-        {(loading || otherLoading) && allCards.length === 0 ? (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+      <div className="min-w-0 pt-3">
+        {loading && cards.length === 0 ? (
+          <div className={cardGridClass}>
             {Array.from({ length: 8 }).map((_, index) => (
               <div
                 key={index}
@@ -649,10 +423,7 @@ export function LiveMonitorGrid({
             ))}
           </div>
         ) : visibleCards.length === 0 &&
-          !(
-            allCards.length === 0 &&
-            (otherLoading || notReadyCwds.length > 0)
-          ) &&
+          !(cards.length === 0 && (loading || notReadyCwds.length > 0)) &&
           !(
             viewMode === 'lineage' &&
             lineageGroups &&
@@ -720,7 +491,7 @@ export function LiveMonitorGrid({
                     })}
                   </span>
                 </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                <div className={cardGridClass}>
                   {group.cards.map((card) => renderCard(card, false))}
                 </div>
               </section>
@@ -745,7 +516,7 @@ export function LiveMonitorGrid({
                       <button
                         type="button"
                         className="truncate text-sm font-semibold text-foreground hover:underline"
-                        onClick={() => handleOpenCard(cluster.parentCard!)}
+                        onClick={() => onOpenCard(cluster.parentCard!)}
                       >
                         {cluster.rootLabel}
                       </button>
@@ -765,7 +536,7 @@ export function LiveMonitorGrid({
                     })}
                   </span>
                 </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                <div className={cardGridClass}>
                   {cluster.parentCard && renderCard(cluster.parentCard)}
                   {cluster.children.map((child) => renderCard(child))}
                 </div>
@@ -777,17 +548,14 @@ export function LiveMonitorGrid({
                 <h2 className="text-xs font-semibold text-muted-foreground">
                   {t('monitor.lineage.independent')}
                 </h2>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                <div className={cardGridClass}>
                   {lineageGroups.independent.map((card) => renderCard(card))}
                 </div>
               </section>
             )}
           </div>
         ) : (
-          <div
-            className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
-            data-testid="monitor-card-grid"
-          >
+          <div className={cardGridClass} data-testid="monitor-card-grid">
             {visibleCards.map((card) => renderCard(card))}
           </div>
         )}

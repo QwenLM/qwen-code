@@ -2505,7 +2505,6 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
-      onOpenLiveMonitor?: () => void;
       onOpenSplitView?: () => void;
       onAddSessionToSplitView?: (sessionId: string) => void;
       splitSessionIds?: readonly string[];
@@ -2861,15 +2860,6 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             onClick: props.onOpenSessions,
           },
           'sessions overview',
-        ),
-        React.createElement(
-          'button',
-          {
-            'data-testid': 'open-live-monitor',
-            type: 'button',
-            onClick: props.onOpenLiveMonitor,
-          },
-          'live monitor',
         ),
         React.createElement(
           'button',

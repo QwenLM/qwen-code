@@ -39,10 +39,6 @@ export const ExtensionsManagerPage = lazy(async () => ({
     .ExtensionsManagerPage,
 }));
 
-export const LiveMonitorGrid = lazy(async () => ({
-  default: (await import('./monitor/LiveMonitorGrid')).LiveMonitorGrid,
-}));
-
 export const ManagedMcpManagerPage = lazy(async () => ({
   default: (await import('./managed/ManagedMcpManagerPage'))
     .ManagedMcpManagerPage,

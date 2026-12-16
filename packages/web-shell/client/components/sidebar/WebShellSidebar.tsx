@@ -513,7 +513,6 @@ export interface WebShellSidebarLockedWorkspace {
 
 export type WebShellSidebarPrimaryNavItem =
   | 'newTask'
-  | 'liveMonitor'
   | 'eventInbox'
   | 'agents'
   | 'plugins'
@@ -629,7 +628,6 @@ export {
 export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[] =
   [
     'newTask',
-    'liveMonitor',
     'eventInbox',
     'agents',
     'plugins',
@@ -722,7 +720,6 @@ interface WebShellSidebarProps {
    * not advertise `workspace_artifact_library`. */
   onOpenArtifacts?: () => void;
   onOpenSessions: () => void;
-  onOpenLiveMonitor?: () => void;
   /**
    * Whether to offer the Session Overview entry point. The table handles
    * narrow widths, so the entry point can be offered at every viewport size.
@@ -1276,7 +1273,6 @@ export function WebShellSidebar({
   onOpenGoals,
   onOpenArtifacts,
   onOpenSessions,
-  onOpenLiveMonitor,
   canOpenSessionsOverview,
   onOpenWorkspacesOverview,
   onOpenSplitView,
@@ -1453,8 +1449,7 @@ export function WebShellSidebar({
     connection.capabilities?.features?.includes('daemon_update');
   const hasScrollingPrimaryNav =
     (projectFeaturesEnabled &&
-      ((primaryNavItems.has('liveMonitor') && Boolean(onOpenLiveMonitor)) ||
-        primaryNavItems.has('plugins') ||
+      (primaryNavItems.has('plugins') ||
         (primaryNavItems.has('agents') && Boolean(onOpenAgents)) ||
         primaryNavItems.has('channels') ||
         (primaryNavItems.has('channelEvents') &&
@@ -8892,16 +8887,6 @@ export function WebShellSidebar({
       icon: <PanelsTopLeftIcon size={16} />,
       onClick: () => openNavigation(onOpenSessions),
     });
-  }
-  if (projectFeaturesEnabled && onOpenLiveMonitor) {
-    if (primaryNavItems.has('liveMonitor'))
-      primaryNavEntries.push({
-        key: 'monitor',
-        label: t('sidebar.liveMonitor'),
-        active: activePage === 'monitor',
-        icon: <LayoutGridIcon size={16} strokeWidth={1.2} />,
-        onClick: () => openNavigation(onOpenLiveMonitor),
-      });
   }
   if (
     projectFeaturesEnabled &&

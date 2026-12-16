@@ -362,7 +362,6 @@ import {
   DaemonConnectionsSettings,
   DaemonStatusDialog,
   ExtensionsManagerPage,
-  LiveMonitorGrid,
   ManagedMcpManagerPage,
   ManagedSessionsPage,
   McpManagerPage,
@@ -11561,7 +11560,6 @@ export function App({
     | 'settings'
     | 'status'
     | 'sessions'
-    | 'monitor'
     | 'extensions'
     | 'mcp'
     | 'skills'
@@ -28169,10 +28167,6 @@ export function App({
                       }
                     : {})}
                   onOpenSessions={openSessionsOverviewFromSidebar}
-                  onOpenLiveMonitor={() => {
-                    closeMobileDrawer();
-                    openPanel('monitor');
-                  }}
                   canOpenSettings={settingsAvailable}
                   canOpenSessionsOverview={canOpenSessionsOverview}
                   onOpenSplitView={openSplitViewFromSidebar}
@@ -28887,11 +28881,9 @@ export function App({
                                 ? t('sidebar.liveSettings')
                                 : activePanel === 'workspaces'
                                   ? t('workspacesOverview.title')
-                                  : activePanel === 'monitor'
-                                    ? t('monitor.title')
-                                    : activePanel === 'event-inbox'
-                                      ? t('eventInbox.title')
-                                      : t('sessionsOverview.title')
+                                  : activePanel === 'event-inbox'
+                                    ? t('eventInbox.title')
+                                    : t('sessionsOverview.title')
                   }
                 >
                   {!panelHasOwnHeader && (
@@ -28982,9 +28974,7 @@ export function App({
                         ? t('settings.title')
                         : activePanel === 'status'
                           ? t('daemon.title')
-                          : activePanel === 'monitor'
-                            ? t('monitor.title')
-                            : t('sessionsOverview.title')}
+                          : t('sessionsOverview.title')}
                     </div>
                     </div>
                   )}
@@ -29352,12 +29342,6 @@ export function App({
                           compact={compactShell}
                         />
                       </ErrorBoundary>
-                    ) : activePanel === 'monitor' ? (
-                      <LiveMonitorGrid
-                        onOpenSession={handleOpenSessionFromOverview}
-                        onOpenSplit={isLargeScreen ? openSplitView : undefined}
-                        workspaceCwd={lockedWorkspaceCwd}
-                      />
                     ) : activePanel === 'event-inbox' ? (
                       <EventInboxPanel
                         onClose={navigationRailVisible ? undefined : returnToChat}

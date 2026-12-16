@@ -89,6 +89,11 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'Side panel',
   'sessionsOverview.sidePanelToggleHint':
     'Open clicked sessions in a side panel without leaving the overview',
+  'sessionsOverview.viewMode': 'Session view mode',
+  'sessionsOverview.viewList': 'List',
+  'sessionsOverview.viewCards': 'Monitor cards',
+  'sessionsOverview.viewCardsManagedHint':
+    'Monitor cards show local sessions only and are unavailable in Managed-only view.',
   'sessionsOverview.sidePaneRegion': 'Session side panel',
   'sessionsOverview.sidePaneBack': 'Back to overview',
   'sessionsOverview.sidePaneClose': 'Close side panel',
@@ -251,6 +256,11 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': '右侧打开',
   'sessionsOverview.sidePanelToggleHint':
     '点击会话时在右侧分栏直接打开，不离开总览',
+  'sessionsOverview.viewMode': '视图模式',
+  'sessionsOverview.viewList': '列表',
+  'sessionsOverview.viewCards': '监控卡片',
+  'sessionsOverview.viewCardsManagedHint':
+    '监控卡片仅显示本地会话，在仅托管视图下不可用。',
   'sessionsOverview.sidePaneRegion': '右侧会话面板',
   'sessionsOverview.sidePaneBack': '返回总览',
   'sessionsOverview.sidePaneClose': '关闭右侧会话',
@@ -409,6 +419,11 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': '右側開啟',
   'sessionsOverview.sidePanelToggleHint':
     '點擊工作階段時於右側分欄直接開啟，無需離開總覽',
+  'sessionsOverview.viewMode': '檢視模式',
+  'sessionsOverview.viewList': '清單',
+  'sessionsOverview.viewCards': '監控卡片',
+  'sessionsOverview.viewCardsManagedHint':
+    '監控卡片僅顯示本機工作階段，在僅託管檢視下無法使用。',
   'sessionsOverview.sidePaneRegion': '右側工作階段面板',
   'sessionsOverview.sidePaneBack': '返回總覽',
   'sessionsOverview.sidePaneClose': '關閉右側工作階段',
@@ -569,6 +584,11 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'Боковая панель',
   'sessionsOverview.sidePanelToggleHint':
     'Открывать выбранные сессии в боковой панели, не покидая обзор',
+  'sessionsOverview.viewMode': 'Режим отображения сессий',
+  'sessionsOverview.viewList': 'Список',
+  'sessionsOverview.viewCards': 'Карточки монитора',
+  'sessionsOverview.viewCardsManagedHint':
+    'Карточки монитора показывают только локальные сессии и недоступны в режиме только управляемых.',
   'sessionsOverview.sidePaneRegion': 'Боковая панель сессии',
   'sessionsOverview.sidePaneBack': 'Назад к обзору',
   'sessionsOverview.sidePaneClose': 'Закрыть боковую панель',
@@ -759,6 +779,11 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'لوحة جانبية',
   'sessionsOverview.sidePanelToggleHint':
     'فتح الجلسات المحددة في لوحة جانبية دون مغادرة النظرة العامة',
+  'sessionsOverview.viewMode': 'وضع عرض الجلسات',
+  'sessionsOverview.viewList': 'قائمة',
+  'sessionsOverview.viewCards': 'بطاقات المراقبة',
+  'sessionsOverview.viewCardsManagedHint':
+    'تعرض بطاقات المراقبة الجلسات المحلية فقط وهي غير متاحة في عرض الجلسات المُدارة فقط.',
   'sessionsOverview.sidePaneRegion': 'لوحة الجلسة الجانبية',
   'sessionsOverview.sidePaneBack': 'العودة إلى النظرة العامة',
   'sessionsOverview.sidePaneClose': 'إغلاق اللوحة الجانبية',
