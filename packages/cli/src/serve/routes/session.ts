@@ -246,6 +246,7 @@ import {
   resolveRuntimeWorktreeRootSetting,
 } from '../server/worktree-root.js';
 import { WorkspaceArtifactCache } from '../server/workspace-artifact-cache.js';
+import { sanitizeChildHooksStatus } from '../workspace-hooks-status.js';
 import { ArtifactLibraryStream } from '../server/artifact-library-stream.js';
 import type { SseAdmissionCaps } from '../daemon-status.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
@@ -5597,11 +5598,10 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/hooks',
       async (req, res, sessionId, runtime) => {
-        res.status(200).json(
-          await runtime.bridge.getSessionHooksStatus(sessionId, {
-            includeHealth: req.query['includeHealth'] === 'true',
-          }),
-        );
+        const status = await runtime.bridge.getSessionHooksStatus(sessionId, {
+          includeHealth: req.query['includeHealth'] === 'true',
+        });
+        res.status(200).json(sanitizeChildHooksStatus(status));
       },
     ),
   );

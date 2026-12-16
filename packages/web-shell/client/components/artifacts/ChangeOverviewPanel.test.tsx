@@ -174,6 +174,26 @@ describe('ChangeOverviewPanel', () => {
     expect(container.textContent).toContain('File list unavailable');
   });
 
+  it('only suggests editing for settled, empty uncommitted changes', () => {
+    const empty = units.map((unit) => ({
+      ...unit,
+      files: [],
+      filesCount: 0,
+      additions: 0,
+      deletions: 0,
+    }));
+    mock.state = { units: empty, loading: true };
+    renderPanel();
+    expect(container.textContent).not.toContain('After editing');
+    mock.state = { units: empty };
+    renderPanel();
+    expect(container.textContent).toContain('After editing a workspace file');
+    mock.state = { units: empty.slice(1) };
+    renderPanel();
+    expect(container.textContent).toContain('No changes in this scope');
+    expect(container.textContent).not.toContain('After editing');
+  });
+
   it('shows a not-a-git message when git is unavailable', () => {
     mock.state = { gitAvailable: false, loading: false, units: [] };
     renderPanel();

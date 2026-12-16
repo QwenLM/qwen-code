@@ -446,6 +446,7 @@ async function buildWorkspaceSkillsStatus(
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !workspaceTrusted,
       workspaceTrusted,
+      preserveInvalidWorkspaceSettings: true,
     });
     const rawLanguage = settings.merged.general?.language;
     const locale = resolveLanguage(
