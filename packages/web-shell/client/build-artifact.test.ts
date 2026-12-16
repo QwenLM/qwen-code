@@ -148,6 +148,32 @@ describe('build artifact — package boundary', () => {
     }
   });
 
+  it('keeps model-history copy out of the read-only transcript', () => {
+    const config = readFileSync(
+      resolve(__dirname, '../vite.lib.config.ts'),
+      'utf8',
+    );
+    expect(config).toContain("'./client/components/model-history-messages.ts'");
+    expect(config).toContain(
+      "'./client/components/model-history-messages.transcript-stub.ts'",
+    );
+    for (const copy of [
+      'Model history',
+      'Switch back in this session only',
+      '模型切换历史',
+      '仅在此会话切回上一个模型',
+    ]) {
+      expect(
+        readPackageJavascript().includes(copy),
+        `Interactive copy: ${copy}`,
+      ).toBe(true);
+      expect(
+        readTranscriptBundle().includes(copy),
+        `Read-only copy: ${copy}`,
+      ).toBe(false);
+    }
+  });
+
   it.each(['.', 'assets'])(
     'ships the xterm runtime and stylesheet in a lazy chunk in dist/%s',
     (directory) => {

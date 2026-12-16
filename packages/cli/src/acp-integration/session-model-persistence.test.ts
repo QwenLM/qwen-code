@@ -76,6 +76,8 @@ describe('session-model-persistence', () => {
       [
         { modelId: 'openai/gpt-4o', authType: 'openai' },
         { modelId: 'qwen2.5:7b', authType: 'openai' },
+        { modelId: 'model:v1.5', authType: 'openai' },
+        { modelId: 'qwen:2.5', authType: 'openai' },
         { modelId: 'http://secret.example/v1', authType: 'openai' },
         { modelId: 'http:/secret.example/v1', authType: 'openai' },
         { modelId: 'git+https:secret.example/v1', authType: 'openai' },
@@ -86,6 +88,15 @@ describe('session-model-persistence', () => {
         { modelId: 'webdav:secret.example/v1', authType: 'openai' },
         { modelId: 'custom+thing:secret.example/v1', authType: 'openai' },
         { modelId: 'jar:file:secret', authType: 'openai' },
+        { modelId: 'git-ssh:secret.example', authType: 'openai' },
+        { modelId: 'http.v2:secret.example', authType: 'openai' },
+        { modelId: 'git-ssh:secret', authType: 'openai' },
+        { modelId: 'http.v2:secret', authType: 'openai' },
+        { modelId: 'webdav:secret.example', authType: 'openai' },
+        { modelId: 'custom+thing:secret.example', authType: 'openai' },
+        { modelId: 'jar:secret.example', authType: 'openai' },
+        { modelId: 'protox:host.local', authType: 'openai' },
+        { modelId: 'unknownscheme:example.com', authType: 'openai' },
         { modelId: '//host/share', authType: 'openai' },
         { modelId: '10.0.0.1', authType: 'openai' },
         { modelId: '10.0.0.1/v1', authType: 'openai' },
@@ -93,24 +104,15 @@ describe('session-model-persistence', () => {
       ],
       [],
     );
-    expect(history.map((row) => row.name)).toEqual([
+    expect(history.slice(0, 4).map((row) => row.name)).toEqual([
       'openai/gpt-4o',
       'qwen2.5:7b',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
+      'model:v1.5',
+      'qwen:2.5',
     ]);
+    expect(history.slice(4).map((row) => row.name)).toEqual(
+      Array.from({ length: history.length - 4 }, () => undefined),
+    );
   });
 
   it('records through ChatRecordingService', async () => {

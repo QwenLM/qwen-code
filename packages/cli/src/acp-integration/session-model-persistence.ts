@@ -26,6 +26,7 @@ export function isSafeModelHistoryName(name: string): boolean {
     !name.includes('@') &&
     !/^(?:https?|ftp|file|wss?|ssh|git)(?:[+.-][a-z0-9.-]+)*:/i.test(name) &&
     !/^[a-z][a-z0-9+.-]*:[^:]*\//i.test(name) &&
+    !/^[a-z][a-z0-9+.-]*:[^:]*\.[a-z][a-z0-9-]*(?:$|[^a-z0-9-])/i.test(name) &&
     !/^[a-z][a-z0-9+.-]*:[a-z][a-z0-9+.-]*:/i.test(name) &&
     !/^[^/]+:\d+(?:\/|$)/.test(name) &&
     !/(?:^|[^\d])\d{1,3}(?:\.\d{1,3}){3}(?:[^\d]|$)/.test(name) &&
