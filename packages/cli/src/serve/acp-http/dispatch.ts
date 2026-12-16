@@ -2849,6 +2849,9 @@ export class AcpDispatcher {
               hasRunningBackgroundTasks: s.hasRunningBackgroundTasks,
               ...(s.backgroundTurn ? { backgroundTurn: s.backgroundTurn } : {}),
               isArchived: s.isArchived === true,
+              ...(s.archivedAt !== undefined
+                ? { archivedAt: s.archivedAt }
+                : {}),
               ...(s.isPinned !== undefined ? { isPinned: s.isPinned } : {}),
               ...(s.pinnedAt !== undefined ? { pinnedAt: s.pinnedAt } : {}),
               ...(s.groupId !== undefined ? { groupId: s.groupId } : {}),

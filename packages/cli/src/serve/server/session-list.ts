@@ -24,7 +24,7 @@ import {
   startPromptTimeScanBatch,
 } from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
 import {
-  ARCHIVE_METADATA_FILENAME,
+  isArchiveMetadataFilename,
   readArchiveMetadataMap,
 } from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
 import {
@@ -1999,9 +1999,12 @@ async function refreshPersistedCatalogFiles(
   if (current.truncated || !current.storageMetaById || !current.summaryById) {
     return undefined;
   }
-  if (archiveState === 'archived' && filenames.has(ARCHIVE_METADATA_FILENAME)) {
-    // Re-read the full archived snapshot when archive-meta.jsonl changes so
-    // archivedAt updates from external CLI moves or conflict repairs stay fresh.
+  if (
+    archiveState === 'archived' &&
+    [...filenames].some((name) => isArchiveMetadataFilename(name))
+  ) {
+    // Re-read the full archived snapshot when any archive-meta ledger
+    // generation changes so archivedAt updates stay fresh.
     return undefined;
   }
 

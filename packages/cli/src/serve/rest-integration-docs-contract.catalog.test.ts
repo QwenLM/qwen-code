@@ -110,7 +110,17 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       'SessionCatalogRequest'
     ] as unknown as {
       properties: {
-        options: { properties: { sortBy: { enum: string[] } } };
+        options: {
+          properties: { sortBy: { enum: string[]; description?: string } };
+          if?: {
+            properties?: { sortBy?: { const?: string } };
+            required?: string[];
+          };
+          then?: {
+            properties?: { archiveState?: { const?: string } };
+            required?: string[];
+          };
+        };
       };
     };
     const page = doc.components.schemas['SessionCatalogPage']!;
@@ -122,6 +132,14 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
 
     const sortKeys = request.properties.options.properties.sortBy.enum;
     expect([...sortKeys].sort()).toEqual([...SESSION_CATALOG_SORT_KEYS].sort());
+    expect(request.properties.options.if).toEqual({
+      properties: { sortBy: { const: 'archivedAt' } },
+      required: ['sortBy'],
+    });
+    expect(request.properties.options.then).toEqual({
+      properties: { archiveState: { const: 'archived' } },
+      required: ['archiveState'],
+    });
     for (const key of SESSION_CATALOG_SORT_KEYS) {
       const summaryField = key === 'alphabetical' ? 'displayName' : key;
       expect(summary.properties!).toHaveProperty(summaryField);

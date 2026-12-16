@@ -4488,6 +4488,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       hasActivePrompt: false,
       isArchived: false,
     });
+    expect(frame.result.sessions[0]).not.toHaveProperty('archivedAt');
   });
 
   it('session/list carries the artifact count and the pending-restore marker', async () => {
@@ -11968,9 +11969,18 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         await expect(list(78, 'active')).resolves.toMatchObject({
           result: { sessions: [] },
         });
-        await expect(list(79, 'archived')).resolves.toMatchObject({
-          result: { sessions: [{ sessionId, isArchived: true }] },
+        const archivedFrame = (await list(79, 'archived')) as {
+          result: { sessions: Array<Record<string, unknown>> };
+        };
+        const archivedRow = archivedFrame.result.sessions[0];
+        expect(archivedRow).toMatchObject({
+          sessionId,
+          isArchived: true,
+          archivedAt: expect.any(String),
         });
+        expect(
+          Number.isFinite(Date.parse(String(archivedRow?.['archivedAt']))),
+        ).toBe(true);
 
         await post(connId, {
           jsonrpc: '2.0',
@@ -11982,12 +11992,27 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           id: 80,
           result: { unarchived: [sessionId], errors: [] },
         });
-        await expect(list(81, 'active')).resolves.toMatchObject({
-          result: { sessions: [{ sessionId, isArchived: false }] },
+        const activeFrame = (await list(81, 'active')) as {
+          result: { sessions: Array<Record<string, unknown>> };
+        };
+        expect(activeFrame.result.sessions[0]).toMatchObject({
+          sessionId,
+          isArchived: false,
         });
+        expect(activeFrame.result.sessions[0]).not.toHaveProperty('archivedAt');
         await expect(list(82, 'archived')).resolves.toMatchObject({
           result: { sessions: [] },
         });
+        const legacyId = '550e8400-e29b-41d4-a716-446655440019';
+        await writeStoredSession(legacyId, 'archived');
+        const legacyFrame = (await list(825, 'archived')) as {
+          result: { sessions: Array<Record<string, unknown>> };
+        };
+        expect(legacyFrame.result.sessions[0]).toMatchObject({
+          sessionId: legacyId,
+          isArchived: true,
+        });
+        expect(legacyFrame.result.sessions[0]).not.toHaveProperty('archivedAt');
 
         await post(connId, {
           jsonrpc: '2.0',
