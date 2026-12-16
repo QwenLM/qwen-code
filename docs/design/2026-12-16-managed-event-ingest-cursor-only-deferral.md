@@ -24,7 +24,11 @@ The [100 QPS cloud follow-up](https://github.com/QwenLM/qwen-code/issues/20676#i
 - **Poll.** The poll that runs `250ms` after the previous push finds any new envelope.
 - **Heartbeat or end marker.** `renewAfterMs` (20 s) passes without a send, or an end marker is due.
 
-Each push borrows a connection three times on the control plane: for the writer fence read, the Turn lease read and the `recordHarnessEvents` transaction. The terminal push adds one more read. The 19.3 borrows therefore correspond to about (19.3 − 1) ÷ 3 ≈ 6 pushes per Turn. The local profile without load shows 2.
+Each push borrows a connection three times on the control plane: for the writer fence read, the Turn lease read and the `recordHarnessEvents` transaction. The terminal push adds one more read. A [per-push measurement](https://github.com/QwenLM/qwen-code/issues/20676#issuecomment-7761038028) on the same revision and topology joined every ingest request of 11,600 verified Turns. Its mock sent the two text chunks about five seconds apart.
+
+- **Pushes.** 5.83 pushes per Turn, with P50 and P95 both 6. Every push carried envelopes and got HTTP 200. There were no heartbeats and no refusals.
+- **Cost per push.** 3.17 borrows and 11.38 ms of hold. The fence read held 0.98 ms, the Turn lease read 0.77 ms and the write transaction 9.51 ms, which is 83.6% of ingest hold.
+- **Per Turn.** 18.48 borrows and 66.29 ms of hold, counted over each Turn's whole lifetime. The 74 ms above is normalized over a load window instead.
 
 The poll causes the extra pushes. After admission, the Harness makes four journal commits:
 
@@ -33,7 +37,7 @@ The poll causes the extra pushes. After admission, the Harness makes four journa
 3. the final output with its assistant message;
 4. the settlement.
 
-Under load, each of these commits, and each control-plane call between them, waits for a pool connection. The Turn then spans several poll intervals, so the poll can ship most commits in pushes of their own.
+With the two text deltas, that makes six triggers, which produced 8.0 envelopes per Turn in the measurement. Under load, each commit, and each control-plane call between them, waits for a pool connection, so the triggers land in separate poll intervals. The measurement matches: 84% of Turns had exactly six pushes, and a push carried 1.37 envelopes on average.
 
 ### Most of those pushes change nothing public
 
@@ -47,7 +51,9 @@ Under load, each of these commits, and each control-plane call between them, wai
 
 `HarnessEventRecorder` also acts on retractions. The Harness sends every other journal record as a `managed_journal_event` envelope with no `data.update` and no `_meta`, and Java projects it to nothing.
 
-In the measured Turn, only the two deltas and the terminal are public. The other pushes only advance `harness_last_event_id` and renew the Turn lease, yet each pays the full cost: the HTTP request plus about 10 statements, including a `COMMIT`.
+In the measured Turn, only the two deltas and the terminal are public. The pushes for the user message, the attempt start and the final output carry only such envelopes. They only advance `harness_last_event_id` and renew the Turn lease, yet each pays the full cost: the HTTP request plus about 10 statements, including a `COMMIT`.
+
+The measurement's `CURSOR_ONLY` class means something else: a push with no envelopes that still advances the cursor. It saw none. The pushes this design defers carry envelopes, so the measurement counts them as event-bearing.
 
 ## 2. Goals and non-goals
 
@@ -134,7 +140,11 @@ In the measured Turn, about three pushes replace six:
 2. The continuing delta goes out on a poll.
 3. The settlement wake carries the final message together with the terminal.
 
-Each push removed saves three borrows and about 10 statements, including one `COMMIT`. Per Turn, that is about 9 borrows, 30 statements and 3 commits. The A/B measured about 27 commits per Turn across the schema, so this removes about 11% of them. At an estimated 8–12 ms of hold per cursor-only push, that saves 25–35 ms per Turn, which the capacity model turns into about 9–13% more capacity.
+Each push removed saves three borrows and about 10 statements, including one `COMMIT`. Per Turn, that is about 9 borrows (from 18.48 to about 10), 30 statements and 3 commits. The A/B measured about 27 commits per Turn across the schema, so this removes about 11% of them.
+
+A removed push holds the fence and lease reads (1.75 ms together) plus a write transaction that appends no public event, so it holds less than the measured mean of 11.38 ms. At 8–11 ms each, about 24–33 ms of hold per Turn is saved, 35–50% of ingest hold. The capacity model turns that into about 8–12% more capacity.
+
+Public events can also arrive sooner. A push took 182 ms over HTTP on average (P95 426 ms). Today the first delta or the settlement can find the preceding cursor-only push still in flight and has to wait for it. With nothing in flight, it goes out at once, so first public text and terminal latency can drop by up to one push round trip.
 
 Other kinds of Turn gain less:
 
@@ -169,19 +179,19 @@ There is no Java, protocol or schema change.
 
 **Local measurement** (disposable MySQL 8.4): run Hosted Turns with a mock model whose first token arrives after 1 s, so the poll fires between commits. Count `events:ingest` requests and statements per Turn before and after the change.
 
-**Cloud A/B:** reuse the follow-up topology at 100 requests/s open loop, with two mock chunks and the same JDBC probe. Also count ingest requests by kind: public, cursor-only, heartbeat and refused.
+**Cloud A/B:** reuse the measurement's topology and fixture at 100 requests/s open loop, with the same per-push probe: pushes per Turn, envelopes per push, and borrows and hold per phase.
 
 ## 9. Acceptance criteria
 
 - **Unit tests.** No cursor-only push goes out before the heartbeat is due, and no public event goes out later than today.
 - **Cloud A/B.**
-  - `events:ingest` borrows per verified Turn fall by at least 6, which is two pushes.
+  - `events:ingest` borrows per verified Turn fall by at least 6, which is two pushes, from the measured 18.48.
   - Total hold per Turn falls.
   - Verified completions are not lower than in a baseline run in the same session.
 - **Latency.** First public text P95, and the time from settlement to the public terminal event, get no worse beyond run-to-run noise.
 
 ## 10. Risks and open questions
 
-1. **The push mix is inferred.** The six pushes per Turn come from borrow counts, not from counts per request. If retries (`not_ready`, `cursor_mismatch`) or refusals make up a large share, they need their own fix. The count by kind in the A/B settles this.
+1. **The push mix (resolved).** The per-push measurement replaced the estimate from borrow counts: 5.83 pushes per Turn, all carrying envelopes, with no heartbeats, refusals or failed requests.
 2. **Retry budget.** With this change, cursor-only progress no longer resets `consecutive_failures` right away. The proposal accepts that, because progress that clients cannot see is weak evidence that the Turn is moving. If reviewers want the old behavior, the alternative is to keep sending cursor-only batches until the Turn's first public event, which gives up most of the gain in the measured Turn.
 3. **Projector drift.** If the projector starts publishing something from a `managed_journal_event` that has no `data.update` and no `_meta`, the pump would hold that event until the next push. A Java test that pins this shape to "no projection" would make such a change visible.
