@@ -666,4 +666,31 @@ describe('useFollowupTranscriptTail', () => {
     rerender({ leadingTail: lead, suggestions: [], disabled: true });
     expect(result.tailContent).toBe(first);
   });
+
+  it('keeps single-click selection for callers without an editor', () => {
+    const onSelect = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <FollowupSuggestions
+            suggestions={['PR #1: Fix']}
+            onSelect={onSelect}
+          />
+        </I18nProvider>,
+      );
+    });
+    const chips = container.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    );
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.textContent).toBe('PR #1: Fix');
+    expect(
+      container.querySelector('[data-web-shell-followup-fill]'),
+    ).toBeNull();
+    act(() => chips[0]!.click());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('PR #1: Fix');
+  });
 });

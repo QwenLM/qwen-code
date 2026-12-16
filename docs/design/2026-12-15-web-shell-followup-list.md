@@ -12,6 +12,7 @@ The transcript currently sends a two-line suggestion on click. Touch users canno
 - Composer insertion normalizes CRLF/CR to LF before dispatching into CodeMirror, so the insertion and caret length agree with `Text.of` and interior line breaks do not throw.
 - A separate Send control keeps `data-web-shell-followup-chip` and calls `selectFollowupChip` with the original text and acceptance callback. Never submit draft attachments. Guard repeated activation without permanently locking retries: a dispatch is not proof of admission.
 - Dismiss calls `onCommitFollowup`. Folding and showing full text are reversible local group actions, reset for new content. The full-text toggle swaps its action label without a conflicting `aria-pressed`; `aria-controls` links the disclosure toggle to the always-mounted list region. Pointer focus guards keep composer focus, and focus returns to the editor only when focus was already inside the list.
+- Callers that pass no editor reference, such as PR suggestion chips, keep the prior single-click selection contract.
 - Use native buttons, semantic colors and local messages for all five languages.
 
 ## Acceptance and open questions

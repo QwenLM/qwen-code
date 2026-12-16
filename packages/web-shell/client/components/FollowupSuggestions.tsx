@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ChevronDownIcon, PencilIcon, SendIcon, XIcon } from 'lucide-react';
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  PencilIcon,
+  SendIcon,
+  XIcon,
+} from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -26,9 +32,9 @@ import { Button } from './ui/button';
 export interface FollowupSuggestionsProps {
   readonly suggestions: readonly string[];
   readonly disabled?: boolean;
-  readonly editorRef: RefObject<EditorHandle | null>;
+  readonly editorRef?: RefObject<EditorHandle | null>;
   readonly expand?: () => void;
-  readonly onCommitFollowup: () => void;
+  readonly onCommitFollowup?: () => void;
   readonly onSelect: (text: string) => boolean | void;
 }
 
@@ -75,7 +81,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   if (items.length === 0) return null;
 
   function fill(text: string) {
-    const editor = editorRef.current;
+    const editor = editorRef?.current;
     if (!editor || firingRef.current) return;
     const outcome = fillComposerSuggestion(editor, text, { expand });
     if (outcome === 'shell') return setNotice('shell');
@@ -84,7 +90,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
     if (outcome === 'filled') {
       firingRef.current = true;
       try {
-        onCommitFollowup();
+        onCommitFollowup?.();
       } finally {
         queueMicrotask(() => {
           firingRef.current = false;
@@ -101,13 +107,60 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
       if (onSelect(text) === true) {
         lastSend.current = now;
         setNotice(undefined);
-        if (focused) editorRef.current?.focus();
+        if (focused) editorRef?.current?.focus();
       }
     } finally {
       queueMicrotask(() => {
         firingRef.current = false;
       });
     }
+  }
+
+  if (!editorRef) {
+    return (
+      <div
+        className="mt-3 w-full min-w-0"
+        data-web-shell-followup-chips
+        role="group"
+        aria-label={t('chat.followupSuggestions')}
+      >
+        <ul role="list" className="m-0 flex list-none flex-col gap-0.5 p-0">
+          {items.map(({ key, text }) => (
+            <li key={key} className="flex min-w-0">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={disabled}
+                title={text}
+                data-web-shell-followup-chip
+                className="h-auto max-w-full cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (disabled || firingRef.current) return;
+                  firingRef.current = true;
+                  try {
+                    onSelect(text);
+                  } finally {
+                    queueMicrotask(() => {
+                      firingRef.current = false;
+                    });
+                  }
+                }}
+              >
+                <span className="line-clamp-2 min-w-0 break-words">{text}</span>
+                <ArrowUpRightIcon
+                  size={16}
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                  className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
+                />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
   }
 
   return (
@@ -163,8 +216,8 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
             const wasFocusedInList = Boolean(
               groupRef.current?.contains(document.activeElement),
             );
-            onCommitFollowup();
-            if (wasFocusedInList) editorRef.current?.focus();
+            onCommitFollowup?.();
+            if (wasFocusedInList) editorRef?.current?.focus();
           }}
         >
           <XIcon aria-hidden="true" />
