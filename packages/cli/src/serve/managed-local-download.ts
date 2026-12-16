@@ -23,7 +23,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import lockfile from 'proper-lockfile';
 import { valid } from 'semver';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 type MirrorFailureKind =
   | 'not_published'
