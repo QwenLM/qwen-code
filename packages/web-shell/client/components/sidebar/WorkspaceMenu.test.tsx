@@ -627,6 +627,23 @@ describe('WorkspaceMenu', () => {
     expect(touchItems[0]?.className).toContain('min-h-11');
   });
 
+  it('renders the managed import entry in the touch sheet and disables it while importing', async () => {
+    const openInManaged = vi.fn();
+    await render(touchMenu({ openInManaged, openInManagedState: 'open' }));
+    const openItems = await open();
+    expect(labels(openItems)).toEqual(['Open in Managed']);
+    await clickItem(openItems[0]!);
+    expect(openInManaged).toHaveBeenCalledTimes(1);
+
+    await render(touchMenu({ openInManaged, openInManagedState: 'importing' }));
+    const importingItems = await open();
+    expect(labels(importingItems)).toEqual(['Importing to Managed…']);
+    expect(importingItems[0]?.hasAttribute('disabled')).toBe(true);
+    expect(importingItems[0]?.getAttribute('data-managed-import-state')).toBe(
+      'importing',
+    );
+  });
+
   it('renders a disabled Remove workspace item with reason when removeDisabledReason is provided', async () => {
     const primaryWs: DaemonWorkspaceCapability = {
       ...workspace,

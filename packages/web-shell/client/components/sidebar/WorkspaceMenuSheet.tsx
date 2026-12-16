@@ -16,8 +16,10 @@ import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  CloudUploadIcon,
   CopyIcon,
   EllipsisVerticalIcon,
+  ExternalLinkIcon,
   FolderClosedIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -229,6 +231,35 @@ export function WorkspaceMenuSheet({
         <GitForkIcon aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">
           {t('sidebar.newWorktreeTask')}
+        </span>
+      </button>,
+    );
+  }
+  if (actions.openInManaged) {
+    const openInManaged = actions.openInManaged;
+    const managedState = actions.openInManagedState ?? 'import';
+    primary.push(
+      <button
+        key="open-in-managed"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        disabled={managedState === 'importing'}
+        data-testid="workspace-menu-managed-import"
+        data-managed-import-state={managedState}
+        onClick={() => runAction(openInManaged)}
+      >
+        {managedState === 'open' ? (
+          <ExternalLinkIcon aria-hidden="true" />
+        ) : (
+          <CloudUploadIcon aria-hidden="true" />
+        )}
+        <span className="min-w-0 flex-1 truncate">
+          {managedState === 'open'
+            ? t('managedImport.menu.open')
+            : managedState === 'importing'
+              ? t('managedImport.menu.importing')
+              : t('managedImport.menu.import')}
         </span>
       </button>,
     );
