@@ -5921,7 +5921,7 @@ async function runQwenServeImpl(
             skillSettingStrings,
             skillToggleBlockForName,
             updateWorkspaceSkillSettingLists,
-          } = await import('../config/skill-settings.js');
+          } = await import('@qwen-code/serve/support/config/skill-settings.js');
           const fresh = loadSettingsForPersistence(workspace);
           const workspaceDisabled = skillSettingStrings(
             fresh,
@@ -6005,7 +6005,7 @@ async function runQwenServeImpl(
             skillSettingStrings,
             skillToggleBlockForName,
             updateWorkspaceSkillSettingLists,
-          } = await import('../config/skill-settings.js');
+          } = await import('@qwen-code/serve/support/config/skill-settings.js');
           const fresh = loadSettingsForPersistence(workspace);
           const initialDisabled = skillSettingStrings(
             fresh,
@@ -6097,13 +6097,13 @@ async function runQwenServeImpl(
     const persistUserSkillsActivationFn = (
       workspace: string,
       skillNames: readonly string[],
-      activation: import('../config/skill-settings.js').UserSkillActivation,
+      activation: import('@qwen-code/serve/support/config/skill-settings.js').UserSkillActivation,
       assertGenerationOpen?: () => void,
     ): Promise<PersistUserSkillsActivationResult> =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
         const { updateUserSkillSettingLists } = await import(
-          '../config/skill-settings.js'
+          '@qwen-code/serve/support/config/skill-settings.js'
         );
         const { SettingScope } = settingsRuntime.settings;
         const fresh = loadSettingsForPersistence(workspace);
