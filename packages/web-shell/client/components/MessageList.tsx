@@ -117,6 +117,7 @@ import {
 } from '../generated-ui/revisions';
 import {
   createToolRevealStore,
+  ToolRevealFollowPauseProvider,
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
@@ -5744,26 +5745,62 @@ export const MessageList = memo(
       virtualizer,
     });
 
+    const beginLocateScroll = useCallback(() => {
+      // Explicit navigation away from the tail — pause follow so the
+      // auto-scroll driver doesn't yank the viewport straight back down,
+      // and engage the same cooldown scrollToBottom uses so the scroll
+      // events this triggers short-circuit handleScroll. Without it, Rule 3
+      // (near-bottom → resume follow) would re-enable follow whenever the
+      // target sits near the bottom, and the next streaming height change
+      // would pull the viewport back to the tail.
+      cancelTranscriptBottomScrollFrames();
+      pendingTranscriptBottomScroll.current = false;
+      initialBottomFollowPending.current = false;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+      scrollCooldownCount.current += 1;
+      const gen = scrollCooldownCount.current;
+      scrollCooldown.current = true;
+      return gen;
+    }, [cancelTranscriptBottomScrollFrames, setShouldFollow]);
+
+    const scheduleLocateRelease = useCallback(
+      (gen: number) => {
+        // Release once the scroll has settled (the virtualizer may re-scroll
+        // a frame or two later after measuring the target row). An instant
+        // (non-smooth) scroll keeps that cooldown window short and
+        // deterministic.
+        if (locateScrollTimer.current !== null) {
+          clearTimeout(locateScrollTimer.current);
+        }
+        locateScrollTimer.current = setTimeout(() => {
+          locateScrollTimer.current = null;
+          if (scrollCooldownCount.current === gen) {
+            releaseScrollCooldown(gen);
+            scheduleSessionTimelineRangeUpdate();
+            scheduleScrollOverflowReport();
+          }
+        }, 150);
+      },
+      [
+        releaseScrollCooldown,
+        scheduleSessionTimelineRangeUpdate,
+        scheduleScrollOverflowReport,
+      ],
+    );
+
+    // A tool group expands in place and scrolls its own row into view, so it
+    // pauses tail follow before the height change lands.
+    const pauseFollowForToolReveal = useCallback(() => {
+      const gen = beginLocateScroll();
+      scheduleLocateRelease(gen);
+    }, [beginLocateScroll, scheduleLocateRelease]);
+
     // Scroll a visible row to center and flash the target message inside it.
     const performScrollToRow = useCallback(
       (rowIndex: number, target: LocateFlashTarget) => {
-        // Explicit navigation away from the tail — pause follow so the
-        // auto-scroll driver doesn't yank the viewport straight back down,
-        // and engage the same cooldown scrollToBottom uses so the scroll
-        // events this triggers short-circuit handleScroll. Without it, Rule 3
-        // (near-bottom → resume follow) would re-enable follow whenever the
-        // target sits near the bottom, and the next streaming height change
-        // would pull the viewport back to the tail. An instant (non-smooth)
-        // scroll keeps that cooldown window short and deterministic.
-        cancelTranscriptBottomScrollFrames();
-        pendingTranscriptBottomScroll.current = false;
-        initialBottomFollowPending.current = false;
-        followPausedByUserRef.current = true;
-        setShouldFollow(false);
-        scrollCooldownCount.current += 1;
-        const gen = scrollCooldownCount.current;
+        const gen = beginLocateScroll();
         const userGen = userScrollGeneration.current;
-        scrollCooldown.current = true;
         if (useVirtualScroll) {
           if (frozenViewportRef.current) {
             // The viewport restores its own pixel anchor; index reconciliation
@@ -5779,31 +5816,16 @@ export const MessageList = memo(
             ?.querySelector(`[data-index="${rowIndex}"]`)
             ?.scrollIntoView({ block: 'center' });
         }
-        // Release once the scroll has settled (the virtualizer may re-scroll
-        // a frame or two later after measuring the target row).
-        if (locateScrollTimer.current !== null) {
-          clearTimeout(locateScrollTimer.current);
-        }
-        locateScrollTimer.current = setTimeout(() => {
-          locateScrollTimer.current = null;
-          if (scrollCooldownCount.current === gen) {
-            releaseScrollCooldown(gen);
-            scheduleSessionTimelineRangeUpdate();
-            scheduleScrollOverflowReport();
-          }
-        }, 150);
+        scheduleLocateRelease(gen);
         flashMessage(target, getItemKey(rowIndex), gen, userGen);
       },
       [
-        cancelTranscriptBottomScrollFrames,
         useVirtualScroll,
         virtualizer,
         getItemKey,
         flashMessage,
-        setShouldFollow,
-        releaseScrollCooldown,
-        scheduleSessionTimelineRangeUpdate,
-        scheduleScrollOverflowReport,
+        beginLocateScroll,
+        scheduleLocateRelease,
       ],
     );
 
@@ -7302,12 +7324,14 @@ export const MessageList = memo(
 
     return import.meta.env.MODE !== 'transcript' &&
       transcriptRenderMode !== 'document' ? (
-      <GeneratedUiRevisionsProvider
-        messages={messages}
-        scrollToMessage={scrollToMessage}
-      >
-        {list}
-      </GeneratedUiRevisionsProvider>
+      <ToolRevealFollowPauseProvider pause={pauseFollowForToolReveal}>
+        <GeneratedUiRevisionsProvider
+          messages={messages}
+          scrollToMessage={scrollToMessage}
+        >
+          {list}
+        </GeneratedUiRevisionsProvider>
+      </ToolRevealFollowPauseProvider>
     ) : (
       list
     );
