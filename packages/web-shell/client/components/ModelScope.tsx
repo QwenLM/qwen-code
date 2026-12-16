@@ -6,10 +6,23 @@ import type {
 import { useI18n } from '../i18n';
 import { Checkbox } from './ui/checkbox';
 import { Button } from './ui/button';
+import type { SelectionResult } from './use-composer-effort';
 
 export type ModelSelection = NonNullable<
   Parameters<DaemonSessionActions['setModel']>[1]
 >;
+
+export function isQueuedModelSwitch(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const meta = (result as { _meta?: unknown })._meta;
+  if (!meta || typeof meta !== 'object') return false;
+  const boundary = (meta as { modelBoundary?: unknown }).modelBoundary;
+  return Boolean(
+    boundary &&
+      typeof boundary === 'object' &&
+      typeof (boundary as { id?: unknown }).id === 'string',
+  );
+}
 export interface ModelScopeState {
   defaultScope?: ModelSelection['defaultScope'];
   busy: boolean;
@@ -78,7 +91,9 @@ export function useModelScope(
   scope: ModelScopeState | undefined,
   owner: object | undefined,
   open: boolean,
-  onSelect: ((model: string, selection?: ModelSelection) => void) | undefined,
+  onSelect:
+    | ((model: string, selection?: ModelSelection) => SelectionResult)
+    | undefined,
   items: readonly { id: string; label: string }[],
   disabled: boolean,
 ) {
@@ -91,10 +106,12 @@ export function useModelScope(
   }, [open, targetKey]);
   const defaultScope = scope?.defaultScope;
   const selectModel = useCallback(
-    (modelId: string) => {
-      if (persist) onSelect?.(modelId, { defaultScope });
-      else onSelect?.(modelId);
+    (modelId: string): SelectionResult => {
+      const result = persist
+        ? onSelect?.(modelId, { defaultScope })
+        : onSelect?.(modelId);
       setDefaultTarget(undefined);
+      return result;
     },
     [defaultScope, onSelect, persist],
   );

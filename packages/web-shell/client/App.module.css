@@ -775,6 +775,7 @@
   padding: 16px 20px;
 }
 
+.panelBody:has([data-web-shell-overview-split='true']),
 .panelBody:has([data-web-shell-event-inbox='true']) {
   display: flex;
   flex-direction: column;

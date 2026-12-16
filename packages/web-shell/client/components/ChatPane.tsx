@@ -58,7 +58,7 @@ import { MonitorDetailsProvider } from '../monitorDetailsContext';
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
 import { useI18n } from '../i18n';
 import { getWorkflowModeMessages } from './workflow-mode-messages';
-import { useModelScopeProps } from './ModelScope';
+import { isQueuedModelSwitch, useModelScopeProps } from './ModelScope';
 import {
   McpAppReadOnlyContext,
   McpAppVisibilityContext,
@@ -2203,17 +2203,22 @@ export function ChatPane({
     void setComposerMode(executionMode, !planMode);
   }, [setComposerMode, executionMode, planMode]);
   const handleSelectModel = useCallback(
-    (
+    async (
       modelId: string,
       selection?: Parameters<DaemonSessionActions['setModel']>[1],
     ) => {
-      actions
-        .setModel(modelId, selection ?? {})
-        .catch((error: unknown) =>
-          reportError(error, 'Failed to switch model'),
-        );
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      try {
+        const result = await actions.setModel(modelId, selection ?? {});
+        if (!owner.isCurrent()) return false;
+        return isQueuedModelSwitch(result) ? 'queued' : true;
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, 'Failed to switch model');
+        return false;
+      }
     },
-    [actions, reportError],
+    [actions, reportError, sessionOwnerGuard],
   );
   const handleWorkflowModeChange = useCallback(
     (requested: boolean) => {
@@ -2234,15 +2239,24 @@ export function ChatPane({
     ],
   );
   const handleSelectReasoningEffort = useCallback(
-    (value: ReasoningSelection) =>
-      actions
-        .setReasoningEffort(value, {
-          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
-        })
-        .catch((error: unknown) =>
-          reportError(error, t('reasoning.updateFailed')),
-        ),
-    [actions, connection.sessionContext?.kind, reportError, t],
+    async (value: ReasoningSelection) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      const model = connectionRef.current.currentModel;
+      try {
+        await actions.setReasoningEffort(value, {
+          persistIfUnset:
+            connectionRef.current.sessionContext?.kind !== 'standalone',
+        });
+        return (
+          owner.isCurrent() && connectionRef.current.currentModel === model
+        );
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
+        return false;
+      }
+    },
+    [actions, reportError, sessionOwnerGuard, t],
   );
 
   const matchedDisplayNameHint =

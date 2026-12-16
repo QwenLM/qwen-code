@@ -22,11 +22,13 @@ export function SessionAnalyticsTabPanel({
   controls,
   onOpenMemoryFile,
   navigation,
+  currentModel,
 }: {
   tab: SessionAnalyticsTab;
   controls: ContextUsagePanelProps['controls'] | undefined;
   onOpenMemoryFile: ContextUsagePanelProps['onOpenMemoryFile'];
   navigation: TrajectoryNavigation | undefined;
+  currentModel?: string;
 }) {
   if (tab.kind === 'token_usage')
     return (
@@ -34,6 +36,7 @@ export function SessionAnalyticsTabPanel({
         key={tab.id}
         sessionActions={tab.sessionActions}
         sessionId={tab.sessionId}
+        currentModel={currentModel}
       />
     );
   if (tab.kind === 'trajectory')

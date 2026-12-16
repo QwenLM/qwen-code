@@ -3,7 +3,11 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, it, expect, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
-import { modelScopeProps, useModelScope } from './ModelScope';
+import {
+  isQueuedModelSwitch,
+  modelScopeProps,
+  useModelScope,
+} from './ModelScope';
 import { readModelBoundary } from '../daemon/session/model-selection';
 import { normalizeDaemonEvent } from '@qwen-code/sdk/daemon';
 
@@ -99,6 +103,18 @@ describe('model selection scope', () => {
     } finally {
       act(() => root.unmount());
     }
+  });
+  it('reports queued switches only when the daemon returned a pending intent', () => {
+    expect(
+      isQueuedModelSwitch({
+        _meta: { modelBoundary: { revision: 1, id: 'token', modelId: 'b' } },
+      }),
+    ).toBe(true);
+    expect(
+      isQueuedModelSwitch({ _meta: { modelBoundary: { revision: 2 } } }),
+    ).toBe(false);
+    expect(isQueuedModelSwitch({ _meta: { qwenModelSwitch: {} } })).toBe(false);
+    expect(isQueuedModelSwitch(undefined)).toBe(false);
   });
   it('normalizes pending model events without adding transcript debug output', () => {
     expect(

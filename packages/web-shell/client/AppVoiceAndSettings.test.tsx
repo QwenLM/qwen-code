@@ -730,8 +730,9 @@ describe('App session callbacks', () => {
       const { rerender } = renderApp();
       await flush();
 
-      act(() => testState.latestChatEditorProps?.onSelectModel?.(modelId));
-      await flush();
+      await act(async () => {
+        await testState.latestChatEditorProps?.onSelectModel?.(modelId);
+      });
 
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(modelId, {});
       expect(testState.latestChatEditorProps?.currentModel).not.toBe(modelId);
@@ -761,10 +762,9 @@ describe('App session callbacks', () => {
     renderApp();
     await flush();
 
-    act(() =>
-      testState.latestChatEditorProps?.onSelectModel?.('default(openai)'),
-    );
-    await flush();
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectModel?.('default(openai)');
+    });
 
     expect(mockSessionActions.setModel).toHaveBeenCalledWith(
       'default(openai)',
@@ -785,7 +785,9 @@ describe('App session callbacks', () => {
     await clickSubmit(container);
     await flush();
 
-    act(() => testState.latestModelManagement?.onSelectModel?.('qwen-next'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('qwen-next');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     act(() => {
@@ -811,7 +813,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-a'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-a');
+    });
 
     act(() => {
       testState.ownerVersion += 1;
@@ -829,7 +833,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-b'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-b');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     await act(async () => {
@@ -881,7 +887,9 @@ describe('App session callbacks', () => {
     testState.prompt = '/settings';
     await clickSubmit(container);
     await flush();
-    act(() => testState.latestModelManagement?.onSelectModel?.('model-b'));
+    act(() => {
+      void testState.latestModelManagement?.onSelectModel?.('model-b');
+    });
     expect(testState.latestModelManagement?.busy).toBe(true);
 
     await act(async () => {
