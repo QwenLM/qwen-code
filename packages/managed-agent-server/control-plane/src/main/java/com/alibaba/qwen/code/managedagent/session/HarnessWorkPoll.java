@@ -62,7 +62,10 @@ public class HarnessWorkPoll {
     // The tick wakes a waiter as soon as it has work; a waiter still checks this often on its own, which covers
     // what no tick reads, such as a writer lease that lapses under recorded demand.
     private static final long RECHECK_MILLIS = 5_000;
-    private static final long TICK_MILLIS = 250;
+    // A request queued on another instance waits for this instance's tick, so the pending-request read runs every
+    // tick; claim demand and unaddressed preparations, which are rarer and costlier to read, run every fifth.
+    private static final long TICK_MILLIS = 10;
+    private static final int DEMAND_TICKS = 5;
     private static final int MAX_SLOTS = 100;
     private static final int MAX_REQUESTS = 32;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
@@ -103,6 +106,7 @@ public class HarnessWorkPoll {
     // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
     private final AtomicBoolean claimsSkipped = new AtomicBoolean();
     private DemandMark demand;
+    private int ticks;
     private volatile PackagePreparationLinks links;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -477,14 +481,15 @@ public class HarnessWorkPoll {
 
     /**
      * Wakes the waiters with work, while any poll is open: one query finds the boots among them with a pending
-     * item, other than a Turn start for a boot that reported no free Turn slot, and one reads the unreserved claim
-     * demand, whose change wakes every waiter, since any may claim it. Demand that stays unclaimable leaves the mark
-     * unchanged, so it wakes no one again.
+     * item, other than a Turn start for a boot that reported no free Turn slot, and every fifth tick one reads the
+     * unreserved claim demand, whose change wakes every waiter, since any may claim it. Demand that stays
+     * unclaimable leaves the mark unchanged, so it wakes no one again.
      */
     private void tick() {
         if (waiters.isEmpty()) {
             return;
         }
+        boolean demandTick = ++ticks % DEMAND_TICKS == 0;
         try {
             Set<String> boots = new HashSet<>();
             Set<String> full = new HashSet<>();
@@ -495,11 +500,15 @@ public class HarnessWorkPoll {
                 }
             });
             Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots, full);
-            boolean preparations = waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
+            boolean preparations = demandTick
+                    && waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
                     && requests.hasPendingUnaddressed();
-            DemandMark mark = placements.unreservedDemand();
-            boolean demanded = !Objects.equals(mark, demand);
-            demand = mark;
+            boolean demanded = false;
+            if (demandTick) {
+                DemandMark mark = placements.unreservedDemand();
+                demanded = !Objects.equals(mark, demand);
+                demand = mark;
+            }
             for (Waiter waiter : waiters.values()) {
                 if (demanded || pending.contains(waiter.key().bootId()) || preparations && preparing(waiter.poll())) {
                     submitAttempt(() -> check(waiter));

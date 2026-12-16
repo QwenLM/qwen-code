@@ -18,13 +18,15 @@ import java.util.function.Supplier;
 
 /**
  * The callers on this Java instance that wait on pull holders: channel callers waiting for their item's outcome,
- * and callers waiting for a claim. Every 50 ms while any caller waits, one query finds which waited items are no
+ * and callers waiting for a claim. Every 10 ms while any caller waits, one query finds which waited items are no
  * longer open and another which waited Sessions a live pull holder holds, and only those callers wake to make
  * their own check. Periodically, a batched ownership check also wakes Session-item waiters whose holder is no longer
  * live, so a dead holder's pending or delivered item does not sit until its full reply deadline.
  */
 final class HolderWaits implements AutoCloseable {
-    private static final long TICK_MILLIS = 50;
+    // A reply or claim recorded on another instance reaches its caller only through this tick, and the tick reads
+    // nothing while no caller waits.
+    private static final long TICK_MILLIS = 10;
     private static final long LIVENESS_NANOS = TimeUnit.MILLISECONDS.toNanos(500);
     // A caller that no tick wakes still checks this often, in case a tick failed.
     private static final long SAFETY_NANOS = TimeUnit.SECONDS.toNanos(5);

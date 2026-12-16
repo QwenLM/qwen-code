@@ -1,0 +1,160 @@
+# Managed Agent Acquire-Path Latency: Poll Ticks, JDBC Spans, Repeated Lookups
+
+[English](2026-12-16-managed-agent-acquire-latency.md) | [简体中文](2026-12-16-managed-agent-acquire-latency.zh-CN.md)
+
+Status: implemented on `dev/managed-agent`, pending pre-production measurement.
+
+## Problem
+
+Pre-production traces of DataAgent sessions show roughly 100 ms of Java-side
+overhead per Harness request and per tool-session acquisition that is not
+spent in any remote call:
+
+- A Harness `/session/:id/load` took 138.9 ms, of which the Harness itself
+  spent 0.69 ms. The request waited 78 ms to be pulled and about 45 ms between
+  the Harness writing its reply and the Java caller returning.
+- A `tool-sessions:acquire` spent 95.5 ms outside its five Worker calls. The
+  Broker's own SQL is not traced, so this time cannot be attributed to pool
+  waits, statements, or commits.
+- Reading the code suggested that the external storage registration is read
+  many times per acquisition (an estimate of 16 lookups across three
+  verifications).
+
+## Current state
+
+- `HarnessWorkPoll` delivers queued requests to the Harness long poll. A request
+  queued on the instance that holds the poll wakes it at once
+  (`onRequestQueued`). A request queued on another instance is found only by the
+  holder's 50 ms tick.
+- `HolderWaits` wakes Java callers waiting for a reply or a claim. A reply
+  recorded on the caller's instance wakes it at once (`requestAnswered`). A
+  reply recorded on another instance is found only by the caller's 50 ms tick.
+- The Harness long poll and its replies reach the Java instances through a load
+  balancer, so with more than one replica most hops cross instances and pay up
+  to one tick plus a query.
+- Managed Agent persistence uses `JdbcTemplate` and plain JDBC over a Druid pool
+  named `managedAgentDataSource`. Only the host's MyBatis calls are traced.
+
+## Goals
+
+- Cut the cross-instance tick wait on the request and reply paths without
+  adding cross-replica messaging.
+- Make Managed Agent SQL visible in traces so the remaining Java-side time
+  (including about 200 ms of Hook-record transaction time per turn) can be
+  attributed before it is optimized.
+- Decide the repeated-lookup work from measurement instead of estimates.
+
+Out of scope: changing transaction boundaries, adding a cross-replica
+notification channel, and DataAgent-side changes.
+
+## Design
+
+### Poll ticks
+
+- `HolderWaits` ticks every 10 ms instead of 50 ms. Its tick reads nothing while
+  no caller waits, and one batched primary-key read serves every waiting caller,
+  so the extra reads are bounded by the time callers actually wait.
+- `HarnessWorkPoll` ticks every 10 ms. Each tick runs the pending-request read
+  (`findPendingBoots`, served by `idx_ma_harness_request_delivery`). The claim
+  demand count and the unaddressed-preparation probe still run every fifth tick
+  (50 ms), because claims are rarer than requests and the demand count scans
+  more of `ma_session`.
+- The safety rechecks (5 s), the liveness check (500 ms), and every in-process
+  wake are unchanged.
+
+Expected effect: the average cross-instance wait per hop drops from about 25 ms
+to about 5 ms. A Harness request has two such hops, request delivery and reply,
+so it saves about 40 ms when both cross instances.
+
+Cost: while any Harness poll is open, each Java instance runs up to 100
+pending-request reads per second instead of 20. Each read is one indexed
+lookup bounded by the polling boots. Demand reads stay at 20 per second.
+
+### JDBC spans
+
+A Druid filter (`ManagedJdbcTracingFilter`) records client spans for the
+Managed Agent pool:
+
+| Span | Covers |
+|---|---|
+| `jdbc.connection.acquire` | Borrowing a pooled connection, including pool wait |
+| `<OPERATION> <table>`, for example `SELECT ma_storage` | One statement execution |
+| `COMMIT` / `ROLLBACK` | Ending a transaction |
+
+- Attributes: `db.system.name` (the pool's database type), `db.operation.name`,
+  `db.collection.name` (the first table after `INTO`, `UPDATE`, or `FROM`,
+  skipping function calls such as `EXTRACT(... FROM CURRENT_TIMESTAMP(6))`).
+  The SQL text and its parameters are never recorded.
+- Spans start only under an active span. Background ticks, the noise-filtered
+  work-poll route, and other untraced work return after a single context check,
+  with no regex work or attribute map allocation. The existing sampler governs
+  volume.
+- The filter is installed only when `qwen.managed-agent.telemetry.enabled=true`,
+  by a `BeanPostProcessor` that unwraps and attaches it to the bean named
+  `managedAgentDataSource` before initialization (and calls `filter.init` if
+  the pool was already initialized). This covers the standalone server,
+  `managed-local`, and an embedding host that supplies its own Druid pool
+  (directly or wrapped) under that name.
+- A host pool that is not Druid, or that was initialized with physical
+  connections inside its factory method, gets partial or no statement coverage
+  on pre-existing connections. Statement spans need the filter present when
+  physical connections are created.
+
+### Repeated registration lookups
+
+Measured instead of estimated: a counting registry, run once against the
+restart-acquisition case in `ExternalWorkspaceProvisionerTest` and not
+committed, shows that one `verifyAcquisition` reads the
+registration twice (once to rebuild the saved boot document and once for the
+storage evidence check), not five times. Since #20699 pins the Hook's first
+acquisition to the warmed binding, an acquisition runs two verifications, which
+is four indexed lookups.
+
+Removing the duplicate read would save about two indexed lookups per
+acquisition. Doing so means threading the registration through the base
+provisioner's boot validation, which every external placement path shares.
+That is not justified by a few milliseconds. The change is deferred until JDBC
+spans show the lookups are material.
+
+The three Worker-instance reads per provider `observe()` happen in the DataAgent
+provider (`ManagedRuntimeClient`), outside this repository, and are tracked
+there.
+
+## Risks
+
+- Faster ticks raise the steady read rate on `ma_harness_request`. The reads are
+  indexed and small, but deployments with many Java replicas should watch
+  database CPU after rollout.
+- Statement spans add trace volume on sampled requests. Commit-heavy routes
+  such as Hook-record commits can add tens of spans per request.
+
+## Validation
+
+- `ManagedJdbcTracingFilterTest`: spans for pool wait, insert, update, select,
+  commit and rollback are children of the active span with the expected
+  attributes and no SQL text; function `FROM` clauses such as
+  `EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))` do not shadow table names;
+  a failed statement is marked as an error; no span is recorded without an
+  active span; `ManagedTelemetryConfiguration` installs the filter on
+  `managedAgentDataSource` only when telemetry is enabled.
+- Existing `HarnessWorkPoll*Test`, `HarnessPoolConnectorTest`, and
+  `ManagedTelemetryIntegrationTest` pass with the new ticks and filter.
+- Pre-production: with two or more replicas, compare the `/load` and prompt
+  `queued → delivered` and `replied → returned` gaps before and after, and
+  confirm that SQL spans appear under `tool-sessions:acquire` and
+  `transactions:commit`.
+
+## Acceptance criteria
+
+- The median cross-instance gap between a Harness reply and its Java caller
+  returning is at most 15 ms (from about 45 ms).
+- The median gap between queueing a request and the Harness receiving it,
+  excluding Harness poll re-arm time, is at most 15 ms.
+- A sampled `tool-sessions:acquire` trace shows every Managed Agent SQL
+  statement, pool wait and commit as child spans.
+
+## Open questions
+
+- Whether the Hook-record commit time (about 22 ms per commit on the server)
+  is lock wait, statement time or commit time. The JDBC spans are meant to
+  answer this before any protocol change.
