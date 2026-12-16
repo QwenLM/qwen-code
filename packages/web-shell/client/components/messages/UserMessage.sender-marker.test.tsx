@@ -205,4 +205,50 @@ describe('UserMessage sender marker', () => {
     const bubble = container.querySelector('[data-web-shell-user-bubble]');
     expect(bubble?.className).not.toContain('forwardedBubble');
   });
+
+  it('keeps scheduled-task and automatic-trigger bubbles out of the forwarded style', () => {
+    const annotation = {
+      type: 'source' as const,
+      sessionId: 'caller',
+      workspaceCwd: '/work/projA',
+      title: 'Caller',
+    };
+    const scheduledContent = [
+      'Scheduled task: Review PRs',
+      'Task ID: task-1',
+      'Schedule: 0 * * * *',
+      'Triggered at: 2026-08-26T07:27:00.000Z',
+      'Trigger: scheduled',
+      'Session: new chat for this run',
+      '',
+      'This is a scheduled task run. Execute the instructions below now. Do not create or modify a schedule unless the instructions explicitly ask you to.',
+      '',
+      'review the next PR',
+    ].join('\n');
+    const scheduled = render(
+      <I18nProvider language="en">
+        <UserMessage content={scheduledContent} sentFrom={annotation} />
+      </I18nProvider>,
+    );
+    const scheduledBubble = scheduled.querySelector(
+      '[data-web-shell-user-bubble]',
+    );
+    expect(scheduledBubble).not.toBeNull();
+    expect(scheduledBubble?.className).not.toContain('forwardedBubble');
+
+    const automatic = render(
+      <I18nProvider language="en">
+        <UserMessage
+          content="/loop check"
+          source="cron"
+          sentFrom={annotation}
+        />
+      </I18nProvider>,
+    );
+    const automaticBubble = automatic.querySelector(
+      '[data-web-shell-user-bubble]',
+    );
+    expect(automaticBubble).not.toBeNull();
+    expect(automaticBubble?.className).not.toContain('forwardedBubble');
+  });
 });

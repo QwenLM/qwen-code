@@ -84,7 +84,7 @@ async function replay(page: Page, info: TestInfo, events: DaemonEvent[]) {
   await expect(page.getByText('Working on it.')).toBeVisible();
 }
 
-test('marks a parent-dispatched prompt and leaves a local prompt plain', async ({
+test('marks a parent-dispatched prompt and leaves a local prompt plain @smoke', async ({
   page,
 }, info) => {
   await replay(page, info, [
@@ -110,7 +110,9 @@ test('marks a parent-dispatched prompt and leaves a local prompt plain', async (
   await expect(bubbles.nth(1)).not.toHaveClass(/forwardedBubble/);
 });
 
-test('an agent dispatch carries no person badge', async ({ page }, info) => {
+test('an agent dispatch carries no person badge @smoke', async ({
+  page,
+}, info) => {
   await replay(page, info, [
     sourcedUserEvent('Dispatched instruction', 1, 'agent'),
     assistantTextEvent('Working on it.', { id: 2 }),
