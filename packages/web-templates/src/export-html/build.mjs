@@ -481,7 +481,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // x64 (component CSS 1,996,005, separate; transcript lib rebuilt on this
 // merged tree): +128 JS over the 2,159,699 row above. Both sides' ledger rows
 // are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_827;
+// Merging the model-hover-effort branch on top of that baseline measures
+// 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
+// keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
+// inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
+// same 713 / 1,713 margins.
+// Merging main ad44566a9327 (#20916 model-hover reasoning effort, #20914 mobile
+// Live Voice and + menu layout, #20922 serve divergent pull 409, and the
+// remaining commits up to ad44566a9327) with this PR's rows above measures
+// 2,160,173 injected JS bytes on Node 22.23.4 x64 (component CSS 1,996,349,
+// separate; transcript lib rebuilt on this merged tree): +346 JS over the
+// 2,159,827 row above and +668 over main's 2,159,505 row. Both sides' ledger
+// rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_173;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

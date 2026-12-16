@@ -468,7 +468,7 @@ import {
   useFanoutOrigins,
   useHostFanout,
 } from './config/host-fanout';
-import { AutoRecapHint } from './components/composer/AutoRecapHint';
+import { DaemonAutoRecapHint } from './components/composer/DaemonAutoRecapHint';
 import {
   captureManualRecap,
   type ManualRecap,
@@ -15142,6 +15142,8 @@ export function App({
       (connection.models ?? []).filter(isVisibleComposerModel).map((m) => ({
         id: m.id,
         label: getModelDisplayName(m.label || m.id),
+        ...(m.description ? { description: m.description } : {}),
+        ...(m.reasoningPreview ? { reasoningPreview: m.reasoningPreview } : {}),
       })),
     [connection.models],
   );
@@ -15154,6 +15156,10 @@ export function App({
       ? connection.models?.find((model) => model.id === currentModel)
           ?.reasoningPreview
       : undefined;
+  const hasWelcomeReasoningModel =
+    !connection.sessionId &&
+    !connection.context &&
+    Boolean(connection.models?.some((model) => model.reasoningPreview));
   useEffect(() => {
     if (
       pendingReasoningIntent?.modelId === currentModel &&
@@ -30622,8 +30628,17 @@ export function App({
                           </button>
                         </div>
                       )}
-                      <AutoRecapHint
+                      <DaemonAutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
+                        suggestions={tailDisabled ? [] : followupSuggestions}
+                        inline={
+                          !tailDisabled &&
+                          !effectiveComposerCollapsed &&
+                          composerTextRef.current === '' &&
+                          followupState?.isVisible
+                            ? followupState.suggestion
+                            : null
+                        }
                         onDismiss={dismissAutoRecap}
                         onRegenerate={runVisibleRecap}
                         regenerateDisabled={regenerateDisabled}
@@ -31283,7 +31298,7 @@ export function App({
                           onSelectReasoningEffort:
                             hasAuthoritativeReasoningContext
                               ? handleReasoningEffort
-                              : welcomeReasoningPreview && !sessionWriteBlocked
+                              : hasWelcomeReasoningModel && !sessionWriteBlocked
                                 ? handleWelcomeReasoningEffort
                                 : undefined,
                           ...composerWorkspaceSelector,

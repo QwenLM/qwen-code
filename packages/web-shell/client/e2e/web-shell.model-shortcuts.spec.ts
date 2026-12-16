@@ -291,13 +291,16 @@ test('keeps favorites above recent model and effort presets in one Recently used
   const picker = page.locator('[data-web-shell-toolbar-popover]').first();
 
   await modelButton.click();
-  await picker.locator('[data-web-shell-effort="medium"]').click();
+  await picker.locator('[data-model-id="qwen3.8-max"]').hover();
+  await page.locator('[data-web-shell-effort="medium"]').click();
   await expect(picker).toBeHidden();
   await modelButton.click();
   await picker.locator('[data-model-id="qwen-test-alt"]').click();
   await expect.poll(() => scenario.currentModel).toBe('qwen-test-alt');
-  await expect(picker).toBeVisible();
-  await picker.locator('[data-web-shell-effort="low"]').click();
+  await expect(picker).toBeHidden();
+  await modelButton.click();
+  await picker.locator('[data-model-id="qwen-test-alt"]').hover();
+  await page.locator('[data-web-shell-effort="low"]').click();
   await expect(picker).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Low/);
 
