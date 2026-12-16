@@ -36,7 +36,7 @@ export function FollowupEditor({
   const { language, t } = useI18n();
   const title = titles[language];
   const [edit, setEdit] = useState<{ source: typeof source; text: string }>();
-  if (edit && (disabled || edit.source !== source)) setEdit(undefined);
+  if (edit && edit.source !== source) setEdit(undefined);
 
   return (
     <Dialog
@@ -70,13 +70,14 @@ export function FollowupEditor({
           <Textarea
             aria-label={title}
             className="max-h-[40dvh] min-h-32 resize-none overflow-y-auto"
+            readOnly={disabled}
             value={edit.text}
             onChange={(event) => setEdit({ source, text: event.target.value })}
           />
           <Button
             type="button"
             className="justify-self-end pointer-coarse:min-h-[44px]"
-            disabled={!edit.text.trim()}
+            disabled={disabled || !edit.text.trim()}
             onClick={() => {
               if (edit.text.trim() && onSend(edit.text)) setEdit(undefined);
             }}

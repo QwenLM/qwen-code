@@ -26408,6 +26408,8 @@ export function App({
             language: selectedLanguage,
             watch: autofixPrContextValue,
             compact: compactShell,
+            preparing:
+              isPreparingPrompt && connected && !sessionHasActivePrompt,
             submit: (prompt, commit) =>
               editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
             clear: clearFollowup,

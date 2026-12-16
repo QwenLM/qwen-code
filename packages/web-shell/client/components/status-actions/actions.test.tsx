@@ -329,7 +329,16 @@ it.each(WEB_SHELL_LANGUAGES)(
         return area;
       };
       const original = preview();
+      render({
+        prOptions: { ...prOptions, preparing: true },
+        summary,
+        blocked: true,
+      });
+      expect(original.isConnected).toBe(true);
+      expect(original.readOnly).toBe(true);
+      expect(chips()[0]!.disabled).toBe(true);
       render({ prOptions, summary: { ...summary } });
+      expect(original.readOnly).toBe(false);
       expect(original.isConnected).toBe(true);
       render({
         prOptions,

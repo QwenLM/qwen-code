@@ -33,6 +33,7 @@ export interface PrSuggestionOptions {
   language: WebShellLanguage;
   watch: AutofixPrContextValue | null;
   compact: boolean;
+  preparing?: boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
 }
@@ -133,6 +134,7 @@ export function usePrSuggestions(
     const render = (suggestions: typeof actions) => (
       <FollowupSuggestions
         key={owner + key}
+        disabled={options.preparing}
         suggestions={suggestions}
         onSelect={select}
       />

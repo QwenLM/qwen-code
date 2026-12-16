@@ -318,6 +318,10 @@ describe('useFollowupTranscriptTail', () => {
     rerender({ suggestions, unrelated: 1 });
     editor.selectFollowupChip.mockReturnValueOnce(false);
     await act(async () => send.click());
+    rerender({ suggestions, disabled: true });
+    expect(send.disabled).toBe(true);
+    expect(area.readOnly).toBe(true);
+    rerender({ suggestions });
     expect(area.isConnected).toBe(true);
     expect(area.value).toBe('改写\n第二行');
     expect(commit).not.toHaveBeenCalled();
@@ -333,12 +337,11 @@ describe('useFollowupTranscriptTail', () => {
     expect(area.isConnected).toBe(false);
   });
 
-  it('discards an edit on replacement even for identical text, disability or removal', () => {
+  it('discards an edit on replacement even for identical text or removal', () => {
     const suggestions = ['A', 'B'];
     const rerender = mount({ suggestions });
     for (const next of [
       { suggestions: [...suggestions] },
-      { suggestions, disabled: true },
       { suggestions, hidden: true },
     ]) {
       rerender({ suggestions });
