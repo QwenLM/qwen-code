@@ -100,10 +100,21 @@ function kindIcon(kind: ComposerTaskChipKind): ReactNode | undefined {
   }
 }
 
+function shellTaskLabel(
+  task: Extract<ComposerChipTask, { kind: 'shell' }>,
+): string {
+  return (
+    task.label.trim() ||
+    task.description.trim() ||
+    task.command.trim() ||
+    task.id
+  );
+}
+
 function taskLabel(task: ComposerChipTask): string {
   switch (task.kind) {
     case 'shell':
-      return task.command;
+      return shellTaskLabel(task);
     case 'monitor':
       return task.description;
     case 'session':
@@ -151,11 +162,7 @@ function ShellChipLabel({
   );
   if (!receivedAt || now - receivedAt >= 10_000)
     return <span className={styles.chipLabel}>{count}</span>;
-  const name = sanitizeControlChars(
-    explainDisplayLabel(
-      task.description?.trim() || task.command.trim() || task.id,
-    ),
-  );
+  const name = sanitizeControlChars(explainDisplayLabel(taskLabel(task)));
   return (
     <>
       <span className="sr-only">{count}: </span>

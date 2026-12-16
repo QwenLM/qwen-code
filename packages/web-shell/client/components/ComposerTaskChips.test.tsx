@@ -139,7 +139,11 @@ describe('ComposerTaskChips', () => {
   it('keeps the shell name and live time in one button across cached polls', () => {
     vi.useFakeTimers();
     try {
-      const task = { ...shell('s'), description: '  Build\u0007packages  ' };
+      const task = {
+        ...shell('s'),
+        label: '  Build\u0007packages  ',
+        description: '  Build\u0007packages  ',
+      };
       const refresh = () => render([task], { taskSnapshotAt: Date.now() });
       refresh();
       const button = chips()[0];
@@ -199,17 +203,61 @@ describe('ComposerTaskChips', () => {
 
   it('caps a long single shell title at 120 characters with an ellipsis', () => {
     const long = 'x'.repeat(140);
-    render([{ ...shell('s'), description: long, command: long }], {
+    render([{ ...shell('s'), label: long, description: long, command: long }], {
       taskSnapshotAt: Date.now(),
     });
     expect(chips()[0].textContent).toBe(`1 shell: ${'x'.repeat(120)}… · 1s`);
   });
 
   it('falls back to the shell id when description and command are blank', () => {
-    render([{ ...shell('bg_fallback'), description: '', command: '' }], {
-      taskSnapshotAt: Date.now(),
-    });
+    render(
+      [
+        {
+          ...shell('bg_fallback'),
+          label: '',
+          description: '',
+          command: '',
+        },
+      ],
+      { taskSnapshotAt: Date.now() },
+    );
     expect(chips()[0].textContent).toBe('1 shell: bg_fallback · 1s');
+  });
+
+  it('uses one shell label for the chip body, title, list row and explain label', () => {
+    const task = {
+      ...shell('s'),
+      label: 'Run unit tests',
+      description: 'Run unit tests',
+      command: 'pnpm test:unit',
+    };
+    const onExplainTask = vi.fn();
+    render([task], { taskSnapshotAt: Date.now(), onExplainTask });
+    const button = chips()[0];
+    expect(button.textContent).toBe('1 shell: Run unit tests · 1s');
+    expect(button.title).toBe('Run unit tests');
+    const explain = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-explain"]',
+    );
+    expect(explain?.getAttribute('aria-label')).toBe(
+      'Explain task: Run unit tests',
+    );
+
+    render([task, shell('other')], {
+      taskSnapshotAt: Date.now(),
+      onExplainTask,
+    });
+    act(() => chips()[0].click());
+    const row = container.querySelector<HTMLElement>(
+      '[data-testid="composer-task-row"]',
+    );
+    expect(row?.textContent).toContain('Run unit tests');
+    expect(row?.querySelector('[title="Run unit tests"]')).not.toBeNull();
+    expect(
+      row
+        ?.querySelector('[data-testid="composer-task-explain"]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Explain task: Run unit tests');
   });
 
   it('keeps the count for a pausing shell', () => {
