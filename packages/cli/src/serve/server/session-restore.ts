@@ -321,6 +321,14 @@ async function reconcileRestoredSessionWorktree({
       }
     }
     if (!realTarget) {
+      if (requireWorktreeOwnershipMarker) {
+        const error =
+          legacyValidationError instanceof Error
+            ? legacyValidationError
+            : new Error(String(legacyValidationError));
+        await cleanupRestoredSession();
+        throw error;
+      }
       daemonLog?.warn('worktree sidecar path failed containment', {
         sessionId,
         path: sidecar.worktreePath,
@@ -352,6 +360,10 @@ async function reconcileRestoredSessionWorktree({
         runtime.bridge.setSessionWorktree(sessionId, worktree);
         session.worktree = worktree;
       } catch (restoreErr) {
+        if (requireWorktreeOwnershipMarker) {
+          await cleanupRestoredSession();
+          throw restoreErr;
+        }
         daemonLog?.warn('worktree restore failed on load/resume', {
           sessionId,
           worktreePath: worktree.path,
@@ -794,6 +806,10 @@ export async function restoreSessionCore(options: {
                 restoredStorageSessionId,
                 true,
               );
+            } else if (legacyTarget.validationError !== undefined) {
+              throw legacyTarget.validationError instanceof Error
+                ? legacyTarget.validationError
+                : new Error(String(legacyTarget.validationError));
             }
           }
           if (isChannelRestore) {

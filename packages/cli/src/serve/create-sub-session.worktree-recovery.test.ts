@@ -512,6 +512,39 @@ it('refuses a legacy sidecar without an ownership marker before restoring', asyn
   }
 });
 
+it('refuses a legacy sidecar that fails containment before restoring', async () => {
+  const fixture = await worktreeFixture({ legacySidecar: true });
+  try {
+    await writeFile(
+      fixture.sidecarPath,
+      JSON.stringify({
+        ...JSON.parse(fixture.sidecarJson),
+        worktreePath: fixture.workspaceCwd,
+      }),
+      'utf8',
+    );
+    await expect(fixture.followUp()).rejects.toThrow(
+      /worktree sidecar path failed containment/,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a legacy sidecar whose checkout is missing before restoring', async () => {
+  const fixture = await worktreeFixture({ legacySidecar: true });
+  try {
+    await rm(fixture.worktreePath, { recursive: true, force: true });
+    await expect(fixture.followUp()).rejects.toThrow(/ENOENT|no such file/);
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 it('restores a legacy sidecar that still carries its ownership marker', async () => {
   const fixture = await worktreeFixture({ legacySidecar: true });
   try {
