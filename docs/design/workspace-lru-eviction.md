@@ -127,7 +127,7 @@ LRU 的排序只使用成功的交互或真实后台工作完成时间。capabil
 
 当前受影响的明确入口包括：
 
-- [workspace-route-runtime.ts](../../packages/cli/src/serve/workspace-route-runtime.ts#L170) 及使用其同步 resolver 的 qualified routes；[session.ts](../../packages/cli/src/serve/routes/session.ts#L1191) 的 catalog target、[live-state](../../packages/cli/src/serve/routes/session.ts#L8468) 和 persisted transcript 路由。
+- [workspace-route-runtime.ts](../../packages/cli/src/serve/workspace-route-runtime.ts#L170) 及使用其同步 resolver 的 qualified routes；[session.ts](../../packages/cli/src/serve/routes/session.ts#L842) 的 catalog target、[live-state](../../packages/cli/src/serve/routes/session.ts#L8930) 和 [persisted transcript 路由](../../packages/cli/src/serve/routes/session/transcript-routes.ts#L671)。
 - [capabilities](../../packages/cli/src/serve/routes/capabilities.ts#L127) 当前把非 active entry 投影为 `trusted: false`；[WorkspaceSelector](../../packages/web-shell/client/components/WorkspaceSelector.tsx#L175) 据此禁用选择。必须单独投影最新 trust decision 与宿主 residency；dormant 不等于 untrusted。
 - [workspace-management.ts](../../packages/cli/src/serve/routes/workspace-management.ts#L257) 用 `listManaged()` 校验身份和嵌套路径；所有注册准入、更新、删除、forget 和 alias 处理须检查所有 entry，加上在途注册，避免与 dormant cwd 重复注册或发生嵌套。
 - [trust reconciler](../../packages/cli/src/serve/workspace-trust-reconciler.ts#L267) 对无 current 的条目目前只推进 configured revision；dormant 的能力投影和下次物化必须重新使用最新策略。

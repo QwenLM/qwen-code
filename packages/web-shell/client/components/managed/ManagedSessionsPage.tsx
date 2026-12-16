@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { languageDirection, useI18n } from '../../i18n';
+import { modelShortcutKey, recordModelSwitch } from '../model-shortcuts';
 import { useManagedRecoveryText } from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
 import pageStyles from './ManagedSessionsPage.module.css';
@@ -1312,6 +1313,14 @@ function ManagedSessionsContent({
       managedQuestionAnswersFromDraft(questionAction, approvals.questionDraft),
     );
   }, [questionAction, approvals.questionDraft]);
+  const modelShortcutsKey = useMemo(
+    () =>
+      modelShortcutKey({
+        providerKey: provider.storageKey,
+        workspaceId: sessionWorkspaceId,
+      }),
+    [provider.storageKey, sessionWorkspaceId],
+  );
   const modelChange = useManagedModelChange(
     provider,
     clientId,
@@ -3639,6 +3648,9 @@ function ManagedSessionsContent({
                   attachmentsEnabled:
                     attachmentCapability.current.enabled && !active,
                   currentModel: displayedModel,
+                  modelShortcutsKey: modelChange.options?.supported
+                    ? modelShortcutsKey
+                    : undefined,
                   modelPickerScope: {
                     sessionId,
                     workspaceId: sessionId
@@ -3670,7 +3682,10 @@ function ManagedSessionsContent({
                           compression.isBlocked()
                         )
                           return;
-                        void modelChange.submit(modelId);
+                        void modelChange.submit(modelId).then((success) => {
+                          if (success)
+                            recordModelSwitch(modelShortcutsKey, modelId);
+                        });
                       }
                     : undefined,
                   tokenCount: contextUsageKnown ? modelContext!.inputTokens : 0,

@@ -15,7 +15,7 @@ import {
   loadSettings,
   SettingScope,
   resetHomeEnvBootstrapForTesting,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import type { WorkspaceSettingsWrites } from '../workspace-service/types.js';
 import { registerWorkspaceQualifiedVoiceRoutes } from './workspace-voice.js';
 import {
