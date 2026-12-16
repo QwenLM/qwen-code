@@ -664,8 +664,10 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
       );
     });
     expect(container.querySelector('button')).toBeNull();
-    expect(container.textContent).toContain('Shell · bg_watch01 · PID 98765');
-    expect(container.textContent).toContain('/tmp/qwen-shell-bg_watch01.log');
+    expect(container.textContent).toBe('Shell · bg_watch01Shell · bg_watch01');
+    expect(container.textContent).not.toContain(
+      '/tmp/qwen-shell-bg_watch01.log',
+    );
     expect(container.textContent).not.toContain('/tasks');
   });
 
@@ -754,7 +756,9 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     });
     expect(container.textContent).toBe('Shell · bg_watch01');
 
-    // Shared parser in the stub recognizes the current producer banner format.
+    // The transcript stub stays budget-small: it renders only the task-id
+    // summary for banner, legacy-envelope, and promoted raw outputs without
+    // interactive controls or CLI boilerplate.
     const bannerTool = makeBgShellTool({
       rawOutput: 'Background shell bg_watch01 started (pid 98765).',
     });
@@ -765,11 +769,9 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
         </I18nProvider>,
       );
     });
-    expect(container.textContent).toBe('Shell · bg_watch01 · PID 98765');
+    expect(container.textContent).toBe('Shell · bg_watch01');
     expect(container.querySelector('pre')).toBeNull();
 
-    // Legacy envelope with outputFile renders metadata on separate blocks so
-    // the document does not collapse the two lines into one text run.
     act(() => {
       root!.render(
         <I18nProvider language="en">
@@ -777,13 +779,8 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
         </I18nProvider>,
       );
     });
-    expect(container.children).toHaveLength(2);
-    expect(container.children[0]!.textContent).toBe(
-      'Shell · bg_watch01 · PID 98765',
-    );
-    expect(container.children[1]!.textContent).toBe(
-      'Output file: /tmp/qwen-shell-bg_watch01.log',
-    );
+    expect(container.children).toHaveLength(1);
+    expect(container.children[0]!.textContent).toBe('Shell · bg_watch01');
 
     act(() => {
       root!.render(
