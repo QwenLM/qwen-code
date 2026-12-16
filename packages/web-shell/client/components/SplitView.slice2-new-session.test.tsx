@@ -1039,7 +1039,9 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     });
     expect(onError).toHaveBeenCalledWith(createErr, 'Failed to create session');
     expect(paneOrder()).toEqual(['s1', 's2']);
+  });
 
+  it('disables new pane creation with reason-specific titles when overloaded or untrusted', () => {
     renderSplit({
       sessionIds: ['s1', 's2'],
       onPanesChange: vi.fn(),

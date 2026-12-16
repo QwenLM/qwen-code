@@ -62,6 +62,12 @@ describe('useSplitLayout pure helpers', () => {
       c: Number.POSITIVE_INFINITY,
     });
     expect(sanitized).toEqual({ a: 1, b: 1, c: 1 });
+    const negativeWithPositive = reconcilePaneWeights(['a', 'b'], {
+      a: -1,
+      b: 3,
+    });
+    expect(negativeWithPositive.a).toBeCloseTo(0.5, 6);
+    expect(negativeWithPositive.b).toBeCloseTo(1.5, 6);
   });
 
   it('resizes only adjacent panes, enforces min pane width, and preserves ratios when viewport is too narrow', () => {
@@ -732,5 +738,23 @@ describe('useSplitLayout hook', () => {
     expect(hook.latest().weights.s1).toBeCloseTo(1, 6);
     expect(hook.latest().weights.s2).toBeCloseTo(1, 6);
     expect(hook.latest().weights.s4).toBeCloseTo(1, 6);
+  });
+
+  it('reconciles grid-mode remove and add before returning to columns', () => {
+    const width = 2560;
+    const hook = mountHook(['s1', 's2', 's3', 's4'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'min', width));
+    act(() => hook.latest().jumpDividerExtreme(1, 'max', width));
+    act(() => hook.latest().setLayoutMode('grid'));
+
+    hook.rerender(['s1', 's3', 's4']);
+    expect(hook.latest().layoutMode).toBe('grid');
+    hook.rerender(['s1', 's3', 's4', 's5']);
+    expect(hook.latest().layoutMode).toBe('grid');
+
+    act(() => hook.latest().setLayoutMode('columns'));
+    const after = hook.latest().weights;
+    const total = Object.values(after).reduce((sum, value) => sum + value, 0);
+    expect((after.s5 ?? 0) / total).toBeCloseTo(0.25, 6);
   });
 });

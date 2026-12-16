@@ -546,6 +546,39 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(providerMountCounts.get('s3')).toBe(1);
   });
 
+  it('applies the column floor when restoring from maximize after a pane is removed', () => {
+    renderSplit({ sessionIds: ['s1', 's2', 's3'] });
+    const panesEl = container.querySelector<HTMLDivElement>('[data-layout]')!;
+    Object.defineProperty(panesEl, 'clientWidth', {
+      configurable: true,
+      writable: true,
+      value: 1000,
+    });
+    const divider = container.querySelector(
+      '[data-testid="split-view-divider"]',
+    )!;
+    act(() => {
+      divider.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'End' }),
+      );
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
+        .click();
+    });
+    renderSplit({ sessionIds: ['s1', 's2'] });
+    panesEl.clientWidth = 610;
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
+        .click();
+    });
+    for (const slot of paneSlots()) {
+      expect(Number(slot.style.flexGrow)).toBeCloseTo(1, 5);
+    }
+  });
+
   it('measures pane width inside the row padding so the model floor matches the rendered floor', () => {
     renderSplit({ sessionIds: ['s1', 's2'] });
     const row = container.querySelector('[data-pane-session-id="s1"]')!

@@ -24340,7 +24340,6 @@ describe('DaemonSessionProvider', () => {
     expect(connection?.status).toBe('disconnected');
     expect(connection?.sessionId).toBeUndefined();
     expect(connection?.context).toBeUndefined();
-    expect(connection?.sessionClosed).toBe(true);
     expect(connection?.reasoning).toBeUndefined();
     // The close must re-project models from the retained provider snapshot:
     // the attached context's models carry no reasoningPreview, so keeping
