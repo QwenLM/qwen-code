@@ -11,6 +11,7 @@ import type {
   BridgeSessionExecutionSnapshot,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { SessionStartupConfig } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 
 export type FakeEvent = { v: 1; type: string; data: unknown };
@@ -97,6 +98,7 @@ export function makeFakeBridge(opts?: {
   const spawns: Array<{
     workspaceCwd: string;
     sessionScope?: string;
+    startupConfig?: SessionStartupConfig;
     modelServiceId?: string;
     parentSessionId?: string;
     sourceType?: string;
@@ -230,7 +232,7 @@ export function makeFakeBridge(opts?: {
     spawnOrAttach: async (req: {
       workspaceCwd: string;
       sessionScope?: 'single' | 'thread';
-      startupConfig?: { modelServiceId: string };
+      startupConfig?: SessionStartupConfig;
       modelServiceId?: string;
       parentSessionId?: string;
       automaticMemory?: 'default' | 'off';

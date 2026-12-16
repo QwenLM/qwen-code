@@ -28,6 +28,7 @@ import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_AR } from './components/transcript-too-large-messages.js';
 import { EVENT_INBOX_MESSAGES_AR } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { ARCHIVED_SESSIONS_MESSAGES_AR } from './components/sidebar/archived-sessions-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_AR } from './components/managed/local-workspace-managed-import-messages.js';
@@ -68,6 +69,7 @@ export const AR: Messages = {
   ...OVERVIEW_MESSAGES_AR,
   ...EVENT_INBOX_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
+  ...ARCHIVED_SESSIONS_MESSAGES_AR,
   ...FONT_SCALE_MESSAGES_AR,
   ...WORKSPACE_PAGINATION_MESSAGES_AR,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
