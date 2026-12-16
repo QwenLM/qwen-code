@@ -123,6 +123,7 @@ describe('live recap', () => {
     config.getFastModel = () => 'fast';
     generateText
       .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ text: '' })
       .mockResolvedValueOnce({ text: '<recap></recap>' });
     for (const result of await Promise.all([run(), run()]))
       expect(result).toMatchObject({
@@ -130,8 +131,9 @@ describe('live recap', () => {
         outcome: 'generation_failed',
       });
     expect((await run()).outcome).toBe('generation_failed');
+    expect((await run()).outcome).toBe('generation_failed');
     expect((await run()).outcome).toBe('success');
-    expect(generateText).toHaveBeenCalledTimes(3);
+    expect(generateText).toHaveBeenCalledTimes(4);
   });
 
   it('releases stalled work on abort even if a provider ignores its signal', async () => {
@@ -186,5 +188,105 @@ describe('live recap', () => {
       expect(result.outcome).toBe('cancelled');
     for (const [opts] of generateText.mock.calls)
       expect(opts.abortSignal.aborted).toBe(true);
+  });
+
+  it('keeps shared work alive when creator times out before a late joiner and caches its success', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { run, generateText } = fixture();
+    let finish!: (result: { text: string }) => void;
+    generateText.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+
+    const creator = run(true);
+    await vi.waitFor(() => expect(generateText).toHaveBeenCalledOnce());
+
+    await vi.advanceTimersByTimeAsync(50_000);
+    const joiner = run(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(generateText).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await creator).outcome).toBe('cancelled');
+    expect(generateText.mock.calls[0][0].abortSignal.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    finish({ text: '<recap>Slow recap</recap>' });
+    const joined = await joiner;
+    expect(joined).toMatchObject({
+      recap: 'Slow recap',
+      outcome: 'success',
+    });
+    expect(await run(true)).toEqual(joined);
+    expect(generateText).toHaveBeenCalledOnce();
+  });
+
+  it('keeps shared work alive when creator aborts while a follower is still waiting', async () => {
+    const { run, generateText } = fixture();
+    let finish!: (result: { text: string }) => void;
+    generateText.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+
+    const creatorCtrl = new AbortController();
+    const followerCtrl = new AbortController();
+    const creator = run(true, creatorCtrl.signal);
+    await vi.waitFor(() => expect(generateText).toHaveBeenCalledOnce());
+    const follower = run(true, followerCtrl.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(generateText).toHaveBeenCalledOnce();
+
+    creatorCtrl.abort();
+    expect((await creator).outcome).toBe('cancelled');
+    expect(generateText.mock.calls[0][0].abortSignal.aborted).toBe(false);
+
+    finish({ text: '<recap>Survived</recap>' });
+    const joined = await follower;
+    expect(joined).toMatchObject({
+      recap: 'Survived',
+      outcome: 'success',
+    });
+    expect(await run(true)).toEqual(joined);
+    expect(generateText).toHaveBeenCalledOnce();
+  });
+
+  it('caps chained late joiners at the shared deadline and releases the pending slot', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { run, generateText } = fixture();
+    generateText.mockImplementationOnce(() => new Promise(() => {}));
+
+    const first = run(true);
+    await vi.waitFor(() => expect(generateText).toHaveBeenCalledOnce());
+
+    await vi.advanceTimersByTimeAsync(50_000);
+    const second = run(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await first).outcome).toBe('cancelled');
+    expect(generateText.mock.calls[0][0].abortSignal.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(45_000);
+    const third = run(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await second).outcome).toBe('cancelled');
+    expect(generateText.mock.calls[0][0].abortSignal.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await third).outcome).toBe('cancelled');
+    expect(generateText.mock.calls[0][0].abortSignal.aborted).toBe(true);
+
+    expect((await run(true)).outcome).toBe('success');
+    expect(generateText).toHaveBeenCalledTimes(2);
   });
 });

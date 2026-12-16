@@ -113,7 +113,12 @@ describe('runGenerateSessionRecap', () => {
       SERVE_CONTROL_EXT_METHODS.sessionRecap,
       { sessionId: 'live', trigger: 'automatic' },
     );
-    expect(endSideRequest).toHaveBeenCalledOnce();
+    await runGenerateSessionRecap(deps, 'live');
+    expect(extMethod).toHaveBeenLastCalledWith(
+      SERVE_CONTROL_EXT_METHODS.sessionRecap,
+      { sessionId: 'live' },
+    );
+    expect(endSideRequest).toHaveBeenCalledTimes(2);
   });
 });
 

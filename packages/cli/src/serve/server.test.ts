@@ -32844,6 +32844,7 @@ describe('createServeApp', () => {
       });
       expect(bridge.generateSessionRecapCalls).toHaveLength(1);
       expect(bridge.generateSessionRecapCalls[0]?.sessionId).toBe('session-A');
+      expect(bridge.generateSessionRecapCalls[0]?.context).toBeUndefined();
     });
 
     it('200 with recap:null is a valid best-effort response', async () => {
@@ -32877,6 +32878,14 @@ describe('createServeApp', () => {
       expect(bridge.generateSessionRecapCalls[0]?.context).toEqual({
         clientId: 'client-1',
         trigger: 'automatic',
+      });
+      await request(app)
+        .post('/session/session-A/recap')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ trigger: 'manual' });
+      expect(bridge.generateSessionRecapCalls[1]?.context).toEqual({
+        clientId: 'client-1',
       });
     });
 

@@ -472,6 +472,9 @@ describe('acpRouteTable – matchRoute', () => {
         'POST',
       ),
     ).toEqual({ sessionId: 's9', trigger: 'automatic' });
+    expect(result!.mapping.extractParams(result!.segments, {}, 'POST')).toEqual(
+      { sessionId: 's9' },
+    );
   });
 
   it('POST /session/:id/btw maps to _qwen/session/btw', () => {

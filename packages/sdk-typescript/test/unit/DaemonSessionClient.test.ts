@@ -2355,6 +2355,8 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.method).toBe('POST');
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     expect(calls[0]?.signal).toBe(ctrl.signal);
+    await session.recap();
+    expect(calls[1]?.body).toBe('{}');
   });
 
   it('forwards generation through DaemonClient with the bound clientId', async () => {

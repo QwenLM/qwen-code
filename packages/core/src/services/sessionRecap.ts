@@ -24,6 +24,8 @@ import { runSideQuery } from '../utils/sideQuery.js';
 const debugLogger = createDebugLogger('SESSION_RECAP');
 
 const RECENT_MESSAGE_WINDOW = 30;
+const DEFAULT_RECAP_DEADLINE_MS = 55_000;
+const MAX_SHARED_RECAP_WORK_MS = 110_000;
 
 export const RECAP_SYSTEM_PROMPT = `You generate session recaps for a programming assistant CLI.
 
@@ -94,24 +96,78 @@ function budgetDialog(dialog: Content[], system: string): Content[] {
   });
 }
 
+type PendingRecap = {
+  promise: Promise<RecapResult>;
+  activeWaiters: number;
+  abort: () => void;
+};
+
 export class SessionRecapGenerator {
   private readonly lifetime = new AbortController();
-  private readonly pending = new Map<string, Promise<RecapResult>>();
+  private readonly pending = new Map<string, PendingRecap>();
   private completed?: { key: string; result: RecapResult };
   private latestKey?: string;
 
   dispose(): void {
     this.lifetime.abort();
     this.completed = undefined;
+    for (const entry of this.pending.values()) {
+      entry.abort();
+    }
     this.pending.clear();
+  }
+
+  private async awaitSharedWork(
+    entry: PendingRecap,
+    abortSignal: AbortSignal,
+  ): Promise<RecapResult> {
+    if (abortSignal.aborted) {
+      if (entry.activeWaiters === 0) {
+        entry.abort();
+      }
+      abortSignal.throwIfAborted();
+    }
+    entry.activeWaiters++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      entry.activeWaiters--;
+      if (entry.activeWaiters === 0) {
+        entry.abort();
+      }
+    };
+    abortSignal.addEventListener('abort', release, { once: true });
+    try {
+      return await raceWithAbort(abortSignal, () => entry.promise);
+    } finally {
+      abortSignal.removeEventListener('abort', release);
+      if (abortSignal.aborted) {
+        release();
+      }
+    }
   }
 
   async generate(
     config: Config,
     automatic: boolean,
-    signal = AbortSignal.timeout(55_000),
+    signal?: AbortSignal,
   ): Promise<RecapResult> {
-    const abortSignal = AbortSignal.any([this.lifetime.signal, signal]);
+    let callerTimer: ReturnType<typeof setTimeout> | undefined;
+    let callerSignal: AbortSignal;
+    if (signal) {
+      callerSignal = signal;
+    } else {
+      const callerTimeout = new AbortController();
+      callerTimer = setTimeout(() => {
+        callerTimeout.abort(
+          new DOMException('Recap request timed out', 'TimeoutError'),
+        );
+      }, DEFAULT_RECAP_DEADLINE_MS);
+      callerTimer.unref?.();
+      callerSignal = callerTimeout.signal;
+    }
+    const abortSignal = AbortSignal.any([this.lifetime.signal, callerSignal]);
     let contentVersion: string | undefined;
     try {
       abortSignal.throwIfAborted();
@@ -157,53 +213,101 @@ export class SessionRecapGenerator {
         systemInstruction,
         RECAP_USER_PROMPT,
       ]);
-      const shared = this.pending.get(key);
-      if (shared) return await raceWithAbort(abortSignal, () => shared);
-      if (automatic && this.completed?.key === key)
-        return this.completed.result;
-      if (this.pending.size >= 4)
-        return { recap: null, outcome: 'generation_failed', contentVersion };
-      this.latestKey = key;
-      const work = raceWithAbort(abortSignal, () =>
-        runSideQuery(config, {
-          purpose: 'session-recap',
-          model,
-          systemInstruction,
-          skipOutputLanguagePreference: true,
-          contents: [
-            ...recent,
-            { role: 'user', parts: [{ text: RECAP_USER_PROMPT }] },
-          ],
-          config: { maxOutputTokens: 300, temperature: 0.3 },
-          abortSignal,
-          maxAttempts: 1,
-        }),
-      )
-        .then(({ text }): RecapResult => {
-          abortSignal.throwIfAborted();
-          const recap = extractRecap(text);
-          if (!recap)
+      abortSignal.throwIfAborted();
+      let entry = this.pending.get(key);
+      if (!entry) {
+        if (automatic && this.completed?.key === key)
+          return this.completed.result;
+        if (this.pending.size >= 4)
+          return { recap: null, outcome: 'generation_failed', contentVersion };
+        this.latestKey = key;
+        const workController = new AbortController();
+        const workSignal = workController.signal;
+        const created: PendingRecap = {
+          promise: undefined as unknown as Promise<RecapResult>,
+          activeWaiters: 0,
+          abort: () => {
+            clearTimeout(workTimer);
+            if (this.pending.get(key) === created) {
+              this.pending.delete(key);
+            }
+            if (!workSignal.aborted) {
+              workController.abort();
+            }
+          },
+        };
+        const workTimer = setTimeout(() => {
+          created.abort();
+        }, MAX_SHARED_RECAP_WORK_MS);
+        workTimer.unref?.();
+        created.promise = raceWithAbort(workSignal, () =>
+          runSideQuery(config, {
+            purpose: 'session-recap',
+            model,
+            systemInstruction,
+            skipOutputLanguagePreference: true,
+            contents: [
+              ...recent,
+              { role: 'user', parts: [{ text: RECAP_USER_PROMPT }] },
+            ],
+            config: { maxOutputTokens: 300, temperature: 0.3 },
+            abortSignal: workSignal,
+            maxAttempts: 1,
+          }),
+        )
+          .then(({ text }): RecapResult => {
+            workSignal.throwIfAborted();
+            if (!text) {
+              debugLogger.debug('recap: model returned empty text');
+              return {
+                recap: null,
+                outcome: 'generation_failed',
+                contentVersion,
+              };
+            }
+            const recap = extractRecap(text);
+            if (!recap) {
+              debugLogger.debug(
+                'recap: failed to extract <recap> tags from response',
+              );
+              return {
+                recap: null,
+                outcome: 'generation_failed',
+                contentVersion,
+              };
+            }
+            const result: RecapResult = {
+              recap,
+              outcome: 'success',
+              contentVersion,
+            };
+            if (!this.lifetime.signal.aborted && this.latestKey === key) {
+              this.completed = { key, result };
+            }
+            return result;
+          })
+          .catch((error: unknown): RecapResult => {
+            if (workSignal.aborted || this.lifetime.signal.aborted)
+              return { recap: null, outcome: 'cancelled', contentVersion };
+            debugLogger.warn(
+              `Recap generation failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
             return {
               recap: null,
               outcome: 'generation_failed',
               contentVersion,
             };
-          const result: RecapResult = {
-            recap,
-            outcome: 'success',
-            contentVersion,
-          };
-          if (this.latestKey === key) this.completed = { key, result };
-          return result;
-        })
-        .catch((error: unknown): RecapResult => {
-          if (abortSignal.aborted)
-            return { recap: null, outcome: 'cancelled', contentVersion };
-          throw error;
-        })
-        .finally(() => this.pending.delete(key));
-      this.pending.set(key, work);
-      return await work;
+          })
+          .finally(() => {
+            clearTimeout(workTimer);
+            if (this.pending.get(key) === created) {
+              this.pending.delete(key);
+            }
+          });
+        this.pending.set(key, created);
+        entry = created;
+      }
+      return await this.awaitSharedWork(entry, abortSignal);
     } catch (error) {
       if (
         abortSignal.aborted ||
@@ -214,6 +318,8 @@ export class SessionRecapGenerator {
         `Recap generation failed: ${error instanceof Error ? error.message : String(error)}`,
       );
       return { recap: null, outcome: 'generation_failed', contentVersion };
+    } finally {
+      clearTimeout(callerTimer);
     }
   }
 }
