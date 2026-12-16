@@ -67,7 +67,11 @@ describe('sub-session launcher persistence', () => {
       'utf8',
     );
     expect(diskText).not.toContain('SECRET_PROMPT_TAIL');
+    expect(diskText).not.toContain('label prefix');
     expect(diskText).not.toContain('"prompt"');
+    expect(JSON.parse(diskText)).toMatchObject({
+      tasks: [{ label: 'sub-1' }],
+    });
 
     const restartedFake = makeFakeBridge();
     const restarted = createSubSessionLauncher({
@@ -79,6 +83,7 @@ describe('sub-session launcher persistence', () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({
       id: 'sub-1',
+      label: 'sub-1',
       status: 'interrupted',
       waitingForInput: false,
       endTime: expect.any(Number),
@@ -109,6 +114,42 @@ describe('sub-session launcher persistence', () => {
     await vi.waitFor(() =>
       expect(first.listOutgoing('parent-1')[0]?.status).toBe('cancelled'),
     );
+    restarted.stop();
+  });
+
+  it('persists an explicit sub-session name across restart', async () => {
+    const firstFake = makeFakeBridge({
+      events: () => [chunk('working')],
+      blockAfterEvents: true,
+    });
+    const first = createSubSessionLauncher({
+      getBridge: () => firstFake.bridge,
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+    });
+    await first.launch({
+      prompt: 'unrelated prompt words',
+      name: 'Explicit Task Name',
+      completion: 'sent',
+      callerSessionId: 'parent-1',
+    });
+    const files = fs.readdirSync(registryPath());
+    const diskText = fs.readFileSync(
+      path.join(registryPath(), files[0]!),
+      'utf8',
+    );
+    expect(diskText).toContain('Explicit Task Name');
+    expect(diskText).not.toContain('unrelated prompt words');
+    first.stop();
+
+    const restarted = createSubSessionLauncher({
+      getBridge: () => makeFakeBridge().bridge,
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+    });
+    expect(restarted.listOutgoing('parent-1')).toMatchObject([
+      { id: 'sub-1', label: 'Explicit Task Name', status: 'interrupted' },
+    ]);
     restarted.stop();
   });
 

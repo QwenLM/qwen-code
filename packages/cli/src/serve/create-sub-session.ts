@@ -333,7 +333,7 @@ interface OutgoingReport {
       | 'daemonLink'
       | 'workspaceId'
       | 'workspaceGeneration'
-    >,
+    > & { promptDerivedLabel?: boolean },
     sentRecord?: BridgeSessionExternalRecordRequest,
   ): void;
   waiting(waitingForInput: boolean): void;
@@ -419,7 +419,10 @@ export interface RemoteSubSessionCaller {
   byPerson?: boolean;
   assertCurrent(): void;
   /** Hand a `sent` completion to the caller, on the caller's own bridge. */
-  deliverCompletion(notification: BridgeBackgroundNotification): Promise<void>;
+  deliverCompletion(
+    notification: BridgeBackgroundNotification,
+    options?: { signal?: AbortSignal },
+  ): Promise<void>;
   releaseCompletionSlot?: () => void;
   /** Records the launch on the caller's launcher. */
   report?: OutgoingReport;
@@ -1511,6 +1514,8 @@ async function followSentTurn(
   let finished = false;
   let terminal: SentDrainOutcome | undefined;
   let phase: 'idle' | 'stalled' = 'idle';
+  let budgetRemainingMs = idleTimeoutMs;
+  let budgetStartedAt = 0;
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
   let turnGraceTimer: ReturnType<typeof setTimeout> | undefined;
   let turnSettled = false;
@@ -1523,6 +1528,15 @@ async function followSentTurn(
     if (budgetTimer === undefined) return;
     clearTimeout(budgetTimer);
     budgetTimer = undefined;
+  };
+  const pauseBudgetTimer = (): void => {
+    if (budgetTimer === undefined) return;
+    clearTimeout(budgetTimer);
+    budgetTimer = undefined;
+    budgetRemainingMs = Math.max(
+      0,
+      budgetRemainingMs - (Date.now() - budgetStartedAt),
+    );
   };
   const clearTimers = (): void => {
     clearBudgetTimer();
@@ -1540,7 +1554,8 @@ async function followSentTurn(
   };
   const armBudgetTimer = (): void => {
     if (finished || waiting || turnSettled || idleTimeoutMs <= 0) return;
-    budgetTimer = setTimeout(onBudgetElapsed, Math.max(1, idleTimeoutMs));
+    budgetStartedAt = Date.now();
+    budgetTimer = setTimeout(onBudgetElapsed, Math.max(1, budgetRemainingMs));
     budgetTimer.unref?.();
   };
   const onBudgetElapsed = (): void => {
@@ -1558,6 +1573,7 @@ async function followSentTurn(
         `qwen serve: sub-session ${sessionId} made no progress for ${described}; ` +
           `still tracking its active turn (the sub-session may still be running)`,
       );
+      budgetRemainingMs = idleTimeoutMs;
       armBudgetTimer();
       return;
     }
@@ -1571,6 +1587,7 @@ async function followSentTurn(
     if (finished) return;
     if (tracking !== undefined) setTracking(undefined);
     phase = 'idle';
+    budgetRemainingMs = idleTimeoutMs;
     clearBudgetTimer();
     if (!waiting && !turnSettled) armBudgetTimer();
   };
@@ -1584,7 +1601,7 @@ async function followSentTurn(
     waiting = after;
     if (after) {
       phase = 'idle';
-      clearBudgetTimer();
+      pauseBudgetTimer();
       if (tracking !== undefined) setTracking(undefined);
       options?.onWaitingChange?.(true);
     } else {
@@ -1771,6 +1788,7 @@ async function followSentTurn(
       if (!waiting && !turnSettled) {
         phase = 'idle';
         clearBudgetTimer();
+        budgetRemainingMs = idleTimeoutMs;
         armBudgetTimer();
       }
       try {
@@ -2821,8 +2839,12 @@ export function createSubSessionLauncher(
         );
         assertLocalCurrent?.();
         assertTargetReady?.();
-        if (remote && stopAc.signal.aborted) {
-          throw new Error('The target workspace stopped before dispatch.');
+        if (stopAc.signal.aborted) {
+          throw new Error(
+            remote
+              ? 'The target workspace stopped before dispatch.'
+              : 'The daemon is shutting down; cannot create a sub-session.',
+          );
         }
         lastEventId = bridge.getSessionLastEventId(sessionId);
         pendingPermissionIds = bridge.getSessionPendingPermissionIds(sessionId);
@@ -3005,9 +3027,11 @@ export function createSubSessionLauncher(
         let settledStatus: Exclude<OutgoingSubSessionStatus, 'running'> =
           'cancelled';
         // A person sending to an existing session knows it by its title.
-        const label =
-          (byPerson && reusing ? sessionTitle(bridge, sessionId) : undefined) ??
-          subSessionName(info.name ?? info.prompt);
+        const existingTitle =
+          byPerson && reusing ? sessionTitle(bridge, sessionId) : undefined;
+        const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
+        const promptDerivedLabel =
+          existingTitle === undefined && info.name === undefined;
         // A person's message goes into the caller's conversation as a record;
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
@@ -3018,7 +3042,13 @@ export function createSubSessionLauncher(
         const linkWorkspace = remote || byPerson ? boundWorkspace : undefined;
         const personMessage = byPerson ? info.prompt : undefined;
         const fromSession = { sessionId, workspaceCwd: boundWorkspace };
-        const task = { id: completionTaskId, ...fromSession, label, byPerson };
+        const task = {
+          id: completionTaskId,
+          ...fromSession,
+          label,
+          byPerson,
+          ...(promptDerivedLabel ? { promptDerivedLabel: true } : {}),
+        };
         const sentRecord = byPerson
           ? sentMessageRecord(task, info.prompt)
           : undefined;
@@ -3146,7 +3176,9 @@ export function createSubSessionLauncher(
               if (!notification) return;
               try {
                 if (remote) {
-                  await remote.deliverCompletion(notification);
+                  await remote.deliverCompletion(notification, {
+                    signal: stopAc.signal,
+                  });
                 } else {
                   await deliverSentCompletion(
                     bridge,
@@ -3242,6 +3274,7 @@ export function createSubSessionLauncher(
             workspaceCwd: boundWorkspace,
             label: subSessionName(info.name ?? info.prompt),
             byPerson: false,
+            promptDerivedLabel: info.name === undefined,
           });
           const followAc = new AbortController();
           const followSignal = AbortSignal.any([
@@ -3536,6 +3569,7 @@ export function createSubSessionLauncher(
   const outgoing = new Map<string, OutgoingSubSessionTask[]>();
   // Key by record, not task id: different targets can issue the same id.
   // Keep text out of Web Shell snapshots and bound it across all callers.
+  const promptDerivedLabels = new WeakSet<OutgoingSubSessionTask>();
   const results = new Map<OutgoingSubSessionTask, string>();
   const hadResult = new WeakSet<OutgoingSubSessionTask>();
   const persistFailed = new WeakSet<OutgoingSubSessionTask>();
@@ -3551,6 +3585,15 @@ export function createSubSessionLauncher(
       () => backgroundWork.delete(work),
       () => backgroundWork.delete(work),
     );
+  };
+  const trackLaunch = <T>(work: Promise<T>): Promise<T> => {
+    const tracked = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    backgroundWork.add(tracked);
+    void tracked.finally(() => backgroundWork.delete(tracked));
+    return work;
   };
   const deliverySummaries = new WeakMap<
     OutgoingSubSessionTask,
@@ -3627,7 +3670,13 @@ export function createSubSessionLauncher(
   const serializeTasks = (
     list: readonly OutgoingSubSessionTask[],
   ): PersistedSubSessionTask[] =>
-    list.map((task) => ({ ...task, ...metaFor(task) }));
+    list.map((task) => ({
+      ...task,
+      ...(promptDerivedLabels.has(task)
+        ? { label: task.sessionId.slice(0, 8) }
+        : {}),
+      ...metaFor(task),
+    }));
   const pendingFor = (
     record: OutgoingSubSessionTask,
     notification: BridgeBackgroundNotification,
@@ -3913,6 +3962,7 @@ export function createSubSessionLauncher(
       },
       reserveFirstTurn: () => take(activeFirstTurn, key),
       started(task, sentRecord) {
+        const { promptDerivedLabel, ...taskFields } = task;
         ensureParentLoaded(callerSessionId);
         if (sentRecord !== undefined) {
           getBridge()
@@ -3924,11 +3974,12 @@ export function createSubSessionLauncher(
             });
         }
         record = {
-          ...task,
+          ...taskFields,
           status: 'running',
           startTime: Date.now(),
           waitingForInput: false,
         };
+        if (promptDerivedLabel) promptDerivedLabels.add(record);
         metaFor(record);
         const list = [...(outgoing.get(key) ?? []), record];
         trimOutgoing(list);
@@ -4114,7 +4165,7 @@ export function createSubSessionLauncher(
       );
     }
     if (workspace === undefined)
-      return run(local, undefined, undefined, byPerson, report);
+      return trackLaunch(run(local, undefined, undefined, byPerson, report));
     const { bridge, target, assertCallerCurrent } = getNamedTarget(
       info.callerSessionId,
       workspace,
@@ -4143,7 +4194,9 @@ export function createSubSessionLauncher(
       if (!byPerson) callerApproval?.assertCurrent();
     };
     if (isLocal) {
-      return run(local, undefined, assertTargetCurrent, byPerson, report);
+      return trackLaunch(
+        run(local, undefined, assertTargetCurrent, byPerson, report),
+      );
     }
     if (callerApproval?.mode === undefined) {
       throw new Error(
@@ -4176,27 +4229,46 @@ export function createSubSessionLauncher(
     const callerAutomaticMemory =
       callerSnapshot?.automaticMemoryOptOut === true ? 'off' : undefined;
     try {
-      return await target.launcher.launchForRemoteCaller(local, {
-        approvalMode: callerApproval.mode,
-        ...(callerAutomaticMemory
-          ? { automaticMemory: callerAutomaticMemory }
-          : {}),
-        ...(byPerson ? { byPerson: true } : {}),
-        assertCurrent: assertTargetCurrent,
-        deliverCompletion: async (notification) => {
-          assertCallerCurrent();
-          await deliverSentCompletion(
-            bridge,
-            boundWorkspace,
-            info.callerSessionId,
-            notification,
-            stopAc.signal,
-          );
-        },
-        ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
-        report,
-        source: promptSource(bridge, info.callerSessionId, boundWorkspace),
-      });
+      return await trackLaunch(
+        target.launcher.launchForRemoteCaller(local, {
+          approvalMode: callerApproval.mode,
+          ...(callerAutomaticMemory
+            ? { automaticMemory: callerAutomaticMemory }
+            : {}),
+          ...(byPerson ? { byPerson: true } : {}),
+          assertCurrent: assertTargetCurrent,
+          deliverCompletion: async (notification, options) => {
+            assertCallerCurrent();
+            if (options?.signal?.aborted) {
+              if (stopAc.signal.aborted) throw stopAc.signal.reason;
+              const acknowledgement =
+                await bridge.enqueueBackgroundNotification(
+                  info.callerSessionId,
+                  notification,
+                );
+              if (!acknowledgement.accepted) {
+                throw new Error(
+                  `Parent ${info.callerSessionId} did not accept completion for sub-session ${notification.taskId}.`,
+                );
+              }
+              return;
+            }
+            const signal = options?.signal
+              ? AbortSignal.any([stopAc.signal, options.signal])
+              : stopAc.signal;
+            await deliverSentCompletion(
+              bridge,
+              boundWorkspace,
+              info.callerSessionId,
+              notification,
+              signal,
+            );
+          },
+          ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
+          report,
+          source: promptSource(bridge, info.callerSessionId, boundWorkspace),
+        }),
+      );
     } catch (error) {
       releaseCompletionSlot?.();
       throw error;
@@ -4389,6 +4461,7 @@ export function createSubSessionLauncher(
                 workspaceCwd,
                 label,
                 byPerson,
+                promptDerivedLabel: !name,
                 daemonLink: link.name,
                 workspaceId: event.workspaceId,
                 workspaceGeneration: event.workspaceGeneration,
@@ -4625,7 +4698,7 @@ export function createSubSessionLauncher(
     listOutgoing,
     queryOutgoing,
     resolveDestination,
-    launchForRemoteCaller: (info, caller) => run(info, caller),
+    launchForRemoteCaller: (info, caller) => trackLaunch(run(info, caller)),
     stop: (reason) => {
       stopAc.abort(reason); // tears down every active subscription → releases slots
       return (async () => {

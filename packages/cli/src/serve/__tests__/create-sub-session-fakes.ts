@@ -82,6 +82,8 @@ export function makeFakeBridge(opts?: {
   resumable?: readonly string[];
   /** Live `sourceId` by session. */
   sourceIds?: Readonly<Record<string, string>>;
+  /** Gate before `resumeSession` returns the restored session. */
+  beforeResumeSession?: () => Promise<void>;
   /** The id `resumeSession` reports for a requested spelling. */
   resumedAs?: Readonly<Record<string, string>>;
   /** Live `displayName` by session. */
@@ -259,6 +261,7 @@ export function makeFakeBridge(opts?: {
     }) => {
       operations.push(`resume:${req.sessionId}`);
       resumes.push(req);
+      await opts?.beforeResumeSession?.();
       if (opts?.resumable?.includes(req.sessionId)) {
         return {
           sessionId: opts.resumedAs?.[req.sessionId] ?? req.sessionId,
