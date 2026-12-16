@@ -2,7 +2,7 @@
 
 [English](workspace-pr-menu-s1-entries-refresh.md) | [简体中文](workspace-pr-menu-s1-entries-refresh.zh-CN.md)
 
-Status: Proposed & Implementing (Slice 1 of 3)
+Status: Implemented (Slice 1 of 3; integrated with Slice 2/3)
 Date: 2026-12-15
 
 ## 1. Problem Statement & Current State
@@ -31,7 +31,7 @@ Web Shell already provides a Pull Requests tab inside `GitDialog` backed by `GET
   - Immediate cache invalidation on `POST /create` success for both `workspaceCwd` and `cwd` normalized git roots.
   - `runtime.generationGuard?.assertOpen()` before and after the async load, routed through `sendGenerationClosedError`.
   - Reference-counted `AbortController` cancellation propagation so an in-flight `gh` subprocess is aborted only when **all** HTTP subscribers sharing that load disconnect (`res.on('close')` with `!res.writableEnded`), never killing a shared load still awaited by another client.
-- Extend SDK `DaemonGitHubPullRequestList` with `fetchedAt?: number` and `workspaceGitHubPullRequests(options?: { refresh?: boolean; signal?: AbortSignal })`.
+- Extend SDK `DaemonGitHubPullRequestList` with `fetchedAt?: number` and `DaemonGitHubPullRequestsQuery` / `workspaceGitHubPullRequests` with `refresh?: boolean` and `signal?: AbortSignal` (alongside the existing Slice 2 `state`/`author`/`search`/`limit` query fields).
 - Add a focused `GitHubPrsToolbar` helper providing relative last-updated timestamp, manual refresh button (non-destructive refresh that keeps existing PRs visible), non-blocking refresh error banner with sanitized diagnostic text and retry, and initial error recovery with sanitized `error.body.error` diagnostics and retry.
 - Improve mobile narrow-screen (`max-width: 640px`) wrapping with 2-line PR title clamping and coarse-pointer (`pointer: coarse`) >= 44px touch targets.
 - Add an isolated, transcript-stubbed 5-locale i18n module (`workspace-prs-s1-messages.ts`) covering `en`, `zh-CN`, `zh-TW`, `ru`, and `ar` so locale copy stays out of exported HTML transcript bundles while keeping the document renderer within its size budget.
@@ -41,6 +41,8 @@ Web Shell already provides a Pull Requests tab inside `GitDialog` backed by `GET
 - **Slice 2 (Filtering & Querying)**: Adding `state`, `author`, `search`, or `limit` query parameters on `GET /github/prs` and adding client filter controls is out of scope; Slice 1 leaves `GitHubPrsContent` layout clean so Slice 2 can mount filter controls below the toolbar without conflict.
 - **Slice 3 (Create PR UX)**: Modifying the `Create PR` form inside `GitDialog.tsx` (`draft` flag, PR templates, `/pr-template` route) is out of scope.
 - Keeping net line growth strictly `<= 20` lines in `App.tsx` and `WebShellSidebar.tsx` and `<= 10` lines in `DaemonClient.ts` to respect `scripts/ts-file-size-ratchet.mjs`.
+
+**Post-merge integration note**: Slice 2 and Slice 3 have since merged to `main`. This branch preserves Slice 2's filter/search/sort/session-link controls and Slice 3's in-app PR detail view and `+ New PR` shortcut. The `+ New PR` button mounts through `GitHubPrsToolbar`'s optional `leadingAction` slot, and clicking a PR row opens the detail view while the row's external-link button keeps direct GitHub opening.
 
 ## 3. Proposed Architecture & Design Decisions
 
@@ -102,19 +104,19 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
   - Catch generation-closed errors via `sendGenerationClosedError(res, err)`.
   - If `res.writableEnded || res.destroyed` after `await`, return quietly without attempting to write headers.
 - **Cache invalidation after PR creation**:
-  - In `POST /workspaces/:workspace/github/prs/create`, when `result.kind === 'ok'`, delete both `resolvePrCacheKey(runtime.workspaceCwd)` and (if distinct) `resolvePrCacheKey(cwd)` from the PR list cache.
+  - In `POST /workspaces/:workspace/github/prs/create`, when `result.kind === 'ok'`, call `invalidatePrsCache` for both `runtime.workspaceCwd` and (if distinct) `cwd`, deleting every cached query variant whose normalized git root matches either root.
   - If an older in-flight `GET` was still running during creation, its `cache.get(cacheKey) !== entry` check prevents it from repopulating the cache with pre-creation data.
 
 ### 3.3 SDK Extension
 
-- `packages/sdk-typescript/src/daemon/types.ts`: add `fetchedAt?: number` to `DaemonGitHubPullRequestList`.
-- `packages/sdk-typescript/src/daemon/DaemonClient.ts`: update `workspaceGitHubPullRequests(options?: { refresh?: boolean; signal?: AbortSignal })` to request `/github/prs?refresh=1` when `options?.refresh` is truthy and forward `options?.signal` to `workspaceJsonRequest`.
+- `packages/sdk-typescript/src/daemon/types.ts`: add `fetchedAt?: number` to `DaemonGitHubPullRequestList`, and `refresh?: boolean` / `signal?: AbortSignal` to `DaemonGitHubPullRequestsQuery` (which retains Slice 2's `state`/`author`/`search`/`limit` fields).
+- `packages/sdk-typescript/src/daemon/DaemonClient.ts`: update `workspaceGitHubPullRequests(query?: DaemonGitHubPullRequestsQuery)` to request `/github/prs?refresh=1` when `query?.refresh` is truthy and forward `query?.signal` to `workspaceJsonRequest`.
 - Register `workspace_github_prs_refresh` in the serve capability registry (`packages/sdk-typescript/src/daemon/capabilities.ts`) alongside the CLI parity table, Web Shell chat-capability map, server unit inventories, integration capability envelope, and protocol documentation so clients can pre-flight the refresh parameter and affordance.
 
 ### 3.4 Frontend PR Toolbar, Non-Destructive Refresh, Error Diagnostics, and Mobile Layout
 
 - Extract `packages/web-shell/client/components/dialogs/GitHubPrsToolbar.tsx` containing:
-  - `GitHubPrsToolbar`: renders relative last-updated time (`timeAgo(fetchedAt / 1000, nowSec, language)`, updated every 30s and synced immediately when `fetchedAt` changes) and a `Refresh` button (only when the workspace advertises `workspace_github_prs_refresh`; `aria-busy={refreshing || undefined}`, spinning icon while refreshing), plus an optional non-blocking `role="alert"` refresh-error banner with sanitized diagnostic text and `Retry` button. When a legacy daemon provides neither the capability nor `fetchedAt`, the empty toolbar strip is omitted.
+  - `GitHubPrsToolbar`: renders relative last-updated time (`timeAgo(fetchedAt / 1000, nowSec, language)`, updated every 30s and synced immediately when `fetchedAt` changes) and a `Refresh` button (only when the workspace advertises `workspace_github_prs_refresh`; `aria-busy={refreshing || undefined}`, spinning icon while refreshing), plus an optional non-blocking `role="alert"` refresh-error banner with sanitized diagnostic text and `Retry` button. An optional `leadingAction` slot hosts the merged Slice 3 `+ New PR` button; when a legacy daemon provides neither the capability nor `fetchedAt` and there is no leading action, the empty toolbar strip is omitted.
   - `GitHubPrsErrorState`: renders initial load error (differentiating `github_cli_unavailable` guidance vs `github_prs_failed` heading), displays backend-sanitized `error.body.error` plain text when present (suppressing the legacy canned `github_cli_unavailable` sentence so the guidance appears only once), and offers a `Retry` button.
 - Update `GitHubPrsContent` in `GitHubPrsDialog.tsx`:
   - Track `list`, `loading` (initial only), `refreshing`, `error` (initial only), and `refreshError` (non-blocking).

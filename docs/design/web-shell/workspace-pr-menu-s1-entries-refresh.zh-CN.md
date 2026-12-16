@@ -2,7 +2,7 @@
 
 [English](workspace-pr-menu-s1-entries-refresh.md) | [简体中文](workspace-pr-menu-s1-entries-refresh.zh-CN.md)
 
-状态：设计完成并实施中（共 3 切片中的第 1 切片）
+状态：已实现（共 3 切片中的第 1 切片，已与 Slice 2/3 集成）
 日期：2026-12-15
 
 ## 1. 问题背景与现状
@@ -31,7 +31,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
   - `POST /create` 成功时立即清除 `workspaceCwd` 与 `cwd` 对应 gitRoot 的列表缓存。
   - 在异步请求前后检查 `runtime.generationGuard?.assertOpen()` 并交由 `sendGenerationClosedError` 处理。
   - 引入带引用计数保护的 `AbortController` 取消传播：仅当共享同一次 in-flight 请求的**全部** HTTP 订阅者断开（`res.on('close')` 且 `!res.writableEnded`）时才 `abort()`，绝不因客户端 A 关闭弹窗而中止客户端 B 正在等待的共享请求。
-- 扩展 SDK：`DaemonGitHubPullRequestList` 增加 `fetchedAt?: number`，`workspaceGitHubPullRequests(options?: { refresh?: boolean; signal?: AbortSignal })` 支持透传 `?refresh=1` 与 `signal`。
+- 扩展 SDK：`DaemonGitHubPullRequestList` 增加 `fetchedAt?: number`，`DaemonGitHubPullRequestsQuery` / `workspaceGitHubPullRequests` 在保留 Slice 2 既有 `state`/`author`/`search`/`limit` 查询字段的基础上增加 `refresh?: boolean` 与 `signal?: AbortSignal`。
 - 新建轻量辅助模块 `GitHubPrsToolbar`：提供相对更新时间与定时刷新、手动刷新按钮（刷新期间保留已有列表不白屏）、刷新失败顶部非阻断式提示条（含脱敏错误与重试），以及首次加载失败的脱敏错误诊断（透传 `error.body.error`）与重试按钮。
 - 适配移动端窄屏（`max-width: 640px`）换行与 2 行标题截断，确保粗指针（`pointer: coarse`）下标签页、刷新/重试按钮与 PR 行操作热区渲染高度 ≥ 44px。
 - 新增独立且配置 transcript stub 的 5 语种 i18n 模块（`workspace-prs-s1-messages.ts`，覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar`），使文案目录不进入导出 HTML 文档渲染器，同时保持文档渲染器体积在门禁预算内。
@@ -41,6 +41,8 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 - **Slice 2（筛选与查询）**：不添加 `state`、`author`、`search`、`limit` 等查询参数和前端筛选控件；保留 `GitHubPrsContent` 工具栏下方结构清晰，便于 Slice 2 独立接入。
 - **Slice 3（创建 PR 表单优化）**：不修改 `GitDialog.tsx` 的 Create PR 表单（如 `draft`、PR 模板及 `/pr-template` 路由）。
 - 严控超大文件净增：`App.tsx` 与 `WebShellSidebar.tsx` 净增严格 `≤ 20` 行，`DaemonClient.ts` 净增严格 `≤ 10` 行，遵守 `scripts/ts-file-size-ratchet.mjs`。
+
+**合并后集成说明**：Slice 2 与 Slice 3 已合入 `main`。本分支保留了 Slice 2 的筛选/搜索/排序/Session 联动控件，以及 Slice 3 的站内 PR 详情页与 `+ New PR` 快捷入口。`+ New PR` 按钮通过 `GitHubPrsToolbar` 的可选 `leadingAction` 槽位挂载；点击 PR 行进入站内详情，而行内外部链接按钮仍保留直接打开 GitHub 的行为。
 
 ## 3. 总体设计与关键决策
 
@@ -101,19 +103,19 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
   - 在进入 `getPullRequests` 前及 `await entry.promise` 返回后均调用 `runtime.generationGuard?.assertOpen()`，异常由 `sendGenerationClosedError(res, err)` 统一处理。
   - `await` 返回后若 `res.writableEnded || res.destroyed` 直接静默返回，不向已断开响应写入。
 - **创建 PR 后失效缓存**：
-  - `POST /workspaces/:workspace/github/prs/create` 在 `result.kind === 'ok'` 时，立即删除 `resolvePrCacheKey(runtime.workspaceCwd)` 以及（若不同）`resolvePrCacheKey(cwd)` 的缓存条目。
+  - `POST /workspaces/:workspace/github/prs/create` 在 `result.kind === 'ok'` 时，对 `runtime.workspaceCwd` 与（若不同）`cwd` 均调用 `invalidatePrsCache`，删除所有归一化 git root 命中上述任一根路径的缓存查询变体。
   - 若创建期间有更早发起的在途 `GET` 尚未落定，其完成时的 `cache.get(cacheKey) !== entry` 校验会阻止旧数据回写缓存。
 
 ### 3.3 SDK 扩展
 
-- `packages/sdk-typescript/src/daemon/types.ts`：`DaemonGitHubPullRequestList` 增加可选字段 `fetchedAt?: number`。
-- `packages/sdk-typescript/src/daemon/DaemonClient.ts`：`workspaceGitHubPullRequests(options?: { refresh?: boolean; signal?: AbortSignal })` 在 `options?.refresh` 为真时请求 `/github/prs?refresh=1`，并将 `options?.signal` 透传给 `workspaceJsonRequest`。
+- `packages/sdk-typescript/src/daemon/types.ts`：`DaemonGitHubPullRequestList` 增加可选字段 `fetchedAt?: number`；`DaemonGitHubPullRequestsQuery` 在保留 Slice 2 的 `state`/`author`/`search`/`limit` 字段基础上增加 `refresh?: boolean` / `signal?: AbortSignal`。
+- `packages/sdk-typescript/src/daemon/DaemonClient.ts`：`workspaceGitHubPullRequests(query?: DaemonGitHubPullRequestsQuery)` 在 `query?.refresh` 为真时请求 `/github/prs?refresh=1`，并将 `query?.signal` 透传给 `workspaceJsonRequest`。
 - 在服务端能力注册表（`packages/sdk-typescript/src/daemon/capabilities.ts`）登记 `workspace_github_prs_refresh`，并同步 CLI parity 表、Web Shell chat-capability 映射、server 单测清单、集成能力信封与协议文档，供客户端在发送刷新参数或展示刷新入口前预检。
 
 ### 3.4 前端顶部工具栏、无白屏刷新、错误诊断与移动端排版
 
 - 新建 `packages/web-shell/client/components/dialogs/GitHubPrsToolbar.tsx`：
-  - `GitHubPrsToolbar`：展示基于 `fetchedAt` 的相对更新时间（`timeAgo(fetchedAt / 1000, nowSec, language)`，每 30 秒刷新并在 `fetchedAt` 变化时立即同步）和手动「刷新」按钮（仅在 workspace 声明 `workspace_github_prs_refresh` 时显示；`aria-busy={refreshing || undefined}`，刷新中图标旋转），并在存在 `refreshError` 时于列表顶部展示非阻断式 `role="alert"` 错误条（含脱敏详情与「重试」按钮）。旧版 daemon 既无该能力也无 `fetchedAt` 时省略空的工具栏条。
+  - `GitHubPrsToolbar`：展示基于 `fetchedAt` 的相对更新时间（`timeAgo(fetchedAt / 1000, nowSec, language)`，每 30 秒刷新并在 `fetchedAt` 变化时立即同步）和手动「刷新」按钮（仅在 workspace 声明 `workspace_github_prs_refresh` 时显示；`aria-busy={refreshing || undefined}`，刷新中图标旋转），并在存在 `refreshError` 时于列表顶部展示非阻断式 `role="alert"` 错误条（含脱敏详情与「重试」按钮）。可选 `leadingAction` 槽位用于承载合并后的 Slice 3 `+ New PR` 按钮；旧版 daemon 既无该能力也无 `fetchedAt` 且无前置操作时省略空的工具栏条。
   - `GitHubPrsErrorState`：用于首次加载失败态，区分 `github_cli_unavailable` 引导文案与 `github_prs_failed` 标题，透传展示后端已脱敏的 `error.body.error` 纯文本（若旧版后端附带与本地化引导重复的固定英文句则予以抑制，避免同一提示出现两次），并提供「重试」按钮。
 - 更新 `GitHubPrsDialog.tsx` 中的 `GitHubPrsContent`：
   - 区分首次 `loading` 与增量 `refreshing`、首次 `error` 与刷新 `refreshError`，保证刷新期间保留已有列表不白屏。
