@@ -48,6 +48,24 @@ describe('Managed transcript projection', () => {
       expect(mergeManagedEvents([first], [second])).toEqual([second]);
     },
   );
+  it('preserves the failed event code as errorKind data for retry classification', () => {
+    const messages = managedEventsToMessages([
+      event(1, 'failed', {
+        message: 'Stopped for loop protection',
+        code: 'loop_detected',
+      }),
+    ]);
+    expect(messages).toEqual([
+      expect.objectContaining({
+        role: 'system',
+        variant: 'error',
+        source: 'turn_error',
+        content: 'Stopped for loop protection',
+        data: { errorKind: 'loop_detected' },
+      }),
+    ]);
+  });
+
   it('keeps distinct Items separate even when their tool call id matches', () => {
     const messages = managedEventsToMessages(
       [
@@ -562,6 +580,30 @@ describe('Managed transcript projection', () => {
           status: 'completed',
           rawOutput: 'contents\n[truncated]',
           endTime: 300,
+        },
+      ],
+    });
+  });
+
+  it('names a title-only tool row from its title', () => {
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'tool_started', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+      ],
+      '[truncated]',
+    );
+    expect(messages[0]).toMatchObject({
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'p1:item-1',
+          toolCallId: 'call-title',
+          toolName: 'Read spec.md',
+          title: 'Read spec.md',
+          status: 'in_progress',
         },
       ],
     });

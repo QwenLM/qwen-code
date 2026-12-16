@@ -8,18 +8,27 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import {
+  resetDebugLoggingState,
+  runWithDebugLogSession,
+} from '../utils/debugLogger.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import { SessionService } from './sessionService.js';
+import { resolveSessionScanner } from './session-scanner.js';
+import { isRustTranscriptSelectDisabled } from './session-transcript-native-select.js';
 import {
   SessionTranscriptReader,
+  getSessionTranscriptIndexCacheStatsForTest,
   getSessionTranscriptSideRecordCacheStatsForTest,
+  getSessionTranscriptTurnProjectionCacheStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
   setSessionTranscriptAvailableHeapBudgetForTest,
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptMaxLineBytesForTest,
+  setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptReadStreamBytesHookForTest,
   setSessionTranscriptSelectedLineReadHookForTest,
   type TranscriptReadStreamBytesEvent,
@@ -28,6 +37,9 @@ import {
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const CARD_A = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
 const CARD_B = 'gc_bbbbbbbbbbbbbbbbbbbbbb';
+
+const itNative =
+  resolveSessionScanner() && !isRustTranscriptSelectDisabled() ? it : it.skip;
 
 function makeSourceSnapshot(
   sessionId: string,
@@ -88,6 +100,7 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     resetSessionTranscriptIndexCacheForTest();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
@@ -189,10 +202,14 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     const totalBytes = await writeLines(records);
     expect(totalBytes).toBeGreaterThan(2 * 1024 * 1024);
 
-    // Warm the module-level index cache the same way POST /session/:id/load does.
+    // Warm the module-level index cache through the legacy restore. Native
+    // selection deliberately leaves the index cold, so the warm-index contract
+    // pinned here needs the legacy path to establish its precondition.
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
     await service.readRestoreProjection(SESSION_ID, {
       replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
     });
+    vi.unstubAllEnvs();
 
     const streamed: TranscriptReadStreamBytesEvent[] = [];
     const selectedReads: Array<{ offset: number; length: number }> = [];
@@ -221,6 +238,76 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     const uiBytesRead = selectedReads.reduce((s, r) => s + r.length, 0);
     expect(uiBytesRead).toBeLessThan(4096);
   });
+
+  itNative(
+    'native cold restore leaves the index cold, so the first side-record read builds it',
+    async () => {
+      const bigPad = 'A'.repeat(64 * 1024);
+      const records: ChatRecord[] = [];
+      let prev: string | null = null;
+      for (let i = 0; i < 32; i++) {
+        const u = `u-${i}`;
+        const a = `a-${i}`;
+        records.push(userRec(u, prev, `turn ${i}`));
+        records.push(assistantRec(a, u, `reply ${i} ${bigPad}`));
+        prev = a;
+      }
+      const snap = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/1');
+      records.push(sysRec('src-1', prev, 'session_sources_snapshot', snap));
+      const totalBytes = await writeLines(records);
+      expect(totalBytes).toBeGreaterThan(2 * 1024 * 1024);
+
+      const streamed: TranscriptReadStreamBytesEvent[] = [];
+      const selectedReads: Array<{ offset: number; length: number }> = [];
+      const installHooks = (): void => {
+        setSessionTranscriptReadStreamBytesHookForTest((ev) =>
+          streamed.push(ev),
+        );
+        setSessionTranscriptSelectedLineReadHookForTest((offset, length) => {
+          selectedReads.push({ offset, length });
+        });
+      };
+
+      await service.readRestoreProjection(SESSION_ID, {
+        replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+      });
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+      installHooks();
+
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: snap,
+      });
+      expect(streamed).toHaveLength(1);
+      expect(streamed[0]!.bytesRead).toBe(totalBytes);
+      expect(selectedReads).toHaveLength(2);
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+
+      selectedReads.length = 0;
+      expect(await service.readGeneratedUiStates(SESSION_ID)).toEqual({
+        states: new Map(),
+        maxRevision: 0,
+      });
+      expect(streamed).toHaveLength(1);
+      expect(selectedReads).toHaveLength(1);
+
+      // Control arm: with selection disabled the restore warms the index, so
+      // the first side-record read is already targeted.
+      resetSessionTranscriptIndexCacheForTest();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+      await service.readRestoreProjection(SESSION_ID, {
+        replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+      });
+      installHooks();
+      streamed.length = 0;
+      selectedReads.length = 0;
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: snap,
+      });
+      expect(streamed).toEqual([]);
+      expect(selectedReads).toHaveLength(2);
+      vi.unstubAllEnvs();
+    },
+  );
 
   it('reads only firstRecord when no sources or generated-UI records exist', async () => {
     await writeLines([
@@ -733,6 +820,253 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
       );
     });
 
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesSnapshot: snap2,
+    });
+  });
+
+  it('enforces workspace ownership on the metadata-only streaming fallback', async () => {
+    const snap = makeSourceSnapshot(
+      SESSION_ID,
+      1,
+      'https://example.com/meta-owner',
+    );
+    await writeLines([
+      sysRec('src-meta', null, 'session_sources_snapshot', snap),
+      sysRec('gui-meta', null, 'generated_ui_state', {
+        version: 1,
+        cardId: CARD_A,
+        revision: 4,
+        value: { view: 'meta' },
+      }),
+    ]);
+
+    // Positive control: owning workspace restores via the metadata-only
+    // streaming path without populating the conversation transcript index.
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesSnapshot: snap,
+    });
+    expect(await service.readGeneratedUiStates(SESSION_ID)).toEqual({
+      states: new Map(),
+      maxRevision: 4,
+    });
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    // Copy the exact metadata-only file (first record cwd = projectDir) into
+    // the foreign workspace's chats dir and verify both endpoints reject.
+    const foreignChatsDir = path.join(
+      new Storage(foreignProjectDir, runtimeDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(foreignChatsDir, { recursive: true });
+    await fs.copyFile(
+      transcriptPath,
+      path.join(foreignChatsDir, `${SESSION_ID}.jsonl`),
+    );
+
+    await expect(foreignService.readSessionSources(SESSION_ID)).rejects.toThrow(
+      'Source session workspace does not match',
+    );
+    await expect(
+      foreignService.readGeneratedUiStates(SESSION_ID),
+    ).rejects.toThrow('Session workspace does not match');
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+  });
+
+  it('handles raw U+2028 and U+2029 inside metadata-only streaming fallback payloads', async () => {
+    const baseSnap = makeSourceSnapshot(
+      SESSION_ID,
+      3,
+      'https://example.com/meta-u2028',
+    );
+    const snapWithUnicodeSeparators: SessionSourcesSnapshot = {
+      ...baseSnap,
+      sources: baseSnap.sources.map((source) => ({
+        ...source,
+        title: 'Meta\u2028Line\u2029Sep',
+      })),
+    };
+    await writeLines([
+      sysRec(
+        'src-meta-u2028',
+        null,
+        'session_sources_snapshot',
+        snapWithUnicodeSeparators,
+      ),
+      sysRec('gui-meta-u2028', null, 'generated_ui_state', {
+        version: 1,
+        cardId: CARD_A,
+        revision: 6,
+        value: { text: 'a\u2028b\u2029c' },
+      }),
+    ]);
+
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesSnapshot: snapWithUnicodeSeparators,
+    });
+    expect(await service.readGeneratedUiStates(SESSION_ID)).toEqual({
+      states: new Map(),
+      maxRevision: 6,
+    });
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+  });
+
+  it('logs unexpected errors from targeted side-record reads without poisoning the negative cache', async () => {
+    const snap = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/io');
+    await writeLines([
+      userRec('u1', null),
+      assistantRec('a1', 'u1'),
+      sysRec('src-1', 'a1', 'session_sources_snapshot', snap),
+    ]);
+    await service.readRestoreProjection(SESSION_ID, {
+      replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+    });
+
+    const prevDebugLogEnv = process.env['QWEN_DEBUG_LOG_FILE'];
+    const prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    const diagSessionId = '22222222-2222-4222-8222-222222222222';
+    process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+    Storage.setRuntimeBaseDir(runtimeDir);
+    resetDebugLoggingState();
+    try {
+      let shouldThrow = true;
+      setSessionTranscriptSelectedLineReadHookForTest(() => {
+        if (shouldThrow) {
+          throw new Error('simulated EIO during targeted read');
+        }
+      });
+
+      const result = await runWithDebugLogSession(
+        { getSessionId: () => diagSessionId },
+        () => service.readSessionSources(SESSION_ID),
+      );
+      expect(result).toEqual({ sourcesUnavailable: true });
+      expect(getSessionTranscriptSideRecordCacheStatsForTest()).toMatchObject({
+        sourcesSize: 0,
+      });
+
+      const logPath = Storage.getDebugLogPath(diagSessionId);
+      await vi.waitFor(async () => {
+        const content = await fs.readFile(logPath, 'utf8');
+        expect(content).toContain(
+          'unexpected error reading targeted side-record segment',
+        );
+        expect(content).toContain('simulated EIO during targeted read');
+      });
+
+      shouldThrow = false;
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: snap,
+      });
+    } finally {
+      resetDebugLoggingState();
+      Storage.setRuntimeBaseDir(prevRuntimeBaseDir);
+      if (prevDebugLogEnv === undefined) {
+        delete process.env['QWEN_DEBUG_LOG_FILE'];
+      } else {
+        process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogEnv;
+      }
+    }
+  });
+
+  it('deduplicates first-record and side-record preads when the first physical record is a sources snapshot', async () => {
+    const snap = makeSourceSnapshot(
+      SESSION_ID,
+      1,
+      'https://example.com/first-rec',
+    );
+    await writeLines([
+      sysRec('first-src', null, 'session_sources_snapshot', snap),
+      userRec('u1', null, 'hello'),
+      assistantRec('a1', 'u1', 'reply'),
+    ]);
+    await service.readRestoreProjection(SESSION_ID, {
+      replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+    });
+
+    const selectedReads: Array<{ offset: number; length: number }> = [];
+    setSessionTranscriptSelectedLineReadHookForTest((offset, length) => {
+      selectedReads.push({ offset, length });
+    });
+
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesSnapshot: snap,
+    });
+    expect(selectedReads).toHaveLength(1);
+
+    const foreignChatsDir = path.join(
+      new Storage(foreignProjectDir, runtimeDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(foreignChatsDir, { recursive: true });
+    await fs.copyFile(
+      transcriptPath,
+      path.join(foreignChatsDir, `${SESSION_ID}.jsonl`),
+    );
+    await expect(foreignService.readSessionSources(SESSION_ID)).rejects.toThrow(
+      'Source session workspace does not match',
+    );
+  });
+
+  it('invalidates index, turn-projection, and negative caches on a same-inode same-size in-place rewrite', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(1);
+    const snap1 = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/1111');
+    const snap2 = makeSourceSnapshot(SESSION_ID, 2, 'https://example.com/2222');
+    const badSnap = { ...snap1, version: 9 };
+    const contentBad =
+      [
+        JSON.stringify(userRec('u1', null, 'prompt-alpha')),
+        JSON.stringify(assistantRec('a1', 'u1', 'reply-1')),
+        JSON.stringify(sysRec('s1', 'a1', 'session_sources_snapshot', badSnap)),
+      ].join('\n') + '\n';
+    const contentGood =
+      [
+        JSON.stringify(userRec('u1', null, 'prompt-bravo')),
+        JSON.stringify(assistantRec('a1', 'u1', 'reply-2')),
+        JSON.stringify(sysRec('s1', 'a1', 'session_sources_snapshot', snap2)),
+      ].join('\n') + '\n';
+    expect(Buffer.byteLength(contentBad, 'utf8')).toBe(
+      Buffer.byteLength(contentGood, 'utf8'),
+    );
+
+    await fs.writeFile(transcriptPath, contentBad, 'utf8');
+    const stBefore = await fs.stat(transcriptPath);
+
+    // Warm all three caches sharing makeTranscriptSnapshotCacheKey:
+    // turn-projection cache, index cache, and side-record negative cache.
+    const turnsBefore = await reader.readTurnIndexPage(SESSION_ID);
+    expect(turnsBefore.turns[0]?.label).toContain('prompt-alpha');
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesUnavailable: true,
+    });
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesUnavailable: true,
+    });
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      1,
+    );
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+    expect(getSessionTranscriptSideRecordCacheStatsForTest()).toMatchObject({
+      sourcesSize: 1,
+      sourcesHits: 1,
+    });
+
+    // Overwrite in place preserving inode and byte length, bumping mtime by 2s.
+    const handle = await fs.open(transcriptPath, 'r+');
+    try {
+      const buf = Buffer.from(contentGood, 'utf8');
+      await handle.write(buf, 0, buf.length, 0);
+    } finally {
+      await handle.close();
+    }
+    const bumped = new Date(stBefore.mtimeMs + 2000);
+    await fs.utimes(transcriptPath, bumped, bumped);
+    const stAfter = await fs.stat(transcriptPath);
+    expect(stAfter.ino).toBe(stBefore.ino);
+    expect(stAfter.size).toBe(stBefore.size);
+
+    const turnsAfter = await reader.readTurnIndexPage(SESSION_ID);
+    expect(turnsAfter.turns[0]?.label).toContain('prompt-bravo');
     expect(await service.readSessionSources(SESSION_ID)).toEqual({
       sourcesSnapshot: snap2,
     });

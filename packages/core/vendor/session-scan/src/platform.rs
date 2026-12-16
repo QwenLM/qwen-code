@@ -9,6 +9,9 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 
+// Shared read-buffer size for the usage replay and the monthly ledger scan.
+pub(crate) const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
+
 // Platform-specific O_NOFOLLOW | O_NONBLOCK constants (verified against OS headers).
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const OPEN_SAFE_FLAGS: i32 = 0x20000 | 0x800; // O_NOFOLLOW | O_NONBLOCK
@@ -157,6 +160,26 @@ pub(crate) fn open_regular_nofollow(path: &Path) -> SafeOpen {
     }
 
     SafeOpen::Opened(file, fmeta)
+}
+
+/// Creates a brand-new regular file for an atomic cache write: `O_CREAT |
+/// O_EXCL | O_NOFOLLOW` plus mode 0600, so a planted symlink or an existing
+/// entry can never redirect the write. The caller renames it into place.
+pub(crate) fn create_new_nofollow(path: &Path) -> Option<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        // OPEN_SAFE_FLAGS carries O_NOFOLLOW for this exact platform (the value
+        // differs on arm64 Linux) plus O_NONBLOCK, which is harmless on a
+        // regular file and keeps a FIFO plant from blocking the writer.
+        if OPEN_SAFE_FLAGS != 0 {
+            opts.custom_flags(OPEN_SAFE_FLAGS);
+        }
+    }
+    opts.open(path).ok()
 }
 
 pub(crate) fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
@@ -324,6 +347,17 @@ impl<'a> BatchWorkerGuard<'a> {
             return false;
         }
         true
+    }
+}
+
+impl<'a> Drop for BatchWorkerGuard<'a> {
+    fn drop(&mut self) {
+        if self.held_bytes > 0 {
+            self.budget
+                .global_retained
+                .fetch_sub(self.held_bytes, Ordering::Relaxed);
+        }
+        self.budget.active_workers.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

@@ -124,7 +124,7 @@ export function isDaemonOwnWorkspace(daemonRoot: string, dir: string): boolean {
   const target = canonicalWorkspacePath(dir);
   if (target === root) return true;
   const rel = path.relative(root, target);
-  if (!rel || !isContainedRelative(rel)) {
+  if (!isContainedRelative(rel)) {
     return false;
   }
   let cursor = root;
@@ -168,6 +168,7 @@ export function loadRequestSettings(settingsCwd: string): LoadedSettings {
   return loadSettings(settingsCwd, {
     consumeCorruptionEnvVars: true,
     skipLoadEnvironment: true,
+    preserveInvalidWorkspaceSettings: true,
   });
 }
 
@@ -177,7 +178,9 @@ export function loadFreshSettingsForWorkspace(
   loadDir: string,
 ): LoadedSettings {
   if (isDaemonOwnWorkspace(daemonRoot, loadDir)) {
-    return loadSettings(loadDir);
+    return loadSettings(loadDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
   }
   logSkippedEnv('load', daemonRoot, loadDir);
   return loadRequestSettings(loadDir);

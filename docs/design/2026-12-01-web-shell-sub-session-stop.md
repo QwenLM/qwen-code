@@ -6,15 +6,15 @@ Status: implemented and verified with focused unit tests and a mock-daemon Chrom
 
 ## Problem
 
-The right-hand task pane can display a running child started by `create_sub_session`, but it has no visible stop control. Escape belongs to whichever session has keyboard focus, so it cannot reliably cancel the child displayed beside the parent conversation. Touch users have no equivalent key at all.
+The right-hand task pane can display a running child started by `create_sub_session`, but it has no visible stop control. The page-level Escape handler only cancels the parent session, so Escape does not reliably stop a child displayed beside the parent conversation. Touch users have no equivalent key at all.
 
 ## Current state
 
-- `useSubSessionTasks` already receives live `DaemonSessionSubSessionTaskStatus` snapshots, including `running`, terminal states, and `waitingForInput`.
+- `useEnvironmentSubSessions` exposes the current `DaemonSessionSubSessionTaskStatus` snapshot, including `running`, terminal states, and `waitingForInput`.
 - The right-hand `session` tab already keeps the target session id and mounts `SessionPanel` with its own provider and transcript.
 - `DaemonClient.cancel(sessionId)` already calls `POST /session/:id/cancel`. The existing route cancels that session without deleting it.
 - The App-level `sessionActions.cancel()` belongs to the parent session and must not be reused for the child.
-- The pane is read-only. Existing `/send --session-id` and `create_sub_session` follow-ups target the same child session without adding a composer to the pane.
+- The pane is read-only. Existing `/send --session-id` and `create_sub_session` follow-ups target the same child session without adding a composer to the pane. Its status line normally renders the Esc cancel hint, so the read-only pane must suppress that hint while page-level Escape continues to target the parent.
 
 ## Goals and non-goals
 
@@ -33,11 +33,13 @@ Non-goals:
 
 ## Design
 
-`App.tsx` passes the existing `subSessionTasks` snapshot through `artifactPanelSharedProps`. `ArtifactPanel.tsx` matches the active `session` tab by `sessionId`, not by completion task id, because one child session can have multiple follow-up task ids.
+`App.tsx` passes `subSessions.currentTasks` through `artifactPanelSharedProps`. `ArtifactPanel.tsx` uses `useSubSessionStop` to match a local `session` tab (`kind === 'session'` with no `remote` target) by `sessionId`, not by completion task id, because one child session can have multiple follow-up task ids. Tasks with a `daemonLink` are skipped because their `sessionId` belongs to that linked daemon, not the page client.
 
 When a matching task has `status === 'running'`, the header shows the shared `Button` labeled with the existing `tasks.action.stop` text. Waiting for a permission or question does not hide the button because the task is still running.
 
-Clicking Stop captures the active tab's `sessionId` and awaits `workspace.client.cancel(sessionId)`. The handler never calls the parent's `sessionActions.cancel()` and never closes the tab. A session-scoped pending value disables only that child's button while its request is in flight. Switching tabs does not cancel a different child or leak the pending disabled state to it. A failure is reported through the existing `onError` callback with `tasks.cancelFailed`, leaves the transcript open, and permits retry.
+Clicking Stop captures the active tab's `sessionId` and awaits `workspace.client.cancel(sessionId)`. The handler never calls the parent's `sessionActions.cancel()` and never closes the tab. A per-session pending set drives both the duplicate-request guard and the button's disabled state, so cancelling one child never re-enables another pending child and switching tabs does not leak pending state. A failure is reported through the existing `onError` callback with `tasks.cancelFailed`, leaves the transcript open, and permits retry.
+
+`ChatPane` passes `cancelHint={!readOnly}` to `StreamingStatus`. The read-only child pane therefore omits the `esc to cancel` hint even when its session has an active prompt; the parent composer's hint and two-press Escape cancellation are unchanged.
 
 After cancellation, `sub_session_task_changed` and the existing slow poll refresh the snapshot. A terminal or missing running task removes the button. No local terminal status is invented.
 
@@ -57,14 +59,15 @@ The task snapshot carries no prompt id, so the pane cannot yet tell "this launch
 
 ## Validation
 
-- Component regressions: target-only cancellation, sibling independence, `waitingForInput`, duplicate-click prevention, terminal and missing snapshots, tab switching during an in-flight request, failure reporting, retry availability, and transcript preservation.
+- Component regressions: target-only cancellation, sibling independence, per-session pending isolation in both orders, `waitingForInput`, duplicate-click prevention, terminal and missing snapshots, remote and linked-daemon exclusions, non-session tabs carrying a matching `sessionId`, failure reporting, retry availability, transcript preservation, and the read-only Escape hint suppression.
 - App wiring: a real `subSessions` snapshot reaches the right panel and its chip opens `session:<child-id>` without invoking parent cancellation.
 - Existing `ArtifactPanel` coverage remains intact. TypeScript, production build, and focused Web Shell checks run on the final tree.
 - The manual browser plan is in `.qwen/e2e-tests/2026-12-01-web-shell-sub-session-stop.md`. It uses two children and checks that only the selected child stops.
 
 ## Acceptance criteria
 
-- A running child has a visible header Stop button; a terminal or unknown child does not.
+- A local running child has a visible header Stop button; a terminal, unknown, remote, or linked-daemon child does not.
+- The read-only child pane does not render the Esc cancel hint that belongs to the parent session.
 - Stop requests only `POST /session/<displayed-child>/cancel` through the existing client.
 - The parent and sibling children receive no cancel call.
 - The child tab and transcript remain available after success or failure, and existing follow-up paths can target the same session.

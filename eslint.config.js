@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import process from 'node:process';
 import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import reactPlugin from 'eslint-plugin-react';
@@ -16,12 +17,22 @@ import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
 import noCoreRootBarrelImport, {
   CORE_BARREL_SPECIFIERS,
+  noCoreRootBarrelTypeSideEffect,
 } from './eslint-rules/no-core-root-barrel-import.js';
 import noUtilsUpwardImport from './eslint-rules/no-utils-upward-import.js';
 import noCoreUtilsUpwardImport from './eslint-rules/no-core-utils-upward-import.js';
 import { legacyFilenames } from './eslint.legacy-filenames.mjs';
 import { legacyCoreBarrelImports } from './eslint.legacy-core-barrel-imports.mjs';
 import noConfigObjectCreate from './eslint-rules/no-config-object-create.js';
+
+const architecturePlugin = {
+  rules: {
+    'no-utils-upward-import': noUtilsUpwardImport,
+    'no-core-root-barrel-import': noCoreRootBarrelImport,
+    'no-core-utils-upward-import': noCoreUtilsUpwardImport,
+    'no-core-root-barrel-type-side-effect': noCoreRootBarrelTypeSideEffect,
+  },
+};
 
 // General syntax restrictions applied to every TS/TSX source file. Hoisted so
 // surface-specific overrides (flat config keeps only the last
@@ -47,11 +58,20 @@ const extraneousDependencyTestFiles = [
   '**/test/**',
   '**/tests/**',
 ];
+
 const extraneousDependencyOptions = {
   devDependencies: true,
   optionalDependencies: true,
   peerDependencies: true,
 };
+
+// Shared by the two core-barrel guards below: the value-import rule exempts
+// tests and legacy entries, the inline-type rule does not.
+const cliServeSettingsSources = [
+  'packages/cli/src/**/*.{ts,tsx}',
+  'packages/serve/src/**/*.{ts,tsx}',
+  'packages/settings/src/**/*.{ts,tsx}',
+];
 
 const oxlintConfigs = oxlint.buildFromOxlintConfigFile(
   `${import.meta.dirname}/.oxlintrc.json`,
@@ -82,6 +102,10 @@ const filterDelegatedUnusedDisablesProcessor = {
     messages.filter((message) => !isDelegatedUnusedDisableDirective(message)),
   supportsAutofix: true,
 };
+
+// The previous glob matcher also treated backslashes as separators on Windows.
+const servePathSeparator =
+  process.platform === 'win32' ? String.raw`[/\\]` : '/';
 
 export default tseslint.config(
   {
@@ -141,10 +165,11 @@ export default tseslint.config(
   },
   {
     // Import specific config
-    // Target only TS/TSX in the cli and serve packages
+    // Target only TS/TSX in the cli, serve and settings packages
     files: [
       'packages/cli/src/**/*.{ts,tsx}',
       'packages/serve/src/**/*.{ts,tsx}',
+      'packages/settings/src/**/*.{ts,tsx}',
     ],
     plugins: {
       import: importPlugin,
@@ -173,7 +198,15 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/serve', '**/serve/**'],
+              // A `serve` path segment anywhere, except under the serve
+              // package's support/ directory: a module that serve needs moves
+              // there from the CLI and leaves a re-export at its old path,
+              // which for an acp-integration module is in this directory
+              // (#19476). A gitignore-style `!` negation cannot do this,
+              // because `**/serve` already excludes the parent directory.
+              // The dev loader resolves parent segments with either kind of
+              // separator and also decodes percent-encoded dots.
+              regex: String.raw`^(?!@qwen-code/serve/support/(?!(?:.*[/\\])?(?:\.|%2e){2}(?:[/\\]|$)))(?:.*${servePathSeparator})?serve(?:${servePathSeparator}.*)?$`,
               message:
                 'acp-integration must not import serve/ internals. Put shared, lifecycle-free logic in packages/cli/src/runtime/ instead (#8084).',
             },
@@ -189,11 +222,7 @@ export default tseslint.config(
     // cycle. See #9146.
     files: ['packages/cli/src/utils/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-utils-upward-import': noUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-utils-upward-import': 'error',
@@ -335,12 +364,7 @@ export default tseslint.config(
     // share this block without redefining the architecture plugin.
     files: ['packages/core/src/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-core-root-barrel-import': noCoreRootBarrelImport,
-          'no-core-utils-upward-import': noCoreUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-core-root-barrel-import': 'error',
@@ -348,15 +372,25 @@ export default tseslint.config(
     },
   },
   {
+    // Under verbatimModuleSyntax an inline `{ type X }` from the core package
+    // root is not erased: it emits a bare side-effect import that evaluates all
+    // of core in every test graph reaching the file (#10908). Tests are where
+    // that cost lands, so no file class is exempt here.
+    files: cliServeSettingsSources,
+    plugins: {
+      architecture: architecturePlugin,
+    },
+    rules: {
+      'architecture/no-core-root-barrel-type-side-effect': 'error',
+    },
+  },
+  {
     // Importing a value from core's package root evaluates all of core in
     // every test whose import graph reaches the importing file, which is
-    // where most cli test time goes (#10908). Type-only imports are erased
-    // and stay allowed. Files that predate this rule are listed in
+    // where most cli test time goes (#10908). Declaration-level `import type`
+    // is erased and stays allowed. Files that predate this rule are listed in
     // eslint.legacy-core-barrel-imports.mjs; drop an entry when migrating it.
-    files: [
-      'packages/cli/src/**/*.{ts,tsx}',
-      'packages/serve/src/**/*.{ts,tsx}',
-    ],
+    files: cliServeSettingsSources,
     ignores: [
       '**/*.{test,spec}.{ts,tsx}',
       '**/__tests__/**',
@@ -506,6 +540,7 @@ export default tseslint.config(
       'packages/core/src/**/*.ts',
       'packages/cli/src/**/*.ts',
       'packages/serve/src/**/*.ts',
+      'packages/settings/src/**/*.ts',
     ],
     ignores: legacyFilenames.flatMap((name) => [
       `**/${name}.ts`,
@@ -579,6 +614,30 @@ export default tseslint.config(
       globals: {
         ...globals.node,
         ...globals.browser,
+        process: 'readonly',
+        console: 'readonly',
+      },
+    },
+    rules: {
+      'no-console': 'off', // Allow console in scripts
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+    },
+  },
+  {
+    // The Managed trajectory real-environment rig server runs with `node`
+    // only: browser globals stay undefined so a `window`/`document` typo is
+    // caught here instead of passing as a script global.
+    files: ['packages/web-shell/client/e2e/utils/real-managed-server.mjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
         process: 'readonly',
         console: 'readonly',
       },

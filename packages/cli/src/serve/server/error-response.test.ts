@@ -17,15 +17,14 @@ import {
   SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import { SessionSourceError } from '@qwen-code/qwen-code-core/services/session-sources.js';
+import { InvalidSessionTranscriptTurnAnchorError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
-  InvalidSessionTranscriptTurnAnchorError,
-  SessionIdCaseConflictError,
-  SessionSourceError,
   SessionTranscriptChangedError,
   SessionWriterConflictError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { SessionAttachmentUploadError } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
@@ -36,6 +35,7 @@ import { sendBridgeError } from './error-response.js';
 import {
   SessionArtifactLibraryError,
   SessionStorageEntryError,
+  SessionIdCaseConflictError,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {

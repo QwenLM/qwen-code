@@ -622,6 +622,8 @@ describe('prAttention', () => {
           mergeStateStatus: 'clean',
           checks: 'failing',
           reviewDecision: 'changes_requested',
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 3,
           unresolvedReviewThreads: 4,
           unresolvedReviewThreadsTruncated: true,
         },
@@ -633,11 +635,15 @@ describe('prAttention', () => {
         hasPendingCi: false,
         failingChecksCount: 0,
         failingChecks: [],
+        pendingChecksCount: 0,
+        pendingChecks: [],
         isMergeReady: false,
         isBehind: false,
         isMergeBlocked: false,
         unresolvedReviewThreadsCount: 0,
         unresolvedReviewThreadsTruncated: false,
+        approvedByCount: 0,
+        approvedBy: [],
         hasNewComment: false,
         hasRemoteUpdate: false,
         commentsStale: false,
@@ -1278,6 +1284,38 @@ describe('prAttention', () => {
     }
   });
 
+  it('derives pending details independently of a failing aggregate', () => {
+    const mixed = derivePrAttention(
+      's-mixed-checks',
+      pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 3,
+        },
+      }),
+    );
+    expect(mixed.hasFailingCi).toBe(true);
+    expect(mixed.hasPendingCi).toBe(false);
+    expect(mixed.pendingChecks).toEqual(['CI / e2e']);
+    expect(mixed.pendingChecksCount).toBe(3);
+
+    const legacy = derivePrAttention(
+      's-legacy-checks',
+      pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          checks: 'pending',
+        },
+      }),
+    );
+    expect(legacy.hasPendingCi).toBe(true);
+    expect(legacy.pendingChecksCount).toBe(0);
+    expect(legacy.pendingChecks).toEqual([]);
+  });
+
   it('derives isDraft, isMergeReady, isBehind, isMergeBlocked, and unresolved review threads with per-clause guards', () => {
     const baseClean = {
       observedAt: '2026-12-01T10:00:00Z',
@@ -1437,5 +1475,72 @@ describe('prAttention', () => {
     expect(threaded.unresolvedReviewThreadsCount).toBe(5);
     expect(threaded.unresolvedReviewThreadsTruncated).toBe(true);
     expect(threaded.isMergeReady).toBe(false);
+  });
+
+  it('derives approvedBy logins and count while clearing them on terminal or legacy PRs', () => {
+    const withApprovers = derivePrAttention(
+      's-approvers',
+      pr({
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          commentsObservedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+          approvedBy: ['yiliang114', 'qwen-code-review-bot'],
+          approvedByTotal: 6,
+        },
+      }),
+    );
+    expect(withApprovers.approvedBy).toEqual([
+      'yiliang114',
+      'qwen-code-review-bot',
+    ]);
+    expect(withApprovers.approvedByCount).toBe(6);
+
+    const legacy = derivePrAttention(
+      's-approvers',
+      pr({
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+        },
+      }),
+    );
+    expect(legacy.approvedBy).toEqual([]);
+    expect(legacy.approvedByCount).toBe(0);
+
+    const merged = derivePrAttention(
+      's-approvers',
+      pr({
+        state: 'merged',
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+          approvedBy: ['yiliang114'],
+        },
+      }),
+    );
+    expect(merged.approvedBy).toEqual([]);
+    expect(merged.approvedByCount).toBe(0);
+  });
+
+  it('drops approver logins that outlived their approval: changes_requested or a missing decision clears them', () => {
+    // Only a later comment read replaces the list, so it can still name a
+    // reviewer whose approval GitHub's decision no longer counts.
+    const activity = {
+      observedAt: '2026-12-11T02:41:50Z',
+      commentsObservedAt: '2026-12-11T02:41:50Z',
+      approvedBy: ['yiliang114'],
+      approvedByTotal: 2,
+    };
+    const changesRequested = derivePrAttention(
+      's-approvers',
+      pr({ activity: { ...activity, reviewDecision: 'changes_requested' } }),
+    );
+    expect(changesRequested.approvedBy).toEqual([]);
+    expect(changesRequested.approvedByCount).toBe(0);
+
+    const undecided = derivePrAttention('s-approvers', pr({ activity }));
+    expect(undecided.approvedBy).toEqual([]);
+    expect(undecided.approvedByCount).toBe(0);
   });
 });

@@ -25,7 +25,7 @@ vi.mock('./pidfile.js', () => ({
   pidFilePath: mockPidFilePath,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/process-liveness.js', () => ({
   isSameProcess: mockIsSameProcess,
 }));
 

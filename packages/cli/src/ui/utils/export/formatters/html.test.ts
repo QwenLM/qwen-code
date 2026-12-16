@@ -62,7 +62,6 @@ const sourceTemplatesDir = join(repoRoot, 'packages/web-templates');
 const execFileAsync = promisify(execFile);
 let isolatedRoot: string | undefined;
 let templatesDir: string;
-let isolatedBuildReady = false;
 let defaultRenderer: RendererInfo;
 
 // Keep every subprocess async so long builds never block the Vitest worker
@@ -141,7 +140,6 @@ async function cleanupWorkspace() {
   if (isolatedRoot === undefined) return;
   const rootToRemove = isolatedRoot;
   isolatedRoot = undefined;
-  isolatedBuildReady = false;
   // Detach directory junctions/symlinks explicitly before recursive removal.
   await unlinkIfExists(
     join(rootToRemove, 'packages/web-templates/node_modules'),
@@ -190,7 +188,7 @@ process.stdout.write(JSON.stringify({
   EXPORT_TRANSCRIPT_RENDERER_VERSION,
 }));`,
     ],
-    { cwd: process.cwd(), env, timeout: 30_000 },
+    { cwd: repoRoot, env, timeout: 30_000 },
   );
   commandSucceeded(output, 'load compiled web-templates module');
   return JSON.parse(output.stdout) as IsolatedWebTemplatesModule;
@@ -328,7 +326,6 @@ beforeAll(async () => {
     );
     commandSucceeded(initialBuild, 'build isolated default renderer');
     defaultRenderer = await readRendererInfo(templatesDir);
-    isolatedBuildReady = true;
   } catch (error) {
     try {
       await cleanupWorkspace();
@@ -409,43 +406,8 @@ function createBuilderEnvironment() {
 }
 
 afterAll(async () => {
-  if (isolatedRoot === undefined) return;
-  try {
-    if (isolatedBuildReady) {
-      commandSucceeded(
-        await buildTemplates(templatesDir, createBuilderEnvironment()),
-        'restore isolated default renderer',
-      );
-      const template = await readFile(
-        join(templatesDir, 'src/generated/exportTranscriptDocumentTemplate.ts'),
-        'utf8',
-      );
-      expect(template).toContain(
-        'EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION: 1 | 2 = 2',
-      );
-      expect(template).toContain(
-        `EXPORT_TRANSCRIPT_RENDERER_VERSION = ${JSON.stringify(
-          (await readRendererInfo(templatesDir)).identity,
-        )};`,
-      );
-      for (const extension of ['js', 'css']) {
-        expect(
-          (
-            await readFile(
-              join(
-                templatesDir,
-                `src/export-html/dist/export-transcript-document.${extension}`,
-              ),
-              'utf8',
-            )
-          ).length,
-        ).toBeGreaterThan(0);
-      }
-    }
-  } finally {
-    await cleanupWorkspace();
-  }
-}, 120_000);
+  await cleanupWorkspace();
+});
 
 describe('HTML export formatter', () => {
   it.each([

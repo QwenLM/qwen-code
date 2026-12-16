@@ -1,0 +1,219 @@
+.summary {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 26px;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 2px 8px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.summary:hover,
+.summary:focus-visible,
+.summary[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+  background: var(--accent);
+  color: var(--foreground);
+  outline: none;
+}
+
+.summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .summary {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+}
+
+.summaryTerminal {
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+  background: transparent;
+}
+
+.summary svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.number {
+  flex: 0 0 auto;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.summaryTerminal .number {
+  color: color-mix(in srgb, var(--foreground) 72%, var(--muted-foreground));
+  font-weight: 500;
+}
+
+.primaryLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compactAction {
+  position: relative;
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.compactAction[data-web-shell-session-pr-summary]:has(
+    [data-autofix-pr-badge-state]
+  ) {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  grid-template-rows: 15px 12px;
+  width: 34px;
+  padding-inline: 1px;
+  align-content: center;
+  justify-items: center;
+  align-items: center;
+}
+
+.compactAction[data-web-shell-session-pr-summary]:has(
+    [data-autofix-pr-badge-state]
+  )
+  svg {
+  width: 12px;
+  height: 12px;
+}
+
+.compactAction [data-autofix-pr-badge-state] {
+  display: contents;
+}
+
+.compactAction [data-autofix-pr-badge-state] span {
+  grid-column: 1 / -1;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 9px;
+  line-height: 11px;
+  letter-spacing: -0.25px;
+}
+
+.compactAction:has([data-autofix-pr-badge-state]) .attentionDot {
+  inset-inline-start: 12px;
+  inset-inline-end: auto;
+  top: 1px;
+}
+
+.compactAction:hover,
+.compactAction:focus-visible,
+.compactAction[aria-expanded='true'] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.compactAction[data-web-shell-session-pr-summary]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.compactAction svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  stroke-width: 1.7;
+}
+
+.compactActionTerminal {
+  opacity: 0.72;
+}
+
+.compactActionTerminal:hover,
+.compactActionTerminal:focus-visible,
+.compactActionTerminal[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.attentionDot {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--background);
+  pointer-events: none;
+}
+
+.compactAction:hover .attentionDot,
+.compactAction:focus-visible .attentionDot,
+.compactAction[aria-expanded='true'] .attentionDot {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+.attentionDotDanger {
+  background: var(--destructive, #ef4444);
+}
+
+.attentionDotWarning {
+  background: var(--warning-color, #f59e0b);
+}
+
+.attentionDotSuccess {
+  background: var(--success-color, #22c55e);
+}
+
+.attentionDotInfo {
+  background: var(--color-accent-fg, #3b82f6);
+}
+
+.attentionDotMuted {
+  background: var(--muted-foreground, #6b7280);
+}
+
+.attentionDotPulse {
+  animation: prAttentionDotPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes prAttentionDotPulse {
+  0%,
+  100% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attentionDotPulse {
+    animation: none;
+  }
+}

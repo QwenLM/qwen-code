@@ -25,6 +25,7 @@ import {
   type RestoreToolResponseBinding,
 } from '../utils/restore-tool-response.js';
 import { observeInteractiveModTool } from '../../services/interactive-mod-tool-observer.js';
+import { SessionReferenceScope } from '../../runtime/session-references.js';
 import { t } from '../../i18n/index.js';
 import { goalToolResultProvenance } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
 import {
@@ -145,6 +146,7 @@ export interface OpenTuiSteeringSubmission extends OpenTuiInputSubmission {
 }
 
 export interface PreparedLiveRequest {
+  sessionReferenceIds?: readonly string[];
   content: PartListUnion;
   modelOverride?: string;
   inlineModelOverride: boolean;
@@ -899,6 +901,35 @@ export async function* livePromptEvents(
   signal?: AbortSignal,
   options?: LivePromptOptions,
 ): AsyncGenerator<OpenTuiStreamEvent> {
+  const abort = signal ?? new AbortController().signal;
+  const promptId = options?.promptId ?? nextLivePromptId(config);
+  const references = new SessionReferenceScope(
+    config,
+    promptId,
+    () => options?.isCurrentTurn?.() !== false && !abort.aborted,
+  );
+  try {
+    yield* runLivePromptEvents(
+      config,
+      prompt,
+      abort,
+      promptId,
+      references,
+      options,
+    );
+  } finally {
+    await references.close();
+  }
+}
+
+async function* runLivePromptEvents(
+  config: Config,
+  prompt: PartListUnion,
+  abort: AbortSignal,
+  promptId: string,
+  references: SessionReferenceScope,
+  options?: LivePromptOptions,
+): AsyncGenerator<OpenTuiStreamEvent> {
   await ensureConfigInitialized(config);
   const client = config.getGeminiClient();
   // `Config.initialize()` flips its own guard before the work runs, so the
@@ -917,14 +948,14 @@ export async function* livePromptEvents(
   const chatReady = () =>
     client.isInitialized() &&
     client.getChat().getGenerationConfig().tools !== undefined;
-  while (!chatReady() && Date.now() < chatDeadline && !signal?.aborted) {
+  while (!chatReady() && Date.now() < chatDeadline && !abort.aborted) {
     await new Promise((resolve) => setTimeout(resolve, STARTUP_CHAT_POLL_MS));
   }
   // An abort before the send must reach runTurn's catch, not the send path:
   // nothing between here and `sendMessageStream` re-checks the signal for
   // text-only input, so a cancelled prompt would still fire its
   // UserPromptSubmit hooks and leave an entry in the session history.
-  signal?.throwIfAborted();
+  abort.throwIfAborted();
   // Expiry with a chat assigned but not ready — the flight is still inside,
   // or died inside, the hook or `setTools()` stage — must not fall through:
   // the send would answer the whole turn with zero tool declarations and no
@@ -939,8 +970,6 @@ export async function* livePromptEvents(
   const isCurrentSession = () =>
     current() && config.getSessionId() === sessionId;
   const dualOutput = options?.dualOutput;
-  const promptId = options?.promptId ?? nextLivePromptId(config);
-  const abort = signal ?? new AbortController().signal;
   // Read per boundary rather than once: the vision bridge can pick a full-turn
   // model mid-turn, and the rest of the turn then stays on it (ink parity).
   const turnModel: TurnModelOverride = {
@@ -1016,6 +1045,11 @@ export async function* livePromptEvents(
       yield imageFormatWarningEvent();
     }
   }
+  const firstReferences = await references.prepare(
+    nextPrompt,
+    options?.retry?.sessionReferenceIds,
+  );
+  nextPrompt = firstReferences?.parts ?? nextPrompt;
   if (!current() || abort.aborted) return;
   if (options?.modPrompt) {
     // As in a headless run: the Mod's text, then which Mod submitted it; a
@@ -1046,13 +1080,16 @@ export async function* livePromptEvents(
       content: nextPrompt,
       modelOverride: turnModel.current,
       inlineModelOverride: turnModel.inline,
+      sessionReferenceIds: references.getAuthorizedIds(),
     };
     let steerAccepted = false;
     const carrier: SteerInput | undefined = steerInput && {
       parts: steerInput.parts,
+      onAdmitted: steerInput.onAdmitted,
       accept: () => {
         steerAccepted = true;
         steerInput.accept();
+        prepared.sessionReferenceIds = references.getAuthorizedIds();
       },
       restore: () => {
         steerInput.restore();
@@ -1075,8 +1112,14 @@ export async function* livePromptEvents(
           ...(!options?.retry && options?.workflowModeEligible === true
             ? { workflowModeEligible: true }
             : {}),
-          ...(options?.onPromptAdmitted
-            ? { onPromptAdmitted: options.onPromptAdmitted }
+          ...(options?.onPromptAdmitted || firstReferences
+            ? {
+                onPromptAdmitted: () => {
+                  firstReferences?.accept();
+                  prepared.sessionReferenceIds = references.getAuthorizedIds();
+                  options?.onPromptAdmitted?.();
+                },
+              }
             : {}),
           ...(!options?.retry && options?.humanInput
             ? { humanInput: options.humanInput }
@@ -1147,46 +1190,37 @@ export async function* livePromptEvents(
       // before then closes the shared round.
       let roundRead = false;
       try {
-        // On the shared agent loop (`experimental.unifiedAgentLoop`), the
-        // round and its batch run in one `runAgentLoop` call.
-        const onSharedLoop =
-          config.isUnifiedAgentLoopEnabled?.('opentui') === true;
+        // The round and its batch run in one `runAgentLoop` call on the
+        // shared agent loop.
         logAgentLoopEntry(config, 'opentui');
         // Seeded before the turn's first round is sent, so the calls it
         // makes are not taken for replays.
-        if (onSharedLoop && !duplicates)
-          duplicates = {
-            handled: new Map(client.getHistoryToolCallFingerprints()),
-            responded: new Set<string>(),
-          };
-        const roundDuplicates = duplicates;
+        const roundDuplicates = (duplicates ??= {
+          handled: new Map(client.getHistoryToolCallFingerprints()),
+          responded: new Set<string>(),
+        });
         const useEventBus =
           config.isEventBusAgentLoopEnabled?.('opentui') === true;
-        sharedRound =
-          onSharedLoop && roundDuplicates
-            ? sharedModelRound(
-                client,
-                { parts: nextPrompt, promptId, options: sendOptions },
-                abort,
-                {
-                  config,
-                  duplicates: roundDuplicates,
-                  useEventBus,
-                  beforeBatch: () => {
-                    if (sendOptions.type === SendMessageType.Retry)
-                      admitRetriedResults(client, roundDuplicates, nextPrompt);
-                  },
-                },
-              )
-            : undefined;
-        if (sharedRound)
-          liveLogger.debug(
-            `model round on the shared agent loop (prompt ${promptId})`,
-          );
-        const stream =
-          sharedRound?.events ??
-          client.sendMessageStream(nextPrompt, abort, promptId, sendOptions);
-        for await (const ev of stream) {
+        sharedRound = sharedModelRound(
+          client,
+          { parts: nextPrompt, promptId, options: sendOptions },
+          abort,
+          {
+            config,
+            duplicates: roundDuplicates,
+            useEventBus,
+            streamingToolDispatch:
+              !getInteractiveModSession(config)?.hasToolHooks,
+            beforeBatch: () => {
+              if (sendOptions.type === SendMessageType.Retry)
+                admitRetriedResults(client, roundDuplicates, nextPrompt);
+            },
+          },
+        );
+        liveLogger.debug(
+          `model round on the shared agent loop (prompt ${promptId})`,
+        );
+        for await (const ev of sharedRound.events) {
           options?.onStreamEvent?.(ev);
           if (!current() || abort.aborted) return;
           dualOutput?.processEvent(ev);
@@ -1201,20 +1235,12 @@ export async function* livePromptEvents(
               /* ignore */
             }
           }
-          if (!sharedRound) {
-            if (ev.type === 'retry' || ev.type === 'model_fallback') {
-              pending.length = 0;
-            }
-            if ((ev as { type?: string }).type === 'tool_call_request') {
-              pending.push((ev as { value: ToolCallRequestInfo }).value);
-            }
-          }
           for (const neutral of map(ev)) {
             if (neutral.type === 'error') streamFailed = true;
             yield neutral;
           }
         }
-        round = sharedRound?.result();
+        round = sharedRound.result();
         roundRead = true;
       } catch (error) {
         for (const event of acceptedSteerEvents.splice(0)) yield event;
@@ -1579,6 +1605,9 @@ export async function* livePromptEvents(
             id: callId,
             tool: c.request.name,
             title: c.confirmationDetails.title,
+            ...(c.confirmationDetails.type !== undefined
+              ? { confirmType: c.confirmationDetails.type }
+              : {}),
           });
           options?.onWaitingCall?.({
             callId,
@@ -1639,9 +1668,10 @@ export async function* livePromptEvents(
       }
       live.close();
     };
-    // On the shared agent loop (`experimental.unifiedAgentLoop`), the round's
-    // calls run as one batch of the loop on this scheduler: the batch answers
-    // a replay in place, and finalizes, counts and records the results.
+    // A model round's calls run as one batch of the shared agent loop on this
+    // scheduler: the batch answers a replay in place, and finalizes, counts
+    // and records the results. A client-initiated tool runs on the scheduler
+    // alone.
     let scheduled: Promise<unknown>;
     let batch: Promise<ToolBatchResult> | undefined;
     const scheduleTools = (calls: ToolCallRequestInfo[], signal: AbortSignal) =>
@@ -1959,30 +1989,7 @@ export async function* livePromptEvents(
               ? 'error'
               : 'ok',
       };
-      if (resp) {
-        const final = finalResponses[index];
-        responseParts.push(...final.responseParts);
-        if (
-          !shared &&
-          !initialTool &&
-          current() &&
-          config.getSessionId() === sessionId
-        )
-          config.getChatRecordingService()?.recordToolResult(
-            final.responseParts,
-            {
-              callId: call.request.callId,
-              status: call.status,
-              resultDisplay: resp.resultDisplay,
-              error: resp.error,
-              errorType: resp.errorType,
-              executionStatus: resp.executionStatus,
-              persistedOutputFiles: final.persistedOutputFiles,
-              artifacts: final.artifacts,
-            },
-            goalToolResultProvenance(call.request, final.responseParts),
-          );
-      }
+      if (resp) responseParts.push(...finalResponses[index].responseParts);
     }
     // The batch's results: in request order and finalized, with the answers
     // to the calls it did not run, which close their cards here.
@@ -2068,14 +2075,14 @@ export async function* livePromptEvents(
       }
       return;
     }
-    if (shared && !isCurrentSession()) {
+    if (!isCurrentSession()) {
       endBatchInteraction('cancelled');
       return;
     }
     // Replay answers keep a declined batch going. Esc stops the whole batch
     // and pairs its retained results without sending another request.
     const cancelled =
-      (shared !== undefined && abort.aborted) ||
+      abort.aborted ||
       (answeredOnly.length === 0 &&
         completed.every((call) => call.status === 'cancelled'));
     if (!cancelled && !turnModel.inline && !turnModel.current?.endsWith('\0')) {
@@ -2103,21 +2110,18 @@ export async function* livePromptEvents(
       hookStopReason !== undefined
     ) {
       // A Goal turn that a tool or a tool hook ended finishes its Goal turn.
-      const permit =
-        shared &&
-        completed.find(
-          (call) =>
-            call.response.terminateTurn ||
-            (hookStopReason !== undefined &&
-              call.response.hookStopReason !== undefined),
-        )?.request.goalContext;
+      const permit = completed.find(
+        (call) =>
+          call.response.terminateTurn ||
+          (hookStopReason !== undefined &&
+            call.response.hookStopReason !== undefined),
+      )?.request.goalContext;
       let events: ServerLlmStreamEvent[] = [];
       try {
         if (responseParts.length > 0) {
           await client.addHistory({ role: 'user', parts: responseParts });
         }
-        if (cancelled && (!shared || isCurrentSession()))
-          options?.onToolsCancelled?.();
+        if (cancelled && isCurrentSession()) options?.onToolsCancelled?.();
         if (permit) {
           events = await finishToolGoalTurn(
             config,
@@ -2166,6 +2170,10 @@ export async function* livePromptEvents(
           abort,
           turnModel,
         );
+        const preparedSteer = await references.prepare(steered.parts);
+        const steerParts = preparedSteer
+          ? normalizeParts(preparedSteer.parts)
+          : steered.parts;
         // Abort check hoisted above the restore branch (R6-5):
         // resolveSteeredPromptParts returns restore() only on an aborted
         // signal, so this covers both windows — an abort inside the @-read
@@ -2185,7 +2193,8 @@ export async function* livePromptEvents(
         yield* steered.declinedEvents;
         let settled = false;
         pendingSteer = {
-          parts: steered.parts,
+          parts: steerParts,
+          onAdmitted: preparedSteer?.accept,
           accept: () => {
             if (settled) return;
             settled = true;
@@ -2213,7 +2222,7 @@ export async function* livePromptEvents(
         };
         // An attached carrier settles content already in the request; core
         // does not append its parts a second time.
-        responseParts.push(...steered.parts);
+        responseParts.push(...steerParts);
       }
     }
     // Context-file write check (ink useGeminiStream parity): a slash command

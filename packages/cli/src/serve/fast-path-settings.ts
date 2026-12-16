@@ -7,13 +7,13 @@
 import {
   readOperatorSandboxSettings,
   stripUtf8Bom,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as dotenv from 'dotenv';
 import stripJsonComments from 'strip-json-comments';
-import { V1_INDICATOR_KEYS } from '../config/migration/versions/v1-to-v2-shared.js';
+import { V1_INDICATOR_KEYS } from '@qwen-code/settings/config/migration/versions/v1-to-v2-shared.js';
 import {
   DEFAULT_EXCLUDED_ENV_VARS,
   HOME_ENV_BOOTSTRAP_KEYS,
@@ -22,22 +22,22 @@ import {
   isPrivateProvenanceEnvKey,
   keepsEmptyHomeEnvValue,
   reportRejectedLoaderKeys,
-} from '../config/shared-env-keys.js';
+} from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
-import { getPathComparisonVariants } from '../config/path-comparison.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
+import { getPathComparisonVariants } from '@qwen-code/settings/config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
   resolveTrustDecision,
   type TrustPrecedenceRule,
-} from '../config/trust-precedence.js';
-import { publishPendingCompileCache } from '../config/compile-cache.js';
-import { captureEnvironmentBeforeLoad } from '../config/environment-snapshot.js';
-import type { Settings } from '../config/settingsSchema.js';
+} from '@qwen-code/settings/config/trust-precedence.js';
+import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
+import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
 type ServeFastPathPolicy = Pick<
@@ -61,6 +61,8 @@ export type ServeFastPathSettings = Pick<
     tokenQr?: unknown;
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
+    oauth?: unknown;
+    autofixPr?: unknown;
   };
   /**
    * Report-only: keys a workspace settings file set that only
@@ -493,6 +495,12 @@ function readSettingsSummary(
     if (serveSection['sessionPrWatch'] !== undefined) {
       ignoredKeys.push('serve.sessionPrWatch');
     }
+    if (serveSection['oauth'] !== undefined) {
+      ignoredKeys.push('serve.oauth');
+    }
+    if (serveSection['autofixPr'] !== undefined) {
+      ignoredKeys.push('serve.autofixPr');
+    }
   }
   return pickFastPathSettings(parsed, includeServe, includeOperatorServe);
 }
@@ -733,17 +741,23 @@ function pickFastPathSettings(
     const sessionPrWatch = includeOperatorServe
       ? serve['sessionPrWatch']
       : undefined;
+    const oauth = includeOperatorServe ? serve['oauth'] : undefined;
+    const autofixPr = includeOperatorServe ? serve['autofixPr'] : undefined;
     if (
       channels !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
-      sessionPrWatch !== undefined
+      sessionPrWatch !== undefined ||
+      oauth !== undefined ||
+      autofixPr !== undefined
     ) {
       out.serve = {
         ...(channels !== undefined ? { channels } : {}),
         ...(tokenQr !== undefined ? { tokenQr } : {}),
         ...(maxSessions !== undefined ? { maxSessions } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+        ...(oauth !== undefined ? { oauth } : {}),
+        ...(autofixPr !== undefined ? { autofixPr } : {}),
       };
     }
   }
@@ -807,17 +821,22 @@ function mergeFastPathSettings(
       merged.policy = { ...(merged.policy ?? {}), ...source.policy };
     }
     if (source.serve) {
-      const { tokenQr, maxSessions, sessionPrWatch } = source.serve;
+      const { tokenQr, maxSessions, sessionPrWatch, oauth, autofixPr } =
+        source.serve;
       if (
         tokenQr !== undefined ||
         maxSessions !== undefined ||
-        sessionPrWatch !== undefined
+        sessionPrWatch !== undefined ||
+        oauth !== undefined ||
+        autofixPr !== undefined
       ) {
         merged.serve = {
           ...(merged.serve ?? {}),
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
           ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+          ...(oauth !== undefined ? { oauth } : {}),
+          ...(autofixPr !== undefined ? { autofixPr } : {}),
         };
       }
     }

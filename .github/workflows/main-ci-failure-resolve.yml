@@ -37,11 +37,56 @@ permissions:
   pull-requests: 'read'
 
 jobs:
-  resolve:
-    name: 'Retire resolved failure issues'
-    # A green PR gate only retires an earlier red run of its own commit.
+  check_pr:
+    name: 'Check for a prior merge of this PR head'
+    # The reporter only files PR failures after merge. A first green run
+    # started before that merge cannot cover an older report for this head.
+    # Keep this read outside the queue shared with the failure reporter.
     if: >-
       ${{ github.repository == 'QwenLM/qwen-code' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow.name == 'Managed Agent gate' &&
+      contains(fromJSON('["pull_request","pull_request_review"]'), github.event.workflow_run.event) &&
+      github.event.workflow_run.run_attempt == 1 }}
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    timeout-minutes: 5
+    permissions:
+      pull-requests: 'read'
+    outputs:
+      eligible: '${{ steps.pr.outputs.eligible }}'
+    steps:
+      - name: 'Check whether the head merged before the green run started'
+        id: 'pr'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          RUN_HEAD_SHA: '${{ github.event.workflow_run.head_sha }}'
+          RUN_STARTED_AT: '${{ github.event.workflow_run.run_started_at }}'
+        run: |-
+          set -euo pipefail
+          export GH_HOST=github.com
+          GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/failure-resolve-gh.XXXXXX")"
+          export GH_CONFIG_DIR
+          trap 'rm -rf -- "${GH_CONFIG_DIR}"' EXIT
+          if [[ -z "${RUN_HEAD_SHA}" || -z "${RUN_STARTED_AT}" ]]; then
+            echo '::warning::Missing the head SHA or run start time; deferring to the resolver.'
+            exit 0
+          fi
+          if eligible="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RUN_HEAD_SHA}/pulls?per_page=100" |
+            jq -r --arg sha "${RUN_HEAD_SHA}" --arg started "${RUN_STARTED_AT}" '
+              any(.[]; .base.ref == "main" and .head.sha == $sha
+                and .merged_at != null and .merged_at < $started)
+            ')"; then
+            echo "eligible=${eligible}" >> "${GITHUB_OUTPUT}"
+          else
+            echo '::warning::Could not check the merge time; deferring to the resolver.'
+          fi
+
+  resolve:
+    name: 'Retire resolved failure issues'
+    needs: 'check_pr'
+    # Main and reruns skip check_pr. Only a definite negative skips resolution.
+    if: >-
+      ${{ !cancelled() && github.repository == 'QwenLM/qwen-code' &&
       github.event.workflow_run.conclusion == 'success' &&
       ((github.event.workflow_run.head_branch == 'main' &&
       (github.event.workflow_run.event == 'push' ||
@@ -52,8 +97,9 @@ jobs:
       github.event.workflow.name == 'SDK Java') ||
       ((github.event.workflow_run.event == 'pull_request' ||
       github.event.workflow_run.event == 'pull_request_review') &&
-      github.event.workflow.name == 'Managed Agent gate')) }}
-    runs-on: 'ubuntu-latest'
+      github.event.workflow.name == 'Managed Agent gate' &&
+      needs.check_pr.outputs.eligible != 'false')) }}
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 10
     concurrency:
       group: 'main-ci-failure-issue-${{ github.event.workflow.id }}'
@@ -73,12 +119,15 @@ jobs:
           RUN_EVENT: '${{ github.event.workflow_run.event }}'
         run: |-
           set -euo pipefail
-          work="$(mktemp -d)"
+          work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/failure-resolve.XXXXXX")"
+          export GH_HOST=github.com
+          export GH_CONFIG_DIR="${work}/gh-config"
+          mkdir -p "${GH_CONFIG_DIR}"
           trap 'rm -rf -- "${work}"' EXIT
 
           # The token only needs to read this run and write issues; the
           # reporting bot's PAT is optional in the reporter and is not used
-          # here. Every issue this job closes must have been reported after
+          # here. Every issue this job closes must have been reported before
           # the run started, so the timestamp comparison below is load-bearing.
           green_jobs="${work}/green-jobs.txt"
           if ! gh api --paginate \

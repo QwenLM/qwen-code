@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { killHarnessOnToolResult } from './hosted-publication-recovery.test-helper.js';
 import {
   PROMPT_ID,
   SESSION_ID,
@@ -824,21 +825,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
         wakeDeps.last as { session: { managed: ManagedSession } }
       ).session.managed;
       await writeCancelledGroupWithLegacySnapshot(managed);
-      const originalWrite = ManagedSessionRecordSink.prototype.write;
-      let killed = false;
-      vi.spyOn(ManagedSessionRecordSink.prototype, 'write').mockImplementation(
-        async function (this: ManagedSessionRecordSink, item) {
-          if (
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes('"team_create"')
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        },
-      );
+      killHarnessOnToolResult('team_create');
       const later = {
         name: 'task_create',
         callId: 'call-2',
@@ -896,10 +883,6 @@ describe('Hosted Harness Runtime turn takeover', () => {
         executionStatus: 'success',
         responseParts: [{ text: 'written' }],
       } as never);
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'workspaceContext',
-      ).mockResolvedValue([]);
       const { server: replacement, loaded } = await loadReplacement(
         false,
         'hosted-workspace-shell/1',

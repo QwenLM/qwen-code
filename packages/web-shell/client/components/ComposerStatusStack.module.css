@@ -8,6 +8,11 @@
   background: var(--background);
 }
 
+.root:has(> :global([data-web-shell-queued-prompts])) {
+  width: calc(100% - 24px);
+  margin-bottom: -1px;
+}
+
 .root > :global([data-web-shell-queued-prompts]),
 .root > [data-web-shell-goal-status] {
   width: 100%;

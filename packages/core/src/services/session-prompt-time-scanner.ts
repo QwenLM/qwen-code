@@ -6,6 +6,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { ChatRecord } from './chatRecordingService.js';
@@ -19,25 +20,52 @@ import {
   verifyTranscriptPrefixWithRust,
 } from './session-scanner.js';
 import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
+import {
+  createSessionScanNdjsonMachine,
+  type SessionScanFrame,
+} from './session-scan-ndjson.js';
+import {
   buildPromptUuidBloom,
   decodePromptUuidBloom,
   isMetadataReanchorRecord,
   resolveSidecarLeaf,
+  type SessionPromptTimeChunkDigest,
   type SessionPromptTimeSidecar,
   type SessionPromptTimeUuidBloom,
 } from './session-prompt-time-sidecar.js';
 import {
+  OpenSslPrefixChunkHasher,
+  PREFIX_CHUNK_SIZE,
   Sha256Incremental,
+  TranscriptDeltaHasher,
+  buildVerifiedPrefixFromRustUpgrade,
+  decodeSerializedPrefixChunkDigest,
+  encodeSerializedPrefixChunkDigest,
+  isValidPrefixChunkDigest,
   parseSha256Midstate,
+  readRegularFileRange,
+  reconstructOpenSslChunkHasherFromDigest,
   shouldAvoidPureJsMidstateDelta,
   updateHashFromRange,
+  verifyAndSeedOpenSslChunkHasherAsync,
+  verifyIncrementalBasePrefix,
   verifyPrefixSha256,
+  type PrefixChunkDigest,
+  type PrefixChunkState,
+  type Sha256Midstate,
 } from './session-transcript-prefix-hash.js';
 
 const debugLogger = createDebugLogger('SESSION_PROMPT_TIME_SCANNER');
 
 export const RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_BYTES = 1024 * 1024;
 export const RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_FILES = 8;
+const PROMPT_TIME_CHUNK_DIGEST_DEFAULT_MIN_BYTES = PREFIX_CHUNK_SIZE;
+
+const WARM_PROMPT_PREFIX_MAX_ENTRIES = 256;
+const WARM_PROMPT_PREFIX_MAX_BYTES = 8 * 1024 * 1024;
 
 const MAX_STDOUT_LINE_CHARS = 2 * 1024 * 1024;
 const MAX_BATCH_RETAINED_BYTES = 32 * 1024 * 1024;
@@ -52,6 +80,235 @@ export type SessionPromptTimeScanSpawn = typeof spawn;
 
 let spawnImpl: SessionPromptTimeScanSpawn = spawn;
 const failedPromptTimeBinaryPaths = new Set<string>();
+let promptTimeChunkDigestMinBytesForTesting: number | undefined;
+
+export interface WarmPromptPrefixState {
+  readonly dev: number;
+  readonly ino: number;
+  readonly snapshotSize: number;
+  readonly prefixSha256?: string;
+  readonly linearMidstate?: Sha256Midstate;
+  readonly chunkState: PrefixChunkState;
+}
+
+const warmPromptPrefixCache = new Map<
+  string,
+  { state: WarmPromptPrefixState; bytes: number }
+>();
+let warmPromptPrefixCacheBytes = 0;
+
+function estimateWarmPromptPrefixStateBytes(
+  state: WarmPromptPrefixState,
+): number {
+  return 256 + state.chunkState.fullChunkHashes.length;
+}
+
+export interface PromptPrefixDigests {
+  prefixSha256?: string;
+  prefixChunkDigest?: SessionPromptTimeChunkDigest;
+}
+
+export function snapshotPromptPrefixDigests(params: {
+  linearHash?: crypto.Hash;
+  chunkHasher?: OpenSslPrefixChunkHasher;
+  targetSize: number;
+}): PromptPrefixDigests {
+  const { linearHash, chunkHasher, targetSize } = params;
+  const prefixSha256 = linearHash?.copy().digest('hex');
+  const prefixChunkDigest =
+    chunkHasher &&
+    (prefixSha256 === undefined || shouldEmitPromptChunkDigest(targetSize))
+      ? chunkHasher.toSerializedDigest()
+      : undefined;
+  return {
+    ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+    ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
+  };
+}
+
+export function resolvePromptChunkDigestFromIndexState(params: {
+  filePath: string;
+  fileIdentity: { dev: number; ino: number };
+  snapshotSize: number;
+  managed: boolean;
+  prefixSha256: string | undefined;
+  linearMidstate?: Sha256Midstate;
+  chunkState?: PrefixChunkState;
+  chunkDigest?: PrefixChunkDigest;
+}): SessionPromptTimeChunkDigest | undefined {
+  const {
+    filePath,
+    fileIdentity,
+    snapshotSize,
+    managed,
+    prefixSha256,
+    linearMidstate,
+    chunkState,
+    chunkDigest,
+  } = params;
+  if (managed) return undefined;
+  if (chunkState) {
+    rememberWarmPromptPrefixState(filePath, {
+      dev: fileIdentity.dev,
+      ino: fileIdentity.ino,
+      snapshotSize,
+      ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+      ...(linearMidstate ? { linearMidstate } : {}),
+      chunkState,
+    });
+  }
+  // Only a chunk-only index may publish a digest here. A full JS index build
+  // finalizes through TranscriptDeltaHasher's legacy branch and carries no
+  // chunkState, while the Rust single-pass build does; emitting a digest
+  // whenever one exists would make the sidecar depend on which track built the
+  // index and break Rust/JS sidecar parity. Linear-digest sidecars acquire their
+  // chunk digest from the cold scan, the writer, or the first append instead.
+  if (prefixSha256 !== undefined) return undefined;
+  return encodeSerializedPrefixChunkDigest(
+    chunkState ?? chunkDigest,
+    snapshotSize,
+  );
+}
+
+function getPromptTimeChunkDigestMinBytes(): number {
+  return (
+    promptTimeChunkDigestMinBytesForTesting ??
+    PROMPT_TIME_CHUNK_DIGEST_DEFAULT_MIN_BYTES
+  );
+}
+
+export function setPromptTimeChunkDigestMinBytesForTesting(
+  minBytes: number | undefined,
+): void {
+  promptTimeChunkDigestMinBytesForTesting = minBytes;
+}
+
+export function shouldEmitPromptChunkDigest(snapshotSize: number): boolean {
+  return (
+    Number.isSafeInteger(snapshotSize) &&
+    snapshotSize > 0 &&
+    snapshotSize >= getPromptTimeChunkDigestMinBytes()
+  );
+}
+
+export function rememberWarmPromptPrefixState(
+  filePath: string,
+  state: WarmPromptPrefixState,
+): void {
+  if (
+    state.ino === 0 ||
+    !isValidPrefixChunkDigest(state.chunkState, state.snapshotSize)
+  ) {
+    return;
+  }
+  const bytes = estimateWarmPromptPrefixStateBytes(state);
+  if (bytes > WARM_PROMPT_PREFIX_MAX_BYTES) {
+    return;
+  }
+  const prev = warmPromptPrefixCache.get(filePath);
+  if (prev) {
+    warmPromptPrefixCacheBytes -= prev.bytes;
+    warmPromptPrefixCache.delete(filePath);
+  }
+  warmPromptPrefixCache.set(filePath, { state, bytes });
+  warmPromptPrefixCacheBytes += bytes;
+  while (
+    warmPromptPrefixCache.size > WARM_PROMPT_PREFIX_MAX_ENTRIES ||
+    warmPromptPrefixCacheBytes > WARM_PROMPT_PREFIX_MAX_BYTES
+  ) {
+    const oldestKey = warmPromptPrefixCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = warmPromptPrefixCache.get(oldestKey);
+    if (oldest) {
+      warmPromptPrefixCacheBytes -= oldest.bytes;
+    }
+    warmPromptPrefixCache.delete(oldestKey);
+  }
+}
+
+function deleteWarmPromptPrefixState(filePath: string): void {
+  const prev = warmPromptPrefixCache.get(filePath);
+  if (!prev) return;
+  warmPromptPrefixCacheBytes -= prev.bytes;
+  warmPromptPrefixCache.delete(filePath);
+}
+
+export function clearWarmPromptPrefixCache(): void {
+  warmPromptPrefixCache.clear();
+  warmPromptPrefixCacheBytes = 0;
+}
+
+export function getWarmPromptPrefixCacheStatsForTesting(): {
+  entries: number;
+  bytes: number;
+} {
+  return {
+    entries: warmPromptPrefixCache.size,
+    bytes: warmPromptPrefixCacheBytes,
+  };
+}
+
+export function hasWarmPromptPrefixStateForTesting(filePath: string): boolean {
+  return warmPromptPrefixCache.has(filePath);
+}
+
+function lookupWarmPromptPrefixState(
+  filePath: string,
+  fileIdentity: { dev: number; ino: number },
+  prefixSize: number,
+  expectedChunkDigest: PrefixChunkDigest | undefined,
+  expectedSha256: string | undefined,
+): WarmPromptPrefixState | undefined {
+  if (fileIdentity.ino === 0) return undefined;
+  const entry = warmPromptPrefixCache.get(filePath);
+  if (!entry) return undefined;
+  const { state } = entry;
+  if (
+    state.dev !== fileIdentity.dev ||
+    state.ino !== fileIdentity.ino ||
+    state.snapshotSize !== prefixSize
+  ) {
+    return undefined;
+  }
+  if (expectedChunkDigest) {
+    if (
+      state.chunkState.chunkSize !== expectedChunkDigest.chunkSize ||
+      state.chunkState.chunkRoot !== expectedChunkDigest.chunkRoot ||
+      !state.chunkState.fullChunkHashes.equals(
+        expectedChunkDigest.fullChunkHashes,
+      )
+    ) {
+      deleteWarmPromptPrefixState(filePath);
+      return undefined;
+    }
+    // Promote to MRU.
+    warmPromptPrefixCache.delete(filePath);
+    warmPromptPrefixCache.set(filePath, entry);
+    if (
+      expectedSha256 !== undefined &&
+      state.prefixSha256 !== undefined &&
+      state.prefixSha256 !== expectedSha256
+    ) {
+      return {
+        dev: state.dev,
+        ino: state.ino,
+        snapshotSize: state.snapshotSize,
+        chunkState: state.chunkState,
+      };
+    }
+    return state;
+  }
+  if (
+    expectedSha256 !== undefined &&
+    state.prefixSha256 === expectedSha256 &&
+    state.linearMidstate !== undefined
+  ) {
+    warmPromptPrefixCache.delete(filePath);
+    warmPromptPrefixCache.set(filePath, entry);
+    return state;
+  }
+  return undefined;
+}
 
 export function setSessionPromptTimeScanSpawnForTesting(
   impl: SessionPromptTimeScanSpawn | undefined,
@@ -62,6 +319,8 @@ export function setSessionPromptTimeScanSpawnForTesting(
 export function resetSessionPromptTimeScannerCacheForTesting(): void {
   failedPromptTimeBinaryPaths.clear();
   spawnImpl = spawn;
+  promptTimeChunkDigestMinBytesForTesting = undefined;
+  clearWarmPromptPrefixCache();
 }
 
 function parseNonNegativeIntEnv(
@@ -429,6 +688,115 @@ export async function scanSessionPromptTimesBatchWithRust(
     args.push('--threads', String(options.threads));
   }
 
+  const encodePromptTimePayload = (
+    items: readonly RustPromptTimeScanTarget[],
+  ): string =>
+    items
+      .map((t) =>
+        JSON.stringify({
+          key: t.key,
+          path: t.filePath,
+          expectedSessionId: t.expectedSessionId,
+          expectedSize: t.expectedSize,
+          ...(t.expectedDev !== undefined
+            ? { expectedDev: t.expectedDev }
+            : {}),
+          ...(t.expectedIno !== undefined
+            ? { expectedIno: t.expectedIno }
+            : {}),
+        }),
+      )
+      .join('\n') + '\n';
+
+  const parsePromptTimeFrame = (
+    line: string,
+  ): SessionScanFrame<RustPromptTimeScanFileResult> | undefined => {
+    const event = parseRustPromptTimeStreamLine(line, expectedKeys);
+    if (!event) return undefined;
+    if (event.type === 'header') return { kind: 'header' };
+    if (event.type === 'done') return { kind: 'done' };
+    const { type: _type, ...fileResult } = event;
+    return { kind: 'record', key: event.key, record: fileResult };
+  };
+
+  const deliverPromptTimeResult = (
+    key: string,
+    fileResult: RustPromptTimeScanFileResult,
+    lineChars: number,
+  ): void => {
+    if (onResult) {
+      onResult(fileResult, lineChars);
+    } else {
+      results.set(key, fileResult);
+    }
+  };
+
+  let oneShotTargets = wireTargets;
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    const workerAbort = new AbortController();
+    const forwardAbort = () => workerAbort.abort();
+    signal?.addEventListener('abort', forwardAbort, { once: true });
+
+    const stream = createSessionScanNdjsonMachine<RustPromptTimeScanFileResult>(
+      {
+        parseFrame: parsePromptTimeFrame,
+        onRecord: deliverPromptTimeResult,
+        onViolation: () => workerAbort.abort(),
+        seenKeys: seenResultKeys,
+        isStopped: () => signal?.aborted ?? false,
+        maxLineChars: MAX_STDOUT_LINE_CHARS,
+        emptyLinePolicy: 'consecutive',
+        maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+      },
+    );
+
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'scan-prompt-time',
+      args: args.slice(1),
+      stdin: encodePromptTimePayload(wireTargets),
+      stream: true,
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      signal: workerAbort.signal,
+      onChunk: (text) => stream.pushText(text),
+    });
+    signal?.removeEventListener('abort', forwardAbort);
+
+    stream.finish();
+    if (signal?.aborted) {
+      return undefined;
+    }
+    if (
+      workerResult.kind === 'ok' &&
+      !stream.invalid &&
+      stream.sawHeader &&
+      stream.sawDone
+    ) {
+      return results;
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retirePromptTimeScanBinary(binary, `exit code 2`);
+      }
+      return undefined;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      return undefined;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
+    if (onResult) {
+      oneShotTargets = wireTargets.filter((t) => !seenResultKeys.has(t.key));
+      if (oneShotTargets.length === 0) {
+        return results;
+      }
+    } else {
+      for (const t of wireTargets) {
+        seenResultKeys.delete(t.key);
+        results.delete(t.key);
+      }
+    }
+  }
+
   let child: ReturnType<SessionPromptTimeScanSpawn>;
   try {
     child = spawnImpl(binary, args, {
@@ -461,11 +829,7 @@ export async function scanSessionPromptTimesBatchWithRust(
     let spawnError: NodeJS.ErrnoException | undefined;
     let exitCode: number | null = null;
     let exitSignal: NodeJS.Signals | null = null;
-    let sawHeader = false;
-    let sawDone = false;
-    let protocolInvalid = false;
     let timedOut = false;
-    let consecutiveEmptyLines = 0;
 
     const watchdog = createSessionScanInactivityWatchdog(
       'scan-prompt-time',
@@ -490,7 +854,6 @@ export async function scanSessionPromptTimesBatchWithRust(
     };
 
     const failAndKill = () => {
-      protocolInvalid = true;
       watchdog.clear();
       killHelperChild(child);
       child.stdout?.destroy();
@@ -507,98 +870,29 @@ export async function scanSessionPromptTimesBatchWithRust(
     signal?.addEventListener('abort', onAbort, { once: true });
 
     const decoder = new StringDecoder('utf8');
-    let pending = '';
-
-    const handleLine = (rawLine: string): boolean => {
-      if (!rawLine) {
-        consecutiveEmptyLines += 1;
-        if (consecutiveEmptyLines > MAX_EMPTY_STDOUT_LINES) {
-          failAndKill();
-          return false;
-        }
-        return true;
-      }
-      consecutiveEmptyLines = 0;
-      const event = parseRustPromptTimeStreamLine(rawLine, expectedKeys);
-      if (!event) {
-        failAndKill();
-        return false;
-      }
-      if (!sawHeader) {
-        if (event.type !== 'header') {
-          failAndKill();
-          return false;
-        }
-        sawHeader = true;
-        return true;
-      }
-      if (event.type === 'header') {
-        failAndKill();
-        return false;
-      }
-      if (event.type === 'done') {
-        if (sawDone) {
-          failAndKill();
-          return false;
-        }
-        sawDone = true;
-        return true;
-      }
-      if (sawDone || seenResultKeys.has(event.key)) {
-        failAndKill();
-        return false;
-      }
-      seenResultKeys.add(event.key);
-      const { type: _type, ...fileResult } = event;
-      if (onResult) {
-        onResult(fileResult, rawLine.length);
-      } else {
-        results.set(fileResult.key, fileResult);
-      }
-      return true;
-    };
-
-    const processTextChunk = (text: string) => {
-      if (protocolInvalid || settled || signal?.aborted) return;
-      let offset = 0;
-      while (offset < text.length) {
-        const nl = text.indexOf('\n', offset);
-        if (nl === -1) {
-          const tail = text.slice(offset);
-          if (pending.length + tail.length > MAX_STDOUT_LINE_CHARS) {
-            failAndKill();
-            return;
-          }
-          pending += tail;
-          return;
-        }
-        const segment = text.slice(offset, nl);
-        if (pending.length + segment.length > MAX_STDOUT_LINE_CHARS) {
-          failAndKill();
-          return;
-        }
-        const line = pending ? pending + segment : segment;
-        pending = '';
-        const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-        if (!handleLine(clean)) return;
-        offset = nl + 1;
-      }
-    };
+    const stream = createSessionScanNdjsonMachine<RustPromptTimeScanFileResult>(
+      {
+        parseFrame: parsePromptTimeFrame,
+        onRecord: deliverPromptTimeResult,
+        onViolation: failAndKill,
+        seenKeys: seenResultKeys,
+        isStopped: () => settled || (signal?.aborted ?? false),
+        maxLineChars: MAX_STDOUT_LINE_CHARS,
+        emptyLinePolicy: 'consecutive',
+        maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+      },
+    );
 
     child.stdout.on('data', (chunk: Buffer | string) => {
       watchdog.reset();
       const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
-      processTextChunk(text);
+      stream.pushText(text);
     });
 
     child.stdout.on('end', () => {
       const tail = decoder.end();
-      if (tail) processTextChunk(tail);
-      if (pending && !protocolInvalid && !settled && !signal?.aborted) {
-        const clean = pending.endsWith('\r') ? pending.slice(0, -1) : pending;
-        pending = '';
-        handleLine(clean);
-      }
+      if (tail) stream.pushText(tail);
+      stream.finish();
     });
 
     child.stdout.on('error', () => {
@@ -637,9 +931,9 @@ export async function scanSessionPromptTimesBatchWithRust(
         spawnError ||
         signal?.aborted ||
         timedOut ||
-        protocolInvalid ||
-        !sawHeader ||
-        !sawDone ||
+        stream.invalid ||
+        !stream.sawHeader ||
+        !stream.sawDone ||
         exitCode !== 0 ||
         exitSignal !== null
       ) {
@@ -649,23 +943,7 @@ export async function scanSessionPromptTimesBatchWithRust(
       finish(results);
     });
 
-    const payload =
-      wireTargets
-        .map((t) =>
-          JSON.stringify({
-            key: t.key,
-            path: t.filePath,
-            expectedSessionId: t.expectedSessionId,
-            expectedSize: t.expectedSize,
-            ...(t.expectedDev !== undefined
-              ? { expectedDev: t.expectedDev }
-              : {}),
-            ...(t.expectedIno !== undefined
-              ? { expectedIno: t.expectedIno }
-              : {}),
-          }),
-        )
-        .join('\n') + '\n';
+    const payload = encodePromptTimePayload(oneShotTargets);
     child.stdin.end(payload, 'utf8');
   });
 }
@@ -1076,6 +1354,526 @@ export async function tryScanPromptTimeWithRust(params: {
   return result;
 }
 
+export interface VerifyAndExtendPromptPrefixResult {
+  matched: boolean;
+  nextPrefixSha256?: string;
+  nextPrefixChunkDigest?: SessionPromptTimeChunkDigest;
+  nextWarmState?: WarmPromptPrefixState;
+}
+
+async function extendVerifiedPromptDelta(params: {
+  filePath: string;
+  fileIdentity: { dev: number; ino: number };
+  prefixSize: number;
+  snapshotSize: number;
+  verified:
+    | {
+        kind: 'midstate';
+        linearMidstate: Sha256Midstate;
+        chunkState: PrefixChunkState;
+      }
+    | { kind: 'chunk_only'; chunkState: PrefixChunkState };
+  emitChunkDigest: boolean;
+  tailChunks: readonly Buffer[] | undefined;
+  tailBufferedBytes: number;
+  signal?: AbortSignal;
+  afterHashUnit?: (bytes: number, signal?: AbortSignal) => Promise<void>;
+}): Promise<VerifyAndExtendPromptPrefixResult> {
+  const {
+    filePath,
+    fileIdentity,
+    prefixSize,
+    snapshotSize,
+    verified,
+    emitChunkDigest,
+    tailChunks,
+    tailBufferedBytes,
+    signal,
+    afterHashUnit,
+  } = params;
+  const tailBytes = snapshotSize - prefixSize;
+  const deltaHasher = new TranscriptDeltaHasher(verified);
+  if (tailChunks !== undefined) {
+    if (tailBufferedBytes !== tailBytes) {
+      return { matched: false };
+    }
+    for (const chunk of tailChunks) {
+      deltaHasher.update(chunk);
+    }
+  } else {
+    const complete = await readRegularFileRange({
+      filePath,
+      startOffset: prefixSize,
+      endExclusive: snapshotSize,
+      onChunk: (chunk) => deltaHasher.update(chunk),
+      signal,
+      afterChunk: afterHashUnit,
+    });
+    if (!complete) {
+      return { matched: false };
+    }
+  }
+  const finalized = deltaHasher.finalize();
+  const nextPrefixSha256 = finalized.prefixSha256 || undefined;
+  const nextChunkState =
+    finalized.chunkState &&
+    isValidPrefixChunkDigest(finalized.chunkState, snapshotSize)
+      ? finalized.chunkState
+      : undefined;
+  const nextPrefixChunkDigest =
+    emitChunkDigest && nextChunkState
+      ? encodeSerializedPrefixChunkDigest(nextChunkState, snapshotSize)
+      : undefined;
+  const nextWarmState: WarmPromptPrefixState | undefined = nextChunkState
+    ? {
+        dev: fileIdentity.dev,
+        ino: fileIdentity.ino,
+        snapshotSize,
+        ...(nextPrefixSha256 !== undefined
+          ? { prefixSha256: nextPrefixSha256 }
+          : {}),
+        ...(finalized.linearMidstate
+          ? { linearMidstate: finalized.linearMidstate }
+          : {}),
+        chunkState: nextChunkState,
+      }
+    : undefined;
+  return {
+    matched: true,
+    ...(nextPrefixSha256 !== undefined ? { nextPrefixSha256 } : {}),
+    ...(nextPrefixChunkDigest !== undefined ? { nextPrefixChunkDigest } : {}),
+    ...(nextWarmState !== undefined ? { nextWarmState } : {}),
+  };
+}
+
+async function verifyAndExtendPromptPrefixSha256Js(params: {
+  filePath: string;
+  prefixSize: number;
+  snapshotSize: number;
+  expectedSha256: string;
+  emitChunkDigest: boolean;
+  tailChunks: readonly Buffer[] | undefined;
+  tailBufferedBytes: number;
+  signal?: AbortSignal;
+  afterHashUnit?: (bytes: number, signal?: AbortSignal) => Promise<void>;
+}): Promise<VerifyAndExtendPromptPrefixResult> {
+  const {
+    filePath,
+    prefixSize,
+    snapshotSize,
+    expectedSha256,
+    emitChunkDigest,
+    tailChunks,
+    tailBufferedBytes,
+    signal,
+    afterHashUnit,
+  } = params;
+  const linearHash = crypto.createHash('sha256');
+  const chunkHasher = emitChunkDigest
+    ? OpenSslPrefixChunkHasher.create(PREFIX_CHUNK_SIZE)
+    : undefined;
+  let lastByte = -1;
+  let bytesSeen = 0;
+  const prefixOk = await readRegularFileRange({
+    filePath,
+    startOffset: 0,
+    endExclusive: prefixSize,
+    onChunk: (buffer) => {
+      if (buffer.length > 0) {
+        lastByte = buffer[buffer.length - 1]!;
+        bytesSeen += buffer.length;
+        linearHash.update(buffer);
+        chunkHasher?.update(buffer);
+      }
+    },
+    signal,
+    afterChunk: afterHashUnit,
+  });
+  if (
+    !prefixOk ||
+    bytesSeen !== prefixSize ||
+    lastByte !== 0x0a ||
+    linearHash.copy().digest('hex') !== expectedSha256
+  ) {
+    return { matched: false };
+  }
+  const tailBytes = snapshotSize - prefixSize;
+  if (tailChunks !== undefined) {
+    if (tailBufferedBytes !== tailBytes) {
+      return { matched: false };
+    }
+    for (const chunk of tailChunks) {
+      linearHash.update(chunk);
+      chunkHasher?.update(chunk);
+    }
+  } else {
+    const tailOk = await readRegularFileRange({
+      filePath,
+      startOffset: prefixSize,
+      endExclusive: snapshotSize,
+      onChunk: (buffer) => {
+        linearHash.update(buffer);
+        chunkHasher?.update(buffer);
+      },
+      signal,
+      afterChunk: afterHashUnit,
+    });
+    if (!tailOk) {
+      return { matched: false };
+    }
+  }
+  const nextPrefixSha256 = linearHash.digest('hex');
+  const nextPrefixChunkDigest = chunkHasher?.toSerializedDigest();
+  return {
+    matched: true,
+    nextPrefixSha256,
+    ...(nextPrefixChunkDigest !== undefined ? { nextPrefixChunkDigest } : {}),
+  };
+}
+
+export async function verifyAndExtendPromptPrefix(params: {
+  filePath: string;
+  fileIdentity: { dev: number; ino: number };
+  prefixSize: number;
+  snapshotSize: number;
+  expectedSha256?: string;
+  expectedChunkDigest?: SessionPromptTimeChunkDigest;
+  tailChunks: readonly Buffer[] | undefined;
+  tailBufferedBytes: number;
+  signal?: AbortSignal;
+  afterHashUnit?: (bytes: number, signal?: AbortSignal) => Promise<void>;
+}): Promise<VerifyAndExtendPromptPrefixResult> {
+  const {
+    filePath,
+    fileIdentity,
+    prefixSize,
+    snapshotSize,
+    expectedSha256,
+    expectedChunkDigest,
+    tailChunks,
+    tailBufferedBytes,
+    signal,
+    afterHashUnit,
+  } = params;
+  signal?.throwIfAborted();
+  if (
+    prefixSize <= 0 ||
+    snapshotSize <= prefixSize ||
+    (!expectedChunkDigest && !expectedSha256)
+  ) {
+    return { matched: false };
+  }
+
+  const decodedChunkDigest = expectedChunkDigest
+    ? decodeSerializedPrefixChunkDigest(expectedChunkDigest, prefixSize)
+    : undefined;
+  if (expectedChunkDigest && !decodedChunkDigest) {
+    return { matched: false };
+  }
+
+  const warm = lookupWarmPromptPrefixState(
+    filePath,
+    fileIdentity,
+    prefixSize,
+    decodedChunkDigest,
+    expectedSha256,
+  );
+  const allowRust = !isRustPromptTimeScanDisabled();
+  const rustMinBytes = getRustPromptTimeScanMinBytes();
+  const tailBytes = snapshotSize - prefixSize;
+  const avoidJsDelta = shouldAvoidPureJsMidstateDelta(tailBytes, prefixSize);
+  const emitChunkDigest =
+    decodedChunkDigest !== undefined ||
+    shouldEmitPromptChunkDigest(snapshotSize);
+
+  // Prefer parallel chunk-root verification (Mode A) whenever prefixChunkDigest
+  // is persisted on the sidecar, falling back to legacy prefixSha256 only when
+  // no chunk digest exists yet.
+  if (decodedChunkDigest) {
+    if (avoidJsDelta) {
+      const hasher = await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath,
+        prefixSize,
+        serialized: expectedChunkDigest!,
+        allowRust,
+        rustMinBytes,
+        requireTrailingNewline: true,
+        signal,
+        afterChunk: afterHashUnit,
+      });
+      if (!hasher) {
+        deleteWarmPromptPrefixState(filePath);
+        return { matched: false };
+      }
+      if (tailChunks !== undefined) {
+        if (tailBufferedBytes !== tailBytes) {
+          return { matched: false };
+        }
+        for (const chunk of tailChunks) {
+          hasher.update(chunk);
+        }
+      } else {
+        const tailOk = await readRegularFileRange({
+          filePath,
+          startOffset: prefixSize,
+          endExclusive: snapshotSize,
+          onChunk: (chunk) => hasher.update(chunk),
+          signal,
+          afterChunk: afterHashUnit,
+        });
+        if (!tailOk) {
+          return { matched: false };
+        }
+      }
+      const nextPrefixChunkDigest = hasher.toSerializedDigest();
+      if (!nextPrefixChunkDigest) {
+        return { matched: false };
+      }
+      deleteWarmPromptPrefixState(filePath);
+      return { matched: true, nextPrefixChunkDigest };
+    }
+
+    const useWarmLinearFastPath = Boolean(
+      allowRust &&
+        prefixSize >= rustMinBytes &&
+        expectedSha256 &&
+        warm?.linearMidstate &&
+        warm.prefixSha256 === expectedSha256,
+    );
+    const verified = await verifyIncrementalBasePrefix({
+      filePath,
+      baseSize: prefixSize,
+      expectedSha256: useWarmLinearFastPath ? expectedSha256! : '',
+      linearMidstate: useWarmLinearFastPath ? warm!.linearMidstate : undefined,
+      chunkState: warm?.chunkState,
+      chunkDigest: decodedChunkDigest,
+      allowRust,
+      rustMinBytes,
+      signal,
+      afterChunk: afterHashUnit,
+    });
+    if (!verified) {
+      deleteWarmPromptPrefixState(filePath);
+      return { matched: false };
+    }
+    if (verified.kind === 'legacy') {
+      // Only reachable if Rust transiently failed mid-call on Fast Path 1.
+      if (tailChunks !== undefined) {
+        if (tailBufferedBytes !== tailBytes) {
+          return { matched: false };
+        }
+        for (const chunk of tailChunks) {
+          verified.hash.update(chunk);
+        }
+      } else if (
+        !(await updateHashFromRange(
+          filePath,
+          prefixSize,
+          snapshotSize,
+          verified.hash,
+          signal,
+          afterHashUnit,
+        ))
+      ) {
+        return { matched: false };
+      }
+      return { matched: true, nextPrefixSha256: verified.hash.digest('hex') };
+    }
+    return extendVerifiedPromptDelta({
+      filePath,
+      fileIdentity,
+      prefixSize,
+      snapshotSize,
+      verified,
+      emitChunkDigest: true,
+      tailChunks,
+      tailBufferedBytes,
+      signal,
+      afterHashUnit,
+    });
+  }
+
+  // Legacy prefixSha256-only sidecar: use Rust Mode B (or warm Mode A if
+  // already in memory) to verify AND upgrade to prefixChunkDigest in one pass.
+  if (allowRust && prefixSize >= rustMinBytes && !avoidJsDelta) {
+    const verified = await verifyIncrementalBasePrefix({
+      filePath,
+      baseSize: prefixSize,
+      expectedSha256: expectedSha256!,
+      linearMidstate: warm?.linearMidstate,
+      chunkState: warm?.chunkState,
+      allowRust: true,
+      rustMinBytes,
+      signal,
+      afterChunk: afterHashUnit,
+    });
+    if (!verified) {
+      deleteWarmPromptPrefixState(filePath);
+      return { matched: false };
+    }
+    if (verified.kind === 'midstate' || verified.kind === 'chunk_only') {
+      return extendVerifiedPromptDelta({
+        filePath,
+        fileIdentity,
+        prefixSize,
+        snapshotSize,
+        verified,
+        emitChunkDigest,
+        tailChunks,
+        tailBufferedBytes,
+        signal,
+        afterHashUnit,
+      });
+    }
+    // Transient Rust fallback returned OpenSSL linear hash; if we also need to
+    // emit a chunk digest at >=1 MiB, recompute in one OpenSSL pass below.
+    if (!emitChunkDigest) {
+      if (tailChunks !== undefined) {
+        if (tailBufferedBytes !== tailBytes) {
+          return { matched: false };
+        }
+        for (const chunk of tailChunks) {
+          verified.hash.update(chunk);
+        }
+      } else if (
+        !(await updateHashFromRange(
+          filePath,
+          prefixSize,
+          snapshotSize,
+          verified.hash,
+          signal,
+          afterHashUnit,
+        ))
+      ) {
+        return { matched: false };
+      }
+      return { matched: true, nextPrefixSha256: verified.hash.digest('hex') };
+    }
+  }
+
+  return verifyAndExtendPromptPrefixSha256Js({
+    filePath,
+    prefixSize,
+    snapshotSize,
+    expectedSha256: expectedSha256!,
+    emitChunkDigest,
+    tailChunks,
+    tailBufferedBytes,
+    signal,
+    afterHashUnit,
+  });
+}
+
+export async function seedVerifiedPromptPrefixStateAsync(params: {
+  filePath: string;
+  prefixSize: number;
+  expectedSha256?: string;
+  expectedChunkDigest?: SessionPromptTimeChunkDigest;
+  requireTrailingNewline?: boolean;
+  signal?: AbortSignal;
+}): Promise<
+  | {
+      linearHash?: crypto.Hash;
+      chunkHasher: OpenSslPrefixChunkHasher;
+    }
+  | undefined
+> {
+  const {
+    filePath,
+    prefixSize,
+    expectedSha256,
+    expectedChunkDigest,
+    requireTrailingNewline = false,
+    signal,
+  } = params;
+  signal?.throwIfAborted();
+  if (prefixSize <= 0 || (!expectedChunkDigest && !expectedSha256)) {
+    return undefined;
+  }
+  const allowRust = !isRustPromptTimeScanDisabled();
+  const rustMinBytes = getRustPromptTimeScanMinBytes();
+
+  if (expectedChunkDigest) {
+    const chunkHasher = await verifyAndSeedOpenSslChunkHasherAsync({
+      filePath,
+      prefixSize,
+      serialized: expectedChunkDigest,
+      allowRust,
+      rustMinBytes,
+      requireTrailingNewline,
+      signal,
+    });
+    return chunkHasher ? { chunkHasher } : undefined;
+  }
+
+  if (
+    expectedSha256 &&
+    allowRust &&
+    prefixSize >= rustMinBytes &&
+    shouldEmitPromptChunkDigest(prefixSize)
+  ) {
+    const rustUpgrade = await verifyTranscriptPrefixWithRust(filePath, {
+      prefixSize,
+      expectedSha256,
+      chunkSize: PREFIX_CHUNK_SIZE,
+      requireTrailingNewline,
+      signal,
+    });
+    if (rustUpgrade) {
+      if (!rustUpgrade.matched) {
+        return undefined;
+      }
+      const upgraded = buildVerifiedPrefixFromRustUpgrade(
+        rustUpgrade,
+        prefixSize,
+        expectedSha256,
+      );
+      if (upgraded) {
+        const chunkHasher = await reconstructOpenSslChunkHasherFromDigest(
+          filePath,
+          upgraded.chunkState,
+          signal,
+          requireTrailingNewline,
+        );
+        if (chunkHasher) {
+          return { chunkHasher };
+        }
+      }
+    }
+  }
+
+  if (!expectedSha256 || expectedSha256.length !== 64) {
+    return undefined;
+  }
+  const linearHash = crypto.createHash('sha256');
+  const chunkHasher = OpenSslPrefixChunkHasher.create(PREFIX_CHUNK_SIZE);
+  let bytesHashed = 0;
+  let lastByte = -1;
+  const complete = await readRegularFileRange({
+    filePath,
+    startOffset: 0,
+    endExclusive: prefixSize,
+    onChunk: (buffer) => {
+      if (buffer.length > 0) {
+        linearHash.update(buffer);
+        chunkHasher.update(buffer);
+        bytesHashed += buffer.length;
+        lastByte = buffer[buffer.length - 1]!;
+      }
+    },
+    signal,
+  });
+  if (
+    !complete ||
+    bytesHashed !== prefixSize ||
+    (requireTrailingNewline && lastByte !== 0x0a) ||
+    linearHash.copy().digest('hex') !== expectedSha256
+  ) {
+    return undefined;
+  }
+  return { linearHash, chunkHasher };
+}
+
 export async function verifyAndExtendPromptPrefixSha256(params: {
   filePath: string;
   prefixSize: number;
@@ -1345,7 +2143,10 @@ export function isPromptTimeSidecarEligibleForFastPath(
     fileIdentity.ino !== 0 &&
     snapshotSize > sidecar.snapshotSize &&
     !sidecar.managed &&
-    Boolean(sidecar.prefixSha256 && sidecar.prefixUuidBloom)
+    Boolean(
+      (sidecar.prefixChunkDigest || sidecar.prefixSha256) &&
+        sidecar.prefixUuidBloom,
+    )
   );
 }
 

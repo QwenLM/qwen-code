@@ -141,6 +141,10 @@ const deepSourceRoots = [
     '@qwen-code/serve/',
     pathToFileURL(join(root, 'packages', 'serve', 'src') + '/').href,
   ],
+  [
+    '@qwen-code/settings/',
+    pathToFileURL(join(root, 'packages', 'settings', 'src') + '/').href,
+  ],
 ];
 
 const loaderCode = `

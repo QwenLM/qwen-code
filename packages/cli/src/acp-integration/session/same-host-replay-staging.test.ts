@@ -276,6 +276,21 @@ describe('same-host replay staging and agent helpers', () => {
     expect(status.deletedWorkflowRunIds).toContain('wf_a');
   });
 
+  it('Session.getDeletedWorkflowRunIds wires the recency ordering', async () => {
+    const { Session } = await import('./Session.js');
+    const seqByRunId = new Map<string, number>();
+    let seq = 0;
+    seqByRunId.set('wf_a', ++seq);
+    for (let i = 0; i < 64; i += 1) seqByRunId.set(`wf_b${i}`, ++seq);
+    seqByRunId.set('wf_a', ++seq);
+    const ids = Session.prototype.getDeletedWorkflowRunIds.call({
+      workflowDeletionSeqByRunId: seqByRunId,
+    } as never);
+    expect(ids).toHaveLength(65);
+    expect(ids[ids.length - 1]).toBe('wf_a');
+    expect(ids.slice(-64)).toContain('wf_a');
+  });
+
   it('validates flushOnly flag in parseSessionTranscriptParams', () => {
     const pattern = /^[0-9a-f-]{32,36}$/i;
     const validId = '11111111-2222-4333-8444-555555555555';

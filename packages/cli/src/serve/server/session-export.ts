@@ -4,31 +4,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  SessionService,
-  type ChatRecord,
-  type SessionArchiveState,
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import type {
+  ChatRecord,
+  SessionArchiveState,
 } from '@qwen-code/qwen-code-core';
 import { validateTranscriptRecord } from '@qwen-code/qwen-code-core/transcriptRecords';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
-import {
-  collectSessionData,
-  collectSessionMetadata,
-  createStreamingHtmlExporter,
-  generateExportFilename,
-  iterateJsonChunks,
-  iterateJsonlChunks,
-  iterateMarkdownChunks,
-  normalizeSessionData,
-  SessionMetadataAccumulator,
-  StreamingExportCollector,
-  toHtmlAsync,
-  toJson,
-  toJsonl,
-  toMarkdown,
-  type ExportConfig,
-  type ExportSessionData,
+import type {
+  ExportConfig,
+  ExportSessionData,
 } from '../../ui/utils/export/index.js';
+
+type ExportModule = typeof import('../../ui/utils/export/index.js');
+
+let exportModulePromise: Promise<ExportModule> | undefined;
+function loadExportModule(): Promise<ExportModule> {
+  if (!exportModulePromise) {
+    exportModulePromise = import('../../ui/utils/export/index.js').catch(
+      (err) => {
+        exportModulePromise = undefined;
+        throw err;
+      },
+    );
+  }
+  return exportModulePromise;
+}
 
 // Archived export stays bounded at 256 MiB rather than inheriting the 1 GiB
 // streaming index ceiling, preserving the documented 413 contract.
@@ -67,27 +68,33 @@ interface ExportFormatDefinition {
   iterateChunks?: (data: ExportSessionData) => Iterable<string>;
 }
 
-const EXPORT_FORMATS: Record<SessionExportFormat, ExportFormatDefinition> = {
-  html: {
-    mimeType: 'text/html; charset=utf-8',
-    render: toHtmlAsync,
-  },
-  md: {
-    mimeType: 'text/markdown; charset=utf-8',
-    render: toMarkdown,
-    iterateChunks: iterateMarkdownChunks,
-  },
-  json: {
-    mimeType: 'application/json; charset=utf-8',
-    render: toJson,
-    iterateChunks: iterateJsonChunks,
-  },
-  jsonl: {
-    mimeType: 'application/jsonl; charset=utf-8',
-    render: toJsonl,
-    iterateChunks: iterateJsonlChunks,
-  },
-};
+function getExportFormatDefinition(
+  exp: ExportModule,
+  format: SessionExportFormat,
+): ExportFormatDefinition {
+  const definitions: Record<SessionExportFormat, ExportFormatDefinition> = {
+    html: {
+      mimeType: 'text/html; charset=utf-8',
+      render: exp.toHtmlAsync,
+    },
+    md: {
+      mimeType: 'text/markdown; charset=utf-8',
+      render: exp.toMarkdown,
+      iterateChunks: exp.iterateMarkdownChunks,
+    },
+    json: {
+      mimeType: 'application/json; charset=utf-8',
+      render: exp.toJson,
+      iterateChunks: exp.iterateJsonChunks,
+    },
+    jsonl: {
+      mimeType: 'application/jsonl; charset=utf-8',
+      render: exp.toJsonl,
+      iterateChunks: exp.iterateJsonlChunks,
+    },
+  };
+  return definitions[format];
+}
 
 export interface SessionExportResult {
   format: SessionExportFormat;
@@ -191,6 +198,7 @@ export async function writeSessionExportBody(
 
 async function tryStreamProjectedExport(
   service: SessionService,
+  exp: ExportModule,
   params: {
     sessionId: string;
     format: SessionExportFormat;
@@ -202,16 +210,18 @@ async function tryStreamProjectedExport(
 ): Promise<SessionExportResult | undefined> {
   const { sessionId, format, archiveState, exportConfig, preferStream } =
     params;
-  const formatDefinition = EXPORT_FORMATS[format];
+  const formatDefinition = getExportFormatDefinition(exp, format);
   const maxBytes =
     archiveState === 'archived'
       ? ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES
       : undefined;
 
   if (format === 'html') {
-    let metadataAcc: SessionMetadataAccumulator | undefined;
+    let metadataAcc:
+      | InstanceType<ExportModule['SessionMetadataAccumulator']>
+      | undefined;
     let htmlExporter:
-      | ReturnType<typeof createStreamingHtmlExporter>
+      | ReturnType<ExportModule['createStreamingHtmlExporter']>
       | undefined;
     let sliceStart = Date.now();
 
@@ -220,12 +230,12 @@ async function tryStreamProjectedExport(
       ...(maxBytes !== undefined ? { maxBytes } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
       onHeader: (header) => {
-        metadataAcc = new SessionMetadataAccumulator(
+        metadataAcc = new exp.SessionMetadataAccumulator(
           header.sessionId,
           header.firstTimestamp,
           exportConfig,
         );
-        htmlExporter = createStreamingHtmlExporter();
+        htmlExporter = exp.createStreamingHtmlExporter();
         sliceStart = Date.now();
       },
       onRecord: async (record, index) => {
@@ -268,7 +278,7 @@ async function tryStreamProjectedExport(
       const chunks = await htmlExporter.finishChunks(exportData);
       return {
         format,
-        filename: generateExportFilename(format),
+        filename: exp.generateExportFilename(format),
         mimeType: formatDefinition.mimeType,
         content: '',
         streamChunks: () => chunks,
@@ -276,20 +286,22 @@ async function tryStreamProjectedExport(
     }
     return {
       format,
-      filename: generateExportFilename(format),
+      filename: exp.generateExportFilename(format),
       mimeType: formatDefinition.mimeType,
       content: await htmlExporter.finish(exportData),
     };
   }
 
-  let collector: StreamingExportCollector | undefined;
+  let collector:
+    | InstanceType<ExportModule['StreamingExportCollector']>
+    | undefined;
   let sliceStart = Date.now();
   const outcome = await service.streamSessionForExport(sessionId, {
     archiveState,
     ...(maxBytes !== undefined ? { maxBytes } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     onHeader: (header) => {
-      collector = new StreamingExportCollector(
+      collector = new exp.StreamingExportCollector(
         header.sessionId,
         header.firstTimestamp,
         exportConfig,
@@ -326,7 +338,7 @@ async function tryStreamProjectedExport(
     const iterate = formatDefinition.iterateChunks;
     return {
       format,
-      filename: generateExportFilename(format),
+      filename: exp.generateExportFilename(format),
       mimeType: formatDefinition.mimeType,
       content: '',
       streamChunks: () => iterate(exportData),
@@ -334,7 +346,7 @@ async function tryStreamProjectedExport(
   }
   return {
     format,
-    filename: generateExportFilename(format),
+    filename: exp.generateExportFilename(format),
     mimeType: formatDefinition.mimeType,
     content: await formatDefinition.render(exportData, []),
   };
@@ -360,11 +372,12 @@ export async function exportSessionTranscript(params: {
       ? { worktreeRoot: params.worktreeRoot }
       : {}),
   });
+  const exp = await loadExportModule();
   const exportConfig = params.config ?? {};
   const archiveState: SessionArchiveState = params.archiveState ?? 'active';
   const preferStream = params.preferStream === true;
 
-  const streamed = await tryStreamProjectedExport(service, {
+  const streamed = await tryStreamProjectedExport(service, exp, {
     sessionId,
     format,
     archiveState,
@@ -386,7 +399,7 @@ export async function exportSessionTranscript(params: {
     throw new SessionNotFoundError(sessionId);
   }
 
-  const formatDefinition = EXPORT_FORMATS[format];
+  const formatDefinition = getExportFormatDefinition(exp, format);
   // HTML projects directly from `sessionData.conversation.messages` and only
   // reads `startTime` and `metadata`, so skip full HistoryReplayer replay +
   // normalization on that path.
@@ -396,13 +409,13 @@ export async function exportSessionTranscript(params: {
           sessionId: sessionData.conversation.sessionId,
           startTime: sessionData.conversation.startTime,
           messages: [],
-          metadata: await collectSessionMetadata(
+          metadata: await exp.collectSessionMetadata(
             sessionData.conversation,
             exportConfig,
           ),
         }
-      : normalizeSessionData(
-          await collectSessionData(sessionData.conversation, exportConfig),
+      : exp.normalizeSessionData(
+          await exp.collectSessionData(sessionData.conversation, exportConfig),
           sessionData.conversation.messages,
           exportConfig,
         );
@@ -410,7 +423,7 @@ export async function exportSessionTranscript(params: {
     const iterate = formatDefinition.iterateChunks;
     return {
       format,
-      filename: generateExportFilename(format),
+      filename: exp.generateExportFilename(format),
       mimeType: formatDefinition.mimeType,
       content: '',
       streamChunks: () => iterate(exportData),
@@ -418,7 +431,7 @@ export async function exportSessionTranscript(params: {
   }
   return {
     format,
-    filename: generateExportFilename(format),
+    filename: exp.generateExportFilename(format),
     mimeType: formatDefinition.mimeType,
     content: await formatDefinition.render(
       exportData,

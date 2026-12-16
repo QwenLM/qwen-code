@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -21,7 +21,9 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   const home = rail.locator('[data-web-shell-home-trigger]');
   await expect(home.locator('svg')).toHaveCSS('width', '17px');
   await expect(page.locator(homeColumn)).toBeVisible();
-  expect((await page.locator(homeColumn).boundingBox())!.width).toBe(300);
+  await expect
+    .poll(async () => (await page.locator(homeColumn).boundingBox())?.width)
+    .toBe(300);
   expect((await rail.boundingBox())!.width).toBe(56);
   await expect(
     page.locator(homeColumn).getByText('v0.0.0-e2e', { exact: true }),
@@ -83,6 +85,9 @@ test('click opens Home and functional pages while collapse retains the draft @sm
     'Plugins',
   );
   await expect(
+    page.getByTestId('inline-panel').getByRole('tab', { name: 'Extensions' }),
+  ).toBeFocused();
+  await expect(
     page.getByTestId('inline-panel').getByRole('button', {
       name: 'Back to conversation',
       exact: true,
@@ -107,6 +112,11 @@ test('click opens Home and functional pages while collapse retains the draft @sm
     'aria-label',
     'Settings',
   );
+  await expect(
+    page
+      .getByTestId('inline-panel')
+      .getByRole('navigation', { name: 'Settings' }),
+  ).toBeVisible();
   // Opening Settings must not have rewritten the persisted collapse, so this
   // toggles it off; the column stays hidden because a page is open.
   await page.keyboard.press('ControlOrMeta+b');
@@ -509,10 +519,18 @@ test('local management commands keep Home visible and selected', async ({
   await page.route('**/workspaces/*/runtime/mcp', (route) =>
     route.fulfill({ json: scenario.mcp }),
   );
-  for (const command of ['mcp', 'skills', 'agents', 'extensions']) {
+  for (const [command, name] of [
+    ['mcp', 'MCP Servers'],
+    ['skills', 'Skills'],
+    ['agents', 'Agents'],
+    ['extensions', 'Manage Extensions'],
+  ]) {
     await page.goto('/?language=en-US');
     await submitLocalCommand(page, `/${command}`);
     await expect(page.getByTestId('inline-panel')).toBeVisible();
+    await expect(
+      page.getByTestId('inline-panel').getByRole('heading', { level: 1, name }),
+    ).toBeVisible();
     await expect(page.locator(homeColumn)).toBeVisible();
     await expect(
       page

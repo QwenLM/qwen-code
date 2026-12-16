@@ -1089,7 +1089,12 @@ describe('package scripts', () => {
     );
 
     // A post-merge run is the only witness of a regression on main, so
-    // consecutive merges must not cancel each other.
+    // consecutive merges must not cancel each other — neither in-progress nor
+    // while queued (GitHub keeps only one pending run per concurrency group
+    // regardless of cancel-in-progress).
+    expect(workflow.concurrency.group).toBe(
+      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+    );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
     );
@@ -1623,6 +1628,7 @@ describe('package scripts', () => {
               // In CI this suite runs inside the side lane, whose own log
               // ci.yml names here: never write to it.
               SIDE_LANE_LOG: sideLog,
+              GITHUB_STEP_SUMMARY: '',
               // ci.yml sets it on every shard but the first, this suite's
               // own run included: the passing case needs it unset.
               QWEN_CI_SKIP_STANDALONE_RUNTIMES: skipStandalone,
@@ -1656,12 +1662,11 @@ describe('package scripts', () => {
               : [],
           };
         };
-        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
-        const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
-        const standalone =
-          'npm run test:standalone:runtimes:ci heap= workers=4/6';
-        const scriptsUnit =
-          'npm run test:scripts:unit -- --retry=2 heap= workers=2/3';
+        const ehpaDisable = '--disable-warning=UNDICI-EHPA';
+        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} ${ehpaDisable} workers=4/6`;
+        const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} ${ehpaDisable} workers=2/3`;
+        const standalone = `npm run test:standalone:runtimes:ci heap=${ehpaDisable} workers=4/6`;
+        const scriptsUnit = `npm run test:scripts:unit -- --retry=2 heap=${ehpaDisable} workers=2/3`;
 
         // The two lanes run at once, so only the side lane's order is fixed.
         const passing = run('passing');
@@ -1975,7 +1980,7 @@ describe('package scripts', () => {
     );
     chmodSync(path.join(bin, 'npm'), 0o755);
     const heap = heapCap(readPackageJson().scripts['test:ci:workspaces']);
-    const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
+    const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} --disable-warning=UNDICI-EHPA workers=2/3`;
     const rpcReport = (workspace, version = '0.27.2') =>
       [
         `> ${workspace}@${version} test:ci`,
@@ -2020,6 +2025,7 @@ describe('package scripts', () => {
           VITEST_MAX_FORKS: '4',
           VITEST_MAX_THREADS: '6',
           SIDE_LANE_LOG: '',
+          GITHUB_STEP_SUMMARY: '',
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
           STUB_CALLS: calls,
           STUB_WORKSPACES: JSON.stringify(allWorkspaces),
@@ -2051,6 +2057,34 @@ describe('package scripts', () => {
       dispose: () => rmSync(dir, { recursive: true, force: true }),
     };
   }
+
+  it.runIf(process.platform === 'linux')(
+    'summarizes workspace durations without changing a failed batch result',
+    () => {
+      const harness = laneRetryHarness();
+      const dir = mkdtempSync(path.join(tmpdir(), 'unit-times-'));
+      try {
+        const summary = path.join(dir, 'summary.md');
+        const result = harness.run('timings', {
+          report: [
+            '> @qwen-code/acp-bridge@0.29.10 test:ci',
+            '   Duration  12.34s (transform 1s, tests 45s)',
+            '> @qwen-code/web-shell@0.29.10 test:ci',
+            '   Duration  915ms (tests 400ms)',
+          ].join('\n'),
+          reportRc: '7',
+          extraEnv: { GITHUB_STEP_SUMMARY: summary },
+        });
+        expect(result.rc).toBe('7');
+        const table = readFileSync(summary, 'utf8');
+        expect(table).toContain('| `@qwen-code/acp-bridge` | 12.34s |');
+        expect(table).toContain('| `@qwen-code/web-shell` | 915ms |');
+      } finally {
+        harness.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.runIf(process.platform === 'linux')(
     'retries a workspace whose only failure is the RPC timeout',
@@ -2091,10 +2125,12 @@ describe('package scripts', () => {
         expect([...retried.calls].sort()).toEqual(
           [
             ...passing.calls,
-            sideWorkspaces.replace(
-              '--workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk',
-              '--workspace=@qwen-code/web-shell',
-            ),
+            sideWorkspaces
+              .replace(
+                '--workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk',
+                '--workspace=@qwen-code/web-shell',
+              )
+              .replace('workers=2/3', 'workers=1/1'),
           ].sort(),
         );
 
@@ -2107,6 +2143,14 @@ describe('package scripts', () => {
         expect(mainRetried.stdout).toContain(
           'Every test passed but Vitest reported the worker RPC timeout',
         );
+
+        expect(
+          mainRetried.calls.find((call) =>
+            call.startsWith(
+              'npm run test:ci --workspace=@qwen-code/qwen-code-core ',
+            ),
+          ),
+        ).toContain('workers=2/3');
 
         // An operator can make the first failure stand without a PR.
         const retryOff = run('rpc-retry-off', {
@@ -2553,15 +2597,14 @@ describe('package scripts', () => {
   );
 
   it.runIf(process.platform === 'linux')(
-    'runs the workspace retry loop for every configured round',
+    'retries only while the latest suite report proves an RPC timeout',
     () => {
       const harness = laneRetryHarness();
       try {
         const { run, rpcReport } = harness;
         // RPC_RETRY is a count: with 2, the affected workspace is attempted
         // three times (the batch plus two re-runs) and a stall that outlives
-        // them still fails, which is the only shape that reaches the loop's
-        // second round and its status reset.
+        // them still fails.
         const twoRounds = run('workspace-two-rounds', {
           report: rpcReport('@qwen-code/web-shell'),
           reportOnce: false,
@@ -2573,6 +2616,22 @@ describe('package scripts', () => {
             call.includes('--workspace=@qwen-code/web-shell'),
           ).length,
         ).toBe(3);
+
+        for (const [name, match] of [
+          ['workspace-error', '--workspace=@qwen-code/web-shell'],
+          ['scripts-error', 'test:scripts:unit'],
+        ]) {
+          const failure = run(name, {
+            report: rpcReport('@qwen-code/web-shell'),
+            reportMatch: match,
+            fail: match,
+            rpcRetry: '2',
+          });
+          expect(failure.rc, failure.stdout).toBe('7');
+          expect(
+            failure.calls.filter((call) => call.includes(match)),
+          ).toHaveLength(2);
+        }
       } finally {
         harness.dispose();
       }
@@ -2606,6 +2665,14 @@ describe('package scripts', () => {
   it('bounds the CI unit step so a hang fails instead of stalling', () => {
     // #10490's run 3 was cancelled at ~60 minutes, leaving behind
     // orphaned test processes; a stall reads as a timeout, not a failure.
+    // The cap is 55, not the earlier 45: the coverage-bearing post-merge main
+    // lane measured 41.1min honest on the two-leg lane of that date, so 45 left
+    // under four minutes of headroom and contended push runs timed out with
+    // zero assertion failures.
+    // Coverage is not the only route there — a pull_request run with coverage
+    // off timed out at 45 too, its CLI leg alone at 34.8min. Both events need
+    // the headroom; the measurements are in docs/developers/development/
+    // ci-variables.md.
     const job = getWorkflowJob(
       readWorkflow('.github/workflows/ci.yml'),
       'test',
@@ -3083,8 +3150,11 @@ describe('package scripts', () => {
 
     for (const jobName of ['integration_none', 'integration_docker']) {
       const integrationJob = getWorkflowJob(workflow, jobName);
+      expect(integrationJob).toContain('- *download_release_build');
+      expect(integrationJob).toContain('- *unpack_release_build');
       const buildStep = getWorkflowStep(integrationJob, 'Build Bundle');
-      expect(buildStep).toContain('npm run build && npm run bundle');
+      expect(buildStep).toContain('npm run bundle');
+      expect(buildStep).not.toContain('npm run build');
     }
 
     const publishJob = getWorkflowJob(workflow, 'publish');

@@ -110,6 +110,13 @@ export interface InProcessSpawnConfig {
     baseUrl?: string;
   };
   /**
+   * Per-agent MCP server definitions from the agent definition's frontmatter.
+   * Merged over the parent session's MCP servers (agent entries shadow
+   * session entries on key collision) and discovered into the agent's
+   * isolated ToolRegistry before the agent starts.
+   */
+  mcpServers?: Record<string, unknown>;
+  /**
    * Optional chat history from the parent session. When provided, this
    * history is prepended to the agent's chat so it has conversational
    * context from the session that spawned it.

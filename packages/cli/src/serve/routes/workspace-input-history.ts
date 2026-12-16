@@ -14,10 +14,12 @@ import {
 } from '../workspace-route-runtime.js';
 import {
   appendWorkspaceInputHistory,
+  deleteWorkspaceInputHistoryEntry,
   isWorkspaceInputHistoryKind,
   MAX_WORKSPACE_INPUT_HISTORY_ENTRIES,
   MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS,
   readWorkspaceInputHistory,
+  setWorkspaceInputHistoryPinned,
   type WorkspaceInputHistoryKind,
 } from '../workspace-input-history.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
@@ -47,15 +49,18 @@ function parseHistoryKindQuery(
   return raw;
 }
 
-function parseHistoryLimitQuery(req: Request, res: Response): number | null {
+function parseHistoryLimitQuery(
+  req: Request,
+  res: Response,
+): { ok: true; limit: number | undefined } | { ok: false } {
   const raw = req.query['limit'];
-  if (raw === undefined) return MAX_WORKSPACE_INPUT_HISTORY_ENTRIES;
+  if (raw === undefined) return { ok: true, limit: undefined };
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
     res.status(400).json({
       error: `\`limit\` must be an integer between 1 and ${MAX_WORKSPACE_INPUT_HISTORY_ENTRIES}`,
       code: 'invalid_limit',
     });
-    return null;
+    return { ok: false };
   }
   const parsed = Number.parseInt(raw, 10);
   if (parsed < 1 || parsed > MAX_WORKSPACE_INPUT_HISTORY_ENTRIES) {
@@ -63,27 +68,19 @@ function parseHistoryLimitQuery(req: Request, res: Response): number | null {
       error: `\`limit\` must be an integer between 1 and ${MAX_WORKSPACE_INPUT_HISTORY_ENTRIES}`,
       code: 'invalid_limit',
     });
-    return null;
+    return { ok: false };
   }
-  return parsed;
+  return { ok: true, limit: parsed };
 }
 
 function formatEtag(revision: string): string {
   return `"v1:${revision}"`;
 }
 
-function parsePostPayload(
+function parseEntryField(
   body: Record<string, unknown>,
   res: Response,
-): { kind: WorkspaceInputHistoryKind; entry: string } | null {
-  const kind = body['kind'];
-  if (!isWorkspaceInputHistoryKind(kind)) {
-    res.status(400).json({
-      error: '`kind` must be "prompt" or "shell"',
-      code: 'invalid_input_history_kind',
-    });
-    return null;
-  }
+): string | null {
   const rawEntry = body['entry'];
   if (typeof rawEntry !== 'string') {
     res.status(400).json({
@@ -103,7 +100,86 @@ function parsePostPayload(
     });
     return null;
   }
-  return { kind, entry: trimmed };
+  return trimmed;
+}
+
+function parsePostPayload(
+  body: Record<string, unknown>,
+  res: Response,
+): {
+  kind: WorkspaceInputHistoryKind;
+  entry: string;
+  recordUsage: boolean;
+} | null {
+  const kind = body['kind'];
+  if (!isWorkspaceInputHistoryKind(kind)) {
+    res.status(400).json({
+      error: '`kind` must be "prompt" or "shell"',
+      code: 'invalid_input_history_kind',
+    });
+    return null;
+  }
+  const entry = parseEntryField(body, res);
+  if (entry === null) return null;
+  const rawRecordUsage = body['recordUsage'];
+  if (rawRecordUsage !== undefined && typeof rawRecordUsage !== 'boolean') {
+    res.status(400).json({
+      error: '`recordUsage` must be a boolean',
+      code: 'invalid_record_usage',
+    });
+    return null;
+  }
+  return { kind, entry, recordUsage: rawRecordUsage ?? true };
+}
+
+function parsePromptManagementKind(
+  body: Record<string, unknown>,
+  res: Response,
+): boolean {
+  const kind = body['kind'];
+  if (!isWorkspaceInputHistoryKind(kind)) {
+    res.status(400).json({
+      error: '`kind` must be "prompt" or "shell"',
+      code: 'invalid_input_history_kind',
+    });
+    return false;
+  }
+  if (kind !== 'prompt') {
+    res.status(400).json({
+      error: 'Only "prompt" input history supports pin and delete management',
+      code: 'unsupported_input_history_kind',
+    });
+    return false;
+  }
+  return true;
+}
+
+function parsePatchPayload(
+  body: Record<string, unknown>,
+  res: Response,
+): { entry: string; pinned: boolean } | null {
+  if (!parsePromptManagementKind(body, res)) return null;
+  const entry = parseEntryField(body, res);
+  if (entry === null) return null;
+  const pinned = body['pinned'];
+  if (typeof pinned !== 'boolean') {
+    res.status(400).json({
+      error: '`pinned` must be a boolean',
+      code: 'invalid_pinned',
+    });
+    return null;
+  }
+  return { entry, pinned };
+}
+
+function parseDeletePayload(
+  body: Record<string, unknown>,
+  res: Response,
+): { entry: string } | null {
+  if (!parsePromptManagementKind(body, res)) return null;
+  const entry = parseEntryField(body, res);
+  if (entry === null) return null;
+  return { entry };
 }
 
 async function handleGetInputHistory(
@@ -115,14 +191,14 @@ async function handleGetInputHistory(
 ): Promise<void> {
   const kind = parseHistoryKindQuery(req, res);
   if (kind === null) return;
-  const limit = parseHistoryLimitQuery(req, res);
-  if (limit === null) return;
+  const limitQuery = parseHistoryLimitQuery(req, res);
+  if (!limitQuery.ok) return;
   try {
     assertGenerationOpen();
     const snapshot = await readWorkspaceInputHistory(
       workspaceCwd,
       kind,
-      limit,
+      limitQuery.limit,
       req.header('if-none-match') !== undefined,
     );
     assertGenerationOpen();
@@ -164,6 +240,9 @@ async function handlePostInputHistory(
       workspaceCwd,
       parsed.kind,
       parsed.entry,
+      Date.now(),
+      'client',
+      parsed.recordUsage,
     );
     assertGenerationOpen();
     if (!snapshot) {
@@ -190,23 +269,103 @@ async function handlePostInputHistory(
   }
 }
 
+async function handlePatchInputHistory(
+  req: Request,
+  res: Response,
+  workspaceCwd: string,
+  safeBody: (req: Request) => Record<string, unknown>,
+  assertGenerationOpen: () => void,
+  routeLabel: string,
+): Promise<void> {
+  const parsed = parsePatchPayload(safeBody(req), res);
+  if (parsed === null) return;
+  try {
+    assertGenerationOpen();
+    const snapshot = await setWorkspaceInputHistoryPinned(
+      workspaceCwd,
+      parsed.entry,
+      parsed.pinned,
+    );
+    assertGenerationOpen();
+    if (!snapshot) {
+      res.status(400).json({
+        error: `\`entry\` must be a non-empty string of at most ${MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS} characters`,
+        code: 'invalid_entry',
+      });
+      return;
+    }
+    res.setHeader('ETag', formatEtag(snapshot.revision));
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json(snapshot);
+  } catch (err) {
+    if (sendGenerationClosedError(res, err)) return;
+    writeStderrLine(
+      `qwen serve: ${routeLabel} error: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    res.status(500).json({
+      error: 'Failed to update workspace input history',
+      code: 'internal_error',
+    });
+  }
+}
+
+async function handleDeleteInputHistory(
+  req: Request,
+  res: Response,
+  workspaceCwd: string,
+  safeBody: (req: Request) => Record<string, unknown>,
+  assertGenerationOpen: () => void,
+  routeLabel: string,
+): Promise<void> {
+  const parsed = parseDeletePayload(safeBody(req), res);
+  if (parsed === null) return;
+  try {
+    assertGenerationOpen();
+    const snapshot = await deleteWorkspaceInputHistoryEntry(
+      workspaceCwd,
+      parsed.entry,
+    );
+    assertGenerationOpen();
+    if (!snapshot) {
+      res.status(400).json({
+        error: `\`entry\` must be a non-empty string of at most ${MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS} characters`,
+        code: 'invalid_entry',
+      });
+      return;
+    }
+    res.setHeader('ETag', formatEtag(snapshot.revision));
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json(snapshot);
+  } catch (err) {
+    if (sendGenerationClosedError(res, err)) return;
+    writeStderrLine(
+      `qwen serve: ${routeLabel} error: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    res.status(500).json({
+      error: 'Failed to delete workspace input history entry',
+      code: 'internal_error',
+    });
+  }
+}
+
 export function registerWorkspaceInputHistoryRoutes(
   app: Application,
   deps: WorkspaceInputHistoryRouteDeps,
 ): void {
   const { mutate, safeBody, boundWorkspace } = deps;
 
-  app.get('/workspace/input-history', async (req: Request, res: Response) => {
+  const runPrimary = async (
+    res: Response,
+    handler: (assertGenerationOpen: () => void) => Promise<void>,
+  ): Promise<void> => {
     const fn = () => {
       const assertGenerationOpen =
         deps.captureGenerationAssertion?.() ?? (() => {});
-      return handleGetInputHistory(
-        req,
-        res,
-        boundWorkspace,
-        assertGenerationOpen,
-        'GET /workspace/input-history',
-      );
+      return handler(assertGenerationOpen);
     };
     try {
       const primaryRuntime = deps.workspaceRegistry?.primary;
@@ -218,61 +377,111 @@ export function registerWorkspaceInputHistoryRoutes(
     } catch (err) {
       if (!sendGenerationClosedError(res, err)) throw err;
     }
+  };
+
+  app.get('/workspace/input-history', async (req: Request, res: Response) => {
+    await runPrimary(res, (assertGenerationOpen) =>
+      handleGetInputHistory(
+        req,
+        res,
+        boundWorkspace,
+        assertGenerationOpen,
+        'GET /workspace/input-history',
+      ),
+    );
   });
 
   app.post(
     '/workspace/input-history',
     mutate(),
     async (req: Request, res: Response) => {
-      const fn = () => {
-        const assertGenerationOpen =
-          deps.captureGenerationAssertion?.() ?? (() => {});
-        return handlePostInputHistory(
+      await runPrimary(res, (assertGenerationOpen) =>
+        handlePostInputHistory(
           req,
           res,
           boundWorkspace,
           safeBody,
           assertGenerationOpen,
           'POST /workspace/input-history',
-        );
-      };
-      try {
-        const primaryRuntime = deps.workspaceRegistry?.primary;
-        if (primaryRuntime) {
-          await runWithWorkspaceRuntimeStorage(primaryRuntime, fn);
-        } else {
-          await fn();
-        }
-      } catch (err) {
-        if (!sendGenerationClosedError(res, err)) throw err;
-      }
+        ),
+      );
+    },
+  );
+
+  app.patch(
+    '/workspace/input-history',
+    mutate(),
+    async (req: Request, res: Response) => {
+      await runPrimary(res, (assertGenerationOpen) =>
+        handlePatchInputHistory(
+          req,
+          res,
+          boundWorkspace,
+          safeBody,
+          assertGenerationOpen,
+          'PATCH /workspace/input-history',
+        ),
+      );
+    },
+  );
+
+  app.delete(
+    '/workspace/input-history',
+    mutate(),
+    async (req: Request, res: Response) => {
+      await runPrimary(res, (assertGenerationOpen) =>
+        handleDeleteInputHistory(
+          req,
+          res,
+          boundWorkspace,
+          safeBody,
+          assertGenerationOpen,
+          'DELETE /workspace/input-history',
+        ),
+      );
     },
   );
 
   if (deps.workspaceRegistry) {
     const workspaceRegistry = deps.workspaceRegistry;
 
+    const runSelectedWorkspace = async (
+      req: Request,
+      res: Response,
+      handler: (
+        workspaceCwd: string,
+        assertGenerationOpen: () => void,
+      ) => Promise<void>,
+    ): Promise<void> => {
+      const runtime = resolveWorkspaceRuntimeFromParam(
+        workspaceRegistry,
+        req,
+        res,
+      );
+      if (!runtime) return;
+      if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+      const assertGenerationOpen = () => {
+        runtime.generationGuard?.assertOpen();
+      };
+      await runWithWorkspaceRuntimeStorage(runtime, () =>
+        handler(runtime.workspaceCwd, assertGenerationOpen),
+      );
+    };
+
     app.get(
       '/workspaces/:workspace/input-history',
       async (req: Request, res: Response) => {
-        const runtime = resolveWorkspaceRuntimeFromParam(
-          workspaceRegistry,
+        await runSelectedWorkspace(
           req,
           res,
-        );
-        if (!runtime) return;
-        if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-        const assertGenerationOpen = () => {
-          runtime.generationGuard?.assertOpen();
-        };
-        await runWithWorkspaceRuntimeStorage(runtime, () =>
-          handleGetInputHistory(
-            req,
-            res,
-            runtime.workspaceCwd,
-            assertGenerationOpen,
-            'GET /workspaces/:workspace/input-history',
-          ),
+          (workspaceCwd, assertGenerationOpen) =>
+            handleGetInputHistory(
+              req,
+              res,
+              workspaceCwd,
+              assertGenerationOpen,
+              'GET /workspaces/:workspace/input-history',
+            ),
         );
       },
     );
@@ -281,25 +490,58 @@ export function registerWorkspaceInputHistoryRoutes(
       '/workspaces/:workspace/input-history',
       mutate(),
       async (req: Request, res: Response) => {
-        const runtime = resolveWorkspaceRuntimeFromParam(
-          workspaceRegistry,
+        await runSelectedWorkspace(
           req,
           res,
+          (workspaceCwd, assertGenerationOpen) =>
+            handlePostInputHistory(
+              req,
+              res,
+              workspaceCwd,
+              safeBody,
+              assertGenerationOpen,
+              'POST /workspaces/:workspace/input-history',
+            ),
         );
-        if (!runtime) return;
-        if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-        const assertGenerationOpen = () => {
-          runtime.generationGuard?.assertOpen();
-        };
-        await runWithWorkspaceRuntimeStorage(runtime, () =>
-          handlePostInputHistory(
-            req,
-            res,
-            runtime.workspaceCwd,
-            safeBody,
-            assertGenerationOpen,
-            'POST /workspaces/:workspace/input-history',
-          ),
+      },
+    );
+
+    app.patch(
+      '/workspaces/:workspace/input-history',
+      mutate(),
+      async (req: Request, res: Response) => {
+        await runSelectedWorkspace(
+          req,
+          res,
+          (workspaceCwd, assertGenerationOpen) =>
+            handlePatchInputHistory(
+              req,
+              res,
+              workspaceCwd,
+              safeBody,
+              assertGenerationOpen,
+              'PATCH /workspaces/:workspace/input-history',
+            ),
+        );
+      },
+    );
+
+    app.delete(
+      '/workspaces/:workspace/input-history',
+      mutate(),
+      async (req: Request, res: Response) => {
+        await runSelectedWorkspace(
+          req,
+          res,
+          (workspaceCwd, assertGenerationOpen) =>
+            handleDeleteInputHistory(
+              req,
+              res,
+              workspaceCwd,
+              safeBody,
+              assertGenerationOpen,
+              'DELETE /workspaces/:workspace/input-history',
+            ),
         );
       },
     );

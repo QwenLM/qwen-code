@@ -6,15 +6,15 @@
 
 ## 问题
 
-右侧任务面板可以显示 `create_sub_session` 启动的运行中子会话，却没有可见的停止控件。Escape 作用于持有键盘焦点的会话，因此无法可靠取消显示在父对话旁的子会话；触屏用户则没有等价按键。
+右侧任务面板可以显示 `create_sub_session` 启动的运行中子会话，却没有可见的停止控件。页面级 Escape 处理器只取消父会话，因此 Escape 无法可靠停止显示在父对话旁的子会话；触屏用户则没有等价按键。
 
 ## 当前状态
 
-- `useSubSessionTasks` 已经接收实时 `DaemonSessionSubSessionTaskStatus` 快照，包含 `running`、终态和 `waitingForInput`。
+- `useEnvironmentSubSessions` 暴露当前 `DaemonSessionSubSessionTaskStatus` 快照，包含 `running`、终态和 `waitingForInput`。
 - 右侧 `session` 标签页已经保存目标 session id，并通过独立 provider 挂载 `SessionPanel` 及其 transcript。
 - `DaemonClient.cancel(sessionId)` 已调用 `POST /session/:id/cancel`。现有路由取消该会话，但不删除会话。
 - App 层的 `sessionActions.cancel()` 属于父会话，不能复用于子会话。
-- 面板是只读的。既有 `/send --session-id` 和 `create_sub_session` 可以向同一子会话发送后续任务，无需在面板中新增 composer。
+- 面板是只读的。既有 `/send --session-id` 和 `create_sub_session` 可以向同一子会话发送后续任务，无需在面板中新增 composer。其状态行通常会显示 Esc 取消提示，因此只读面板需要隐藏该提示，页面级 Escape 仍继续作用于父会话。
 
 ## 目标与非目标
 
@@ -33,11 +33,13 @@
 
 ## 设计
 
-`App.tsx` 通过 `artifactPanelSharedProps` 将现有 `subSessionTasks` 快照传给面板。`ArtifactPanel.tsx` 按 `sessionId` 匹配当前 `session` 标签页，而不是按完成通知的 task id 匹配，因为同一子会话可以具有多个后续任务 id。
+`App.tsx` 通过 `artifactPanelSharedProps` 传递 `subSessions.currentTasks`。`ArtifactPanel.tsx` 使用 `useSubSessionStop` 只按 `sessionId` 匹配本地 `session` 标签页（`kind === 'session'` 且没有 `remote` 目标），而不是按完成通知的 task id 匹配，因为同一子会话可以具有多个后续任务 id。带 `daemonLink` 的任务会被跳过，因为其 `sessionId` 属于所链接的 daemon，而不属于当前页面 client。
 
 当匹配任务的 `status === 'running'` 时，头部显示使用既有 `tasks.action.stop` 文案的共享 `Button`。等待权限或问题不会隐藏按钮，因为任务仍在运行。
 
-点击 Stop 后捕获当前标签页的 `sessionId`，并等待 `workspace.client.cancel(sessionId)`。处理器不调用父会话的 `sessionActions.cancel()`，也不关闭标签页。按 session 记录的 pending 状态只禁用该子会话的按钮。切换标签页不会取消另一个子会话，也不会把 pending 禁用状态泄漏给它。失败通过既有 `onError` 和 `tasks.cancelFailed` 报告，保留 transcript 并允许重试。
+点击 Stop 后捕获当前标签页的 `sessionId`，并等待 `workspace.client.cancel(sessionId)`。处理器不调用父会话的 `sessionActions.cancel()`，也不关闭标签页。按 session 记录的 pending 集合同步驱动重复请求守卫与按钮的 disabled 状态，因此取消一个子会话不会重新启用另一个仍在等待的子会话，切换标签页也不会泄漏 pending 状态。失败通过既有 `onError` 和 `tasks.cancelFailed` 报告，保留 transcript 并允许重试。
+
+`ChatPane` 向 `StreamingStatus` 传入 `cancelHint={!readOnly}`，因此只读子会话面板即使存在活动 prompt 也不显示 `esc to cancel` 提示；父 composer 的提示和两次 Escape 取消行为保持不变。
 
 取消后，`sub_session_task_changed` 与既有慢轮询刷新快照。终态或缺失的运行任务会移除按钮，客户端不虚构本地终态。
 
@@ -57,14 +59,15 @@
 
 ## 验证
 
-- 组件回归：只取消目标、兄弟独立、`waitingForInput`、防重复点击、终态与缺失快照、请求中切换标签页、失败报告、可重试及 transcript 保留。
+- 组件回归：只取消目标、兄弟独立、两个结算次序下的按 session pending 隔离、`waitingForInput`、防重复点击、终态与缺失快照、remote 与 linked daemon 排除、携带相同 `sessionId` 的非 session 标签页、失败报告、可重试、transcript 保留，以及只读面板隐藏 Escape 提示。
 - App 接线：真实 `subSessions` 快照传到右侧面板，chip 打开 `session:<child-id>`，且不调用父会话取消。
 - 既有 `ArtifactPanel` 覆盖保持通过。终版运行 TypeScript、生产构建和 Web Shell 聚焦检查。
 - 手工浏览器计划在 `.qwen/e2e-tests/2026-12-01-web-shell-sub-session-stop.md`，使用两个子会话验证只停止选中的目标。
 
 ## 验收标准
 
-- 运行中的子会话显示头部 Stop；终态或未知子会话不显示。
+- 本地运行中的子会话显示头部 Stop；终态、未知、remote 或 linked daemon 子会话不显示。
+- 只读子会话面板不显示属于父会话的 Esc 取消提示。
 - Stop 仅通过现有 client 请求 `POST /session/<displayed-child>/cancel`。
 - 父会话和兄弟子会话不收到 cancel 调用。
 - 成功或失败后子会话标签页和 transcript 均保留，既有后续任务路径仍可指向同一会话。

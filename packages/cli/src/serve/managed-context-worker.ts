@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isContainedRelative } from '../utils/path-containment.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { preflightManagedExtensionPackage } from './managed-extension-preflight.js';
 import { managedExtensionEnvironment } from './managed-extension-environment.js';
 import { isCsiFilesCapability } from './managed-csi-file-profile.js';

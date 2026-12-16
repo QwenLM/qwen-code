@@ -2104,6 +2104,14 @@ describe('DaemonWorkspaceProvider', () => {
 
     expect(result).toEqual(report);
     expect(sdkMocks.daemonStatus).toHaveBeenCalledWith('full');
+
+    sdkMocks.daemonStatus.mockResolvedValueOnce(report);
+    await act(async () => {
+      await actions!.loadDaemonStatus('summary', { includeMetrics: false });
+    });
+    expect(sdkMocks.daemonStatus).toHaveBeenCalledWith('summary', {
+      includeMetrics: false,
+    });
   });
 
   it('publishes the same workspace context instance to neutral useOptionalWorkspaceRuntime consumers', async () => {

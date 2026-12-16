@@ -5,6 +5,7 @@
  */
 
 import type { AddressInfo } from 'node:net';
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import express from 'express';
 import request from 'supertest';
@@ -154,6 +155,7 @@ describe('POST /daemon-link/sub-sessions/resolve', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body).toEqual({
       protocolVersion: 1,
+      supportsSessionFollowUp: true,
       workspaceId: 'id-b',
       workspaceCwd: '/srv/b',
       workspaceGeneration: 'gen-id-b',
@@ -284,7 +286,11 @@ describe('POST /daemon-link/sub-sessions/resolve', () => {
 describe('POST /daemon-link/sub-sessions', () => {
   it.each([
     ['a missing field', { prompt: undefined }],
-    ['a destination session, even null', { sessionId: null }],
+    ['a null session', { sessionId: null }],
+    ['an invalid session', { sessionId: '../other' }],
+    ['a follow-up with a model', { sessionId: randomUUID(), model: 'other' }],
+    ['a follow-up with a name', { sessionId: randomUUID(), name: 'other' }],
+    ['a claim to be a person', { sessionId: randomUUID(), byPerson: true }],
     ['an inherited key', { constructor: 'x' }],
     ['a caller id with a separator', { callerSessionId: 'a:b' }],
     ['an unknown approval mode', { approvalMode: 'anything' }],
@@ -316,6 +322,36 @@ describe('POST /daemon-link/sub-sessions', () => {
     expect(res.status).toBe(403);
     expect(res.body.code).toBe('workspace_not_allowed');
     expect(launchForRemoteCaller).not.toHaveBeenCalled();
+  });
+
+  it('forwards the destination separately from the grant-scoped parent', async () => {
+    const sessionId = randomUUID();
+    const taskId = `${sessionId}:${randomUUID()}`;
+    const { launch, launchForRemoteCaller } = setup({
+      launch: async (_info, caller) => {
+        caller.report!.started({
+          id: taskId,
+          sessionId,
+          workspaceCwd: '/srv/a',
+          label: 'follow-up',
+          byPerson: false,
+        });
+        caller.report!.settled('completed');
+        return { sessionId, result: 'done' };
+      },
+    });
+    const res = await launch(launchBody({ sessionId }));
+    expect(launchForRemoteCaller).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId,
+        callerSessionId: 'daemon-link:grant-1:caller-1',
+      }),
+      expect.anything(),
+    );
+    expect(events(res.text)[0]).toEqual({
+      event: 'accepted',
+      data: expect.objectContaining({ sessionId, taskId }),
+    });
   });
 
   it('streams a first-turn launch and settles only after its result', async () => {

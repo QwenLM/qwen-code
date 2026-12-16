@@ -89,6 +89,34 @@ describe('pr-watch-store', () => {
     expect(parsePrWatchState({ pr: { ...identity, number: 0 } })).toBeNull();
   });
 
+  it('round-trips the branch refs a stacked PR needs outside the listing window', () => {
+    const rich = minimalState({
+      state: 'open',
+      headRefName: 'feat/down',
+      baseRefName: 'feat/up',
+    });
+
+    expect(parsePrWatchState(rich, identity)).toEqual(rich);
+  });
+
+  it.each([
+    ['an over-long head ref', { headRefName: 'x'.repeat(256) }],
+    ['an over-long base ref', { baseRefName: 'x'.repeat(256) }],
+    ['a control character in the head ref', { headRefName: 'feat/a\nb' }],
+    ['a control character in the base ref', { baseRefName: 'feat/a\u0000b' }],
+    ['a non-string head ref', { headRefName: 42 }],
+    ['a non-string base ref', { baseRefName: false }],
+    ['an empty head ref', { headRefName: '' }],
+  ] as ReadonlyArray<readonly [string, Record<string, unknown>]>)(
+    'refuses %s',
+    (_label, patch) => {
+      // Deliberately malformed: the validator reads untrusted JSON off disk.
+      expect(
+        parsePrWatchState(minimalState(patch as never), identity),
+      ).toBeNull();
+    },
+  );
+
   it('round-trips the UI activity snapshot fields', () => {
     const rich = minimalState({
       observedAt: '2026-12-01T10:01:00Z',
@@ -97,6 +125,8 @@ describe('pr-watch-store', () => {
       headSha: 'a'.repeat(40),
       checks: 'failing',
       failingChecks: ['CI / unit', 'CI / integration'],
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
       mergeable: 'conflicting',
       mergeableObserved: 'unknown',
       latestComment: {
@@ -107,9 +137,20 @@ describe('pr-watch-store', () => {
     });
     expect(parsePrWatchState(rich, identity)).toEqual(rich);
     expect(
+      parsePrWatchState(minimalState({ commentsChangedAt: 'invalid' })),
+    ).toBeNull();
+    expect(
       parsePrWatchState(
         minimalState({ latestComment: { id: 'x', createdAt: 'invalid' } }),
       ),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(
+        minimalState({ pendingChecks: ['a', 'b', 'c', 'd', 'e', 'f'] }),
+      ),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(minimalState({ pendingChecksTotal: 0 })),
     ).toBeNull();
   });
 
@@ -843,5 +884,37 @@ describe('pr-watch-store', () => {
         }),
       ),
     ).toBeNull();
+  });
+
+  it('validates and round-trips approvedBy and approvedByTotal', () => {
+    const valid = minimalState({
+      reviewDecision: 'approved',
+      approvedBy: ['yiliang114', 'qwen-code-review-bot'],
+      approvedByTotal: 6,
+    });
+    expect(parsePrWatchState(valid)).toEqual(valid);
+
+    // `[]` is the persisted "nobody approved": it must survive the
+    // round-trip as an empty list instead of being dropped.
+    const observedEmpty = minimalState({ approvedBy: [] });
+    expect(parsePrWatchState(observedEmpty)).toEqual(observedEmpty);
+
+    expect(
+      parsePrWatchState(
+        minimalState({
+          approvedBy: ['a', 'b', 'c', 'd', 'e', 'f'],
+        }),
+      ),
+    ).toBeNull();
+    for (const badLogin of ['', 'x'.repeat(101), 'bad\nuser']) {
+      expect(
+        parsePrWatchState(minimalState({ approvedBy: [badLogin] })),
+      ).toBeNull();
+    }
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        parsePrWatchState(minimalState({ approvedByTotal: badTotal })),
+      ).toBeNull();
+    }
   });
 });

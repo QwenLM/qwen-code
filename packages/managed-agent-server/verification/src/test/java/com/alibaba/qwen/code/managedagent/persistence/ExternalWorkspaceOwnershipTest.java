@@ -51,21 +51,22 @@ class ExternalWorkspaceOwnershipTest {
     private ContextBinding context;
 
     DataSource source() {
-        return new DriverManagerDataSource("jdbc:h2:mem:external-owner-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:external-owner-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         var source = source();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
         registrations = new ExternalStorageRegistrationStore(jdbc, manager);
         registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 7),
                 new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace")));
-        new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name", "actor", "materialize");
+        new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name", "actor", "materialize", null);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                 + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                 + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"

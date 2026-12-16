@@ -63,7 +63,7 @@ test('stops only the selected child and retains its tab and sibling', async ({
       response.request().method() === 'POST',
   );
   await stop.click();
-  expect((await cancelResponse).status()).toBe(200);
+  expect((await cancelResponse).status()).toBe(204);
   await daemon.sendEvent({
     v: 1,
     type: 'sub_session_task_changed',

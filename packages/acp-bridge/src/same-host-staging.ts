@@ -278,15 +278,17 @@ export function createSameHostStagingManager(
             },
             () => {},
           );
+          let expiryTimer: NodeJS.Timeout | undefined;
           const expiry = new Promise<string>((_resolve, reject) => {
-            const timer = setTimeout(() => {
+            expiryTimer = setTimeout(() => {
               timedOut = true;
               reject(new Error('Same-host staging creation timed out'));
             }, SAME_HOST_STAGING_CREATION_TIMEOUT_MS);
-            timer.unref?.();
+            expiryTimer.unref?.();
           });
           pending = Promise.race([creation, expiry]).then(
             async (created) => {
+              if (expiryTimer) clearTimeout(expiryTimer);
               creationSettled = true;
               if (disposed || abandoned) {
                 await cleanupSameHostStagingDir(created);
@@ -296,6 +298,7 @@ export function createSameHostStagingManager(
               return created;
             },
             (err) => {
+              if (expiryTimer) clearTimeout(expiryTimer);
               creationSettled = true;
               pending = undefined;
               if (timedOut) abandoned = true;

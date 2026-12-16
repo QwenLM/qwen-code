@@ -6,7 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { makeBridge, makeChannel, WS_A, WS_B } from './internal/testUtils.js';
 import { SESSION_EXECUTION_ENGINE_META_KEY } from './bridgeOptions.js';
 import type { AcpSessionBridge } from './bridgeTypes.js';
 import {
@@ -373,6 +373,180 @@ describe('ACP bridge file capabilities', () => {
     expect(
       handle.agent.loadSessionCalls[0]?._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY],
     ).toBe(10);
+  });
+
+  it('samples the session entry after the in-flight tasks round trip', async () => {
+    const seen: Array<{ workspaceCwd: string; effectiveCwd: string }> = [];
+    let liveSessionId = '';
+    const readLocalWorkflowHistory = vi.fn(
+      async (p: { workspaceCwd: string; effectiveCwd: string }) => {
+        seen.push({
+          workspaceCwd: p.workspaceCwd,
+          effectiveCwd: p.effectiveCwd,
+        });
+        return [];
+      },
+    );
+    const handle = makeChannel({
+      extMethodImpl: async (method: string) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionTasks) {
+          // Relocate strictly inside the in-flight tasks handler. A pre-RPC
+          // snapshot of the entry's *field values* would miss this move.
+          await bridge!.changeSessionCwd!(liveSessionId, { path: WS_B });
+          return {
+            v: 1,
+            sessionId: liveSessionId,
+            now: 1,
+            tasks: [],
+            workflowHistoryAnchor: 'effective',
+          };
+        }
+        return { previousCwd: WS_A, newCwd: WS_B, warnings: [] };
+      },
+    });
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalWorkflowHistory,
+    });
+    const live = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    liveSessionId = live.sessionId;
+
+    await bridge.getSessionTasksStatus!(liveSessionId, {
+      includeWorkflows: true,
+    });
+    expect(seen).toEqual([{ workspaceCwd: WS_A, effectiveCwd: WS_B }]);
+  });
+
+  it('keeps the request workspace across a same-id session replacement', async () => {
+    const seen: Array<{
+      workspaceCwd: string;
+      effectiveCwd: string;
+      anchor: 'workspace' | 'effective';
+    }> = [];
+    let liveSessionId = '';
+    const sessionIds = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+    ] as const;
+    let created = 0;
+    const handle = makeChannel({
+      newSessionImpl: () => ({ sessionId: sessionIds[created++]! }),
+      extMethodImpl: async (method: string) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionTasks) {
+          await bridge!.closeSession!(liveSessionId);
+          await bridge!.loadSession!({
+            sessionId: liveSessionId,
+            workspaceCwd: WS_A,
+          });
+          await bridge!.changeSessionCwd!(liveSessionId, { path: WS_B });
+          return {
+            v: 1,
+            sessionId: liveSessionId,
+            now: 1,
+            tasks: [],
+            workflowHistoryAnchor: 'effective',
+          };
+        }
+        return { previousCwd: WS_A, newCwd: WS_B, warnings: [] };
+      },
+    });
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalWorkflowHistory: async (p: {
+        workspaceCwd: string;
+        effectiveCwd: string;
+        anchor: 'workspace' | 'effective';
+      }) => {
+        seen.push(p);
+        return [];
+      },
+    });
+    const live = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const sibling = await bridge.spawnOrAttach({
+      sessionId: sessionIds[1],
+      workspaceCwd: WS_A,
+    });
+    expect(sibling.sessionId).not.toBe(live.sessionId);
+    liveSessionId = live.sessionId;
+
+    await bridge.getSessionTasksStatus!(liveSessionId, {
+      includeWorkflows: true,
+    });
+    expect(seen).toEqual([
+      { workspaceCwd: WS_A, effectiveCwd: WS_A, anchor: 'effective' },
+    ]);
+  });
+
+  it('rejects an unregistered session before workflow history lookup', async () => {
+    const sessionId = '33333333-3333-4333-8333-333333333333';
+    const handle = makeChannel({ extMethodImpl: vi.fn() });
+    const readLocalWorkflowHistory = vi.fn().mockResolvedValue([]);
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalWorkflowHistory,
+    });
+
+    await expect(
+      bridge.getSessionTasksStatus!(sessionId, { includeWorkflows: true }),
+    ).rejects.toThrow(sessionId);
+    expect(handle.agent.extMethodCalls).toHaveLength(0);
+    expect(readLocalWorkflowHistory).not.toHaveBeenCalled();
+  });
+
+  it('keeps the relocated cwd when tasks outlives an in-flight close', async () => {
+    const seen: Array<{
+      workspaceCwd: string;
+      effectiveCwd: string;
+      anchor: 'workspace' | 'effective';
+    }> = [];
+    let liveSessionId = '';
+    const sessionIds = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+    ] as const;
+    let created = 0;
+    const handle = makeChannel({
+      newSessionImpl: () => ({ sessionId: sessionIds[created++]! }),
+      extMethodImpl: async (method: string) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionTasks) {
+          await bridge!.changeSessionCwd!(liveSessionId, { path: WS_B });
+          await bridge!.closeSession!(liveSessionId);
+          return {
+            v: 1,
+            sessionId: liveSessionId,
+            now: 1,
+            tasks: [],
+            workflowHistoryAnchor: 'effective',
+          };
+        }
+        return { previousCwd: WS_A, newCwd: WS_B, warnings: [] };
+      },
+    });
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalWorkflowHistory: async (p: {
+        workspaceCwd: string;
+        effectiveCwd: string;
+        anchor: 'workspace' | 'effective';
+      }) => {
+        seen.push(p);
+        return [];
+      },
+    });
+    const live = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const sibling = await bridge.spawnOrAttach({
+      sessionId: sessionIds[1],
+      workspaceCwd: WS_A,
+    });
+    expect(sibling.sessionId).not.toBe(live.sessionId);
+    liveSessionId = live.sessionId;
+
+    await bridge.getSessionTasksStatus!(liveSessionId, {
+      includeWorkflows: true,
+    });
+    expect(seen).toEqual([
+      { workspaceCwd: WS_A, effectiveCwd: WS_B, anchor: 'effective' },
+    ]);
   });
 
   it('bounds the daemon-local transcript read and reports an unavailable snapshot on expiry', async () => {

@@ -13,7 +13,9 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { ServeSessionWorkflowTaskStatus } from '@qwen-code/acp-bridge/status';
 import type { WorkflowHistoryStorageAnchor } from '@qwen-code/acp-bridge/workflowHistory';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { createBridgeFileSystemAdapter } from './bridge-file-system-adapter.js';
+import type { DaemonLogger } from './daemon-logger.js';
 
 const MAX_WORKFLOW_HISTORY_CACHE_DIRS = 64;
 const LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS = 60_000;
@@ -39,7 +41,7 @@ type LocalTranscriptDeps = {
 
 type LocalWorkflowDeps = {
   Storage: typeof import('@qwen-code/qwen-code-core/config/storage.js').Storage;
-  listWorkflowSnapshotsInDir: typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js').listWorkflowSnapshotsInDir;
+  listWorkflowSnapshotsInDirDetailed: typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js').listWorkflowSnapshotsInDirDetailed;
   serializeWorkflowSnapshot: typeof import('@qwen-code/acp-bridge/workflowHistory').serializeWorkflowSnapshot;
   RequestError: typeof import('@agentclientprotocol/sdk').RequestError;
 };
@@ -107,7 +109,8 @@ function loadLocalWorkflowDeps(): Promise<LocalWorkflowDeps> {
       const sdkMod = await import('@agentclientprotocol/sdk');
       return {
         Storage: storageMod.Storage,
-        listWorkflowSnapshotsInDir: snapshotMod.listWorkflowSnapshotsInDir,
+        listWorkflowSnapshotsInDirDetailed:
+          snapshotMod.listWorkflowSnapshotsInDirDetailed,
         serializeWorkflowSnapshot: workflowHistoryMod.serializeWorkflowSnapshot,
         RequestError: sdkMod.RequestError,
       };
@@ -119,10 +122,11 @@ function loadLocalWorkflowDeps(): Promise<LocalWorkflowDeps> {
 type WorkflowDirSignatureResult =
   | { status: 'missing' }
   | { status: 'error' }
-  | { status: 'ok'; signature: string; entryCount: number };
+  | { status: 'ok'; signature: string };
 
 async function computeWorkflowDirSignature(
   dir: string,
+  onReadError?: (error: unknown) => void,
 ): Promise<WorkflowDirSignatureResult> {
   let entries: string[];
   try {
@@ -134,26 +138,23 @@ async function computeWorkflowDirSignature(
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       return { status: 'missing' };
     }
+    onReadError?.(error);
     return { status: 'error' };
   }
   if (entries.length === 0) {
-    return { status: 'ok', signature: '', entryCount: 0 };
+    return { status: 'ok', signature: '' };
   }
   const parts = await Promise.all(
     entries.map(async (name) => {
       try {
-        const stat = await fs.stat(path.join(dir, name), { bigint: true });
+        const stat = await fs.lstat(path.join(dir, name), { bigint: true });
         return `${name}:${stat.ino.toString()}:${stat.mtimeNs.toString()}:${stat.size.toString()}`;
       } catch {
         return `${name}:missing`;
       }
     }),
   );
-  return {
-    status: 'ok',
-    signature: parts.join('|'),
-    entryCount: entries.length,
-  };
+  return { status: 'ok', signature: parts.join('|') };
 }
 
 export function mapLocalTranscriptReadError(
@@ -230,6 +231,7 @@ export interface SameHostBridgeOptionsInput {
   allowSameHostToolWritesOutsideWorkspace?: boolean;
   isWorkspaceTrusted: () => boolean;
   sessionRuntimeBaseDir: string | null | undefined;
+  daemonLog?: Pick<DaemonLogger, 'warn'>;
 }
 
 export type SameHostBridgeOptionsResult = Pick<
@@ -241,6 +243,15 @@ export type SameHostBridgeOptionsResult = Pick<
   | 'readLocalWorkflowHistory'
 >;
 
+export function createServerSameHostBridgeOptions(
+  input: Omit<SameHostBridgeOptionsInput, 'sessionRuntimeBaseDir'>,
+): SameHostBridgeOptionsResult {
+  return createSameHostBridgeOptions({
+    ...input,
+    sessionRuntimeBaseDir: Storage.getRuntimeBaseDir(),
+  });
+}
+
 export function createSameHostBridgeOptions(
   input: SameHostBridgeOptionsInput,
 ): SameHostBridgeOptionsResult {
@@ -250,6 +261,7 @@ export function createSameHostBridgeOptions(
     allowSameHostToolWritesOutsideWorkspace = true,
     isWorkspaceTrusted,
     sessionRuntimeBaseDir,
+    daemonLog,
   } = input;
   const fileSystem = createBridgeFileSystemAdapter(fsFactory, {
     allowSameHostToolWritesOutsideWorkspace,
@@ -268,6 +280,8 @@ export function createSameHostBridgeOptions(
     string,
     { signature: string; tasks: ServeSessionWorkflowTaskStatus[] }
   >();
+  // Each retained key is one unrecovered (directory, errno) pair.
+  const workflowDirWarnings = new Map<string, string>();
 
   const readLocalTranscriptPage = async (
     req: BridgeSessionTranscriptPageRequest,
@@ -414,8 +428,36 @@ export function createSameHostBridgeOptions(
         anchorCwd,
         resolvedBaseDir,
       ).getWorkflowRunsDir();
-      const sig = await computeWorkflowDirSignature(dir);
+      let directoryReadFailed = false;
+      const reportDirectoryReadError = (error: unknown) => {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return;
+        directoryReadFailed = true;
+        const key = JSON.stringify([dir, code]);
+        if (workflowDirWarnings.has(key)) return;
+        if (workflowDirWarnings.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS) {
+          const oldest = workflowDirWarnings.keys().next().value;
+          if (oldest !== undefined) workflowDirWarnings.delete(oldest);
+        }
+        // The directory is the value so recovery can clear all its pairs.
+        workflowDirWarnings.set(key, dir);
+        daemonLog?.warn('skipping unreadable workflow dir', {
+          directory: dir,
+          ...(code ? { errno: code } : {}),
+          error: error instanceof Error ? error.message : String(error),
+        });
+      };
+      const clearDirectoryWarnings = () => {
+        for (const [key, directory] of workflowDirWarnings) {
+          if (directory === dir) workflowDirWarnings.delete(key);
+        }
+      };
+      const sig = await computeWorkflowDirSignature(
+        dir,
+        reportDirectoryReadError,
+      );
       if (sig.status === 'missing') {
+        clearDirectoryWarnings();
         workflowHistoryCache.delete(dir);
         return [];
       }
@@ -423,21 +465,29 @@ export function createSameHostBridgeOptions(
         return workflowHistoryCache.get(dir)?.tasks ?? [];
       }
       if (sig.signature === '') {
+        clearDirectoryWarnings();
         workflowHistoryCache.delete(dir);
         return [];
       }
       const cached = workflowHistoryCache.get(dir);
       if (cached && cached.signature === sig.signature) {
+        clearDirectoryWarnings();
         return cached.tasks;
       }
-      const snapshots = await deps.listWorkflowSnapshotsInDir(dir);
-      const tasks = snapshots.map((snapshot) =>
+      const listing = await deps.listWorkflowSnapshotsInDirDetailed(
+        dir,
+        reportDirectoryReadError,
+      );
+      // Unresolved directory errors must not be re-armed by the healthy scan.
+      if (!directoryReadFailed) clearDirectoryWarnings();
+      const tasks = listing.snapshots.map((snapshot) =>
         deps.serializeWorkflowSnapshot(snapshot),
       );
-      // A per-file read failure is swallowed by the listing, and a permission
-      // flip need not move any stat field on coarse-timestamp filesystems.
-      // Never cache a partial listing, so the next poll retries it.
-      if (snapshots.length < sig.entryCount) return tasks;
+      // Only a read failure can converge on retry, and a permission flip need
+      // not move any stat field on coarse-timestamp filesystems, so those
+      // listings must not be cached. Schema-invalid files are permanent:
+      // bypassing the cache for them would re-parse the directory every poll.
+      if (listing.readErrors > 0) return tasks;
       if (
         !workflowHistoryCache.has(dir) &&
         workflowHistoryCache.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS

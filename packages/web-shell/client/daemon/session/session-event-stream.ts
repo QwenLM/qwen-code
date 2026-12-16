@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import { findDaemonAvailability } from '../availability.js';
 import { delay, getReconnectDelayMs } from '../timing.js';
@@ -19,6 +27,7 @@ export interface SessionEventStreamHandle {
   sessionId: string;
   controller: AbortController;
   restartRequested: boolean;
+  suspended?: boolean;
 }
 
 export function isSessionEventStreamLive(
@@ -514,6 +523,13 @@ export function createCreateTracker(
  * shared ref alone: a resync clears both before reconnecting, so it must not
  * read as a switch, while a switch or clear leaves the runner holding a session
  * the ref no longer points at.
+ *
+ * Used after the backoff wait to skip the next iteration's metadata reads and
+ * pre-guard bookkeeping for an abandoned session. It is not what prevents a
+ * second SSE subscription: the load-bearing check is the older
+ * `sessionRef.current !== activeSession` guard that returns from the runner
+ * once those reads settle, ahead of the loop's only `activeSession.events(`
+ * call.
  */
 export function isReconnectSuperseded(
   runnerSession: DaemonSessionClient | undefined,
@@ -526,25 +542,125 @@ export function isReconnectSuperseded(
  * Owns the whole page-hide teardown wiring for a session provider: the state
  * ref, its commit-phase endpoint publish, and the release listener.
  */
-export function useSessionPageHideTeardown(opts: {
-  sessionRef: { current: DaemonSessionClient | undefined };
-  eventStreamRef: { current: SessionEventStreamHandle | undefined };
-  reconnectAbortRef: { current: AbortController | undefined };
-  pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
-  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
-  endpoint: SessionEndpoint;
-}): { current: SessionPageHideState } {
+export function useSessionPageHideTeardown(
+  opts: Omit<Parameters<typeof useSessionPageHideRelease>[0], 'teardownRef'>,
+): { current: SessionPageHideState } {
   const teardownRef = useRef<SessionPageHideState>(
     createSessionPageHideState(opts.endpoint.baseUrl, opts.endpoint.token),
   );
-  useSessionPageHideRelease({
-    sessionRef: opts.sessionRef,
-    teardownRef,
-    eventStreamRef: opts.eventStreamRef,
-    reconnectAbortRef: opts.reconnectAbortRef,
-    pendingSessionLoadRef: opts.pendingSessionLoadRef,
-    adapterOwnedSessions: opts.adapterOwnedSessions,
-    endpoint: opts.endpoint,
-  });
+  useSessionPageHideRelease({ ...opts, teardownRef });
   return teardownRef;
+}
+
+export interface SessionEventStreamSuspension {
+  isSuspended(): boolean;
+  setContextSuspended(suspended: boolean): void;
+  waitWhileSuspended(signal: AbortSignal): Promise<void>;
+}
+
+const DaemonSessionEventStreamSuspensionContext = createContext<
+  ((suspended: boolean) => void) | undefined
+>(undefined);
+
+export const DaemonSessionEventStreamSuspensionProvider =
+  DaemonSessionEventStreamSuspensionContext.Provider;
+
+/**
+ * Ask the enclosing `DaemonSessionProvider` to pause its SSE stream while
+ * preserving the attached session handle, transcript store, and `Last-Event-ID`
+ * cursor. Safe no-op when rendered outside a `DaemonSessionProvider`.
+ */
+export function useSuspendDaemonSessionEventStream(suspended: boolean): void {
+  const setSuspended = useContext(DaemonSessionEventStreamSuspensionContext);
+  useEffect(() => {
+    setSuspended?.(suspended);
+  }, [setSuspended, suspended]);
+  useEffect(
+    () => () => {
+      setSuspended?.(false);
+    },
+    [setSuspended],
+  );
+}
+
+export function createSessionEventStreamSuspension(eventStreamRef: {
+  current: SessionEventStreamHandle | undefined;
+}): SessionEventStreamSuspension {
+  let contextSuspended = false;
+  const waiters = new Set<() => void>();
+
+  return {
+    isSuspended() {
+      return contextSuspended;
+    },
+    setContextSuspended(next: boolean) {
+      if (next === contextSuspended) return;
+      contextSuspended = next;
+      if (next) {
+        const active = eventStreamRef.current;
+        if (active) {
+          active.suspended = true;
+          active.controller.abort();
+        }
+        return;
+      }
+      for (const wake of waiters) {
+        wake();
+      }
+      waiters.clear();
+    },
+    waitWhileSuspended(signal: AbortSignal): Promise<void> {
+      if (!contextSuspended || signal.aborted) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          waiters.delete(done);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        waiters.add(done);
+        signal.addEventListener('abort', done, { once: true });
+      });
+    },
+  };
+}
+
+export function useSessionEventStreamSuspension(
+  eventStreamRef: { current: SessionEventStreamHandle | undefined },
+  suspensionRef: { current: SessionEventStreamSuspension | undefined },
+): (suspended: boolean) => void {
+  if (!suspensionRef.current) {
+    suspensionRef.current = createSessionEventStreamSuspension(eventStreamRef);
+  }
+  return useCallback(
+    (next: boolean) => {
+      suspensionRef.current?.setContextSuspended(next);
+    },
+    [suspensionRef],
+  );
+}
+
+export function bindSessionEventStream(
+  sessionId: string,
+  parentSignal: AbortSignal,
+  eventStreamRef: { current: SessionEventStreamHandle | undefined },
+): {
+  eventStream: SessionEventStreamHandle;
+  removeProviderAbortListener: () => void;
+} {
+  const controller = new AbortController();
+  const eventStream: SessionEventStreamHandle = {
+    sessionId,
+    controller,
+    restartRequested: false,
+  };
+  eventStreamRef.current = eventStream;
+  const abortEventStream = () => controller.abort(parentSignal.reason);
+  parentSignal.addEventListener('abort', abortEventStream, { once: true });
+  return {
+    eventStream,
+    removeProviderAbortListener: () =>
+      parentSignal.removeEventListener('abort', abortEventStream),
+  };
 }

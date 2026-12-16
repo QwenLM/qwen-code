@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   DaemonTransportClosedError,
+  type DaemonCapabilities,
   type DaemonTransport,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -265,50 +266,70 @@ it('diagnoses consumer TypeErrors without declaring a healthy daemon unavailable
 });
 
 it.each([
-  '/workspace/input-history?kind=prompt',
-  '/workspaces/secondary%2Fworkspace/input-history?kind=prompt',
-])('allows permission replies while probing after %s', async (path) => {
-  const baseUrl = 'https://daemon/proxy/daemon';
-  let releaseHealth!: (response: Response) => void;
-  const native = vi
-    .fn<typeof fetch>()
-    .mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          releaseHealth = resolve;
+  { path: '/workspace/input-history?kind=prompt', method: 'GET' },
+  {
+    path: '/workspaces/secondary%2Fworkspace/input-history?kind=prompt',
+    method: 'GET',
+  },
+  { path: '/workspace/input-history', method: 'PATCH' },
+  {
+    path: '/workspaces/secondary%2Fworkspace/input-history',
+    method: 'PATCH',
+  },
+  { path: '/workspace/input-history', method: 'DELETE' },
+  {
+    path: '/workspaces/secondary%2Fworkspace/input-history',
+    method: 'DELETE',
+  },
+])(
+  'allows permission replies while probing after $method $path',
+  async ({ path, method }) => {
+    const baseUrl = 'https://daemon/proxy/daemon';
+    let releaseHealth!: (response: Response) => void;
+    const native = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseHealth = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(capabilities());
+    const connection = connectionWith(native, baseUrl);
+    const network = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(Response.json({}));
+    const client = createDaemonClient({ baseUrl, fetch: network }, connection);
+
+    await expect(client.requestRest(path, { method })).rejects.toThrow(
+      'Failed to fetch',
+    );
+    expect(native.mock.calls.map(([url]) => url)).toEqual([
+      `${baseUrl}/health`,
+    ]);
+    const check = connection.check();
+    try {
+      await expect(
+        client.respondToSessionPermission('session', 'request', {
+          outcome: { outcome: 'selected', optionId: 'allow_once' },
+          answers: { '0': 'yes' },
         }),
-    )
-    .mockResolvedValueOnce(capabilities());
-  const connection = connectionWith(native, baseUrl);
-  const network = vi
-    .fn<typeof fetch>()
-    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    .mockResolvedValueOnce(Response.json({}));
-  const client = createDaemonClient({ baseUrl, fetch: network }, connection);
+      ).resolves.toBe(true);
+    } finally {
+      releaseHealth(health());
+      await check;
+    }
 
-  await expect(client.requestRest(path)).rejects.toThrow('Failed to fetch');
-  expect(native.mock.calls.map(([url]) => url)).toEqual([`${baseUrl}/health`]);
-  const check = connection.check();
-  try {
-    await expect(
-      client.respondToSessionPermission('session', 'request', {
-        outcome: { outcome: 'selected', optionId: 'allow_once' },
-        answers: { '0': 'yes' },
-      }),
-    ).resolves.toBe(true);
-  } finally {
-    releaseHealth(health());
-    await check;
-  }
-
-  expect(connection.getSnapshot()).toBe('available');
-  expect(
-    network.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET']),
-  ).toEqual([
-    [`${baseUrl}${path}`, 'GET'],
-    [`${baseUrl}/session/session/permission/request`, 'POST'],
-  ]);
-});
+    expect(connection.getSnapshot()).toBe('available');
+    expect(
+      network.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET']),
+    ).toEqual([
+      [`${baseUrl}${path}`, method],
+      [`${baseUrl}/session/session/permission/request`, 'POST'],
+    ]);
+  },
+);
 
 it('closes the gate when a custom transport fetch rejects with TypeError', async () => {
   const native = vi.fn().mockRejectedValue(new TypeError('offline'));
@@ -560,4 +581,342 @@ it('ignores ordinary checks after authentication rejection until explicit retry'
   native.mockResolvedValueOnce(health()).mockResolvedValueOnce(capabilities());
   await connection.check(true);
   expect(connection.getSnapshot()).toBe('available');
+});
+
+it('uses no-cache on /capabilities, sends If-None-Match on re-probes, and reuses cached capabilities on 304', async () => {
+  const native = vi
+    .fn()
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          v: 1,
+          features: ['session_catalog_batch'],
+          workspaces: [{ id: 'p', cwd: '/repo', primary: true, trusted: true }],
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            ETag: 'W/"caps-v1"',
+            'Cache-Control': 'no-cache',
+          },
+        },
+      ),
+    )
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 304,
+        headers: { ETag: 'W/"caps-v1"', 'Cache-Control': 'no-cache' },
+      }),
+    )
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 304,
+        headers: { ETag: 'W/"caps-v1"', 'Cache-Control': 'no-cache' },
+      }),
+    );
+
+  const connection = connectionWith(native);
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(native.mock.calls[0]![1]?.cache).toBe('no-store');
+  expect(native.mock.calls[1]![1]?.cache).toBe('no-cache');
+  expect(
+    (native.mock.calls[1]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBeUndefined();
+
+  // Mutating the 200-delivered recoveredCapabilities must not corrupt 304 replays.
+  connection.recoveredCapabilities?.features.push('caller-mutation-after-200');
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(native.mock.calls[2]![1]?.cache).toBe('no-store');
+  expect(native.mock.calls[3]![1]?.cache).toBe('no-cache');
+  expect(
+    (native.mock.calls[3]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBe('W/"caps-v1"');
+  expect(connection.recoveredCapabilities?.features).toEqual([
+    'session_catalog_batch',
+  ]);
+
+  // Mutating the 304-delivered recoveredCapabilities must not corrupt a subsequent 304 replay either.
+  connection.recoveredCapabilities?.features.push('caller-mutation-after-304');
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(
+    (native.mock.calls[5]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBe('W/"caps-v1"');
+  expect(connection.recoveredCapabilities?.features).toEqual([
+    'session_catalog_batch',
+  ]);
+});
+
+it('clears cached /capabilities ETag on error or un-tagged 200 and rejects unsolicited 304', async () => {
+  const native = vi
+    .fn()
+    // 1. Prime ETag cache
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['a'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e1"' },
+      }),
+    )
+    // 2. 401 clears validator
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(new Response('', { status: 401 }))
+    // 3. Explicit retry after 401 must not send stale If-None-Match; unsolicited 304 fails
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(new Response(null, { status: 304 }))
+    // 4. Subsequent 200 without ETag succeeds and leaves cache empty
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['b'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['c'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+  const connection = connectionWith(native);
+  await connection.check(true);
+  expect(connection.recoveredCapabilities?.features).toEqual(['a']);
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('auth-required');
+  expect(
+    (native.mock.calls[3]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBe('"e1"');
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('unavailable');
+  expect(
+    (native.mock.calls[5]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBeUndefined();
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(connection.recoveredCapabilities?.features).toEqual(['b']);
+
+  await connection.check(true);
+  expect(
+    (native.mock.calls[9]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBeUndefined();
+  expect(connection.recoveredCapabilities?.features).toEqual(['c']);
+});
+
+it('clears cached /capabilities ETag when a 200 response body is null or unparseable JSON', async () => {
+  const native = vi
+    .fn()
+    // 1. Prime ETag cache
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['a'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e1"' },
+      }),
+    )
+    // 2. 200 with JSON null must clear the retained validator
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response('null', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    // 3. Re-prime with "e2" and assert stale "e1" was NOT sent
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['b'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e2"' },
+      }),
+    )
+    // 4. 200 with invalid JSON (HTML gateway page) must clear "e2"
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response('<html>gateway</html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    )
+    // 5. Recovery must NOT send stale "e2"
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['c'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e3"' },
+      }),
+    );
+
+  const connection = connectionWith(native);
+  await connection.check(true);
+  expect(connection.recoveredCapabilities?.features).toEqual(['a']);
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('unavailable');
+  expect(
+    (native.mock.calls[3]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBe('"e1"');
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(
+    (native.mock.calls[5]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBeUndefined();
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('unavailable');
+  expect(
+    (native.mock.calls[7]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBe('"e2"');
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(
+    (native.mock.calls[9]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBeUndefined();
+  expect(connection.recoveredCapabilities?.features).toEqual(['c']);
+});
+
+const multiplexCapabilities: DaemonCapabilities = {
+  v: 1,
+  mode: 'http-bridge',
+  features: ['session_events', 'session_events_multiplex'],
+  modelServices: [],
+};
+
+it.each(['GET', 'POST'])(
+  'keeps the daemon available while the SDK falls back after a multiplex %s network failure',
+  async (blocked) => {
+    const baseUrl = 'https://daemon/proxy/daemon';
+    const probe = vi.fn<typeof fetch>();
+    const connection = connectionWith(probe, baseUrl);
+    const network = vi.fn<typeof fetch>(async (input) => {
+      if (String(input) === `${baseUrl}/session/s1/events`) {
+        return new Response('data: {"v":1,"type":"message_chunk","id":1}\n\n', {
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (
+        blocked === 'POST' &&
+        String(input) === `${baseUrl}/events/multiplex`
+      ) {
+        return new Response(new ReadableStream(), {
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'X-Qwen-SSE-Stream-Id': 'stream',
+            'X-Qwen-Mux-Stream-Token': 'token',
+          },
+        });
+      }
+      throw new TypeError('Failed to fetch');
+    });
+    const client = createDaemonClient(
+      { baseUrl, fetch: network, initialCapabilities: multiplexCapabilities },
+      connection,
+    );
+    try {
+      const events = [];
+      for await (const event of client.subscribeEvents('s1')) {
+        events.push(event);
+      }
+      expect(events).toMatchObject([{ type: 'message_chunk', id: 1 }]);
+      const methods = network.mock.calls.map(
+        ([, init]) => init?.method ?? 'GET',
+      );
+      expect(methods).toEqual(
+        blocked === 'GET' ? ['GET', 'GET'] : ['GET', 'POST', 'DELETE', 'GET'],
+      );
+      expect(connection.getGeneration()).toBe(0);
+      expect(probe).not.toHaveBeenCalled();
+    } finally {
+      client.dispose();
+    }
+  },
+);
+
+it('reports an outage when both multiplex and session SSE fail', async () => {
+  const probe = vi.fn().mockRejectedValue(new TypeError('offline'));
+  const connection = connectionWith(probe);
+  const network = vi
+    .fn<typeof fetch>()
+    .mockRejectedValue(new TypeError('offline'));
+  const client = createDaemonClient(
+    {
+      baseUrl: 'https://daemon',
+      fetch: network,
+      initialCapabilities: multiplexCapabilities,
+    },
+    connection,
+  );
+  try {
+    await expect(client.subscribeEvents('s1').next()).rejects.toThrow(
+      'offline',
+    );
+    expect(network.mock.calls.map(([url]) => url)).toEqual([
+      'https://daemon/events/multiplex',
+      'https://daemon/session/s1/events',
+    ]);
+    expect(connection.getSnapshot()).toBe('unavailable');
+    expect(probe).toHaveBeenCalledOnce();
+  } finally {
+    client.dispose();
+  }
+});
+
+it('forwards setMultiplexEnabled through wrapTransport when capabilities advertise session_events_multiplex (R1-15)', () => {
+  const native = vi.fn<typeof fetch>().mockImplementation(async () => health());
+  const connection = connectionWith(native);
+  const rest = new RestSseTransport('https://daemon', undefined, native);
+  const setMuxSpy = vi.spyOn(rest, 'setMultiplexEnabled');
+  const wrapped = new AutoReconnectTransport({
+    baseUrl: 'https://daemon',
+    initial: rest,
+  });
+
+  const client = createDaemonClient(
+    {
+      baseUrl: 'https://daemon',
+      transport: wrapped,
+      initialCapabilities: multiplexCapabilities,
+    },
+    connection,
+  );
+  try {
+    expect(setMuxSpy).toHaveBeenCalledWith(true);
+    client.seedCapabilities({ v: 1, features: ['session_events'] });
+    expect(setMuxSpy).toHaveBeenLastCalledWith(false);
+  } finally {
+    client.transport.dispose();
+  }
 });
