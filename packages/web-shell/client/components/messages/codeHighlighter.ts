@@ -16,6 +16,21 @@ import {
 // most once. (The JS regex engine was ~12–19x slower and is not used.)
 const THEMES = ['github-light-default', 'github-dark-default'];
 
+/** Graphite syntax palette shared by transcript code and the diff viewer. */
+export const SYNTAX_COLOR_REPLACEMENTS: Record<
+  string,
+  Record<string, string>
+> = {
+  'github-light-default': {
+    '#cf222e': '#6545a5',
+    '#8250df': '#315cb8',
+    '#0a3069': '#23734d',
+    '#0550ae': '#285682',
+    '#6e7781': '#5d6978',
+    '#1f2328': '#303844',
+  },
+};
+
 let highlighterPromise: Promise<Highlighter> | null = null;
 let highlighterInstance: Highlighter | null = null;
 const loadedLanguages = new Set<string>();
@@ -141,7 +156,11 @@ export function highlightToHtmlSync(
 ): string | null {
   if (highlighterInstance && loadedLanguages.has(lang)) {
     try {
-      const html = highlighterInstance.codeToHtml(code, { lang, theme });
+      const html = highlighterInstance.codeToHtml(code, {
+        lang,
+        theme,
+        colorReplacements: SYNTAX_COLOR_REPLACEMENTS,
+      });
       if (persist) setCache(cacheKey(code, lang, theme), html);
       return html;
     } catch (err) {

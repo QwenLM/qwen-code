@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
-import type { Settings } from '../config/settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { resolveCliGenerationConfig } from './modelConfigUtils.js';
 
 describe('resolveCliGenerationConfig cross-protocol CLI -m resolution', () => {
