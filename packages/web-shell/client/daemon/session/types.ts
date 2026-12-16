@@ -25,6 +25,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -523,6 +524,7 @@ export interface SendPromptOptions {
   bindBlockId?: string;
   images?: DaemonPromptImage[];
   files?: DaemonPromptFile[];
+  extraBlocks?: readonly PromptContentBlock[];
   inputAnnotations?: DaemonInputAnnotation[];
   /**
    * When true, the daemon strips orphaned user entries from the chat
@@ -664,6 +666,7 @@ export interface DaemonSessionActions {
       | 'suppressInputHistory'
       | 'images'
       | 'files'
+      | 'extraBlocks'
       | 'inputAnnotations'
       | 'retry'
       | 'idempotencyKey'
@@ -917,6 +920,12 @@ export interface DaemonSessionActions {
   sendMidTurnMessagesNow(
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonSendMidTurnMessagesNowResult>;
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    opts?: PendingPromptActionOptions,
+  ): Promise<DaemonReorderMidTurnMessagesResult>;
   /**
    * Best-effort reconciliation snapshot (queue + delivery-state rings) from the
    * daemon. Resolves `undefined` (never throws/raises a notice) when there

@@ -326,6 +326,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -1580,7 +1581,8 @@ export class DaemonClient {
       capability === 'session_source_metadata' ||
       capability === 'session_last_user_prompt_sort' ||
       capability === 'session_created_at_sort' ||
-      capability === 'session_recency_sort'
+      capability === 'session_recency_sort' ||
+      capability === 'session_archived_at_sort'
     ) {
       const cache = this.capabilitiesCache;
       while (
@@ -6039,6 +6041,29 @@ export class DaemonClient {
     );
   }
 
+  /**
+   * Move a queued message before or after a target. A move is stale if
+   * the message is already on the requested side or either ID has left.
+   * Requires the daemon's `session_mid_turn_reorder` capability.
+   */
+  async reorderMidTurnMessages(
+    sessionId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    opts?: { clientId?: string },
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return await this.jsonRequest<DaemonReorderMidTurnMessagesResult>(
+      `/session/${urlEncode(sessionId)}/mid-turn-messages/reorder`,
+      'POST /session/:id/mid-turn-messages/reorder',
+      {
+        method: 'POST',
+        clientId: opts?.clientId,
+        body: { messageId, targetId, position },
+      },
+    );
+  }
+
   async removeMidTurnMessage(
     sessionId: string,
     messageId: string,
@@ -9757,7 +9782,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       qs ? `/github/prs?${qs}` : '/github/prs',
       'GET /workspaces/:workspace/github/prs',
-      { mode: 'rest' },
+      { mode: 'rest', ...(query?.signal ? { signal: query.signal } : {}) },
     );
   }
 
