@@ -4122,7 +4122,7 @@ export const useLlmStream = (
 
         resolvedSegments.push(messageParts);
         resolvedForRecording.push({
-          message,
+          message: entry.displayText ?? entry.submittedPrompt ?? message,
           parts: messageParts,
           sideEffects,
         });
