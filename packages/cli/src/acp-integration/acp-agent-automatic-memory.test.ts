@@ -15,7 +15,7 @@ import {
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CliArgs } from '../config/config.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 const transport = vi.hoisted(() => {
   const state = {
@@ -72,13 +72,15 @@ vi.mock('../peerMessaging/peer-messaging.js', () => ({
   PeerMessaging: { start: vi.fn() },
 }));
 
-vi.mock('../config/settings.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../config/settings.js')>()),
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@qwen-code/settings/config/settings.js')
+  >()),
   loadSettings: vi.fn(),
 }));
 
 vi.mock('../config/settings-cache.js', async () => {
-  const settings = await import('../config/settings.js');
+  const settings = await import('@qwen-code/settings/config/settings.js');
   return {
     loadSettingsCached: (cwd: string) => settings.loadSettings(cwd),
   };
@@ -108,7 +110,7 @@ vi.mock('./session/Session.js', () => ({
 
 import { runAcpAgent } from './acpAgent.js';
 import { loadCliConfig } from '../config/config.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 
 function makeMockConfig(
   cwd: string,

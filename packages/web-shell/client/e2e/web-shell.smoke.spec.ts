@@ -1435,9 +1435,13 @@ for (const width of [1280, 375]) {
     });
     const trigger = panel.getByRole('button', { name: 'Approval options' });
     await expect(panel.locator('[data-option-id]')).toHaveCount(2);
-    // Reproduce the embedded cascade with preflight after the component CSS.
+    // Reproduce the embedded cascade with preflight after the component CSS and
+    // a host serif font on the portal root.
     await page.addStyleTag({
       path: fileURLToPath(new URL('../styles/preflight.css', import.meta.url)),
+    });
+    await page.addStyleTag({
+      content: '[data-web-shell-portal-root] { font-family: serif; }',
     });
     await expect(reject).toHaveCSS('border-top-width', '1px');
     await expect(reject).toHaveCSS('background-color', 'rgb(255, 255, 255)');
@@ -1460,12 +1464,28 @@ for (const width of [1280, 375]) {
 
     await trigger.press('ArrowDown');
     const menu = page.getByRole('menu', { name: 'Approval options' });
-    await expect(menu.getByRole('menuitem')).toHaveText([
+    const menuItems = menu.getByRole('menuitem');
+    await expect(menuItems).toHaveText([
       'Yes, allow once',
       'Always allow for this user',
       'Always allow in this project',
     ]);
     await expect(menu).toBeInViewport({ ratio: 1 });
+    const allowFontFamily = await allow.evaluate(
+      (element) => getComputedStyle(element).fontFamily,
+    );
+    await expect(menu).toHaveCSS('font-family', allowFontFamily);
+    for (const item of await menuItems.all()) {
+      await expect(item).toHaveCSS('font-family', allowFontFamily);
+      await expect(item).toHaveCSS('font-size', '12px');
+      await expect(item).toHaveCSS('font-weight', '500');
+    }
+    const menuBox = (await menu.boundingBox())!;
+    expect(menuBox.width).toBeGreaterThan(triggerBox.width);
+    if (width === 1280) {
+      const longestItemBox = (await menuItems.nth(2).boundingBox())!;
+      expect(longestItemBox.height).toBeLessThan(40);
+    }
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
     await expect(trigger).toBeFocused();

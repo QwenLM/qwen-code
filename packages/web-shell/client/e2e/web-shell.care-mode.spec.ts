@@ -978,8 +978,8 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
 
       // :focus-visible only matches keyboard focus, so drive real Tab presses
       // and measure the ring instead of trusting the declared outline width.
-      // The composer auto-focuses on mount and CodeMirror consumes Tab, so park
-      // focus on the header pill first and Tab away from it.
+      // The composer auto-focuses on mount, so park focus on the header pill
+      // first and Tab away from it.
       await page
         .locator('[data-web-shell-care-mode-quick-toggle]')
         .first()
