@@ -1321,6 +1321,29 @@ describe('GitHubPrsContent', () => {
     expect(document.body.textContent).toContain('Fix the flaky test');
   });
 
+  it('keeps the + New PR shortcut on a legacy daemon while hiding refresh and timestamp', async () => {
+    mockCapabilities.features = [];
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()], true));
+    const onCreatePr = vi.fn();
+    mount('en', undefined, { onCreatePr });
+    await flush();
+
+    expect(
+      document.body.querySelector('[data-testid="github-prs-toolbar"]'),
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector('[data-testid="github-prs-refresh"]'),
+    ).toBeNull();
+    expect(
+      document.body
+        .querySelector('[data-testid="github-prs-updated-at"]')
+        ?.textContent?.trim(),
+    ).toBe('');
+  });
+
   it('opens the in-app detail view when clicking a PR row and returns without re-fetching the list', async () => {
     workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
     workspaceGitHubPullRequestFiles.mockResolvedValue({
