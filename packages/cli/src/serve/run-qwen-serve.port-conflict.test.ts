@@ -7,7 +7,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import express from 'express';
+import type express from 'express';
 import { createServer } from 'node:http';
 import {
   afterAll,
