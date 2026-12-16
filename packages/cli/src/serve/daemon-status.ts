@@ -205,7 +205,10 @@ export interface BuildDaemonStatusOptions {
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
   includeMetrics?: boolean;
-  /** Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`. */
+  /**
+   * Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`.
+   * Without it, `summary` keeps only the latest bucket while `full` keeps the entire series.
+   */
   metricsSince?: number;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
@@ -1527,7 +1530,9 @@ export async function buildDaemonStatusResponse(
         const series =
           input.metricsSince !== undefined
             ? rawSeries.filter((bucket) => bucket.t > input.metricsSince!)
-            : rawSeries;
+            : detail === 'full'
+              ? rawSeries
+              : rawSeries.slice(-1);
         return {
           metrics: {
             series,
