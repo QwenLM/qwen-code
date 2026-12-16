@@ -58,7 +58,7 @@
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   line-height: 1.5;
   overflow: hidden;
 }
@@ -1469,6 +1469,40 @@
 
 .queuedPrompt + .queuedPrompt {
   border-top: 0;
+}
+
+.queuedPrompt[data-queue-index] {
+  position: relative;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.queuedPrompts:has([data-dragging]),
+.queuedPrompts:has([data-dragging]) .queuedPrompt {
+  cursor: grabbing;
+}
+
+.queuedPrompt[data-dragging] {
+  opacity: 0.5;
+}
+
+.queuedPrompt[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+.queuedPrompt[data-drop='before']::after {
+  top: -6px;
+}
+
+.queuedPrompt[data-drop='after']::after {
+  bottom: -6px;
 }
 
 .queuedPromptIcon {
