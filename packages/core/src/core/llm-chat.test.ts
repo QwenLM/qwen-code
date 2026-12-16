@@ -5815,6 +5815,29 @@ describe('LlmChat', async () => {
       expect(compressSpy.mock.calls[2][1].consecutiveFailures).toBe(1);
     });
 
+    it('logs the allowlisted API error detail on a failed reactive compression', async () => {
+      const overflow = tooLong();
+      const failure = failed(
+        CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        135_000,
+      );
+      mockCompressOnce(noop(), {
+        ...failure,
+        info: { ...failure.info, apiErrorDetail: 'HTTP 429 (rate-limit)' },
+      });
+      streamMock().mockRejectedValue(overflow);
+      mockDebugLoggerWarn.mockClear();
+
+      const stream = await send('latest', 'prompt-id-reactive-detail-log');
+      await expect(drain(stream)).rejects.toThrow(overflow);
+
+      expect(mockDebugLoggerWarn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `Reactive compression did not recover context overflow: status=${CompressionStatus.COMPRESSION_FAILED_API_ERROR} (HTTP 429 (rate-limit)).`,
+        ),
+      );
+    });
+
     it('releases the send-lock when reactive compression throws', async () => {
       const overflow = tooLong();
       const compressSpy = vi

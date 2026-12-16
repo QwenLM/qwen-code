@@ -772,6 +772,33 @@ describe('AnthropicContentGenerator', () => {
       );
     });
 
+    it('disables provider retries under a boundedRetries context', async () => {
+      const { retryContext } = await import('../../utils/retryContext.js');
+      const context = {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        boundedRetries: true,
+      };
+      const generator = await newGenerator(cfg());
+      createImpl.mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, () => generator.generateContent(hello()));
+      createImpl.mockResolvedValueOnce(streamOf(messageDelta('end_turn', 1)));
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      expect(createImpl).toHaveBeenNthCalledWith(
+        1,
+        expect.any(Object),
+        expect.objectContaining({ maxRetries: 0 }),
+      );
+      expect(createImpl).toHaveBeenNthCalledWith(
+        2,
+        expect.any(Object),
+        expect.objectContaining({ maxRetries: 0 }),
+      );
+    });
+
     it('does not retry an unrelated proxy 400', async () => {
       createImpl.mockRejectedValue(
         status400('Invalid signature in thinking block'),

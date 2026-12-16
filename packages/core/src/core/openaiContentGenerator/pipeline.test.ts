@@ -642,6 +642,23 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('disables provider SDK retries under a boundedRetries context', async () => {
+      mockCompletion();
+      await retryContext.run(
+        {
+          attempt: 1,
+          retryTotalDelayMs: 0,
+          requestSetupMs: 0,
+          boundedRetries: true,
+        },
+        () => pipeline.execute(userRequest(), 'bounded-retries'),
+      );
+      expect(createMock()).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ maxRetries: 0 }),
+      );
+    });
+
     /** Executes a request for `model`; `expected` reaches converter and SDK. */
     async function expectModelUsed(model: string, expected: string) {
       const request = userRequest(model);

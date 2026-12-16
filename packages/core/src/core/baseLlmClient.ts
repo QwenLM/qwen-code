@@ -369,6 +369,10 @@ export interface GenerateTextOptions {
    * The maximum number of attempts for the request.
    */
   maxAttempts?: number;
+  /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
   boundedRetries?: boolean;
   /**
    * Stream the response instead of awaiting the whole non-streaming body.
@@ -510,6 +514,10 @@ export interface GenerateJsonOptions {
    * The maximum number of attempts for the request.
    */
   maxAttempts?: number;
+  /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
   boundedRetries?: boolean;
 }
 
@@ -619,6 +627,7 @@ export class BaseLlmClient {
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -796,6 +805,7 @@ export class BaseLlmClient {
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(

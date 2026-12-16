@@ -283,4 +283,29 @@ describe('ChatCompressionService retry policy and API error detail', () => {
       }),
     );
   });
+
+  it('caps the cold fallback when cache-sharing fails with allocated-quota-exceeded', async () => {
+    const { generateText, run } = makeFixture();
+    generateText.mockRejectedValue(
+      new Error(
+        'id:1\nevent:error\n:HTTP_STATUS/429\ndata:{"request_id":"req-1","code":"Throttling.AllocationQuota","message":"Allocated quota exceeded"}',
+      ),
+    );
+    const coldSpy = vi
+      .spyOn(sideQueryModule, 'runSideQuery')
+      .mockResolvedValue({
+        text: '<state_snapshot>cold summary</state_snapshot>',
+        usage: usage(170_000, 500),
+      } as never);
+
+    await run();
+
+    expect(coldSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        maxAttempts: 1,
+        boundedRetries: true,
+      }),
+    );
+  });
 });

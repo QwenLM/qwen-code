@@ -750,9 +750,8 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
       baseUrl,
       model,
       contextWindowSize: 65_536,
-      // Disable OpenAI SDK internal retries so the retry is exercised by
-      // ChatCompressionService -> BaseLlmClient -> retryWithBackoff.
-      maxRetries: 0,
+      // Leave maxRetries unset: boundedRetries must disable the SDK's default
+      // internal retries so the outer retry budget stays authoritative.
     });
 
     const result = await service.compress(
@@ -793,7 +792,6 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
       baseUrl,
       model,
       contextWindowSize: 65_536,
-      maxRetries: 0,
     });
 
     const result = await service.compress(
@@ -822,4 +820,53 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
       'upstream-raw-secret-body',
     );
   });
+
+  it('bounds manual sustained 429 to three HTTP attempts with default SDK retries', async () => {
+    const model = 'custom-rate-limited-manual-sustained';
+    const { baseUrl, requests } = await startMockGateway((_req, res) => {
+      res.writeHead(429, {
+        'Content-Type': 'application/json',
+        'Retry-After': '1',
+      });
+      res.end(
+        JSON.stringify({
+          error: {
+            message: 'Too many requests upstream-raw-secret-body',
+            type: 'rate_limit_error',
+          },
+        }),
+      );
+    });
+
+    const { config, service } = createRealRuntime({
+      baseUrl,
+      model,
+      contextWindowSize: 65_536,
+    });
+
+    const result = await service.compress(
+      createFakeChat([
+        { role: 'user', parts: [{ text: 'summarize this session' }] },
+        { role: 'model', parts: [{ text: 'working on it' }] },
+      ]),
+      {
+        promptId: 'real-http-manual-sustained-429',
+        force: true,
+        config,
+        consecutiveFailures: 0,
+        originalTokenCount: 2_000,
+        signal: new AbortController().signal,
+      },
+    );
+
+    expect(requests).toHaveLength(3);
+    expect(result.newHistory).toBeNull();
+    expect(result.info.compressionStatus).toBe(
+      CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+    );
+    expect(result.info.apiErrorDetail).toBe('HTTP 429 (rate-limit)');
+    expect(JSON.stringify(result.info)).not.toContain(
+      'upstream-raw-secret-body',
+    );
+  }, 15_000);
 });

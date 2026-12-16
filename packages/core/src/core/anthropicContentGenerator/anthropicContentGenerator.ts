@@ -62,7 +62,10 @@ import { setToolCallPreparations } from '../tool-call-preparation.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
-import { retryContext } from '../../utils/retryContext.js';
+import {
+  retryContext,
+  shouldDisableProviderRetries,
+} from '../../utils/retryContext.js';
 import { getErrorStatus } from '../../utils/errors.js';
 import { buildSessionAwareFetch } from '../outbound-session-id.js';
 import { markRequestDispatched } from '../loggingContentGenerator/request-dispatch.js';
@@ -348,7 +351,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
       response = (await this.client.messages.create(anthropicRequest, {
         signal: perRequestAc?.signal,
         ...(headers ? { headers } : {}),
-        ...(singleAttempt && { maxRetries: 0 }),
+        ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
       })) as Message;
       reportAnthropicResponse(telemetryAttempt, response);
     } catch (error) {
@@ -399,7 +402,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
         {
           signal: perRequestAc.signal,
           ...(headers ? { headers } : {}),
-          ...(singleAttempt && { maxRetries: 0 }),
+          ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
         },
       )) as AsyncIterable<RawMessageStreamEvent>;
     } catch (error) {

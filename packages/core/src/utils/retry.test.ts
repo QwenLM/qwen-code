@@ -19,7 +19,7 @@ import {
   isTransientCapacityError,
   isUnattendedMode,
 } from './retry.js';
-import { retryContext } from './retryContext.js';
+import { retryContext, shouldDisableProviderRetries } from './retryContext.js';
 import { runWithRetryWaitObserver, type RetryWaitEvent } from './retry-wait.js';
 import { getErrorStatus } from './errors.js';
 import { isRateLimitError } from './rateLimit.js';
@@ -1001,6 +1001,26 @@ describe('retryWithBackoff — Phase 4b retry context (ALS)', () => {
     );
     await expect(runRetry(fn, tiny)).resolves.toBe('ok');
     expect(seenAttempts).toEqual([1, 2, 3]);
+  });
+
+  it('propagates boundedRetries into retryContext for provider SDK suppression', async () => {
+    let seen: boolean | undefined;
+    let disabled: boolean | undefined;
+    await runRetry(
+      async () => {
+        seen = retryContext.getStore()?.boundedRetries;
+        disabled = shouldDisableProviderRetries();
+        return 'ok';
+      },
+      { ...tiny, boundedRetries: true },
+    );
+    expect(seen).toBe(true);
+    expect(disabled).toBe(true);
+    await runRetry(async () => {
+      disabled = shouldDisableProviderRetries();
+      return 'ok';
+    }, tiny);
+    expect(disabled).toBe(false);
   });
 
   it('exposes retryContext.requestSetupMs / retryTotalDelayMs (== 0 for attempt 1, > 0 for retries)', async () => {

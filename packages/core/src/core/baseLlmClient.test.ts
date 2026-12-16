@@ -289,7 +289,11 @@ describe('BaseLlmClient', () => {
           { color: 'cyan' },
           { maxAttempts: 1, boundedRetries: true },
         );
-        expectRetriedWith({ maxAttempts: 1, persistentMode: false });
+        expectRetriedWith({
+          maxAttempts: 1,
+          persistentMode: false,
+          boundedRetries: true,
+        });
         vi.mocked(retryWithBackoff).mockClear();
         await generateJsonWith({ color: 'blue' });
         expectRetriedWith({ persistentMode: true });
@@ -614,7 +618,11 @@ describe('BaseLlmClient', () => {
       vi.mocked(isUnattendedMode).mockReturnValue(true);
       try {
         await summarize({ maxAttempts: 3, boundedRetries: true });
-        expectRetriedWith({ maxAttempts: 3, persistentMode: false });
+        expectRetriedWith({
+          maxAttempts: 3,
+          persistentMode: false,
+          boundedRetries: true,
+        });
         vi.mocked(retryWithBackoff).mockClear();
         await summarize({ maxAttempts: 3 });
         expectRetriedWith({ maxAttempts: 3, persistentMode: true });
