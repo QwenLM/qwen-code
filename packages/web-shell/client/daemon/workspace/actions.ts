@@ -687,6 +687,8 @@ export function createDaemonWorkspaceActions({
 
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
+      // Two clicks can straddle midnight in the daemon's time zone.
+      if (opts?.date === 'yesterday') return client.usageDashboard(opts);
       const key = JSON.stringify([
         opts?.range ?? 'today',
         opts?.date,

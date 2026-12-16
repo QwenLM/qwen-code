@@ -385,6 +385,13 @@ describe('UsageDashboardTab', () => {
     expect(input.min).toBe('2023-03-02');
     expect(input.max).toBe('2024-03-01');
     act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Previous day"]')!
+        .click(),
+    );
+    expect(lastUsageOpts?.date).toBe('yesterday');
+    act(() => segments()[0]!.click());
+    act(() =>
       Array.from(container!.querySelectorAll('button'))
         .find((b) => b.textContent === 'Yesterday')!
         .click(),

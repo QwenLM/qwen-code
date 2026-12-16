@@ -1117,6 +1117,17 @@ describe('workspace actions', () => {
     );
     expect(results.map((result) => result.date)).toEqual(dates);
     expect(usageDashboard).toHaveBeenCalledTimes(4);
+    usageDashboard
+      .mockResolvedValueOnce({ date: '2026-03-01' })
+      .mockResolvedValueOnce({ date: '2026-03-02' });
+    const relative = await Promise.all([
+      actions.loadUsageDashboard({ date: 'yesterday' }),
+      actions.loadUsageDashboard({ date: 'yesterday' }),
+    ]);
+    expect(relative.map((result) => result.date)).toEqual([
+      '2026-03-01',
+      '2026-03-02',
+    ]);
   });
 
   it('separates coalescing by range and heatmapDays and clears rejected in-flight entries', async () => {

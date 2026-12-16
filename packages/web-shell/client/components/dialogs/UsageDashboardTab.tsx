@@ -251,7 +251,9 @@ export function UsageDashboardTab() {
             className={styles.refresh}
             aria-label={labels.previousDay}
             disabled={current === earliest}
-            onClick={() => selectDay(shiftDay(current, -1))}
+            onClick={() =>
+              selectDay(date ? shiftDay(current, -1) : 'yesterday')
+            }
           >
             ‹
           </button>
