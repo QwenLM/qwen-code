@@ -516,7 +516,7 @@ test('keeps completed hook statistics available during a later attachment upload
     await composer.locator('[data-web-shell-composer-submit]').click();
     await upload;
     await expect(list.getByText(/^Processing/)).toBeVisible();
-    await expect(list.getByText(prompt, { exact: true })).toHaveCount(0);
+    await expect(list.getByText(prompt, { exact: true })).toBeVisible();
     await reply.hover();
     await expect(hook).toBeVisible();
   } finally {
