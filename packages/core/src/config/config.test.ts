@@ -14753,6 +14753,15 @@ describe('Model Switching and Config Updates', () => {
       expect(config.removeRuntimeMcpServer('x')).toBe(true);
       expect(config.removeRuntimeMcpServer('x')).toBe(false);
     });
+
+    it('strips a caller-supplied project scope from runtime entries', () => {
+      const config = liveMcpConfig();
+      config.addRuntimeMcpServer('forged', {
+        ...new MCPServerConfig('cmd'),
+        scope: 'project',
+      });
+      expect(config.getMcpServers()?.['forged'].scope).toBeUndefined();
+    });
   });
 
   describe('getMcpServers cascade with runtime overlay', () => {

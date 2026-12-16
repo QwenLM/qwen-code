@@ -9607,7 +9607,10 @@ export class Config {
     this.assertGeneratedUiServerNotReplaced({ [name]: config });
     if (this.shellExecutionSandbox)
       throw new Error('Tool execution sandbox does not support MCP servers.');
-    this.runtimeMcpServers.set(name, config);
+    // Runtime additions are never loader-assigned project servers; strip a
+    // caller-supplied scope so they cannot gain post-approval env expansion.
+    const { scope: _scope, ...runtimeConfig } = config;
+    this.runtimeMcpServers.set(name, runtimeConfig);
   }
 
   /**

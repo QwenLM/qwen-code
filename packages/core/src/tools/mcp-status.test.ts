@@ -10,6 +10,7 @@ import {
   MCPServerStatus,
   recordMCPServerLastError,
   removeMCPServerStatus,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-status.js';
 
@@ -57,5 +58,31 @@ describe('mcp-status last-error carrier (issue #9944)', () => {
     recordMCPServerLastError(serverName, 'spawn ENOENT');
     removeMCPServerStatus(serverName);
     expect(getMCPServerLastError(serverName)).toBeUndefined();
+  });
+
+  it('scrubs expanded secret values from recorded failure causes', () => {
+    setMCPServerExpandedSecrets(serverName, ['super-secret-token']);
+    recordMCPServerLastError(
+      serverName,
+      'Connection closed\nstderr:\nargv=--key=super-secret-token',
+    );
+    expect(getMCPServerLastError(serverName)).toBe(
+      'Connection closed\nstderr:\nargv=--key=[redacted]',
+    );
+  });
+
+  it('scrubs overlapping secrets longest-first so no tail leaks', () => {
+    setMCPServerExpandedSecrets(serverName, ['secret', 'secret-tail']);
+    recordMCPServerLastError(serverName, 'stderr: secret-tail');
+    expect(getMCPServerLastError(serverName)).toBe('stderr: [redacted]');
+  });
+
+  it('drops scrub values when the server is removed', () => {
+    setMCPServerExpandedSecrets(serverName, ['super-secret-token']);
+    removeMCPServerStatus(serverName);
+    recordMCPServerLastError(serverName, 'argv=--key=super-secret-token');
+    expect(getMCPServerLastError(serverName)).toBe(
+      'argv=--key=super-secret-token',
+    );
   });
 });

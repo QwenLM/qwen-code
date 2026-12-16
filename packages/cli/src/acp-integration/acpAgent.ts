@@ -3082,7 +3082,8 @@ function readRuntimeMcpAddRequest(
     throw RequestError.invalidParams(undefined, 'Invalid or missing config');
   }
   // Runtime callers cannot grant trust, inject credentials, change tool
-  // filters, or choose a process working directory.
+  // filters, claim a loader-assigned scope, or choose a process working
+  // directory.
   const {
     trust: _trust,
     authProviderType: _auth,
@@ -3093,6 +3094,7 @@ function readRuntimeMcpAddRequest(
     oauth: _oauth,
     headers: _headers,
     type: _type,
+    scope: _scope,
     [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: clientMcpOverWs,
     ...safeConfig
   } = config as ClientMcpOverWsRuntimeConfig;

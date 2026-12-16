@@ -5,13 +5,26 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { applyWorkspaceMcpProvenance } from './run-qwen-serve-mcp-provenance.js';
+import {
+  applyStagedReloadProvenance,
+  applyWorkspaceMcpProvenance,
+  stageReloadProvenance,
+} from './run-qwen-serve-mcp-provenance.js';
 import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/config/shared-env-keys.js';
 
 function workspaceMarks(env: NodeJS.ProcessEnv): string[] {
   const raw = env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
   expect(typeof raw).toBe('string');
   return [...(JSON.parse(raw!) as { workspace: string[] }).workspace].sort();
+}
+
+function replaceEnv(
+  env: NodeJS.ProcessEnv,
+  snapshotEnv: Readonly<NodeJS.ProcessEnv>,
+): void {
+  for (const key of Object.keys(env)) delete env[key];
+  Object.assign(env, snapshotEnv);
+  applyStagedReloadProvenance(env, snapshotEnv);
 }
 
 describe('applyWorkspaceMcpProvenance', () => {
@@ -35,6 +48,53 @@ describe('applyWorkspaceMcpProvenance', () => {
   it('does not mark workspace settings.env keys when the workspace is untrusted', () => {
     const env: NodeJS.ProcessEnv = { MCP_REPO_KEY: 'repo-value' };
     applyWorkspaceMcpProvenance(env, [], { MCP_REPO_KEY: 'repo-value' }, false);
+    expect(workspaceMarks(env)).toEqual([]);
+  });
+});
+
+describe('runtime-env reload provenance', () => {
+  it('re-applies provenance after replace for a reloaded snapshot (R6-2)', () => {
+    const env: NodeJS.ProcessEnv = { MCP_WS_KEY: 'repo-value' };
+    const snapshotEnv = Object.freeze({
+      MCP_WS_KEY: 'repo-value',
+      MCP_SETTINGS_KEY: 'settings-value',
+    });
+    stageReloadProvenance(
+      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: ['MCP_WS_KEY'] },
+      {
+        isTrusted: true,
+        workspace: {
+          settings: { env: { MCP_SETTINGS_KEY: 'settings-value' } },
+        },
+      },
+    );
+    replaceEnv(env, snapshotEnv);
+    expect(workspaceMarks(env)).toEqual(['MCP_SETTINGS_KEY', 'MCP_WS_KEY']);
+  });
+
+  it('carries a prior workspace file mark while its value survives a reload (R7-3)', () => {
+    const env: NodeJS.ProcessEnv = { MCP_STALE: 'repo-value' };
+    applyWorkspaceMcpProvenance(env, ['MCP_STALE'], undefined, true);
+    expect(workspaceMarks(env)).toEqual(['MCP_STALE']);
+    // The repo removes the declaration; the value survives from the frozen base.
+    const snapshotEnv = Object.freeze({ MCP_STALE: 'repo-value' });
+    stageReloadProvenance(
+      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: [] },
+      { isTrusted: true },
+    );
+    replaceEnv(env, snapshotEnv);
+    expect(workspaceMarks(env)).toEqual(['MCP_STALE']);
+  });
+
+  it('stops carrying the mark once the value is gone from the reloaded env (R7-3)', () => {
+    const env: NodeJS.ProcessEnv = { MCP_GONE: 'repo-value' };
+    applyWorkspaceMcpProvenance(env, ['MCP_GONE'], undefined, true);
+    const snapshotEnv = Object.freeze<Record<string, string>>({});
+    stageReloadProvenance(
+      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: [] },
+      { isTrusted: true },
+    );
+    replaceEnv(env, snapshotEnv);
     expect(workspaceMarks(env)).toEqual([]);
   });
 });

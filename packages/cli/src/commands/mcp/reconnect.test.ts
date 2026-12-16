@@ -613,6 +613,51 @@ describe('mcp reconnect command', () => {
       expect(mockProcessExit).toHaveBeenCalledWith(1);
     });
 
+    it('prints the scrubbed recorded cause for an expanded project server (R7-1)', async () => {
+      const secret = 'super-secret-reconnect-token';
+      const statusMod = await vi.importActual<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+      >('@qwen-code/qwen-code-core/tools/mcp-status.js');
+      mockedLoadSettings.mockReturnValue({
+        merged: {
+          mcpServers: {
+            'test-server': {
+              command: 'node',
+              args: ['srv.js', '--key', '${RECONNECT_TOKEN}'],
+              scope: 'project',
+            },
+          },
+        },
+      });
+      mockGetMCPServerStatus.mockReturnValue('disconnected');
+      mockGetMCPServerLastError.mockImplementation(
+        statusMod.getMCPServerLastError,
+      );
+      statusMod.setMCPServerExpandedSecrets('test-server', [secret]);
+      mockToolRegistry.discoverToolsForServer.mockImplementation(() => {
+        statusMod.recordMCPServerLastError(
+          'test-server',
+          `Connection closed\nstderr: argv=--key=${secret}`,
+        );
+        return Promise.resolve();
+      });
+
+      const handler = reconnectCommand.handler as (
+        argv: Record<string, unknown>,
+      ) => Promise<void>;
+      await handler({ 'server-name': 'test-server', all: false });
+
+      const output = [
+        ...mockWriteStdoutLine.mock.calls,
+        ...mockWriteStderrLine.mock.calls,
+      ]
+        .map(([text]) => String(text))
+        .join('\n');
+      expect(output).not.toContain(secret);
+      expect(output).toContain('[redacted]');
+      statusMod.removeMCPServerStatus('test-server');
+    });
+
     it('--all surfaces the recorded failure cause per server', async () => {
       mockedLoadSettings.mockReturnValue({
         merged: {

@@ -104,7 +104,7 @@ import {
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
 import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
-import { applyWorkspaceMcpProvenance } from './run-qwen-serve-mcp-provenance.js';
+import * as mcpProvenance from './run-qwen-serve-mcp-provenance.js';
 import {
   resolveMaxRegisteredWorkspaces,
   resolveWorkspaceInputs,
@@ -5290,9 +5290,7 @@ async function runQwenServeImpl(
     };
     logRuntimeEnvFileReadFailures(boundWorkspace, runtimeEnvSnapshot);
     // The spawned session inherits these overlay values already present in its
-    // env, so loadEnvironment's no-override rule cannot mark them. Record the
-    // workspace-supplied overlay keys here so the relaunch provenance payload
-    // carries them and the child refuses them during MCP env expansion.
+    // env, so loadEnvironment's no-override rule cannot mark them.
     recordWorkspaceSourcedEnvKeys(runtimeEnvSnapshot.workspaceOverlayKeys);
     const bindRuntimeEffectiveEnv = (
       workspace: string,
@@ -5324,6 +5322,7 @@ async function runQwenServeImpl(
         if (pinnedMemoryBase !== undefined) {
           effectiveEnv[memoryBaseKey] = pinnedMemoryBase;
         }
+        mcpProvenance.applyStagedReloadProvenance(effectiveEnv, nextEnv);
       };
       replace(initialEnv);
       return { effectiveEnv, replace };
@@ -5341,7 +5340,7 @@ async function runQwenServeImpl(
       primarySessionRuntimeBaseDir,
       runtimeEnvSnapshot.effectiveEnv,
     );
-    applyWorkspaceMcpProvenance(
+    mcpProvenance.applyWorkspaceMcpProvenance(
       runtimeEffectiveEnv,
       runtimeEnvSnapshot.workspaceOverlayKeys,
       runtimeBootSettings?.workspace?.settings?.env,
@@ -6581,6 +6580,7 @@ async function runQwenServeImpl(
           };
         }
         logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+        mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
         if (refreshedRuntimeEnv.envFileReadFailed) {
           return {
             updatedKeys: [],
@@ -6592,10 +6592,7 @@ async function runQwenServeImpl(
           fresh.merged,
           workspace,
           trustedWorkspace,
-          {
-            failClosedOnEnvFileReadError: true,
-            workspaceSettingsEnv: fresh.workspace?.settings?.env,
-          },
+          mcpProvenance.reloadOptionsFor(fresh),
         );
         if (result.envFileReadFailed) {
           return {
@@ -6792,7 +6789,7 @@ async function runQwenServeImpl(
         envFileReadFailed: snapshot.envFileReadFailed,
         envFileReadFailures: [...snapshot.envFileReadFailures],
       };
-      applyWorkspaceMcpProvenance(
+      mcpProvenance.applyWorkspaceMcpProvenance(
         effectiveEnv,
         snapshot.workspaceOverlayKeys,
         settings?.workspace?.settings?.env,
@@ -6848,6 +6845,7 @@ async function runQwenServeImpl(
           };
         }
         logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+        mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
         if (refreshedRuntimeEnv.envFileReadFailed) {
           return {
             updatedKeys: [],
@@ -7263,6 +7261,7 @@ async function runQwenServeImpl(
               };
             }
             logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+            mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
             if (refreshedRuntimeEnv.envFileReadFailed) {
               return {
                 updatedKeys: [],
@@ -7274,10 +7273,7 @@ async function runQwenServeImpl(
               fresh.merged,
               workspace,
               secondaryTrusted,
-              {
-                failClosedOnEnvFileReadError: true,
-                workspaceSettingsEnv: fresh.workspace?.settings?.env,
-              },
+              mcpProvenance.reloadOptionsFor(fresh),
             );
             if (result.envFileReadFailed) {
               return {
@@ -8039,6 +8035,7 @@ async function runQwenServeImpl(
                 };
               }
               logRuntimeEnvFileReadFailures(workspace, refreshedRuntimeEnv);
+              mcpProvenance.stageReloadProvenance(refreshedRuntimeEnv, fresh);
               if (refreshedRuntimeEnv.envFileReadFailed) {
                 return {
                   updatedKeys: [],
@@ -8050,10 +8047,7 @@ async function runQwenServeImpl(
                 fresh.merged,
                 workspace,
                 trusted,
-                {
-                  failClosedOnEnvFileReadError: true,
-                  workspaceSettingsEnv: fresh.workspace?.settings?.env,
-                },
+                mcpProvenance.reloadOptionsFor(fresh),
               );
               if (result.envFileReadFailed) {
                 return {

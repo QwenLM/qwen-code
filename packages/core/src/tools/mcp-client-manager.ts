@@ -35,7 +35,11 @@ import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
 // runtime side effects, so a static value import is fine.
 import { connectionIdOf } from './mcp-pool-key.js';
 import type { ConnectionId } from './mcp-pool-events.js';
-import { resolveProjectMcpServerEnvVars } from './mcp-env-resolver.js';
+import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from './mcp-env-resolver.js';
+import { setMCPServerExpandedSecrets } from './mcp-status.js';
 import {
   McpBudgetWouldExceedError,
   McpServerSpawnFailedError,
@@ -1074,6 +1078,10 @@ export class McpClientManager {
           const expanded = resolveProjectMcpServerEnvVars(config);
           if (expanded !== config) {
             changed = true;
+            setMCPServerExpandedSecrets(
+              name,
+              collectExpandedMcpSecretValues(config, expanded),
+            );
           }
           entries.push([name, expanded]);
         } else {

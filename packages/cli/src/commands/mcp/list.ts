@@ -24,7 +24,11 @@ import {
   sanitizeStderrText,
   truncateMiddleSafeUtf16,
 } from '@qwen-code/qwen-code-core';
-import { resolveProjectMcpServerEnvVars } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
+import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
+import { setMCPServerExpandedSecrets } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
@@ -88,69 +92,6 @@ export function formatMcpErrorSummary(rawError: string): string {
     foldLines(normalized),
     MCP_LIST_ERROR_SUMMARY_MAX_CHARS,
   );
-}
-
-/**
- * Collects the values that post-approval expansion resolved into a project
- * server's execution/connection fields. Only values that actually changed from
- * the authored template are secrets; unchanged literals are not redacted.
- */
-function collectExpandedMcpSecrets(
-  original: MCPServerConfig,
-  expanded: MCPServerConfig,
-): string[] {
-  const secrets = new Set<string>();
-  const addIfChanged = (before: unknown, after: unknown): void => {
-    if (typeof after === 'string' && after.length > 0 && after !== before) {
-      secrets.add(after);
-    }
-  };
-  for (const field of ['command', 'cwd', 'url', 'httpUrl', 'tcp'] as const) {
-    addIfChanged(original[field], expanded[field]);
-  }
-  const originalArgs = Array.isArray(original.args) ? original.args : [];
-  if (Array.isArray(expanded.args)) {
-    expanded.args.forEach((arg, index) =>
-      addIfChanged(originalArgs[index], arg),
-    );
-  }
-  for (const field of ['env', 'headers'] as const) {
-    const before = original[field];
-    const after = expanded[field];
-    if (after && typeof after === 'object') {
-      for (const [key, value] of Object.entries(after)) {
-        const beforeValue =
-          before && typeof before === 'object'
-            ? (before as Record<string, string>)[key]
-            : undefined;
-        addIfChanged(beforeValue, value);
-      }
-    }
-  }
-  return [...secrets];
-}
-
-/**
- * Scrubs resolved secrets from a probe error before it is printed. An expanded
- * project server received real credential values, and a child that logs its
- * argv/env would otherwise print them to the terminal and to CI logs; before
- * expansion the child only ever saw the literal `${VAR}`. The shared
- * formatMcpErrorSummary is also used by `mcp reconnect`, whose doc comment pins
- * the raw cause, so the scrub lives here on the list surface only: drop the
- * child stderr tail for an expanded server and redact the resolved field values
- * from the remaining cause.
- */
-function redactExpandedMcpError(
-  rawError: string,
-  original: MCPServerConfig,
-  expanded: MCPServerConfig,
-): string {
-  const stderrMarker = rawError.indexOf('\nstderr:');
-  let base = stderrMarker === -1 ? rawError : rawError.slice(0, stderrMarker);
-  for (const secret of collectExpandedMcpSecrets(original, expanded)) {
-    base = base.split(secret).join('[redacted]');
-  }
-  return base;
 }
 
 interface McpConnectionResult {
@@ -384,7 +325,12 @@ export async function listMcpServers(argv?: {
       server.scope === 'project'
         ? resolveProjectMcpServerEnvVars(server)
         : server;
-    const wasExpanded = connectConfig !== server;
+    if (connectConfig !== server) {
+      setMCPServerExpandedSecrets(
+        serverName,
+        collectExpandedMcpSecretValues(server, connectConfig),
+      );
+    }
     const { status, timedOut } = await getServerStatus(
       serverName,
       connectConfig,
@@ -414,10 +360,7 @@ export async function listMcpServers(argv?: {
     if (status === MCPServerStatus.DISCONNECTED) {
       const lastError = getMCPServerLastError(serverName);
       if (lastError) {
-        const safeError = wasExpanded
-          ? redactExpandedMcpError(lastError, server, connectConfig)
-          : lastError;
-        const summary = formatMcpErrorSummary(safeError);
+        const summary = formatMcpErrorSummary(lastError);
         const redundantTimeout =
           timedOut &&
           !lastError.includes('\nstderr:') &&

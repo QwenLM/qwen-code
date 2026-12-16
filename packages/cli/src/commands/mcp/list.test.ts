@@ -597,6 +597,10 @@ describe('mcp list command', () => {
         .join('\n');
       expect(printed).toContain('Disconnected');
       expect(printed).not.toContain(secret);
+      // Scrubbing happens at the recorded-error boundary, so every reader
+      // (reconnect, detail views) sees the redacted cause, not just list.
+      expect(getMCPServerLastError('probe-stdio')).not.toContain(secret);
+      expect(getMCPServerLastError('probe-stdio')).toContain('[redacted]');
     } finally {
       mcpEnvResolver.setMcpEnvSourceFilter(undefined);
       if (prevToken === undefined) {

@@ -34,10 +34,14 @@ import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
-import { resolveProjectMcpServerEnvVars } from './mcp-env-resolver.js';
+import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from './mcp-env-resolver.js';
 import {
   MCPServerStatus,
   recordMCPServerLastError,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-status.js';
 export {
@@ -49,6 +53,7 @@ export {
   recordMCPServerLastError,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-status.js';
 
@@ -1574,7 +1579,13 @@ export async function discoverMcpTools(
           !cliConfig.isMcpServerDisabled?.(name)
         ) {
           const expanded = resolveProjectMcpServerEnvVars(cfg);
-          if (expanded !== cfg) changed = true;
+          if (expanded !== cfg) {
+            changed = true;
+            setMCPServerExpandedSecrets(
+              name,
+              collectExpandedMcpSecretValues(cfg, expanded),
+            );
+          }
           entries.push([name, expanded]);
         } else {
           entries.push([name, cfg]);

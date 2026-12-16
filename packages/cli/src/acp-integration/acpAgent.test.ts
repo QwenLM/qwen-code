@@ -39513,7 +39513,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
       {
         name: 'my-srv',
-        config: { command: 'node', args: ['server.js'] },
+        config: {
+          command: 'node',
+          args: ['server.js', '${GITHUB_TOKEN}'],
+          scope: 'project',
+        },
         originatorClientId: 'client-1',
       },
     );
@@ -39528,7 +39532,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     });
     expect(mockManager.addRuntimeMcpServer).toHaveBeenCalledWith(
       'my-srv',
-      { command: 'node', args: ['server.js'] },
+      { command: 'node', args: ['server.js', '${GITHUB_TOKEN}'] },
       'client-1',
     );
 

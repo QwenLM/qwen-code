@@ -290,3 +290,44 @@ export function resolveProjectMcpServerEnvVars(
     ...(headers !== undefined && { headers }),
   };
 }
+
+/**
+ * Values post-approval expansion resolved into a server's execution /
+ * connection fields. Only values that changed from the authored template are
+ * secrets: record them so a failure message echoing the child's argv/env can be
+ * scrubbed before any surface reads it.
+ */
+export function collectExpandedMcpSecretValues(
+  original: MCPServerConfig,
+  expanded: MCPServerConfig,
+): string[] {
+  const secrets = new Set<string>();
+  const addIfChanged = (before: unknown, after: unknown): void => {
+    if (typeof after === 'string' && after.length > 0 && after !== before) {
+      secrets.add(after);
+    }
+  };
+  for (const field of ['command', 'cwd', 'url', 'httpUrl', 'tcp'] as const) {
+    addIfChanged(original[field], expanded[field]);
+  }
+  const originalArgs = Array.isArray(original.args) ? original.args : [];
+  if (Array.isArray(expanded.args)) {
+    expanded.args.forEach((arg, index) =>
+      addIfChanged(originalArgs[index], arg),
+    );
+  }
+  for (const field of ['env', 'headers'] as const) {
+    const before = original[field];
+    const after = expanded[field];
+    if (after && typeof after === 'object') {
+      for (const [key, value] of Object.entries(after)) {
+        const beforeValue =
+          before && typeof before === 'object'
+            ? (before as Record<string, string>)[key]
+            : undefined;
+        addIfChanged(beforeValue, value);
+      }
+    }
+  }
+  return [...secrets];
+}
