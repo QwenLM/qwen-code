@@ -182,6 +182,7 @@ import {
   mapSessionContextReasoning,
   mapSupportedCommands,
   mapWorkspaceSkills,
+  mergeModelMetadata,
   selectGoalStateFromRead,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
@@ -3989,7 +3990,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             const sessionModels =
               contextModelStatus &&
               (contextModelStatus.models.length > 0 || hasContextModelCatalog)
-                ? contextModelStatus.models
+                ? mergeModelMetadata(
+                    contextModelStatus.models,
+                    providerModelStatus.models,
+                  )
                 : providerModelStatus.models;
             const sessionCurrentModel =
               contextModelStatus?.currentModel ??

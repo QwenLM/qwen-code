@@ -121,7 +121,7 @@ import {
   isValidSessionId,
   normalizeSessionIdForLookup,
 } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,
@@ -696,8 +696,16 @@ async function readCallerSelection(
       ? option.currentValue
       : undefined;
   };
+  const modelServiceId = selected('model');
+  if (
+    modelServiceId === undefined ||
+    modelServiceId === null ||
+    (typeof modelServiceId === 'string' && !modelServiceId.trim())
+  ) {
+    return undefined;
+  }
   return parseSessionStartupConfig({
-    modelServiceId: selected('model'),
+    modelServiceId,
     reasoningEffort: selected('reasoning_effort'),
   });
 }

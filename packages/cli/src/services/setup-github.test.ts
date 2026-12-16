@@ -32,7 +32,7 @@ vi.mock('undici', () => ({
   ProxyAgent: mockProxyAgent,
 }));
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 
