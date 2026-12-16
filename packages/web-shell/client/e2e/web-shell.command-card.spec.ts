@@ -235,6 +235,10 @@ test('shell card separates output, reveals and copies commands, and retains fail
   });
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
+  await health.getByRole('button', { name: '查看命令和输出' }).click();
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: '关闭' }).click();
+  await expect(sheet).toBeHidden();
 });
 
 test('running shell renders snapshots and follows output until the reader scrolls up', async ({

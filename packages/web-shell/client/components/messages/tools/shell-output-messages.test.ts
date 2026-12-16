@@ -7,6 +7,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { getTranslator } from '../../../i18n';
+import { SIMPLIFIED_ONLY_GLYPHS } from '../../../test/zh-tw-glyphs';
+import * as previewStub from './ShellOutputPreview.transcript-stub';
+import { ShellToolOutput } from './ShellToolOutput';
 import * as shellOutputReal from './shell-output-messages';
 import * as shellOutputStub from './shell-output-messages.transcript-stub';
 
@@ -36,6 +40,49 @@ function transcriptStubPairs(): string[][] {
   return pairs;
 }
 
+const EN_KEYS = [
+  'runningCommands.output.hide',
+  'runningCommands.output.show',
+  'runningCommands.output.unavailable',
+];
+
+describe('shell output message catalog parity', () => {
+  it('defines the exact same keys across all five locale packs directly', () => {
+    expect(Object.keys(shellOutputReal.SHELL_OUTPUT_EN).sort()).toEqual(
+      EN_KEYS,
+    );
+    for (const [name, pack] of [
+      ['zh-CN', shellOutputReal.SHELL_OUTPUT_ZH],
+      ['zh-TW', shellOutputReal.SHELL_OUTPUT_ZH_TW],
+      ['ru', shellOutputReal.SHELL_OUTPUT_RU],
+      ['ar', shellOutputReal.SHELL_OUTPUT_AR],
+    ] as const) {
+      expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
+        `${name}:${EN_KEYS.join(',')}`,
+      );
+    }
+  });
+
+  it('translates every key away from English and keeps zh-TW traditional', () => {
+    for (const key of EN_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+      }
+    }
+    for (const key of Object.keys(shellOutputReal.SHELL_OUTPUT_ZH_TW)) {
+      const rendered = getTranslator('zh-TW')(key);
+      expect(
+        SIMPLIFIED_ONLY_GLYPHS.test(rendered),
+        `zh-TW:${key} simplified glyphs in "${rendered}"`,
+      ).toBe(false);
+    }
+  });
+});
+
 describe('shell output message catalog transcript stub', () => {
   it('keeps an empty stub per real export and wires both transcript replacements', () => {
     expect(Object.keys(shellOutputStub).sort()).toEqual(
@@ -47,5 +94,10 @@ describe('shell output message catalog transcript stub', () => {
     const pairs = transcriptStubPairs();
     expect(pairs).toContainEqual([MODULE, STUB]);
     expect(pairs).toContainEqual([PREVIEW_MODULE, PREVIEW_STUB]);
+  });
+
+  it('exports ShellOutputPreview from the preview stub as ShellToolOutput', () => {
+    expect(Object.keys(previewStub)).toEqual(['ShellOutputPreview']);
+    expect(previewStub.ShellOutputPreview).toBe(ShellToolOutput);
   });
 });
