@@ -268,7 +268,8 @@ export async function resolveSessionModelPolicy(
       tolerateUnsupportedVersion: true,
     });
   } catch {
-    // Keep the previous agent-default behavior when settings cannot be read.
+    // Leave sub-session selection to the existing behavior when settings
+    // cannot be read.
     return undefined;
   }
   const serve = loaded.workspace.settings.serve;

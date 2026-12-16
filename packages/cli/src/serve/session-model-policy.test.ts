@@ -203,7 +203,10 @@ describe('workspace session model policy', () => {
       const { launcher, fake } = setup(policy);
       await launcher.launch(info);
       expect(fake.spawns[0]).toMatchObject({
-        startupConfig: { modelServiceId: 'chat(openai)' },
+        startupConfig: {
+          modelServiceId: 'chat(openai)',
+          reasoningEffort: 'high',
+        },
       });
       expect(fake.spawns[0]).not.toHaveProperty('modelServiceId');
       expect(fake.prompts).toHaveLength(1);

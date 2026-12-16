@@ -2679,8 +2679,15 @@ export function createSubSessionLauncher(
           if (stopAc.signal.aborted || !isTrusted?.(bridge))
             throw new Error('Target workspace is no longer available.');
         }
+        const callerStartupConfig = await readLocalCallerSelection();
         const startupConfig =
-          policyStartupConfig ?? (await readLocalCallerSelection());
+          policyStartupConfig &&
+          callerStartupConfig?.reasoningEffort !== undefined
+            ? {
+                ...policyStartupConfig,
+                reasoningEffort: callerStartupConfig.reasoningEffort,
+              }
+            : (policyStartupConfig ?? callerStartupConfig);
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
           ...(startupConfig ? { startupConfig } : {}),
@@ -2693,7 +2700,9 @@ export function createSubSessionLauncher(
             info.sourceType ||
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
-          ...(info.model ? { modelServiceId: info.model } : {}),
+          ...(info.model && !startupConfig
+            ? { modelServiceId: info.model }
+            : {}),
           ...(inheritedAutomaticMemory
             ? { automaticMemory: inheritedAutomaticMemory }
             : {}),
