@@ -30,6 +30,7 @@ import { EVENT_INBOX_MESSAGES_AR } from './components/event-inbox/event-inbox-me
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
+import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_AR } from './components/managed/local-workspace-managed-import-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_AR } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_AR } from './components/dialogs/workspace-prs-s3-messages.js';
@@ -37,6 +38,7 @@ import { WATCH_FLEET_MESSAGES_AR } from './components/autofixPr/watch-fleet-mess
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
+import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 
 export const AR: Messages = {
@@ -71,6 +73,7 @@ export const AR: Messages = {
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
+  ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_AR,
   ...WORKSPACE_PRS_S1_MESSAGES_AR,
   ...WORKSPACE_PRS_S2_MESSAGES_AR,
   ...WORKSPACE_PRS_S3_MESSAGES_AR,
@@ -78,5 +81,6 @@ export const AR: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
+  ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
 };

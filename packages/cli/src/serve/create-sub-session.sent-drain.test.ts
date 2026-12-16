@@ -10,7 +10,7 @@ import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 const { stderrLines } = vi.hoisted(() => ({
   stderrLines: [] as string[],
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: (line: string) => stderrLines.push(line),
 }));
 vi.mock('./session-organization-helpers.js', () => ({

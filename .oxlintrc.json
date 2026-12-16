@@ -292,7 +292,7 @@
         "packages/chrome-extension/**/*.ts",
         "packages/chrome-extension/**/*.tsx",
         "packages/cli/src/acp-integration/acpAgent.ts",
-        "packages/cli/src/utils/stdioHelpers.ts",
+        "packages/serve/src/support/utils/stdioHelpers.ts",
         "packages/web-templates/src/**/*.{js,jsx,ts,tsx}",
         "packages/web-templates/*.mjs",
         "integration-tests/**/*.{js,ts,tsx}"
