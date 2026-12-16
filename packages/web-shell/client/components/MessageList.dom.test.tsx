@@ -486,6 +486,7 @@ function rerenderMessages(
     isResponding?: boolean;
     hasOlderHistory?: boolean;
     historyBoundary?: string;
+    loadingOlderHistory?: boolean;
     onLoadOlderHistory?: (options?: { force?: boolean }) => Promise<void>;
     sessionKey?: string;
   } = {},
@@ -506,6 +507,7 @@ function rerenderMessages(
                 isResponding={opts.isResponding}
                 hasOlderHistory={opts.hasOlderHistory}
                 historyBoundary={opts.historyBoundary}
+                loadingOlderHistory={opts.loadingOlderHistory}
                 onLoadOlderHistory={opts.onLoadOlderHistory}
                 sessionKey={opts.sessionKey}
               />
@@ -5752,7 +5754,22 @@ describe('MessageList — turn collapse (DOM)', () => {
     ).not.toBeNull();
   });
 
-  it('does not show the transcript skeleton outside transcript loading', () => {
+  it('keeps the skeleton until older history supplies the first visible row', () => {
+    const c = mount([], undefined, { loadingTranscript: true });
+    const skeleton = c.querySelector(
+      '[data-testid="message-list-loading-skeleton"]',
+    );
+    const pending = { hasOlderHistory: true, loadingOlderHistory: true };
+
+    rerenderMessages(c, [], pending);
+    expect(c.contains(skeleton)).toBe(true);
+    expect(c.querySelectorAll('[role="status"]')).toHaveLength(1);
+
+    rerenderMessages(c, [userMsg('u1')], pending);
+    expect(c.contains(skeleton)).toBe(false);
+  });
+
+  it('does not show the transcript skeleton for an idle empty session', () => {
     const idle = mount([]);
 
     expect(
