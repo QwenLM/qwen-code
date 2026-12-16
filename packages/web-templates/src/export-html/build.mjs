@@ -398,7 +398,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (component CSS 1,993,022). The +644 over 2,159,505 is the merged-tree
 // result of main and this branch's renderer entries; re-track to the actual
 // measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_149;
+// Merging main cfefb3883531/780cfdc51740 onto this PR measures 2,160,163
+// injected JS bytes (component CSS 1,994,617; +14 from main). Re-track to the
+// actual measurement with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_163;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
