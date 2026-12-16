@@ -755,6 +755,20 @@ describe('useComposerCore history and drafts', () => {
     expect(latest!.slashMenu).toBeNull();
   });
 
+  it('lets Tab leave the editor when no completion or cycle-mode owns it', async () => {
+    const onCycleMode = vi.fn();
+    await mount({ onCycleMode });
+    const event = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      code: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => container!.querySelector('.cm-content')!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(false);
+    expect(onCycleMode).not.toHaveBeenCalled();
+  });
+
   it.each(['/skills ', '/skills rev'])(
     'opens an unloaded skill catalog for pasted %s',
     async (text) => {
