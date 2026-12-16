@@ -9485,7 +9485,16 @@ describe('runNonInteractive', () => {
                       errorMessage: 'Previous segment stopped.',
                     },
                   ]
-                : ['ok', { promptId: 'goal-review-19785' }],
+                : initial === FinishReason.MAX_TOKENS
+                  ? [
+                      'error',
+                      {
+                        promptId: 'goal-review-19785',
+                        errorType: 'max_tokens',
+                        errorMessage: 'Response truncated due to token limits.',
+                      },
+                    ]
+                  : ['ok', { promptId: 'goal-review-19785' }],
             ]);
             // A new Goal segment registers a fresh owner under the same id.
             expect(
@@ -9513,7 +9522,9 @@ describe('runNonInteractive', () => {
             status === 'error' && metadata?.errorType === 'max_tokens',
         );
         expect(truncationSpanEnds).toHaveLength(
-          final === FinishReason.MAX_TOKENS ? 1 : 0,
+          [initial, final].filter(
+            (reason) => reason === FinishReason.MAX_TOKENS,
+          ).length,
         );
         if (
           final === LlmEventType.SessionTokenLimitExceeded ||
@@ -9531,10 +9542,8 @@ describe('runNonInteractive', () => {
             ([status]) => status === 'ok',
           );
           expect(successfulSpanEnds).toHaveLength(
-            final === FinishReason.MAX_TOKENS ||
-              initial === LlmEventType.SessionTokenLimitExceeded
-              ? 1
-              : 2,
+            [initial, final].filter((reason) => reason === FinishReason.STOP)
+              .length,
           );
         }
       },
@@ -10671,8 +10680,8 @@ describe('runNonInteractive', () => {
     );
     expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
       promptId: 'prompt-client-turn-cap',
-      errorMessage: 'max turns exhausted',
-      errorType: 'max_turns',
+      errorMessage: 'max session turns exceeded',
+      errorType: 'max_session_turns',
     });
   });
 

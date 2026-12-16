@@ -1042,8 +1042,8 @@ export async function runNonInteractive(
       cancelAndSettleWorkflowRuns(config.getWorkflowRunRegistry());
     const exitForSessionTurnLimit = async (): Promise<never> => {
       endActiveInteraction('error', {
-        errorMessage: 'max turns exhausted',
-        errorType: 'max_turns',
+        errorMessage: 'max session turns exceeded',
+        errorType: 'max_session_turns',
       });
       await failClosedActiveGoalTurn(
         'Headless Goal stopped after the session turn limit',
@@ -2143,7 +2143,11 @@ export async function runNonInteractive(
           stats,
           errorMessage,
           structuredResult: isError ? undefined : structuredSubmission,
-          terminalReason: isError ? (errorMessage === truncationMessage ? 'max_tokens' : terminalReason) : 'completed',
+          terminalReason: isError
+            ? errorMessage === truncationMessage
+              ? 'max_tokens'
+              : terminalReason
+            : 'completed',
         });
         return isError ? 1 : 0;
       };
@@ -2950,11 +2954,9 @@ export async function runNonInteractive(
               activeGoalTurn = undefined;
               selectActiveInteraction(currentPromptId);
               const nextGoalTurn = queuedGoalTurns.shift();
-              if (
-                foregroundStopMessage === undefined &&
-                (nextGoalTurn || truncationError === undefined)
-              ) {
-                endActiveInteraction('ok');
+              if (foregroundStopMessage === undefined) {
+                if (truncationError === undefined) endActiveInteraction('ok');
+                else if (nextGoalTurn) endTruncatedInteraction(truncationError);
               }
               if (nextGoalTurn) {
                 teammateTurnActive = false;
@@ -2996,11 +2998,9 @@ export async function runNonInteractive(
             }
             selectActiveInteraction(currentPromptId);
             const nextGoalTurn = queuedGoalTurns.shift();
-            if (
-              foregroundStopMessage === undefined &&
-              (nextGoalTurn || truncationError === undefined)
-            ) {
-              endActiveInteraction('ok');
+            if (foregroundStopMessage === undefined) {
+              if (truncationError === undefined) endActiveInteraction('ok');
+              else if (nextGoalTurn) endTruncatedInteraction(truncationError);
             }
             if (nextGoalTurn) {
               activeGoalTurn = nextGoalTurn;
@@ -3232,9 +3232,13 @@ export async function runNonInteractive(
             lastDrainReplyTruncated =
               firstOptions.type === SendMessageType.Notification &&
               result.turn?.finishReason === 'MAX_TOKENS';
-            if (!lastDrainReplyTruncated && truncationError === undefined && foregroundStopMessage === undefined) {
-            terminalReason =
-              itemFinish.reasonForDrain(result.reason) ?? terminalReason;
+            if (
+              !lastDrainReplyTruncated &&
+              truncationError === undefined &&
+              foregroundStopMessage === undefined
+            ) {
+              terminalReason =
+                itemFinish.reasonForDrain(result.reason) ?? terminalReason;
             }
             if (result.reason === 'duplicate_provider_call') {
               loopDetectedMessage = emitLoopDetectedMessage(
@@ -3510,7 +3514,8 @@ export async function runNonInteractive(
 
           await emitResult({
             isError: errorMessage !== undefined,
-            terminalReason: truncationError !== undefined ? 'max_tokens' : terminalReason,
+            terminalReason:
+              truncationError !== undefined ? 'max_tokens' : terminalReason,
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,

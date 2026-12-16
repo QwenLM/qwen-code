@@ -99,7 +99,13 @@ describe('headless output truncation', () => {
       mockLlmClient.sendMessageStream.mockReturnValueOnce(
         createStreamFromEvents(
           [
-            { type: LlmEventType.Content, value: 'Partial answer' },
+            {
+              type: LlmEventType.Content,
+              value:
+                format === OutputFormat.TEXT
+                  ? '\x1b[31mPartial\x1b[0m \u202eanswer'
+                  : 'Partial answer',
+            },
             {
               type: LlmEventType.Finished,
               value: {
@@ -130,7 +136,9 @@ describe('headless output truncation', () => {
       );
       if (format === OutputFormat.TEXT) {
         expect(processStderrSpy).toHaveBeenCalledWith(`${message}\n`);
-        expect(processStdoutSpy.mock.calls).toEqual([['Partial answer\n']]);
+        expect(processStdoutSpy.mock.calls).toEqual([
+          ['\\u001b[31mPartial\\u001b[0m answer\n'],
+        ]);
       } else {
         const frames = processStdoutSpy.mock.calls.flatMap(
           ([chunk]) => JSON.parse(String(chunk)) as CLIMessage | CLIMessage[],

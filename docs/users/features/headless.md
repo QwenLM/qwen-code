@@ -267,6 +267,10 @@ message in a terminal `result` with `is_error: true` and
 `subtype: error_during_execution`. A successfully recovered answer exits
 with code `0`.
 
+A one-shot request also exits with code `1` if the session reaches its token
+limit or a prompt submission hook blocks the prompt. The error reports the
+specific reason for the stop.
+
 In a reusable stream-JSON session, truncation emits one error result for the
 affected user request or resumed turn. The session can still process the next
 input message.
