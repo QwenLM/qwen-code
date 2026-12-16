@@ -86,6 +86,7 @@ import {
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import * as wtInit from './worktree-initial-cwd.js';
 import { sendTypedWorktreeCreateError } from './session-worktree-create-error.js';
+import { registerSessionExternalRecordsRoute } from './session-external-records.js';
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
@@ -455,7 +456,8 @@ interface RegisterSessionRoutesDeps {
   standaloneSessionService?: Pick<
     StandaloneSessionService,
     'restoreLegacyForCompatibility' | 'dispatchPrompt' | 'continueSession'
-  >;
+  > &
+    Partial<Pick<StandaloneSessionService, 'resume'>>;
 }
 
 const ARTIFACT_LIBRARY_CONCURRENCY = 4;
@@ -8523,11 +8525,13 @@ export function registerSessionRoutes(
           sortBy !== 'updatedAt' &&
           sortBy !== 'createdAt' &&
           sortBy !== 'lastUserPromptAt' &&
-          sortBy !== 'recencyAt'
+          sortBy !== 'recencyAt' &&
+          sortBy !== 'archivedAt' &&
+          sortBy !== 'alphabetical'
         ) {
           res.status(400).json({
             error:
-              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", or "recencyAt"',
+              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", "recencyAt", "archivedAt", or "alphabetical"',
             code: 'invalid_session_sort',
           });
           return;
@@ -8569,6 +8573,13 @@ export function registerSessionRoutes(
             return;
           }
           archiveState = rawArchiveState;
+        }
+        if (sortBy === 'archivedAt' && archiveState !== 'archived') {
+          res.status(400).json({
+            error: '`sortBy="archivedAt"` requires `archiveState="archived"`',
+            code: 'invalid_session_sort',
+          });
+          return;
         }
         const rawParentSessionId = req.query['parentSessionId'];
         let parentSessionId: string | undefined;
@@ -8619,11 +8630,13 @@ export function registerSessionRoutes(
             parentSessionId !== undefined ||
             parsedSource.sourceType !== undefined ||
             sortBy === 'lastUserPromptAt' ||
-            sortBy === 'recencyAt'
+            sortBy === 'recencyAt' ||
+            sortBy === 'archivedAt' ||
+            sortBy === 'alphabetical'
           ) {
             res.status(400).json({
               error:
-                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency sorting',
+                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency/archived/alphabetical sorting',
               code: 'invalid_session_live_only_filter',
             });
             return;
@@ -10790,5 +10803,14 @@ export function registerSessionRoutes(
       { cwdBound: 'sync-output-language' },
     ),
   );
+  registerSessionExternalRecordsRoute(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+    conversationRuntimeActivity: deps.conversationRuntimeActivity,
+    standaloneSessionService: deps.standaloneSessionService,
+  });
   return { resolveSubagentSessionRuntime };
 }

@@ -25,7 +25,7 @@ import type {
   ServeWorkspacePreflightStatus,
   DaemonStatusProvider,
 } from '@qwen-code/acp-bridge';
-import type { SkillToggleBlock } from '../../config/skill-settings.js';
+import type { SkillToggleBlock } from '@qwen-code/serve/support/config/skill-settings.js';
 import type { WorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import type {
   PermissionRuleType,
