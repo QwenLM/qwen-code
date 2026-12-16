@@ -293,6 +293,7 @@ import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
+  type ContinuationDraft,
   type ComposerSubmitCommit,
   type ComposerSubmitMetadata,
   type EditorHandle,
@@ -762,6 +763,12 @@ import {
 } from './utils/modelEncoding';
 import { appendOrDeferLocalUserMessage } from './utils/localCommandQueue';
 import { useQueuedPrompts } from './hooks/useQueuedPrompts';
+import {
+  useContinuationDraft,
+  useLongSessionReminder,
+  canReadContinuation,
+} from './hooks/useLongSessionReminder';
+import { SessionSuggestion } from './components/SessionSuggestion';
 import { useNewSessionSuggestion } from './hooks/useNewSessionSuggestion';
 import {
   shellTaskPanelTitle,
@@ -10248,6 +10255,12 @@ export function App({
       editorRef.current?.insertText(suggestion);
     },
   });
+  const visibleReminderRef = useRef<(() => void) | undefined>(undefined);
+  const { continuationDraft, setContinuation } = useContinuationDraft(
+    workspace.client,
+    composerWorkspaceCwd,
+    connection.sessionId,
+  );
   const composerTextRef = useRef('');
   const [hasComposerText, setHasComposerText] = useState(false);
   const [hasComposerAttachments, setHasComposerAttachments] = useState<
@@ -14506,8 +14519,10 @@ export function App({
       const submitBefore = opts?.skipSubmitBefore
         ? undefined
         : onSubmitBeforeRef.current;
+      const source =
+        continuationDraft && text.includes(continuationDraft.reference.id);
       const hasAsyncPreflight = Boolean(
-        prepare || submitBefore || opts?.beforeAdmission,
+        prepare || submitBefore || opts?.beforeAdmission || source,
       );
       const admissionSource = {
         owner: sessionOwnerGuard.capture(),
@@ -14559,6 +14574,16 @@ export function App({
       if (hasAsyncPreflight) {
         startPreparing();
         try {
+          if (source) {
+            const available = await canReadContinuation(continuationDraft);
+            if (!admissionSourceIsCurrent()) {
+              restoreCancelledSubmitState();
+              return;
+            }
+            if (!available) {
+              throw new Error(t('editor.continuationUnavailable'));
+            }
+          }
           if (prepare) {
             const prepared = await prepare({
               sessionId: admissionSource.sessionId,
@@ -15088,6 +15113,7 @@ export function App({
     },
     [
       beginPromptPreparation,
+      continuationDraft,
       clearFollowup,
       dismissAutoRecap,
       pushToast,
@@ -16572,7 +16598,9 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
     )?.values.effective === true;
+  // A continuation needs the current checkout, including uncommitted edits.
   const defaultWorktreeForNewSessions =
+    !continuationDraft &&
     workspaceSettings.find(
       (setting) => setting.key === 'worktree.defaultForNewSessions',
     )?.values.effective === true;
@@ -18355,6 +18383,7 @@ export function App({
          * prompt sees it even while the clear is still in flight.
          */
         gitIntent?: SessionGitIntent;
+        continuation?: ContinuationDraft;
         carryManualTitle?: string;
       },
     ) => {
@@ -18495,6 +18524,7 @@ export function App({
       const targetWorkspaceCwd =
         nextContext?.kind === 'workspace' ? nextContext.cwd : undefined;
       const previousPendingContext = pendingSessionContextRef.current;
+      setContinuation(opts?.continuation);
       if (!opts?.keepView && !opts?.keepPanel)
         navigationRef.current?.beginSessionNavigation();
       setPendingSessionContext(nextContext);
@@ -18575,6 +18605,7 @@ export function App({
           sessionOpenInvocationRef.current === invocation &&
           pendingSessionContextRef.current === nextContext
         ) {
+          setContinuation(undefined);
           navigationRef.current?.cancelSessionNavigation();
           setPendingSessionContext(previousPendingContext);
         }
@@ -18595,6 +18626,7 @@ export function App({
       refreshWorkspaceBrand,
       refreshWorkspaceCapabilities,
       scheduleChatFocus,
+      setContinuation,
       setPendingSessionContext,
       sessionActions,
       showChat,
@@ -22512,6 +22544,7 @@ export function App({
               getComposerWorkspaceCwd() === admissionOwner.workspaceCwd));
         const { trackSendFailure = false, ...sendOptions } = opts ?? {};
         const startedWithoutSession = !connectionRef.current.sessionId;
+        const acknowledgeReminder = visibleReminderRef.current;
         const deferComposerCommit =
           Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current) ||
           createSessionPromiseRef.current !== null;
@@ -22574,6 +22607,7 @@ export function App({
               },
               onAdmitted: () => {
                 admitted = true;
+                acknowledgeReminder?.();
                 if (recovering) commitComposerAccepted?.();
               },
               ...(trackSendFailure
@@ -26388,6 +26422,35 @@ export function App({
     editorRef,
     expand: expandMobileComposerIfCollapsed,
   });
+  const longSession = useLongSessionReminder({
+    connection,
+    workspace,
+    editorRef,
+    builtinAtProviders,
+    t,
+    cwd: composerWorkspaceCwd,
+    title: sessionDisplayName,
+    blocked:
+      tailDisabled ||
+      !!newSessionSuggestion ||
+      managedMode ||
+      !!sessionWorktree ||
+      !workspaceContextActive ||
+      worktreeResolvedSessionId !== connection.sessionId ||
+      sessionHasActivePrompt ||
+      streamingState !== 'idle' ||
+      isPreparingPrompt ||
+      queuedPrompts.length > 0 ||
+      sessionAgentRuns.anyLive,
+    onUnsupported: () => pushToast('info', t('editor.continuationAttachments')),
+    createNewSession,
+    connectionRef,
+    sessionOpenInvocationRef,
+    appMountedRef,
+    workspaceClientRef,
+    onSessionIdChange,
+  });
+  visibleReminderRef.current = longSession?.dismiss;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail,
@@ -30730,51 +30793,15 @@ export function App({
                                 }
                               />
                             )
-                          ) : newSessionSuggestion ? (
-                            <div
-                              className={styles.composerActionTip}
-                              role="status"
-                              data-testid={
-                                newSessionSuggestion.suggestion === 'btw'
-                                  ? 'btw-suggestion'
-                                  : 'new-session-suggestion'
-                              }
-                            >
-                              <span
-                                className={styles.composerActionTipIcon}
-                                aria-hidden="true"
-                              >
-                                ✦
-                              </span>
-                              <span className={styles.composerActionTipText}>
-                                {newSessionSuggestion.suggestion === 'btw'
-                                  ? t('editor.btwSuggestionTitle')
-                                  : t('editor.newSessionSuggestionTitle')}
-                              </span>
-                              <div className={styles.composerActionTipActions}>
-                                <button
-                                  type="button"
-                                  className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
-                                  data-testid={
-                                    newSessionSuggestion.suggestion === 'btw'
-                                      ? 'btw-suggestion-send'
-                                      : 'new-session-suggestion-start'
-                                  }
-                                  onMouseDown={(event) =>
-                                    event.preventDefault()
-                                  }
-                                  onClick={
-                                    newSessionSuggestion.suggestion === 'btw'
-                                      ? handleAcceptBtwSuggestion
-                                      : handleAcceptNewSessionSuggestion
-                                  }
-                                >
-                                  {newSessionSuggestion.suggestion === 'btw'
-                                    ? t('editor.btwSuggestionSend')
-                                    : t('editor.newSessionSuggestionStart')}
-                                </button>
-                              </div>
-                            </div>
+                          ) : newSessionSuggestion || longSession ? (
+                            <SessionSuggestion
+                              suggestion={newSessionSuggestion?.suggestion}
+                              reminder={longSession}
+                              narrow={isNarrowMobileViewport}
+                              onBtw={handleAcceptBtwSuggestion}
+                              onNewSession={handleAcceptNewSessionSuggestion}
+                              t={t}
+                            />
                           ) : escapeHintVisible && streamingState === 'idle' ? (
                             <div className={styles.escClearStatus} role="status">
                               {t('editor.escClearHint')}
@@ -30902,6 +30929,7 @@ export function App({
                         visibleToolbarActions={visibleComposerToolbarActions}
                         composerProps={{
                           addMenuScopeKey: composerMenuScopeKey,
+                          continuationDraft,
                           liveVoicePortalContainer:
                             collapsedComposerVoice.liveVoicePortalContainer,
                           collapsedVoice: collapsedComposerVoice.composerBridge,

@@ -149,6 +149,7 @@ import {
   GENERATED_UI_STATE_SUBTYPE,
   prepareTranscriptRecords,
 } from '../utils/transcript-records.js';
+import { ChatSummaryState, getSummaryTurns } from './chat-summary-state.js';
 import {
   buildChatCompressionRecordPayload,
   getRecordRewindId,
@@ -798,6 +799,8 @@ export interface AgentRetryRecordPayload {
 export interface ChatCompressionRecordPayload {
   /** Compression metrics/status returned by the compression service */
   info: ChatCompressionInfo;
+  /** Turn boundaries of full summaries, including ones before the retained tail. */
+  summaryTurns?: number[];
   /**
    * Snapshot of the new history contents that the model should see after
    * compression (summary turns + retained tail). Stored as Content[] for
@@ -1262,6 +1265,7 @@ export interface BranchCheckpointCursor {
 }
 
 export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
+  summaryTurns?: number[];
   lastCompletedUuid: string;
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
@@ -1316,6 +1320,7 @@ export class ChatRecordingService {
   /** Unclosed tool calls at the current active tail. */
   private pendingBranchToolCalls: BranchToolCallIdentity[] = [];
   private readonly idleTrimState = new ChatRecordingIdleTrimState();
+  private readonly summaries = new ChatSummaryState();
   private readonly config: Config;
   /**
    * Tracks the `lastRecordUuid` value just before each user turn was recorded.
@@ -2560,6 +2565,7 @@ export class ChatRecordingService {
     this.currentSessionApprovalMode = undefined;
     this.currentSessionWorkflowMode = undefined;
     this.activeBranchRecords = [];
+    this.summaries.restore();
     this.activeBranchBaseUuid = null;
     this.idleTrimState.clear();
     this.advanceBranch();
@@ -2676,6 +2682,7 @@ export class ChatRecordingService {
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
     this.idleTrimState.clear();
+    this.summaries.restore(state.summaryTurns);
     this.turnParentUuids = [...state.turnParentUuids];
     this.turnPromptIds = state.turnPromptIds
       ? [...state.turnPromptIds]
@@ -2833,6 +2840,7 @@ export class ChatRecordingService {
     this.activeBranchRecords = next.records;
     this.activeBranchBaseUuid = next.baseUuid;
     this.pendingBranchToolCalls = next.pendingToolCalls;
+    this.summaries.append(record, this.turnParentUuids.length);
   }
 
   /**
@@ -4902,6 +4910,14 @@ export class ChatRecordingService {
     }
   }
 
+  getContextSummaryCount(): number {
+    return this.summaries.count;
+  }
+
+  setSummaryCountChangedCallback(callback?: (count: number) => void): void {
+    this.summaries.onChange = callback;
+  }
+
   /**
    * Records a chat compression checkpoint as a system record. This keeps the UI
    * history immutable while allowing resume/continue flows to reconstruct the
@@ -5166,6 +5182,10 @@ export class ChatRecordingService {
     this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
     this.pendingHookTurnParents.clear();
     this.activeBranchRecords = [...messages];
+    const checkpoint = messages.findLast(
+      (record) => record.subtype === 'chat_compression',
+    );
+    this.summaries.restore(getSummaryTurns(checkpoint));
     this.activeBranchBaseUuid = messages[0]?.parentUuid ?? null;
     this.idleTrimState.resetFromRestoredRecords(
       messages,

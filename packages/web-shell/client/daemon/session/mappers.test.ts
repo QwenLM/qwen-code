@@ -840,6 +840,27 @@ describe('mapWorkspaceSkills', () => {
 });
 
 describe('updateConnectionFromDaemonEvent', () => {
+  it('accepts absolute summary counts from the main session including rewinds', () => {
+    const event = (count: unknown, parentToolCallId?: string): DaemonEvent => ({
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'session_info_update',
+          _meta: { contextSummaryCount: count, parentToolCallId },
+        },
+      },
+    });
+    const first = applyEvent(
+      { status: 'connected', workspaceCwd: '/workspace' },
+      event(10),
+    );
+    expect(first.contextSummaryCount).toBe(10);
+    expect(applyEvent(first, event(11, 'child'))).toBe(first);
+    for (const invalid of [undefined, -1, 1.5, '11'])
+      expect(applyEvent(first, event(invalid))).toBe(first);
+    expect(applyEvent(first, event(0)).contextSummaryCount).toBe(0);
+  });
   it('updates and clears the authoritative Goal snapshot', () => {
     const goal = {
       goalId: 'goal-1',

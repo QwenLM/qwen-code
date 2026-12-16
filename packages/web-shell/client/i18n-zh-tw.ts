@@ -1987,6 +1987,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'editor.historyCancel': '取消',
   'editor.historyDeletePrompt': '移除此條歷史？',
   'editor.historyDeleteConfirm': '移除',
+  'editor.longSessionHintShort': '對話較長，建議開啟新對話',
+  'editor.longSessionHint': '對話較長，開啟新對話可能獲得更好的效果。',
+  'editor.continuationTitle': '引用目前的對話，在新對話中繼續任務',
+  'editor.continuationPrompt': '請先閱讀原對話，從上次停下的地方繼續。',
+  'editor.continuationUnavailable': '暫時無法讀取原對話，請重試或移除引用。',
+  'editor.continuationAttachments':
+    '僅支援接續文字和檔案引用，請先處理其他附件或輸入。',
   'editor.newSessionSuggestionTitle': '這條訊息看起來像新話題',
   'editor.newSessionSuggestionStart': '在新會話傳送',
   'editor.btwSuggestionTitle': '這條訊息看起來像順帶一問',

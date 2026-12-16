@@ -3066,6 +3066,29 @@ describe('useComposerCore paste', () => {
 });
 
 describe('useComposerCore tags', () => {
+  it('copies portable references into a continuation without changing the source', async () => {
+    await mount({ sessionId: 'source', persistFileReferences: true });
+    const file = {
+      id: 'file:index.ts',
+      kind: 'file' as const,
+      value: 'index.ts',
+      serialized: '@index.ts',
+    };
+    act(() => {
+      latest!.setText('Check the tests');
+      latest!.addTags([file], { placement: 'inline', position: 'end' });
+    });
+    const input = latest!.handle.getContinuationInput?.();
+    expect(input?.text.trim()).toBe('Check the tests');
+    expect(input?.files).toEqual([file]);
+    expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([file]);
+    act(() =>
+      latest!.addTags([
+        { id: 'session:other', kind: 'session', value: 'other' },
+      ]),
+    );
+    expect(latest!.handle.getContinuationInput?.()).toBeUndefined();
+  });
   it('makes only inline file tags previewable with the file click handler', async () => {
     const onFileTagClick = vi.fn();
     await mount({

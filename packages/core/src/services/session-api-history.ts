@@ -6,6 +6,7 @@
 
 import type { Content, Part } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
+import { getSummaryTurns } from './chat-summary-state.js';
 import { isTurnResultRecordPayload } from './chatRecordingService.js';
 import type {
   BackgroundNotificationDeliveryRecordPayload,
@@ -525,6 +526,7 @@ export class SessionApiHistoryAccumulator {
   private notificationIndexByTaskId = new Map<string, number>();
   private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
+  private summaryTurns: number[] = [];
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
 
@@ -645,6 +647,7 @@ export class SessionApiHistoryAccumulator {
       if (!isApiHistoryCompressionCandidate(record)) return;
       const payload = record.systemPayload as ChatCompressionRecordPayload;
       this.compressionCandidate = payload.compressedHistory;
+      this.summaryTurns = getSummaryTurns(record);
       const directoryContextIndices = new Set(
         Array.isArray(payload.directoryContextIndices)
           ? payload.directoryContextIndices
@@ -754,6 +757,10 @@ export class SessionApiHistoryAccumulator {
       }
     }
     this.lastMaterialRecord = record;
+  }
+
+  getSummaryTurnState(): { summaryTurns?: number[] } {
+    return this.summaryTurns.length ? { summaryTurns: this.summaryTurns } : {};
   }
 
   getCompletedToolCallIds(): string[] {

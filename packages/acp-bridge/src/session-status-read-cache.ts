@@ -201,7 +201,9 @@ export class SessionStatusReadCache {
             'config_option_update',
             'current_mode_update',
             'current_model_update',
-          ].includes(update?.sessionUpdate ?? '')
+          ].includes(update?.sessionUpdate ?? '') ||
+          (update?.sessionUpdate === 'session_info_update' &&
+            update._meta?.['contextSummaryCount'] !== undefined)
         )
           this.invalidate(key, 'context');
         if (

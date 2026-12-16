@@ -17527,6 +17527,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const innerConfig = await setupSessionMocks(sessionId);
     const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(5_000);
     Object.assign(innerConfig, {
+      getChatRecordingService: () => ({ getContextSummaryCount: () => 10 }),
       getWorkflowRunRegistry: vi.fn().mockReturnValue({
         list: vi.fn().mockReturnValue([]),
       }),
@@ -17714,6 +17715,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         cancellationConfirmationId: 'record-uuid',
       },
       state: {
+        _meta: { contextSummaryCount: 10 },
         models: { currentModelId: 'm(api-key)', availableModels: [] },
         modes: {
           currentModeId: 'default',

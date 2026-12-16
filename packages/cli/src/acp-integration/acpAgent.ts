@@ -9936,6 +9936,9 @@ class QwenAgent implements Agent {
       state: {
         _meta: {
           ...(generatedUi ? { generatedUi } : {}),
+          contextSummaryCount: config
+            .getChatRecordingService()
+            ?.getContextSummaryCount?.(),
           authType: config.getAuthType(),
         },
         models: this.buildAvailableModels(config),

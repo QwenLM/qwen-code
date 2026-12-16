@@ -177,6 +177,7 @@ export interface DaemonConnectionState {
   finishedBackgroundTurnId?: string;
   /** Local monotonic time; orders background events against live-state requests. */
   backgroundTurnObservedAt?: number;
+  contextSummaryCount?: number;
   /** Current context-window occupancy, used with contextWindow for percentages. */
   tokenCount?: number;
   contextWindow?: number;

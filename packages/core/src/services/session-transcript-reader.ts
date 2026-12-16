@@ -451,6 +451,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
   historyGaps?: HistoryGap[];
   recording: TelemetryDeletionIds & {
     lastCompletedUuid: string;
+    summaryTurns?: number[];
     turnParentUuids: Array<string | null>;
     turnPromptIds?: Array<string | undefined>;
     turnDaemonPromptIds?: Array<string | undefined>;
@@ -598,6 +599,7 @@ function buildManagedSessionRestoreProjection(
     recording: {
       lastCompletedUuid:
         records[records.length - 1]?.uuid ?? input.fallbackLastCompletedUuid,
+      ...apiHistory.getSummaryTurnState(),
       turnParentUuids: turnStateValue.turnParentUuids,
       turnPromptIds: turnStateValue.turnPromptIds,
       turnDaemonPromptIds: turnStateValue.turnDaemonPromptIds,
@@ -6350,6 +6352,7 @@ export class SessionTranscriptReader {
       ...(index.gaps.length > 0 ? { historyGaps: index.gaps } : {}),
       recording: {
         lastCompletedUuid: index.leafUuid,
+        ...apiHistory.getSummaryTurnState(),
         turnParentUuids: turnStateValue.turnParentUuids,
         turnPromptIds: turnStateValue.turnPromptIds,
         turnDaemonPromptIds: turnStateValue.turnDaemonPromptIds,

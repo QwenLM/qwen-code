@@ -3762,6 +3762,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 ? getStandaloneConnectionState(activeSession.session)
                 : undefined,
             ...getConnectedDisplayNameFields(current, activeSession),
+            contextSummaryCount:
+              current.sessionId === activeSession.sessionId
+                ? current.contextSummaryCount
+                : undefined,
             tokenUsage:
               replayUsage.tokenUsage ??
               (current.sessionId === activeSession.sessionId
@@ -4043,6 +4047,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   modelCurrent && context !== undefined
                     ? mapSessionContextReasoning(context)
                     : current.reasoning,
+                contextSummaryCount:
+                  context?.sessionId === activeSession.sessionId &&
+                  current.contextSummaryCount === atLoad.contextSummaryCount &&
+                  typeof context.state._meta?.['contextSummaryCount'] ===
+                    'number'
+                    ? context.state._meta['contextSummaryCount']
+                    : current.contextSummaryCount,
                 contextWindow:
                   modelCurrent && current.contextWindow === atLoad.contextWindow
                     ? (sessionContextWindow ?? current.contextWindow)

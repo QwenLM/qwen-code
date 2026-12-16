@@ -444,6 +444,15 @@ describe('SessionStatusReadCache', () => {
       {
         type: 'session_update',
         data: {
+          update: {
+            sessionUpdate: 'session_info_update',
+            _meta: { contextSummaryCount: 10 },
+          },
+        },
+      },
+      {
+        type: 'session_update',
+        data: {
           update: { sessionUpdate: 'config_option_update', configOptions: [] },
         },
       },

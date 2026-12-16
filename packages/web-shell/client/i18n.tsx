@@ -2168,6 +2168,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyCancel': 'Cancel',
   'editor.historyDeletePrompt': 'Remove this entry from history?',
   'editor.historyDeleteConfirm': 'Remove',
+  'editor.longSessionHintShort': 'Long chat. Try a new one.',
+  'editor.longSessionHint':
+    'This chat is long. A new chat may give better results.',
+  'editor.continuationTitle': 'Reference this chat and continue in a new one',
+  'editor.continuationPrompt':
+    'Please read the previous chat and continue where we left off.',
+  'editor.continuationUnavailable':
+    'Could not read the previous chat. Retry or remove the reference.',
+  'editor.continuationAttachments':
+    'Only text and file references can move to a new chat. Keep other attachments in this chat.',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',

@@ -737,6 +737,36 @@ describe('ChatRecordingService', () => {
       });
     });
 
+    it('counts full summaries and retains their turn boundaries through fast compression and rewind', async () => {
+      const notify = vi.fn();
+      svc.setSummaryCountChangedCallback(notify);
+      const tokens = { originalTokenCount: 100, newTokenCount: 20 };
+      const compress = (
+        compressionStatus: CompressionStatus,
+        prefix?: number,
+      ) =>
+        svc.recordChatCompression({
+          info: { ...tokens, compressionStatus, summaryPrefixLength: prefix },
+          summaryPrefixLength: 1,
+          compressedHistory: [{ role: 'user', parts: [{ text: 'summary' }] }],
+        });
+      user('first');
+      compress(CompressionStatus.COMPRESSED, 1);
+      user('second');
+      compress(CompressionStatus.NOOP, 1);
+      compress(CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY, 1);
+      compress(CompressionStatus.COMPRESSED, 1);
+      compress(CompressionStatus.COMPRESSED);
+      const records = await flushedAll();
+      const checkpoint = records.at(-1)?.systemPayload;
+      expect(checkpoint).toHaveProperty('summaryTurns', [1, 2]);
+      svc.rebuildTurnBoundaries(records);
+      svc.rewindRecording(1, { truncatedCount: 1 });
+      expect(svc.getContextSummaryCount()).toBe(1);
+      expect(notify.mock.calls).toEqual([[1], [2], [1]]);
+      await svc.flush();
+    });
+
     it('preserves prompt identities in compression checkpoints', async () => {
       const content: Content = {
         role: 'user',
