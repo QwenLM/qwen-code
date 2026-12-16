@@ -6,7 +6,10 @@
 
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import yargs from 'yargs';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { removeCommand } from './remove.js';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
@@ -28,8 +31,10 @@ vi.mock('fs/promises', async (importOriginal) => {
   };
 });
 
-vi.mock('../../config/settings.js', async () => {
-  const actual = await vi.importActual('../../config/settings.js');
+vi.mock('@qwen-code/settings/config/settings.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/settings/config/settings.js',
+  );
   return {
     ...actual,
     loadSettings: vi.fn(),

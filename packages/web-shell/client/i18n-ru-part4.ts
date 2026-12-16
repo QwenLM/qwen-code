@@ -159,6 +159,8 @@ export const RU_PART4: Record<
   'queue.sendNowTip':
     'Отправить сообщения из очереди сейчас. Текущий ответ или вызов инструмента может прерваться. Команды оболочки с поддержкой фонового режима продолжат работу в фоне.',
   'queue.sendNowFailed': 'Не удалось немедленно отправить сообщения из очереди',
+  'queue.dragToReorder': 'Перетащите, чтобы изменить порядок',
+  'queue.reorderFailed': 'Не удалось изменить порядок сообщений в очереди',
   'queue.footer':
     'Нажмите ↑, чтобы изменить последнее сообщение в очереди · Esc — очистить очередь',
   'queue.imageCount': (v) =>
@@ -518,6 +520,9 @@ export const RU_PART4: Record<
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'ID моделей',
   'auth.step.advanced': 'Расширенные настройки',
+  'auth.format': 'Формат API',
+  'auth.optionalAdvanced': 'Расширенные настройки (необязательно)',
+  'auth.reviewConfig': 'Проверить настройки',
   'auth.protocol.openai': 'Совместимый с OpenAI',
   'auth.protocol.openaiDesc':
     'Стандартный формат OpenAI API (самый распространённый)',
@@ -528,7 +533,8 @@ export const RU_PART4: Record<
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key не может быть пустым.',
-  'auth.baseUrlInvalid': 'Base URL должен начинаться с http:// или https://.',
+  'auth.baseUrlInvalid':
+    'Введите корректный URL HTTP или HTTPS без имени пользователя и пароля.',
   'auth.baseUrlPrompt': 'Введите API endpoint для этого протокола.',
   'auth.baseUrlRequired': 'Base URL не может быть пустым.',
   'auth.documentation': 'Документация',
@@ -597,7 +603,9 @@ export const RU_PART4: Record<
   'local.recap': 'Сформировать обзор сессии',
   'recap.label': 'Обзор',
   'recap.title': 'Итоги прошлого шага',
+  'recap.lastTurn': 'Начало последнего хода',
   'recap.dismiss': 'Закрыть обзор',
+  'recap.regenerate': 'Создать обзор заново',
   'recap.loading': 'Формирование обзора...',
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
   'recap.failed': 'Не удалось сформировать обзор',

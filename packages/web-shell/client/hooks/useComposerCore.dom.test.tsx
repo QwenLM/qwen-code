@@ -755,6 +755,20 @@ describe('useComposerCore history and drafts', () => {
     expect(latest!.slashMenu).toBeNull();
   });
 
+  it('lets Tab leave the editor when no completion or cycle-mode owns it', async () => {
+    const onCycleMode = vi.fn();
+    await mount({ onCycleMode });
+    const event = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      code: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => container!.querySelector('.cm-content')!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(false);
+    expect(onCycleMode).not.toHaveBeenCalled();
+  });
+
   it.each(['/skills ', '/skills rev'])(
     'opens an unloaded skill catalog for pasted %s',
     async (text) => {
@@ -5626,17 +5640,39 @@ describe('useComposerCore follow-up submission', () => {
     await waitForImageIngestion();
   });
 
-  it('accepts and submits a visible suggestion with Enter in an empty draft', async () => {
-    const onAcceptFollowup = vi.fn();
-    const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+  it.each(['Enter', 'Send'])(
+    '%s ignores an empty hint and sends only a typed prefix',
+    async (method) => {
+      const onAcceptFollowup = vi.fn();
+      const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+      const send = () =>
+        method === 'Enter' ? pressEnter() : latest!.submitText();
+      expect(latest!.hasContent).toBe(false);
+      act(send);
+      expect(onSubmit).not.toHaveBeenCalled();
+      act(() => latest!.setText('inspect'));
+      expect(container!.querySelector('.cm-followup-ghost')?.textContent).toBe(
+        ' the orders table',
+      );
+      act(send);
+      expect(onSubmit).toHaveBeenCalledOnce();
+      expect(onSubmit.mock.calls[0]![0]).toBe('inspect');
+      expect(latest!.hasContent).toBe(false);
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+    },
+  );
 
-    act(() => pressEnter());
-
-    expect(onSubmit).toHaveBeenCalledOnce();
-    expect(onSubmit.mock.calls[0]![0]).toBe(followupState.suggestion);
-    expect(onAcceptFollowup).toHaveBeenCalledExactlyOnceWith('enter', {
-      skipOnAccept: true,
+  it('sends a tag without adding predicted text', async () => {
+    const { onSubmit } = await mount({
+      followupState,
+      composerInput: {
+        tags: [{ id: 'file:notes', kind: 'file', value: 'notes.txt' }],
+      },
     });
+    expect(latest!.hasContent).toBe(true);
+    act(() => latest!.submitText());
+    expect(onSubmit.mock.calls[0][0]).toContain('notes.txt');
+    expect(onSubmit.mock.calls[0][0]).not.toContain(followupState.suggestion);
   });
 });
 
@@ -5738,7 +5774,7 @@ describe('useComposerCore prepareSubmit gate', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('keeps a desktop slash followup on the normal submit path', async () => {
+  it('never executes an empty desktop slash suggestion', async () => {
     const { onSubmit } = await mount({
       followupState: {
         isVisible: true,
@@ -5749,11 +5785,12 @@ describe('useComposerCore prepareSubmit gate', () => {
 
     act(() => latest!.submitText());
 
-    expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit.mock.calls[0][0]).toBe('/clear');
+    act(() => pressEnter());
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(latest!.getText()).toBe('');
   });
 
-  it('recomputes the follow-up completion after preparation inserts text', async () => {
+  it('sends only the dictated prefix after preparation', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -5766,7 +5803,7 @@ describe('useComposerCore prepareSubmit gate', () => {
       followupState: {
         isVisible: true,
         shownAt: 0,
-        suggestion: 'suggested prompt',
+        suggestion: 'dictated prompt',
       },
     });
 
