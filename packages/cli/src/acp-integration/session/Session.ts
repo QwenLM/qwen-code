@@ -14447,6 +14447,7 @@ export class Session implements SessionContext {
       subtype: request.kind,
       payload: request.payload,
       timestamp: written.timestamp,
+      recordKey: request.recordKey,
     });
     if (update) {
       try {
@@ -14460,11 +14461,12 @@ export class Session implements SessionContext {
     // A send receipt can be written after its reply was accepted. The
     // reply already carries its context into the caller's model history.
     if (
-      request.kind !== 'agent_mention' ||
-      !request.payload.sentTo ||
-      !this.persistedBackgroundNotificationTaskIds.has(
-        request.recordKey.slice('send:'.length),
-      )
+      request.payload.includeInModelContext !== false &&
+      (request.kind !== 'agent_mention' ||
+        !request.payload.sentTo ||
+        !this.persistedBackgroundNotificationTaskIds.has(
+          request.recordKey.slice('send:'.length),
+        ))
     ) {
       this.pendingExternalAgentContext.set(
         request.recordKey,
