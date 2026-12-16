@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   stderr: vi.fn((_line: string) => {}),
   stdout: vi.fn((_line: string) => {}),
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mocks.stderr,
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},

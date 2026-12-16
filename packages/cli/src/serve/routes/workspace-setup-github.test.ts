@@ -63,7 +63,7 @@ vi.mock('../../services/setup-github.js', () => ({
   SetupGithubError: setupGithubMocks.SetupGithubError,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 
