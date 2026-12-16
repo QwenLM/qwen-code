@@ -2,7 +2,7 @@
 
 [English](daemon-resource-headroom.md) | [简体中文](daemon-resource-headroom.zh-CN.md)
 
-状态：提案与实施中（2026-12-15）
+状态：已实现（2026-12-16，[#20820](https://github.com/QwenLM/qwen-code/pull/20820)）
 
 ## 问题背景
 
