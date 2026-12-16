@@ -18,12 +18,15 @@ export interface TranscriptFileStamp {
   ctimeNs: string;
 }
 
-export function createStrongTranscriptEtag(material: string): string {
+export function createWeakTranscriptEtag(material: string): string {
   const digest = createHash('sha256')
     .update(material)
     .digest('base64url')
     .slice(0, 27);
-  return `"tr-${digest}"`;
+  // Weak validator: the gzip response middleware drops strong ETags on the
+  // compressed representation (RFC 9110 §8.8.3), and If-None-Match comparisons
+  // here are always weak anyway, so a weak tag survives both encodings.
+  return `W/"tr-${digest}"`;
 }
 
 export interface TranscriptResponseCacheOptions {

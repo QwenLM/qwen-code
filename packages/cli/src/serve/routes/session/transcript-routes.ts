@@ -79,7 +79,7 @@ import {
   TranscriptFlushCoalescer,
   TranscriptResponseCache,
   TranscriptSingleFlight,
-  createStrongTranscriptEtag,
+  createWeakTranscriptEtag,
   type TranscriptFileStamp,
 } from './transcript-response-cache.js';
 
@@ -788,7 +788,7 @@ export function registerSessionTranscriptRoutes(
                     })
                   : undefined;
               const etag = material
-                ? createStrongTranscriptEtag(material)
+                ? createWeakTranscriptEtag(material)
                 : undefined;
               if (material !== undefined && etag !== undefined) {
                 signal.throwIfAborted();
@@ -1023,7 +1023,7 @@ export function registerSessionTranscriptRoutes(
                   })
                 : undefined;
               const etag = material
-                ? createStrongTranscriptEtag(material)
+                ? createWeakTranscriptEtag(material)
                 : undefined;
               if (material !== undefined && etag !== undefined) {
                 signal.throwIfAborted();

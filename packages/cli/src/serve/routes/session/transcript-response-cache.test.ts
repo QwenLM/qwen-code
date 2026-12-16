@@ -9,17 +9,17 @@ import {
   TranscriptFlushCoalescer,
   TranscriptResponseCache,
   TranscriptSingleFlight,
-  createStrongTranscriptEtag,
+  createWeakTranscriptEtag,
 } from './transcript-response-cache.js';
 
-describe('createStrongTranscriptEtag', () => {
-  it('produces a deterministic quoted strong ETag', () => {
-    const first = createStrongTranscriptEtag('material-a');
-    const second = createStrongTranscriptEtag('material-a');
-    const other = createStrongTranscriptEtag('material-b');
+describe('createWeakTranscriptEtag', () => {
+  it('produces a deterministic quoted weak ETag', () => {
+    const first = createWeakTranscriptEtag('material-a');
+    const second = createWeakTranscriptEtag('material-a');
+    const other = createWeakTranscriptEtag('material-b');
     expect(first).toBe(second);
-    expect(first).toMatch(/^"tr-[A-Za-z0-9_-]{27}"$/);
-    expect(first.startsWith('W/')).toBe(false);
+    expect(first).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(first.startsWith('W/')).toBe(true);
     expect(other).not.toBe(first);
   });
 });

@@ -21,6 +21,11 @@ import {
   writeSessionAttributionSidecarAsync,
 } from './session-attribution-sidecar.js';
 import {
+  readSessionTelemetrySidecarRecords,
+  sessionTelemetrySidecarPath,
+  writeSessionTelemetrySidecarRecords,
+} from './session-telemetry-sidecar.js';
+import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
 } from './session-transcript-limits.js';
@@ -818,6 +823,41 @@ export async function compactSessionTranscript(
           `transcript compaction aborted for ${options.sessionId}: archive generation changed during the rewrite: ${error instanceof Error ? error.message : String(error)}`,
         );
         return emptyResult('busy', stats.size);
+      }
+      // Sidecar telemetry anchors on main-transcript UUIDs. Fold any anchor
+      // whose record this compaction removes onto the same retained ancestor
+      // the main chain was rewired to, before replacing the transcript.
+      const telemetrySidecarPath = sessionTelemetrySidecarPath(
+        path.dirname(filePath),
+        options.sessionId,
+      );
+      try {
+        const rawTelemetry =
+          await readSessionTelemetrySidecarRecords(telemetrySidecarPath);
+        let changed = false;
+        const updatedTelemetry = rawTelemetry.map((record) => {
+          const anchor = record.parentUuid;
+          if (anchor === null || !plan.removed.has(anchor)) return record;
+          const folded = foldParentUuid(anchor, plan.removed);
+          if (folded === anchor) return record;
+          if (folded !== null && !written.retainedUuids.has(folded)) {
+            return record;
+          }
+          changed = true;
+          return { ...record, parentUuid: folded };
+        });
+        if (changed) {
+          await writeSessionTelemetrySidecarRecords(
+            telemetrySidecarPath,
+            updatedTelemetry,
+          );
+        }
+      } catch (error) {
+        warn(
+          options,
+          `transcript compaction aborted for ${options.sessionId}: telemetry sidecar rewrite failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return emptyResult('unsafe', stats.size);
       }
       await fsp.rename(tempPath, filePath);
       renamed = true;

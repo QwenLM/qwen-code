@@ -56,7 +56,7 @@ Measured baseline (`runId=3213747588012c3ba502c760e011d432`):
 
 ### S3 — Transcript and turn-index conditional reads
 
-- Added `transcript-response-cache.ts` with strong ETags derived from route kind, daemon nonce, runtime identity, session id, normalized query parameters, transcript file stat stamp, and live-session state.
+- Added `transcript-response-cache.ts` with weak ETags (`W/"tr-…"`) derived from route kind, daemon nonce, runtime identity, session id, normalized query parameters, transcript file stat stamp, and live-session state. Weak tags survive the gzip response middleware (which strips strong ETags on compressed representations per RFC 9110 §8.8.3) and are compared weakly by `If-None-Match`.
 - Bounded LRU response cache (64 entries / 32MB total / 8MB max entry) and request-level single-flight reusing waiter-referenced shared abortable tasks so one caller's abort does not cancel other waiters.
 - `Cache-Control: no-store` remains; `ETag` and `If-None-Match → 304` fast paths skip `readPage`/`readTurnIndexPage` and serialization on match. Content-sensitive cursors still require a prior materialized response to avoid masking validation errors with a synthetic `304`.
 - Active sessions still flush before reads, but concurrent flushes coalesce; idle sessions may reuse a successful flush within 250ms when summary state is unchanged, and failures are never treated as flushed.
@@ -65,7 +65,7 @@ Measured baseline (`runId=3213747588012c3ba502c760e011d432`):
 
 - New `session-telemetry-sidecar.ts` stores `system:ui_telemetry` records in `<chats>/<sid>.telemetry.json` (append-only JSONL inside a `.json` suffix so transcript scanners/listers do not treat it as a session transcript).
 - `ChatRecordingService.recordUiTelemetryEvent` routes legacy/daemon writes to the sidecar using attribution-sidecar-style writer lease/generation fencing, without advancing the main chain `lastRecordUuid` or `activeBranchRecords`. `managedSink` keeps the managed journal format unchanged.
-- Sidecar records keep their anchor `parentUuid` at write time; readers merge sidecar telemetry into restore projections, transcript replay (including paginated transcript pages and the native select path), turn hook pages, usage aggregation, fork/delete/archive/rename lifecycles, and filter deleted/rewound telemetry using the existing tombstone/anchor rules. Old transcripts that still contain inline telemetry remain readable.
+- Sidecar records keep their anchor `parentUuid` at write time; readers merge sidecar telemetry into restore projections, transcript replay (including paginated transcript pages and the native select path), turn hook pages, usage aggregation, fork/delete/archive/rename lifecycles, and filter deleted/rewound telemetry using the existing tombstone/anchor rules. Old transcripts that still contain inline telemetry remain readable. When transcript compaction removes main-chain records (redundant `custom_title`/`session_source` re-anchors or migrated inline `attribution_snapshot`s), it folds sidecar `parentUuid` anchors through the same removed map onto the retained ancestor before replacing the transcript, so sidecar telemetry is not dropped by the active-UUID filter.
 
 ### S5 — Scanner worker memory, daemon status, live discovery
 

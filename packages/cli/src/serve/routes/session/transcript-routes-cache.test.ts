@@ -22,6 +22,7 @@ import {
   type WorkspaceRuntime,
 } from '../../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../../fs/index.js';
+import { gzipJsonResponses } from '../../gzip-response.js';
 import { registerSessionRoutes } from '../session.js';
 
 function makeBridge(): AcpSessionBridge {
@@ -56,9 +57,13 @@ function makeRuntime(opts: {
   } as WorkspaceRuntime;
 }
 
-function makeApp(runtimes: WorkspaceRuntime[]) {
+function makeApp(
+  runtimes: WorkspaceRuntime[],
+  options: { gzip?: boolean } = {},
+) {
   const app = express();
   app.use(express.json());
+  if (options.gzip) app.use(gzipJsonResponses());
   const registry = createWorkspaceRegistry(runtimes);
   const primary = registry.primary;
   registerSessionRoutes(app, {
@@ -155,7 +160,9 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  function setup(opts: { live?: boolean; active?: boolean } = {}) {
+  function setup(
+    opts: { live?: boolean; active?: boolean; gzip?: boolean } = {},
+  ) {
     const sessionId = '33333333-3333-4333-8333-333333333331';
     const runtime = makeRuntime({
       workspaceId: 'primary',
@@ -169,17 +176,21 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
         (id: string) => liveSummary(id, workspaceCwd, opts.active === true),
       );
     }
-    return { sessionId, runtime, app: makeApp([runtime]) };
+    return {
+      sessionId,
+      runtime,
+      app: makeApp([runtime], { gzip: opts.gzip === true }),
+    };
   }
 
-  it('returns a strong ETag for turn-index and serves 304 without reading the transcript', async () => {
+  it('returns a weak ETag for turn-index and serves 304 without reading the transcript', async () => {
     const { sessionId, app } = setup();
     await writeSessionTranscript(workspaceCwd, sessionId);
 
     const first = await request(app).get(`/session/${sessionId}/turn-index`);
     expect(first.status).toBe(200);
     const etag = first.headers['etag'] as string;
-    expect(etag).toMatch(/^"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(etag).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
     expect(first.headers['cache-control']).toBe('no-store');
     expect(first.body.totalTurns).toBe(1);
 
@@ -197,7 +208,7 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(readSpy).not.toHaveBeenCalled();
   });
 
-  it('returns a strong ETag for transcript and serves 304 without reading the transcript', async () => {
+  it('returns a weak ETag for transcript and serves 304 without reading the transcript', async () => {
     const { sessionId, app } = setup();
     await writeSessionTranscript(workspaceCwd, sessionId);
 
@@ -206,7 +217,7 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     );
     expect(first.status).toBe(200);
     const etag = first.headers['etag'] as string;
-    expect(etag).toMatch(/^"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(etag).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
     expect(first.headers['cache-control']).toBe('no-store');
 
     const readSpy = vi.spyOn(SessionTranscriptReader.prototype, 'readPage');
@@ -324,7 +335,7 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(readSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('serves strong ETags and 304 on workspace-qualified routes', async () => {
+  it('serves weak ETags and 304 on workspace-qualified routes', async () => {
     const { sessionId, app } = setup();
     await writeSessionTranscript(workspaceCwd, sessionId);
 
@@ -336,7 +347,7 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
       const first = await request(app).get(url);
       expect(first.status).toBe(200);
       const etag = first.headers['etag'] as string;
-      expect(etag).toMatch(/^"tr-[A-Za-z0-9_-]{27}"$/);
+      expect(etag).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
       const spy = vi.spyOn(SessionTranscriptReader.prototype, methodName);
       const notModified = await request(app)
         .get(url)
@@ -421,7 +432,7 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(rejected.status).not.toBe(304);
   });
 
-  it('omits strong ETag and skips caching when the transcript mutates mid-read', async () => {
+  it('omits the transcript ETag and skips caching when the transcript mutates mid-read', async () => {
     const { sessionId, app } = setup();
     const file = await writeSessionTranscript(workspaceCwd, sessionId);
     const origReadPage = SessionTranscriptReader.prototype.readPage;
@@ -442,11 +453,13 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
 
     const midRace = await request(app).get(`/session/${sessionId}/transcript`);
     expect(midRace.status).toBe(200);
-    expect(String(midRace.headers['etag'] ?? '')).not.toMatch(/^"tr-/);
+    expect(String(midRace.headers['etag'] ?? '')).not.toMatch(
+      /tr-[A-Za-z0-9_-]{27}/,
+    );
 
     const settled = await request(app).get(`/session/${sessionId}/transcript`);
     expect(settled.status).toBe(200);
-    expect(settled.headers['etag']).toMatch(/^"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(settled.headers['etag']).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
     expect(spy).toHaveBeenCalledTimes(2);
   });
 
@@ -462,7 +475,7 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(summarySpy).toHaveBeenCalledTimes(2);
 
     // Now test activePrompt flipping from true -> false during backward flush:
-    // the response must omit the strong ETag and must not be cached.
+    // the response must omit the transcript ETag and must not be cached.
     const flipping = setup({ live: true, active: true });
     await writeSessionTranscript(workspaceCwd, flipping.sessionId);
     let activeNow = true;
@@ -476,6 +489,50 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
       `/session/${flipping.sessionId}/transcript?direction=backward`,
     );
     expect(flipped.status).toBe(200);
-    expect(String(flipped.headers['etag'] ?? '')).not.toMatch(/^"tr-/);
+    expect(String(flipped.headers['etag'] ?? '')).not.toMatch(
+      /tr-[A-Za-z0-9_-]{27}/,
+    );
+  });
+
+  it('keeps the weak ETag across gzip and serves 304 without re-reading', async () => {
+    const { sessionId, app } = setup({ gzip: true });
+    const file = await writeSessionTranscript(workspaceCwd, sessionId);
+    const lines = await fs.readFile(file, 'utf8');
+    await fs.writeFile(
+      file,
+      lines.replace('reply', `reply ${'long transcript body '.repeat(200)}`),
+      'utf8',
+    );
+
+    const first = await request(app)
+      .get(`/session/${sessionId}/transcript`)
+      .set('Accept-Encoding', 'gzip');
+    expect(first.status).toBe(200);
+    expect(first.headers['content-encoding']).toBe('gzip');
+    const etag = first.headers['etag'] as string;
+    expect(etag).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
+
+    const readSpy = vi.spyOn(SessionTranscriptReader.prototype, 'readPage');
+    const notModified = await request(app)
+      .get(`/session/${sessionId}/transcript`)
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', etag);
+    expect(notModified.status).toBe(304);
+    expect(notModified.headers['etag']).toBe(etag);
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const sidecar = path.join(
+      path.dirname(file),
+      `${sessionId}.telemetry.json`,
+    );
+    await fs.writeFile(sidecar, '\n');
+    const changed = await request(app)
+      .get(`/session/${sessionId}/transcript`)
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', etag);
+    expect(changed.status).toBe(200);
+    expect(changed.headers['content-encoding']).toBe('gzip');
+    expect(changed.headers['etag']).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(changed.headers['etag']).not.toBe(etag);
   });
 });

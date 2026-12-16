@@ -56,7 +56,7 @@
 
 ### S3 — Transcript 与 turn-index 条件读取
 
-- 新增 `transcript-response-cache.ts`：强 ETag 由路由种类、daemon nonce、runtime 身份、session id、规范化查询参数、transcript 文件 stat stamp 与活会话状态共同派生。
+- 新增 `transcript-response-cache.ts`：弱 ETag（`W/"tr-…"`）由路由种类、daemon nonce、runtime 身份、session id、规范化查询参数、transcript 文件 stat stamp 与活会话状态共同派生。弱 ETag 可穿过 gzip 响应中间件（该中间件按 RFC 9110 §8.8.3 在压缩表示上移除强 ETag），且 `If-None-Match` 按弱比较匹配。
 - 有界 LRU 响应缓存（64 条 / 总计 32MB / 单条最大 8MB），请求级 single-flight 复用带 waiter 引用计数的共享可取消任务，单调用方 abort 不取消其他等待者。
 - 保留 `Cache-Control: no-store`；`ETag` 与 `If-None-Match → 304` 快路径在命中时跳过 `readPage`/`readTurnIndexPage` 及序列化。内容敏感 cursor 仍要求先有已物化响应，避免合成 `304` 掩盖校验错误。
 - 活跃会话读取前仍会 flush，但并发 flush 合并；空闲会话在 summary 状态未变的 250ms 内可复用上次成功 flush，失败绝不被当作已 flush。
@@ -65,7 +65,7 @@
 
 - 新增 `session-telemetry-sidecar.ts`，把 `system:ui_telemetry` 记录存入 `<chats>/<sid>.telemetry.json`（后缀为 `.json` 的 append-only JSONL，避免被按 `.jsonl` 枚举的会话扫描/列表器误认为独立转录）。
 - `ChatRecordingService.recordUiTelemetryEvent` 将 legacy/daemon 写入路由到 sidecar，沿用 attribution sidecar 风格的 writer lease/generation 围栏，且不推进主链 `lastRecordUuid` 或 `activeBranchRecords`。`managedSink` 保持托管 journal 格式不变。
-- sidecar 记录保留写入时的 anchor `parentUuid`；读取端将 sidecar telemetry 合并进恢复投影、转录回放（含分页转录页与原生 select 路径）、turn hook 分页、usage 汇总及 fork/delete/archive/rename 生命周期，并复用既有 tombstone/anchor 规则过滤已删除/已 rewind 的 telemetry。仍把 telemetry 内联在主转录中的旧会话继续可读。
+- sidecar 记录保留写入时的 anchor `parentUuid`；读取端将 sidecar telemetry 合并进恢复投影、转录回放（含分页转录页与原生 select 路径）、turn hook 分页、usage 汇总及 fork/delete/archive/rename 生命周期，并复用既有 tombstone/anchor 规则过滤已删除/已 rewind 的 telemetry。仍把 telemetry 内联在主转录中的旧会话继续可读。转录压缩移除主链记录（重复的 `custom_title`/`session_source` 重锚点或被迁移的内联 `attribution_snapshot`）时，会在替换主转录前用同一 removed 映射把 sidecar 的 `parentUuid` 锚点折叠到保留祖先上，避免 sidecar 遥测被活跃 UUID 过滤丢弃。
 
 ### S5 — 扫描 worker 内存、daemon 状态与 live discovery
 
