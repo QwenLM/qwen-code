@@ -1191,6 +1191,37 @@ it.each([
   },
 );
 
+it('reads managed user-shell executionId from id or executionId, preferring executionId', () => {
+  const project = (extra: Record<string, unknown>) => {
+    const [message] = managedEventsToMessages(
+      [
+        event(1, 'user_shell', {
+          command: 'pwd',
+          output: '/workspace',
+          exitCode: 0,
+          ...extra,
+        }),
+      ],
+      '[truncated]',
+    );
+    return message;
+  };
+  expect(project({ id: 'exec-java' })).toMatchObject({
+    role: 'user_shell',
+    executionId: 'exec-java',
+  });
+  expect(project({ executionId: 'exec-camel' })).toMatchObject({
+    role: 'user_shell',
+    executionId: 'exec-camel',
+  });
+  expect(project({ executionId: 'exec-camel', id: 'exec-java' })).toMatchObject(
+    {
+      role: 'user_shell',
+      executionId: 'exec-camel',
+    },
+  );
+});
+
 it('re-projects when the truncated label changes', () => {
   const truncatedTool = event(1, 'tool_completed', {
     output: 'abc',

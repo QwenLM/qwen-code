@@ -394,10 +394,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
 // inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
 // same 713 / 1,713 margins.
-// Merging main 775bbd39b7e7 plus the S2 user-shell card fixes measures
-// 2,167,719 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,800),
+// Merging main 7ee86c378e30 plus the S2 user-shell card fixes measures
+// 2,167,733 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,800),
 // tracked with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_719;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_733;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
