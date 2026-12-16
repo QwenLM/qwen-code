@@ -15,7 +15,7 @@ import request from 'supertest';
 import {
   resetHomeEnvBootstrapForTesting,
   SETTINGS_DIRECTORY_NAME,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   MAX_PERMISSION_RULES_COUNT,
   MAX_PERMISSION_RULE_LENGTH,
@@ -24,7 +24,7 @@ import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
   TrustLevel,
-} from '../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import { registerWorkspacePermissionsRoutes } from './workspace-permissions.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 import { WorkspacePermissionRulesSessionRequiredError } from '../workspace-service/types.js';

@@ -19934,8 +19934,10 @@ describe('DaemonSessionProvider', () => {
       }),
     );
     let connection: DaemonConnectionState | undefined;
+    let actions: DaemonSessionActions | undefined;
 
     function Harness() {
+      actions = useDaemonActions();
       connection = useDaemonConnection();
       return null;
     }
@@ -19956,9 +19958,36 @@ describe('DaemonSessionProvider', () => {
         'Transcript snapshot for session big-1 is too large to index (1073741825 bytes, max 1073741824 bytes)',
       errorStatus: 413,
     });
+    expect(connection?.transcriptTooLarge?.sessionId).toBe('big-1');
+    expect(connection?.transcriptTooLarge?.snapshotSize).toBe(1073741825);
     expect(connection?.missingSession).not.toBe(true);
     expect(connection?.sessionId).toBeUndefined();
     expect(eventsCalls).toBe(1);
+    act(() => void requireActions(actions).newSession());
+    expect(connection?.transcriptTooLarge).toBeUndefined();
+    act(() => root?.unmount());
+    root = null;
+  });
+
+  it('leaves transcriptTooLarge unset for an untyped 413', async () => {
+    sdkMocks.capabilities.mockResolvedValue({ features: [] });
+    const untyped = new DaemonHttpError(413, { error: 'x' }, 'x');
+    sdkMocks.sessions.push(
+      createMockSession({
+        async *events() {
+          yield* [];
+          throw untyped;
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    await act(async () => wait(100));
+    expect(connection?.transcriptTooLarge).toBeUndefined();
   });
 
   it('retries a memory-pressure 413 rather than dropping the session', async () => {

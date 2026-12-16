@@ -19,7 +19,7 @@ import {
   canonicalizeWorkspace,
   createWorkspaceFileSystemFactory,
 } from './fs/index.js';
-import { SettingScope } from '../config/settings.js';
+import { SettingScope } from '@qwen-code/settings/config/settings.js';
 import type { ServeOptions } from './types.js';
 import {
   createWorkspaceGenerationGuard,

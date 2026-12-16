@@ -152,6 +152,15 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     expect(container.textContent).toContain('Chat width');
     expect(container.textContent).toContain('This browser');
 
+    // Match by browser-local font-size setting (English & Chinese search terms).
+    setSearchValue(container, 'font size');
+    expect(container.textContent).toContain('Font size');
+    expect(
+      container.querySelector('[data-web-shell-font-scale-preview]'),
+    ).not.toBeNull();
+    setSearchValue(container, '字号');
+    expect(container.textContent).toContain('Font size');
+
     // Match by theme option label when ui.theme is present.
     const themeContainer = renderPanel(
       makeState(
