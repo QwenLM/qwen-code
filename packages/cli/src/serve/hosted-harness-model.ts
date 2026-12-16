@@ -57,7 +57,7 @@ import {
   finishHostedTurnTiming,
   markHostedTurn,
 } from './hosted-turn-timing.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getSeparatedHookSettings } from '../config/hook-approvals.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 

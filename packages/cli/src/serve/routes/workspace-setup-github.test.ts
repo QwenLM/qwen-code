@@ -21,12 +21,12 @@ import type { ServeOptions } from '../types.js';
 import {
   resetHomeEnvBootstrapForTesting,
   SETTINGS_DIRECTORY_NAME,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
   TrustLevel,
-} from '../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 
 const setupGithubMocks = vi.hoisted(() => {
   class MockSetupGithubError extends Error {

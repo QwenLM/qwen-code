@@ -25,7 +25,9 @@
   --chat-editor-max-height: min(350px, 40vh);
   --chat-editor-input-min-height: 44px;
   --chat-editor-input-max-height: 300px;
-  --chat-editor-attachments-max-height: 136px;
+  --chat-editor-attachments-max-height: calc(
+    136px * var(--web-shell-font-scale, 1)
+  );
   --dac-glow-on: 0;
   --dac-glow-pulse: 0;
   --dac-g1: #6a78ff;
@@ -514,7 +516,7 @@
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover]) {
   padding: 6px;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
@@ -532,8 +534,8 @@
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItem {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.38462;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
@@ -543,14 +545,14 @@
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemLabel {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.38462;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemDesc {
-  font-size: 13px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.23077;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
@@ -575,12 +577,21 @@
   color: var(--destructive);
 }
 
-:global([data-web-shell-model-submenu][data-web-shell-toolbar-popover]),
-:global([data-web-shell-model-sheet] [data-web-shell-model-submenu]) {
-  z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
-  width: min(180px, calc(100vw - 24px));
-  padding: 8px;
-  overflow-y: auto;
+.splitModel {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.splitModel .toolBtn:first-child {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.splitModel .toolBtn:last-child {
+  border-inline-start: 1px solid var(--border);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
 }
 
 :global([data-web-shell-mode-sheet]) .dropdownItemLabel,
@@ -658,7 +669,7 @@
   gap: 8px;
   padding: 4px 8px 2px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
   letter-spacing: 0.02em;
   user-select: none;
@@ -767,8 +778,8 @@
 
 :global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
   .slashDescription {
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.45455;
   -webkit-line-clamp: 1;
 }
 
@@ -810,9 +821,9 @@
   flex-shrink: 0;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.42858;
   white-space: normal;
 }
 
@@ -837,9 +848,9 @@
   align-items: center;
   gap: 4px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1.45455;
 }
 
 .slashDetailExtensionIcon {
@@ -859,9 +870,9 @@
   background: var(--secondary);
   color: var(--secondary-foreground);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1.45455;
   overflow-wrap: anywhere;
   white-space: normal;
 }
@@ -869,9 +880,9 @@
 .slashDetailText {
   flex-shrink: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
-  line-height: 19px;
+  line-height: 1.58334;
   white-space: pre-wrap;
 }
 
@@ -880,16 +891,16 @@
   overflow: hidden;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: 1.57143;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .slashArgumentHint {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
 }
 
@@ -897,9 +908,9 @@
   min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
-  line-height: 20px;
+  line-height: 1.66667;
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -925,7 +936,7 @@
   color: var(--chat-editor-text-primary);
   cursor: default;
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.35;
 }
 
@@ -993,7 +1004,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1025,18 +1036,18 @@
 .atTabScrollButton {
   display: inline-flex;
   min-width: 0;
-  height: 22px;
+  min-height: 22px;
   align-items: center;
   justify-content: center;
-  padding: 0 8px;
+  padding: 2px 8px;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
   white-space: nowrap;
 }
 
@@ -1050,7 +1061,8 @@
 .atTabScrollButton {
   width: 22px;
   padding: 0;
-  font-size: 16px;
+  font-size: var(--web-shell-text-lg, 16px);
+  line-height: 1;
 }
 
 .atTab:hover,
@@ -1076,12 +1088,12 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
 }
 
 .atPanel[data-web-shell-mobile-at-mention-panel] .atSearchInput {
-  font-size: 16px;
+  font-size: max(16px, var(--web-shell-text-base, 14px));
 }
 
 .atSearchInput::placeholder {
@@ -1203,8 +1215,8 @@
 .atItemSubtitle {
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.38462;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1232,8 +1244,8 @@
   min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.33334;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1241,14 +1253,14 @@
 .atItemTrailing {
   grid-area: trailing;
   color: var(--muted-foreground);
-  font-size: 16px;
+  font-size: var(--web-shell-text-lg, 16px);
   line-height: 1;
 }
 
 .atEmpty {
   padding: 10px 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .attachments {
@@ -1280,7 +1292,7 @@
   background: var(--chat-editor-bg-tertiary);
   color: var(--chat-editor-text-primary);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.2;
 }
 
@@ -1308,7 +1320,7 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.5;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1428,9 +1440,9 @@
   padding-top: 1px;
   color: var(--chat-editor-accent-color);
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 600;
-  line-height: 1.6;
+  line-height: var(--web-shell-leading-body, 1.6);
   user-select: none;
   pointer-events: none;
 }
@@ -1438,8 +1450,8 @@
 .editorArea .cm-content {
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: var(--web-shell-leading-body, 1.6);
 }
 
 /* Touch-device textarea backend (#5958). Mirrors the CodeMirror look; the
@@ -1458,8 +1470,8 @@
   color: var(--chat-editor-text-primary, #e0e0e0);
   caret-color: var(--chat-editor-accent-color, #4a9eff);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: max(16px, var(--web-shell-text-base, 14px));
+  line-height: var(--web-shell-leading-body, 1.6);
 }
 
 .mobileTextarea::placeholder {
@@ -1500,7 +1512,7 @@
   background: var(--chat-editor-bg-tertiary);
   color: var(--chat-editor-text-primary);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   line-height: 1.4;
   text-align: start;
   cursor: pointer;
@@ -1584,14 +1596,14 @@
 }
 
 .contextRow button[data-web-shell-git-branch] {
-  height: 28px;
-  padding: 0 12px;
+  min-height: 28px;
+  padding: 2px 12px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 400;
   transition:
     background-color 0.15s ease,
@@ -1664,14 +1676,14 @@
   display: inline-flex;
   min-width: 0;
   max-width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 2px 8px;
   align-items: center;
   gap: 5px;
   border-radius: 6px;
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.4;
 }
 
@@ -1849,7 +1861,7 @@
   align-items: center;
   color: var(--warning-color);
   font-weight: 500;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.4;
   text-transform: uppercase;
   letter-spacing: 0.02em;
@@ -1875,14 +1887,14 @@
   display: inline-flex;
   min-width: 0;
   max-width: 160px;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 2px 8px;
   align-items: center;
   gap: 5px;
   border-radius: 6px;
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.4;
 }
 
@@ -2055,8 +2067,8 @@
 .dropdownEmpty {
   padding: 8px 9px;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.38462;
 }
 
 .dropdownItem {
@@ -2067,9 +2079,9 @@
   background: transparent;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: 1.57143;
   text-align: start;
   border-radius: 4px;
   cursor: pointer;
@@ -2177,7 +2189,7 @@
 .modelPickerContent :global([data-web-shell-model-new]),
 :global([data-web-shell-model-pricing] [aria-current='time'] em) {
   flex: none;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-style: normal;
   color: color-mix(
     in oklab,
@@ -2188,9 +2200,13 @@
 
 .modelPickerContent :global([data-web-shell-model-new]) {
   padding: 0 8px;
-  line-height: 22px;
+  line-height: 1.83334;
   border-radius: 6px;
   background: color-mix(in oklab, currentColor 10%, transparent);
+}
+
+:global([data-web-shell-model-pricing] [aria-current='time']) em {
+  line-height: 1.66667;
 }
 
 .modelPickerContent :global([data-web-shell-model-rate]) {
@@ -2207,8 +2223,8 @@
   border-radius: 8px;
   background: var(--popover);
   color: var(--muted-foreground);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: 1.42858;
   box-shadow:
     0 0 0 1px var(--border),
     0 4px 8px #0002;
@@ -2249,9 +2265,9 @@
 .dropdownItemLabel {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: 1.57143;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2259,37 +2275,19 @@
 .dropdownItemDesc {
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
   line-height: 1.2;
   text-overflow: ellipsis;
 }
 
-.dropdownItem.dropdownSubmenuTrigger {
+.effortSegments {
   display: flex;
-  min-height: 34px;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  gap: 3px;
+  flex-wrap: wrap;
 }
 
-.dropdownSubmenuTrigger span:first-child {
-  margin-inline-end: auto;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-
-.dropdownSubmenuTrigger svg {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  color: var(--muted-foreground);
-}
-
-:global([data-web-shell-model-picker]) .dropdownSubmenuSection,
+:global([data-web-shell-model-picker]) .effortSection,
 :global([data-web-shell-model-sheet]) .sheetSectionRow {
   flex: none;
   padding-top: 4px;
@@ -2305,8 +2303,8 @@
 .modelSectionTitle {
   padding: 4px 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.66667;
 }
 
 .reasoningThinkingRow,
@@ -2349,18 +2347,24 @@
   translate: -100%;
 }
 
-.reasoningEffortRow {
-  width: 100%;
+.effortSegments .reasoningEffortRow {
+  flex: 1 1 auto;
+  justify-content: center;
   border: 0;
   border-radius: 6px;
-  background: transparent;
+  background: var(--muted);
   color: var(--foreground);
   font: inherit;
-  text-align: start;
+  font-size: 13px;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 
-.reasoningEffortRow:hover:not(:disabled, [aria-disabled='true']) {
+.reasoningEffortRow:hover:not(
+    :disabled,
+    [aria-disabled='true'],
+    .reasoningEffortRowActive
+  ) {
   background: var(--accent);
 }
 
@@ -2374,8 +2378,9 @@
   font-weight: 500;
 }
 
-.reasoningEffortRowActive .dropdownItemCheck {
-  color: var(--muted-foreground);
+.effortSegments .reasoningEffortRowActive {
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 
 .reasoningEffortRow:is(:disabled, [aria-disabled='true']) {
@@ -2401,10 +2406,6 @@
     min-height: 44px;
   }
 
-  :global([data-web-shell-model-sheet]) .dropdownSubmenuTrigger {
-    min-height: 48px;
-  }
-
   /* The Thinking row is not itself a control: its switch is. Growing the row
      alone would add dead space, so the switch's own hit rect grows with it. */
   :global([data-web-shell-model-sheet])
@@ -2418,13 +2419,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 2px 8px;
   border: none;
   background: transparent;
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1;
   border-radius: 6px;
   cursor: pointer;
@@ -2658,7 +2659,7 @@
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
   content: attr(data-tooltip);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.2;
   pointer-events: none;
   transform: translateX(50%);
@@ -2707,7 +2708,7 @@
 
 .contextUsagePercentage {
   display: none;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -2748,7 +2749,7 @@
 }
 
 .contextTooltipHeader strong {
-  font-size: 18px;
+  font-size: calc(var(--web-shell-text-lg, 16px) * 1.125);
   font-variant-numeric: tabular-nums;
 }
 
@@ -3059,7 +3060,7 @@
 }
 
 .escLabel {
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 600;
   line-height: 1;
   letter-spacing: 0.02em;
@@ -3100,8 +3101,8 @@
 
 .imageThumb {
   position: relative;
-  width: 48px;
-  height: 48px;
+  width: calc(48px * var(--web-shell-font-scale, 1));
+  height: calc(48px * var(--web-shell-font-scale, 1));
   border-radius: 4px;
   overflow: hidden;
   border: 1px solid var(--chat-editor-border-color);
@@ -3118,13 +3119,23 @@
   inset: auto 0 0;
   display: grid;
   justify-items: center;
+  max-width: 100%;
   padding: 2px;
+  overflow: hidden;
   background: var(--chat-editor-bg-primary);
   color: var(--chat-editor-text-primary);
-  font-size: 10px;
+  font-size: min(var(--web-shell-text-3xs, 10px), 12px);
   line-height: 1.2;
-  white-space: nowrap;
   pointer-events: none;
+}
+
+.imageUploadStatusText {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .imageUploadStatus progress {
@@ -3231,9 +3242,9 @@
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.42858;
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3258,8 +3269,8 @@
   align-items: center;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
   white-space: nowrap;
   /* The row is nowrap, so at the narrowest panes let the size drop to its own
      line rather than escaping the card. */
@@ -3277,8 +3288,8 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
 }
 
 .fileChipExpand:not(:disabled):hover {
@@ -3374,7 +3385,7 @@
   border-radius: 10px;
   background: var(--chat-editor-bg-primary);
   color: var(--chat-editor-text-primary);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.4;
 }
 
@@ -3507,7 +3518,7 @@
     transparent
   );
   color: var(--chat-editor-text-primary);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   pointer-events: none;
 }
 
@@ -4135,8 +4146,8 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 16px;
-  line-height: 1.5;
+  font-size: max(16px, var(--web-shell-text-base, 14px));
+  line-height: calc(1.5 * var(--web-shell-leading-scale, 1));
 }
 
 .editorShell[data-web-shell-mobile-composer] .uploadRowPreview {
