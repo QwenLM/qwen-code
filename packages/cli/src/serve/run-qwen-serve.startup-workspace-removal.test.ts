@@ -14,9 +14,9 @@ import type {
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import * as qwenCore from '@qwen-code/qwen-code-core';
-import * as settingsRuntime from '../config/settings.js';
-import * as trustedFoldersRuntime from '../config/trustedFolders.js';
-import { resetHomeEnvBootstrapForTesting } from '../config/environment.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
+import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/environment.js';
 import { readDaemonDiscoveries } from './daemon-discovery.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
 // Pre-warm lazy server module graph during collect so cold transform does not

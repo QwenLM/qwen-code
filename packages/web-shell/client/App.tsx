@@ -283,6 +283,7 @@ import type {
   PendingQuestion,
 } from './chat-core/contract';
 import { ChatSurface } from './chat-core/ChatSurface';
+import { TranscriptTooLargeNotice } from './components/TranscriptTooLargeNotice';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
 import {
@@ -316,6 +317,8 @@ import {
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
+import { withModelRetry } from './components/TurnModelSwitch';
+import { buildRecoveryModels } from './components/recoveryModels';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
 import { GoalEditDialog } from './components/dialogs/GoalEditDialog';
 import { StreamingStatus } from './components/StreamingStatus';
@@ -900,6 +903,8 @@ import {
   ArrowKeyHistoryProvider,
   CompactModeContext,
 } from './WebShellContexts';
+import { FontScaleProvider } from './typography/font-scale-context';
+import { FontScaleRootSync } from './typography/useFontScale';
 import styles from './App.module.css';
 
 // The daemon app is the only entry that can open the hooks manage dialog;
@@ -24373,8 +24378,13 @@ export function App({
     [],
   );
 
+  const recoveryLock = useRef(false);
   const handleRetry = useCallback(() => {
-    if (sessionWriteBlockedRef.current || promptPreparationOwnerRef.current) {
+    if (
+      recoveryLock.current ||
+      sessionWriteBlockedRef.current ||
+      promptPreparationOwnerRef.current
+    ) {
       return;
     }
     if (
@@ -26383,6 +26393,21 @@ export function App({
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
+  const recoveryModels = buildRecoveryModels(
+    !tailDisabled &&
+      !modelActionBusy &&
+      !hasQueuedPrompts &&
+      !sessionHasActivePrompt &&
+      connected &&
+      streamingState === 'idle' &&
+      !connection.runtimeStopped &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+    workspace.client,
+    availableModels,
+    recoveryLock,
+    () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
+  );
   const leadingTail = useStatusTail({
     leading: sessionAgentTail,
     blocked: tailDisabled || !connected || sessionHasActivePrompt,
@@ -26409,7 +26434,12 @@ export function App({
   });
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
-      leadingTail,
+      leadingTail: withModelRetry(
+        leadingTail,
+        showCurrentRetryHint ? transcriptSummary.retryableTurnError : undefined,
+        recoveryModels,
+        handleRetry,
+      ),
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled: tailDisabled,
@@ -27384,6 +27414,14 @@ export function App({
     sessionWorkflowEnabled,
   };
 
+  const composerDisabled =
+    (collaborationAvailable && agentChatEntry.pending) ||
+    composerInputDisabled ||
+    isStartingNewSessionSuggestion ||
+    interactionBlocked ||
+    approvalOverlayActive;
+  const regenerateDisabled = isDisabled || composerDisabled;
+
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
   // same reason WebShellPortalRootContext below carries one.
@@ -27416,6 +27454,7 @@ export function App({
             value={DAEMON_STATUS_CARD_RENDERERS}
           >
           <ArrowKeyHistoryProvider disabledByHost={disableArrowKeyHistory}>
+          <FontScaleProvider>
         <div
           ref={appRootRef}
           className={appClassName}
@@ -30087,6 +30126,9 @@ export function App({
                       : styles.chatSubtree
                   }
                 >
+                  {connection.transcriptTooLarge && (
+                    <TranscriptTooLargeNotice connection={connection} />
+                  )}
                   <WebShellCustomizationProvider value={mainChatCustomization}>
                     <McpAppVisibilityContext.Provider value={chatActive && !showMissingSessionState}>
                       <ChatSurface
@@ -30463,6 +30505,8 @@ export function App({
                       <AutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
                         onDismiss={dismissAutoRecap}
+                        onRegenerate={runVisibleRecap}
+                        regenerateDisabled={regenerateDisabled}
                       />
                       {effectiveComposerCollapsed && (
                         <CollapsedComposerBar
@@ -30890,6 +30934,8 @@ export function App({
                           />
                         )}
                         <SessionRecoveryBanner
+                          recoveryModels={recoveryModels}
+                          recoveryLock={recoveryLock}
                           blocked={
                             isDisabled ||
                             isStartingNewSessionSuggestion ||
@@ -30949,13 +30995,7 @@ export function App({
                           isPreparing:
                             isPreparingPrompt || isStartingNewSessionSuggestion,
                           cancelArmed,
-                          disabled:
-                            (collaborationAvailable &&
-                              agentChatEntry.pending) ||
-                            composerInputDisabled ||
-                            isStartingNewSessionSuggestion ||
-                            interactionBlocked ||
-                            approvalOverlayActive,
+                          disabled: composerDisabled,
                           skills: composerSkills,
                           onSkillsOpenChange: workspaceContextActive
                             ? setComposerSkillsOpen
@@ -31553,6 +31593,8 @@ export function App({
           </div>
           </GeneratedUiRuntimeProvider>
         </div>
+        <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />
+        </FontScaleProvider>
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>

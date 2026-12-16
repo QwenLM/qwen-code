@@ -13,8 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // settings-cache wholesale, so its inline assertions pin the mock's literal
 // rather than this module's behaviour; this file witnesses the real object.
 const calls: Array<{ dir: string; options?: unknown }> = [];
-vi.mock('./settings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./settings.js')>();
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: (dir: string, options?: unknown) => {

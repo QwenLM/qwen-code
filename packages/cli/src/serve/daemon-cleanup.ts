@@ -20,7 +20,7 @@ import {
   MAX_SERVE_CLEANUP_INTERVAL_HOURS,
 } from '@qwen-code/settings/config/serve-cleanup-defaults.js';
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { pruneManagedNpmUpdateVersions } from '../utils/managed-npm-update.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type { DaemonLogger } from './daemon-logger.js';

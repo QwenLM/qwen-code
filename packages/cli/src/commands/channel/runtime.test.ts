@@ -27,7 +27,7 @@ vi.mock('@qwen-code/qwen-code-core/telemetry/daemon-tracing.js', () => ({
     workspace === '/workspace' ? 'workspace-hash' : 'other-hash',
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({ merged: {} }),
 }));
 
