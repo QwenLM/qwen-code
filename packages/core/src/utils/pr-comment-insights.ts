@@ -255,11 +255,34 @@ function collectTopLevelSummaries(
       closeRe.lastIndex = end + 1;
       const close = closeRe.exec(depthMask);
       const bodyEnd = close ? close.index : depthMask.length;
+      let bodyText = textMask.slice(end + 1, bodyEnd);
+      if (close) {
+        const bodyContext = contextMask.slice(end + 1, bodyEnd);
+        // A formatting delimiter opened before `</summary>` and closed after it
+        // is markup, not visible summary text (e.g. `Logs **</summary>** still`).
+        const trailing = /([*_~]+)$/.exec(bodyText);
+        if (trailing) {
+          const closeEnd = close.index + close[0].length;
+          const after = regionInner.slice(
+            closeEnd,
+            closeEnd + trailing[1]!.length,
+          );
+          if (after === trailing[1]) {
+            bodyText = bodyText.slice(0, -trailing[1]!.length);
+          }
+        }
+        summaryFallbacks.push({
+          text: bodyText,
+          htmlBlock: !bodyContext.includes('m'),
+        });
+        i = close.index + close[0].length;
+        continue;
+      }
       summaryFallbacks.push({
-        text: textMask.slice(end + 1, bodyEnd),
+        text: bodyText,
         htmlBlock: !contextMask.slice(end + 1, bodyEnd).includes('m'),
       });
-      i = close ? close.index + close[0].length : depthMask.length;
+      i = depthMask.length;
       continue;
     }
     i = end + 1;
@@ -950,6 +973,13 @@ function skipLeadingCommentsAndDetails(
       const blockEnd = findDetailsBlockEnd(mask, cursor);
       const openerEnd = cursor + open[0].length;
       const closerRel = mask.slice(cursor, blockEnd).lastIndexOf('</details');
+      const closerStart = closerRel === -1 ? -1 : cursor + closerRel;
+      // If the closer sits inside Markdown context (e.g. a link label such as
+      // `[</details>](https://x)`), splitting the raw source at that offset
+      // would cut through Markdown syntax; let the token walker handle it.
+      if (closerStart !== -1 && context[closerStart] === 'm') {
+        break;
+      }
       const innerEnd = closerRel === -1 ? blockEnd : cursor + closerRel;
       const innerBound = Math.min(innerEnd, openerEnd + MAX_EXCERPT_SCAN_CHARS);
       collectTopLevelSummaries(
@@ -1007,6 +1037,224 @@ interface DetailsScanState {
 interface InlineDetailsContext {
   state: DetailsScanState;
   summaryFallbacks: SummaryFallback[];
+}
+
+function pushCollapsedMarkdown(state: DetailsScanState, raw: string): void {
+  if (raw.length === 0) return;
+  state.regionInner.push(raw);
+  state.regionMaskInner.push(maskNonContent(raw));
+  state.regionContextInner.push('m'.repeat(raw.length));
+}
+
+function cleanHtmlToText(raw: string): string {
+  return decodeHtmlEntities(
+    maskNonContent(raw, { htmlOnly: true })
+      .replace(BR_TAG_RE, '\n')
+      .replace(BLOCK_HTML_TAG_RE, '\n')
+      .replace(HTML_TAG_RE, ''),
+  );
+}
+
+function extractHtmlBlockSummaryLine(raw: string): string | undefined {
+  const masked = maskSummaryBodies(maskNonContent(raw, { htmlOnly: true }));
+  let out = '';
+  let last = 0;
+  DETAILS_TAG_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = DETAILS_TAG_RE.exec(masked)) !== null) {
+    const tagStart = match.index;
+    const openerEnd = tagStart + match[0].length;
+    if (match[1] === '/' || DETAILS_OPEN_ATTR_RE.test(match[0])) continue;
+    const blockEnd = findDetailsBlockEnd(masked, tagStart);
+    out += raw.slice(last, tagStart);
+    let nestedLine: string | undefined;
+    const closeRel = masked.slice(tagStart, blockEnd).lastIndexOf('</details');
+    if (closeRel !== -1) {
+      const closeStart = tagStart + closeRel;
+      const innerRaw = raw.slice(openerEnd, closeStart);
+      const innerMasked = masked.slice(openerEnd, closeStart);
+      const nestedSummaries: SummaryFallback[] = [];
+      collectTopLevelSummaries(
+        innerRaw,
+        innerMasked,
+        nestedSummaries,
+        'h'.repeat(innerRaw.length),
+      );
+      if (nestedSummaries.length > 0) {
+        nestedLine = extractHtmlBlockSummaryLine(nestedSummaries[0]!.text);
+      }
+    }
+    out += '\n' + (nestedLine ?? '') + '\n';
+    last = blockEnd;
+    DETAILS_TAG_RE.lastIndex = blockEnd;
+  }
+  out += raw.slice(last);
+  return finalizeCandidateLine(cleanHtmlToText(out));
+}
+
+function extractVisibleBlockToken(
+  token: Token,
+  summaryFallbacks: SummaryFallback[],
+  state: DetailsScanState,
+  blockBoundaries: boolean,
+  captureCollapsedSummaries: boolean,
+): string {
+  if (token.type === 'html') {
+    const visibleRaw = removeCollapsedDetails(
+      (token as Tokens.HTML).raw,
+      state,
+      summaryFallbacks,
+    );
+    return visibleRaw.trim().length === 0 ? '' : cleanHtmlToText(visibleRaw);
+  }
+  if (token.type === 'list') {
+    let out = '';
+    for (const item of (token as Tokens.List).items) {
+      for (const child of item.tokens) {
+        out += extractVisibleBlockToken(
+          child,
+          summaryFallbacks,
+          state,
+          blockBoundaries,
+          captureCollapsedSummaries,
+        );
+      }
+    }
+    return out;
+  }
+  if (token.type === 'blockquote') {
+    let out = '';
+    for (const child of (token as Tokens.Blockquote).tokens) {
+      out += extractVisibleBlockToken(
+        child,
+        summaryFallbacks,
+        state,
+        blockBoundaries,
+        captureCollapsedSummaries,
+      );
+    }
+    return out;
+  }
+  if (token.type === 'table') {
+    const table = token as Tokens.Table;
+    let out = '';
+    for (const cell of [...table.header, ...table.rows.flat()]) {
+      out +=
+        extractInlineTokensText(
+          cell.tokens,
+          { state, summaryFallbacks },
+          blockBoundaries,
+          captureCollapsedSummaries,
+        ) + '\n';
+    }
+    return out;
+  }
+  if (token.type === 'code') return (token as Tokens.Code).text;
+  const inlineChildren = (token as { tokens?: Token[] }).tokens;
+  if (Array.isArray(inlineChildren) && inlineChildren.length > 0) {
+    return extractInlineTokensText(
+      inlineChildren,
+      { state, summaryFallbacks },
+      blockBoundaries,
+      captureCollapsedSummaries,
+    );
+  }
+  if (token.type === 'text') {
+    return decodeHtmlEntities((token as Tokens.Text).text);
+  }
+  return '';
+}
+
+function consumeCollapsedBlockToken(
+  token: Token,
+  summaryFallbacks: SummaryFallback[],
+  state: DetailsScanState,
+  blockBoundaries: boolean,
+  captureCollapsedSummaries: boolean,
+): string {
+  if (token.type === 'html') {
+    const visibleRaw = removeCollapsedDetails(
+      (token as Tokens.HTML).raw,
+      state,
+      summaryFallbacks,
+    );
+    return visibleRaw.trim().length === 0 ? '' : cleanHtmlToText(visibleRaw);
+  }
+  if (!state.detailsStack.includes(false)) {
+    return extractVisibleBlockToken(
+      token,
+      summaryFallbacks,
+      state,
+      blockBoundaries,
+      captureCollapsedSummaries,
+    );
+  }
+  if (token.type === 'list') {
+    let out = '';
+    for (const item of (token as Tokens.List).items) {
+      for (const child of item.tokens) {
+        out += state.detailsStack.includes(false)
+          ? consumeCollapsedBlockToken(
+              child,
+              summaryFallbacks,
+              state,
+              blockBoundaries,
+              captureCollapsedSummaries,
+            )
+          : extractVisibleBlockToken(
+              child,
+              summaryFallbacks,
+              state,
+              blockBoundaries,
+              captureCollapsedSummaries,
+            );
+      }
+    }
+    return out;
+  }
+  if (token.type === 'blockquote') {
+    let out = '';
+    for (const child of (token as Tokens.Blockquote).tokens) {
+      out += state.detailsStack.includes(false)
+        ? consumeCollapsedBlockToken(
+            child,
+            summaryFallbacks,
+            state,
+            blockBoundaries,
+            captureCollapsedSummaries,
+          )
+        : extractVisibleBlockToken(
+            child,
+            summaryFallbacks,
+            state,
+            blockBoundaries,
+            captureCollapsedSummaries,
+          );
+    }
+    return out;
+  }
+  const inlineChildren = (token as { tokens?: Token[] }).tokens;
+  if (
+    token.type !== 'table' &&
+    token.type !== 'code' &&
+    Array.isArray(inlineChildren) &&
+    inlineChildren.length > 0
+  ) {
+    return extractInlineTokensText(
+      inlineChildren,
+      { state, summaryFallbacks },
+      blockBoundaries,
+      captureCollapsedSummaries,
+    );
+  }
+  const raw =
+    typeof (token as { raw?: unknown }).raw === 'string'
+      ? (token as { raw: string }).raw
+      : '';
+  if (state.detailsStack.includes(false)) {
+    pushCollapsedMarkdown(state, raw);
+  }
+  return '';
 }
 
 function extractInlineTokensText(
@@ -1090,6 +1338,32 @@ function extractInlineTokensText(
         continue;
       }
       if (state.detailsStack.includes(false)) {
+        const inlineChildren = (token as { tokens?: Token[] }).tokens;
+        if (
+          (token.type === 'text' ||
+            token.type === 'strong' ||
+            token.type === 'em' ||
+            token.type === 'del' ||
+            token.type === 'link' ||
+            token.type === 'image') &&
+          Array.isArray(inlineChildren) &&
+          inlineChildren.length > 0
+        ) {
+          out += extractInlineTokensText(
+            inlineChildren,
+            details,
+            blockBoundaries,
+            captureCollapsedSummaries,
+          );
+          continue;
+        }
+        const raw =
+          typeof (token as { raw?: unknown }).raw === 'string'
+            ? (token as { raw: string }).raw
+            : token.type === 'text'
+              ? (token as Tokens.Text).text
+              : '';
+        pushCollapsedMarkdown(state, raw);
         continue;
       }
     }
@@ -1182,49 +1456,26 @@ function extractFirstLineFromBlockTokens(
       // keep visible text sharing this HTML block token with a collapsed block.
       const visibleRaw = removeCollapsedDetails(raw, state, summaryFallbacks);
       if (visibleRaw.trim().length === 0) continue;
-      const cleanedHtml = decodeHtmlEntities(
-        maskNonContent(visibleRaw, { htmlOnly: true })
-          .replace(BR_TAG_RE, '\n')
-          .replace(BLOCK_HTML_TAG_RE, '\n')
-          .replace(HTML_TAG_RE, ''),
-      );
+      const cleanedHtml = cleanHtmlToText(visibleRaw);
       const fromHtml = finalizeCandidateLine(cleanedHtml);
       if (fromHtml !== undefined) return fromHtml;
       continue;
     }
 
     if (state.detailsStack.includes(false)) {
-      // Non-HTML tokens inside a collapsed region still carry summary text
-      // (e.g. a multi-block `<summary>` whose text is its own paragraph token).
-      // Process inline HTML children so a closing `</summary>`/`</details>`
-      // inside the paragraph updates the details stack and collects the summary.
-      const childTokens = (token as { tokens?: Token[] }).tokens;
-      if (Array.isArray(childTokens) && childTokens.length > 0) {
-        for (const child of childTokens) {
-          if (child.type === 'html') {
-            removeCollapsedDetails(
-              (child as Tokens.HTML).raw,
-              state,
-              summaryFallbacks,
-            );
-            continue;
-          }
-          if (!state.detailsStack.includes(false)) break;
-          const childRaw = typeof child.raw === 'string' ? child.raw : '';
-          if (childRaw.length > 0) {
-            state.regionInner.push(childRaw);
-            state.regionMaskInner.push(maskNonContent(childRaw));
-            state.regionContextInner.push('m'.repeat(childRaw.length));
-          }
-        }
-      } else {
-        const tokenRaw = typeof token.raw === 'string' ? token.raw : '';
-        if (tokenRaw.length > 0) {
-          state.regionInner.push(tokenRaw);
-          state.regionMaskInner.push(maskNonContent(tokenRaw));
-          state.regionContextInner.push('m'.repeat(tokenRaw.length));
-        }
-      }
+      // Walk block and inline containers inside a collapsed region: lists and
+      // blockquotes may carry the `<details>` closer in nested tokens, and
+      // inline wrappers (strong/del/link) may wrap it. Visible text produced
+      // after the closer in the same token is returned.
+      const visible = consumeCollapsedBlockToken(
+        token,
+        summaryFallbacks,
+        state,
+        blockBoundaries,
+        captureCollapsedSummaries,
+      );
+      const line = finalizeCandidateLine(visible);
+      if (line !== undefined) return line;
       continue;
     }
 
@@ -1360,71 +1611,18 @@ export function extractCommentExcerpt(rawBody: string): string | undefined {
       fallback.text,
       MAX_SUMMARY_SCAN_CHARS,
     );
-    // Raw HTML-block summary text treats backticks around HTML constructs as
-    // literal characters (not as inline Markdown code delimiters); shield only
-    // those spans so Markdown code spans keep their behavior. Pick a placeholder
-    // absent from the summary.
-    let backtickPlaceholder = '\uE000';
-    while (boundedSummary.includes(backtickPlaceholder)) {
-      backtickPlaceholder += '\uE000';
+    if (fallback.htmlBlock) {
+      // Raw HTML-block summary text is literal HTML: backticks, emphasis and
+      // other Markdown syntax stay as written. Remove any nested collapsed
+      // `<details>` (they hide their body), turn block tags into line
+      // boundaries, and strip the remaining tags.
+      const htmlLine = extractHtmlBlockSummaryLine(boundedSummary);
+      if (htmlLine !== undefined) return htmlLine;
+      continue;
     }
-    let shieldedSummary = '';
-    let shieldCursor = 0;
-    while (shieldCursor < boundedSummary.length) {
-      const tick = boundedSummary.indexOf('`', shieldCursor);
-      if (tick === -1) {
-        shieldedSummary += boundedSummary.slice(shieldCursor);
-        break;
-      }
-      shieldedSummary += boundedSummary.slice(shieldCursor, tick);
-      let run = 0;
-      while (
-        tick + run < boundedSummary.length &&
-        boundedSummary[tick + run] === '`'
-      ) {
-        run += 1;
-      }
-      const span = boundedSummary.slice(tick, tick + run);
-      const close = findCodeSpanClose(boundedSummary, tick + run, span);
-      if (close === -1) {
-        shieldedSummary += span;
-        shieldCursor = tick + run;
-        continue;
-      }
-      const inner = boundedSummary.slice(tick + run, close);
-      if (fallback.htmlBlock && inner.includes('<')) {
-        shieldedSummary +=
-          backtickPlaceholder.repeat(run) +
-          inner +
-          backtickPlaceholder.repeat(run);
-      } else {
-        shieldedSummary += span + inner + span;
-      }
-      shieldCursor = close + run;
-    }
-    const inlineText = extractInlineTokensText(
-      Lexer.lexInline(shieldedSummary),
-      {
-        state: {
-          detailsStack: [],
-          regionInner: [],
-          regionMaskInner: [],
-          regionContextInner: [],
-        },
-        summaryFallbacks: [],
-      },
-      true,
-      true,
-    );
-    const line = finalizeCandidateLine(inlineText)
-      ?.split(backtickPlaceholder)
-      .join('`');
-    if (line !== undefined) {
-      return line;
-    }
-    // Multi-block summary content (blank lines, HTML blocks) is not an inline
-    // token stream: marked's inline lexer can pair backticks across blocks and
-    // swallow block tags. Fall back to the block lexer before giving up.
+    // Markdown-context summary content can be block-level (lists, tables,
+    // fences): try the block lexer first so rendered text is extracted rather
+    // than raw Markdown markers from the inline lexer.
     const nestedSummaries: SummaryFallback[] = [];
     const blockLine = extractFirstLineFromBlockTokens(
       Lexer.lex(boundedSummary),
@@ -1443,6 +1641,24 @@ export function extractCommentExcerpt(rawBody: string): string | undefined {
     }
     for (let i = nestedSummaries.length - 1; i >= 0; i -= 1) {
       pendingSummaries.push(nestedSummaries[i]!);
+    }
+    const inlineText = extractInlineTokensText(
+      Lexer.lexInline(boundedSummary),
+      {
+        state: {
+          detailsStack: [],
+          regionInner: [],
+          regionMaskInner: [],
+          regionContextInner: [],
+        },
+        summaryFallbacks: [],
+      },
+      true,
+      true,
+    );
+    const inlineLine = finalizeCandidateLine(inlineText);
+    if (inlineLine !== undefined) {
+      return inlineLine;
     }
   }
   return undefined;

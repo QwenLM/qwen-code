@@ -218,12 +218,84 @@ describe('extractCommentExcerpt rendered semantics', () => {
     ).toBe('Logs </summary> still visible');
   });
 
-  it('does not rewrite a summary placeholder character as a backtick', () => {
+  it('keeps private-use characters literal in a raw-HTML summary', () => {
     expect(
       extractCommentExcerpt(
         '<div></div>\n<details><summary>P \uE000 `<details>`</summary>hidden</details>',
       ),
     ).toBe('P \uE000 `');
+  });
+
+  it('keeps visible text after list-embedded or formatting-wrapped collapsed closers', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>Logs</summary>\n\n- one\n- two\n</details>\n\nPublic reply',
+      ),
+    ).toBe('Public reply');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n\n- one\n- two\n</details>\n\nPublic reply',
+      ),
+    ).toBe('Public reply');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>Logs</summary>\n\nSECRETHIDDEN **</details>** VISIBLEMARK',
+      ),
+    ).toBe('VISIBLEMARK');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>Logs</summary>\n\nSECRETHIDDEN <span></details></span> VISIBLEMARK',
+      ),
+    ).toBe('VISIBLEMARK');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n\nSECRETHIDDEN [</details>](https://x)\n</details>\n\nVISIBLEMARK',
+      ),
+    ).toBe('VISIBLEMARK');
+  });
+
+  it('renders block-level summary fallbacks without raw Markdown markers', () => {
+    const blockSummaries: Array<[string, string]> = [
+      ['- item', 'item'],
+      ['1. item', 'item'],
+      ['| a | b |\n| --- | --- |', 'a'],
+      ['```js\nrun\n```', 'run'],
+    ];
+    for (const [summary, expected] of blockSummaries) {
+      expect(
+        extractCommentExcerpt(
+          `<div></div>\n<details>\n<summary>\n\n${summary}\n\n</summary>hidden</details>`,
+        ),
+      ).toBe(expected);
+      expect(
+        extractCommentExcerpt(
+          `<details>\n<summary>\n\n${summary}\n\n</summary>hidden</details>`,
+        ),
+      ).toBe(expected);
+    }
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\nLogs **</summary>** still\n</details>',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>\n\nLogs **</summary>** still\n</details>',
+      ),
+    ).toBe('Logs');
+  });
+
+  it('keeps literal backticks and emphasis in raw HTML-block summaries', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details><summary>Use `npm test` now</summary>hidden</details>',
+      ),
+    ).toBe('Use `npm test` now');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details><summary><!-- secret -->Visible <script>hidden</script>Tail</summary>hidden</details>',
+      ),
+    ).toBe('Visible Tail');
   });
 
   it('masks a 65 KB attribute-quote flood in linear time', () => {

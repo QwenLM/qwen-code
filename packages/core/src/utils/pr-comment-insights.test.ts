@@ -52,7 +52,7 @@ describe('extractCommentExcerpt', () => {
       '</details>',
     ].join('\n');
     expect(extractCommentExcerpt(detailsOnly)).toBe(
-      'View 2 findings for session_pr_service',
+      'View **2 findings** for `session_pr_service`',
     );
 
     // R1-8: A collapsed <details> block with no <summary> must never leak hidden body lines,
@@ -69,7 +69,7 @@ describe('extractCommentExcerpt', () => {
       extractCommentExcerpt(
         '---\n\n<details>\n<summary>After divider **summary**</summary>\nhidden body\n</details>',
       ),
-    ).toBe('After divider summary');
+    ).toBe('After divider **summary**');
   });
 
   it('preserves inline code spans mentioning <details> or <!-- and extracts blockquote fenced code content', () => {
