@@ -111,17 +111,19 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
           return entry.isDirectory() ? files(file) : [file];
         })
       : [];
+  const journalFiles = () =>
+    files(runtimeDir).filter(
+      (file) => file.endsWith('.jsonl') || file.endsWith('.telemetry.json'),
+    );
   const journals = (): Journal[] =>
-    files(runtimeDir)
-      .filter((file) => file.endsWith('.jsonl'))
-      .flatMap((file) => {
-        const raw = readFileSync(file, 'utf8');
-        return raw
-          .slice(0, raw.lastIndexOf('\n') + 1)
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line) as Journal);
-      });
+    journalFiles().flatMap((file) => {
+      const raw = readFileSync(file, 'utf8');
+      return raw
+        .slice(0, raw.lastIndexOf('\n') + 1)
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Journal);
+    });
   const editResults = () =>
     journals().filter(
       (record) =>
@@ -737,9 +739,7 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
         readFileSync(join(hookState, 'events.jsonl')),
       );
     json(join(evidence, 'closing-journal.json'), journals());
-    for (const [index, path] of files(runtimeDir)
-      .filter((path) => path.endsWith('.jsonl'))
-      .entries())
+    for (const [index, path] of journalFiles().entries())
       writeFileSync(
         join(evidence, `raw-journal-${index}.jsonl`),
         readFileSync(path),
