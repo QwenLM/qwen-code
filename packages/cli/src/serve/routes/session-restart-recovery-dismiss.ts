@@ -288,7 +288,9 @@ export function registerRestartRecoveryDismissRoute(
 
           // Keep the final liveness guard and the watermark append in one
           // synchronous turn: prompt admission writes its in_flight record
-          // synchronously, so an admission can either trip the guard or land
+          // synchronously (createPromptLedgerSink.appendSync in
+          // prompt-terminal-ledger.ts -> appendPromptLedgerRecord ->
+          // appendFileSync), so an admission can either trip the guard or land
           // after the watermark, never between them.
           appendPromptLedgerRecoveryDismissed(ledgerPath);
           notifyRestartRecoveryLedgerChanged(ledgerPath);

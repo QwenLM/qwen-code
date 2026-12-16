@@ -22,15 +22,15 @@ import {
 const LEDGER_TAIL_BYTES = 64 * 1024;
 const RECOVERY_SOURCE_TAIL_BYTES = 64 * 1024;
 const TERMINAL_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
-
-function isTimestampInDateRange(at: number): boolean {
-  return Number.isFinite(at) && Math.abs(at) <= 8.64e15;
-}
 const LIFECYCLE_INTERRUPTION_CODES = new Set([
   'daemon_shutdown',
   'daemon_lost',
   'channel_closed',
 ]);
+
+function isTimestampInDateRange(at: number): boolean {
+  return Number.isFinite(at) && Math.abs(at) <= 8.64e15;
+}
 
 export const DEFAULT_RESTART_RECOVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const MAX_RESTART_RECOVERY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
