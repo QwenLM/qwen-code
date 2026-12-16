@@ -449,6 +449,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/workspace-hooks-messages.ts',
+      './client/components/dialogs/workspace-hooks-messages.transcript-stub.ts',
+    ],
+    [
       './client/care-mode/care-mode-messages.ts',
       './client/care-mode/care-mode-messages.transcript-stub.ts',
     ],

@@ -659,6 +659,7 @@ describe('extension management v2 REST versioned installs', () => {
         skipWorkspaceSettings: false,
         workspaceTrusted: true,
         consumeCorruptionEnvVars: false,
+        preserveInvalidWorkspaceSettings: true,
       });
       // Only the target workspace runtime is refreshed; primary is untouched.
       expect(
