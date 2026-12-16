@@ -115,20 +115,20 @@ Command hooks execute commands via child processes. Input JSON is passed through
 
 **Configuration:**
 
-| Field           | Type                     | Required | Description                                 |
-| :-------------- | :----------------------- | :------- | :------------------------------------------ |
-| `type`          | `"command"`              | Yes      | Hook type                                   |
-| `command`       | `string`                 | Yes      | Command to execute                          |
-| `args`          | `string[]`               | No       | Arguments; runs `command` in exec form      |
-| `name`          | `string`                 | No       | Hook name (for logging)                     |
-| `description`   | `string`                 | No       | Hook description                            |
-| `timeout`       | `number`                 | No       | Timeout in seconds, default 60              |
-| `async`         | `boolean`                | No       | Whether to run asynchronously in background |
-| `env`           | `Record<string, string>` | No       | Environment variables                       |
-| `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`           |
-| `statusMessage` | `string`                 | No       | Status message displayed during execution   |
-| `onFailure`     | `"continue" \| "block"`  | No       | Use the event's blocking behavior           |
-| `if`            | `string`                 | No       | Run only for matching tool calls            |
+| Field           | Type                     | Required | Description                                                                                    |
+| :-------------- | :----------------------- | :------- | :--------------------------------------------------------------------------------------------- |
+| `type`          | `"command"`              | Yes      | Hook type                                                                                      |
+| `command`       | `string`                 | Yes      | Command to execute                                                                             |
+| `args`          | `string[]`               | No       | Arguments; runs `command` in exec form                                                         |
+| `name`          | `string`                 | No       | Hook name (for logging)                                                                        |
+| `description`   | `string`                 | No       | Hook description                                                                               |
+| `timeout`       | `number`                 | No       | Timeout in seconds, default 60                                                                 |
+| `async`         | `boolean`                | No       | Whether to run asynchronously in background                                                    |
+| `env`           | `Record<string, string>` | No       | Environment variables                                                                          |
+| `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`                                                              |
+| `statusMessage` | `string`                 | No       | Status message displayed during execution                                                      |
+| `onFailure`     | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` (synchronous hooks on supported events) |
+| `if`            | `string`                 | No       | Run only for matching tool calls                                                               |
 
 `timeout` is in seconds for command, HTTP and prompt hooks; SDK-registered function hooks keep milliseconds. Command hook timeouts used to be written in milliseconds, so for command hooks a value of `1000` or more is still read as milliseconds and existing settings keep working. To migrate, look for command hooks whose `timeout` is `1000` or more and rewrite the value in seconds, for example `10000` as `10`. To give a command hook a timeout of 1000 seconds or more, keep writing it in milliseconds, for example `1800000` for 30 minutes. A command hook `timeout` that is not a positive number, such as `"30s"`, is ignored and the 60 second default applies. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
 
@@ -194,7 +194,7 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 | `name`           | `string`                 | No       | Hook name (for logging)                                                                   |
 | `statusMessage`  | `string`                 | No       | Status message displayed during execution                                                 |
 | `once`           | `boolean`                | No       | Execute only once per event per session; a real `/clear` or new session resets this state |
-| `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                                                         |
+| `onFailure`      | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` on supported events                |
 | `if`             | `string`                 | No       | Run only for matching tool calls                                                          |
 
 In skill frontmatter, `once` has another meaning, and command hooks accept it too: the hook is removed after its first successful run. See [Skills](skills.md).
@@ -376,11 +376,23 @@ The LLM must return JSON with the following structure:
 }
 ```
 
-| Field               | Description                                                                                                                            |
-| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`                | `true` to allow/continue, `false` to block/stop. On `Stop` and `SubagentStop`, `true` lets the agent stop and `false` keeps it working |
-| `reason`            | Required when `ok` is `false`. Shown to the model to explain the block                                                                 |
-| `additionalContext` | Optional. Additional context to inject into the conversation when allowing. Ignored on `Stop` and `SubagentStop` when `ok` is `true`   |
+| Field               | Description                                                                                                                                                                                                                                                                       |
+| :------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                | `true` to allow/continue, `false` to block/stop. On `Stop` and `SubagentStop`, `true` lets the agent stop and `false` keeps it working                                                                                                                                            |
+| `reason`            | Optional (only `ok` is required), but always include it when `ok` is `false`: it explains the block to the user and the model. Omitting it is not a schema violation and does not fail open; the operation still blocks, with the reason defaulting to `"Blocked by prompt hook"` |
+| `additionalContext` | Optional. Additional context to inject into the conversation when allowing. Ignored on `Stop` and `SubagentStop` when `ok` is `true`                                                                                                                                              |
+
+**Failure and Error Handling:**
+
+Prompt hooks do **not** support `onFailure` and always fail open when an evaluation cannot complete. Setting `"onFailure": "block"` on a prompt hook produces a configuration validation warning (for settings files, extensions, and agent frontmatter) and is ignored.
+
+A completed negative decision and an incomplete evaluation behave differently:
+
+- **Completed negative decision (`{"ok": false, "reason": "..."}`)**: Blocks the operation (or keeps the agent working on `Stop` and `SubagentStop`) and surfaces `reason` (defaulting to `"Blocked by prompt hook"` when omitted).
+- **Evaluation error or timeout**: Missing authentication / unavailable model client, provider errors, empty responses, responses truncated at `MAX_TOKENS`, and timeouts (default 30 seconds, covering both override model resolution and the model request) all fail open so the operation proceeds with **no user-facing message** in the CLI or TUI. Inspect the debug log (`--debug` or `QWEN_DEBUG_LOG_FILE=1` under `[PROMPT_HOOK_RUNNER]` and `[TRUSTED_HOOKS]`) or Web Shell hook execution statistics (where these appear as `error` or `timeout`).
+- **Unparseable or schema-invalid JSON response**: If the model returns text that does not parse as JSON or does not match `{"ok": boolean, "reason"?: string, "additionalContext"?: string}`, Qwen Code falls back to allow (`ok: true`) with **no user-facing message** and records the execution as `success`. Only the `[PROMPT_HOOK_RUNNER]` debug log records the parse or validation warning.
+
+See [Failure handling across hook types](#failure-handling-across-hook-types) for a side-by-side comparison with command and HTTP hooks.
 
 **Supported Events:**
 
@@ -1464,7 +1476,7 @@ To keep a session from being compacted while a long-running task is in progress:
 
 #### PermissionDenied
 
-**Purpose**: Runs when the AUTO-mode classifier blocks a tool call, including when repeated blocks make Qwen fall back to asking the user. It reports the denial and cannot approve or change the call. Qwen waits for the hooks before continuing; a hook failure is logged and does not change the outcome.
+**Purpose**: Runs when the AUTO-mode classifier blocks a tool call, including when repeated blocks make Qwen fall back to asking the user. It reports the denial and cannot approve or change the call, but it can tell the model that it may try the call again. Qwen waits for the hooks before continuing; a hook failure is logged and does not change the outcome.
 
 **Matcher**: Matches against the tool id, like the other tool events.
 
@@ -1484,7 +1496,18 @@ To keep a session from being compacted while a long-running task is in progress:
 
 **Output Options**:
 
-- **None** - PermissionDenied output and exit codes are ignored.
+- `hookSpecificOutput.retry`: `true` adds a note to the denied call's result telling the model it may try the call again if the user asked for that action. The denial itself stands, and the retry goes through the permission checks again; a retry with the same arguments asks for manual approval. The note is added if any hook returns `retry: true`.
+- `retry` is ignored when repeated blocks have already sent the call to the user for approval, and prompt hooks cannot set it.
+- The exit code and all other output do not change the denial.
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PermissionDenied",
+    "retry": true
+  }
+}
+```
 
 #### TodoCreated
 
@@ -1843,9 +1866,28 @@ else
 fi
 ```
 
+### Failure handling across hook types
+
+Failure settings, defaults, and user notifications differ across `command`, `http`, and `prompt` hooks. Use this comparison when choosing a hook type or migrating an existing hook:
+
+| Setting / Behavior                                 | Command                                                                                                                                                                                                                                                                                                                                                                                                                                     | HTTP                                                                                                                                                                                                                                                    | Prompt                                                                                                                                                                                                            |
+| :------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Default on evaluation error                        | Fail-open (`"continue"`); action proceeds                                                                                                                                                                                                                                                                                                                                                                                                   | Fail-open (`"continue"`); action proceeds                                                                                                                                                                                                               | Fail-open; action proceeds (always)                                                                                                                                                                               |
+| `onFailure`                                        | `"continue"` (default) or `"block"` for synchronous hooks on [supported blocking events](#block-the-action-when-a-hook-fails). **Not supported** on `async: true` or other events (`"block"` warns during validation and is ignored, except in skill frontmatter where it is ignored silently)                                                                                                                                              | `"continue"` (default) or `"block"` on [supported blocking events](#block-the-action-when-a-hook-fails). **Not supported** on other events (`"block"` warns during validation and is ignored, except in skill frontmatter where it is ignored silently) | **Not supported.** Setting `"onFailure": "block"` warns during validation (for settings files, extensions, and agent frontmatter) and is ignored                                                                  |
+| `timeout` (seconds)                                | Supported; default `60` (legacy values `>= 1000` are still read as milliseconds; invalid values fall back to `60`)                                                                                                                                                                                                                                                                                                                          | Supported; default `600` (falsy values such as `0` use `600`)                                                                                                                                                                                           | Supported; default `30` (covers both override model resolution and the model request)                                                                                                                             |
+| `async`                                            | Supported (`async: true`, default `false`); cannot block or use `onFailure: "block"`                                                                                                                                                                                                                                                                                                                                                        | **Not supported**                                                                                                                                                                                                                                       | **Not supported**                                                                                                                                                                                                 |
+| Session auto-mute (circuit breaker)                | Eligible non-blocking hooks (`async: true` on any event, and synchronous hooks on non-blocking events without `onFailure: "block"`) are muted for the session on missing command (`ENOENT` or own-command exit `127`) or after 3 consecutive failures until hooks reload. Synchronous hooks on blocking-capable events and hooks with `onFailure: "block"` are never auto-muted                                                             | Same as synchronous command hooks: non-blocking events without `onFailure: "block"` are muted after 3 consecutive failures until hooks reload; blocking-capable events and `onFailure: "block"` are never auto-muted                                    | **Not used** (never auto-muted)                                                                                                                                                                                   |
+| Completed negative (blocking) result               | Exit code `2` (uses `stderr`) or exit `0` with a blocking JSON decision (`decision: "block"`/`"deny"`, `permissionDecision: "deny"`, or `continue: false`); surfaces `stderr` or the JSON `reason`                                                                                                                                                                                                                                          | `2xx` `application/json` response with a blocking JSON decision; surfaces the response's `reason`, `permissionDecisionReason`, or `stopReason`                                                                                                          | Valid JSON `{"ok": false, "reason": "..."}`; blocks the action (or continues the turn on `Stop` and `SubagentStop`) and surfaces `reason` (defaults to `"Blocked by prompt hook"` when omitted)                   |
+| What counts as an evaluation error                 | Cannot spawn (`ENOENT`, etc.), non-zero exit other than `2`, signal kill, timeout, or `stdout` starting with `{` that fails JSON parsing                                                                                                                                                                                                                                                                                                    | URL whitelist or SSRF rejection, connection error, timeout, non-2xx status (including 3xx redirects), or invalid JSON with `Content-Type: application/json`                                                                                             | Missing authentication / unavailable model client, provider error, empty response, `MAX_TOKENS` truncation, timeout, or unparseable/schema-invalid JSON (invalid JSON falls back to allow with `success` outcome) |
+| User-visible message on evaluation error (default) | **None** in CLI/TUI for most synchronous errors. Exceptions: on `Stop`, plain-text `stderr` (`Warning: <stderr>`) and missing-command exit `127`/Windows `9009` (`Warning: Hook command not found ...`) are displayed as a hook system message; for `async: true`, deduplicated failure/timeout notices (`Async hook <name> failed: ...` / `timed out after <N>s`) are queued for the next model request inside `<qwen:async-hook-context>` | **None** in CLI/TUI                                                                                                                                                                                                                                     | **None** in CLI/TUI                                                                                                                                                                                               |
+| User-visible message with `onFailure: "block"`     | Action is blocked with `Command hook failed; blocking because onFailure is "block"` (uses `Hook "<name>"` when named and `timed out` on timeout), followed by `stderr`, `Exit code <N>`, or `Error code <CODE>` (command omitted)                                                                                                                                                                                                           | Action is blocked with `HTTP hook failed; blocking because onFailure is "block"` (uses `Hook "<name>"` when named and `timed out` on timeout), followed by `Error code <CODE>` when available (URL omitted)                                             | **Not applicable** (`onFailure` is not supported)                                                                                                                                                                 |
+| Where to diagnose evaluation errors                | Debug log (`--debug` / `QWEN_DEBUG_LOG_FILE=1`, `[TRUSTED_HOOKS]`), `/hooks` detail view (static health and mute state), `qwen hooks doctor`, and Web Shell hook statistics (`error` / `timeout`)                                                                                                                                                                                                                                           | Debug log (`[HTTP_HOOK_RUNNER]`, `[URL_VALIDATOR]`, `[TRUSTED_HOOKS]`), `/hooks` mute state, and Web Shell hook statistics (`error` / `timeout`)                                                                                                        | Debug log (`[PROMPT_HOOK_RUNNER]`, `[TRUSTED_HOOKS]`) and Web Shell hook statistics (`error` / `timeout`; invalid JSON is recorded as `success` and appears only in `[PROMPT_HOOK_RUNNER]` debug logs)            |
+
+A completed negative decision and an evaluation that could not complete look different at runtime: a completed negative decision blocks the action (or continues a `Stop` turn) and surfaces its reason, whereas an evaluation error under the default fail-open behavior lets the action proceed without a CLI/TUI error banner. When a hook unexpectedly lets an operation through, check the debug log (`--debug` or `QWEN_DEBUG_LOG_FILE=1`) or Web Shell hook statistics before assuming the hook evaluated to allow.
+
 ### Block the action when a hook fails
 
-By default, Qwen Code continues when a command or HTTP hook fails. With `"onFailure": "block"`, the effect of a failure depends on the event. This example denies a shell command if its `PreToolUse` hook fails:
+By default, Qwen Code continues when a command or HTTP hook fails (see [Failure handling across hook types](#failure-handling-across-hook-types) for all hook types, including prompt hooks, which do not support `onFailure`). With `"onFailure": "block"`, the effect of a failure depends on the event. This example denies a shell command if its `PreToolUse` hook fails:
 
 ```json
 {
@@ -1883,7 +1925,7 @@ On supported events, `"block"` converts a failure into a blocking decision with 
 
 For local `PreToolUse` and `PermissionRequest` hooks, Qwen Code waits up to 60 seconds for the batch to finish. At that deadline, a matching `"block"` hook that still needs to run or finish causes a denial, even if its own timeout is longer. A denial already returned by a matching `"block"` hook still applies if another hook is pending.
 
-`"block"` is evaluated only for synchronous command and HTTP hooks on `PreToolUse`, `PostToolUse`, `PostToolBatch`, `UserPromptSubmit`, `UserPromptExpansion`, `PreCompact`, `PermissionRequest`, and `TodoCreated`. Other events, including `SessionDelete`, `MessageDisplay`, and `StopFailure`, use the default failure behavior. On `PostToolUseFailure`, a successful hook can still end the turn with `continue: false` when another hook fails. For hooks from settings files, extensions, and agent frontmatter, Qwen Code warns during validation when `onFailure` has an invalid value or `"block"` has no effect. Skill frontmatter ignores invalid values and ineffective `"block"` settings on command and HTTP hooks without a warning.
+`"block"` is evaluated only for synchronous command and HTTP hooks on `PreToolUse`, `PostToolUse`, `PostToolBatch`, `UserPromptSubmit`, `UserPromptExpansion`, `PreCompact`, `PermissionRequest`, and `TodoCreated`. Other events, including `SessionDelete`, `MessageDisplay`, and `StopFailure`, use the default failure behavior. On `PostToolUseFailure`, a successful hook can still end the turn with `continue: false` when another hook fails. For hooks from settings files, extensions, and agent frontmatter, Qwen Code warns during validation when `onFailure` has an invalid value or `"block"` has no effect (including on prompt hooks, `async: true` command hooks, and unsupported events). Skill frontmatter ignores invalid values and ineffective `"block"` settings on command and HTTP hooks without a warning.
 
 Identical hooks in several settings files run once. When `"block"` takes effect on the event or phase, that copy runs separately from a copy with the default failure behavior, so another file cannot drop the block.
 
