@@ -29,6 +29,7 @@ import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
+import { MODEL_HISTORY_MESSAGES_RU } from './components/model-history-messages.js';
 import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
@@ -94,6 +95,7 @@ export const RU: Messages = {
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
+  ...MODEL_HISTORY_MESSAGES_RU,
   ...CARE_MODE_MESSAGES_RU,
   ...SPREADSHEET_MESSAGES_RU,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,

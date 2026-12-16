@@ -33,6 +33,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
+import { MODEL_HISTORY_MESSAGES_ZH } from './components/model-history-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
@@ -4074,11 +4075,6 @@ export const ZH: Messages = {
 
   'model.setVision': '设置视觉模型',
   'model.switch': '切换模型',
-  'model.history': '模型切换历史',
-  'model.back': '切回',
-  'model.backHint': '仅在此会话切回上一个模型',
-  'model.historyUnavailable': '不可用',
-  'model.unknown': '未知',
   'resume.current': '当前',
   'resume.activePrompt': '正在运行',
   'resume.filter': '筛选',
@@ -5653,6 +5649,7 @@ export const ZH: Messages = {
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
+  ...MODEL_HISTORY_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
   ...SPREADSHEET_MESSAGES_ZH,

@@ -15,6 +15,7 @@
 import { followupRecapMessages } from './followup-recap-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
+import { MODEL_HISTORY_MESSAGES_ZH_TW } from './components/model-history-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
@@ -4136,11 +4137,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.invalidVisionTimeout': (v) =>
     `無效的 --timeout 值 "${v?.value ?? ''}"。請使用正整數秒數，例如 60、60s 或 90000ms。`,
   'model.switch': '切換模型',
-  'model.history': '模型切換歷史',
-  'model.back': '切回',
-  'model.backHint': '僅在此工作階段切回上一個模型',
-  'model.historyUnavailable': '無法使用',
-  'model.unknown': '未知',
   'resume.current': '當前',
   'resume.activePrompt': '正在執行',
   'resume.filter': '篩選',
@@ -7430,6 +7426,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,
+  ...MODEL_HISTORY_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,

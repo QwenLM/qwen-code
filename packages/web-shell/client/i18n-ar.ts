@@ -20,6 +20,7 @@ import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
 import { FONT_SCALE_MESSAGES_AR } from './typography/font-scale-messages.js';
+import { MODEL_HISTORY_MESSAGES_AR } from './components/model-history-messages.js';
 import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_AR } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markdown-table-controls-messages.js';
@@ -67,6 +68,7 @@ export const AR: Messages = {
   ...EVENT_INBOX_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
   ...FONT_SCALE_MESSAGES_AR,
+  ...MODEL_HISTORY_MESSAGES_AR,
   ...WORKSPACE_PAGINATION_MESSAGES_AR,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
