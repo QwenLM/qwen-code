@@ -493,6 +493,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/managed/local-workspace-managed-import-messages.ts',
+      './client/components/managed/local-workspace-managed-import-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/workspace-prs-s2-messages.ts',
       './client/components/dialogs/workspace-prs-s2-messages.transcript-stub.ts',
     ],
