@@ -3127,6 +3127,7 @@ export function registerSessionRoutes(
       const modelPolicyEnv = runtime.env?.effectiveEnv;
       if (
         !startupConfig &&
+        !explicitModelServiceId &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
         runtime.trusted &&
         !runtime.routeFileSystemFactory.sshWorkspace &&
@@ -3135,8 +3136,6 @@ export function registerSessionRoutes(
         startupConfig = await resolveSessionModelPolicy(
           workspaceCwd,
           modelPolicyEnv,
-          undefined,
-          explicitModelServiceId,
         );
         if (startupConfig) modelServiceId = undefined;
         assertRuntimeGenerationOpen?.();

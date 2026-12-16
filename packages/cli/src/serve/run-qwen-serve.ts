@@ -6998,7 +6998,9 @@ async function runQwenServeImpl(
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
       const secondarySubSessionLauncher = createSubSessionLauncher({
-        modelPolicyEnv: secondaryEnv.effectiveEnv,
+        modelPolicyEnv: readSshWorkspace(workspaceInput.cwd)
+          ? undefined
+          : secondaryEnv.effectiveEnv,
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         boundWorkspace: workspaceInput.cwd,

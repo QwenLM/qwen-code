@@ -387,7 +387,6 @@ export class SubSessionLaunchRefusal extends Error {
 
 /** What a target launcher needs to know about a caller in another workspace. */
 export interface RemoteSubSessionCaller {
-  parentModelChannel?: string;
   /** Resolve the caller's confirmed channel only when the target inherits. */
   resolveParentModelChannel?: () => Promise<string | undefined>;
   /** The caller's live approval mode at admission. */
@@ -2134,6 +2133,7 @@ export function createSubSessionLauncher(
         if (
           !byPerson &&
           !isScheduledTaskRunSource(info) &&
+          !info.model?.trim() &&
           opts.modelPolicyEnv &&
           isTrusted?.(bridge)
         ) {
@@ -2142,9 +2142,7 @@ export function createSubSessionLauncher(
             opts.modelPolicyEnv,
             async () => {
               if (remote) {
-                return remote.resolveParentModelChannel
-                  ? await remote.resolveParentModelChannel()
-                  : remote.parentModelChannel;
+                return remote.resolveParentModelChannel?.();
               }
               if (!opts.modelPolicyEnv) return undefined;
               const status = bridge.getConfirmedSessionContextStatus
@@ -2158,7 +2156,6 @@ export function createSubSessionLauncher(
                 opts.modelPolicyEnv,
               );
             },
-            info.model,
           );
           remote?.assertCurrent();
           assertLocalCurrent?.();
@@ -3316,7 +3313,7 @@ export function createSubSessionLauncher(
     try {
       return await target.launcher.launchForRemoteCaller(local, {
         approvalMode: callerApproval.mode,
-        ...(!local.model && !local.sessionId && !byPerson
+        ...(!local.model?.trim() && !local.sessionId && !byPerson
           ? {
               resolveParentModelChannel: async () => {
                 if (!opts.modelPolicyEnv) return undefined;

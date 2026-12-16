@@ -1,0 +1,129 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AuthType } from '../core/contentGenerator.js';
+import { ModelsConfig } from './modelsConfig.js';
+import { resolveModelConfig } from './modelConfigResolver.js';
+
+const gateway = 'https://gateway.example/v1';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+function configFor(
+  providers: Array<{ id: string; baseUrl?: string; envKey?: string }>,
+  initialModel: string,
+  env: Record<string, string | undefined> = {},
+) {
+  const modelProvider = providers.find((entry) => entry.id === initialModel);
+  const resolved = resolveModelConfig({
+    authType: AuthType.USE_OPENAI,
+    env,
+    modelProvider,
+    settings: { model: initialModel },
+  });
+  return new ModelsConfig({
+    initialAuthType: AuthType.USE_OPENAI,
+    modelProvidersConfig: { openai: providers },
+    generationConfig: resolved.config,
+    generationConfigSources: resolved.sources,
+  });
+}
+
+describe('ModelsConfig.switchModel baseUrl overrides', () => {
+  it.each(['same', 'different'])(
+    'preserves an env baseUrl override when switching (%s model)',
+    async (target) => {
+      vi.stubEnv('OPENAI_BASE_URL', gateway);
+      const models = configFor([{ id: 'alpha' }, { id: 'beta' }], 'alpha', {
+        OPENAI_BASE_URL: gateway,
+      });
+
+      await models.switchModel(
+        AuthType.USE_OPENAI,
+        target === 'same' ? 'alpha' : 'beta',
+      );
+
+      expect(models.getGenerationConfig().baseUrl).toBe(gateway);
+      expect(models.getGenerationConfigSources()['baseUrl']).toEqual({
+        kind: 'env',
+        envKey: 'OPENAI_BASE_URL',
+      });
+    },
+  );
+
+  it('preserves a settings override but lets an explicit provider baseUrl win', async () => {
+    const provider = { id: 'alpha' };
+    const resolved = resolveModelConfig({
+      authType: AuthType.USE_OPENAI,
+      env: {},
+      modelProvider: provider,
+      settings: { model: 'alpha', baseUrl: gateway },
+    });
+    const models = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      modelProvidersConfig: { openai: [provider, { id: 'beta' }] },
+      generationConfig: resolved.config,
+      generationConfigSources: resolved.sources,
+    });
+    await models.switchModel(AuthType.USE_OPENAI, 'beta');
+    expect(models.getGenerationConfig().baseUrl).toBe(gateway);
+    expect(models.getGenerationConfigSources()['baseUrl']?.kind).toBe(
+      'settings',
+    );
+
+    const explicit = configFor(
+      [{ id: 'alpha', baseUrl: 'https://fixed.example/v1' }],
+      'alpha',
+      { OPENAI_BASE_URL: gateway },
+    );
+    await explicit.switchModel(AuthType.USE_OPENAI, 'alpha');
+    expect(explicit.getGenerationConfig().baseUrl).toBe(
+      'https://fixed.example/v1',
+    );
+    expect(explicit.getGenerationConfigSources()['baseUrl']?.kind).toBe(
+      'modelProviders',
+    );
+  });
+
+  it('uses an env override when switching away from an explicit provider', async () => {
+    vi.stubEnv('OPENAI_BASE_URL', gateway);
+    const models = configFor(
+      [{ id: 'alpha', baseUrl: 'https://fixed.example/v1' }, { id: 'beta' }],
+      'alpha',
+      { OPENAI_BASE_URL: gateway },
+    );
+    await models.switchModel(AuthType.USE_OPENAI, 'beta');
+    expect(models.getGenerationConfig().baseUrl).toBe(gateway);
+    expect(models.getGenerationConfigSources()['baseUrl']).toEqual({
+      kind: 'env',
+      envKey: 'OPENAI_BASE_URL',
+    });
+  });
+
+  it('does not carry an OpenAI env override to another auth type', async () => {
+    vi.stubEnv('OPENAI_BASE_URL', gateway);
+    const models = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      modelProvidersConfig: {
+        openai: [{ id: 'alpha' }],
+        anthropic: [{ id: 'claude' }],
+      },
+      generationConfig: {
+        model: 'alpha',
+        baseUrl: gateway,
+      },
+      generationConfigSources: {
+        model: { kind: 'settings', detail: 'model.name' },
+        baseUrl: { kind: 'env', envKey: 'OPENAI_BASE_URL' },
+      },
+    });
+    await models.switchModel(AuthType.USE_ANTHROPIC, 'claude');
+    expect(models.getGenerationConfig().baseUrl).toBe('');
+  });
+});

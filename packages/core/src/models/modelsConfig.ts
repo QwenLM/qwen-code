@@ -43,10 +43,12 @@ import {
   type RuntimeModelSnapshot,
 } from './types.js';
 import {
+  AUTH_ENV_MAPPINGS,
   MODEL_GENERATION_CONFIG_FIELDS,
   CREDENTIAL_FIELDS,
   PROVIDER_SOURCED_FIELDS,
 } from './constants.js';
+import type { ConfigSource } from '../utils/configResolver.js';
 
 export {
   MODEL_GENERATION_CONFIG_FIELDS,
@@ -55,6 +57,45 @@ export {
 };
 
 const debugLogger = createDebugLogger('ModelsConfig');
+
+function isOpenAiCompatibleAuthType(authType: AuthType): boolean {
+  return (
+    authType === AuthType.USE_OPENAI ||
+    authType === AuthType.USE_OPENAI_RESPONSES
+  );
+}
+
+function preservedSwitchBaseUrl(
+  source: ConfigSource | undefined,
+  value: string | undefined,
+  previousAuthType: AuthType | undefined,
+  authType: AuthType,
+  hasRegistryBaseUrl: boolean,
+): { value: string; source: ConfigSource } | undefined {
+  if (hasRegistryBaseUrl) return undefined;
+  if (value?.trim() && source) {
+    const envKeyApplies =
+      source.kind === 'env' &&
+      source.envKey !== undefined &&
+      AUTH_ENV_MAPPINGS[authType].baseUrl.some((key) => key === source.envKey);
+    const scopedOverrideApplies =
+      (source.kind === 'cli' || source.kind === 'settings') &&
+      (previousAuthType === authType ||
+        (previousAuthType !== undefined &&
+          isOpenAiCompatibleAuthType(previousAuthType) &&
+          isOpenAiCompatibleAuthType(authType)));
+    if (envKeyApplies || scopedOverrideApplies) {
+      return { value, source };
+    }
+  }
+  for (const envKey of AUTH_ENV_MAPPINGS[authType].baseUrl) {
+    const envValue = process.env[envKey];
+    if (envValue?.trim()) {
+      return { value: envValue, source: { kind: 'env', envKey } };
+    }
+  }
+  return undefined;
+}
 
 /**
  * Callback for when the model changes.
@@ -769,6 +810,14 @@ export class ModelsConfig {
         ? rollbackSnapshot.generationConfigSources['apiKey']
         : undefined;
 
+      const swappedBaseUrl = preservedSwitchBaseUrl(
+        rollbackSnapshot.generationConfigSources['baseUrl'],
+        rollbackSnapshot.generationConfig.baseUrl,
+        previousAuthType,
+        authType,
+        model.registryBaseUrl !== undefined,
+      );
+
       // Apply model defaults
       this.applyResolvedModelDefaults(model);
       if (!this._generationConfig.apiKey && previousApiKey) {
@@ -777,6 +826,12 @@ export class ModelsConfig {
           this.generationConfigSources['apiKey'] =
             ModelsConfig.deepClone(previousApiKeySource);
         }
+      }
+      if (swappedBaseUrl) {
+        this._generationConfig.baseUrl = swappedBaseUrl.value;
+        this.generationConfigSources['baseUrl'] = ModelsConfig.deepClone(
+          swappedBaseUrl.source,
+        );
       }
 
       // Clear active runtime model snapshot since we're now using a registry model

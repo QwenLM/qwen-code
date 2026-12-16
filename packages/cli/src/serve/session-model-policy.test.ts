@@ -129,6 +129,11 @@ describe('workspace session model policy', () => {
     expect(JSON.stringify(rows)).not.toMatch(
       /secret|token=value|gateway.example|LOCAL_KEY/,
     );
+    expect(
+      rows[0].options.some((option: { label: string }) =>
+        option.label.includes('qwen-oauth'),
+      ),
+    ).toBe(false);
     for (const [key, value] of [
       [primary, 'inherit'],
       [child, 'chat'],
@@ -255,39 +260,37 @@ describe('workspace session model policy', () => {
       .expect(403);
     expect(untrusted.persistSetting).not.toHaveBeenCalled();
   });
-  it('passes explicit selectors through strict startup config when a policy is set', async () => {
+  it('keeps explicit child models on the legacy create path when a policy is set', async () => {
     const { launcher, fake } = setup('stale');
     await launcher.launch({ ...info, model: 'other(openai)' });
     expect(fake.spawns[0]).toMatchObject({
-      startupConfig: { modelServiceId: 'other(openai)' },
+      modelServiceId: 'other(openai)',
     });
-    expect(fake.spawns[0]).not.toHaveProperty('modelServiceId');
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     await launcher.launch({
       ...info,
       model: '$runtime|openai|snapshot-1',
     });
     expect(fake.spawns[1]).toMatchObject({
-      startupConfig: { modelServiceId: '$runtime|openai|snapshot-1' },
+      modelServiceId: '$runtime|openai|snapshot-1',
     });
-    await expect(
-      resolveSessionModelPolicy(
-        '/target',
-        { TARGET: 'yes' },
-        undefined,
-        'bad\nmodel',
-      ),
-    ).rejects.toThrow(/unavailable/);
+    expect(fake.spawns[1]).not.toHaveProperty('startupConfig');
+    await expect(launcher.launch(info)).rejects.toThrow(/unavailable/);
     launcher.stop();
   });
   it('honors explicit selection under inherit when the parent cannot be confirmed', async () => {
     const { launcher, fake } = setup('inherit');
+    const confirmed = vi.fn();
+    Object.assign(fake.bridge, { getConfirmedSessionContextStatus: confirmed });
     vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
       state: {},
     } as never);
     await launcher.launch({ ...info, model: 'other(openai)' });
     expect(fake.spawns[0]).toMatchObject({
-      startupConfig: { modelServiceId: 'other(openai)' },
+      modelServiceId: 'other(openai)',
     });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
+    expect(confirmed).not.toHaveBeenCalled();
     launcher.stop();
   });
   it('validates policy writes with a version-tolerant snapshot', () => {
@@ -369,13 +372,31 @@ describe('workspace session model policy', () => {
         OPENAI_BASE_URL: 'https://b.example/v1',
       }),
     ).toBe(b);
+    const qwenOauth = {
+      merged: {
+        security: { auth: { selectedType: 'qwen-oauth' } },
+        modelProviders: {},
+      },
+      workspace: { settings: {} },
+    } as never;
+    expect(
+      policyOptions(qwenOauth, primary, {}).some((option) =>
+        option.label.includes('qwen-oauth'),
+      ),
+    ).toBe(true);
+    expect(
+      policyOptions(noBaseUrl, primary, {}).some((option) =>
+        option.label.includes('qwen-oauth'),
+      ),
+    ).toBe(false);
   });
-  it('trims explicit model selectors before policy matching', async () => {
+  it('leaves explicit child selectors on the legacy path under a stale policy', async () => {
     const { launcher, fake } = setup('stale');
     await launcher.launch({ ...info, model: ' other(openai) ' });
     expect(fake.spawns[0]).toMatchObject({
-      startupConfig: { modelServiceId: 'other(openai)' },
+      modelServiceId: ' other(openai) ',
     });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     launcher.stop();
   });
   it('uses the confirmed status reader and refuses a changing parent model', async () => {
@@ -412,18 +433,19 @@ describe('workspace session model policy', () => {
     await expect(
       launcher.launchForRemoteCaller(info, {
         ...remoteCaller,
-        parentModelChannel: confirmedModelChannel({
-          ...models,
-          availableModels: [
-            {
-              modelId: models.currentModelId,
-              _meta: {
-                ...models.availableModels[0]!._meta,
-                baseUrl: 'https://another.example',
+        resolveParentModelChannel: async () =>
+          confirmedModelChannel({
+            ...models,
+            availableModels: [
+              {
+                modelId: models.currentModelId,
+                _meta: {
+                  ...models.availableModels[0]!._meta,
+                  baseUrl: 'https://another.example',
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
       }),
     ).rejects.toThrow(/unavailable/);
     expect(fake.spawns).toHaveLength(0);
@@ -435,7 +457,7 @@ describe('workspace session model policy', () => {
     } as never);
     await launcher.launchForRemoteCaller(info, {
       ...remoteCaller,
-      parentModelChannel: pin,
+      resolveParentModelChannel: async () => pin,
     });
     expect(fake.spawns[0]).toMatchObject({
       startupConfig: { modelServiceId: 'chat(openai)' },

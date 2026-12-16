@@ -7,9 +7,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
-import { MAX_CRON_TASK_ROUTING_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import {
   buildAcpModelOptions,
@@ -17,6 +17,7 @@ import {
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
 import { readSettingsSnapshot } from '../config/settings.js';
+import { getAuthTypeFromEnv } from '../utils/modelConfigUtils.js';
 
 type Snapshot = ReturnType<typeof readSettingsSnapshot>;
 type PolicyKey = 'serve.newSessionModel' | 'serve.subSessionModel';
@@ -149,10 +150,23 @@ function catalog(
     modelProvidersConfig: merged.modelProviders,
     providerProtocolConfig: merged.providerProtocol,
   });
+  const currentAuthType =
+    merged.security?.auth?.selectedType ??
+    getAuthTypeFromEnv({ ...environment });
+  const discovered = config.getSubscriptionModelIds();
   return filterModelEntriesForDisplay(
     buildAcpModelOptions(config.getAllConfiguredModels()),
   )
-    .filter(({ model }) => !model.isRuntimeModel && !model.visionOnly)
+    .filter(
+      ({ model }) =>
+        !model.isRuntimeModel &&
+        !model.visionOnly &&
+        (model.authType !== AuthType.QWEN_OAUTH ||
+          currentAuthType === AuthType.QWEN_OAUTH) &&
+        (model.authType !== AuthType.QWEN_SUBSCRIPTION ||
+          !discovered ||
+          discovered.includes(model.id)),
+    )
     .map(({ model, modelId }) => {
       const value = channel(
         model.authType,
@@ -232,7 +246,6 @@ export async function resolveSessionModelPolicy(
   cwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
   parent?: () => Promise<string | undefined>,
-  explicitModel?: string,
 ) {
   let loaded: Snapshot;
   try {
@@ -248,30 +261,20 @@ export async function resolveSessionModelPolicy(
   const serve = loaded.workspace.settings.serve;
   let value = parent ? serve?.subSessionModel : serve?.newSessionModel;
   if (value === undefined || value === 'default') return undefined;
-  const explicit = explicitModel?.trim() || undefined;
-  if (!explicit && parent && value === 'inherit') {
+  if (parent && value === 'inherit') {
     value = await parent();
     if (!value)
       throw new Error(
         'Cannot confirm the parent model. Specify a model explicitly.',
       );
   }
-  if (explicit) {
-    if (
-      explicit.length <= MAX_CRON_TASK_ROUTING_ID_LENGTH &&
-      !/\p{Cc}/u.test(explicit)
-    ) {
-      return { modelServiceId: explicit };
-    }
-  } else {
-    try {
-      const matches = catalog(loaded, environment).filter(
-        (row) => row.value === value,
-      );
-      if (matches.length === 1) return { modelServiceId: matches[0]!.modelId };
-    } catch {
-      // Do not expose provider configuration through a delegation error.
-    }
+  try {
+    const matches = catalog(loaded, environment).filter(
+      (row) => row.value === value,
+    );
+    if (matches.length === 1) return { modelServiceId: matches[0]!.modelId };
+  } catch {
+    // Do not expose provider configuration through a delegation error.
   }
   throw new SessionStartupConfigError(
     'invalid_startup_config',

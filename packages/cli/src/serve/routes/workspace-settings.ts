@@ -1281,7 +1281,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     // the Phase 3 core-route trust gate.
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     try {
-      const modelPolicyEnv = runtime.env.effectiveEnv;
+      const modelPolicyEnv = runtime.env?.effectiveEnv;
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
         runtime.routeFileSystemFactory?.sshWorkspace ||
@@ -1395,7 +1395,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
     }
-    const modelPolicyEnv = runtime.env.effectiveEnv;
+    const modelPolicyEnv = runtime.env?.effectiveEnv;
     if (
       (isSessionModelPolicy(key) &&
         (runtime.routeFileSystemFactory?.sshWorkspace ||
@@ -1423,7 +1423,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             key,
             value,
             runtime.workspaceCwd,
-            runtime.env.effectiveEnv ?? {},
+            runtime.env?.effectiveEnv ?? {},
             runtime.trusted !== false,
             routeLabel,
           )
