@@ -7642,7 +7642,9 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
-              {!standalone && session.runningCommands?.length ? (
+              {!standalone &&
+              session.worktree?.worktreeRemoved === undefined &&
+              session.runningCommands?.length ? (
                 <CommandMarker commands={session.runningCommands} />
               ) : null}
               <SessionRowMeta

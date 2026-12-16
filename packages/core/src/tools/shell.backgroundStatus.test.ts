@@ -196,6 +196,34 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     SETTLE_TIMEOUT_MS + 5000,
   );
 
+  it(
+    'resets silence on the PTY output path',
+    async () => {
+      vi.mocked(mockConfig.getShouldUseNodePtyShell).mockReturnValue(true);
+      const invocation = shellTool.build({
+        command: `node -e "setTimeout(() => console.log('pty-output'), 200); setTimeout(() => {}, 1800)"`,
+        is_background: false,
+      });
+      const result = invocation.execute(new AbortController().signal);
+      const sample = () => sampleRunningCommands(mockConfig)?.[0];
+      await waitFor(() => {
+        const current = sample();
+        return (
+          current?.silentMs !== undefined &&
+          current.runtimeMs > current.silentMs
+        );
+      });
+      expect(sample()).toEqual({
+        kind: 'foreground',
+        runtimeMs: expect.any(Number),
+        silentMs: expect.any(Number),
+      });
+      await result;
+      await waitFor(() => !sample());
+    },
+    SETTLE_TIMEOUT_MS + 5000,
+  );
+
   it('reports failed with the exit reason for a non-zero exit', async () => {
     const invocation = shellTool.build({
       command: `node -e "process.exit(3)"`,

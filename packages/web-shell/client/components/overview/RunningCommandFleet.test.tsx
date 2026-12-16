@@ -54,6 +54,17 @@ it('sorts reported commands, keeps unknown silence last and navigates to the qua
         sourceType: 'standalone',
         runningCommands: commands,
       },
+      {
+        sessionId: 'removed',
+        workspaceCwd: '/removed',
+        worktree: {
+          slug: 'old',
+          path: '/tmp/old',
+          branch: '',
+          worktreeRemoved: { archiveKey: 'snap.tar.gz' },
+        },
+        runningCommands: commands,
+      },
     ],
     undefined,
   );
