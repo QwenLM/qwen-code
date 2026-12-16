@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   executeWithAuditModelRouter,
@@ -744,6 +745,22 @@ function extractTurnErrorMessage(data: unknown): string | undefined {
   return undefined;
 }
 
+function extractEventPromptId(event: {
+  readonly promptId?: string;
+  readonly data?: unknown;
+}): string | undefined {
+  if (typeof event.promptId === 'string' && event.promptId.length > 0) {
+    return event.promptId;
+  }
+  if (typeof event.data === 'object' && event.data !== null) {
+    const dataPromptId = (event.data as Record<string, unknown>)['promptId'];
+    if (typeof dataPromptId === 'string' && dataPromptId.length > 0) {
+      return dataPromptId;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Spawns an isolated, strictly read-only (`ApprovalMode.PLAN`) ACP audit
  * session on the resolved workspace runtime with explicit `startupConfig`
@@ -834,6 +851,7 @@ export async function runBridgeReadOnlyAuditSession(
       );
     }
 
+    const promptId = randomUUID();
     const lastEventId = runtime.bridge.getSessionLastEventId(session.sessionId);
     eventLoop = (async () => {
       try {
@@ -842,6 +860,7 @@ export async function runBridgeReadOnlyAuditSession(
           { lastEventId, signal: subAbort.signal },
         )) {
           if (event.type === 'session_update') {
+            if (extractEventPromptId(event) !== promptId) continue;
             const chunk = extractAgentChunkText(event.data);
             if (chunk && collected.length < MAX_COLLECTED_OUTPUT_CHARS) {
               collected += chunk.slice(
@@ -850,13 +869,14 @@ export async function runBridgeReadOnlyAuditSession(
               );
             }
           } else if (event.type === 'turn_error') {
+            if (extractEventPromptId(event) !== promptId) continue;
             turnErrorMessage =
               extractTurnErrorMessage(event.data) ?? 'Audit turn failed.';
             break;
-          } else if (
-            event.type === 'turn_complete' ||
-            event.type === 'session_closed'
-          ) {
+          } else if (event.type === 'turn_complete') {
+            if (extractEventPromptId(event) !== promptId) continue;
+            break;
+          } else if (event.type === 'session_closed') {
             break;
           }
         }
@@ -874,7 +894,7 @@ export async function runBridgeReadOnlyAuditSession(
           prompt: [{ type: 'text', text: request.promptText }],
         },
         signal,
-        { clientId: session.clientId },
+        { clientId: session.clientId, promptId },
       );
     } catch (error) {
       await Promise.race([
@@ -1058,13 +1078,17 @@ export class AutofixPostFixAuditPipeline {
     if (!this.config.enabled || this.disposed) return;
     this.cancelForPr(input.prKey, 'superseded_by_repair');
     const prev = this.states.get(input.prKey);
+    // Preserve cumulative totalRounds across repeated non-audit repair
+    // dispatches on the same head (phase moves to 'idle' after the first
+    // dispatch) so maxAuditRounds cannot be bypassed.
     const sameUnfinishedCycle =
       prev !== undefined &&
       input.preFixHeadSha !== undefined &&
       prev.targetHeadSha === input.preFixHeadSha &&
       (prev.phase === 'findings_queued' ||
         prev.phase === 'open_ended' ||
-        prev.phase === 'adversarial');
+        prev.phase === 'adversarial' ||
+        prev.phase === 'idle');
     const next: PrWatchAuditState = {
       phase: 'idle',
       ...(input.preFixHeadSha ? { targetHeadSha: input.preFixHeadSha } : {}),

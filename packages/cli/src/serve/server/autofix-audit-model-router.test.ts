@@ -387,6 +387,35 @@ describe('autofix-audit-model-router', () => {
       expect(events.some((e) => e.type === 'model_exhausted')).toBe(true);
     });
 
+    it('caps direct router fallback traversal at 8 fallback candidates even if config supplies more', async () => {
+      const fallbackModelServiceIds = Array.from(
+        { length: 10 },
+        (_, index) => `backup-${index + 1}(openai)`,
+      );
+      const invoke = vi
+        .fn()
+        .mockRejectedValue(
+          Object.assign(new Error('429 Too Many Requests'), { status: 429 }),
+        );
+      const result = await executeWithAuditModelRouter(
+        {
+          config: {
+            modelServiceId: 'primary(openai)',
+            fallbackModelServiceIds,
+            reasoningEffort: 'max',
+          },
+        },
+        invoke,
+      );
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.failureKind).toBe('rate_limited');
+        expect(result.attempts).toHaveLength(9);
+      }
+      expect(invoke).toHaveBeenCalledTimes(9);
+    });
+
     it('stops immediately without fallback on WorkspaceGenerationClosedError or abort', async () => {
       const invoke = vi
         .fn()

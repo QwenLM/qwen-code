@@ -706,6 +706,187 @@ describe('AutofixPostFixAuditPipeline', () => {
     });
   });
 
+  it('preserves totalRounds across repeated same-head repair dispatches so maxAuditRounds cannot be bypassed', async () => {
+    const runtime = makeRuntime();
+    const fixRequests: AuditFindingsFixRequest[] = [];
+    const pipeline = new AutofixPostFixAuditPipeline({
+      config: makeAuditConfig({
+        maxAuditRounds: 2,
+        openEndedCleanRounds: 1,
+        adversarial: false,
+      }),
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      runReadOnlyAuditSession: async (req) => ({
+        outputText: makeFindingsOutput(req.headSha),
+      }),
+      onFindingsFixRequest: (req) => {
+        fixRequests.push(req);
+        return { accepted: true };
+      },
+    });
+
+    pipeline.recordRepairDispatched({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      preFixHeadSha: HEAD_1,
+    });
+    observeHead(pipeline, HEAD_2);
+    await pipeline.waitForIdle();
+    expect(fixRequests).toHaveLength(1);
+    expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'findings_queued',
+      targetHeadSha: HEAD_2,
+      totalRounds: 1,
+    });
+
+    // Two non-audit repair dispatches on the same head must keep cumulative totalRounds.
+    pipeline.recordRepairDispatched({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      preFixHeadSha: HEAD_2,
+    });
+    expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'idle',
+      targetHeadSha: HEAD_2,
+      totalRounds: 1,
+    });
+    pipeline.recordRepairDispatched({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      preFixHeadSha: HEAD_2,
+    });
+    expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'idle',
+      targetHeadSha: HEAD_2,
+      totalRounds: 1,
+    });
+
+    // Next head round 2 reaches maxAuditRounds=2 -> needs_human without a second fix dispatch.
+    observeHead(pipeline, HEAD_3);
+    await pipeline.waitForIdle();
+    expect(fixRequests).toHaveLength(1);
+    expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'needs_human',
+      targetHeadSha: HEAD_3,
+      totalRounds: 2,
+      lastVerdict: 'findings',
+    });
+  });
+
+  it.each(['open_ended', 'adversarial'] as const)(
+    'preserves totalRounds when a non-audit repair dispatches during an active %s round on the same head',
+    (phase) => {
+      const runtime = makeRuntime();
+      const pipeline = new AutofixPostFixAuditPipeline({
+        config: makeAuditConfig(),
+        resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+        runReadOnlyAuditSession: vi.fn(),
+        onFindingsFixRequest: vi.fn().mockReturnValue({ accepted: true }),
+      });
+      // Hydrate from persisted non-terminal state without launching a run.
+      pipeline.observePrState({
+        prKey: PR_KEY,
+        state: makeWatchState({
+          headSha: HEAD_2,
+          audit: {
+            phase,
+            targetHeadSha: HEAD_2,
+            openEndedCleanRounds: 1,
+            totalRounds: 3,
+          },
+        }),
+        recipient: DEFAULT_RECIPIENT,
+        hasActionableIssue: true,
+      });
+      expect(pipeline.getAuditState(PR_KEY)?.totalRounds).toBe(3);
+
+      pipeline.recordRepairDispatched({
+        prKey: PR_KEY,
+        identity: PR_IDENTITY,
+        preFixHeadSha: HEAD_2,
+      });
+      expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+        phase: 'idle',
+        targetHeadSha: HEAD_2,
+        openEndedCleanRounds: 0,
+        totalRounds: 3,
+      });
+    },
+  );
+
+  it('escalates to needs_human when findings fix dispatch is refused or throws', async () => {
+    const runtime = makeRuntime();
+    const events: AutofixAuditEvent[] = [];
+    let mode: 'refuse' | 'throw' = 'refuse';
+    const pipeline = new AutofixPostFixAuditPipeline({
+      config: makeAuditConfig({ maxAuditRounds: 5 }),
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      runReadOnlyAuditSession: async (req) => ({
+        outputText: makeFindingsOutput(req.headSha),
+      }),
+      onFindingsFixRequest: () => {
+        if (mode === 'throw') {
+          throw new Error('dispatch transport failed');
+        }
+        return { accepted: false, reason: 'session_unavailable' };
+      },
+      onAuditEvent: (event) => events.push(event),
+    });
+
+    // Refusal path
+    pipeline.recordRepairDispatched({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      preFixHeadSha: HEAD_1,
+    });
+    observeHead(pipeline, HEAD_2);
+    await pipeline.waitForIdle();
+    expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'needs_human',
+      targetHeadSha: HEAD_2,
+      totalRounds: 1,
+      lastVerdict: 'findings',
+    });
+    expect(pipeline.getAuditState(PR_KEY)?.lastSummary).toContain(
+      'session_unavailable',
+    );
+    expect(
+      events.some((e) => e.type === 'audit_findings_dispatched' && !e.accepted),
+    ).toBe(true);
+    expect(events.some((e) => e.type === 'audit_needs_human')).toBe(true);
+
+    // Throw path on a fresh pipeline
+    mode = 'throw';
+    const throwEvents: AutofixAuditEvent[] = [];
+    const throwPipeline = new AutofixPostFixAuditPipeline({
+      config: makeAuditConfig({ maxAuditRounds: 5 }),
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      runReadOnlyAuditSession: async (req) => ({
+        outputText: makeFindingsOutput(req.headSha),
+      }),
+      onFindingsFixRequest: () => {
+        throw new Error('dispatch transport failed');
+      },
+      onAuditEvent: (event) => throwEvents.push(event),
+    });
+    throwPipeline.recordRepairDispatched({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      preFixHeadSha: HEAD_1,
+    });
+    observeHead(throwPipeline, HEAD_2);
+    await throwPipeline.waitForIdle();
+    expect(throwPipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'needs_human',
+      targetHeadSha: HEAD_2,
+      totalRounds: 1,
+    });
+    expect(throwPipeline.getAuditState(PR_KEY)?.lastSummary).toContain(
+      'dispatch transport failed',
+    );
+    expect(throwEvents.some((e) => e.type === 'audit_needs_human')).toBe(true);
+  });
+
   it('clears stale lastReasoningEffort when a subsequent round falls back to a model without reasoning support', async () => {
     const runtime = makeRuntime();
     let roundCalls = 0;
@@ -775,11 +956,45 @@ describe('runBridgeReadOnlyAuditSession', () => {
         reasoningEffort: 'max',
       },
     });
-    const sendPrompt = vi.fn().mockResolvedValue({ stopReason: 'end_turn' });
+    let sentPromptId: string | undefined;
+    const sendPrompt = vi
+      .fn()
+      .mockImplementation(async (_sessionId, _req, _signal, context) => {
+        sentPromptId = context?.promptId;
+        return { stopReason: 'end_turn' };
+      });
     const subscribeEvents = vi.fn().mockImplementation(async function* () {
       yield {
         id: 1,
         type: 'session_update',
+        promptId: 'other-prompt',
+        data: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'FOREIGN_OUTPUT' },
+          },
+        },
+      };
+      yield {
+        id: 2,
+        type: 'turn_complete',
+        promptId: 'other-prompt',
+        data: { promptId: 'other-prompt' },
+      };
+      yield {
+        id: 3,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'UNTAGGED_FOREIGN_OUTPUT' },
+          },
+        },
+      };
+      yield {
+        id: 4,
+        type: 'session_update',
+        promptId: sentPromptId,
         data: {
           update: {
             sessionUpdate: 'agent_message_chunk',
@@ -787,7 +1002,12 @@ describe('runBridgeReadOnlyAuditSession', () => {
           },
         },
       };
-      yield { id: 2, type: 'turn_complete', data: {} };
+      yield {
+        id: 5,
+        type: 'turn_complete',
+        promptId: sentPromptId,
+        data: { promptId: sentPromptId },
+      };
     });
 
     const runtime = makeRuntime({
@@ -833,6 +1053,18 @@ describe('runBridgeReadOnlyAuditSession', () => {
       }),
     );
     expect(res.outputText).toContain('VERDICT: CLEAN');
+    expect(res.outputText).not.toContain('FOREIGN_OUTPUT');
+    expect(res.outputText).not.toContain('UNTAGGED_FOREIGN_OUTPUT');
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'audit-sess-1',
+      expect.any(Object),
+      expect.any(AbortSignal),
+      expect.objectContaining({
+        clientId: 'client-audit',
+        promptId: expect.any(String),
+      }),
+    );
+    expect(sentPromptId).toEqual(expect.any(String));
     expect(res.appliedModelServiceId).toBe('deepseek-v4.1-flash-1217(openai)');
     expect(res.appliedReasoningEffort).toBe('max');
     expect(closeSession).toHaveBeenCalledWith('audit-sess-1', {
@@ -841,15 +1073,31 @@ describe('runBridgeReadOnlyAuditSession', () => {
 
     // When sendPrompt rejects with a generic error while event stream emitted HTTP 403 turn_error, preserve it.
     const errClose = vi.fn().mockResolvedValue(undefined);
+    let errPromptId: string | undefined;
     const errRuntime = makeRuntime({
       bridge: {
         spawnOrAttach,
-        sendPrompt: vi.fn().mockRejectedValue(new Error('Turn failed')),
+        sendPrompt: vi
+          .fn()
+          .mockImplementation(async (_sessionId, _req, _signal, context) => {
+            errPromptId = context?.promptId;
+            throw new Error('Turn failed');
+          }),
         subscribeEvents: vi.fn().mockImplementation(async function* () {
           yield {
             id: 1,
             type: 'turn_error',
-            data: { message: '403 Forbidden: quota exhausted' },
+            promptId: 'other-prompt',
+            data: { promptId: 'other-prompt', message: 'foreign error' },
+          };
+          yield {
+            id: 2,
+            type: 'turn_error',
+            promptId: errPromptId,
+            data: {
+              promptId: errPromptId,
+              message: '403 Forbidden: quota exhausted',
+            },
           };
         }),
         getSessionLastEventId: vi.fn().mockReturnValue(0),
