@@ -123,6 +123,63 @@ it('ignores an in-flight copy result after the recap is replaced', async () => {
   expect(container.querySelector('button[aria-label="Copy"]')).not.toBeNull();
 });
 
+it('ignores an in-flight copy failure after the recap is replaced', async () => {
+  let failCopy!: (error: Error) => void;
+  vi.mocked(writeClipboardText).mockReturnValueOnce(
+    new Promise<void>((_, reject) => {
+      failCopy = reject;
+    }),
+  );
+  const render = (recap: string) =>
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <RecapCard recap={recap} onDismiss={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+  render('First');
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Copy"]')!
+      .click(),
+  );
+  render('Second');
+  await act(async () => failCopy(new Error('denied')));
+  expect(
+    container.querySelector('button[aria-label="Could not copy content"]'),
+  ).toBeNull();
+  expect(container.querySelector('button[aria-label="Copy"]')).not.toBeNull();
+});
+
+it('invalidates an in-flight copy when the recap returns to the same text', async () => {
+  let finishCopy!: () => void;
+  vi.mocked(writeClipboardText).mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finishCopy = resolve;
+    }),
+  );
+  const render = (recap: string) =>
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <RecapCard recap={recap} onDismiss={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+  render('Same');
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Copy"]')!
+      .click(),
+  );
+  render('Other');
+  render('Same');
+  await act(async () => finishCopy());
+  expect(container.querySelector('button[aria-label="Copied!"]')).toBeNull();
+  expect(container.querySelector('button[aria-label="Copy"]')).not.toBeNull();
+});
+
 it('copies the full text and supports retry without dispatching other actions', async () => {
   const recap = '<b>First</b>\nSecond\nThird';
   const onDismiss = vi.fn();
@@ -231,11 +288,12 @@ it('caps the expanded body height with a two-line floor for small visual viewpor
   );
   expect(toggle.className).toContain('pointer-coarse:min-h-[44px]');
   for (const label of ['Copy', 'Regenerate recap', 'Dismiss recap']) {
-    expect(
+    const className =
       container.querySelector<HTMLButtonElement>(
         `button[aria-label="${label}"]`,
-      )?.className,
-    ).toContain('pointer-coarse:min-w-[44px]');
+      )?.className ?? '';
+    expect(className).toContain('pointer-coarse:min-h-[44px]');
+    expect(className).toContain('pointer-coarse:min-w-[44px]');
   }
 });
 
@@ -290,11 +348,24 @@ it('scrolls the expanded body with keyboard keys', () => {
   expect(body.scrollTop).toBe(340);
   expect(press('Home').defaultPrevented).toBe(true);
   expect(body.scrollTop).toBe(0);
+  expect(press('ArrowUp').defaultPrevented).toBe(true);
+  expect(body.scrollTop).toBe(0);
+  body.scrollTop = 350;
+  expect(press('PageDown').defaultPrevented).toBe(true);
+  expect(body.scrollTop).toBe(360);
   body.scrollTop = 100;
   expect(press('ArrowUp').defaultPrevented).toBe(true);
   expect(body.scrollTop).toBe(80);
-  expect(press('PageDown', { ctrlKey: true }).defaultPrevented).toBe(false);
-  expect(body.scrollTop).toBe(80);
+  const modifiers: KeyboardEventInit[] = [
+    { altKey: true },
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+  ];
+  for (const init of modifiers) {
+    expect(press('PageDown', init).defaultPrevented).toBe(false);
+    expect(body.scrollTop).toBe(80);
+  }
   act(() => toggle.click());
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(body.scrollTop).toBe(0);
