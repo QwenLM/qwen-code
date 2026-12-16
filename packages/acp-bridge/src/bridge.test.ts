@@ -18567,6 +18567,10 @@ describe('createAcpSessionBridge', () => {
 
       // Cancel was forwarded to the agent.
       expect(handle.agent.cancelCalls.length).toBeGreaterThanOrEqual(1);
+      expect(events.find((e) => e.type === 'prompt_cancelled')?.data).toEqual({
+        sessionId: session.sessionId,
+        reason: 'user',
+      });
 
       // A pending_prompt_completed event with state 'removed' was published.
       const completedEvents = events.filter(

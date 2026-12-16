@@ -12513,11 +12513,15 @@ export function createSessionControlPlane(
                 // trigger the cancel path on running prompts too.
                 const abortSignal = pendingAbort.signal;
                 const onAbort = () => {
+                  const isUserCancel =
+                    abortSignal.reason === USER_CANCEL_ABORT_REASON ||
+                    pendingEntry.userCancelRequested;
                   broadcastPromptCancelledOnce(
                     entry,
                     sessionId,
                     pendingEntry.promptId,
                     originatorClientId,
+                    isUserCancel ? 'user' : undefined,
                   );
                   cancelDispatchedTurnApprovals();
                   if (
@@ -12527,11 +12531,9 @@ export function createSessionControlPlane(
                     void forwardRunningPromptCancel(entry, pendingEntry, {
                       sessionId,
                       _meta: {
-                        [PROMPT_CANCEL_REASON_META_KEY]:
-                          abortSignal.reason === USER_CANCEL_ABORT_REASON ||
-                          pendingEntry.userCancelRequested
-                            ? 'user'
-                            : 'interrupted',
+                        [PROMPT_CANCEL_REASON_META_KEY]: isUserCancel
+                          ? 'user'
+                          : 'interrupted',
                       },
                     }).catch((err) => {
                       writeStderrLine(
