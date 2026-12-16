@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
+import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   useQueuedPrompts,
   type UseQueuedPromptsResult,
@@ -29,6 +30,7 @@ const sdkMock = vi.hoisted(() => {
       getPendingPrompts: vi.fn(),
       removeMidTurnMessage: vi.fn(),
       sendMidTurnMessagesNow: vi.fn(),
+      reorderMidTurnMessages: vi.fn(),
     },
     injectedBatches: [] as Array<{
       sessionId: string;
@@ -102,6 +104,7 @@ interface HarnessOptions {
   sessionId?: string;
   streamingState?: DaemonStreamingState;
   canQueryMidTurn?: boolean;
+  canReorderMidTurn?: boolean;
 }
 
 function createHarness() {
@@ -136,6 +139,7 @@ function createHarness() {
       workspaceCwd: '/workspace',
       clientId: CLIENT_ID,
       canMutateMidTurn: true,
+      canReorderMidTurn: opts.canReorderMidTurn,
       canQueryMidTurn: opts.canQueryMidTurn ?? true,
       canQueryPendingPrompts: true,
       canInjectMidTurnMedia: true,
@@ -223,6 +227,153 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('applies snapshot order to existing rows by ID and refreshes after a stale move', async () => {
+    const a = {
+      messageId: 'a',
+      text: 'same',
+      content: [{ type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }],
+    };
+    const b = { messageId: 'b', text: 'same' };
+    const snapshot = {
+      messages: [a, b],
+      settledMessageIds: [],
+      promotedMessageIds: [],
+    };
+    sdkMock.actions.getMidTurnMessages.mockResolvedValue(snapshot);
+    const harness = createHarness();
+    try {
+      await harness.render();
+      expect(harness.result().reorderQueuedPrompts).toBeUndefined();
+      const [first, second] = harness.result().queuedPrompts;
+      expect(first?.images).toHaveLength(1);
+      await harness.render({ canReorderMidTurn: true });
+      sdkMock.actions.reorderMidTurnMessages.mockResolvedValue({
+        reordered: true,
+      });
+      sdkMock.actions.getMidTurnMessages.mockResolvedValue({
+        ...snapshot,
+        messages: [b, a],
+      });
+      await act(async () =>
+        harness.result().reorderQueuedPrompts!('a', 'b', 'after'),
+      );
+      expect(sdkMock.actions.reorderMidTurnMessages).toHaveBeenCalledWith(
+        'a',
+        'b',
+        'after',
+        { sessionId: 'session-a' },
+      );
+      expect(harness.result().queuedPrompts).toEqual([second, first]);
+
+      sdkMock.actions.reorderMidTurnMessages.mockResolvedValue({
+        reordered: false,
+      });
+      sdkMock.actions.getMidTurnMessages.mockResolvedValue({
+        ...snapshot,
+        messages: [a],
+        settledMessageIds: ['b'],
+      });
+      await act(async () =>
+        harness.result().reorderQueuedPrompts!('b', 'a', 'after'),
+      );
+      expect(harness.result().queuedPrompts).toEqual([first]);
+      expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
+      expect(sdkMock.actions.removeMidTurnMessage).not.toHaveBeenCalled();
+      expect(sdkMock.actions.submitPrompt).not.toHaveBeenCalled();
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  const answer = formatAsyncUserReply('q1', { 0: 'June' });
+
+  it('keeps a restored answer queued on either edit action until explicitly deleted', async () => {
+    sdkMock.actions.getMidTurnMessages.mockResolvedValueOnce({
+      messages: [{ messageId: 'mid-1', text: answer }],
+      settledMessageIds: [],
+      promotedMessageIds: [],
+    });
+    const harness = createHarness();
+    try {
+      await harness.render();
+      const [row] = harness.result().queuedPrompts;
+      expect(row).toMatchObject({ text: answer, midTurnState: 'queued' });
+      await act(async () => {
+        await harness.result().editQueuedPrompt(row.id);
+        expect(harness.result().editLastQueuedPrompt()).toBe(true);
+      });
+      expect(sdkMock.actions.removeMidTurnMessage).not.toHaveBeenCalled();
+      expect(harness.editor.setText).not.toHaveBeenCalled();
+      expect(harness.result().queuedPrompts).toEqual([row]);
+      await act(async () => {
+        harness.result().removeQueuedPrompt(row.id);
+      });
+      expect(sdkMock.actions.removeMidTurnMessage).toHaveBeenCalledOnce();
+      expect(harness.result().queuedPrompts).toEqual([]);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('falls back to normal admission when the turn ends during an answer', async () => {
+    sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+      async (_text, opts) => {
+        opts.onAdmissionStarted();
+        return { accepted: false, reason: 'session_idle' };
+      },
+    );
+    const harness = createHarness();
+    try {
+      await harness.render();
+      sdkMock.actions.getPendingPrompts.mockResolvedValue({
+        pendingPrompts: [
+          { promptId: 'prompt-1', text: answer, state: 'queued' },
+        ],
+      });
+      await act(async () => {
+        harness.result().enqueuePrompt(answer);
+      });
+      expect(
+        sdkMock.actions.enqueueMidTurnMessage,
+      ).toHaveBeenCalledExactlyOnceWith(answer, expect.any(Object));
+      expect(sdkMock.actions.submitPrompt).toHaveBeenCalledExactlyOnceWith(
+        answer,
+        expect.any(Object),
+      );
+      expect(sdkMock.actions.sendMidTurnMessagesNow).not.toHaveBeenCalled();
+      const [row] = harness.result().queuedPrompts;
+      expect(row).toMatchObject({ text: answer, serverState: 'queued' });
+      expect(row.payloadCompleteness).not.toBe('summary-only');
+      await act(async () => {
+        expect(harness.result().editLastQueuedPrompt()).toBe(true);
+      });
+      expect(sdkMock.actions.removePendingPrompt).not.toHaveBeenCalled();
+      expect(harness.result().queuedPrompts).toEqual([row]);
+      expect(harness.editor.setText).not.toHaveBeenCalled();
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('leaves the composer draft intact when an answer cannot be dispatched', async () => {
+    sdkMock.actions.enqueueMidTurnMessage.mockResolvedValueOnce({
+      accepted: false,
+    });
+    const harness = createHarness();
+    try {
+      harness.editor.getText.mockReturnValue('draft');
+      await harness.render();
+      await act(async () => {
+        harness.result().enqueuePrompt(answer);
+      });
+      expect(harness.result().queuedPrompts).toEqual([]);
+      expect(harness.reportError).toHaveBeenCalledOnce();
+      expect(harness.editor.setText).not.toHaveBeenCalled();
+    } finally {
+      await harness.dispose();
+    }
   });
 
   it('inserts plain-text mid-turn immediately and upgrades in place without flicker', async () => {

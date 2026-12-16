@@ -192,6 +192,7 @@ export type {
   DaemonUsageDailyPoint,
   DaemonUsageHeatmapDay,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonStatusReportIssue,

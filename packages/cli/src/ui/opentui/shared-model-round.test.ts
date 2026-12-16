@@ -5,13 +5,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  SendMessageType,
-  type Config,
-  type LlmClient,
-  type ServerLlmStreamEvent,
-  type ToolCallRequestInfo,
+import type {
+  Config,
+  LlmClient,
+  ServerLlmStreamEvent,
+  ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
+import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import {
   runAgentLoop,
   type AgentLoopToolExecutor,

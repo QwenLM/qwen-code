@@ -162,6 +162,47 @@ describe('DaemonClient disposal', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('honors an already cancelled progress upload after disposal', async () => {
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    const reason = new Error('upload cancelled');
+    client.dispose();
+    await expect(
+      client.uploadWorkspaceFile({
+        path: 'progress.bin',
+        data: new Blob(['blob']),
+        onProgress: () => {},
+        signal: AbortSignal.abort(reason),
+      }),
+    ).rejects.toBe(reason);
+  });
+
+  it('stops waiting between extension polls on disposal', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(async () => Response.json({ status: 'running' }));
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const rejected = vi.fn();
+      const pending = client
+        .waitForExtensionOperation(
+          { accepted: true, operationId: 'install' },
+          { pollIntervalMs: 60_000, timeoutMs: Infinity },
+        )
+        .catch(rejected);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      client.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rejected).toHaveBeenCalledWith(
+        expect.any(DaemonTransportClosedError),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      expect(fetch).toHaveBeenCalledOnce();
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves caller cancellation before starting a disposed BTW stream', async () => {
     const fetch = vi.fn();
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });

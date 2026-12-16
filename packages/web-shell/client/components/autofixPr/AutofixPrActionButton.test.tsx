@@ -193,7 +193,10 @@ describe('AutofixPrActionButton', () => {
     const ctx = makeContext();
     const onTriggered = vi.fn();
     const btn = renderButton(ctx, { onTriggered });
-    expect(btn?.textContent).toBe('Autofix');
+    expect(btn?.textContent).toBe('Watch and fix');
+    expect(btn?.title).toBe(
+      'Watch PR #42 in a new session to automatically fix CI failures, address review feedback, and resolve merge conflicts',
+    );
     expect(btn?.dataset.autofixPrState).toBe('start');
 
     await act(async () => {
@@ -204,7 +207,7 @@ describe('AutofixPrActionButton', () => {
     expect(ctx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -256,7 +259,7 @@ describe('AutofixPrActionButton', () => {
     expect(ctx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr resume 42',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -265,7 +268,7 @@ describe('AutofixPrActionButton', () => {
       makeWatch({ ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' } }),
     ]);
     const btn = renderButton(ctx);
-    expect(btn?.textContent).toBe('Autofix');
+    expect(btn?.textContent).toBe('Watch and fix');
     await act(async () => {
       btn!.click();
       await Promise.resolve();
@@ -273,7 +276,7 @@ describe('AutofixPrActionButton', () => {
     expect(ctx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
 
     act(() => root?.unmount());
@@ -285,7 +288,7 @@ describe('AutofixPrActionButton', () => {
       }),
     ]);
     const inPlaceBtn = renderButton(inPlaceCtx);
-    expect(inPlaceBtn?.textContent).toBe('Autofix');
+    expect(inPlaceBtn?.textContent).toBe('Watch and fix');
     await act(async () => {
       inPlaceBtn!.click();
       await Promise.resolve();
@@ -294,7 +297,7 @@ describe('AutofixPrActionButton', () => {
       prompt:
         '/autofix-pr https://github.com/acme/widgets/pull/42 --in-place --watch',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -335,7 +338,7 @@ describe('AutofixPrActionButton', () => {
     expect(ctx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr resume 42',
       workspaceCwd: '/w/b',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -368,7 +371,7 @@ describe('AutofixPrActionButton', () => {
     const subBtn = renderButton(subCtx, {
       prUrl: 'https://github.com/acme/widgets/pull/42/files?w=1',
     });
-    expect(subBtn?.textContent).toBe('Autofix');
+    expect(subBtn?.textContent).toBe('Watch and fix');
     await act(async () => {
       subBtn!.click();
       await Promise.resolve();
@@ -376,7 +379,7 @@ describe('AutofixPrActionButton', () => {
     expect(subCtx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -446,8 +449,10 @@ describe('AutofixPrActionButton', () => {
         targetSession: { sessionId: 'sess-current' },
         onTriggered,
       });
-      expect(btn?.textContent).toBe('Autofix');
-      expect(btn?.title).toBe('Start /autofix-pr for PR #42 in this session');
+      expect(btn?.textContent).toBe('Watch and fix');
+      expect(btn?.title).toBe(
+        'Watch PR #42 in this session to automatically fix CI failures, address review feedback, and resolve merge conflicts',
+      );
 
       await act(async () => {
         btn!.click();
@@ -510,7 +515,7 @@ describe('AutofixPrActionButton', () => {
       const btn = renderButton(ctx, {
         targetSession: { sessionId: 'sess-owner' },
       });
-      expect(btn?.textContent).toBe('Autofix');
+      expect(btn?.textContent).toBe('Watch and fix');
 
       await act(async () => {
         btn!.click();
@@ -575,7 +580,7 @@ describe('AutofixPrActionButton', () => {
         workspaceCwd: '/clones/a',
         targetSession: { sessionId: 'sess-own' },
       });
-      expect(ownBtn?.textContent).toBe('Autofix');
+      expect(ownBtn?.textContent).toBe('Watch and fix');
       await act(async () => {
         ownBtn!.click();
         await Promise.resolve();
@@ -739,6 +744,208 @@ describe('AutofixPrActionButton', () => {
           targetSession: { sessionId: 'sess-plain' },
         }),
       ).toBeNull();
+    });
+  });
+
+  describe('fleet non-preemptive start & semantic badges', () => {
+    function makeFleetContext(
+      watches: DaemonAutofixPrWatch[] = [],
+      fleetOverrides: Partial<NonNullable<AutofixPrContextValue['fleet']>> = {},
+    ) {
+      const fleet: NonNullable<AutofixPrContextValue['fleet']> = {
+        preferences: { mode: 'auto', auditOnStart: false },
+        setMode: vi.fn(),
+        setAuditOnStart: vi.fn(),
+        snapshot: {
+          paused: false,
+          running: 1,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+        },
+        fleetApiAvailable: true,
+        fleetMutationAvailable: true,
+        directStartAvailable: true,
+        pendingPrKeys: new Set(),
+        admittedPrKeys: new Set(),
+        queuedPrKeys: new Set(),
+        busyAction: null,
+        batchProgress: null,
+        lastNotice: null,
+        clearNotice: vi.fn(),
+        startWatchNonPreemptive: vi.fn().mockResolvedValue({
+          ok: true,
+          transport: 'rest',
+          queued: false,
+        }),
+        startBatchWatch: vi.fn().mockResolvedValue({
+          total: 0,
+          started: 0,
+          queued: 0,
+          degradedCount: 0,
+          failed: [],
+        }),
+        pauseFleet: vi.fn().mockResolvedValue(undefined),
+        resumeFleet: vi.fn().mockResolvedValue(undefined),
+        reloadFleet: vi.fn().mockResolvedValue(undefined),
+        ...fleetOverrides,
+      };
+      return {
+        ctx: makeContext(watches, { fleet }),
+        fleet,
+      };
+    }
+
+    it('uses fleet.startWatchNonPreemptive instead of legacy startInSession without switching views', async () => {
+      const { ctx, fleet } = makeFleetContext();
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'sess-bg' },
+      });
+      expect(btn?.textContent).toBe('Watch and fix');
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(fleet.startWatchNonPreemptive).toHaveBeenCalledWith({
+        prUrl: 'https://github.com/acme/widgets/pull/42',
+        prNumber: 42,
+        sessionId: 'sess-bg',
+        workspaceCwd: '/repo',
+        fallbackPrompt:
+          '/autofix-pr https://github.com/acme/widgets/pull/42 --in-place --watch',
+      });
+      expect(ctx.startInSession).not.toHaveBeenCalled();
+      expect(ctx.startInNewSession).not.toHaveBeenCalled();
+    });
+
+    it('shows independent Starting… and Queued states plus Ready to Merge and Auto badges', () => {
+      const pending = makeFleetContext([], {
+        pendingPrKeys: new Set(['github.com/acme/widgets#42']),
+      });
+      const pendingBtn = renderButton(pending.ctx, {
+        targetSession: { sessionId: 'sess-bg' },
+      });
+      expect(pendingBtn?.dataset.autofixPrState).toBe('starting');
+      expect(pendingBtn?.disabled).toBe(true);
+      expect(pendingBtn?.textContent).toBe('Starting…');
+
+      act(() => root?.unmount());
+      const queued = makeFleetContext([], {
+        queuedPrKeys: new Set(['github.com/acme/widgets#42']),
+        snapshot: {
+          paused: false,
+          running: 4,
+          maxConcurrent: 4,
+          queued: 2,
+          items: [
+            {
+              prKey: 'github.com/acme/widgets#42',
+              state: 'queued',
+              queuePosition: 2,
+              autonomous: true,
+            },
+          ],
+        },
+      });
+      const queuedBtn = renderButton(queued.ctx, {
+        targetSession: { sessionId: 'sess-bg' },
+      });
+      expect(queuedBtn?.dataset.autofixPrState).toBe('queued');
+      expect(queuedBtn?.textContent).toContain('Queued #2');
+      expect(
+        queuedBtn?.querySelector('[data-autofix-pr-badge="auto"]')?.textContent,
+      ).toBe('Auto');
+
+      act(() => root?.unmount());
+      const ready = makeFleetContext([makeWatch()]);
+      renderButton(ready.ctx, {
+        prActivity: {
+          reviewDecision: 'APPROVED',
+          checks: 'passing',
+          unresolvedReviewThreads: 0,
+          mergeable: 'mergeable',
+        },
+      });
+      expect(
+        container?.querySelector('[data-autofix-pr-badge="ready-to-merge"]')
+          ?.textContent,
+      ).toBe('Ready to Merge');
+      expect(
+        container?.querySelector('[data-autofix-pr-badge="auto"]')?.textContent,
+      ).toBe('Auto');
+    });
+
+    it('surfaces a failed direct start outcome as an alert message', async () => {
+      const { ctx } = makeFleetContext([], {
+        startWatchNonPreemptive: vi.fn().mockResolvedValue({
+          ok: false,
+          transport: 'rest',
+          error: 'boom',
+        }),
+      });
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'sess-bg' },
+      });
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container?.querySelector('[role="alert"]')?.textContent).toBe(
+        'boom',
+      );
+    });
+
+    it('disables a batch-admitted PR button so it cannot be dispatched twice', async () => {
+      const { ctx, fleet } = makeFleetContext([], {
+        admittedPrKeys: new Set(['github.com/acme/widgets#42']),
+      });
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'sess-bg' },
+      });
+      expect(btn?.disabled).toBe(true);
+      expect(btn?.dataset.autofixPrState).toBe('starting');
+      expect(btn?.textContent).toBe('Starting…');
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(fleet.startWatchNonPreemptive).not.toHaveBeenCalled();
+    });
+
+    it('disables the idle-watch Resume while the PR is fleet-queued', async () => {
+      const idleWatch = makeWatch({
+        stopped: null,
+        ended: null,
+        checkedRecently: false,
+      });
+      const { ctx } = makeFleetContext([idleWatch], {
+        queuedPrKeys: new Set(['github.com/acme/widgets#42']),
+        snapshot: {
+          paused: false,
+          running: 4,
+          maxConcurrent: 4,
+          queued: 1,
+          items: [
+            {
+              prKey: 'github.com/acme/widgets#42',
+              state: 'queued',
+              autonomous: true,
+            },
+          ],
+        },
+      });
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'session-watch' },
+      });
+      expect(btn?.textContent).toBe('Resume');
+      expect(btn?.disabled).toBe(true);
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(ctx.startInSession).not.toHaveBeenCalled();
+      expect(ctx.startInNewSession).not.toHaveBeenCalled();
     });
   });
 });

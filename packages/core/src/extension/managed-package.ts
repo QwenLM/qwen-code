@@ -40,6 +40,10 @@ import {
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import { parseMaxTurns } from '../subagents/agent-frontmatter-schema.js';
 import { parseManagedMcpRecipe } from './managed-mcp-recipe.js';
+import {
+  parseSkillStates,
+  resolveSkillDefaultEnabled,
+} from './skill-states.js';
 
 export const MANAGED_PACKAGE_COMPILER_VERSION = 1;
 export const MANAGED_PACKAGE_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024;
@@ -309,7 +313,12 @@ async function rawConfig(
       ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
       'gemini-extension.json',
     );
-    return { ...raw, ...convertGeminiToQwenConfig(root) };
+    const converted: Record<string, unknown> = {
+      ...raw,
+      ...convertGeminiToQwenConfig(root),
+    };
+    delete converted['skillStates'];
+    return converted;
   }
   const pluginFile = files.includes('.claude-plugin/plugin.json')
     ? '.claude-plugin/plugin.json'
@@ -354,7 +363,13 @@ async function rawConfig(
       ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
       'plugin.json',
     );
-    return { ...raw, name: raw['name'], version: raw['version'] ?? '1.0.0' };
+    const converted: Record<string, unknown> = {
+      ...raw,
+      name: raw['name'],
+      version: raw['version'] ?? '1.0.0',
+    };
+    delete converted['skillStates'];
+    return converted;
   }
   throw new ManagedPackageCompatibilityError(['extension manifest missing']);
 }
@@ -483,6 +498,16 @@ export async function compileManagedExtensionPackage(
   const name = text(config['name'], 'name', 128);
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name))
     throw new ManagedPackageCompatibilityError(['name: invalid identity']);
+  let skillStates: Record<string, boolean> | undefined;
+  if (config['skillStates'] !== undefined) {
+    try {
+      skillStates = parseSkillStates(config['skillStates']);
+    } catch (error) {
+      throw new ManagedPackageCompatibilityError([
+        `skillStates: ${error instanceof Error ? error.message : 'invalid'}`,
+      ]);
+    }
+  }
   const contributions: ManagedPackageContributions = {
     skills: [],
     commands: [],
@@ -492,6 +517,7 @@ export async function compileManagedExtensionPackage(
     hooks: {},
     settings: [],
   };
+  const discoveredSkillNames = new Set<string>();
   for (const file of selectedSkillFiles(
     files,
     resourceRoots(config, 'skills', 'skills'),
@@ -507,8 +533,15 @@ export async function compileManagedExtensionPackage(
         ]);
       throw error;
     }
+    const qualifiedName = qualifySkillName(name, skill.name);
+    if (discoveredSkillNames.has(qualifiedName))
+      throw new ManagedPackageCompatibilityError([
+        'duplicate component identity',
+      ]);
+    discoveredSkillNames.add(qualifiedName);
+    if (!resolveSkillDefaultEnabled(skillStates, skill.name)) continue;
     contributions.skills.push({
-      name: qualifySkillName(name, skill.name),
+      name: qualifiedName,
       description: skill.description,
       body: skill.body,
       assetDirectory: path.posix.dirname(file),
@@ -765,7 +798,7 @@ export async function compileManagedExtensionPackage(
       ]);
   }
   if (
-    contributions.skills.length > 256 ||
+    discoveredSkillNames.size > 256 ||
     contributions.agents.length > 64 ||
     Object.keys(contributions.mcpServers).length > 16 ||
     contributions.settings.length > 128
@@ -774,7 +807,7 @@ export async function compileManagedExtensionPackage(
       'component catalog limit exceeded',
     ]);
   const components: ManagedPackageComponent[] = [];
-  if (contributions.skills.length) components.push('skills');
+  if (discoveredSkillNames.size > 0) components.push('skills');
   if (contributions.commands.length) components.push('commands');
   if (contributions.agents.length) components.push('agents');
   if (contributions.context.length) components.push('context');

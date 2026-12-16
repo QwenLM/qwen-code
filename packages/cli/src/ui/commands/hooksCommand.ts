@@ -12,7 +12,6 @@ import type {
 } from './types.js';
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';
-import type { Config } from '@qwen-code/qwen-code-core';
 import {
   formatCommandHook,
   HookEventName,
@@ -22,88 +21,15 @@ import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { supportsMatchers } from '../components/hooks/constants.js';
 import { normalizeMatcher } from '../components/hooks/matcherGrouping.js';
-import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { MessageType } from '../types.js';
-import { resolveHookSettingsForConfig } from '../../config/hook-settings.js';
+import { reloadHooksFromSettings } from '../../config/hook-reload.js';
 import {
-  applyProjectHooksApproval,
-  getProjectHooksApprovalState,
-  getProjectHooksForApproval,
-} from '../../config/hook-approvals.js';
-import { appEvents, AppEvent } from '../../utils/events.js';
+  hooksManagementUsage,
+  parseHooksManagementRequest,
+  runHooksManagementSubcommand,
+} from './hooks-management.js';
 
 const debugLogger = createDebugLogger('HOOKS_COMMAND');
-
-/**
- * Re-reads the settings files and reloads the hook registry, so hooks added,
- * changed or removed since startup run without a restart. The hook fields are
- * resolved exactly as at startup (bare and safe mode load none; project hooks
- * only in a trusted folder). Session hooks registered by skills, the SDK or
- * `/goal` live outside the registry and are unaffected.
- */
-async function reloadHooksFromSettings(
-  config: Config,
-  settings: LoadedSettings,
-): Promise<Error | undefined> {
-  const hookSystem = config.getHookSystem();
-  if (!hookSystem) {
-    return;
-  }
-  // Keep the startup settings paths after --worktree changes cwd, and never
-  // run startup corruption recovery while refreshing an active session.
-  if (
-    !settings.reloadScopesFromDiskAtomically([
-      SettingScope.User,
-      SettingScope.Workspace,
-    ])
-  ) {
-    throw new Error(
-      'Settings could not be read; the previous hooks are still active.',
-    );
-  }
-  // The system files are reloaded on their own: a user usually cannot repair
-  // an administrator's file, so a broken one must not block the user's own
-  // edits. On failure their previous snapshot stays in effect.
-  const systemScopes = [SettingScope.System, SettingScope.SystemDefaults];
-  const systemReloaded = settings.reloadScopesFromDiskAtomically(systemScopes);
-  config.setHooksFromSettings(
-    resolveHookSettingsForConfig(
-      settings.merged.hooks,
-      {
-        systemHooks: settings.getSystemHooks(),
-        userHooks: settings.getUserHooks(),
-        projectHooks: settings.getProjectHooks(),
-      },
-      config.getBareMode() || config.isSafeMode(),
-      // Keep the confirmation hook while an MCP allow-list hides the server.
-      config.getTopTierMcpServers()?.['external-context'],
-    ),
-  );
-  // An edited project hooks block has a new hash and so no approval: keep it
-  // out of the registry and let the approval dialog ask again. Keyed like
-  // startup, by the project the settings came from, not the live cwd.
-  const approval = getProjectHooksForApproval(settings);
-  config.setProjectHooksApproval?.(
-    approval,
-    getProjectHooksApprovalState(approval),
-  );
-  const state = config.isProjectHooksApprovalGated()
-    ? applyProjectHooksApproval(config, approval)
-    : undefined;
-  await hookSystem.reload();
-  if (state === 'pending') {
-    appEvents.emit(AppEvent.ProjectHooksPendingApprovalChanged);
-  }
-  if (!systemReloaded) {
-    const paths = systemScopes
-      .map((scope) => settings.forScope(scope).path)
-      .join(', ');
-    return new Error(
-      `System settings could not be read (${paths}); hooks from them are unchanged, and other hook edits were applied.`,
-    );
-  }
-  return undefined;
-}
 
 /**
  * Format hook source for display
@@ -336,6 +262,27 @@ export const hooksCommand: SlashCommand = {
     context: CommandContext,
     args: string,
   ): Promise<SlashCommandActionReturn> => {
+    const management = parseHooksManagementRequest(args);
+    if (management) {
+      return runHooksManagementSubcommand(context, management, async () => {
+        const { config, settings } = context.services;
+        if (!config) throw new Error(t('Config not loaded.'));
+        const reloadError = await reloadHooksFromSettings(
+          config,
+          settings,
+          true,
+        );
+        if (reloadError) throw reloadError;
+      });
+    }
+    const trimmed = args.trim();
+    if (trimmed !== '' && trimmed !== 'list') {
+      return {
+        type: 'message',
+        messageType: 'error',
+        content: hooksManagementUsage(),
+      };
+    }
     const executionMode = context.executionMode ?? 'interactive';
     if (executionMode === 'interactive') {
       const { config, settings } = context.services;

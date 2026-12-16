@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import type { SessionPrInfo } from '@qwen-code/acp-bridge';
 import {
   toSessionPrInfo,
   type SessionPr,
@@ -39,6 +40,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   parentSessionId: true,
   sourceType: true,
   sourceId: true,
+  scheduledTaskPending: true,
   clientCount: true,
   hasActivePrompt: true,
   pendingPromptCount: true,
@@ -53,11 +55,13 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   turnError: true,
   pendingInteractions: true,
   isArchived: true,
+  archivedAt: true,
   isPinned: true,
   pinnedAt: true,
   groupId: true,
   color: true,
   worktree: true,
+  dependsOnSessionIds: true,
   branch: true,
   baseCommit: true,
   prs: true,
@@ -119,7 +123,8 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
     const sortKeys = request.properties.options.properties.sortBy.enum;
     expect([...sortKeys].sort()).toEqual([...SESSION_CATALOG_SORT_KEYS].sort());
     for (const key of SESSION_CATALOG_SORT_KEYS) {
-      expect(summary.properties!).toHaveProperty(key);
+      const summaryField = key === 'alphabetical' ? 'displayName' : key;
+      expect(summary.properties!).toHaveProperty(summaryField);
     }
     // The organized sidebar reads these off a replayed cached member too.
     for (const key of ['recencyAt', 'isPinned', 'groupId', 'color']) {
@@ -203,6 +208,23 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
           state: 'open',
         },
       ],
+      headRefName: 'feat/stack-view',
+      baseRefName: 'main',
+    };
+    // Exhaustive over the wire type, like LIST_FIELDS above: every optional
+    // field is populated so the projection emits its full set. Without this a
+    // new optional field would silently absent itself from `emittedKeys` and
+    // let the published schema drift past the parity assertion below.
+    const prFields: Record<keyof SessionPrInfo, true> = {
+      number: true,
+      url: true,
+      state: true,
+      activity: true,
+      source: true,
+      role: true,
+      issues: true,
+      headRefName: true,
+      baseRefName: true,
     };
     const emittedPr = toSessionPrInfo(prInput);
     const projectedSession = projectListSummary({
@@ -215,6 +237,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
     });
     const emittedKeys = Object.keys(projectedSession.prs![0]!).sort();
 
+    expect(emittedKeys).toEqual(Object.keys(prFields).sort());
     expect(Object.keys(prSchema.properties!).sort()).toEqual(emittedKeys);
     expect(prSchema.additionalProperties).toBe(false);
 

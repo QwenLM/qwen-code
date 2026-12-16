@@ -45,7 +45,6 @@ class ManagedSideQueryStoreTest {
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
         transactions = new TransactionTemplate(manager);
@@ -57,6 +56,7 @@ class ManagedSideQueryStoreTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:side-query-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000");
+        ManagedSchema.initialize(source);
         return source;
     }
 
@@ -179,6 +179,23 @@ class ManagedSideQueryStoreTest {
                 .containsEntry("state", "COLLECTED").containsEntry("inline_bytes", null);
         assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id=? AND session_id=?", String.class, tenant, session))
                 .isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void expiryReconciliationInterruptsOnlyQueriesPastADeadline() {
+        String late = tx(() -> queries.admit(tenant, actor, session, btw("late", "question"), true)).query().queryId();
+        assertThat(tx(queries::reconcileExpired)).isZero();
+        jdbc.update("UPDATE ma_side_query SET deadline_at = 1 WHERE query_id = ?", late);
+        assertThat(tx(queries::reconcileExpired)).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT state, error_code FROM ma_side_query WHERE query_id = ?", late))
+                .containsEntry("state", "interrupted").containsEntry("error_code", "side_query_expired");
+
+        String unread = tx(() -> queries.admit(tenant, actor, session, btw("unread", "question"), true)).query().queryId();
+        assertThat(tx(queries::reconcileExpired)).isZero();
+        jdbc.update("UPDATE ma_side_query SET read_deadline_at = 1 WHERE query_id = ?", unread);
+        assertThat(tx(queries::reconcileExpired)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_side_query WHERE query_id = ?", String.class, unread))
+                .isEqualTo("interrupted");
     }
 
     @Test

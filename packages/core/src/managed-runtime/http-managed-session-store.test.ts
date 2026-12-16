@@ -1445,49 +1445,51 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
-  it('reacquires a compact renewal lease that expires while the request is in flight', async () => {
-    const server = new FakeManagedSessionStore();
-    server.activationLeaseRenewal = true;
-    let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-    let lapse = true;
-    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
-      if (
-        lapse &&
-        requestUrl(input).endsWith('/writers:renew') &&
-        JSON.parse(String(init?.body)).activation
-      ) {
-        lapse = false;
-        now += 300_001;
-        return jsonResponse(
-          {
-            error: {
-              code: 'managed_session_writer_conflict',
-              message: 'Lease expired in flight.',
-            },
-          },
-          409,
-        );
+  // A boot lapse spends the grant the same way, without the clock moving.
+  it.each([
+    ['managed_session_writer_conflict', 300_001],
+    ['managed_session_writer_boot_lapsed', 0],
+  ])(
+    'reacquires a compact renewal lease refused with %s while the request is in flight',
+    async (code, elapsed) => {
+      const server = new FakeManagedSessionStore();
+      server.activationLeaseRenewal = true;
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      let lapse = true;
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        if (
+          lapse &&
+          requestUrl(input).endsWith('/writers:renew') &&
+          JSON.parse(String(init?.body)).activation
+        ) {
+          lapse = false;
+          now += elapsed;
+          return jsonResponse(
+            { error: { code, message: 'Lease expired in flight.' } },
+            409,
+          );
+        }
+        return server.fetch(input, init);
+      });
+      const { stores, authority } = await bootOriginalCsiAuthority(
+        server,
+        fetchFn,
+      );
+      try {
+        await expect(
+          authority.renewActivation({ leaseDurationMs: 120_000 }),
+        ).rejects.toBeInstanceOf(ManagedSessionAppendUnsettledError);
+        expect(authority.writesStopped).toBe(false);
+        await authority.renewActivation({ leaseDurationMs: 120_000 });
+        expect(authority.currentActivation!.renewalSeq).toBe(1);
+        expect(server.commits).toHaveLength(2);
+        expect(server.sealCount).toBe(0);
+      } finally {
+        await stores.stopLocal();
       }
-      return server.fetch(input, init);
-    });
-    const { stores, authority } = await bootOriginalCsiAuthority(
-      server,
-      fetchFn,
-    );
-    try {
-      await expect(
-        authority.renewActivation({ leaseDurationMs: 120_000 }),
-      ).rejects.toBeInstanceOf(ManagedSessionAppendUnsettledError);
-      expect(authority.writesStopped).toBe(false);
-      await authority.renewActivation({ leaseDurationMs: 120_000 });
-      expect(authority.currentActivation!.renewalSeq).toBe(1);
-      expect(server.commits).toHaveLength(2);
-      expect(server.sealCount).toBe(0);
-    } finally {
-      await stores.stopLocal();
-    }
-  });
+    },
+  );
 
   // reacquireWriter clears the grant for the whole /writers:acquire round
   // trip. A seal that starts inside that window must wait for the acquire
