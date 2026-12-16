@@ -91,6 +91,25 @@ describe('ModelsConfig.switchModel baseUrl overrides', () => {
     );
   });
 
+  it('uses a session override after an explicit provider baseUrl', async () => {
+    const models = configFor(
+      [{ id: 'alpha', baseUrl: 'https://fixed.example/v1' }, { id: 'beta' }],
+      'alpha',
+      {},
+    );
+    await models.switchModel(AuthType.USE_OPENAI, 'beta', {
+      baseUrlOverride: {
+        value: gateway,
+        source: { kind: 'settings', settingsPath: 'security.auth.baseUrl' },
+      },
+    });
+    expect(models.getGenerationConfig().baseUrl).toBe(gateway);
+    expect(models.getGenerationConfigSources()['baseUrl']).toEqual({
+      kind: 'settings',
+      settingsPath: 'security.auth.baseUrl',
+    });
+  });
+
   it('uses an env override when switching away from an explicit provider', async () => {
     vi.stubEnv('OPENAI_BASE_URL', gateway);
     const models = configFor(

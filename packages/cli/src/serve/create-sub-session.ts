@@ -378,7 +378,8 @@ export class SubSessionLaunchRefusal extends Error {
       | 'session_not_found'
       | 'parent_not_persisted'
       | 'unauthorized'
-      | 'approval_mode_incompatible',
+      | 'approval_mode_incompatible'
+      | 'model_policy_rejected',
     message: string,
   ) {
     super(message);
@@ -2136,26 +2137,35 @@ export function createSubSessionLauncher(
           opts.modelPolicyEnv &&
           isTrusted?.(bridge)
         ) {
-          startupConfig = await resolveSessionModelPolicy(
-            boundWorkspace,
-            opts.modelPolicyEnv,
-            async () => {
-              if (remote) {
-                return remote.resolveParentModelChannel?.();
-              }
-              if (!opts.modelPolicyEnv) return undefined;
-              const status = bridge.getConfirmedSessionContextStatus
-                ? await bridge.getConfirmedSessionContextStatus(
-                    info.callerSessionId,
-                  )
-                : await bridge.getSessionContextStatus(info.callerSessionId);
-              return resolveConfirmedModelChannel(
-                status.state.models,
-                boundWorkspace,
-                opts.modelPolicyEnv,
-              );
-            },
-          );
+          try {
+            startupConfig = await resolveSessionModelPolicy(
+              boundWorkspace,
+              opts.modelPolicyEnv,
+              async () => {
+                if (remote) {
+                  return remote.resolveParentModelChannel?.();
+                }
+                if (!opts.modelPolicyEnv) return undefined;
+                const status = bridge.getConfirmedSessionContextStatus
+                  ? await bridge.getConfirmedSessionContextStatus(
+                      info.callerSessionId,
+                    )
+                  : await bridge.getSessionContextStatus(info.callerSessionId);
+                return resolveConfirmedModelChannel(
+                  status.state.models,
+                  boundWorkspace,
+                  opts.modelPolicyEnv,
+                );
+              },
+            );
+          } catch (error) {
+            throw error instanceof SubSessionLaunchRefusal
+              ? error
+              : new SubSessionLaunchRefusal(
+                  'model_policy_rejected',
+                  error instanceof Error ? error.message : String(error),
+                );
+          }
           remote?.assertCurrent();
           assertLocalCurrent?.();
           if (stopAc.signal.aborted || !isTrusted?.(bridge))

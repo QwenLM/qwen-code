@@ -3601,6 +3601,14 @@ export function createServeApp(
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      policyEnvAvailable: () => {
+        const runtime = workspaceRegistry.primary;
+        return (
+          !runtime.routeFileSystemFactory?.sshWorkspace &&
+          runtime.provenance !== 'live-conversation' &&
+          runtime.env?.effectiveEnv !== undefined
+        );
+      },
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,

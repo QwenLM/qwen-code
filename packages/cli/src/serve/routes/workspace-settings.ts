@@ -361,6 +361,7 @@ function buildSettingsResponse(
   keys: ReadonlySet<string>,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted = true,
+  policyEnvAvailable = true,
 ): SettingsResponse {
   const loaded = readSettingsSnapshot(boundWorkspace, {
     environment,
@@ -372,7 +373,7 @@ function buildSettingsResponse(
     const def = getSettingDefinition(key);
     if (!def) continue;
     if (isSessionModelPolicy(key)) {
-      if (!workspaceTrusted) continue;
+      if (!workspaceTrusted || !policyEnvAvailable) continue;
       const options = policyOptions(loaded, key, environment);
       const saved = getNestedProperty(
         loaded.workspace.settings as Record<string, unknown>,
@@ -773,6 +774,8 @@ export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
+  /** Whether the primary runtime exposes an effective env for policy rows. */
+  policyEnvAvailable?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -899,6 +902,7 @@ export function registerWorkspaceSettingsRoutes(
         readableKeys,
         deps.env,
         deps.isWorkspaceTrusted?.() ?? true,
+        deps.policyEnvAvailable?.() ?? true,
       );
       res.status(200).json(response);
     } catch (err) {
@@ -1015,6 +1019,7 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (
+      (isSessionModelPolicy(key) && deps.policyEnvAvailable?.() === false) ||
       !validPolicyWrite(
         boundWorkspace,
         deps.env,

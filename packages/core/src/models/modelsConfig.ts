@@ -71,23 +71,27 @@ function preservedSwitchBaseUrl(
   previousAuthType: AuthType | undefined,
   authType: AuthType,
   hasRegistryBaseUrl: boolean,
+  override?: { value: string; source: ConfigSource },
 ): { value: string; source: ConfigSource } | undefined {
   if (hasRegistryBaseUrl) return undefined;
-  if (value?.trim() && source) {
-    const envKeyApplies =
-      source.kind === 'env' &&
+  const previous =
+    value?.trim() &&
+    source &&
+    ((source.kind === 'env' &&
       source.envKey !== undefined &&
-      AUTH_ENV_MAPPINGS[authType].baseUrl.some((key) => key === source.envKey);
-    const scopedOverrideApplies =
-      (source.kind === 'cli' || source.kind === 'settings') &&
-      (previousAuthType === authType ||
-        (previousAuthType !== undefined &&
-          isOpenAiCompatibleAuthType(previousAuthType) &&
-          isOpenAiCompatibleAuthType(authType)));
-    if (envKeyApplies || scopedOverrideApplies) {
-      return { value, source };
-    }
-  }
+      AUTH_ENV_MAPPINGS[authType].baseUrl.some(
+        (key) => key === source.envKey,
+      )) ||
+      ((source.kind === 'cli' || source.kind === 'settings') &&
+        (previousAuthType === authType ||
+          (previousAuthType !== undefined &&
+            isOpenAiCompatibleAuthType(previousAuthType) &&
+            isOpenAiCompatibleAuthType(authType)))))
+      ? { value, source }
+      : undefined;
+  if (previous?.source.kind === 'cli') return previous;
+  if (override?.value.trim()) return override;
+  if (previous) return previous;
   for (const envKey of AUTH_ENV_MAPPINGS[authType].baseUrl) {
     const envValue = process.env[envKey];
     if (envValue?.trim()) {
@@ -110,6 +114,8 @@ export type OnModelChangeCallback = (
 export interface ModelSwitchOptions {
   requireCachedCredentials?: boolean;
   baseUrl?: string;
+  /** Session-level base URL override when the target model has no provider URL. */
+  baseUrlOverride?: { value: string; source: ConfigSource };
   initializeIfNeeded?: boolean;
 }
 
@@ -816,6 +822,7 @@ export class ModelsConfig {
         previousAuthType,
         authType,
         model.registryBaseUrl !== undefined,
+        options?.baseUrlOverride,
       );
 
       // Apply model defaults

@@ -293,7 +293,10 @@ describe('workspace session model policy', () => {
       modelServiceId: '$runtime|openai|snapshot-1',
     });
     expect(fake.spawns[1]).not.toHaveProperty('startupConfig');
-    await expect(launcher.launch(info)).rejects.toThrow(/unavailable/);
+    await expect(launcher.launch(info)).rejects.toMatchObject({
+      code: 'model_policy_rejected',
+      message: expect.stringMatching(/unavailable/),
+    });
     launcher.stop();
   });
   it('honors explicit selection under inherit when the parent cannot be confirmed', async () => {
