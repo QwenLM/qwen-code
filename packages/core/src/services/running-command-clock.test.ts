@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { it, expect, vi, afterEach } from 'vitest';
 import type { Config } from '../config/config.js';
 import {
