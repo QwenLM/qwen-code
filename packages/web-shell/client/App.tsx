@@ -13304,9 +13304,7 @@ export function App({
   );
   const [currentModel, setCurrentModel] = useState('');
   const currentModelRef = useRef(currentModel);
-  const explicitWelcomeSelection = useRef<
-    { modelId: string; version: number } | undefined
-  >(undefined);
+  const explicitWelcomeSelection = useRef<string | undefined>(undefined);
   const subscriptionDraftModelRef = useRef<
     { modelId: string; sourceVersion: number } | undefined
   >(undefined);
@@ -13352,10 +13350,7 @@ export function App({
             : undefined,
       );
       setPendingModel(modelId);
-      explicitWelcomeSelection.current = {
-        modelId,
-        version: composerSourceVersionRef.current,
-      };
+      explicitWelcomeSelection.current = modelId;
     },
     [setPendingModel, setPendingReasoningIntent],
   );
@@ -13820,12 +13815,10 @@ export function App({
         try {
           // An explicit pick can equal the agent default but differ from the
           // new-thread policy. Do not collapse that choice into an omission.
-          const picked = explicitWelcomeSelection.current;
           const explicitDefault =
             useWorkspaceDefault &&
             catalogWorkspaceCwd &&
-            picked?.version === composerSourceVersionRef.current &&
-            picked.modelId === modelId &&
+            explicitWelcomeSelection.current === modelId &&
             connectionRef.current.capabilities?.features?.includes(
               'session_startup_config',
             );
@@ -17810,6 +17803,7 @@ export function App({
     const wasLateHydration =
       prevConnectionModelRef.current === undefined && next !== undefined;
     prevConnectionModelRef.current = next;
+    if (connection.sessionId) explicitWelcomeSelection.current = undefined;
     const draft = subscriptionDraftModelRef.current;
     if (
       !connection.sessionId &&
@@ -18531,6 +18525,7 @@ export function App({
         navigationRef.current?.beginSessionNavigation();
       setPendingSessionContext(nextContext);
       setSidebarSwitchingSessionId(null);
+      explicitWelcomeSelection.current = undefined;
       composerSourceVersionRef.current += 1;
       selectedWorkspaceCwdRef.current = targetWorkspaceCwd;
       setSelectedWorkspaceCwd(targetWorkspaceCwd);
