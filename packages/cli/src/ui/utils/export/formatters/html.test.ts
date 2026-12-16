@@ -24,6 +24,7 @@ import {
   injectDocumentIntoHtmlTemplate,
   renderExportTranscriptDocumentToHtml,
   toHtml,
+  toHtmlAsync,
 } from './html.js';
 
 const { createExportTranscriptDocumentV1, createExportTranscriptDocumentV2 } =
@@ -61,7 +62,6 @@ const sourceTemplatesDir = join(repoRoot, 'packages/web-templates');
 const execFileAsync = promisify(execFile);
 let isolatedRoot: string | undefined;
 let templatesDir: string;
-let isolatedBuildReady = false;
 let defaultRenderer: RendererInfo;
 
 // Keep every subprocess async so long builds never block the Vitest worker
@@ -140,7 +140,6 @@ async function cleanupWorkspace() {
   if (isolatedRoot === undefined) return;
   const rootToRemove = isolatedRoot;
   isolatedRoot = undefined;
-  isolatedBuildReady = false;
   // Detach directory junctions/symlinks explicitly before recursive removal.
   await unlinkIfExists(
     join(rootToRemove, 'packages/web-templates/node_modules'),
@@ -189,7 +188,7 @@ process.stdout.write(JSON.stringify({
   EXPORT_TRANSCRIPT_RENDERER_VERSION,
 }));`,
     ],
-    { cwd: process.cwd(), env, timeout: 30_000 },
+    { cwd: repoRoot, env, timeout: 30_000 },
   );
   commandSucceeded(output, 'load compiled web-templates module');
   return JSON.parse(output.stdout) as IsolatedWebTemplatesModule;
@@ -327,7 +326,6 @@ beforeAll(async () => {
     );
     commandSucceeded(initialBuild, 'build isolated default renderer');
     defaultRenderer = await readRendererInfo(templatesDir);
-    isolatedBuildReady = true;
   } catch (error) {
     try {
       await cleanupWorkspace();
@@ -408,55 +406,30 @@ function createBuilderEnvironment() {
 }
 
 afterAll(async () => {
-  if (isolatedRoot === undefined) return;
-  try {
-    if (isolatedBuildReady) {
-      commandSucceeded(
-        await buildTemplates(templatesDir, createBuilderEnvironment()),
-        'restore isolated default renderer',
-      );
-      const template = await readFile(
-        join(templatesDir, 'src/generated/exportTranscriptDocumentTemplate.ts'),
-        'utf8',
-      );
-      expect(template).toContain(
-        'EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION: 1 | 2 = 2',
-      );
-      expect(template).toContain(
-        `EXPORT_TRANSCRIPT_RENDERER_VERSION = ${JSON.stringify(
-          (await readRendererInfo(templatesDir)).identity,
-        )};`,
-      );
-      for (const extension of ['js', 'css']) {
-        expect(
-          (
-            await readFile(
-              join(
-                templatesDir,
-                `src/export-html/dist/export-transcript-document.${extension}`,
-              ),
-              'utf8',
-            )
-          ).length,
-        ).toBeGreaterThan(0);
-      }
-    }
-  } finally {
-    await cleanupWorkspace();
-  }
-}, 120_000);
+  await cleanupWorkspace();
+});
 
 describe('HTML export formatter', () => {
   it.each([
     { delegated: false, schemaMaxVersion: 2 },
     { delegated: true, schemaMaxVersion: 1 },
     { delegated: true, schemaMaxVersion: 1, schemaOverride: '' },
-    { delegated: true, schemaMaxVersion: 2, schemaOverride: '2' },
     {
       delegated: true,
       schemaMaxVersion: 2,
       schemaOverride: '2',
-      delegatedIdentity: '9.9.9+88485ce86a090982',
+      delegatedIdentity: '0.28.4+88485ce86a090982',
+    },
+    {
+      delegated: true,
+      schemaMaxVersion: 2,
+      schemaOverride: '2',
+      delegatedIdentity: '0.29.7+88485ce86a090982',
+    },
+    {
+      delegated: true,
+      schemaMaxVersion: 1,
+      delegatedIdentity: '0.23.3+88485ce86a090982',
     },
   ])(
     'emits schema $schemaMaxVersion when delegated=$delegated and override=$schemaOverride',
@@ -590,6 +563,36 @@ describe('HTML export formatter', () => {
     },
   );
 
+  it.each([
+    '0.23.2+88485ce86a090982',
+    '0.29.8+88485ce86a090982',
+    '0.30.0+88485ce86a090982',
+  ])(
+    'rejects delegated identity %s outside the published renderer range',
+    async (identity) => {
+      const snapshot = await snapshotRendererAssets(templatesDir);
+      const env = createBuilderEnvironment();
+      Object.assign(env, {
+        QWEN_EXPORT_RENDERER_IDENTITY: identity,
+        QWEN_EXPORT_RENDERER_INTEGRITY:
+          'sha384-RmZTu+dlEMG0jEt1MPe6uwIFPUR0wy3BVWW/vf8HIJwf0DvYK5GVg9c8F+mo3xei',
+        QWEN_EXPORT_RENDERER_CSS_INTEGRITY:
+          'sha384-1b7aeIUXXz756dLmrlvZotdgyGVkZgJTxDJSHyrGt+l87CPiuPqosQM4Uz7dElT7',
+      });
+      const result = await runCommand(process.execPath, ['build.mjs'], {
+        cwd: templatesDir,
+        env,
+        timeout: 60_000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('outside the delegated range');
+      expect(
+        await Promise.all(snapshot.paths.map((path) => readFile(path, 'utf8'))),
+      ).toEqual(snapshot.contents);
+    },
+  );
+
   it('uses the version-bound document renderer for the product export path', () => {
     const html = toHtml(sessionData, records);
     const secondHtml = toHtml(sessionData, records);
@@ -602,11 +605,11 @@ describe('HTML export formatter', () => {
     expect(html).toContain('Hello from the document exporter.');
     expect(html).toContain("connect-src 'none'");
     expect(html).toMatch(/script-src 'nonce-[^']+';/);
-    expect(html).toContain(
-      `https://unpkg.com/@qwen-code/qwen-code@${EXPORT_TRANSCRIPT_RENDERER_VERSION.split('+')[0]}/export-transcript-document.js`,
+    expect(html).toMatch(
+      /https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/export-renderer\/sha384-[a-f0-9]{32}\/export-transcript-document\.js/,
     );
-    expect(html).toContain(
-      `https://unpkg.com/@qwen-code/qwen-code@${EXPORT_TRANSCRIPT_RENDERER_VERSION.split('+')[0]}/export-transcript-document.css`,
+    expect(html).toMatch(
+      /https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/export-renderer\/sha384-[a-f0-9]{32}\/export-transcript-document\.css/,
     );
     expect(html).toContain('id="transcript-stylesheet"');
     expect(html).toContain('rel="stylesheet"');
@@ -616,7 +619,7 @@ describe('HTML export formatter', () => {
     // The JS renderer and the CSS stylesheet each carry their own SRI digest.
     expect(html.match(/integrity="sha384-[A-Za-z0-9+/]{64}"/g)).toHaveLength(2);
     expect(html).toContain('crossorigin="anonymous"');
-    expect(html).not.toContain('qwen-code-assets.oss-cn-hangzhou.aliyuncs.com');
+    expect(html).not.toContain('unpkg.com');
     expect(html).not.toContain('type="importmap"');
     expect(html).not.toContain('type="module"');
     expect(html.length).toBeLessThan(500_000);
@@ -664,4 +667,135 @@ describe('HTML export formatter', () => {
       }),
     ).toThrow('Export transcript renderer version mismatch.');
   });
+
+  it('produces the exact same transcript document from toHtmlAsync as toHtml', async () => {
+    const richRecords = [
+      ...records,
+      {
+        uuid: 'a2',
+        parentUuid: 'u1',
+        sessionId: 'session-secret',
+        timestamp: '2026-08-16T00:00:01.000Z',
+        cwd: '/home/alice/project',
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              text: 'Check [docs](https://example.com/guide?token=secret) at /home/alice/file.ts\n```ts\nconst ok = true;\n```',
+            },
+          ],
+        },
+      },
+    ];
+    const extractDoc = (html: string): string => {
+      const match = html.match(
+        /<script[^>]*id="transcript-document"[^>]*>([\s\S]*?)<\/script>/,
+      );
+      expect(match?.[1]).toBeTruthy();
+      return match![1]!;
+    };
+
+    const syncHtml = toHtml(sessionData, richRecords);
+    const asyncHtml = await toHtmlAsync(sessionData, richRecords);
+
+    expect(extractDoc(asyncHtml)).toBe(extractDoc(syncHtml));
+    expect(asyncHtml).not.toContain('/home/alice');
+    expect(asyncHtml).not.toContain('token=secret');
+  });
+
+  it('still validates tampered documents passed directly to renderExportTranscriptDocumentToHtml', () => {
+    const document = createExportTranscriptDocumentV2(records, sessionData, {
+      rendererVersion: EXPORT_TRANSCRIPT_RENDERER_VERSION,
+      exportedAt: '2026-08-16T01:00:00.000Z',
+    });
+
+    expect(() =>
+      renderExportTranscriptDocumentToHtml({
+        ...document,
+        blocks: [
+          {
+            ...document.blocks[0]!,
+            kind: 'user',
+            text: 'Leak /home/alice/secret.txt',
+          },
+        ],
+      }),
+    ).toThrow('home_path_forbidden');
+
+    expect(() =>
+      renderExportTranscriptDocumentToHtml({
+        ...document,
+        blocks: [
+          {
+            ...document.blocks[0]!,
+            kind: 'user',
+            text: '[bad](javascript:alert(1))',
+          },
+        ],
+      }),
+    ).toThrow('invalid_markdown_url');
+  });
+
+  it('keeps sync/async envelope fitting byte-identical and slices the fit probes', async () => {
+    // Escape-dense text (`<` inflates 6x under script-data escaping) pushes the
+    // serialized envelope past maxEnvelopeBytes so the binary-search fit runs.
+    // An under/over yield-count differential cannot isolate the fit: fitting
+    // truncates blocks, which removes downstream steps from the over-budget run.
+    // Instead measure the largest event-loop gap directly — sliced fitting keeps
+    // each gap near one serialization probe, while draining the fit synchronously
+    // chains ~10 whole-document probes into a single multi-second gap.
+    const buildRecords = (textLength: number) =>
+      Array.from({ length: 60 }, (_, index) => ({
+        uuid: `over-${index}`,
+        parentUuid: index === 0 ? null : `over-${index - 1}`,
+        sessionId: 'session-secret',
+        timestamp: '2026-08-16T00:00:00.000Z',
+        cwd: '/home/alice/project',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: '<'.repeat(textLength) }] },
+      }));
+    const extractPayload = (html: string): string => {
+      const match = html.match(
+        /<script[^>]*id="transcript-document"[^>]*>([\s\S]*?)<\/script>/,
+      );
+      expect(match?.[1]).toBeTruthy();
+      return match![1]!;
+    };
+    const maxEnvelopeBytes =
+      exportTranscriptDocument.EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes;
+    const overRecords = buildRecords(100_000);
+
+    let maxGap = 0;
+    let last = performance.now();
+    const heartbeat = setInterval(() => {
+      const now = performance.now();
+      const gap = now - last - 10;
+      if (gap > maxGap) maxGap = gap;
+      last = now;
+    }, 10);
+    const startedAt = performance.now();
+    let asyncHtml: string;
+    try {
+      asyncHtml = await toHtmlAsync(sessionData, overRecords);
+    } finally {
+      clearInterval(heartbeat);
+    }
+    const totalMs = performance.now() - startedAt;
+    // Sliced: the longest stall is one probe, a small fraction of the export.
+    // Unsliced fit: the chained probes dominate the whole call.
+    expect(maxGap).toBeLessThan(totalMs / 2);
+
+    const syncHtml = toHtml(sessionData, overRecords);
+    const syncPayload = extractPayload(syncHtml);
+    const asyncPayload = extractPayload(asyncHtml);
+    expect(asyncPayload).toBe(syncPayload);
+    const syncDoc = JSON.parse(syncPayload);
+    expect(JSON.parse(asyncPayload)).toEqual(syncDoc);
+    expect(syncDoc.metadata.truncated).toBe(true);
+    expect(syncDoc.metadata.complete).toBe(false);
+    expect(Buffer.byteLength(asyncPayload, 'utf8')).toBeLessThanOrEqual(
+      maxEnvelopeBytes,
+    );
+  }, 120_000);
 });

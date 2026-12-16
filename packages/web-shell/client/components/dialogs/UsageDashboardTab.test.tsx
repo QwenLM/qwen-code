@@ -286,7 +286,8 @@ describe('UsageDashboardTab', () => {
     expect(segments()).toHaveLength(3);
   });
 
-  it('surfaces an error when the load fails', () => {
+  it('surfaces an error with a working retry button when the load fails', () => {
+    reload.mockClear();
     mockState = {
       dashboard: undefined,
       loading: false,
@@ -297,6 +298,29 @@ describe('UsageDashboardTab', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('Failed to load usage');
     expect(text).toContain('daemon offline');
+    const retryBtn = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent === 'Try again');
+    expect(retryBtn).toBeDefined();
+    act(() => {
+      retryBtn!.click();
+    });
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith({ refresh: false });
+  });
+
+  it('renders localized retry label in zh-CN when the load fails', () => {
+    mockState = {
+      dashboard: undefined,
+      loading: false,
+      error: new Error('timeout'),
+      reload,
+    };
+    renderTab('zh-CN');
+    const retryBtn = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent === '重试');
+    expect(retryBtn).toBeDefined();
   });
 
   it('renders localized labels in zh-CN', () => {
@@ -311,5 +335,51 @@ describe('UsageDashboardTab', () => {
     expect(text).toContain('今日');
     expect(text).toContain('Token 拆分');
     expect(text).toContain('Token 热力图');
+  });
+
+  it('keeps the latest-day legend readout stable when hovering the daily tokens chart', () => {
+    mockState = {
+      dashboard: makeDashboard(),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    const svg = container!.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    expect(svg).not.toBeNull();
+    svg.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 120,
+        right: 300,
+        bottom: 260,
+        width: 300,
+        height: 140,
+        x: 0,
+        y: 120,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const legendValue = () =>
+      container!.querySelector('[data-chart-value-mode]');
+    expect(legendValue()?.getAttribute('data-chart-value-mode')).toBe('latest');
+    expect(legendValue()?.textContent).toBe('800.0M');
+
+    // Hover the earliest day (index 0 -> 1.7B): the floating tooltip reads the
+    // hovered day, while the standalone legend stays pinned to the latest day.
+    const move = new MouseEvent('pointermove', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 0,
+      clientY: 160,
+    });
+    Object.defineProperty(move, 'pointerType', { value: 'mouse' });
+    act(() => {
+      svg.dispatchEvent(move);
+    });
+    expect(container!.querySelector('[role="tooltip"]')?.textContent).toContain(
+      '1700.0M',
+    );
+    expect(legendValue()?.getAttribute('data-chart-value-mode')).toBe('latest');
+    expect(legendValue()?.textContent).toBe('800.0M');
   });
 });

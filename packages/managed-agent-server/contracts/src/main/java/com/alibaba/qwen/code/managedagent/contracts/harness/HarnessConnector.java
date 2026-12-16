@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 public interface HarnessConnector extends AutoCloseable {
     public boolean isAvailable();
@@ -111,6 +112,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Runs after a push path records claim demand on this Java instance. */
     public default void onClaimDemand(Runnable listener) {
+    }
+
+    /** Runs after this Java instance queues a holder request for the Harness with this boot. */
+    public default void onRequestQueued(Consumer<String> listener) {
     }
 
     /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
@@ -566,8 +571,17 @@ public interface HarnessConnector extends AutoCloseable {
     public record Admission(long lastEventId, String eventEpoch) {
     }
 
-    public record SourceEvent(Long id, String type, Object data, String promptId,
+    public record SourceEvent(Long id, long deltaSeq, String messageId,
+            String type, Object data, String promptId,
             Map<String, Object> metadata) {
+        public SourceEvent(Long id, String type, Object data, String promptId,
+                Map<String, Object> metadata) {
+            this(id, 0L, null, type, data, promptId, metadata);
+        }
+
+        public boolean ephemeralDelta() {
+            return deltaSeq > 0;
+        }
     }
 
     public interface SourceStream extends AutoCloseable {

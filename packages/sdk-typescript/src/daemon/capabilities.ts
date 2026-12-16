@@ -36,9 +36,14 @@ export interface ServeCapabilityDescriptor {
   modes?: readonly string[];
 }
 
+export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
+export const SESSION_PR_ACTIONS_CAPABILITY = 'session_pr_actions' as const;
+export const SESSION_PR_MERGE_CAPABILITY = 'session_pr_merge' as const;
+
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
   daemon_status: { since: 'v1' },
+  daemon_status_lightweight: { since: 'v1' },
   daemon_update: { since: 'v1' },
   capabilities: { since: 'v1' },
   session_create: { since: 'v1' },
@@ -57,6 +62,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   unstable_session_resume: { since: 'v1' },
   session_list: { since: 'v1' },
   session_last_user_prompt_sort: { since: 'v1' },
+  session_recency_sort: { since: 'v1' },
+  session_created_at_sort: { since: 'v1' },
+  session_archived_at_sort: { since: 'v1' },
   session_catalog_batch: { since: 'v1' },
   // Aggregate persisted session counts via
   // `GET /workspace/:id/session-info` (and the plural
@@ -70,6 +78,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /session/:id/sub-sessions`: a person starts or follows up a
   // sub-session of the open session, in its workspace or another one.
   session_sub_session_send: { since: 'v1' },
+  // Older daemons ignore `daemon` on this route and would send locally.
+  session_sub_session_send_daemon: { since: 'v1' },
   session_prompt: { since: 'v1' },
   session_references: { since: 'v1' },
   session_turn_status: { since: 'v1' },
@@ -97,8 +107,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // started a tool call, or whose tools run, ends and the queued messages
   // follow the prompt FIFO.
   session_mid_turn_send_now: { since: 'v1' },
+  session_mid_turn_reorder: { since: 'v1' },
+  // An attached client can opt in to non-blocking question cards per prompt.
+  session_async_user_questions: { since: 'v1' },
   session_cancel: { since: 'v1' },
   session_events: { since: 'v1' },
+  session_events_multiplex: { since: 'v1' },
   session_artifacts: { since: 'v1' },
   session_artifacts_persistence: { since: 'v1' },
   session_artifact_library: { since: 'v1' },
@@ -259,6 +273,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   turn_skill_session_effects_check: { since: 'v1' },
   turn_extension_store_lease: { since: 'v1' },
   session_retire_if_idle: { since: 'v1' },
+  // Lossless compaction of a historical transcript that outgrew the index cap:
+  // `POST /session/:id/compact` and its workspace-qualified twin.
+  session_transcript_compact: { since: 'v1' },
   // Qualified-only deletion of regular files in trusted local workspaces.
   workspace_file_delete: { since: 'v1' },
   workspace_directory_create: { since: 'v1' },
@@ -338,6 +355,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // auth is reported per-request through the `github_cli_unavailable` /
   // `github_prs_failed` error codes.
   workspace_github_prs: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs` accepts `?refresh=1` (or
+  // `?refresh=true`) to bypass a warm TTL cache while still coalescing
+  // concurrent requests, and includes epoch-ms `fetchedAt` on `ok` responses.
+  // Older daemons ignore the query parameter, so clients preflight this tag
+  // before sending it or offering a refresh affordance.
+  workspace_github_prs_refresh: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/:number/files` returns one PR's
   // changed-file list and +/- scale for the delivery-unit change overview
   // (read-only). A separate tag so a client that preflighted
@@ -397,6 +420,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // auto-recorded from admitted prompts, mid-turn messages, and shell runs so
   // desktop and mobile Web Shell sessions share history per workspace.
   workspace_input_history: { since: 'v1' },
+  // Prompt history usage metadata (count, lastUsedAt, pinned) plus `PATCH`
+  // (pin/unpin) and `DELETE` management on workspace input-history routes.
+  workspace_input_history_metadata: { since: 'v1' },
   // `POST /workspace/mcp/:server/restart` performs
   // a single-server MCP restart (disconnect + reconnect + rediscover)
   // through the ACP child's `McpClientManager`. Pre-checks the live
@@ -410,13 +436,23 @@ export const SERVE_CAPABILITY_REGISTRY = {
   workspace_mcp_restart: { since: 'v1' },
   // Daemon hosts `POST /session/:id/recap`, which
   // generates a one-sentence "where did I leave off" summary by
-  // running `generateSessionRecap` (`core/services/sessionRecap.ts`) as
+  // running `SessionRecapGenerator` (`core/services/sessionRecap.ts`) as
   // a side-query against the fast model. Non-strict mutation gate —
   // posture mirrors `/session/:id/prompt` (token cost, not state
   // mutation). The route returns `{sessionId, recap}` where `recap`
   // may be `null` for too-short histories or transient model failures
-  // (best-effort, never throws). SDK helper: `DaemonClient.recapSession`.
+  // (best-effort, never throws), plus optional `outcome` and
+  // `contentVersion`. `session_recap_cached` advertises automatic reuse by
+  // content version and concurrent generation coalescing. SDK helper:
+  // `DaemonClient.recapSession`.
   session_recap: { since: 'v1' },
+  session_recap_cached: { since: 'v1' },
+  // Daemon hosts `POST /session/:id/title/suggest`,
+  // `POST /workspaces/:workspace/session/:id/title/suggest`, and
+  // `POST /standalone/sessions/:id/title/suggest` to generate a suggested
+  // title for live, cold, or archived sessions without mutating state.
+  // Prefers the fast model and falls back to the workspace/session main model.
+  session_title_suggestion: { since: 'v1' },
   // `POST /session/:id/mod-row` asks the session's Mods for a transcript row
   // the client draws (Mod row sites on the `desktop` surface). Returns
   // `{status:'unhooked'|'unanswered'}` or `{status:'answered', props?}`.
@@ -610,6 +646,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   extension_state: { since: 'v1' },
   extension_git_credentials: { since: 'v1' },
   extension_local_path_install: { since: 'v1' },
+  local_extension_atomic_update_v1: { since: 'v1' },
+  // Versioned workspace extension HTTP contract: versioned installs with
+  // workspace-scoped turn-reader isolation, versionKey/versionSlot/sourceDigest
+  // on workspace extension projections, workspace-scoped batch activation,
+  // suppressGlobalFallback on unbind, and POST /extensions/prune.
+  versioned_workspace_extensions: { since: 'v1' },
   // Workspace-qualified, daemon-local persisted transcript paging. The tag is
   // unconditional because the route also serves a trusted single-workspace
   // primary; authorization is evaluated for the selected runtime per request.
@@ -641,6 +683,23 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // Workspace-qualified metadata updates for active, inactive, and archived
   // persisted sessions.
   workspace_session_metadata: { since: 'v1' },
+  // Workspace-qualified on-demand refresh for a single bound pull request
+  // (`POST /workspaces/:workspace/session/:id/prs/:number/refresh`).
+  // Independent from `workspace_qualified_rest_core`: released daemons can
+  // advertise that tag without implementing this route or with PR refresh
+  // disabled, so clients must pre-flight `session_pr_refresh` directly.
+  session_pr_refresh: { since: 'v1' },
+  // Workspace-qualified GitHub PR actions on a session's bound pull request:
+  // update branch (`POST .../prs/:number/update-branch`), list live blocking
+  // reviews (`GET .../prs/:number/blocking-reviews`), and dismiss a specific
+  // review (`POST .../prs/:number/reviews/:reviewId/dismiss`).
+  session_pr_actions: { since: 'v1' },
+  // Workspace-qualified GitHub PR merge & auto-merge actions on a session's
+  // bound pull request: inspect mergeability/allowed methods
+  // (`GET .../prs/:number/merge-info`), merge (`POST .../prs/:number/merge`),
+  // enable auto-merge (`POST .../prs/:number/auto-merge`), and disable
+  // auto-merge (`POST .../prs/:number/auto-merge/disable`).
+  session_pr_merge: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },
@@ -709,6 +768,23 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // that only know the native Host never offer its macOS install flow here.
   realtime_voice_web: { since: 'v1' },
   web_terminal: { since: 'v1' },
+  // Cross-workspace session search over one streaming connection
+  // (`POST /sessions/search/stream`): server-side metadata matching followed by
+  // bounded-concurrency transcript content search, with incremental hits and
+  // per-workspace progress. Independent of the per-workspace
+  // `GET /workspaces/:workspace/sessions/search` route, which stays available.
+  session_search_stream: { since: 'v1' },
+  // Per-session opt-out of automatic long-term memory reads and writes
+  // (`automaticMemory: 'off'` on `POST /session` and ACP `session/new`),
+  // acknowledging the effective policy (`'on' | 'off'`) on create/load/resume
+  // and persisting it across daemon restarts and delegated child sessions.
+  session_automatic_memory_opt_out: { since: 'v1' },
+  // `POST /session/:id/external-records` persists idempotent (`recordKey`)
+  // `agent_mention` and `agent_message` records natively in session JSONL
+  // under standard session mutation auth, without requiring
+  // `experimental.agentCollaboration`. Managed sessions refuse these writes
+  // explicitly (`managed_session_unsupported`).
+  session_external_records: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;

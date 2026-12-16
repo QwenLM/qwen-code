@@ -22,6 +22,10 @@ import {
   resolveVoiceTransport,
 } from './voice-model.js';
 import { readVoiceLanguage } from './voice-settings.js';
+import {
+  parseProviderUsage,
+  type ProviderUsage,
+} from '@qwen-code/serve/support/services/provider-usage.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
 
 const DEFAULT_OPENAI_API_KEY = 'OPENAI_API_KEY';
@@ -90,6 +94,7 @@ interface TranscribeVoiceAudioArgs extends ResolveVoiceTranscriptionConfigArgs {
   lookupHost?: VoiceHostLookup;
   abortSignal?: AbortSignal;
   onEgress?: () => void;
+  onUsage?: (usage: ProviderUsage, model: string) => void;
 }
 
 type VoiceHostLookup = (
@@ -665,6 +670,7 @@ function buildKeytermsContext(settings: LoadedSettings): string | undefined {
 
 interface ChatCompletionResponse {
   choices?: Array<{ message?: { content?: unknown } }>;
+  usage?: unknown;
 }
 
 function tokenize(value: string): string[] {
@@ -772,6 +778,7 @@ async function transcribeViaQwenAsr(
     keytermsContext?: string;
     abortSignal?: AbortSignal;
     onEgress?: () => void;
+    onUsage?: (usage: ProviderUsage, model: string) => void;
   },
   fetchFn: typeof fetch,
 ): Promise<string> {
@@ -879,6 +886,8 @@ async function transcribeViaQwenAsr(
   }
 
   const json = (await response.json()) as ChatCompletionResponse;
+  const usage = parseProviderUsage(json.usage);
+  if (usage) options.onUsage?.(usage, voiceConfig.model);
   const content = json.choices?.[0]?.message?.content;
   if (typeof content !== 'string') {
     throw new Error('Voice transcription response did not include text.');
@@ -919,6 +928,7 @@ export async function transcribeVoiceAudio(
           keytermsContext,
           abortSignal: args.abortSignal,
           ...(args.onEgress ? { onEgress: args.onEgress } : {}),
+          ...(args.onUsage ? { onUsage: args.onUsage } : {}),
         },
         fetchFn,
       );

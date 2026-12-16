@@ -134,6 +134,10 @@ export type {
   ChannelLoopStatus,
   ChannelLoopStoreOptions,
 } from './ChannelLoopStore.js';
+export {
+  formatChannelRecommendedLabel,
+  stripTrailingRecommendedMarkers,
+} from './recommended-label.js';
 export { resolvePrivatePolicy } from './private-policy.js';
 export { PairingStore } from './PairingStore.js';
 export type {

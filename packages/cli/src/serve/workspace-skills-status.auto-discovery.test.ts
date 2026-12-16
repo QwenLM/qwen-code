@@ -20,7 +20,9 @@ vi.mock('chokidar', () => ({ watch }));
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof fs>()),
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine: stderr }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: stderr,
+}));
 
 class Watcher extends EventEmitter {
   close = vi.fn(async () => {

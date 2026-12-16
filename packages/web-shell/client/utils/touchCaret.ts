@@ -155,8 +155,10 @@ const MIRRORED_STYLE_PROPERTIES = [
   'borderLeftWidth',
 ] as const;
 
-function measureTouchClientWidth(el: HTMLTextAreaElement): number {
-  const style = window.getComputedStyle(el);
+function measureTouchClientWidth(
+  el: HTMLTextAreaElement,
+  style: CSSStyleDeclaration,
+): number {
   const layoutWidth = Number.parseFloat(style.width);
   // Computed width belongs to layout, not the transformed painted rect.
   if (!Number.isFinite(layoutWidth)) return el.clientWidth;
@@ -181,13 +183,33 @@ function measureTouchClientWidth(el: HTMLTextAreaElement): number {
   );
 }
 
-export function touchLayoutFingerprint(el: HTMLTextAreaElement): string {
+export interface TouchLayoutSnapshot {
+  readonly element: HTMLTextAreaElement;
+  readonly width: number;
+  readonly fingerprint: string;
+  readonly style: CSSStyleDeclaration;
+}
+
+export function readTouchLayout(el: HTMLTextAreaElement): TouchLayoutSnapshot {
   const style = window.getComputedStyle(el);
-  return JSON.stringify([
-    measureTouchClientWidth(el),
+  const width = measureTouchClientWidth(el, style);
+  const fingerprint = JSON.stringify([
+    width,
     ...MIRRORED_STYLE_PROPERTIES.map((property) => style[property]),
-    document.fonts?.status ?? '',
+    typeof document !== 'undefined' ? (document.fonts?.status ?? '') : '',
   ]);
+  return { element: el, width, fingerprint, style };
+}
+
+export function touchLayoutFingerprint(el: HTMLTextAreaElement): string {
+  return readTouchLayout(el).fingerprint;
+}
+
+function resolveTouchLayout(
+  el: HTMLTextAreaElement,
+  layout?: TouchLayoutSnapshot,
+): TouchLayoutSnapshot {
+  return layout && layout.element === el ? layout : readTouchLayout(el);
 }
 
 const mirrorCache = new WeakMap<HTMLTextAreaElement, MirrorCache>();
@@ -200,10 +222,14 @@ const mirrorCache = new WeakMap<HTMLTextAreaElement, MirrorCache>();
  * `topAt` answers in O(log n) binary searches around the caret instead of a
  * per-grapheme rect loop, which would block the key handler on long drafts.
  */
-function getMirror(el: HTMLTextAreaElement, text: string): MirrorCache | null {
-  const width = measureTouchClientWidth(el);
-  if (typeof document === 'undefined' || width <= 0) return null;
-  const fingerprint = touchLayoutFingerprint(el);
+function getMirror(
+  el: HTMLTextAreaElement,
+  text: string,
+  layout?: TouchLayoutSnapshot,
+): MirrorCache | null {
+  if (typeof document === 'undefined') return null;
+  const { width, fingerprint, style } = resolveTouchLayout(el, layout);
+  if (width <= 0) return null;
   const cached = mirrorCache.get(el);
 
   if (cached && cached.text === text && cached.fingerprint === fingerprint) {
@@ -214,7 +240,6 @@ function getMirror(el: HTMLTextAreaElement, text: string): MirrorCache | null {
   // textarea, discarded on clear/unmount via discardMirror.
   cached?.mirror.remove();
   mirrorCache.delete(el);
-  const style = window.getComputedStyle(el);
   const mirror = document.createElement('div');
   mirror.setAttribute('aria-hidden', 'true');
   mirror.setAttribute('data-web-shell-caret-mirror', 'true');
@@ -318,9 +343,10 @@ export function visualLineStartsAround(
   el: HTMLTextAreaElement,
   text: string,
   caret: number,
+  layout?: TouchLayoutSnapshot,
 ): number[] {
   const logicalStarts = logicalLineStarts(text);
-  const cache = getMirror(el, text);
+  const cache = getMirror(el, text, layout);
   if (!cache) return logicalStarts;
   const index = lineIndexAt(logicalStarts, caret);
   const logicalStart = logicalStarts[index];
@@ -398,12 +424,14 @@ export function revealCaret(
   el: HTMLTextAreaElement,
   text: string,
   caret: number,
+  layout?: TouchLayoutSnapshot,
 ): void {
-  const style = window.getComputedStyle(el);
+  const measured = resolveTouchLayout(el, layout);
+  const { style } = measured;
   const lineHeight =
     parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6;
   let caretTop: number;
-  const cache = getMirror(el, text);
+  const cache = getMirror(el, text, measured);
   if (cache) {
     // Use the fallback's content origin: padding must not hide the final row.
     caretTop =

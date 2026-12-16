@@ -4,15 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
-  ExtensionManager,
-  redactUrlCredentials,
   getExtensionDisplayName,
   getExtensionDescription,
+} from '@qwen-code/qwen-code-core/extension/i18n.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import {
   resolveExtensionTelemetryProxy,
   resolveUsageStatisticsEnabled,
-  type Extension,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
+import type { Extension } from '@qwen-code/qwen-code-core';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   requestConsentOrFail,
@@ -36,7 +38,7 @@ export async function getExtensionManager(): Promise<ExtensionManager> {
       requestConsentNonInteractive,
     ),
     requestChoicePlugin: requestChoicePluginNonInteractive,
-    isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted ?? true,
+    isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted === true,
     usageStatisticsEnabled: resolveUsageStatisticsEnabled(
       settings.privacy?.usageStatisticsEnabled,
     ),
@@ -80,21 +82,24 @@ export function extensionToOutputString(
   extensionManager: ExtensionManager,
   workspaceDir: string,
   inline = false,
+  boundWorkspaces?: readonly string[],
 ): string {
   const cwd = workspaceDir;
-  const userEnabled = extensionManager.isEnabled(
-    extension.config.name,
-    os.homedir(),
-  );
-  const workspaceEnabled = extensionManager.isEnabled(
-    extension.config.name,
-    cwd,
-  );
+  const userEnabled = extension.versionSlot
+    ? false
+    : extensionManager.isEnabled(extension.config.name, os.homedir());
+  const workspaceEnabled =
+    typeof extension.isActive === 'boolean'
+      ? extension.isActive
+      : extensionManager.isEnabled(extension.config.name, cwd);
 
   const status = workspaceEnabled ? chalk.green('✓') : chalk.red('✗');
   const locale = getCurrentLanguage();
   const displayLabel = getExtensionDisplayName(extension, locale);
-  let output = `${inline ? '' : status} ${displayLabel} (${extension.config.version})`;
+  const slotTag = extension.versionSlot
+    ? ` [slot: ${extension.versionSlot}]`
+    : '';
+  let output = `${inline ? '' : status} ${displayLabel} (${extension.config.version})${slotTag}`;
   const desc = getExtensionDescription(extension, locale);
   if (desc) {
     output += `\n ${t('Description:')} ${stripAnsi(desc)}`;
@@ -114,6 +119,9 @@ export function extensionToOutputString(
   }
   output += `\n ${t('Enabled (User):')} ${userEnabled}`;
   output += `\n ${t('Enabled (Workspace):')} ${workspaceEnabled}`;
+  if (extension.versionSlot && boundWorkspaces && boundWorkspaces.length > 0) {
+    output += `\n ${t('Workspaces:')} ${boundWorkspaces.join(', ')}`;
+  }
   if (extension.contextFiles.length > 0) {
     output += `\n ${t('Context files:')}`;
     extension.contextFiles.forEach((contextFile) => {

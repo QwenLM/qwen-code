@@ -180,9 +180,6 @@ export function useResumeCommand(
           return;
         }
 
-        // Restore session name tag from custom title.
-        const customTitle = sessionService.getSessionTitle(sessionId);
-
         // Build UI history items.
         const recoveryPlan = buildSessionRecoveryPlan({
           sessionId,
@@ -258,10 +255,18 @@ export function useResumeCommand(
           computeResumedUserTurnCount(sessionData.conversation.messages),
         );
         uiSwapped = true;
+        // Past the commit point: a failed switch rolls back before here,
+        // so the session it returns to keeps its watch tasks.
+        // A resume onto the session already current is not a transition:
+        // its watch is still its own, so there is nothing to drop.
+        if (oldSessionId !== sessionId) {
+          config.dropSessionWatchTasks(oldSessionId);
+        }
         flushRunUsageOnSessionSwap(config, oldSessionId);
         config.getLlmClient()?.commitTelemetrySwap?.();
         await getInteractiveModSession(config)?.syncSession('resume');
-        setSessionName?.(customTitle ?? null);
+        // Read after initialize(): a SessionStart hook may have renamed it.
+        setSessionName?.(sessionService.getSessionTitle(sessionId) ?? null);
         clearPendingState?.();
         clearItems();
         loadHistory(uiHistoryItems, sessionId);

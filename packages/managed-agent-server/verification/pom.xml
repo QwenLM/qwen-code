@@ -121,6 +121,26 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-otlp</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.junit.platform</groupId>
             <artifactId>junit-platform-launcher</artifactId>
             <scope>test</scope>
@@ -268,6 +288,9 @@
                             <execution>
                                 <id>default-test</id>
                                 <configuration>
+                                    <!-- Run two isolated test classes at a time in the CI unit/H2 job. -->
+                                    <forkCount>2</forkCount>
+                                    <argLine>@{argLine} -XX:MaxRAMPercentage=25</argLine>
                                     <excludes>
                                         <exclude>**/*$*</exclude>
                                         <exclude>com/alibaba/qwen/code/runtimebroker/**</exclude>
@@ -394,7 +417,7 @@
                                     qwen.hosted.mysql.isolation = true
                                 </configurationParameters>
                             </properties>
-                            <forkedProcessTimeoutInSeconds>12282</forkedProcessTimeoutInSeconds>
+                            <forkedProcessTimeoutInSeconds>12874</forkedProcessTimeoutInSeconds>
                         </configuration>
                     </plugin>
                 </plugins>

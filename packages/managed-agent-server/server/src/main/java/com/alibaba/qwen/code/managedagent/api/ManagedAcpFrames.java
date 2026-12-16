@@ -1,12 +1,16 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -16,6 +20,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.lang3.StringUtils;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -27,6 +32,25 @@ import java.util.function.Consumer;
 
 final class ManagedAcpFrames {
     private static final String WORKSPACES = "/workspaces/";
+    static final String METHOD_SESSION_SHELL = "_qwen/session/shell";
+    static final List<String> QWEN_VENDOR_METHODS = List.of(
+            "_qwen/file/list",
+            "_qwen/file/read",
+            "_qwen/health",
+            "_qwen/session/artifacts",
+            "_qwen/session/btw",
+            "_qwen/session/context",
+            "_qwen/session/context_usage",
+            "_qwen/session/detach",
+            "_qwen/session/heartbeat",
+            "_qwen/session/recap",
+            METHOD_SESSION_SHELL,
+            "_qwen/session/tasks",
+            "_qwen/session/tasks/cancel",
+            "_qwen/session/update_metadata",
+            "_qwen/sessions/archive",
+            "_qwen/sessions/delete",
+            "_qwen/sessions/unarchive");
 
     private ManagedAcpFrames() {
     }
@@ -54,6 +78,14 @@ final class ManagedAcpFrames {
     }
 
     static ObjectNode initializeResult() {
+        return initializeResult(false);
+    }
+
+    static ObjectNode initializeResult(boolean shellEnabled) {
+        return initializeResult(shellEnabled, false);
+    }
+
+    static ObjectNode initializeResult(boolean shellEnabled, boolean clientMcpOverWs) {
         ObjectNode capabilities = object().put("protocolVersion", 1);
         ObjectNode agent = capabilities.putObject("agentCapabilities");
         agent.put("loadSession", true);
@@ -62,7 +94,55 @@ final class ManagedAcpFrames {
         ObjectNode sessionCaps = agent.putObject("sessionCapabilities");
         sessionCaps.putObject("list");
         sessionCaps.putObject("resume");
+        ObjectNode qwenMeta = agent.putObject("_meta").putObject("qwen");
+        ArrayNode vendorMethods = qwenMeta.putArray("methods");
+        for (String method : QWEN_VENDOR_METHODS) {
+            if (shellEnabled || !METHOD_SESSION_SHELL.equals(method)) {
+                vendorMethods.add(method);
+            }
+        }
+        if (clientMcpOverWs) {
+            qwenMeta.put("clientMcpOverWs", true);
+        }
         return capabilities;
+    }
+
+    static ObjectNode qwenNotify(String kind, ObjectNode data) {
+        ObjectNode params = object().put("kind", kind);
+        if (data != null) {
+            params.set("data", data);
+        }
+        return method("_qwen/notify", params);
+    }
+
+    static ObjectNode permissionResolvedNotify(String sessionId, String actionId, String state) {
+        ObjectNode data = object()
+                .put("requestId", actionId)
+                .put("sessionId", sessionId)
+                .put("state", state);
+        return qwenNotify("permission_resolved", data);
+    }
+
+    static ObjectNode sessionClosedNotify(String sessionId, String reason) {
+        ObjectNode data = object()
+                .put("sessionId", sessionId)
+                .put("reason", reason);
+        return qwenNotify("session_closed", data);
+    }
+
+    static ObjectNode stateResyncRequiredNotify(String sessionId, String reason) {
+        ObjectNode data = object()
+                .put("sessionId", sessionId)
+                .put("reason", reason);
+        return qwenNotify("state_resync_required", data);
+    }
+
+    static ObjectNode streamErrorNotify(String sessionId, String error) {
+        ObjectNode params = object()
+                .put("kind", "stream_error")
+                .put("sessionId", sessionId)
+                .put("error", error);
+        return method("_qwen/notify", params);
     }
 
     private static ObjectNode method(String method, ObjectNode params) {
@@ -74,6 +154,9 @@ final class ManagedAcpFrames {
     static ObjectNode permission(String sessionId, String rpcId, String toolId, JsonNode action) {
         ObjectNode params = object().put("sessionId", sessionId);
         String actionId = action.path("actionId").asText();
+        if (actionId.isEmpty() && rpcId != null && rpcId.startsWith("permission-")) {
+            actionId = rpcId.substring("permission-".length());
+        }
         if (!actionId.isEmpty()) {
             params.putObject("_meta").putObject("qwen").put("requestId", actionId);
         }
@@ -99,10 +182,13 @@ final class ManagedAcpFrames {
                 }
                 ArrayNode choices = entry.putArray("options");
                 for (JsonNode choice : question.path("options")) {
-                    choices.addObject()
+                    ObjectNode option = choices.addObject()
                             .put("id", choice.path("id").asText())
                             .put("label", choice.path("label").asText())
                             .put("description", choice.path("description").asText());
+                    if (choice.path("recommended").asBoolean()) {
+                        option.put("recommended", true);
+                    }
                 }
             }
             ArrayNode options = params.putArray("options");
@@ -312,6 +398,12 @@ final class ManagedAcpFrames {
         return update(sessionId, body);
     }
 
+    static ObjectNode usageUpdate(String sessionId, long used, long size) {
+        return update(sessionId, object().put("sessionUpdate", "usage_update")
+                .put("used", used)
+                .put("size", size));
+    }
+
     static String virtualCwd(PublicWorkspace workspace) {
         if (workspace == null || StringUtils.isBlank(workspace.workspaceId())) {
             return null;
@@ -322,6 +414,370 @@ final class ManagedAcpFrames {
             return base;
         }
         return base + "/" + rel;
+    }
+
+    static String virtualWorkspaceRoot(PublicWorkspace workspace) {
+        if (workspace == null || StringUtils.isBlank(workspace.workspaceId())) {
+            return null;
+        }
+        return WORKSPACES + workspace.workspaceId();
+    }
+
+    static ObjectNode sessionContextResult(String sessionId, PublicWorkspace workspace, ArrayNode configOptions) {
+        ObjectNode result = object().put("v", 1).put("sessionId", sessionId);
+        String cwd = virtualCwd(workspace);
+        result.put("workspaceCwd", cwd == null ? "" : cwd);
+        ObjectNode state = result.putObject("state");
+        attachSessionState(state, configOptions);
+        return result;
+    }
+
+    static ObjectNode sessionContextUsageResult(String sessionId, PublicWorkspace workspace,
+            JsonNode diagnostics, boolean detail) {
+        ObjectNode result = object().put("v", 1).put("sessionId", sessionId);
+        String cwd = virtualCwd(workspace);
+        result.put("workspaceCwd", cwd == null ? "" : cwd);
+        String root = virtualWorkspaceRoot(workspace);
+        if (root != null) {
+            result.put("workspaceRoot", root);
+        }
+        JsonNode context = diagnostics == null ? null : diagnostics.path("context");
+        boolean recorded = context != null && context.isObject();
+        long totalTokens = recorded && context.path("inputTokens").isNumber()
+                ? Math.max(0L, context.path("inputTokens").asLong()) : 0L;
+        long contextWindowSize = recorded && context.path("contextWindowSize").isNumber()
+                ? Math.max(0L, context.path("contextWindowSize").asLong()) : 0L;
+        ObjectNode usage = result.putObject("usage")
+                .put("modelName", recorded ? context.path("model").asText("") : "")
+                .put("totalTokens", totalTokens)
+                .put("contextWindowSize", contextWindowSize);
+        JsonNode rawBreakdown = recorded ? context.path("breakdown") : null;
+        long systemPrompt = counter(rawBreakdown, "systemPrompt");
+        long builtinToolsTokens = counter(rawBreakdown, "builtinTools");
+        long mcpToolsTokens = counter(rawBreakdown, "mcpTools");
+        long instructionFilesTokens = counter(rawBreakdown, "instructionFiles");
+        long memoryFilesTokens = counter(rawBreakdown, "memoryFiles");
+        long skillsTokens = counter(rawBreakdown, "skills");
+        long startupContextTokens = counter(rawBreakdown, "startupContext");
+        long messagesTokens = counter(rawBreakdown, "messages");
+        long attributed = systemPrompt + builtinToolsTokens + mcpToolsTokens + instructionFilesTokens
+                + memoryFilesTokens + skillsTokens + startupContextTokens + messagesTokens;
+        long autocompactBuffer = 0L;
+        if (recorded && contextWindowSize > 0L && context.path("thresholds").path("auto").isNumber()) {
+            double autoRatio = context.path("thresholds").path("auto").asDouble();
+            if (Double.isFinite(autoRatio) && autoRatio >= 0.0 && autoRatio <= 1.0) {
+                autocompactBuffer = Math.max(0L, contextWindowSize - Math.round(contextWindowSize * autoRatio));
+            }
+        }
+        long freeSpace = contextWindowSize > 0L
+                ? Math.max(0L, contextWindowSize - totalTokens - autocompactBuffer) : 0L;
+        ObjectNode breakdown = usage.putObject("breakdown")
+                .put("systemPrompt", systemPrompt)
+                .put("builtinTools", builtinToolsTokens)
+                .put("mcpTools", mcpToolsTokens)
+                .put("instructionFiles", instructionFilesTokens)
+                .put("memoryFiles", memoryFilesTokens)
+                .put("skills", skillsTokens)
+                .put("startupContext", startupContextTokens)
+                .put("messages", messagesTokens);
+        long unattributed = Math.max(0L, totalTokens - attributed);
+        if (unattributed > 0L || (recorded && !context.path("attributionComplete").asBoolean(true))) {
+            breakdown.put("unattributed", unattributed);
+        }
+        if (recorded && context.path("cachedTokens").isNumber()) {
+            breakdown.put("cachedTokens", Math.max(0L, context.path("cachedTokens").asLong()));
+        }
+        breakdown.put("freeSpace", freeSpace).put("autocompactBuffer", autocompactBuffer);
+        ArrayNode builtinTools = usage.putArray("builtinTools");
+        ArrayNode mcpTools = usage.putArray("mcpTools");
+        ArrayNode instructionFiles = usage.putArray("instructionFiles");
+        ArrayNode memoryFiles = usage.putArray("memoryFiles");
+        ArrayNode skills = usage.putArray("skills");
+        if (detail && recorded && context.path("details").isArray()) {
+            for (JsonNode entry : context.path("details")) {
+                String category = entry.path("category").asText();
+                String name = entry.path("name").asText();
+                long tokens = Math.max(0L, entry.path("tokens").asLong());
+                if (name.isEmpty()) {
+                    continue;
+                }
+                if ("builtinTools".equals(category)) {
+                    builtinTools.addObject().put("name", name).put("tokens", tokens);
+                } else if ("mcpTools".equals(category)) {
+                    mcpTools.addObject().put("name", name).put("tokens", tokens);
+                } else if ("instructionFiles".equals(category)) {
+                    instructionFiles.addObject().put("path", name).put("tokens", tokens);
+                } else if ("memoryFiles".equals(category)) {
+                    memoryFiles.addObject().put("path", name).put("tokens", tokens);
+                } else if ("skills".equals(category)) {
+                    skills.addObject().put("name", name).put("tokens", tokens);
+                }
+            }
+        }
+        usage.put("isEstimated", diagnostics == null || diagnostics.path("estimated").asBoolean(true))
+                .put("showDetails", detail);
+        String formattedText;
+        if (recorded && contextWindowSize > 0L) {
+            formattedText = String.format(Locale.ROOT, "Context usage: %d / %d tokens (%.1f%%)",
+                    totalTokens, contextWindowSize, (totalTokens * 100.0) / contextWindowSize);
+        } else if (recorded) {
+            formattedText = String.format(Locale.ROOT, "Context usage: %d tokens", totalTokens);
+        } else {
+            formattedText = "Context usage not recorded yet.";
+        }
+        result.put("formattedText", formattedText);
+        return result;
+    }
+
+    static ObjectNode sessionArtifactsResult(String sessionId, List<ArtifactResponse> items,
+            long nowMillis, int maxArtifacts) {
+        ObjectNode result = object().put("v", 1).put("sessionId", sessionId);
+        ArrayNode artifacts = result.putArray("artifacts");
+        if (items != null) {
+            for (ArtifactResponse item : items) {
+                if (item == null || item.artifact() == null || !item.artifact().isObject()) {
+                    continue;
+                }
+                JsonNode descriptor = item.artifact();
+                String id = descriptor.path("id").asText();
+                if (id.isEmpty()) {
+                    continue;
+                }
+                String streamRole = descriptor.path("stream_role").asText("");
+                String title = streamRole.isBlank() ? id : "Tool output (" + streamRole + ")";
+                String availability = descriptor.path("availability").asText("available");
+                long createdMillis = descriptor.path("created_at").isNumber()
+                        ? descriptor.path("created_at").asLong() : nowMillis;
+                String timestamp = Instant.ofEpochMilli(createdMillis).toString();
+                ObjectNode entry = artifacts.addObject()
+                        .put("id", id)
+                        .put("kind", "other")
+                        .put("storage", "managed")
+                        .put("source", "tool")
+                        .put("status", "available".equals(availability) ? "available" : "missing")
+                        .put("title", title)
+                        .put("managedId", id)
+                        .put("mimeType", descriptor.path("media_type").asText("application/octet-stream"));
+                if (descriptor.path("byte_length").isNumber()) {
+                    entry.put("sizeBytes", Math.max(0L, descriptor.path("byte_length").asLong()));
+                }
+                ObjectNode meta = entry.putObject("metadata");
+                putIfNonBlank(meta, "resultId", descriptor.path("result_id").asText(""));
+                putIfNonBlank(meta, "revision", descriptor.path("revision").asText(""));
+                putIfNonBlank(meta, "streamRole", streamRole);
+                putIfNonBlank(meta, "sha256", descriptor.path("sha256").asText(""));
+                if (item.access() != null) {
+                    meta.put("canReadContent", item.access().canReadContent());
+                }
+                entry.put("retention", "restorable")
+                        .put("clientRetained", false)
+                        .put("createdAt", timestamp)
+                        .put("updatedAt", timestamp);
+            }
+        }
+        result.put("generatedAt", Instant.ofEpochMilli(nowMillis).toString());
+        result.putObject("limits").put("maxArtifacts", maxArtifacts);
+        return result;
+    }
+
+    static ObjectNode sessionTasksResult(String sessionId, PublicWorkspace workspace,
+            List<PublicTask> tasks, long nowMillis) {
+        ObjectNode result = object().put("v", 1).put("sessionId", sessionId).put("now", nowMillis);
+        ArrayNode list = result.putArray("tasks");
+        String cwd = virtualCwd(workspace);
+        if (tasks != null) {
+            for (PublicTask task : tasks) {
+                if (task == null || StringUtils.isBlank(task.id())) {
+                    continue;
+                }
+                String daemonKind = switch (task.kind() == null ? "" : task.kind()) {
+                    case "child_agent" -> "agent";
+                    case "background_shell" -> "shell";
+                    case "monitor" -> "monitor";
+                    default -> null;
+                };
+                if (daemonKind == null) {
+                    continue;
+                }
+                long startTime = task.startedAt() != null ? task.startedAt() : task.createdAt();
+                Long endTime = task.settledAt();
+                long runtimeMs = Math.max(0L, (endTime != null ? endTime : nowMillis) - startTime);
+                String rawState = task.state();
+                String status = mapTaskStatus(daemonKind, rawState);
+                String label = task.childSessionId() != null && !task.childSessionId().isBlank()
+                        ? task.childSessionId() : task.id();
+                String description = StringUtils.isNotBlank(task.runtimeState()) ? task.runtimeState() : daemonKind;
+                ObjectNode entry = list.addObject()
+                        .put("kind", daemonKind)
+                        .put("id", task.id())
+                        .put("label", label)
+                        .put("description", description)
+                        .put("status", status)
+                        .put("startTime", startTime);
+                if (endTime != null) {
+                    entry.put("endTime", endTime);
+                }
+                entry.put("runtimeMs", runtimeMs);
+                if ("degraded".equals(rawState) || "recovery_blocked".equals(rawState)) {
+                    entry.put("error", rawState);
+                }
+                if ("agent".equals(daemonKind)) {
+                    entry.put("isBackgrounded", true);
+                    if ("recovery_blocked".equals(rawState)) {
+                        entry.put("resumeBlockedReason", "recovery_blocked");
+                    }
+                } else if ("shell".equals(daemonKind)) {
+                    entry.put("command", "").put("cwd", cwd == null ? "" : cwd);
+                } else if ("monitor".equals(daemonKind)) {
+                    entry.put("command", "")
+                            .put("eventCount", 0)
+                            .put("lastEventTime", endTime != null ? endTime : startTime)
+                            .put("droppedLines", 0);
+                }
+            }
+        }
+        return result;
+    }
+
+    static ObjectNode sessionBtwResult(String sessionId, String answer) {
+        ObjectNode result = object().put("sessionId", sessionId);
+        if (answer == null) {
+            result.putNull("answer");
+        } else {
+            result.put("answer", answer);
+        }
+        return result;
+    }
+
+    static ObjectNode sessionRecapResult(String sessionId, String recap) {
+        ObjectNode result = object().put("sessionId", sessionId);
+        if (recap == null) {
+            result.putNull("recap");
+        } else {
+            result.put("recap", recap);
+        }
+        return result;
+    }
+
+    static ObjectNode sessionShellResult(UserShellCommandResult result) {
+        return object()
+                .put("exitCode", result.exitCode())
+                .put("output", result.output())
+                .put("aborted", result.aborted() || result.timedOut());
+    }
+
+    static ObjectNode fileListResult(String virtualPath, WorkspaceFileStore.QueryResult result) {
+        ObjectNode body = object().put("path", virtualPath);
+        ArrayNode entries = body.putArray("entries");
+        if (result != null && result.entries() != null) {
+            for (WorkspaceFileStore.Entry entry : result.entries()) {
+                if (entry == null || StringUtils.isBlank(entry.name())) {
+                    continue;
+                }
+                entries.addObject()
+                        .put("name", entry.name())
+                        .put("kind", entry.kind())
+                        .put("ignored", false);
+            }
+        }
+        body.put("truncated", result != null && result.truncated());
+        return body;
+    }
+
+    static ObjectNode fileReadResult(String virtualPath, WorkspaceFileStore.FileResult file,
+            Integer startLine, Integer limit, Integer maxBytes) {
+        String rawText = file.text();
+        boolean bom = rawText.startsWith("\uFEFF");
+        String text = bom ? rawText.substring(1) : rawText;
+        String lineEnding = text.contains("\r\n") ? "crlf" : "lf";
+        List<String> lines = splitLinesPreservingEndings(text);
+        int startIdx = startLine == null ? 0 : Math.min(lines.size(), startLine - 1);
+        int endIdx = limit == null ? lines.size() : Math.min(lines.size(), startIdx + limit);
+        StringBuilder slice = new StringBuilder();
+        for (int index = startIdx; index < endIdx; index++) {
+            slice.append(lines.get(index));
+        }
+        String content = slice.toString();
+        byte[] contentBytes = content.getBytes(StandardCharsets.UTF_8);
+        boolean lineTruncated = endIdx < lines.size();
+        boolean byteTruncated = false;
+        if (maxBytes != null && contentBytes.length > maxBytes) {
+            int cut = maxBytes;
+            // Walk back past UTF-8 continuation bytes (10xxxxxx) so multi-byte code points are never split.
+            while (cut > 0 && (contentBytes[cut] & 0xC0) == 0x80) {
+                cut--;
+            }
+            content = new String(contentBytes, 0, cut, StandardCharsets.UTF_8);
+            contentBytes = content.getBytes(StandardCharsets.UTF_8);
+            byteTruncated = true;
+        }
+        boolean truncated = startIdx > 0 || lineTruncated || byteTruncated;
+        boolean hasMore = lineTruncated || byteTruncated;
+        String nextCursor = !byteTruncated && lineTruncated ? "line:" + (endIdx + 1) : null;
+        ObjectNode body = object()
+                .put("kind", "file")
+                .put("path", virtualPath)
+                .put("content", content)
+                .put("encoding", "utf-8")
+                .put("bom", bom)
+                .put("lineEnding", lineEnding)
+                .put("sizeBytes", file.byteLength())
+                .put("returnedBytes", contentBytes.length)
+                .put("truncated", truncated);
+        if (StringUtils.isNotBlank(file.sha256())) {
+            body.putObject("hash").put("algorithm", "sha256").put("value", file.sha256());
+        }
+        body.putNull("matchedIgnore")
+                .put("originalLineCount", lines.size());
+        if (nextCursor == null) {
+            body.putNull("nextCursor");
+        } else {
+            body.put("nextCursor", nextCursor);
+        }
+        body.put("hasMore", hasMore);
+        return body;
+    }
+
+    private static List<String> splitLinesPreservingEndings(String text) {
+        if (text.isEmpty()) {
+            return List.of();
+        }
+        List<String> lines = new ArrayList<>();
+        int start = 0;
+        int len = text.length();
+        while (start < len) {
+            int nl = text.indexOf('\n', start);
+            if (nl < 0) {
+                lines.add(text.substring(start));
+                break;
+            }
+            lines.add(text.substring(start, nl + 1));
+            start = nl + 1;
+        }
+        return lines;
+    }
+
+    private static long counter(JsonNode node, String field) {
+        return node != null && node.path(field).isNumber() ? Math.max(0L, node.path(field).asLong()) : 0L;
+    }
+
+    private static void putIfNonBlank(ObjectNode target, String field, String value) {
+        if (StringUtils.isNotBlank(value)) {
+            target.put(field, value);
+        }
+    }
+
+    private static String mapTaskStatus(String daemonKind, String state) {
+        if (state == null) {
+            return "running";
+        }
+        return switch (state) {
+            case "completed" -> "completed";
+            case "failed" -> "failed";
+            case "cancelled" -> "cancelled";
+            case "waiting", "recovery_blocked" -> "agent".equals(daemonKind) ? "paused" : "running";
+            default -> "running";
+        };
     }
 
     private static ObjectNode update(String sessionId, ObjectNode update) {

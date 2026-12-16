@@ -101,7 +101,7 @@ describe('qwen daemon command', () => {
     expect(typeof daemonCommand.handler).toBe('function');
   });
 
-  it('registers start, status, logs, stop, restart, token and link subcommands', () => {
+  it('registers start, status, logs, stop, restart, token, cleanup, link and workspace subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -114,7 +114,17 @@ describe('qwen daemon command', () => {
     builder(mockYargs as unknown as Argv);
 
     expect(mockYargs.command.mock.calls.map((call) => call[0].command)).toEqual(
-      ['start', 'status', 'logs', 'stop', 'restart', 'token', 'link'],
+      [
+        'start',
+        'status',
+        'logs',
+        'stop',
+        'restart',
+        'token',
+        'cleanup',
+        'link',
+        'workspace',
+      ],
     );
   });
 
@@ -384,6 +394,34 @@ describe('qwen daemon command', () => {
         'tsx',
         '/opt/qwen/index.ts',
       ]);
+    });
+
+    it('refuses plain daemon restart for a managedLocal front door and prints qwen serve --managed guidance', () => {
+      const result = plan(
+        recorded({
+          port: 4178,
+          managedLocal: {
+            enabled: true,
+            dataDirectory: '/tmp/managed-local-data',
+          },
+        }),
+      );
+      expect(result.startArgs).toBeUndefined();
+      expect(result.error).toContain('qwen serve --managed');
+      expect(result.error).toContain('--port 4178');
+      expect(result.error).toContain('/tmp/managed-local-data');
+
+      const hostileDir = "/tmp/a b/$(echo pwn)/x'y";
+      const hostile = plan(
+        recorded({
+          port: 4179,
+          managedLocal: { enabled: true, dataDirectory: hostileDir },
+        }),
+      );
+      expect(hostile.error).toContain(
+        `--managed-data-dir '/tmp/a b/$(echo pwn)/x'\\''y'`,
+      );
+      expect(hostile.error).not.toContain(JSON.stringify(hostileDir));
     });
 
     it('selects one target without advising --all', () => {
@@ -1014,6 +1052,72 @@ describe('qwen daemon command', () => {
       ).not.toHaveProperty('detail');
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/health');
+    } finally {
+      stdout.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('marks managedLocal daemons in table and JSON status output, and omits the field for plain daemons', async () => {
+    const dir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-managed-status-'),
+    );
+    vi.stubEnv('QWEN_RUNTIME_DIR', dir);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ v: 1, status: 'ok' }))),
+    );
+    try {
+      writeDaemonDiscovery({
+        ...entry(4170).record,
+        pid: process.pid,
+        managedLocal: {
+          enabled: true,
+          dataDirectory: '/tmp/managed-local-data',
+        },
+      });
+      writeDaemonDiscovery({
+        ...entry(4171).record,
+        pid: process.pid,
+      });
+      const run = (args: string[]) =>
+        yargs([])
+          .exitProcess(false)
+          .fail(false)
+          .command(daemonCommand)
+          .parseAsync(['daemon', 'status', ...args]);
+
+      await run(['--json']);
+      const rows = stdout.mock.calls
+        .map(([text]) => String(text).trim())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(
+        rows.find((row) => row['port'] === 4170)?.['managedLocal'],
+      ).toEqual({ enabled: true, dataDirectory: '/tmp/managed-local-data' });
+      const plain = rows.find((row) => row['port'] === 4171);
+      expect(plain).toBeDefined();
+      expect(Object.hasOwn(plain!, 'managedLocal')).toBe(false);
+
+      stdout.mockClear();
+      await run([]);
+      const tableLines = stdout.mock.calls
+        .map(([text]) => String(text))
+        .join('')
+        .split('\n')
+        .filter(
+          (line) =>
+            line.includes('127.0.0.1:4170') || line.includes('127.0.0.1:4171'),
+        );
+      expect(tableLines.find((line) => line.includes(':4170'))).toContain(
+        '[managed-local]',
+      );
+      expect(tableLines.find((line) => line.includes(':4171'))).not.toContain(
+        '[managed-local]',
+      );
     } finally {
       stdout.mockRestore();
       vi.unstubAllGlobals();

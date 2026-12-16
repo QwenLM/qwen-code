@@ -39,11 +39,11 @@ import {
   type HostTurnResult,
   type SessionAgentPermissionPrompt,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import type { WorkspaceGenerationGuard } from './workspace-registry.js';
 import { isLoopbackBind } from './loopback-binds.js';
-import { sessionAgentNativeSessionId } from '../runtime/agent-session-source.js';
+import { sessionAgentNativeSessionId } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   AGENT_HOST_ALREADY_ENROLLED,
   AGENT_HOST_CREDENTIAL_REJECTED,

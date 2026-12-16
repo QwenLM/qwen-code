@@ -25,6 +25,7 @@ import {
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
+  PromptCacheSharingParameters,
 } from '../contentGenerator.js';
 import {
   clampReasoningEffort,
@@ -280,8 +281,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
       this.contentGeneratorConfig.customHeaders,
     );
     // SDK 0.36 ignores fetchOptions, so bind the dispatcher at the fetch boundary.
-    const fetchWithDispatcher: typeof globalThis.fetch = (input, init) =>
-      sessionFetch(input, { ...init, ...runtimeOptions.fetchOptions });
+    const fetchWithDispatcher: typeof globalThis.fetch = (input, init) => {
+      markRequestDispatched();
+      return sessionFetch(input, { ...init, ...runtimeOptions.fetchOptions });
+    };
     // IdeaLab-style Anthropic proxies expect `Authorization: Bearer <token>`
     // instead of the SDK-default `x-api-key` header. Use the SDK's
     // `authToken` parameter (sends `Authorization: Bearer` natively) only
@@ -763,7 +766,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
   }
 
   private async buildRequest(
-    request: GenerateContentParameters,
+    request: PromptCacheSharingParameters,
   ): Promise<MessageCreateParamsWithThinking> {
     const sampling = this.buildSamplingParameters(request);
     // Normalize reasoning.effort once per request (clamps DeepSeek-only
@@ -892,6 +895,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
         // ensureLeadingAssistantThinking's doc in the converter.
         ensureLeadingAssistantThinking: thinking?.type === 'enabled',
         enableCacheControl,
+        promptCacheSystemOnly: request.promptCacheSystemOnly === true,
         useGlobalCacheScope,
         cacheRetention,
         cacheRetentionByBlock,

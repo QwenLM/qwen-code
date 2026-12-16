@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 
 for (const width of [1280, 390]) {
   test(`Managed remote Workspace registration preserves its request at ${width}px @smoke`, async ({
@@ -99,9 +99,18 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/e2e/fixtures/managed-usability.html');
     await page.getByRole('button', { name: 'Workspace', exact: true }).click();
-    await page
-      .getByRole('menuitem', { name: 'New workspace', exact: true })
-      .click();
+    // Below the MODEL_SHEET_QUERY width the workspace picker is a bottom sheet
+    // that flattens the New workspace submenu into an always-open labelled
+    // group, so there is no submenu trigger to click on that surface.
+    if (width <= 639) {
+      await expect(
+        page.getByText('New workspace', { exact: true }),
+      ).toBeVisible();
+    } else {
+      await page
+        .getByRole('menuitem', { name: 'New workspace', exact: true })
+        .click();
+    }
     await page
       .getByRole('menuitem', { name: 'Use an existing folder…', exact: true })
       .click();

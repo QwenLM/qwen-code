@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
 import com.alibaba.qwen.code.managedagent.persistence.evidence.CancelEvidence;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
@@ -19,12 +21,15 @@ import javax.sql.DataSource;
 
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
-/** Identity joins keep their full index key once a Session's history grows. */
+/** Identity joins and per-Turn lookups keep their index once a Session's history grows. */
 class IdentityJoinScaleMySqlIT {
     @Test
     void recordResourceJoinUsesTheWholeResourceKey() {
@@ -178,6 +183,58 @@ class IdentityJoinScaleMySqlIT {
         }
     }
 
+    @Test
+    void claimReadsOnlyTheLatestTurn() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(database.source());
+            var jdbc = new CapturingJdbc(database.source(), "FROM ma_turn WHERE tenant_id = ? AND session_id = ? ORDER BY");
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES ('tenant', 'session', 'agent', 'ACTIVE', 0, 0)");
+            var turns = new ArrayList<Object[]>();
+            for (int index = 0; index < 2000; index++) {
+                turns.add(new Object[] {"turn-" + index, "prompt-" + index, index});
+            }
+            jdbc.batchUpdate("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                    + " status, gmt_create, gmt_modified) VALUES ('tenant', 'session', ?, ?, '[]', 'digest',"
+                    + " 'COMPLETED', ?, 1)", turns);
+            jdbc.execute("ANALYZE TABLE ma_turn");
+            // A claim with nothing queued answers before it reads any Turn.
+            jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                    + " actor_id, input_json, state) VALUES ('tenant', 'session', 'umsg_queued', 1, 1, 'actor', '[]', 'queued')");
+
+            var messages = new JdbcManagedUserMessageStore(jdbc, new ObjectMapper(), null, mock(UserMessagePolicy.class));
+            assertThat(messages.claim("tenant", "session", "prompt-1999", true)).isEmpty();
+            var plan = ExecutedQueryPlan.explain(jdbc, jdbc.captured.sql(), jdbc.captured.arguments());
+            assertThat(plan.rowCounts()).as(plan.text()).isNotEmpty().allSatisfy(count ->
+                    assertThat(count).as(plan.text()).isLessThanOrEqualTo(1));
+        }
+    }
+
+    @Test
+    void settlingATurnReadsOnlyItsItems() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(database.source());
+            var jdbc = new CapturingJdbc(database.source(), "UPDATE ma_message SET item_status");
+            var items = new ArrayList<Object[]>();
+            for (int index = 0; index < 4000; index++) {
+                items.add(new Object[] {"item-" + index, "turn-" + index / 2,
+                        index < 3998 ? "completed" : "in_progress", index, index});
+            }
+            jdbc.batchUpdate("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id, item_type, item_status,"
+                    + " attributes_json, first_sequence, last_sequence, gmt_create, gmt_modified, parts_json)"
+                    + " VALUES ('tenant', 'session', ?, ?, 'message', ?, '{}', ?, ?, 1, 1, '[]')", items);
+            jdbc.execute("ANALYZE TABLE ma_message");
+
+            new AgentMessageProjection(null, null, jdbc, new ObjectMapper(), Clock.systemUTC()).settleTurnItems(
+                    new EventRecord("tenant", "session", 4000, "event-4000", "turn-1999", "turn.completed", Map.of(),
+                            true, null, 2));
+            assertThat(jdbc.queryForList("SELECT item_id FROM ma_message WHERE item_status = 'completed'"
+                    + " AND last_sequence = 4000", String.class)).containsExactlyInAnyOrder("item-3998", "item-3999");
+            JsonNode plan = jsonPlan(jdbc, jdbc.captured);
+            assertThat(usedKeyParts(plan, "ma_message")).as(plan.toString()).contains("turn_id");
+        }
+    }
+
     private static JsonNode jsonPlan(ManagedSchemaJdbcTemplate jdbc, Query query) {
         try {
             return new ObjectMapper().readTree(jdbc.queryForObject("EXPLAIN FORMAT=JSON " + query.sql(), String.class,
@@ -235,10 +292,20 @@ class IdentityJoinScaleMySqlIT {
 
         @Override
         public <T> List<T> query(String sql, RowMapper<T> mapper, Object... args) {
+            capture(sql, args);
+            return super.query(sql, mapper, args);
+        }
+
+        @Override
+        public int update(String sql, Object... args) {
+            capture(sql, args);
+            return super.update(sql, args);
+        }
+
+        private void capture(String sql, Object[] args) {
             if (sql.contains(marker)) {
                 captured = new Query(sql, args.clone());
             }
-            return super.query(sql, mapper, args);
         }
     }
 }

@@ -134,6 +134,9 @@ function renderSidebar(
     >['sessionActions'];
     portalRoot?: HTMLElement | null;
     archivedSessionsTarget?: HTMLElement | null;
+    managedSidebarSnapshot?: React.ComponentProps<
+      typeof WebShellSidebar
+    >['managedSidebarSnapshot'];
   } = {},
 ): void {
   const onError = props.onError ?? (() => {});
@@ -154,6 +157,7 @@ function renderSidebar(
             onLoadSession={loadSession}
             onError={onError}
             archivedSessionsTarget={props.archivedSessionsTarget}
+            managedSidebarSnapshot={props.managedSidebarSnapshot}
             sessionActions={props.sessionActions ?? { inlineItems: ['pin'] }}
           />
         </I18nProvider>
@@ -2146,6 +2150,13 @@ describe('WebShellSidebar PR badge rows', () => {
 
       const slot = metaSlotFor('Coarse actions');
       const row = slot.closest('[role="button"]');
+      // Touch mode moves the slot into the two-line row structure, so re-read it
+      // from the live row after each media flip instead of holding a node that
+      // React replaced.
+      const liveSlotWidth = () =>
+        row
+          ?.querySelector<HTMLElement>('[class*="sessionMetaSlot"]')
+          ?.style.getPropertyValue('--session-actions-width');
       expect(row?.querySelector('button[aria-label="Pin"]')).not.toBeNull();
       expect(slot.style.getPropertyValue('--session-actions-width')).toBe(
         '52px',
@@ -2153,13 +2164,14 @@ describe('WebShellSidebar PR badge rows', () => {
 
       await setCoarse(true);
       expect(row?.querySelector('button[aria-label="Pin"]')).toBeNull();
-      expect(slot.style.getPropertyValue('--session-actions-width')).toBe(
-        '36px',
-      );
+      expect(liveSlotWidth()).toBe('36px');
 
-      // Fine pointers preserve an explicitly configured inline action again.
+      // Fine pointers preserve an explicitly configured inline action again,
+      // and the reserved gutter must flip back to the desktop width — otherwise
+      // the row keeps a touch-sized slot under a fine pointer.
       await setCoarse(false);
       expect(row?.querySelector('button[aria-label="Pin"]')).not.toBeNull();
+      expect(liveSlotWidth()).toBe('52px');
       await setNarrowViewport(true);
       expect(row?.querySelector('button[aria-label="Pin"]')).not.toBeNull();
 
@@ -2409,5 +2421,24 @@ describe('WebShellSidebar session tree', () => {
     await flushSidebar();
 
     expect(container.textContent).toContain('Derived session');
+  });
+
+  it('hides local pinned sessions when filtering to a managed workspace', async () => {
+    const pinnedSession = makeSession('pinned-local', {
+      displayName: 'Pinned Local',
+      isPinned: true,
+    });
+    pinned.sessions = [pinnedSession];
+    pinned.data = pinned.sessions;
+    renderSidebar({
+      managedSidebarSnapshot: {
+        workspaces: [{ workspaceId: 'ws-1', label: 'Cloud Workspace' }],
+        searchCandidates: [],
+      },
+    });
+    await flushSidebar();
+    expect(sessionTitleCount('Pinned Local')).toBe(1);
+    await selectWorkspaceFilter('Cloud Workspace');
+    expect(sessionTitleCount('Pinned Local')).toBe(0);
   });
 });

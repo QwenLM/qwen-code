@@ -22,7 +22,7 @@ import {
   parseContextCompressionMeta,
 } from '../../utils/contextCompression';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
-import { formatTurnDuration } from '../../utils/turnDuration';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import {
   ContextUsageMessage,
   parseContextUsageMessage,
@@ -37,9 +37,13 @@ import { StatusMessage, parseStatusMessage } from './StatusMessage';
 import { useDaemonStatusCards } from './daemon-status-cards-context';
 import { GoalStatusMessage, parseGoalStatusMessage } from './GoalStatusMessage';
 import { Markdown } from './Markdown';
+import { RecapCard } from './RecapCard';
+import { ManualRecap } from './manual-recap';
 import { UserMessage } from './UserMessage';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 interface SystemMessageProps {
   content: string;
@@ -391,25 +395,35 @@ export const SystemMessage = memo(function SystemMessage({
       />
     );
   }
-  // The user ESC-cancelled a live stream. Render it right-aligned and subtle —
-  // a user-initiated stop reads as belonging to the user side of the transcript.
+  // Render the stopped marker based on the explicit cancel reason: attribute to
+  // the user only for `'user'`, show timeout copy for interaction timeouts, and
+  // fall back to a neutral "Request stopped" label when the origin is absent.
   if (source === 'prompt_cancelled') {
     const elapsedMs =
       data && typeof data === 'object' && 'elapsedMs' in data
         ? data.elapsedMs
         : undefined;
+    const reason =
+      data && typeof data === 'object' && 'reason' in data
+        ? data.reason
+        : undefined;
     return (
       <div className={styles.cancelled} role="status">
-        <span>
-          {typeof elapsedMs === 'number' &&
-          Number.isFinite(elapsedMs) &&
-          elapsedMs >= 0
-            ? t('turn.stoppedAfter', {
-                duration: formatTurnDuration(elapsedMs, t),
-              })
-            : t('turn.stopped')}
-        </span>
+        <span>{formatPromptCancelledText(reason, elapsedMs, t)}</span>
       </div>
+    );
+  }
+  // Manual recaps are inserted into the live message list, outside saved transcript blocks.
+  if (
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    variant === 'info' &&
+    source === 'recap'
+  ) {
+    return (
+      <RecapCard
+        recap={content}
+        data={data instanceof ManualRecap ? data : undefined}
+      />
     );
   }
   const contextUsage =
@@ -481,7 +495,6 @@ export const SystemMessage = memo(function SystemMessage({
 
   const preserveWhitespace =
     variant === 'info' && source === 'model_switch_summary';
-  const isRecap = variant === 'info' && source === 'recap';
   const isTaskNotification =
     variant === 'info' &&
     (source === 'background_notification' ||
@@ -606,7 +619,7 @@ export const SystemMessage = memo(function SystemMessage({
     <div
       className={`${styles.message} ${styles[variant]} ${
         preserveWhitespace ? styles.modelSwitch : ''
-      } ${isRecap ? styles.recap : ''}`}
+      }`}
     >
       <div className={styles.content}>
         {renderedContent}

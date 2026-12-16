@@ -14,16 +14,47 @@ import {
 const gateway = vi.hoisted(() => ({
   props: [] as ManagedAgentWebShellProps[],
 }));
-vi.mock('./ManagedAgentWebShell', () => ({
-  ManagedAgentWebShell: (props: ManagedAgentWebShellProps) => {
-    gateway.props.push(props);
+vi.mock('./ManagedAgentWebShell', async () => {
+  const { useContext, useRef } = await import('react');
+  const { StandaloneContext } = await import('./config/standalone');
+  const { FontScaleProvider } = await import('./typography/font-scale-context');
+  const { FontScaleRootSync, useFontScale } = await import(
+    './typography/useFontScale'
+  );
+  function GatewayFontScaleProbe() {
+    const standalone = useContext(StandaloneContext);
+    const rootRef = useRef<HTMLDivElement>(null);
+    const { scale } = useFontScale();
     return (
-      <button onClick={() => props.onSessionChange?.('session-new')}>
-        Managed only
-      </button>
+      <>
+        <div
+          data-testid="gateway-font-scale"
+          data-standalone={String(standalone)}
+          data-scale={String(scale)}
+        />
+        <div ref={rootRef} data-testid="gateway-font-scale-root" />
+        <FontScaleRootSync rootRef={rootRef} portalRoot={null} />
+      </>
     );
-  },
-}));
+  }
+  return {
+    ManagedAgentWebShell: (props: ManagedAgentWebShellProps) => {
+      gateway.props.push(props);
+      // Mirrors the real shell: it mounts its own provider without a
+      // `standalone` prop, so it resolves `StandaloneContext` from above.
+      return (
+        <>
+          <button onClick={() => props.onSessionChange?.('session-new')}>
+            Managed only
+          </button>
+          <FontScaleProvider>
+            <GatewayFontScaleProbe />
+          </FontScaleProvider>
+        </>
+      );
+    },
+  };
+});
 
 const BOOT = {
   mode: 'managed',
@@ -57,6 +88,39 @@ describe('Managed standalone application', () => {
     window.history.replaceState(null, '', '/');
     vi.unstubAllGlobals();
   });
+
+  it.each([undefined, false, 'true', true])(
+    'only accepts literal upgrade opt-in from boot: %s',
+    async (enableDeploymentUpgrade) => {
+      window.history.replaceState(null, '', '/?enableDeploymentUpgrade=true');
+      fetch
+        .mockResolvedValueOnce(
+          Response.json({ ...BOOT, enableDeploymentUpgrade }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ...BOOT,
+            enableDeploymentUpgrade,
+            managedOnly: true,
+          }),
+        );
+      const child = vi.fn(() => null);
+      for (const key of ['mixed', 'managed']) {
+        await act(async () =>
+          root.render(
+            <ManagedStandaloneApp key={key}>{child}</ManagedStandaloneApp>,
+          ),
+        );
+      }
+      expect(child).toHaveBeenCalledWith(
+        expect.anything(),
+        enableDeploymentUpgrade === true,
+      );
+      expect(gateway.props.at(-1)?.enableDeploymentUpgrade).toBe(
+        enableDeploymentUpgrade === true,
+      );
+    },
+  );
 
   it('selects managed mode only from the server HTML marker', () => {
     window.history.replaceState(
@@ -190,6 +254,35 @@ describe('Managed standalone application', () => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
     expect(gateway.props.at(-1)?.sessionId).toBe('session-kept');
+  });
+
+  it('resolves the stored system font scale inside the Managed-only gateway surface', async () => {
+    window.localStorage.setItem('qwen-code-web-shell-font-scale', 'system');
+    document.documentElement.style.fontSize = '20px';
+    try {
+      fetch.mockResolvedValue(Response.json({ ...BOOT, managedOnly: true }));
+      await act(async () =>
+        root.render(
+          <ManagedStandaloneApp daemonToken="browser-token" language="zh-CN">
+            {renderShell}
+          </ManagedStandaloneApp>,
+        ),
+      );
+      const probe = container.querySelector<HTMLElement>(
+        '[data-testid="gateway-font-scale"]',
+      )!;
+      const scaleRoot = container.querySelector<HTMLElement>(
+        '[data-testid="gateway-font-scale-root"]',
+      )!;
+      expect(probe.dataset.standalone).toBe('true');
+      expect(probe.dataset.scale).toBe('1.25');
+      expect(scaleRoot.style.getPropertyValue('--web-shell-text-base')).toBe(
+        '17.5px',
+      );
+    } finally {
+      window.localStorage.clear();
+      document.documentElement.style.fontSize = '';
+    }
   });
 
   it('adds history only when the selected gateway Session changes', async () => {

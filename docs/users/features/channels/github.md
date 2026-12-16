@@ -385,11 +385,14 @@ transitions. It no longer does. The daemon owns them now: configure
 [settings reference](../../configuration/settings.md)), and the daemon's PR
 refresh delivers `ci_failure`, `merge_conflict`, `head_change` and
 `state_change` to the sessions bound to the PR. The daemon needs a `gh`
-credential that can read the PR. The transition rules are the same as this
-channel's were, with one deliberate difference: the daemon counts a cancelled
-or stale check as failing, because it uses core's rollup predicate. Superseded
-runs are cancelled routinely in this repository, so some `ci_failure` events
-will be noise.
+credential that can read the PR. The transition rules use core's rollup
+predicate: cancelled and stale check runs do not count as failing, and multiple
+historical attempts of the same check collapse to the latest decisive or active
+run (non-decisive skipped, cancelled, or stale attempts never mask an earlier
+failure). Only the separate managed GitHub channel's REST adapter still uses
+the conservative predicate that counts cancelled and stale runs as failing (so
+routinely cancelled superseded runs can still produce `ci_failure` noise on
+that adapter).
 
 For one minor release this channel still accepts all four deprecated keys —
 `prWatchEvents`, the `watch:*` keys of `boundSessionActions`, `prWatchLimit` and
@@ -635,7 +638,7 @@ boundary; tool permissions remain the boundary.
 - **A late notification can miss its comment.** The cursor follows the newest notification, so a notification GitHub delivers after a newer one was marked read can name a comment from before the cursor. Comments created in the cursor's own second are still read when the cursor lists that second's comments (see [How It Works](#how-it-works)); earlier ones are not, and the user has to post again.
 - The notification lanes process only issue/PR conversation comments. The PR comment watch additionally enumerates same-account inline review comments, but review summary bodies are not enumerated by either, and other-account inline review comments reach no bound session.
 - The selected credential must support the Notifications API. Fine-grained PATs do not support it; use local `gh` authentication or a classic PAT with `notifications` scope.
-- **State transitions are the daemon's.** This channel no longer delivers `head_change`, `ci_failure`, `merge_conflict` or `state_change`; `serve.sessionPrWatch` does, from the daemon's PR refresh. The daemon's latency, its CI predicate (cancelled and stale checks count as failing), its self-push suppression per recipient and its per-workspace trust rules are documented in the [master design](../../../design/2026-11-04-daemon-pr-state-transitions.md) and the [settings reference](../../configuration/settings.md). The channel's own watch is now the comment watch only.
+- **State transitions are the daemon's.** This channel no longer delivers `head_change`, `ci_failure`, `merge_conflict` or `state_change`; `serve.sessionPrWatch` does, from the daemon's PR refresh. The daemon's latency, its CI predicate (cancelled and stale checks do not count as failing, and per-check reruns collapse to the latest decisive or active run), its self-push suppression per recipient and its per-workspace trust rules are documented in the [master design](../../../design/2026-11-04-daemon-pr-state-transitions.md) and the [settings reference](../../configuration/settings.md). The channel's own watch is now the comment watch only.
 
 ## Starting the Channel
 

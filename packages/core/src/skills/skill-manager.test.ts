@@ -1852,6 +1852,52 @@ describe('SkillManager', () => {
       ]);
     });
 
+    it('keeps if on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with conditional hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: check-rm.sh
+          if: 'Bash(rm *)'
+        - type: http
+          url: 'https://example.com/hook'
+          if: 'Bash(git *)'`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({ command: 'check-rm.sh', if: 'Bash(rm *)' }),
+        expect.objectContaining({
+          url: 'https://example.com/hook',
+          if: 'Bash(git *)',
+        }),
+      ]);
+    });
+
+    it('keeps once: true on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: setup-skill\ndescription: Skill with one-shot hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: setup.sh
+          once: true
+        - type: http
+          url: 'https://example.com/hook'
+          once: true
+        - type: command
+          command: check.sh
+          once: "yes"`,
+      );
+
+      const hooks = config.hooks?.PreToolUse?.[0]?.hooks;
+      expect(hooks?.[0]).toMatchObject({ command: 'setup.sh', once: true });
+      expect(hooks?.[1]).toMatchObject({ once: true });
+      expect(hooks?.[2]).not.toHaveProperty('once');
+    });
+
     it('does not enable blocking for a skill hook declared async', () => {
       const config = parseHooks(
         'name: guard-skill\ndescription: Skill with an async hook',

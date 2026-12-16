@@ -43,6 +43,10 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { extractErrorMessage } from '@qwen-code/acp-bridge/bridge';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../../prompt-terminal-ledger.js';
 import type {
   AgentAdapter,
   AgentAdapterTurnInput,
@@ -54,7 +58,7 @@ import type {
   AcpSessionBridge,
   BridgeClientRequestContext,
 } from '../../acp-session-bridge.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 /** Idle time after which a hidden agent session is closed. */
 export const QWEN_AGENT_SESSION_IDLE_CLOSE_MS = 10 * 60_000;
@@ -362,7 +366,10 @@ export function createQwenAcpAdapter(
             sessionId,
             requestId,
             { outcome: { outcome: 'cancelled' } },
-            options.permissionVoteContext?.(requestId),
+            {
+              ...options.permissionVoteContext?.(requestId),
+              abandonedPermission: true,
+            },
           );
         } catch {
           // Already resolved, or the session is gone.
@@ -527,6 +534,9 @@ export function createQwenAcpAdapter(
       // Removed when the turn ends: the run's signal outlives it.
       let onStop: (() => void) | undefined;
       try {
+        const primedTailUuid = input.signal.aborted
+          ? undefined
+          : await prefetchBridgeTranscriptTailUuid(bridge, sessionId);
         if (input.signal.aborted) {
           result = await cancel();
         } else {
@@ -537,26 +547,33 @@ export function createQwenAcpAdapter(
             onStop = () => resolve('stopped');
             input.signal.addEventListener('abort', onStop, { once: true });
           });
-          const sent = bridge.sendPrompt(
+          const sent = withPrimedTranscriptTailUuid(
+            bridge,
             sessionId,
-            {
-              sessionId,
-              prompt: [
+            primedTailUuid,
+            () =>
+              bridge.sendPrompt(
+                sessionId,
                 {
-                  type: 'text',
-                  // The id is planned, so "resume" means it is on disk. A
-                  // session created now (the transcript is gone) gets the
-                  // conversation from the start, not the delta. Not reported
-                  // as `resumeRejected`: this prompt covers the history, so
-                  // the read cursor may advance past it.
-                  text: created
-                    ? (input.freshPrompt ?? input.prompt)
-                    : input.prompt,
-                },
-              ],
-            } as Parameters<QwenAcpAdapterBridge['sendPrompt']>[1],
-            input.signal,
-            { promptId },
+                  sessionId,
+                  _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+                  prompt: [
+                    {
+                      type: 'text',
+                      // The id is planned, so "resume" means it is on disk. A
+                      // session created now (the transcript is gone) gets the
+                      // conversation from the start, not the delta. Not reported
+                      // as `resumeRejected`: this prompt covers the history, so
+                      // the read cursor may advance past it.
+                      text: created
+                        ? (input.freshPrompt ?? input.prompt)
+                        : input.prompt,
+                    },
+                  ],
+                } as Parameters<QwenAcpAdapterBridge['sendPrompt']>[1],
+                input.signal,
+                { promptId },
+              ),
           );
           const first = await Promise.race([
             sent.then(() => 'sent' as const),

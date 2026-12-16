@@ -16,7 +16,7 @@ import type { CommandContext } from './commands/types.js';
 import { createMockCommandContext } from '../test-utils/mockCommandContext.js';
 import type * as child_process from 'node:child_process';
 import os from 'node:os';
-import { IdeClient } from '@qwen-code/qwen-code-core';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
 import * as versionUtils from '../utils/version.js';
 
 // `getNpmVersion` / `getGitVersion` use `execFile` callback-style. Mock
@@ -77,16 +77,11 @@ vi.mock('../utils/version.js', () => ({
   getCliVersion: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    IdeClient: {
-      getInstance: vi.fn(),
-    },
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/ide/ide-client.js', () => ({
+  IdeClient: {
+    getInstance: vi.fn(),
+  },
+}));
 
 const { mockGetTuiRendererOfRecord } = vi.hoisted(() => ({
   mockGetTuiRendererOfRecord: vi.fn(
@@ -333,7 +328,9 @@ describe('systemInfo', () => {
       } as unknown as IdeClient);
       setExecFileStdout('10.0.0');
 
-      const { AuthType } = await import('@qwen-code/qwen-code-core');
+      const { AuthType } = await import(
+        '@qwen-code/qwen-code-core/utils/auth-type.js'
+      );
       // Update the mock context to use OpenAI auth
       mockContext.services.settings.merged.security!.auth!.selectedType =
         AuthType.USE_OPENAI;
@@ -375,7 +372,9 @@ describe('systemInfo', () => {
       } as unknown as IdeClient);
       setExecFileStdout('10.0.0');
 
-      const { AuthType } = await import('@qwen-code/qwen-code-core');
+      const { AuthType } = await import(
+        '@qwen-code/qwen-code-core/utils/auth-type.js'
+      );
       vi.mocked(mockContext.services.config!.getAuthType).mockReturnValue(
         AuthType.USE_OPENAI_RESPONSES,
       );

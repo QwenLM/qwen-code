@@ -80,16 +80,16 @@ vi.mock('node:child_process', () => ({
   execFile: vi.fn(),
 }));
 
-// Swap only the logger factory; every other core export is passed through, so
-// the module graph under test keeps resolving exactly as it does in CI.
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => mockDebugLogger,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return { ...actual, createDebugLogger: () => mockDebugLogger };
+  },
+);
 
 // We intentionally do NOT mock node:fs root to avoid breaking indirect
 // dependencies (e.g. debugLogger, symlink) that import from 'node:fs'.

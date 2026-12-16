@@ -40,6 +40,10 @@ import {
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import { parseMaxTurns } from '../subagents/agent-frontmatter-schema.js';
 import { parseManagedMcpRecipe } from './managed-mcp-recipe.js';
+import {
+  parseSkillStates,
+  resolveSkillDefaultEnabled,
+} from './skill-states.js';
 
 export const MANAGED_PACKAGE_COMPILER_VERSION = 1;
 export const MANAGED_PACKAGE_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024;
@@ -309,7 +313,12 @@ async function rawConfig(
       ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
       'gemini-extension.json',
     );
-    return { ...raw, ...convertGeminiToQwenConfig(root) };
+    const converted: Record<string, unknown> = {
+      ...raw,
+      ...convertGeminiToQwenConfig(root),
+    };
+    delete converted['skillStates'];
+    return converted;
   }
   const pluginFile = files.includes('.claude-plugin/plugin.json')
     ? '.claude-plugin/plugin.json'
@@ -354,7 +363,13 @@ async function rawConfig(
       ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
       'plugin.json',
     );
-    return { ...raw, name: raw['name'], version: raw['version'] ?? '1.0.0' };
+    const converted: Record<string, unknown> = {
+      ...raw,
+      name: raw['name'],
+      version: raw['version'] ?? '1.0.0',
+    };
+    delete converted['skillStates'];
+    return converted;
   }
   throw new ManagedPackageCompatibilityError(['extension manifest missing']);
 }
@@ -380,6 +395,39 @@ function selectedFiles(
   return files.filter((file) =>
     roots.some((root) => file === root || file.startsWith(`${root}/`)),
   );
+}
+
+function selectedSkillFiles(
+  files: readonly string[],
+  roots: readonly string[],
+): string[] {
+  const fileSet = new Set(files);
+  const selected = new Set<string>();
+  for (const root of roots) {
+    if (fileSet.has(root)) {
+      if (root.endsWith('/SKILL.md')) selected.add(root);
+      continue;
+    }
+    // A root with its own SKILL.md is one Skill directory, so the manifests
+    // below it are passive assets; only a root without one is a container of
+    // direct child Skills. Both shapes look the same on disk, so the root
+    // manifest deliberately wins over direct children.
+    const direct = `${root}/SKILL.md`;
+    if (fileSet.has(direct)) {
+      selected.add(direct);
+      continue;
+    }
+    const prefix = `${root}/`;
+    for (const file of files) {
+      if (!file.startsWith(prefix) || !file.endsWith('/SKILL.md')) continue;
+      const relative = file.slice(prefix.length);
+      const slash = relative.indexOf('/');
+      if (slash > 0 && relative.slice(slash) === '/SKILL.md') {
+        selected.add(file);
+      }
+    }
+  }
+  return files.filter((file) => selected.has(file));
 }
 
 function strings(value: unknown, field: string): string[] | undefined {
@@ -450,6 +498,16 @@ export async function compileManagedExtensionPackage(
   const name = text(config['name'], 'name', 128);
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name))
     throw new ManagedPackageCompatibilityError(['name: invalid identity']);
+  let skillStates: Record<string, boolean> | undefined;
+  if (config['skillStates'] !== undefined) {
+    try {
+      skillStates = parseSkillStates(config['skillStates']);
+    } catch (error) {
+      throw new ManagedPackageCompatibilityError([
+        `skillStates: ${error instanceof Error ? error.message : 'invalid'}`,
+      ]);
+    }
+  }
   const contributions: ManagedPackageContributions = {
     skills: [],
     commands: [],
@@ -459,10 +517,11 @@ export async function compileManagedExtensionPackage(
     hooks: {},
     settings: [],
   };
-  for (const file of selectedFiles(
+  const discoveredSkillNames = new Set<string>();
+  for (const file of selectedSkillFiles(
     files,
     resourceRoots(config, 'skills', 'skills'),
-  ).filter((file) => file.endsWith('/SKILL.md'))) {
+  )) {
     const content = await readText(root, file);
     let skill: ReturnType<typeof parseManagedSkillContent>;
     try {
@@ -474,8 +533,15 @@ export async function compileManagedExtensionPackage(
         ]);
       throw error;
     }
+    const qualifiedName = qualifySkillName(name, skill.name);
+    if (discoveredSkillNames.has(qualifiedName))
+      throw new ManagedPackageCompatibilityError([
+        'duplicate component identity',
+      ]);
+    discoveredSkillNames.add(qualifiedName);
+    if (!resolveSkillDefaultEnabled(skillStates, skill.name)) continue;
     contributions.skills.push({
-      name: qualifySkillName(name, skill.name),
+      name: qualifiedName,
       description: skill.description,
       body: skill.body,
       assetDirectory: path.posix.dirname(file),
@@ -701,13 +767,18 @@ export async function compileManagedExtensionPackage(
     };
     contributions.mcpServers = Object.fromEntries(
       Object.entries(contributions.mcpServers).map(([name, recipe]) => {
-        const { description, ...transport } = object(recipe, 'mcpServer');
+        const { description, includeTools, ...transport } = object(
+          recipe,
+          'mcpServer',
+        );
         const hydrated = hydrate(transport) as Record<string, unknown>;
         return [
           name,
-          parseManagedMcpRecipe(
-            description !== undefined ? { ...hydrated, description } : hydrated,
-          ),
+          parseManagedMcpRecipe({
+            ...hydrated,
+            ...(description === undefined ? {} : { description }),
+            ...(includeTools === undefined ? {} : { includeTools }),
+          }),
         ];
       }),
     );
@@ -727,7 +798,7 @@ export async function compileManagedExtensionPackage(
       ]);
   }
   if (
-    contributions.skills.length > 256 ||
+    discoveredSkillNames.size > 256 ||
     contributions.agents.length > 64 ||
     Object.keys(contributions.mcpServers).length > 16 ||
     contributions.settings.length > 128
@@ -736,7 +807,7 @@ export async function compileManagedExtensionPackage(
       'component catalog limit exceeded',
     ]);
   const components: ManagedPackageComponent[] = [];
-  if (contributions.skills.length) components.push('skills');
+  if (discoveredSkillNames.size > 0) components.push('skills');
   if (contributions.commands.length) components.push('commands');
   if (contributions.agents.length) components.push('agents');
   if (contributions.context.length) components.push('context');
