@@ -112,6 +112,7 @@ import {
   SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from '../../settings';
+import { FontSizeSettingsControl } from '../../typography/FontSizeSettingsControl';
 import {
   collectPendingRestartLabels,
   formatDefaultSettingValue,
@@ -356,6 +357,7 @@ interface CategoryGroup {
 const LOCAL_SETTING_IDS = {
   careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
+  fontSize: 'builtin:font-size',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
   readAloud: 'builtin:read-aloud',
@@ -758,6 +760,7 @@ export function SettingsMessage({
       const localItems: LocalSettingItem[] = [
         { type: 'local', localKey: 'careMode' },
         { type: 'local', localKey: 'chatWidth' },
+        { type: 'local', localKey: 'fontSize' },
       ];
       if (hasArrowKeyHistory) {
         localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
@@ -1736,6 +1739,14 @@ export function SettingsMessage({
               </div>
             }
           />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'fontSize') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <FontSizeSettingsControl />
         </div>
       );
     }

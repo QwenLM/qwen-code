@@ -369,20 +369,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // table-value-format module) measures 2,153,787 injected JS bytes on Node
 // 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
 // with the same 713 / 1,713 margins so the hard ceiling clears.
-// Both rows above are kept: they are the two sides this merge reconciles, each
-// measured on its own tree. The pin below is DERIVED, not measured — the
-// document entry consumes web-shell's built transcript entry, so measuring the
-// merged tree needs a full workspace build. It sums the two lane measurements
-// that exist (main's 2,153,787 row, landed at f95374517c3, plus this branch's
-// measured +1,750) and the 1,434 source bytes main added between f95374517c3
-// and c9f119baa73 to the two catalogs the document entry inlines (i18n.tsx
-// +719, i18n-zh-cn.ts +715). The zh-TW, RU and interactive-Arabic growth in
-// that range stays behind the transcript stubs; main's remaining drift there is
-// interactive-shell UI behind the shell root FORBIDDEN_DOCUMENT_INPUTS blocks,
-// so it is not priced either, and the usual 1,713-byte margin absorbs whatever
-// residue that assumption leaves. The Build lane prints the real renderer size:
-// re-track this pin to that number if the two differ.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_156_971;
+// Merging main db93ab93a7a0 on top of the cancel-reason branch: the pinned
+// merge tree over base 5091f3fd2d measures 2,155,837 injected JS bytes on CI
+// Node 22.23.4 x64 (component CSS 1,981,697, unchanged from that base row),
+// +2,198 over main's own 2,153,639 there — six new turn.stopped* keys in the
+// three catalogs the document entry inlines (EN, ZH-CN and AR; zh-TW and RU
+// are transcript-stubbed) plus the transcript-reachable promptCancellation
+// normalizer. Main has since measured 2,153,709 at b587564a74 (+70, and
+// db93ab93a7a0 touches only packages/core, which the transcript entry does
+// not import), so this merged tree projects to 2,155,907, inside the
+// re-tracked ceiling. Re-track with the same 713 / 1,713 margins.
+// Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
+// validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_587;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
-import { readSettingsSnapshot } from '../../config/settings.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {

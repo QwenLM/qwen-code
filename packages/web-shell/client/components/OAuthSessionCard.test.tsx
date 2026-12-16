@@ -1,11 +1,41 @@
 /**
  * @vitest-environment jsdom
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
 import { OAuthSessionCard } from './OAuthSessionCard';
+import {
+  OAUTH_SESSION_MESSAGES_AR,
+  OAUTH_SESSION_MESSAGES_EN,
+  OAUTH_SESSION_MESSAGES_RU,
+  OAUTH_SESSION_MESSAGES_ZH,
+  OAUTH_SESSION_MESSAGES_ZH_TW,
+} from './oauth-session-messages';
+import * as oauthSessionStub from './oauth-session-messages.transcript-stub';
+
+const CONFIG_PATH = resolve(import.meta.dirname, '../../vite.lib.config.ts');
+const OAUTH_MESSAGES_MODULE = './client/components/oauth-session-messages.ts';
+const OAUTH_MESSAGES_STUB =
+  './client/components/oauth-session-messages.transcript-stub.ts';
+
+function transcriptStubPairs(): string[][] {
+  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
+  if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
+  const end = source.indexOf('\n);', start);
+  if (end < 0) throw new Error('TRANSCRIPT_STUBS map is not closed');
+  const pairs: string[][] = [];
+  for (const match of source
+    .slice(start, end)
+    .matchAll(/\[\s*'([^']+)',\s*'([^']+)',\s*\]/g)) {
+    pairs.push([match[1]!, match[2]!]);
+  }
+  return pairs;
+}
 
 const workspaceState = {
   baseUrl: 'http://localhost:4170',
@@ -64,6 +94,13 @@ describe('OAuthSessionCard', () => {
     vi.restoreAllMocks();
   });
 
+  it('registers the transcript stub pair in vite.lib.config.ts as its own entry', () => {
+    const pairs = transcriptStubPairs();
+    expect(pairs.filter(([from]) => from === OAUTH_MESSAGES_MODULE)).toEqual([
+      [OAUTH_MESSAGES_MODULE, OAUTH_MESSAGES_STUB],
+    ]);
+  });
+
   it('pins all oauthSession i18n keys across every supported locale with non-English translations', () => {
     const en = getTranslator('en');
     for (const key of OAUTH_SESSION_KEYS) {
@@ -80,6 +117,22 @@ describe('OAuthSessionCard', () => {
         expect(val).not.toBe(en(key));
       }
     }
+    for (const messages of [
+      OAUTH_SESSION_MESSAGES_EN,
+      OAUTH_SESSION_MESSAGES_ZH,
+      OAUTH_SESSION_MESSAGES_ZH_TW,
+      OAUTH_SESSION_MESSAGES_RU,
+      OAUTH_SESSION_MESSAGES_AR,
+    ]) {
+      expect(Object.keys(messages).sort()).toEqual(
+        [...OAUTH_SESSION_KEYS].sort(),
+      );
+    }
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_EN).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_ZH).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_ZH_TW).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_RU).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_AR).toEqual({});
   });
 
   it('renders nothing when the daemon returns 404 or enabled:false for OAuth sessions', async () => {
