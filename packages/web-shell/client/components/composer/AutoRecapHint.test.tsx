@@ -51,3 +51,20 @@ it('deduplicates only a complete normalized match', () => {
   expect(hint).toContain('Done. Check café');
   expect(hint).toContain('下一步见回复下方');
 });
+
+it('keeps the recap when only a longer suggestion starts with it', () => {
+  const inline = render('Run tests', 'Run tests now');
+  expect(inline).toContain('回顾: Run tests');
+  expect(inline).toContain('下一步见输入框');
+
+  const list = render('Run tests', null, ['Run tests now']);
+  expect(list).toContain('回顾: Run tests');
+  expect(list).toContain('下一步见回复下方');
+});
+
+it('deduplicates a matching suggestion outside the first list position', () => {
+  const hint = render('Review changes', null, ['Run tests', 'Review changes']);
+  expect(hint).not.toContain('回顾: Review changes');
+  expect(hint).not.toContain('Review changes');
+  expect(hint).toContain('下一步见回复下方');
+});

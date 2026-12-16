@@ -263,12 +263,14 @@ function buildWorkspaceProvidersStatus(
               skipLoadEnvironment: true,
               skipWorkspaceSettings: options.workspaceTrusted === false,
               workspaceTrusted: options.workspaceTrusted,
+              preserveInvalidWorkspaceSettings: true,
             }
           : {
               consumeCorruptionEnvVars: true,
               skipLoadEnvironment: options.workspaceTrusted === false,
               skipWorkspaceSettings: options.workspaceTrusted === false,
               workspaceTrusted: options.workspaceTrusted,
+              preserveInvalidWorkspaceSettings: true,
             },
       );
     const settings = loaded.merged;

@@ -987,6 +987,7 @@ export function RecentSessions({
         .filter((row) => row.node !== null)
     : [];
   const rows = renderableRows.slice(0, visibleCount);
+  const showEmpty = expanded && !loading && !failed && entries.length === 0;
   const visibleKeys = JSON.stringify(rows.map((row) => row.key));
   useEffect(() => {
     onVisibleRowsChange?.(visibleKeys);
@@ -1003,6 +1004,7 @@ export function RecentSessions({
           className={styles.projectsHeaderToggle}
           type="button"
           aria-expanded={expanded}
+          aria-description={showEmpty ? t('sidebar.noSessions') : undefined}
           onClick={() =>
             setExpanded((value) => {
               writeWorkspaceExpanded('recent-sessions', !value);
@@ -1011,6 +1013,11 @@ export function RecentSessions({
           }
         >
           <span>{t('sidebar.recentSessions')}</span>
+          {showEmpty && (
+            <span className={styles.projectsHeaderCount} aria-hidden="true">
+              0
+            </span>
+          )}
           {expanded ? (
             <ChevronDownIcon size={14} />
           ) : (
@@ -1051,11 +1058,6 @@ export function RecentSessions({
               role="status"
             >
               {t('common.loading')}
-            </div>
-          )}
-          {!loading && !failed && entries.length === 0 && (
-            <div className="px-3 py-1 text-xs text-muted-foreground">
-              {t('sidebar.noSessions')}
             </div>
           )}
           {rows.map((row) => (

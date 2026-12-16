@@ -69,7 +69,7 @@ describe('App automatic recap', () => {
     },
   );
 
-  it('hides the inline cue while typing a draft and restores it when cleared', async () => {
+  it('dismisses the inline cue when typing a draft', async () => {
     mockFollowup.inline = 'Run tests';
     const { recap, container } = await triggerAutoRecap();
     await act(async () => {
@@ -79,11 +79,10 @@ describe('App automatic recap', () => {
     expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
 
     act(() => testState.latestChatEditorProps?.onInputTextChange?.('draft'));
-    expect(getAutoRecap(container)?.textContent).toContain('Run tests');
-    expect(getAutoRecap(container)?.textContent).not.toContain('Next step');
+    expect(getAutoRecap(container)).toBeNull();
 
     act(() => testState.latestChatEditorProps?.onInputTextChange?.(''));
-    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+    expect(getAutoRecap(container)).toBeNull();
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
   });
 
@@ -592,7 +591,6 @@ describe('App automatic recap', () => {
     });
     expect(getAutoRecap(container)?.textContent).toContain('First away recap');
 
-    testState.blocks = Array.from({ length: 8 }, () => ({}));
     returnFromAway();
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
     await act(async () => {
