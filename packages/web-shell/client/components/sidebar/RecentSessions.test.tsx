@@ -295,6 +295,36 @@ describe('recent sessions', () => {
     expect(buttons()[0].textContent).toBe('next-chat');
   });
 
+  it('shows zero in the expanded heading only after an empty load succeeds', async () => {
+    const pending = Promise.withResolvers<never>();
+    listStandaloneSessionsPage.mockReturnValueOnce(pending.promise);
+    await render();
+    const toggle = container.querySelector('button')!;
+    expect(container.textContent).toContain('common.loading');
+    expect(toggle.textContent).not.toContain('0');
+
+    await act(async () => pending.reject(new Error('unavailable')));
+    expect(container.textContent).toContain('sidebar.loadFailed');
+    expect(toggle.textContent).not.toContain('0');
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'sidebar.loadFailed',
+      )!,
+    );
+    expect(toggle.textContent).toContain('0');
+    expect(toggle.getAttribute('aria-description')).toBe('sidebar.noSessions');
+    expect(container.textContent).not.toContain('sidebar.noSessions');
+    await click(toggle);
+    expect(toggle.textContent).not.toContain('0');
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('chat', '2026-10-20', { sourceType: 'standalone' })],
+    });
+    await click(toggle);
+    expect(buttons()[0].textContent).toBe('chat');
+    expect(toggle.textContent).not.toContain('0');
+    expect(toggle.hasAttribute('aria-description')).toBe(false);
+  });
+
   it('persists an expanded-to-collapsed-to-expanded round trip across remounts', async () => {
     const key = 'qwen.web-shell.sidebar.workspace-expanded:recent-sessions';
     window.localStorage.setItem(key, 'true');

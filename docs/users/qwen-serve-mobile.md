@@ -2,87 +2,116 @@
 
 [English](./qwen-serve-mobile.md) | [简体中文](./qwen-serve-mobile.zh-CN.md)
 
-Your computer runs the tools and keeps the project files. Use the Web Shell on your phone to send a task, check progress, or approve a change. You only need a browser on the phone.
+Start Qwen Code on your computer and continue on your phone. Send tasks, check progress and approve changes in the browser. Your computer runs the tools and keeps the project files.
 
-- **Try it on a private Wi-Fi network:** scan the terminal QR code below.
-- **Use it regularly:** [set up HTTPS](#set-up-https), then [add Qwen Code to your home screen](#add-qwen-code-to-your-home-screen). If the phone already opens the HTTPS address without a warning, skip certificate setup.
+## Before you start
 
-## Connect over Wi-Fi
+1. Connect both devices to the same trusted private Wi-Fi network.
+2. [Set up Qwen Code](./quickstart.md) on the computer. Run `qwen` in your project, check that a model replies, then exit the interactive session. Pairing does not configure a model.
+3. Choose **one** option below. If your phone already opens the Web Shell over HTTPS without a warning, [add it to your home screen](#add-qwen-code-to-your-home-screen).
 
-First, [set up Qwen Code](./quickstart.md) on the computer. Run `qwen` in your project and check that a model replies. Exit the interactive session. A pairing code connects your browser to the daemon. It does not configure a model.
+| On Wi-Fi       | [Try HTTP](#try-http) | [Set up HTTPS](#set-up-https) |
+| -------------- | --------------------- | ----------------------------- |
+| QR pairing     | Yes                   | Yes                           |
+| Encryption     | No                    | Yes                           |
+| Microphone     | Blocked               | With permission               |
+| Service worker | Blocked               | Supported                     |
+| Certificate    | None                  | Trusted by phone              |
 
-> The quick test uses unencrypted HTTP. Only use it on a private network you trust. Anyone with the pairing link or QR code can act on your computer, including running commands. Keep both out of shared logs and screenshots. Do not forward the port to the internet.
+> Keep the QR code and pairing link private. Anyone who has them can run commands on your computer. Do not share screenshots or logs containing them. Do not forward the port to the internet.
 
-1. Connect both devices to the same Wi-Fi network. In the project directory on the computer, run:
+## Try HTTP
 
-   ```sh
-   qwen serve --local-control
-   ```
+HTTP sends the token and your data without encryption. For a brief test on a trusted network, run this in the project directory:
 
-2. Leave the terminal open. Scan the **Local Control** QR code with the phone camera. Open the link in Safari or Chrome. Use the address and port shown, not `localhost` (the phone itself).
-3. Check the project name below the input. Send **Reply with OK. Do not use tools.** When you see the reply, the connection and model both work.
+```sh
+qwen serve --local-control
+```
 
-![Web Shell in a simulated phone viewport, with the test message ready to send and demo selected as the project](../assets/qwen-serve-mobile/phone.png)
+If asked to choose a network, run `qwen serve --local-control --local-control-address 192.168.1.42` with your computer's Wi-Fi IPv4 address. Do not add `--hostname 0.0.0.0`. Local Control opens its own listener.
 
-If Qwen asks you to choose a network, use the computer's Wi-Fi IPv4 address. For example, run `qwen serve --local-control --local-control-address 192.168.1.42`. Replace the example IP throughout this guide. Do not add `--hostname 0.0.0.0`. Local Control opens its own listener.
+[Scan and check the connection](#scan-and-check-the-connection). For regular use, switch to HTTPS.
 
 ## Set up HTTPS
 
-The Web Shell includes a progressive web app (PWA). You do not need a separate server. Plain HTTP on a LAN address prevents the service worker from running and can block microphone access.
+You can start here without running HTTP first. The Web Shell includes a progressive web app (PWA). You do not need a separate server.
 
 ### Create a certificate on the computer
 
-Find the computer's IPv4 address in the connected network's details on macOS, with `ipconfig` on Windows, or with `ip -4 addr` on Linux. Use the Wi-Fi address, not a VPN address. If possible, reserve that address in your router.
+Find your Wi-Fi IPv4 address in network details on macOS, with `ipconfig` on Windows or with `ip -4 addr` on Linux. Avoid VPN addresses. If possible, reserve the address in your router.
 
-Install [mkcert](https://github.com/FiloSottile/mkcert#installation) for your OS. On macOS with Homebrew, run `brew install mkcert`. In a new terminal, run these commands in Bash, Zsh, or PowerShell. Replace `192.168.1.42` first. Keep the keys outside your project.
+[Install mkcert](https://github.com/FiloSottile/mkcert#installation). On macOS with Homebrew, run `brew install mkcert`. Open a terminal in your project. Set `LAN_IP` to your address using **one** of these commands:
+
+- Bash or Zsh: `LAN_IP=192.168.1.42`
+- PowerShell: `$LAN_IP = '192.168.1.42'`
+
+Use the same terminal for the rest of setup. Keep the keys outside your project.
 
 ```sh
 mkdir "$HOME/qwen-mobile"
 mkcert -install
-mkcert -cert-file "$HOME/qwen-mobile/serve.pem" -key-file "$HOME/qwen-mobile/serve-key.pem" localhost 127.0.0.1 192.168.1.42
+mkcert -cert-file "$HOME/qwen-mobile/serve.pem" -key-file "$HOME/qwen-mobile/serve-key.pem" localhost 127.0.0.1 "$LAN_IP"
 mkcert -CAROOT
 ```
 
-`mkcert -install` adds a local certificate authority (CA) to your computer. It may ask for administrator approval. The last command prints the CA directory.
+`mkcert -install` requests trust for a local certificate authority (CA) on the computer. It may require administrator approval. The last command prints the CA directory.
 
 ### Trust the certificate on the phone
 
-Trusting the CA on the computer does not make the phone trust it. A trusted CA can issue certificates for other sites too. Only install a CA you control. Transfer **only `rootCA.pem`** from the CA directory over a trusted channel such as a USB cable or AirDrop. Never share `rootCA-key.pem` or `serve-key.pem`.
+The phone needs its own trust setting. A trusted CA can issue certificates for other sites too. Only install a CA you control. Transfer **only `rootCA.pem`** from the CA directory over a trusted channel such as a USB cable or AirDrop. Never share `rootCA-key.pem` or `serve-key.pem`.
 
 - **iPhone or iPad:** Open the certificate and allow the profile download. In **Settings → General → VPN & Device Management**, select the downloaded profile and install it. Then go to **Settings → General → About → Certificate Trust Settings**. Enable full trust for that root certificate.
 - **Android:** In Settings, search for **Install a certificate**. Choose **CA certificate**, confirm your identity, and select the file. If the file picker hides `.pem` files, rename a copy to `rootCA.crt`. Menu names vary by device.
 
 If your organization blocks CA installation, ask your administrator for a trusted HTTPS endpoint. Do not bypass certificate warnings.
 
-### Restart and verify
+### Start HTTPS
 
-Wait for active tasks to finish. Press `Ctrl+C` in the quick-test terminal to stop that daemon. In the project directory, run:
+If you ran the HTTP test, wait for tasks to finish and press `Ctrl+C` in that test terminal. In the terminal where you set `LAN_IP`, run:
 
 ```sh
-qwen serve --local-control --local-control-address 192.168.1.42 --tls-cert "$HOME/qwen-mobile/serve.pem" --tls-key "$HOME/qwen-mobile/serve-key.pem"
+qwen serve --local-control --local-control-address "$LAN_IP" --tls-cert "$HOME/qwen-mobile/serve.pem" --tls-key "$HOME/qwen-mobile/serve-key.pem"
 ```
 
-Scan the **new** QR code. Confirm that the address starts with `https://` and opens without a certificate warning. Send the test message again before installing the app.
+## Scan and check the connection
+
+1. Keep the terminal open. Scan its current **Local Control** QR code with the phone camera. Open the link in Safari or Chrome. Use the displayed address and port, not `localhost` (the phone itself).
+2. **For HTTPS**, check that the address starts with `https://` and the browser shows no certificate warning.
+3. **Check the connection:** Verify the selected project in the message box.
+4. **Check the model:** Send **Reply with OK. Do not use tools.** Look for the reply below your message.
+
+![Test model replying OK in a simulated phone viewport](../assets/qwen-serve-mobile/phone.png)
 
 ## Add Qwen Code to your home screen
 
-- **iPhone or iPad:** Open the HTTPS page in Safari. Tap **Share → Add to Home Screen**. If shown, turn on **Open as Web App**. Tap **Add**.
-- **Android:** Open the HTTPS page in Chrome. Tap **⋮ → Add to Home screen → Install** or **Install app**, depending on the version.
+Use the trusted HTTPS page. If you tried HTTP, [set up HTTPS](#set-up-https) first.
 
-Open **Qwen Code** from the home screen. The app starts at the server root (`/`), not at the session or pairing link. If it asks for a token, enter the Local Control token from the current terminal pairing link (the value after `#token=`). Do not use your model API key. Select your session from the sidebar.
+- **iPhone or iPad:** In Safari, tap **Share → Add to Home Screen**. If shown, turn on **Open as Web App**. Tap **Add**.
+- **Android:** In Chrome, tap **⋮ → Add to Home screen → Install** or **Install app**, depending on the version.
 
-The app caches static assets, not conversations for offline use. The computer must stay awake and reachable. Installing the app does not make a Wi-Fi address reachable over cellular data.
+Open **Qwen Code** from the home screen. The app starts at `/`, not at the pairing link. If prompted for a Local Control token, enter the value after `#token=` in the current terminal link. Do not enter your model API key.
+
+**Check the app:** Open a session from the sidebar. If you sent the test message, look for the reply. Otherwise, send a message now and check that you get a reply.
 
 ## Continue work and disconnect
 
-- Open the menu and select a session, or choose **New session** and check the workspace before sending a task. Expand a tool entry to inspect its output or diff. Review the command and target files before approving. Another connected client can answer the same request first.
-- Closing the phone page does not stop the daemon. Reopen the session to check progress or pending approvals. To run after a reboot, see [local launch templates](./qwen-serve-deploy-local.md). They do not enable phone access by default. Protect service logs because the pairing link contains a token.
-- To revoke this pairing without stopping the daemon, open the computer's local Web Shell and choose **Settings → Local Control → Disconnect phone access**. This disconnects all clients using that listener. Removing the home screen icon does not revoke access. If you retire the CA, remove its profile or certificate from the phone too.
+Select a session or choose **New session** and check the workspace. Expand the tool summary to see what ran. If asked for approval, check the command and target files first. Another connected client can answer first.
+
+![Expanded WriteFile entry in a simulated phone viewport with a local test model](../assets/qwen-serve-mobile/task.png)
+
+To revoke access without stopping the daemon, open the computer's local Web Shell. Go to **Settings → Daemon → Local Control → Disconnect phone access**. Check that the card shows **Off**.
+
+![Local Control card in the desktop Web Shell with access off](../assets/qwen-serve-mobile/control.png)
+
+This disconnects all clients using that listener. Deleting the icon does not revoke access. If you retire the CA, remove its profile or certificate from the phone too.
 
 ## Troubleshooting
 
-- **The QR link times out:** Check the current port, computer sleep state, firewall, and whether guest Wi-Fi isolates devices. Do not disable the firewall.
-- **The certificate warning returns:** Check full trust on the phone. If the computer's IP changed, issue a new server certificate for that IP, restart, scan again, and replace the old home screen icon.
+- **What if I lock my phone?** Locking the phone or closing the page does not stop the daemon. Tasks can continue while the computer stays awake. Reopen the session to check for pending approvals.
+- **Can I turn off the computer?** No. The app caches static assets but cannot run tasks offline. For startup after reboot, see [local launch templates](./qwen-serve-deploy-local.md). They do not enable phone access by default. Protect logs that contain pairing links.
+- **Can I switch to cellular data?** Not with this setup alone. Your phone needs a network route to the computer.
+- **The QR link times out:** Check the current port, computer sleep state, firewall rules and guest Wi-Fi isolation. Do not disable the firewall.
+- **The certificate warning returns:** Check phone trust. If the IP changed, set `LAN_IP` again, repeat the `mkcert -cert-file` command, restart HTTPS, scan again and replace the old icon.
 - **No install action:** Open the trusted HTTPS page in the full browser, not a scanner preview. The browser decides whether to offer installation. A shortcut alone does not prove the service worker is active.
 - **The app asks for a token after restart:** Use the latest pairing link. If the address changed, reinstall from the new address.
-- **Chat works but voice does not:** Check HTTPS and microphone permission. For a different listener or a proxy, check the [browser origin requirements](./qwen-serve.md#remote-web-shell-and-phone-access).
+- **Chat works but voice does not:** Check HTTPS and microphone permission. For another listener or proxy, check the [browser origin requirements](./qwen-serve.md#remote-web-shell-and-phone-access).

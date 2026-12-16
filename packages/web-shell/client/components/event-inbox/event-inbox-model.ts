@@ -58,7 +58,6 @@ interface PreviousCardSnapshot {
 export interface LiveCompletedRecord {
   occurredAt: number;
   durationMs?: number;
-  occurrences: number;
 }
 
 export interface EventInboxEngineState {
@@ -152,6 +151,7 @@ export function readInboxAckMap(): EventInboxAckMap {
     const result: EventInboxAckMap = {};
     for (const [key, value] of Object.entries(parsed)) {
       if (
+        key !== '__proto__' &&
         value &&
         typeof value === 'object' &&
         typeof (value as StoredAckEntry).fingerprint === 'string' &&
@@ -355,7 +355,6 @@ export function reconcileEventInbox(
         occurredAt: now,
         durationMs:
           startedAt !== undefined ? Math.max(0, now - startedAt) : undefined,
-        occurrences: (completedRecord?.occurrences ?? 0) + 1,
       };
     }
     if (completedRecord) {
@@ -446,7 +445,7 @@ export function reconcileEventInbox(
         fingerprint: `completed:${completedRecord.occurredAt}`,
         occurredAt: completedRecord.occurredAt,
         isLiveEdge: true,
-        occurrences: completedRecord.occurrences,
+        occurrences: 1,
         durationMs: completedRecord.durationMs,
         card,
         parentLabel,

@@ -144,9 +144,8 @@ import {
   mountWorkspaceQualifiedMemoryRememberRoutes,
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
-import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
+import { registerDaemonControlRoutes } from './daemon-maintenance.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
-import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -254,6 +253,8 @@ import {
   withSessionWorkflowWriteLock,
 } from './routes/workspace-settings.js';
 import { registerWorkspaceDirectoriesRoutes } from './routes/workspace-directories.js';
+import { registerWorkspaceHooksRoutes } from './routes/workspace-hooks.js';
+import { createSettingsBroadcaster } from './settings-broadcast.js';
 import { registerUserLanguageRoutes } from './routes/user-language.js';
 import {
   getActiveSseCount,
@@ -423,9 +424,12 @@ import {
 } from '../commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
 import { writeStderrLine, writeStderrLineSafe } from '../utils/stdioHelpers.js';
-import { loadSettings, SettingScope } from '../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { getModelProvidersOwnerScope } from '../config/modelProvidersScope.js';
+import { getModelProvidersOwnerScope } from '@qwen-code/settings/config/modelProvidersScope.js';
 import { registerLiveRoutes } from './routes/live.js';
 import { registerLiveSetupRoutes } from './routes/live-setup.js';
 import { LiveHostCoordinator } from './live/live-host-coordinator.js';
@@ -758,13 +762,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     import('./workspace-service/types.js').PersistUserSkillsActivationResult
   >;
   contextFilename?: string;
-  persistSetting?: (
-    workspace: string,
-    scope: import('../config/settings.js').SettingScope,
-    key: string,
-    value: unknown,
-    assertGenerationOpen?: () => void,
-  ) => Promise<void | import('../config/settings.js').LoadedSettings>;
+  persistSetting?: DaemonWorkspaceServiceDeps['persistSetting'];
   persistSettings?: (
     workspace: string,
     writes: import('./workspace-service/types.js').WorkspaceSettingsWrites,
@@ -2922,6 +2920,7 @@ export function createServeApp(
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !trusted,
       workspaceTrusted: trusted,
+      preserveInvalidWorkspaceSettings: true,
     });
     const scope =
       writeScope ?? getModelProvidersOwnerScope(settings) ?? SettingScope.User;
@@ -2974,14 +2973,12 @@ export function createServeApp(
   const cdpTunnelRegistry =
     opts.cdpTunnelOverWs === true ? new CdpTunnelRegistry() : undefined;
 
-  registerDaemonUpdateRoutes(app, {
-    currentVersion: deps.qwenCodeVersion,
-    runtimeToken: opts.token,
+  registerDaemonControlRoutes(app, {
+    hostedHarness: Boolean(hostedHarness),
+    isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
     mutate,
-  });
-
-  registerDaemonStatusRoutes(app, {
+    serveAppLifecycle,
     opts,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
@@ -3264,7 +3261,7 @@ export function createServeApp(
   });
   mountLazyRoutes(app, {
     match: (req) =>
-      /^\/workspaces\/[^/]+\/github\/(?:prs(?:\/|$)|default-branch\/?$)/i.test(
+      /^\/workspaces\/[^/]+\/github\/(?:prs(?:\/|$)|default-branch\/?$|pr-template\/?$)/i.test(
         req.path,
       ),
     register: async (r) =>
@@ -3428,17 +3425,25 @@ export function createServeApp(
       }),
   });
 
+  const hooksWriteAvailable = Boolean(
+    deps.persistSetting &&
+      deps.persistSettings &&
+      !opts.experimentalPairedEngines,
+  );
   registerWorkspaceDiagnosticStatusRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
     workspace: primaryWorkspace,
     mutate,
     sendBridgeError,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
+    hooksWriteAvailable,
   });
   registerWorkspaceQualifiedDiagnosticStatusRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
+    hooksWriteAvailable,
   });
 
   serveAppLifecycle.addAppDrain(
@@ -3577,43 +3582,12 @@ export function createServeApp(
     }
   ).workspaceRuntimeRemoval = deps.workspaceRuntimeRemoval;
 
-  const broadcastSettingsChanged = (
-    key: string,
-    value: unknown,
-    scope: string,
-    clientId: string | undefined,
-  ) => {
-    invalidateServeFeaturesCache();
-    const event = {
-      type: 'settings_changed',
-      data: { key, value, scope },
-    } as const;
-    const publish = (
-      bridge: AcpSessionBridge,
-      workspace: string,
-      originatorClientId?: string,
-    ) => {
-      try {
-        bridge.publishWorkspaceEvent({
-          ...event,
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
-      } catch (err) {
-        writeStderrLine(
-          `qwen serve: settings_changed broadcast to workspace ${workspace} failed: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    };
-
-    publish(primaryBridge, primaryBoundWorkspace, clientId);
-    if (scope !== 'user') return;
-    for (const runtime of workspaceRegistry.listAll()) {
-      if (runtime.primary) continue;
-      publish(runtime.bridge, runtime.workspaceCwd);
-    }
-  };
+  const broadcastSettingsChanged = createSettingsBroadcaster({
+    primaryBridge,
+    primaryBoundWorkspace,
+    workspaceRegistry,
+    invalidateServeFeaturesCache,
+  });
 
   if (deps.persistSetting) {
     const persist = deps.persistSetting;
@@ -3688,6 +3662,18 @@ export function createServeApp(
       persistSettings: deps.persistSettings,
       invalidateServeFeaturesCache,
     });
+    if (deps.persistSettings && !opts.experimentalPairedEngines) {
+      registerWorkspaceHooksRoutes(app, {
+        boundWorkspace: primaryBoundWorkspace,
+        isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+        primaryBridge,
+        workspaceRegistry,
+        mutate,
+        safeBody,
+        persistSettings: deps.persistSettings,
+        captureGenerationAssertion: capturePrimaryGenerationAssertion,
+      });
+    }
     // Experimental paired engines put managed sessions on a second ACP child
     // this workspace-scoped mutation cannot reach; omit the route (and the
     // capability below) rather than apply it to one engine only.

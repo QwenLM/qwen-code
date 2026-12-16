@@ -171,6 +171,8 @@ import type {
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
+  DaemonCleanupSnapshot,
+  DaemonCleanupLastRunSummary,
   DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
@@ -375,6 +377,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     );
     expect(Public.SESSION_PR_REFRESH_CAPABILITY).toBe('session_pr_refresh');
     expect(Public.SESSION_PR_ACTIONS_CAPABILITY).toBe('session_pr_actions');
+    expect(Public.SESSION_PR_MERGE_CAPABILITY).toBe('session_pr_merge');
     expect(typeof Public.isStandaloneSessionNotFoundError).toBe('function');
     expect(typeof Public.isStandaloneCreationOutcomeUnknown).toBe('function');
     expect(typeof Public.DaemonStandaloneProtocolError).toBe('function');
@@ -1229,6 +1232,15 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   expectTypeOf<DaemonDiskSpaceSnapshot['tickSampledAtMs']>().toEqualTypeOf<
     number | undefined
   >();
+});
+
+it('exports runtime.cleanup from the main SDK entry', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['cleanup']>().toEqualTypeOf<
+    DaemonCleanupSnapshot | undefined
+  >();
+  expectTypeOf<
+    NonNullable<DaemonCleanupSnapshot['lastRun']>
+  >().toEqualTypeOf<DaemonCleanupLastRunSummary>();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {

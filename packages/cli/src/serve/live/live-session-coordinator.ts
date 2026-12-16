@@ -1913,6 +1913,7 @@ export class LiveSessionCoordinator {
               locator.sessionId,
               {
                 sessionId: locator.sessionId,
+                _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
                 prompt: [{ type: 'text', text: prompt }],
               },
               signal,

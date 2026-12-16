@@ -12974,6 +12974,21 @@ Other open files:
         );
       });
 
+      it('marks only a Notification or Teammate send as a delivered notification turn', async () => {
+        retryChat({
+          stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('response'));
+        for (const [type, expected] of [
+          [SendMessageType.Notification, true],
+          [SendMessageType.Teammate, true],
+          [SendMessageType.UserQuery, false],
+        ] as const) {
+          await run([{ text: 'my prompt' }], 'session########8', { type });
+          expect(mockTurnConstructorFn.mock.calls.at(-1)?.[13]).toBe(expected);
+        }
+      });
+
       it('passes retractToolCallsOnRetry to the Turn constructor and preserves it across stop-policy continuations', async () => {
         retryChat({
           stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),

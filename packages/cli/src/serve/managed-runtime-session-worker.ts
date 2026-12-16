@@ -34,7 +34,7 @@ import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext
 import {
   isNodeOptionsEnvKey,
   processBootLoaderEnv,
-} from '../config/shared-env-keys.js';
+} from '@qwen-code/settings/config/shared-env-keys.js';
 import type {
   ManagedRuntimeWorkerBoot,
   ManagedRuntimeWorkerReady,

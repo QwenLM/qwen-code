@@ -2413,6 +2413,21 @@ export async function runNonInteractive(
                 );
               }
               if (
+                event.type === LlmEventType.ChatCompressed &&
+                event.value?.triggerReason === 'repetitive_tool_calls' &&
+                outputFormat === OutputFormat.TEXT
+              ) {
+                const orig = event.value.originalTokenCountIsEstimated
+                  ? `~${event.value.originalTokenCount}`
+                  : String(event.value.originalTokenCount);
+                const next = event.value.newTokenCountIsEstimated
+                  ? `~${event.value.newTokenCount}`
+                  : String(event.value.newTokenCount);
+                process.stderr.write(
+                  `Session was rejected for repetitive tool calls and was automatically compacted to recover (${orig} to ${next} tokens).\n`,
+                );
+              }
+              if (
                 event.type === LlmEventType.HookSystemMessage &&
                 outputFormat === OutputFormat.TEXT
               ) {
