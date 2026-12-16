@@ -163,6 +163,7 @@ describe('sub-session launcher', () => {
       sourceType: 'default',
       sourceId: 'scheduled_task_run:task-1',
     });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     expect(send.mock.calls[0][1]).toMatchObject({
       _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
     });
@@ -1300,6 +1301,7 @@ describe('sub-session launcher', () => {
       prompt: 'research <it>',
     });
     expect(fake.spawns[0]).toMatchObject({ sourceType: 'workspace_send' });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     const target = `session="${launched.sessionId}" workspace="${WS}" task-id="${launched.sessionId}"`;
     expect(fake.externalRecords).toEqual([
