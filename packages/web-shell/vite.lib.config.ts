@@ -445,6 +445,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
     [
+      './client/typography/font-scale-messages.ts',
+      './client/typography/font-scale-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/workspace-hooks-messages.ts',
       './client/components/dialogs/workspace-hooks-messages.transcript-stub.ts',
     ],
