@@ -66,6 +66,26 @@ it('keeps recent samples after a large daemon clock correction', () => {
   }
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 100 });
 });
+it('dedupes replay of an attempt evicted from the 20-sample window', () => {
+  const channelKey = 'e'.repeat(64);
+  const executionId = (i: number) => i.toString(16).padStart(36, '0');
+  for (let i = 0; i < 20; i++) {
+    recordChannelSample({
+      channelKey,
+      executionId: executionId(i),
+      at: i + 1,
+      success: i !== 0,
+    });
+  }
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 95 });
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(0),
+    at: 1000,
+    success: true,
+  });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 95 });
+});
 it('caps both dimensions and rejects raw channel metadata', () => {
   const channelKey = 'c'.repeat(64);
   for (let i = 0; i < 22; i++)

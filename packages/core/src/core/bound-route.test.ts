@@ -119,6 +119,10 @@ describe('bound-route', () => {
 
     expect(snapshotBoundRoute(config)).toBeUndefined();
     expect(buildRequestOverrides(undefined, undefined, false)).toBeUndefined();
+    const channelSnapshot = { routes: [] };
+    expect(
+      buildRequestOverrides(undefined, undefined, false, channelSnapshot),
+    ).toEqual({ allowPersistentRetry: true, channelSnapshot });
   });
 
   function makeLiveConfig(initial: {

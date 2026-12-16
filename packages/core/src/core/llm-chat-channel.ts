@@ -2,6 +2,7 @@ import type { Config } from '../config/config.js';
 import {
   type ChannelAttempt,
   type ChannelSample,
+  type ModelChannelRoute,
   createModelChannelAttempt,
   modelChannelKeyForRequest,
   observeModelChannel,
@@ -9,36 +10,93 @@ import {
 import { isAbortError } from '../utils/errors.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
 
+export interface ChatChannelSnapshot {
+  routes: readonly ModelChannelRoute[];
+  registryBaseUrl?: string | null;
+  runtime?: { baseUrl?: string; apiKeyEnvKey?: string };
+  request?: {
+    authType?: string;
+    baseUrl?: string;
+    apiKeyEnvKey?: string;
+    reasoningRouteBaseUrl?: string | null;
+  };
+}
+
+export function snapshotChatChannel(
+  config: Config,
+  request?: ContentGeneratorConfig,
+): ChatChannelSnapshot {
+  const runtime = config.getActiveRuntimeModelSnapshot?.();
+  return {
+    routes: (config.getAllConfiguredModels?.() ?? []).map((route) => ({
+      authType: route.authType,
+      id: route.id,
+      baseUrl: route.baseUrl,
+      envKey: route.envKey,
+      registryBaseUrl: route.registryBaseUrl,
+      runtimeSnapshotId: route.runtimeSnapshotId,
+      isRuntimeModel: route.isRuntimeModel,
+    })),
+    registryBaseUrl: config.getCurrentModelRegistryBaseUrl?.(),
+    ...(runtime
+      ? {
+          runtime: {
+            baseUrl: runtime.baseUrl,
+            apiKeyEnvKey: runtime.apiKeyEnvKey,
+          },
+        }
+      : {}),
+    ...(request
+      ? {
+          request: {
+            authType: request.authType,
+            baseUrl: request.baseUrl,
+            apiKeyEnvKey: request.apiKeyEnvKey,
+            reasoningRouteBaseUrl: request.reasoningRouteBaseUrl,
+          },
+        }
+      : {}),
+  };
+}
+
 export function createChatChannelAttempt(
   config: Config,
   model: string,
   actualConfig: ContentGeneratorConfig | undefined,
   onChannelSample: ((sample: ChannelSample) => void) | undefined,
+  snapshot?: ChatChannelSnapshot,
+  abortSignal?: AbortSignal,
 ): ChannelAttempt | undefined {
-  if (!onChannelSample || !actualConfig?.authType) return undefined;
+  if (!onChannelSample) return undefined;
+  const requestConfig = snapshot?.request ?? actualConfig;
+  if (!requestConfig?.authType) return undefined;
   let channelKey: string | undefined;
   try {
     channelKey = modelChannelKeyForRequest(
       model,
       {
-        authType: actualConfig.authType,
-        baseUrl: actualConfig.baseUrl,
-        apiKeyEnvKey: actualConfig.apiKeyEnvKey,
+        authType: requestConfig.authType,
+        baseUrl: requestConfig.baseUrl,
+        apiKeyEnvKey: requestConfig.apiKeyEnvKey,
       },
-      config.getAllConfiguredModels?.() ?? [],
+      snapshot ? snapshot.routes : (config.getAllConfiguredModels?.() ?? []),
       {
         registryBaseUrl:
-          actualConfig.reasoningRouteBaseUrl !== undefined
-            ? actualConfig.reasoningRouteBaseUrl
-            : config.getCurrentModelRegistryBaseUrl?.(),
-        runtime: config.getActiveRuntimeModelSnapshot?.(),
+          requestConfig.reasoningRouteBaseUrl !== undefined
+            ? requestConfig.reasoningRouteBaseUrl
+            : snapshot
+              ? snapshot.registryBaseUrl
+              : config.getCurrentModelRegistryBaseUrl?.(),
+        runtime: snapshot
+          ? snapshot.runtime
+          : config.getActiveRuntimeModelSnapshot?.(),
       },
     );
   } catch {
     return undefined;
   }
   if (!channelKey) return undefined;
-  return createModelChannelAttempt(channelKey, onChannelSample);
+  return createModelChannelAttempt(channelKey, onChannelSample, abortSignal);
 }
 
 export function observeChatChannelDispatch<T>(
@@ -54,7 +112,6 @@ export function observeChatChannelDispatch<T>(
 export function trackProcessedStreamChannel<T>(
   stream: AsyncGenerator<T, void, unknown>,
   attempt: ChannelAttempt | undefined,
-  abortSignal?: AbortSignal,
 ): AsyncGenerator<T, void, unknown> {
   if (!attempt) return stream;
   return (async function* () {
@@ -62,7 +119,7 @@ export function trackProcessedStreamChannel<T>(
       yield* stream;
       attempt.confirm();
     } catch (error) {
-      if (isAbortError(error) || abortSignal?.aborted) {
+      if (isAbortError(error) || attempt.aborted) {
         attempt.cancel();
       } else {
         attempt.fail();

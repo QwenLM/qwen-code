@@ -120,6 +120,7 @@ export type ChannelSample = {
 };
 
 export interface ChannelAttempt {
+  readonly aborted: boolean;
   observe(observation: ModelInvocationObservation): void;
   confirm(): void;
   fail(): void;
@@ -129,9 +130,11 @@ export interface ChannelAttempt {
 export function createModelChannelAttempt(
   channelKey: string,
   emit: (sample: ChannelSample) => void,
+  signal?: AbortSignal,
 ): ChannelAttempt {
   let pending: ChannelSample | undefined;
   let settled = false;
+  const aborted = () => signal?.aborted === true;
   const emitSample = (sample: ChannelSample) => {
     try {
       emit(sample);
@@ -140,9 +143,13 @@ export function createModelChannelAttempt(
     }
   };
   return {
+    get aborted() {
+      return aborted();
+    },
     observe({ source, executionId, at, outcome, ttftMs }) {
       if (
         settled ||
+        aborted() ||
         source !== 'main' ||
         (outcome !== 'success' && outcome !== 'error')
       ) {
@@ -166,14 +173,14 @@ export function createModelChannelAttempt(
       settled = true;
       const sample = pending;
       pending = undefined;
-      if (sample) emitSample(sample);
+      if (sample && !aborted()) emitSample(sample);
     },
     fail() {
       if (settled) return;
       settled = true;
       const sample = pending;
       pending = undefined;
-      if (sample) {
+      if (sample && !aborted()) {
         emitSample({
           channelKey: sample.channelKey,
           executionId: sample.executionId,

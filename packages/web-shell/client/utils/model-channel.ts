@@ -6,7 +6,9 @@ type Sample = {
   ttftMs?: number;
 };
 const samples = new Map<string, Sample[]>();
+const seenIds = new Map<string, Set<string>>();
 const windowMs = 30 * 60_000;
+const maxSeenIdsPerKey = 100;
 const listeners = new Set<() => void>();
 const aliasListeners = new Set<() => void>();
 const aliasPrefix = 'qwen.modelAlias.v1.';
@@ -82,7 +84,12 @@ export function recordChannelSample(raw: Record<string, unknown> | undefined) {
   )
     return;
   const recent = samples.get(key) ?? [];
-  if (recent.some((s) => s.executionId === executionId)) return;
+  const seen = seenIds.get(key) ?? new Set<string>();
+  if (seen.has(executionId)) return;
+  seen.add(executionId);
+  if (seen.size > maxSeenIdsPerKey) seen.delete(seen.values().next().value!);
+  seenIds.delete(key);
+  seenIds.set(key, seen);
   const timing =
     success &&
     typeof ttftMs === 'number' &&
@@ -106,7 +113,11 @@ export function recordChannelSample(raw: Record<string, unknown> | undefined) {
       .sort((a, b) => b.receivedAt - a.receivedAt || b.at - a.at)
       .slice(0, 20),
   );
-  if (samples.size > 128) samples.delete(samples.keys().next().value!);
+  if (samples.size > 128) {
+    const oldest = samples.keys().next().value!;
+    samples.delete(oldest);
+    seenIds.delete(oldest);
+  }
   notifyChannels();
 }
 

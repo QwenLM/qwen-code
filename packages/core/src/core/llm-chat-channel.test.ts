@@ -3,6 +3,7 @@ import type { Config } from '../config/config.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
 import {
   createChatChannelAttempt,
+  snapshotChatChannel,
   trackProcessedStreamChannel,
 } from './llm-chat-channel.js';
 import {
@@ -139,11 +140,14 @@ it('downgrades a pending success when the processed stream fails, and drops abor
   });
 
   emit.mockClear();
+  const controller = new AbortController();
   const abortedAttempt = createChatChannelAttempt(
     configWith(() => null),
     'shared',
     actualConfig,
     emit,
+    undefined,
+    controller.signal,
   )!;
   const abortedObservation = observeModelChannel('s', abortedAttempt, () =>
     startModelInvocationObservation({
@@ -155,22 +159,104 @@ it('downgrades a pending success when the processed stream fails, and drops abor
     }),
   );
   abortedObservation?.finish('success');
-  const controller = new AbortController();
   controller.abort();
   const aborted = trackProcessedStreamChannel(
     (async function* () {
       yield 'partial';
-      throw new Error('aborted');
+      throw new TypeError('socket reset');
     })(),
     abortedAttempt,
-    controller.signal,
   );
   await expect(
     (async () => {
       for await (const value of aborted) void value;
     })(),
-  ).rejects.toThrow('aborted');
+  ).rejects.toThrow('socket reset');
   expect(emit).not.toHaveBeenCalled();
+});
+
+it('drops a non-abort error reported after the send was aborted', () => {
+  const emit = vi.fn();
+  const controller = new AbortController();
+  controller.abort();
+  const attempt = createChatChannelAttempt(
+    configWith(() => null),
+    'shared',
+    actualConfig,
+    emit,
+    undefined,
+    controller.signal,
+  )!;
+  const observation = observeModelChannel('s', attempt, () =>
+    startModelInvocationObservation({
+      sessionId: 's',
+      executionId: 'aborted-network',
+      model: 'shared',
+      startedAt: Date.now(),
+      retryAttempt: 1,
+    }),
+  );
+  observation?.finish('error', new TypeError('network reset'));
+  attempt.fail();
+  attempt.confirm();
+  expect(emit).not.toHaveBeenCalled();
+});
+
+it('freezes route attribution at send start instead of reading live config', async () => {
+  const emit = vi.fn();
+  const getRoutes = vi.fn(() => routes.slice(0, 2));
+  const getRegistry = vi
+    .fn<() => string | null | undefined>()
+    .mockReturnValue('https://selected.example/v1');
+  const config = {
+    getAllConfiguredModels: getRoutes,
+    getCurrentModelRegistryBaseUrl: getRegistry,
+    getActiveRuntimeModelSnapshot: () => undefined,
+  } as unknown as Config;
+  const requestConfig = {
+    ...actualConfig,
+    reasoningRouteBaseUrl: undefined,
+  } as unknown as ContentGeneratorConfig;
+  const snapshot = snapshotChatChannel(config, requestConfig);
+  getRegistry.mockReturnValue(null);
+  getRoutes.mockReturnValue([routes[0]]);
+  const attempt = createChatChannelAttempt(
+    config,
+    'shared',
+    requestConfig,
+    emit,
+    snapshot,
+  );
+  expect(getRoutes).toHaveBeenCalledTimes(1);
+  expect(attempt).toBeDefined();
+  const observation = observeModelChannel('s', attempt!, () =>
+    startModelInvocationObservation({
+      sessionId: 's',
+      executionId: 'snapshotted',
+      model: 'shared',
+      startedAt: Date.now(),
+      retryAttempt: 1,
+    }),
+  );
+  observation?.finish('success');
+  const stream = trackProcessedStreamChannel(
+    (async function* () {
+      yield 'done';
+    })(),
+    attempt,
+  );
+  for await (const value of stream) void value;
+  expect(emit).toHaveBeenCalledWith({
+    channelKey: modelChannelKey(
+      'openai',
+      'shared',
+      'https://selected.example/v1',
+      'KEY',
+    ),
+    executionId: 'snapshotted',
+    at: expect.any(Number),
+    success: true,
+  });
 });
 
 it('withholds samples when a multi-route endpoint cannot be attributed', () => {

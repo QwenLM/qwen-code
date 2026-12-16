@@ -14,6 +14,7 @@ import type { ChannelSample } from '../telemetry/model-channel.js';
 import {
   createChatChannelAttempt,
   observeChatChannelDispatch,
+  snapshotChatChannel,
   trackProcessedStreamChannel,
 } from './llm-chat-channel.js';
 import { usageHistory } from '../telemetry/usage-history.js';
@@ -3605,6 +3606,11 @@ export class LlmChat {
     const boundRoute = exactRoute ? undefined : snapshotBoundRoute(this.config);
     const routeConfig =
       exactRoute?.contentGeneratorConfig ?? boundRoute?.contentGeneratorConfig;
+    const cgConfigForThresholds =
+      routeConfig ?? this.config.getContentGeneratorConfig();
+    const channelSnapshot = options?.onChannelSample
+      ? snapshotChatChannel(this.config, cgConfigForThresholds)
+      : undefined;
     const requestRouteKey = this.config.getModelRouteIdentity(
       model,
       routeConfig,
@@ -3663,8 +3669,6 @@ export class LlmChat {
     // or QWEN_CODE_MAX_OUTPUT_TOKENS from user config), else
     // defaultOutputCeiling(model) (the model's output limit clipped to
     // OUTPUT_TOKEN_CEILING).
-    const cgConfigForThresholds =
-      routeConfig ?? this.config.getContentGeneratorConfig();
     const parsedEnvMaxTokensForClamp = parsePositiveIntegerEnvValue(
       process.env['QWEN_CODE_MAX_OUTPUT_TOKENS'],
     );
@@ -4537,6 +4541,7 @@ export class LlmChat {
           exactRoute,
           boundRoute,
           options?.preparedRequest?.allowPersistentRetry === true,
+          channelSnapshot,
         );
         const maxRateLimitRetries =
           cgConfig?.maxRetries ?? RATE_LIMIT_RETRY_OPTIONS.maxRetries;
@@ -6369,6 +6374,8 @@ export class LlmChat {
       model,
       actualConfig,
       onChannelSample,
+      overrides?.channelSnapshot,
+      params.config?.abortSignal,
     );
     if (onPreparedRequest) {
       const {
@@ -6465,12 +6472,10 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
-      const dispatch = () =>
-        generator.generateContentStream(request, prompt_id);
       return observeChatChannelDispatch(
         this.config.getSessionId(),
         channelAttempt,
-        dispatch,
+        () => generator.generateContentStream(request, prompt_id),
       );
     };
     const authType = overrides?.retryAuthType ?? actualConfig?.authType;
@@ -6555,11 +6560,7 @@ export class LlmChat {
       params.config?.abortSignal,
       { authType, extraRetryErrorCodes },
     );
-    return trackProcessedStreamChannel(
-      processedStream,
-      channelAttempt,
-      params.config?.abortSignal,
-    );
+    return trackProcessedStreamChannel(processedStream, channelAttempt);
   }
 
   private async *makeFallbackStream(
