@@ -62,7 +62,6 @@ import {
 import { cssUrlVar } from '../../utils/cssUrlVar';
 import { workspaceBasename } from '../../utils/workspace';
 import { useMessageSender } from '../../messageSenderContext';
-import { peekSessionCatalogSummary } from '../../session-catalog/session-catalog-store';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './UserMessage.module.css';
 
@@ -358,13 +357,9 @@ function SenderLine({
   const sender = useMessageSender();
   const title =
     annotation.title?.trim() ||
-    (sender?.client
-      ? peekSessionCatalogSummary(
-          sender.client,
-          annotation.sessionId,
-          annotation.workspaceCwd,
-        )?.displayName?.trim()
-      : undefined) ||
+    sender
+      ?.resolveSenderTitle?.(annotation.sessionId, annotation.workspaceCwd)
+      ?.trim() ||
     annotation.sessionId.slice(0, 8);
   const workspace = workspaceBasename(annotation.workspaceCwd);
   const isParent =

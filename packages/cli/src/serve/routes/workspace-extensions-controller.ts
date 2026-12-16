@@ -24,14 +24,17 @@ import {
 import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import type { Request, Response } from 'express';
-import { loadSettings, type Settings } from '../../config/settings.js';
-import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
+import {
+  loadSettings,
+  type Settings,
+} from '@qwen-code/settings/config/settings.js';
+import { getWorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   detectSystemLanguage,
   resolveLanguageSetting,
 } from '../../i18n/index.js';
 import { resolveSupportedLanguage } from '@qwen-code/settings/i18n/languages.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
@@ -366,12 +369,17 @@ export function createExtensionsController(
     const settings = loadSettings(
       workspaceDir,
       workspaceTrusted === undefined
-        ? { skipLoadEnvironment: true, consumeCorruptionEnvVars: false }
+        ? {
+            skipLoadEnvironment: true,
+            consumeCorruptionEnvVars: false,
+            preserveInvalidWorkspaceSettings: true,
+          }
         : {
             skipLoadEnvironment: true,
             skipWorkspaceSettings: !workspaceTrusted,
             workspaceTrusted,
             consumeCorruptionEnvVars: false,
+            preserveInvalidWorkspaceSettings: true,
           },
     ).merged;
     // `deps.env` is the bound runtime's LIVE env delegate: every read goes
@@ -1270,6 +1278,7 @@ export function createExtensionsController(
           : loadSettings(boundWorkspace, {
               skipLoadEnvironment: true,
               consumeCorruptionEnvVars: false,
+              preserveInvalidWorkspaceSettings: true,
             }).merged;
       const trusted =
         trustedFromDeps ??
@@ -1291,6 +1300,7 @@ export function createExtensionsController(
               consumeCorruptionEnvVars: false,
               skipWorkspaceSettings: true,
               workspaceTrusted: false,
+              preserveInvalidWorkspaceSettings: true,
             }).merged;
       const locale = resolveExtensionLocale(mergedSettings);
       if (

@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import type { ManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
 import { managedSessionStoreFetch } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-store-fetch.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
 
 export { HOSTED_TURN_RECEIVED_HEADER } from './hosted-harness-contract.js';

@@ -83,12 +83,13 @@ wire 上其实已经带了发送者：prompt `_meta` 的 `inputAnnotations` 里�
 ### Web Shell（`packages/web-shell/client`）
 
 - 新增 `MessageSenderContext`，提供当前会话的 `parentSessionId`、观察者的
-  `workspaceCwd`、工作区 `DaemonClient`（用于目录标题反查）以及可选
-  `onOpenSession` 回调。`App` 在主消息列表外提供；`ChatPane` 在其 surface 外
-  提供（分屏与内嵌面板），打开回调由 `App` 经 `SplitView` 传入。
-- `UserMessage` 的发送者标题解析顺序：标注 `title` → 会话目录 `displayName`
-  （`peekSessionCatalogSummary`）→ 短 session id。`sentFrom`/`sentTo` 不再
-  使用「未命名会话」兜底。
+  `workspaceCwd`、宿主注入的 `resolveSenderTitle` 查找以及可选
+  `onOpenSession` 回调。`App` 在主消息列表外提供、`ChatPane` 在其 surface 外
+  提供（分屏与内嵌面板），打开回调由 `App` 经 `SplitView` 传入。目录查找作为
+  `peekSenderTitle` 由这些宿主注入，使导入该上下文不会把会话目录拖进只读转录包。
+- `UserMessage` 的发送者标题解析顺序：标注 `title` → 宿主
+  `resolveSenderTitle`（底层为目录的 `peekSessionCatalogSummary`）→ 短
+  session id。`sentFrom`/`sentTo` 不再使用「未命名会话」兜底。
 - 发送者是当前会话的父会话时，使用专门的父会话文案（仅当对方在另一工作区时
   带工作区前缀）；其他发送者沿用现有 `user.sentFrom` 措辞并配解析后的标题。
 - 来源行渲染为带血缘图标的 pill；`onOpenSession` 可用时是按钮，通过现有
@@ -110,19 +111,25 @@ wire 上其实已经带了发送者：prompt `_meta` 的 `inputAnnotations` 里�
   当「未知」，不渲染徽章。无需提升 wire 版本。
 - **来源 pill 复用 session 面板。** `openSessionPanel` 已执行工作区锁定检查；
   pill 不传 `repliedHere`，与头部父会话入口语义一致，而非子会话回报的快捷方式。
-- **目录 peek 而非发请求。** `peekSessionCatalogSummary` 是同步缓存读取，
-  会话树渲染期已在用；不会给转录路径增加任何请求。
+- **目录 peek 留在宿主侧。** `peekSessionCatalogSummary` 是同步缓存读取，
+  会话树渲染期已在用；宿主把它作为 `peekSenderTitle` 注入，上下文暴露
+  `resolveSenderTitle` 闭包。把目录导入留在转录可达模块之外，避免该 store
+  被拖进导出 HTML 渲染器（此前会多出约 34 KB）；本标识在该渲染器自身的足迹
+  约 2.2 KB，已在导出预算中重新跟踪。
 
 ## 受影响文件
 
 - `packages/acp-bridge/src/session-control-plane.ts`、`bridgeClient.ts`（+测试）
 - `packages/cli/src/serve/create-sub-session.ts`、`routes/daemon-link.ts`（+测试）
 - `packages/sdk-protocol/src/ui/types.ts`、`ui/normalizer.ts`（+测试）
-- `packages/web-shell/client/messageSenderContext.tsx`（新增）、
+- `packages/web-shell/client/messageSenderContext.tsx`（新增）/ `.test.tsx`（新增）、
   `components/messages/UserMessage.tsx` / `.module.css` / `.test.tsx`、
   `App.tsx`、`components/ChatPane.tsx`、`components/SplitView.tsx`、
   `i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru-part6.ts`、`i18n-ar.ts`、
-  `i18n.test.ts`
+  `i18n.sender-marker.test.ts`（新增）、`UserMessage.sender-marker.test.tsx`（新增）、
+  `e2e/web-shell.parent-message-marker.spec.ts`（新增）
+- `packages/web-templates/src/export-html/build.mjs`（为约 2.2 KB 的发送者标识
+  刻意重新跟踪导出预算）
 
 ## 约束与风险
 

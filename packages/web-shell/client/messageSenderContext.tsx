@@ -10,15 +10,19 @@ import type { OpenSessionRequest } from './subagentDetailsContext';
 
 /**
  * Ambient facts a user bubble needs to name and open the session that sent it:
- * the viewer's own parent lineage and workspace, the catalog client for a
- * title fallback, and an optional navigation callback. Hosts that cannot open
- * another session (embedded read-only surfaces) omit `onOpenSession`, and the
- * sender line renders as a static label.
+ * the viewer's own parent lineage and workspace, a resolved-title fallback, and
+ * an optional navigation callback. Hosts that cannot open another session
+ * (embedded read-only surfaces) omit `onOpenSession`, and the sender line
+ * renders as a static label.
  */
 export interface MessageSenderContextValue {
   parentSessionId?: string;
   workspaceCwd?: string;
-  client?: DaemonClient;
+  /** Host-supplied cache lookup; kept out of the transcript bundle. */
+  resolveSenderTitle?: (
+    sessionId: string,
+    workspaceCwd: string,
+  ) => string | undefined;
   onOpenSession?: (request: OpenSessionRequest) => void;
 }
 
@@ -27,12 +31,15 @@ export interface MessageSenderContextValue {
  * panel. Opening obeys the host's workspace lock (the panel callback decides),
  * so the sender link matches the header parent link — no `repliedHere` bypass.
  * Kept here so a host with a tight size budget (App.tsx) only calls one hook.
+ * The catalog lookup is injected (`peekSenderTitle`) so importing this module
+ * never pulls the session catalog into the read-only transcript bundle.
  */
 export function useMessageSenderContextValue({
   currentSessionSummary,
   sessionId,
   workspaceCwd,
   client,
+  peekSenderTitle,
   openSessionPanel,
 }: {
   currentSessionSummary?: {
@@ -42,6 +49,11 @@ export function useMessageSenderContextValue({
   sessionId?: string;
   workspaceCwd?: string;
   client?: DaemonClient;
+  peekSenderTitle?: (
+    client: DaemonClient,
+    sessionId: string,
+    workspaceCwd: string,
+  ) => { displayName?: string } | undefined;
   openSessionPanel?: (task: {
     sessionId: string;
     workspaceCwd: string;
@@ -63,6 +75,14 @@ export function useMessageSenderContextValue({
         : undefined,
     [openSessionPanel, workspaceCwd],
   );
+  const resolveSenderTitle = useMemo(
+    () =>
+      client && peekSenderTitle
+        ? (sid: string, cwd: string) =>
+            peekSenderTitle(client, sid, cwd)?.displayName
+        : undefined,
+    [client, peekSenderTitle],
+  );
   return useMemo(
     () => ({
       parentSessionId:
@@ -70,10 +90,16 @@ export function useMessageSenderContextValue({
           ? currentSessionSummary?.parentSessionId
           : undefined,
       workspaceCwd,
-      client,
+      resolveSenderTitle,
       onOpenSession,
     }),
-    [client, currentSessionSummary, onOpenSession, sessionId, workspaceCwd],
+    [
+      currentSessionSummary,
+      onOpenSession,
+      resolveSenderTitle,
+      sessionId,
+      workspaceCwd,
+    ],
   );
 }
 

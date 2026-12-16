@@ -17,7 +17,9 @@ const MODULE = './client/components/monitor/monitor-messages.ts';
 const STUB = './client/components/monitor/monitor-messages.transcript-stub.ts';
 
 function transcriptStubPairs(): string[][] {
-  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const source = readFileSync(CONFIG_PATH, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
   const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
   if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
   const end = source.indexOf('\n);', start);

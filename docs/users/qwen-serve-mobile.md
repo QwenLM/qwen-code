@@ -105,6 +105,18 @@ To revoke access without stopping the daemon, open the computer's local Web Shel
 
 This disconnects all clients using that listener. Deleting the icon does not revoke access. If you retire the CA, remove its profile or certificate from the phone too.
 
+## About the installed app
+
+Any supported browser can install the Web Shell, including on a desktop: use the browser's **Install app** or **Add to Home screen** action. The installed app opens the same server in a standalone window with the Qwen Code name and icon. Availability depends on the browser and device.
+
+Use a trusted HTTPS connection for a phone or other remote device; HTTP on `localhost` or a loopback address is supported for local development. Plain HTTP on a LAN IP does not enable the service worker, and installation does not bypass certificate or authentication checks.
+
+Installation always launches the server root. A token, session link or workspace in the current address is never included in the app's launch URL. You may need to enter the token again in the installed app: it uses the existing Web Shell authentication flow and does not add persistent credential storage.
+
+The server must remain running and reachable. The service worker caches only content-hashed build assets; API requests, event streams and authenticated requests always go to the network. No conversations, files, API responses or credentials are saved in its cache. Once the worker controls a page, opening the root or a session link while the connection fails shows a retry page. The app does not provide offline work, Web Push or notifications while it is closed. A new worker replaces the old one for open tabs without forcing a page reload.
+
+The installation metadata uses the built-in Qwen Code identity; runtime custom branding still applies inside the Web Shell. Embedded library consumers do not register the worker. To remove the installation, use your browser or operating system's app management; to remove its service worker and stored site data, use the browser's site settings.
+
 ## Troubleshooting
 
 - **What if I lock my phone?** Locking the phone or closing the page does not stop the daemon. Tasks can continue while the computer stays awake. Reopen the session to check for pending approvals.
@@ -114,4 +126,4 @@ This disconnects all clients using that listener. Deleting the icon does not rev
 - **The certificate warning returns:** Check phone trust. If the IP changed, set `LAN_IP` again, repeat the `mkcert -cert-file` command, restart HTTPS, scan again and replace the old icon.
 - **No install action:** Open the trusted HTTPS page in the full browser, not a scanner preview. The browser decides whether to offer installation. A shortcut alone does not prove the service worker is active.
 - **The app asks for a token after restart:** Use the latest pairing link. If the address changed, reinstall from the new address.
-- **Chat works but voice does not:** Check HTTPS and microphone permission. For another listener or proxy, check the [browser origin requirements](./qwen-serve.md#remote-web-shell-and-phone-access).
+- **Chat works but voice does not:** Check HTTPS and microphone permission. For another listener or proxy, check the [browser origin requirements](./qwen-serve-security.md#bind-to-a-network-interface).

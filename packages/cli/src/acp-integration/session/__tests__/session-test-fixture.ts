@@ -424,6 +424,7 @@ let mockFileHistoryService: {
   restoreFromSnapshots: ReturnType<typeof vi.fn>;
   rewind: ReturnType<typeof vi.fn>;
 };
+let currentLlmClient: core.LlmClient | undefined;
 let mockLlmClient: {
   getChat: ReturnType<typeof vi.fn>;
   getHistoryTail: ReturnType<typeof vi.fn>;
@@ -499,6 +500,8 @@ let mockToolRegistry: {
   unrevealDeferredTool: ReturnType<typeof vi.fn>;
   warmAll: ReturnType<typeof vi.fn>;
   getFunctionDeclarationsFiltered: ReturnType<typeof vi.fn>;
+  getPermissionAliases?: ReturnType<typeof vi.fn>;
+  getMcpToolIdentity?: ReturnType<typeof vi.fn>;
   // Unset by default so the bridge gate stays off; tests that exercise it
   // assign a review lookup.
   getReviewedDeclaration?: ReturnType<typeof vi.fn>;
@@ -607,9 +610,14 @@ function firstSentMessage(): Part[] {
   );
 }
 
-function textParts(parts: Part[]): string[] {
+/** Reads a request's text as the chat does: a bare string is a text part. */
+function textParts(parts: ReadonlyArray<Part | string>): string[] {
   return parts.flatMap((part) =>
-    typeof part.text === 'string' ? [part.text] : [],
+    typeof part === 'string'
+      ? [part]
+      : typeof part.text === 'string'
+        ? [part.text]
+        : [],
   );
 }
 
@@ -750,11 +758,108 @@ function enableSessionWorkflowRevisionContext(): void {
 }
 
 /**
+ * Answers hook requests with raw hook outputs by event name, as the hook
+ * runner does, and lists the inputs each event was fired with. An output
+ * given as a function is computed from the event's input when it fires.
+ */
+function hookBus(
+  outputs: Record<string, object | ((input: unknown) => object)> = {},
+) {
+  const request = vi.fn(async (req: core.HookExecutionRequest) => {
+    const output = outputs[req.eventName];
+    return {
+      success: true,
+      output: (typeof output === 'function' ? output(req.input) : output) ?? {},
+    };
+  });
+  mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
+  const calls = (eventName: string) =>
+    request.mock.calls
+      .map(([req], index) => ({
+        input: req.input,
+        order: request.mock.invocationCallOrder[index],
+        eventName: req.eventName,
+      }))
+      .filter((call) => call.eventName === eventName);
+  return {
+    inputs: (eventName: string) => calls(eventName).map((call) => call.input),
+    order: (eventName: string) => calls(eventName)[0]?.order,
+  };
+}
+
+/** A PermissionRequest hook output that allows the call. */
+const allowOutput = (decision: object = {}) => ({
+  hookSpecificOutput: { decision: { behavior: 'allow', ...decision } },
+});
+
+/**
  * Runs this case on ACP's legacy loop: it still depends on that loop, and
  * moves onto the shared loop or is deleted with the legacy code.
  */
 function pinLegacyLoop(): void {
   mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
+}
+
+/**
+ * Has the mocked chat count a user-content push for each send, as LlmChat
+ * pushes each request's message into history: the shared loop tells a sent
+ * message from an unsent one, and one response from the next, by that count.
+ */
+function countChatPushes(): void {
+  mockChat.getUserContentPushCount = vi.fn(
+    () => vi.mocked(mockChat.sendMessageStream).mock.calls.length,
+  );
+}
+
+/**
+ * Has the mocked chat report `tokens` as the last prompt's size once
+ * `afterSends` requests went out; the client checks the session token limit
+ * against it before each request.
+ */
+function reportLastPromptTokens(tokens: number, afterSends = 0): void {
+  mockChat.getLastPromptTokenCount = vi.fn(() =>
+    vi.mocked(mockChat.sendMessageStream).mock.calls.length >= afterSends
+      ? tokens
+      : 0,
+  );
+}
+
+/**
+ * Has each send of the mocked chat report a compaction, as LlmChat does when
+ * it compacts before sending: a COMPRESSED event ahead of the response.
+ */
+function compressInSend(info: core.ChatCompressionInfo): void {
+  mockChat.sendMessageStream = vi
+    .fn()
+    .mockImplementation(async () =>
+      createStreamWithChunks([{ type: core.StreamEventType.COMPRESSED, info }]),
+    );
+}
+
+/**
+ * The case's real client, through which the shared loop runs each round: a
+ * case spies on it for what the client does itself.
+ */
+function sharedLlmClient(): core.LlmClient {
+  return currentLlmClient!;
+}
+
+/**
+ * Has the case's real client make its managed-memory recall and delivery
+ * calls on the mocked client, where a case scripts the recall and checks the
+ * delivery: on the shared loop the client makes these calls itself.
+ */
+function routeClientMemoryToMocks(): void {
+  for (const name of [
+    'activatePreparedMemoryRecallTransition',
+    'beginManagedAutoMemoryRecall',
+    'consumeManagedAutoMemoryRecall',
+    'commitManagedAutoMemoryRecallDelivery',
+    'discardManagedAutoMemoryRecallDelivery',
+    'resetManagedAutoMemoryAfterCompression',
+  ] as const) {
+    vi.spyOn(currentLlmClient!, name).mockImplementation(mockLlmClient[name]);
+  }
 }
 
 export {
@@ -823,6 +928,13 @@ export {
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   pinLegacyLoop,
+  countChatPushes,
+  reportLastPromptTokens,
+  sharedLlmClient,
+  routeClientMemoryToMocks,
+  compressInSend,
+  hookBus,
+  allowOutput,
 };
 
 // Module state is isolated per test file; each case still creates a fresh Session.
@@ -1332,6 +1444,7 @@ export function setupSessionTests() {
     } as unknown as Config;
     llmClient.current = new core.LlmClient(mockConfig);
     llmClient.current['chat'] = mockChat;
+    currentLlmClient = llmClient.current;
     runAcpToolBatchSpy.mockReset().mockImplementation(actualToolBatch.run!);
 
     mockClient = {
@@ -1396,6 +1509,7 @@ export function setupSessionTests() {
     mockClient = undefined as unknown as AgentSideConnection;
     mockSettings = undefined as unknown as LoadedSettings;
     mockLlmClient = undefined as unknown as typeof mockLlmClient;
+    currentLlmClient = undefined;
     mockMemoryManager = undefined as unknown as typeof mockMemoryManager;
     mockToolRegistry = undefined as unknown as typeof mockToolRegistry;
     vi.restoreAllMocks();

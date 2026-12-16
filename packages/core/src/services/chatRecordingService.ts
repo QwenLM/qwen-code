@@ -743,6 +743,12 @@ export interface NotificationRecordPayload {
 
 export interface BackgroundNotificationDeliveryRecordPayload {
   taskId: string;
+  /**
+   * `true` when this delivery record marks a notification whose automatic turn
+   * committed to sending to the model (as opposed to clearing the
+   * pending-compression set on restore or on a pre-send cancellation).
+   */
+  deliveredTurn?: true;
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -3045,7 +3051,9 @@ export class ChatRecordingService {
       record,
       legacyConversationFile,
       updateActiveTail,
-      options?.afterWrite,
+      options?.projectPromptTitle
+        ? this.preparePromptTitleProjection(record, legacyConversationFile)
+        : options?.afterWrite,
     );
     // Keep anchor accounting in logical queue order, matching appendRecord.
     // Once accepted, a failed write permanently stops this recorder, so no
@@ -4034,11 +4042,17 @@ export class ChatRecordingService {
     await this.appendRecordStrict(record);
   }
 
-  recordBackgroundNotificationDelivery(taskId: string): void {
+  recordBackgroundNotificationDelivery(
+    taskId: string,
+    deliveredTurn?: boolean,
+  ): void {
     this.appendRecord({
       ...this.createBaseRecord('system'),
       subtype: 'background_notification_delivery',
-      systemPayload: { taskId },
+      systemPayload: {
+        taskId,
+        ...(deliveredTurn ? { deliveredTurn: true } : {}),
+      },
     });
   }
 
@@ -4105,7 +4119,10 @@ export class ChatRecordingService {
     };
     // Not part of any background notification turn.
     delete record.backgroundTurn;
-    await this.appendRecordStrict(record);
+    await this.appendRecordStrict(record, {
+      projectPromptTitle:
+        input.kind === 'agent_mention' && input.payload.author === undefined,
+    });
     const ref = { uuid: record.uuid, timestamp: record.timestamp };
     // A rebuilt index (generation moved) reads this record from disk instead.
     if (generation === this.externalRecordIndexGeneration) {

@@ -56,7 +56,7 @@ import {
   resetHomeEnvBootstrapForTesting,
   SettingScope,
   SETTINGS_DIRECTORY_NAME,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
 import {
   clearPersistedSessionListCacheForTest,
@@ -121,10 +121,10 @@ const setupGithubMocks = vi.hoisted(() => ({
   setupGithub: vi.fn(),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', async () => {
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', async () => {
   const actual = await vi.importActual<
-    typeof import('../../utils/stdioHelpers.js')
-  >('../../utils/stdioHelpers.js');
+    typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+  >('@qwen-code/serve/support/utils/stdioHelpers.js');
   return {
     ...actual,
     writeStderrLine: stdioMocks.writeStderrLine,
@@ -10144,6 +10144,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   describe('session extension methods', () => {
     it('_qwen/session/recap returns recap', async () => {
+      const recap = vi.spyOn(bridge, 'generateSessionRecap');
       const connId = await initialize();
       const streamRes = openStream(connId);
       await new Promise((r) => setTimeout(r, 30));
@@ -10158,10 +10159,29 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 50,
         method: '_qwen/session/recap',
+        params: { sessionId: 'sess-1', trigger: 'automatic' },
+      });
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 51,
+        method: '_qwen/session/recap',
         params: { sessionId: 'sess-1' },
       });
-      const frames = await takeFrames(await streamRes, 2);
+      const frames = await takeFrames(await streamRes, 3);
+      expect(recap).toHaveBeenNthCalledWith(
+        1,
+        'sess-1',
+        expect.objectContaining({ trigger: 'automatic' }),
+      );
+      expect(recap).toHaveBeenNthCalledWith(
+        2,
+        'sess-1',
+        expect.not.objectContaining({ trigger: expect.anything() }),
+      );
       expect(frames[1]).toMatchObject({
+        result: { sessionId: 'sess-1', recap: 'test recap' },
+      });
+      expect(frames[2]).toMatchObject({
         result: { sessionId: 'sess-1', recap: 'test recap' },
       });
     });
@@ -14127,11 +14147,11 @@ describe('ACP WebSocket transport security', () => {
     );
   });
 
-  it('refuses Managed terminal upgrades on a non-loopback primary socket', async () => {
+  it('refuses Managed terminal upgrades on a non-loopback socket when bound to loopback', async () => {
     stdioMocks.writeStderrLine.mockClear();
     const forward = vi.fn();
     await startServer({
-      hostname: '0.0.0.0',
+      hostname: '127.0.0.1',
       token: 'runtime-token',
       webShellToken: 'device-token',
       reportedRemoteAddress: '203.0.113.10',
@@ -14139,11 +14159,8 @@ describe('ACP WebSocket transport security', () => {
     });
     const result = await wsConnectRaw(
       '127.0.0.1',
-      'http://qwen.test:4170',
-      {
-        Host: 'qwen.test:4170',
-        Authorization: 'Bearer device-token',
-      },
+      undefined,
+      { Authorization: 'Bearer device-token' },
       '/api/agent/web-shell/v1/sessions/sess-1/terminal?terminalId=t1&replay=1',
     );
     expect(result.code).toBe(403);
@@ -14174,12 +14191,11 @@ describe('ACP WebSocket transport security', () => {
     expect(forward).not.toHaveBeenCalled();
   });
 
-  it('keeps the Managed terminal Host allowlist on an authenticated non-loopback bind', async () => {
+  it('keeps the Managed terminal Host allowlist on loopback binds', async () => {
     const forwarded: string[] = [];
     await startServer({
-      hostname: '0.0.0.0',
+      hostname: '127.0.0.1',
       token: 'runtime-token',
-      webShellToken: 'device-token',
       managedTerminalUpgrade: {
         matches: isManagedTerminalUpgradePath,
         forward: (request, socket) => {

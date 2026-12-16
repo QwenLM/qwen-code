@@ -82,7 +82,7 @@ import type {
   CloseSessionOpts,
 } from '@qwen-code/acp-bridge';
 import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import type {
   WorkspaceRegistry,

@@ -93,14 +93,17 @@ unusable in practice:
 ### Web Shell (`packages/web-shell/client`)
 
 - A new `MessageSenderContext` provides the current session's `parentSessionId`,
-  the viewer's `workspaceCwd`, the workspace `DaemonClient` (for catalog title
-  lookups), and an optional `onOpenSession` callback. `App` provides it around
-  the main message list; `ChatPane` provides it around its surface (split view
-  and embedded panes), with the open callback threaded from `App` through
-  `SplitView`.
-- `UserMessage` resolves the sender title as: annotation `title` → session
-  catalog `displayName` (`peekSessionCatalogSummary`) → short session id. The
-  "Untitled session" fallback is removed for `sentFrom`/`sentTo`.
+  the viewer's `workspaceCwd`, a host-injected `resolveSenderTitle` lookup, and
+  an optional `onOpenSession` callback. `App` provides it around the main
+  message list and `ChatPane` around its surface (split view and embedded
+  panes), with the open callback threaded from `App` through `SplitView`. The
+  catalog lookup is injected as `peekSenderTitle` by those hosts so importing
+  the context never pulls the session catalog into the read-only transcript
+  bundle.
+- `UserMessage` resolves the sender title as: annotation `title` → host
+  `resolveSenderTitle` (backed by the catalog's `peekSessionCatalogSummary`)
+  → short session id. The "Untitled session" fallback is removed for
+  `sentFrom`/`sentTo`.
 - When the sender is the current session's parent, the line uses a dedicated
   parent label (workspace prefix only when the sender lives in another
   workspace); other senders keep the existing `user.sentFrom` wording with the
@@ -130,20 +133,27 @@ unusable in practice:
 - **The sender pill reuses the session panel.** `openSessionPanel` already
   enforces the workspace lock; the pill passes no `repliedHere`, matching the
   header parent link's semantics rather than the child-reply shortcut.
-- **Catalog peek instead of a fetch.** `peekSessionCatalogSummary` is a
-  synchronous cache read already used during render by the session tree; it
-  adds no requests to the transcript path.
+- **Catalog peek stays on the host.** `peekSessionCatalogSummary` is a
+  synchronous cache read already used during render by the session tree; the
+  host injects it as `peekSenderTitle` and the context exposes a
+  `resolveSenderTitle` closure. Keeping the catalog import out of the
+  transcript-reachable module prevents the store from being pulled into the
+  exported-HTML renderer (it added ~34 KB there); the marker's own footprint
+  in that renderer is ~2.2 KB, re-tracked in the export budget.
 
 ## Files affected
 
 - `packages/acp-bridge/src/session-control-plane.ts`, `bridgeClient.ts` (+ tests)
 - `packages/cli/src/serve/create-sub-session.ts`, `routes/daemon-link.ts` (+ tests)
 - `packages/sdk-protocol/src/ui/types.ts`, `ui/normalizer.ts` (+ tests)
-- `packages/web-shell/client/messageSenderContext.tsx` (new),
+- `packages/web-shell/client/messageSenderContext.tsx` (new) / `.test.tsx` (new),
   `components/messages/UserMessage.tsx` / `.module.css` / `.test.tsx`,
   `App.tsx`, `components/ChatPane.tsx`, `components/SplitView.tsx`,
   `i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`, `i18n-ru-part6.ts`, `i18n-ar.ts`,
-  `i18n.test.ts`
+  `i18n.sender-marker.test.ts` (new), `UserMessage.sender-marker.test.tsx` (new),
+  `e2e/web-shell.parent-message-marker.spec.ts` (new)
+- `packages/web-templates/src/export-html/build.mjs` (deliberate export-budget
+  re-track for the ~2.2 KB sender marker)
 
 ## Constraints and risks
 

@@ -5,9 +5,14 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { writeStderrLine, writeStderrLineSafe } from './stderr-line.js';
+import {
+  setStderrLineDecorator,
+  writeStderrLine,
+  writeStderrLineSafe,
+} from './stderr-line.js';
 
 afterEach(() => {
+  setStderrLineDecorator(undefined);
   vi.restoreAllMocks();
 });
 
@@ -46,5 +51,28 @@ describe('writeStderrLineSafe', () => {
     });
 
     expect(() => writeStderrLineSafe('boom')).not.toThrow();
+  });
+});
+
+describe('setStderrLineDecorator', () => {
+  it('decorates the lines writeStderrLineSafe writes, and no others', () => {
+    const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    setStderrLineDecorator((line) => `[tag] ${line}`);
+
+    writeStderrLineSafe('safe');
+    writeStderrLine('plain');
+
+    expect(write.mock.calls).toEqual([['[tag] safe\n'], ['plain\n']]);
+  });
+
+  it('writes the undecorated line when the decorator throws', () => {
+    const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    setStderrLineDecorator(() => {
+      throw new Error('decorator failed');
+    });
+
+    writeStderrLineSafe('kept');
+
+    expect(write).toHaveBeenCalledWith('kept\n');
   });
 });

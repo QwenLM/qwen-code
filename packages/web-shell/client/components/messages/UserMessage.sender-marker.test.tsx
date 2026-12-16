@@ -4,7 +4,6 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { MessageSenderProvider } from '../../messageSenderContext';
-import * as sessionCatalogStore from '../../session-catalog/session-catalog-store';
 import { UserMessage } from './UserMessage';
 
 (
@@ -79,16 +78,12 @@ describe('UserMessage sender marker', () => {
     ).toBe('Parent session · projA · Caller');
   });
 
-  it('falls back to the catalog title, then the short id, never Untitled', () => {
-    const peek = vi.spyOn(sessionCatalogStore, 'peekSessionCatalogSummary');
-    peek.mockReturnValue({
-      sessionId: 'caller',
-      displayName: 'Catalog Name',
-    } as never);
+  it('falls back to the resolved title, then the short id, never Untitled', () => {
+    const resolveSenderTitle = vi.fn(() => 'Catalog Name');
     const container = render(
       <I18nProvider language="en">
         <MessageSenderProvider
-          value={{ client: {} as never, workspaceCwd: '/work/projA' }}
+          value={{ workspaceCwd: '/work/projA', resolveSenderTitle }}
         >
           <UserMessage
             content="look"
@@ -104,11 +99,14 @@ describe('UserMessage sender marker', () => {
     expect(
       container.querySelector('[data-web-shell-user-sent-from]')?.textContent,
     ).toBe('From projA · Catalog Name');
-    peek.mockReturnValue(undefined);
+    expect(resolveSenderTitle).toHaveBeenCalledWith('caller', '/work/projA');
     const container2 = render(
       <I18nProvider language="en">
         <MessageSenderProvider
-          value={{ client: {} as never, workspaceCwd: '/work/projA' }}
+          value={{
+            workspaceCwd: '/work/projA',
+            resolveSenderTitle: () => undefined,
+          }}
         >
           <UserMessage
             content="look"

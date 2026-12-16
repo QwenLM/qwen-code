@@ -26,8 +26,10 @@ import java.util.regex.Pattern;
 public final class ManagedSchema {
     public static final String FLYWAY_LOCATION = "classpath:db/managed-schema";
     public static final String RESOURCE = "/db/managed-schema/V1__managed_schema.sql";
+    // Re-pinned to the V1 extended by #20668 before this guard landed in #20604;
+    // the two merged in parallel, so the original pin matched the pre-#20668 V1.
     public static final String FROZEN_V1_SHA256 =
-            "85590281f21469d830b00e2bdc34a072cf1d1580984d8038252f9b1348aa19bc";
+            "59130f23a0b183db236a33f1930a4b87ee7017b6293e4ead2d99e7acc0d6da93";
 
     private static final String MIGRATION_PATTERN = "classpath*:db/managed-schema/**";
     private static final Pattern MIGRATION_NAME =
