@@ -503,7 +503,10 @@ async function chooseFormat(name: string) {
   );
 }
 
-async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
+async function openCustomForm(
+  wireApi?: 'responses' | 'chat-completions',
+  documentationUrl?: string,
+) {
   actions.getAuthProviders.mockResolvedValue({
     v: 1,
     workspaceCwd: '/workspace',
@@ -514,7 +517,7 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
         description: '',
         protocol: 'openai',
         showAdvancedConfig: true,
-        documentationUrl: 'https://docs.example.test',
+        ...(documentationUrl ? { documentationUrl } : {}),
         protocolOptions: ['openai', 'anthropic'],
         steps: [
           'protocol',
@@ -551,12 +554,17 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
     ),
   );
   await clickButton('Custom');
+  return { onClose };
+}
+
+async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
+  const result = await openCustomForm(wireApi);
   if (wireApi === 'responses') {
     await chooseFormat('Responses');
     expect(
       container.querySelector<HTMLInputElement>('input[aria-label="Base URL"]')
         ?.value,
-    ).toBe('https://api.openai.com');
+    ).toBe('');
   }
   fillInput('Base URL', 'https://models.example/v1');
   fillInput('API Key', 'test-secret-do-not-display');
@@ -565,7 +573,7 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
     wireApi ? 'qwen3-asr-flash' : 'model-a, model-b, model-a',
   );
   await toggleAdvanced();
-  return { onClose };
+  return result;
 }
 
 describe('AuthMessage model configuration', () => {
@@ -598,11 +606,18 @@ describe('AuthMessage model configuration', () => {
     expect(request).not.toHaveProperty('wireApi');
   });
 
-  it('shows one documentation link in the combined form', async () => {
-    await openAdvanced();
-    expect(
-      container!.querySelectorAll('a[href="https://docs.example.test"]'),
-    ).toHaveLength(1);
+  it('shows exactly one documentation link when the custom descriptor has one', async () => {
+    await openCustomForm(undefined, 'https://docs.example.test');
+    const links = container!.querySelectorAll(
+      'a[href="https://docs.example.test"]',
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0]?.textContent).toBe('Documentation');
+  });
+
+  it('renders no documentation link when the custom descriptor omits it', async () => {
+    await openCustomForm();
+    expect(container!.querySelectorAll('a[href]')).toHaveLength(0);
   });
 
   it('keeps the per-step documentation link for non-custom providers', async () => {
@@ -655,9 +670,12 @@ describe('AuthMessage model configuration', () => {
     ).toBe('Documentation: https://docs.example.test');
   });
 
-  it('requires a base URL instead of installing the protocol default', async () => {
-    await openAdvanced();
-    const input = fillInput('Base URL', '');
+  it('starts the custom form with an empty base URL and refuses to install it', async () => {
+    await openCustomForm();
+    const input = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Base URL"]',
+    )!;
+    expect(input.value).toBe('');
     expect(input.getAttribute('placeholder')).toBe(
       'https://api.example.com/v1',
     );
@@ -672,6 +690,17 @@ describe('AuthMessage model configuration', () => {
   it('rejects base URLs containing credentials without installing', async () => {
     await openAdvanced();
     fillInput('Base URL', 'https://user:token@gw.example/v1');
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Enter a valid HTTP or HTTPS URL without credentials.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-HTTP(S) base URLs without installing', async () => {
+    await openAdvanced();
+    fillInput('Base URL', 'ftp://example.test/v1');
     await clickButton('Review configuration');
     expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
       'Enter a valid HTTP or HTTPS URL without credentials.',

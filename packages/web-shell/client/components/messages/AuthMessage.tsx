@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import {
   useDaemonSessionOwnerGuard,
@@ -45,6 +46,7 @@ import { QwenSubscriptionEntry } from './QwenSubscriptionEntry';
 const TOS_PRIVACY_URL =
   'https://qwenlm.github.io/qwen-code-docs/en/users/support/tos-privacy/';
 const CUSTOM_FORM_PHASES = ['type', 'configure', 'review'] as const;
+const CUSTOM_FORM_STEPS = ['baseUrl', 'apiKey', 'models'] as const;
 
 type AuthView = 'groups' | 'providers' | 'step' | 'review';
 type AuthGroup = DaemonAuthProviderCatalog['groups'][number];
@@ -102,6 +104,39 @@ function getProtocolOptions(
       description: t('auth.protocol.geminiDesc'),
     },
   ];
+}
+
+function isCombinedCustomForm(
+  provider: Pick<DaemonAuthProviderDescriptor, 'baseUrl' | 'steps'> | null,
+  backView: AuthView,
+): boolean {
+  return (
+    provider !== null &&
+    backView === 'groups' &&
+    !Array.isArray(provider.baseUrl) &&
+    CUSTOM_FORM_STEPS.every((step) => provider.steps.includes(step))
+  );
+}
+
+function DocumentationLink({
+  url,
+  children,
+}: {
+  url: string;
+  children: ReactNode;
+}) {
+  const openExternalLink = useExternalLinkOpener();
+  return (
+    <a
+      className={styles.link}
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      onClick={(event) => openExternalLink(event, url)}
+    >
+      {children}
+    </a>
+  );
 }
 
 function defaultBaseUrl(protocol: string, wireApi?: ModelWireApi): string {
@@ -328,12 +363,7 @@ export function AuthMessage({
     { value: 'responses', label: t('auth.api.responses') },
   ];
   const currentStep = steps[stepIndex] as AuthStep | undefined;
-  const customForm =
-    setupBackView === 'groups' &&
-    steps.includes('baseUrl') &&
-    !Array.isArray(provider?.baseUrl) &&
-    steps.includes('apiKey') &&
-    steps.includes('models');
+  const customForm = isCombinedCustomForm(provider, setupBackView);
   const [expanded, setExpanded] = useState(false);
   const formats = protocolOptions.flatMap(({ value, label }) =>
     value === 'openai' && provider?.steps.includes('wireApi')
@@ -408,7 +438,11 @@ export function AuthMessage({
       } else if (Array.isArray(nextProvider.baseUrl)) {
         setBaseUrl(nextProvider.baseUrl[0]?.url ?? '');
       } else {
-        setBaseUrl(defaultBaseUrl(nextProtocol, nextWireApi));
+        setBaseUrl(
+          isCombinedCustomForm(nextProvider, backView)
+            ? ''
+            : defaultBaseUrl(nextProtocol, nextWireApi),
+        );
       }
       setApiKey('');
       setModels(modelIds(nextProvider));
@@ -977,17 +1011,9 @@ export function AuthMessage({
             autoFocus={!customForm}
           />
           {!customForm && provider.documentationUrl && (
-            <a
-              className={styles.link}
-              href={provider.documentationUrl}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(event) =>
-                openExternalLink(event, provider.documentationUrl)
-              }
-            >
+            <DocumentationLink url={provider.documentationUrl}>
               {t('auth.documentation')}
-            </a>
+            </DocumentationLink>
           )}
         </>
       );
@@ -996,17 +1022,9 @@ export function AuthMessage({
       return (
         <>
           {!customForm && provider.documentationUrl && (
-            <a
-              className={styles.link}
-              href={provider.documentationUrl}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(event) =>
-                openExternalLink(event, provider.documentationUrl)
-              }
-            >
+            <DocumentationLink url={provider.documentationUrl}>
               {t('auth.documentation')}: {provider.documentationUrl}
-            </a>
+            </DocumentationLink>
           )}
           <input
             id={`${fieldId}-${step}`}
@@ -1432,17 +1450,9 @@ export function AuthMessage({
             </div>
           ))}
           {provider.documentationUrl && (
-            <a
-              className={styles.link}
-              href={provider.documentationUrl}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(event) =>
-                openExternalLink(event, provider.documentationUrl)
-              }
-            >
+            <DocumentationLink url={provider.documentationUrl}>
               {t('auth.documentation')}
-            </a>
+            </DocumentationLink>
           )}
           {steps.includes('advancedConfig') && (
             <>

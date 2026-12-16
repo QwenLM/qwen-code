@@ -75,6 +75,50 @@ describe('WelcomeSuggestions', () => {
     expect(container.textContent).toBe('');
   });
 
+  it('requires a connected status and an eligible primary workspace', () => {
+    const workspace = { ...WORKSPACE, primary: true, trusted: true };
+    function Probe({
+      status,
+      entry,
+    }: {
+      status: 'connected' | 'connecting';
+      entry: typeof workspace & {
+        ssh?: { host: string; directory: string };
+        kind?: 'live';
+      };
+    }) {
+      const render = useFirstTaskSuggestions(
+        {
+          status,
+          capabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: [],
+            modelServices: [],
+            firstTaskAvailable: true,
+            workspaces: [entry],
+          },
+        },
+        undefined,
+        WORKSPACE.cwd,
+      );
+      return render ? 'available' : null;
+    }
+    act(() => root.render(<Probe status="connecting" entry={workspace} />));
+    expect(container.textContent).toBe('');
+    for (const entry of [
+      { ...workspace, primary: false },
+      { ...workspace, trusted: false },
+      { ...workspace, ssh: { host: 'devbox', directory: '/repo' } },
+      { ...workspace, kind: 'live' as const },
+    ]) {
+      act(() => root.render(<Probe status="connected" entry={entry} />));
+      expect(container.textContent).toBe('');
+    }
+    act(() => root.render(<Probe status="connected" entry={workspace} />));
+    expect(container.textContent).toBe('available');
+  });
+
   it('keeps the first-task renderer stable across rerenders for the same workspace', () => {
     const capabilities = {
       v: 1,
