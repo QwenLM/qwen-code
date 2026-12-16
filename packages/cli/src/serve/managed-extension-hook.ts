@@ -23,6 +23,7 @@ export async function executeManagedExtensionCommandHook(
   input: HookInput,
   signal: AbortSignal,
   environment: NodeJS.ProcessEnv,
+  onStarted?: () => void,
 ): Promise<HookExecutionResult> {
   const startedAt = Date.now();
   signal.throwIfAborted();
@@ -39,6 +40,7 @@ export async function executeManagedExtensionCommandHook(
     env,
     cwd: input.cwd,
   });
+  onStarted?.();
   let stdout = '';
   let stderr = '';
   let overflow = false;
