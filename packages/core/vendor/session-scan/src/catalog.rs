@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use crate::json::{trim_ascii, write_json_str, write_opt_json_str, JsonParser};
+use crate::json::{is_js_whitespace, trim_ascii, write_json_str, write_opt_json_str, JsonParser};
 use crate::platform::{
     file_stamp, is_session_file_name, open_regular_nofollow, read_exact_at, system_time_to_ms,
     SafeOpen,
@@ -140,6 +140,7 @@ struct SystemPayloadFields {
     source_type: Option<String>,
     source_id: Option<String>,
     engine: Option<String>,
+    has_author: bool,
     has_display_text: bool,
     display_text: Option<String>,
     input_annotations: Option<Vec<u8>>,
@@ -209,6 +210,10 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                     out.engine = None;
                     p.skip_value(2)?;
                 }
+            }
+            "author" => {
+                out.has_author = true;
+                p.skip_value(2)?;
             }
             "displayText" => {
                 out.has_display_text = true;
@@ -955,6 +960,23 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<(Option<String>, Opt
     Ok((None, None))
 }
 
+fn first_human_mention(records: &[ParsedRecord]) -> Option<String> {
+    records.iter().find_map(|rec| {
+        if rec.rec_type.as_deref() != Some("user")
+            || rec.subtype.as_deref() != Some("agent_mention")
+            || rec.system_payload.has_author
+        {
+            return None;
+        }
+        let text = rec
+            .system_payload
+            .display_text
+            .as_deref()?
+            .trim_matches(is_js_whitespace);
+        (!text.is_empty()).then(|| cap_prompt_code_points(text, PROMPT_CODE_POINT_CAP))
+    })
+}
+
 struct HeadMetadata {
     prompt_text: Option<String>,
     prompt_input_annotations: Option<Vec<u8>>,
@@ -1189,6 +1211,8 @@ fn scan_one_catalog_entry(
         mut source_id,
         saw_session_source,
     } = head_meta;
+    // Only consider mentions after the bounded search for a regular prompt.
+    let prompt_text = prompt_text.or_else(|| first_human_mention(&records));
 
     let (tail_start_in_buf, tail_end_in_buf, first_seg_partial) = if fits {
         let off = size.saturating_sub(LITE_READ_BUF_SIZE);
@@ -1843,6 +1867,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn human_mention_labels_the_session_only_if_no_regular_prompt_is_found() {
+        let dir = TestDir::new("mention-label");
+        let name = "11111111-1111-4111-8111-111111111111.jsonl";
+        let scan = || {
+            scan_one_catalog_entry(
+                &dir.0,
+                name.into(),
+                1.0,
+                &HashSet::new(),
+                &HashSet::new(),
+                &HashMap::new(),
+                &mut Vec::new(),
+            )
+        };
+        let head = [
+            r#"{"sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"system","subtype":"session_source","systemPayload":{"sourceType":"default"}}"#,
+            r#"{"type":"user","subtype":"agent_mention","systemPayload":{"author":{"name":"Agent"},"displayText":"Agent request"}}"#,
+            r#"{"type":"user","subtype":"agent_message","systemPayload":{"displayText":"Agent reply"}}"#,
+            r#"{"type":"user","subtype":"agent_mention","message":{"parts":[{"text":"model envelope"}]}}"#,
+            r#"{"type":"user","subtype":"agent_mention","systemPayload":{"displayText":" "}}"#,
+            r#"{"type":"user","subtype":"agent_mention","systemPayload":{"displayText":"@reviewer Check this"}}"#,
+            r#"{"type":"user","subtype":"agent_mention","systemPayload":{"displayText":"Later mention"}}"#,
+        ]
+        .join("\n");
+        fs::write(dir.join(name), &head).unwrap();
+        assert_eq!(scan().prompt_text.as_deref(), Some("@reviewer Check this"));
+
+        let padding = "x".repeat(130 * 1024);
+        let snapshot = format!(r#"{{"type":"system","padding":"{padding}"}}"#);
+        let prompt = r#"{"type":"user","systemPayload":{"displayText":"Ordinary question"}}"#;
+        fs::write(dir.join(name), format!("{head}\n{snapshot}\n{prompt}\n")).unwrap();
+        assert_eq!(scan().prompt_text.as_deref(), Some("Ordinary question"));
     }
 
     #[test]

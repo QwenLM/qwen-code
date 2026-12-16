@@ -109,6 +109,7 @@ import {
   prepareTranscriptRecords,
   selectActiveGeneratedUiStateRecordUuids,
 } from '../utils/transcript-records.js';
+import type { AgentMentionRecordPayload } from '../agents/session-agents/contract.js';
 import type {
   ChatRecord,
   CustomTitleRecordPayload,
@@ -2757,15 +2758,33 @@ export class SessionService {
     }
   }
 
-  /**
-   * Finds the first available prompt text by scanning the first N records,
-   * preferring user messages. Returns an empty string if none found.
-   */
-  private extractFirstPromptFromRecords(records: ChatRecord[]): string {
+  private extractFirstRegularPrompt(records: ChatRecord[]): string {
     for (const record of records) {
       if (record.type !== 'user' || record.subtype !== undefined) continue;
       const prompt = firstPromptLabelText(record);
       if (prompt) return this.truncatePromptForDisplay(prompt);
+    }
+    return '';
+  }
+
+  private extractFirstPromptFromRecords(records: ChatRecord[]): string {
+    const prompt = this.extractFirstRegularPrompt(records);
+    if (prompt) return prompt;
+    for (const record of records) {
+      if (record.type !== 'user' || record.subtype !== 'agent_mention') {
+        continue;
+      }
+      const payload = record.systemPayload as
+        | AgentMentionRecordPayload
+        | undefined;
+      if (
+        payload?.author !== undefined ||
+        typeof payload?.displayText !== 'string'
+      ) {
+        continue;
+      }
+      const text = payload.displayText.trim();
+      if (text) return this.truncatePromptForDisplay(text);
     }
     return '';
   }
@@ -2892,7 +2911,8 @@ export class SessionService {
 
   private hasSufficientCatalogHead(records: ChatRecord[]): boolean {
     if (records.length === 0) return false;
-    if (!this.extractFirstPromptFromRecords(records)) return false;
+    // A later regular prompt takes precedence over a mention in the first window.
+    if (!this.extractFirstRegularPrompt(records)) return false;
     return extractCreationMetadataFromRecords(records).sourceType !== undefined;
   }
 
@@ -6703,7 +6723,10 @@ export class SessionService {
       | { status: 'not-member' }
       | { status: 'error' };
     try {
-      outcome = await this.readSessionDisplayNameOutcome(filePath);
+      outcome = await this.readSessionDisplayNameOutcome(
+        filePath,
+        this.readSessionTitleInfoWithSidecar(sessionId, filePath, 'active'),
+      );
     } catch {
       // A read error is exactly what the sidecar covers; a membership refusal
       // is not, and it must not be turned into another project's text.

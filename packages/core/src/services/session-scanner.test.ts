@@ -3893,6 +3893,24 @@ describe.skipIf(!hasLocalScanner)(
       },
     );
 
+    it('matches JS truncation of a human mention without a fallback read', async () => {
+      const sessionId = '11111111-1111-4111-8111-111111111111';
+      writeSession(
+        sessionId,
+        makeLine(sessionId, 'user', {
+          subtype: 'agent_mention',
+          systemPayload: { displayText: `\uFEFF ${'🚀'.repeat(201)}` },
+        }),
+        1_760_000_000_000,
+      );
+      const js = await listWithMode(false);
+      expect(js.items).toMatchObject([{ prompt: `${'🚀'.repeat(200)}...` }]);
+      expect(await listWithMode(true)).toEqual({
+        ...js,
+        catalogReadFallbacks: 0,
+      });
+    });
+
     it('matches JS output byte-for-byte across diverse transcript shapes', async () => {
       const baseTime = 1_760_000_000_000;
       const ids = {
