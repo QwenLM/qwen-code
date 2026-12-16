@@ -1751,6 +1751,7 @@ describe('PR attention catalog parity', () => {
       login: 'octocat',
       dismissed: 2,
       failed: 1,
+      method: 'Squash',
     };
     const varsB = {
       count: 99,
@@ -1761,6 +1762,7 @@ describe('PR attention catalog parity', () => {
       login: 'hubot',
       dismissed: 3,
       failed: 4,
+      method: 'Rebase',
     };
     const paramNames = [
       'count',
@@ -1771,6 +1773,7 @@ describe('PR attention catalog parity', () => {
       'login',
       'dismissed',
       'failed',
+      'method',
     ] as const;
     let interpolatedKeyCount = 0;
 
@@ -1805,8 +1808,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 30 parameterized PR attention & action keys were exercised.
-    expect(interpolatedKeyCount).toBe(30);
+    // Non-vacuity floor: all 34 parameterized PR attention & action keys were exercised.
+    expect(interpolatedKeyCount).toBe(34);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );

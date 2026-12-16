@@ -178,6 +178,7 @@ import {
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import { registerSessionPrActionsRoutes } from './session-pr-actions-route.js';
+import { registerSessionPrMergeRoutes } from './session-pr-merge-route.js';
 import {
   HiddenRestartRecoverySessionError,
   mapRestartRecoveryContinueError,
@@ -7870,6 +7871,12 @@ export function registerSessionRoutes(
   });
 
   registerSessionPrActionsRoutes(app, {
+    mutate,
+    requireTrustedRuntimeForWorkspaceRoute,
+    sendBridgeError,
+  });
+
+  registerSessionPrMergeRoutes(app, {
     mutate,
     requireTrustedRuntimeForWorkspaceRoute,
     sendBridgeError,
