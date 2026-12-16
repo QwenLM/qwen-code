@@ -357,6 +357,7 @@ import {
   type ArchivedWorkspaceOption,
 } from './ArchivedSessionsPanel';
 import {
+  ARCHIVED_TIMESTAMP_LABEL_KEYS,
   compareArchivedSessions,
   formatArchivedTimestamp,
   matchesArchivedSearch,
@@ -367,7 +368,6 @@ import {
   writeArchivedSessionSort,
   type ArchivedConversationType,
   type ArchivedSessionSort,
-  type ArchivedTimestampKind,
 } from './archived-session-sort';
 
 export { SIDEBAR_RAIL_WIDTH } from '../../sidebar-core/sidebarWidth';
@@ -7228,15 +7228,9 @@ export function WebShellSidebar({
         const archivedTime = archivedTimestamp
           ? formatArchivedTimestamp(archivedTimestamp.iso, language)
           : '';
-        const archivedTimeLabelKey: Record<ArchivedTimestampKind, string> = {
-          archivedAt: 'sidebar.archivedAtLabel',
-          updatedAt: 'sidebar.updatedAtLabel',
-          createdAt: 'sidebar.createdAtLabel',
-          lastUserPromptAt: 'sidebar.lastQuestionAtLabel',
-        };
         const archivedTimeDisplay =
           archivedTimestamp && archivedTime
-            ? t(archivedTimeLabelKey[archivedTimestamp.kind], {
+            ? t(ARCHIVED_TIMESTAMP_LABEL_KEYS[archivedTimestamp.kind], {
                 time: archivedTime,
               })
             : '';
@@ -7274,9 +7268,12 @@ export function WebShellSidebar({
               <time
                 className={styles.archivedCardTime}
                 dateTime={archivedTimestamp.iso}
-                title={t(archivedTimeLabelKey[archivedTimestamp.kind], {
-                  time: formatDateTime(archivedTimestamp.iso),
-                })}
+                title={t(
+                  ARCHIVED_TIMESTAMP_LABEL_KEYS[archivedTimestamp.kind],
+                  {
+                    time: formatDateTime(archivedTimestamp.iso),
+                  },
+                )}
               >
                 {archivedTimeDisplay}
               </time>

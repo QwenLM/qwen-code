@@ -24,6 +24,16 @@ export type ArchivedTimestampKind =
   | 'lastUserPromptAt'
   | 'createdAt';
 
+export const ARCHIVED_TIMESTAMP_LABEL_KEYS: Record<
+  ArchivedTimestampKind,
+  string
+> = {
+  archivedAt: 'sidebar.archivedAtLabel',
+  updatedAt: 'sidebar.updatedAtLabel',
+  createdAt: 'sidebar.createdAtLabel',
+  lastUserPromptAt: 'sidebar.lastQuestionAtLabel',
+};
+
 export interface ArchivedSortCapabilities {
   questionSortSupported: boolean;
   createdAtSortSupported?: boolean;

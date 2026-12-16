@@ -3691,9 +3691,7 @@ export class SessionService {
       options.onSidecarRead?.();
       return lookup.value;
     }
-    const item = await this.getSessionListItem(sessionId, state, {
-      includeArchiveMeta: false,
-    });
+    const item = await this.getSessionListItem(sessionId, state, false);
     signal?.throwIfAborted();
     if (!item) return undefined;
     const opts = { signal, allowSidecarWrite };
@@ -3771,7 +3769,7 @@ export class SessionService {
   async getSessionListItem(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
-    options?: { includeArchiveMeta?: boolean },
+    includeArchiveMeta = true,
   ): Promise<SessionListItem | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const filePath = this.getSessionFilePath(sessionId, archiveState);
@@ -3863,10 +3861,9 @@ export class SessionService {
         ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
         isArchived: archiveState === 'archived',
       };
-      if (options?.includeArchiveMeta === false) {
-        return item;
-      }
-      return await this.archiveMeta.one(item, archiveState);
+      return includeArchiveMeta
+        ? this.archiveMeta.one(item, archiveState)
+        : item;
     } finally {
       await handle?.close().catch(() => undefined);
     }
