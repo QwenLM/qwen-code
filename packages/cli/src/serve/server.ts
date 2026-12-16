@@ -757,7 +757,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   persistUserSkillsActivation?: (
     workspace: string,
     skillNames: readonly string[],
-    activation: import('../config/skill-settings.js').UserSkillActivation,
+    activation: import('@qwen-code/serve/support/config/skill-settings.js').UserSkillActivation,
     assertGenerationOpen?: () => void,
   ) => Promise<
     import('./workspace-service/types.js').PersistUserSkillsActivationResult
