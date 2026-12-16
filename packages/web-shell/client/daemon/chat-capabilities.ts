@@ -154,6 +154,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_init: [],
   workspace_github_setup: [],
   workspace_github_prs: [],
+  workspace_github_prs_refresh: [],
   workspace_github_pr_files: [],
   workspace_github_pr_resolve: [],
   workspace_git_log_exclude_refs: [],
@@ -251,6 +252,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   web_terminal: ['terminal'],
   session_search_stream: [],
   session_automatic_memory_opt_out: [],
+  session_external_records: [],
 };
 
 /**
