@@ -96,6 +96,40 @@ it('does not leak an ANSI sequence cut by the tail window boundary', () => {
   );
   expect(lines).toEqual(['…' + 'b'.repeat(159)]);
 });
+it('does not leak a long CSI parameter run cut by the tail window boundary', () => {
+  render(
+    'P'.repeat(1000) + '\x1b[' + '0;'.repeat(200) + '31m\n' + 'C'.repeat(4090),
+  );
+  const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines).toEqual(['…' + 'C'.repeat(159)]);
+});
+it('does not split a surrogate pair at the tail window boundary', () => {
+  render('Z'.repeat(100) + '\u{1F642}' + '\n' + 'B'.repeat(4094));
+  const nodes = [...container.querySelectorAll('[dir="ltr"]')];
+  expect(nodes.map((el) => el.textContent)).toEqual(['…' + 'B'.repeat(159)]);
+  for (const node of nodes) {
+    const value = node.textContent ?? '';
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const low = value.charCodeAt(i + 1);
+        expect(low).toBeGreaterThanOrEqual(0xdc00);
+        expect(low).toBeLessThanOrEqual(0xdfff);
+        i++;
+      } else {
+        expect(code >= 0xdc00 && code <= 0xdfff).toBe(false);
+      }
+    }
+  }
+});
+it('splits lines on Unicode line separators', () => {
+  render('A\u2028B\u2029C\nD\nE');
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['C', 'D', 'E']);
+});
 it('replaces live frames without traversing the whole token array', () => {
   const tokens = Array.from({ length: 10000 }, () => ({ text: '' }));
   Object.defineProperty(tokens, 0, {

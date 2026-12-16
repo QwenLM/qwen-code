@@ -76,9 +76,16 @@ function previewText(tool: ACPToolCall, active: boolean) {
 }
 
 function tailWindow(text: string) {
-  const start = Math.max(0, text.length - tailLimit);
+  let start = Math.max(0, text.length - tailLimit);
+  if (
+    start > 0 &&
+    text.charCodeAt(start) >= 0xdc00 &&
+    text.charCodeAt(start) <= 0xdfff
+  ) {
+    start++;
+  }
   let from = start;
-  for (let i = start - 1; i >= Math.max(0, start - 256); i--) {
+  for (let i = start - 1; i >= Math.max(0, start - tailLimit); i--) {
     if (
       text.startsWith('\x1b[', i) &&
       /^[0-9;]*$/.test(text.slice(i + 2, start))
@@ -90,7 +97,12 @@ function tailWindow(text: string) {
   const parsed = parseAnsi(text.slice(from))
     .map((segment) => segment.text)
     .join('');
-  return parsed.length > tailLimit ? parsed.slice(-tailLimit) : parsed;
+  if (parsed.length <= tailLimit) return parsed;
+  let cut = parsed.length - tailLimit;
+  if (parsed.charCodeAt(cut) >= 0xdc00 && parsed.charCodeAt(cut) <= 0xdfff) {
+    cut++;
+  }
+  return parsed.slice(cut);
 }
 
 function latest(text: string, count: number) {
