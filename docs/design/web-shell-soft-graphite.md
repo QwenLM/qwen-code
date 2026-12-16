@@ -11,7 +11,7 @@ The light canvas and composer are both white. Selection, messages and code share
 - In `App.module.css`, separate the cool canvas, sidebar, selection, message and code surfaces using existing tokens. Mirror shared colors in `DialogShell.module.css` and align standalone browser chrome with the canvas.
 - Keep the composer white with a subtle light-only shadow in `ChatEditor.module.css`. Retain its focus and drag states.
 - Use Shiki color replacements in `codeHighlighter.ts` for the shared light transcript, preview and Git diff tokenization. Keep grammar, cache keys and plain text fallback unchanged. Numbers and constants sharing a token color stay grouped.
-- Match the light boot-failure fallback and reload button to the same canvas, foreground and border palette.
+- Match the light boot-failure fallback to the canvas and foreground palette, with a cool neutral reload-button outline and fill.
 
 ## Risks and acceptance
 

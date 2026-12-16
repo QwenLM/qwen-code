@@ -571,7 +571,11 @@ describe('GitDiffDialog', () => {
     await flush();
     expect(tokenCalls.length).toBeGreaterThan(0);
     expect(
-      tokenCalls.every((call) => call.theme === 'github-dark-default'),
+      tokenCalls.every(
+        (call) =>
+          call.theme === 'github-dark-default' &&
+          !call.colorReplacements?.['github-dark-default'],
+      ),
     ).toBe(true);
   });
 

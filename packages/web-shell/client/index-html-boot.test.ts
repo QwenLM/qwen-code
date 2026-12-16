@@ -153,6 +153,9 @@ describe('boot watchdog in a really parsed document', () => {
     const box = fallback(dom) as HTMLElement;
     expect(box.style.backgroundColor).toBe('rgb(248, 249, 251)');
     expect(box.style.color).toBe('rgb(36, 39, 46)');
+    const button = box.querySelector('button') as HTMLButtonElement;
+    expect(button.style.borderTopColor).toBe('rgb(185, 195, 208)');
+    expect(button.style.backgroundColor).toBe('rgb(238, 241, 245)');
     dom.window.close();
   });
 
