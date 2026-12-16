@@ -14,7 +14,7 @@ import {
   runChannelDaemonWorker,
   type ChannelDaemonWorkerHandle,
 } from '../commands/channel/daemon-worker.js';
-import { resetHomeEnvBootstrapForTesting } from '../config/settings.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import type { ChannelWorkerManager } from './channel-worker-manager.js';
 import { createBoundChannelDeliveryHandler } from './run-qwen-serve.js';

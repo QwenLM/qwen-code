@@ -193,6 +193,7 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => toggles.sessionPrRefreshAvailable === true,
   ],
   ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
+  ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [

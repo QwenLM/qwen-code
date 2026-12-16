@@ -35,6 +35,24 @@
   [data-web-shell-root]:where([data-web-shell-shadcn]),
   [data-web-shell-portal-root]:where([data-web-shell-shadcn])
 ) {
+  --web-shell-font-scale: 1;
+  --web-shell-text-3xs: calc(10px * var(--web-shell-font-scale, 1));
+  --web-shell-text-2xs: calc(11px * var(--web-shell-font-scale, 1));
+  --web-shell-text-xs: calc(12px * var(--web-shell-font-scale, 1));
+  --web-shell-text-sm: calc(13px * var(--web-shell-font-scale, 1));
+  --web-shell-text-base: calc(14px * var(--web-shell-font-scale, 1));
+  --web-shell-text-md: calc(15px * var(--web-shell-font-scale, 1));
+  --web-shell-text-lg: calc(16px * var(--web-shell-font-scale, 1));
+  --web-shell-text-code: calc(13px * var(--web-shell-font-scale, 1));
+  --web-shell-leading-body: 1.6;
+  --web-shell-leading-scale: 1;
+  --text-xs: var(--web-shell-text-xs, 12px);
+  --text-sm: var(--web-shell-text-base, 14px);
+  --text-base: var(--web-shell-text-lg, 16px);
+  --text-lg: calc(var(--web-shell-text-lg, 16px) * 1.125);
+  --text-xl: calc(var(--web-shell-text-lg, 16px) * 1.25);
+  --text-2xl: calc(var(--web-shell-text-lg, 16px) * 1.5);
+  --text-3xl: calc(var(--web-shell-text-lg, 16px) * 1.875);
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -184,7 +202,7 @@
         [data-composer] .cm-content,
         [data-composer] .cm-line
       ) {
-      font-size: 16px;
+      font-size: max(16px, var(--web-shell-text-base, 14px));
     }
   }
 }
