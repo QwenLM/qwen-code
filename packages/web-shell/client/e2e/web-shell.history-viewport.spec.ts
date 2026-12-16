@@ -265,6 +265,9 @@ test('transcript keeps native arrow scrolling and text selection when the host f
   const start = await scrollTop();
   await page.keyboard.press('ArrowUp');
   await expect.poll(scrollTop).toBeLessThan(start);
+  expect(await list.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe(
+    'none',
+  );
   const above = await scrollTop();
   await page.keyboard.press('ArrowDown');
   await expect.poll(scrollTop).toBeGreaterThan(above);
