@@ -7,6 +7,7 @@
 
 import {
   mockConnection,
+  mockFollowup,
   mockSessionActions,
   mockWorkspace,
   renderApp,
@@ -522,6 +523,90 @@ describe('App conversation header PR entry', () => {
       untrusted.unmount();
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it('keeps every PR suggestion reachable in a compact shell when the header PR item is disabled', async () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const previousSessionContext = mockConnection.sessionContext;
+    const previousCapabilities = mockWorkspace.capabilities;
+    const observers = new Map<Element, ResizeObserverCallback>();
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        observers.set(element, this.callback);
+      }
+      unobserve(element: Element) {
+        observers.delete(element);
+      }
+      disconnect() {}
+    } as typeof ResizeObserver;
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const observedAt = new Date().toISOString();
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Session One',
+      prs: [
+        {
+          number: 314,
+          url: 'https://github.com/example/repo/pull/314',
+          state: 'open' as const,
+          activity: {
+            observedAt,
+            commentsObservedAt: observedAt,
+            headSha: 'a'.repeat(40),
+            unresolvedReviewThreads: 1,
+            checks: 'failing' as const,
+            mergeable: 'conflicting' as const,
+          },
+        },
+      ],
+    });
+    mockFollowup.followupSuggestions = ['Run tests'];
+    const view = renderApp({
+      sidebar: true,
+      header: { items: ['title'] },
+    });
+    try {
+      await flush();
+      const layout = view.container.querySelector(
+        '[data-sidebar-shell]',
+      )!.parentElement!;
+      const resize = observers.get(layout)!;
+      Object.defineProperty(layout, 'clientWidth', {
+        configurable: true,
+        value: 560,
+      });
+      await act(async () => {
+        resize([], {} as ResizeObserver);
+      });
+      await flush();
+      const chips = () => [
+        ...view.container.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      ];
+      await vi.waitFor(() => {
+        expect(chips()).toHaveLength(3);
+      });
+      expect(
+        view.container.querySelector('[data-web-shell-session-pr-summary]'),
+      ).toBeNull();
+      expect(view.container.textContent).not.toContain('Run tests');
+      expect(chips()[0]!.textContent).toContain('#314');
+    } finally {
+      view.unmount();
+      globalThis.ResizeObserver = originalResizeObserver;
+      mockConnection.sessionContext = previousSessionContext;
+      mockWorkspace.capabilities = previousCapabilities;
+      mockFollowup.followupSuggestions = [];
     }
   });
 
