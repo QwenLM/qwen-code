@@ -2139,6 +2139,7 @@ export function useComposerCore(
     setShellMode(true);
     viewRef.current?.focus();
   }, [setShellMode]);
+  const removeLastMobileDraftItemRef = useRef<() => boolean>(() => false);
   const shellInput = useComposerShellModeInput({
     viewRef,
     mobileTextRef,
@@ -2153,6 +2154,7 @@ export function useComposerCore(
     setShellMode,
     setMobileText,
     enterShellModeFromBang,
+    removeLastMobileDraftItem: () => removeLastMobileDraftItemRef.current(),
   });
   const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -7007,6 +7009,25 @@ export function useComposerCore(
     },
     [syncDraftAttachments],
   );
+
+  removeLastMobileDraftItemRef.current = () => {
+    if (imageIngestionLaneRef.current.pendingBatches > 0) return true;
+    for (let i = composerTagsRef.current.length - 1; i >= 0; i -= 1) {
+      if (composerTagsRef.current[i]?.removable !== false) {
+        setComposerTags((current) => current.filter((_, index) => index !== i));
+        return true;
+      }
+    }
+    if (pastedFilesRef.current.length > 0) {
+      removeFile(pastedFilesRef.current.length - 1);
+      return true;
+    }
+    if (pastedImagesRef.current.length > 0) {
+      removeImage(pastedImagesRef.current.length - 1);
+      return true;
+    }
+    return false;
+  };
 
   /**
    * Moves a folded paste into the editor: the card disappears and the text

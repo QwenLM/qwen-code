@@ -31,6 +31,7 @@ export interface ComposerShellModeInputOptions {
   setShellMode: Dispatch<SetStateAction<boolean>>;
   setMobileText: (text: string) => void;
   enterShellModeFromBang: () => void;
+  removeLastMobileDraftItem?: () => boolean;
 }
 
 export function useComposerShellModeInput(
@@ -145,6 +146,7 @@ export function useComposerShellModeInput(
         event.key === 'Backspace' && current.mobileTextRef.current === '';
       if (!isEscape && !isEmptyBackspace) return false;
       event.preventDefault();
+      if (!isEscape && current.removeLastMobileDraftItem?.()) return true;
       current.setShellMode(false);
       return true;
     },

@@ -21,6 +21,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/ma
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
+import { SHELL_MODE_MESSAGES_ZH_TW } from './components/composer/shell-mode-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
@@ -1313,14 +1314,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerAdd.btw.label': '順帶一問',
   'composerAdd.btw.description': '臨時提問，不打斷任務',
   'composerAdd.btw.textOnly': '請先移除附件',
-  'composerAdd.shell.label': '執行命令',
-  'composerAdd.shell.exitLabel': '退出命令模式',
-  'composerAdd.shell.description': '直接執行終端命令，不呼叫模型',
-  'composerAdd.shell.chipLabel': 'Shell',
-  'composerAdd.shell.exitHint': 'Esc / Backspace 退出',
-  'composerAdd.shell.cwd': (v) => `工作目錄：${v?.cwd ?? ''}`,
-  'composerShell.attachmentsUnsupported': '執行 Shell 命令前請先移除附件。',
-  'composerShell.busy': '請等待目前回覆完成後再執行 Shell 命令。',
+
   'at.category.mcpResources': 'MCP 資源',
   'at.category.mcpResources.description': '引用 MCP server 資源',
   'at.menu': '引用選單',
@@ -7413,6 +7407,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SPREADSHEET_MESSAGES_ZH_TW,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
+  ...SHELL_MODE_MESSAGES_ZH_TW,
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,

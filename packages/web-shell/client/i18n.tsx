@@ -11,6 +11,7 @@ import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_EN } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_EN } from './voice/messages.js';
 import { LIVE_MESSAGES_EN } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_EN } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_EN } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_EN } from './settings/messages.js';
@@ -1422,16 +1423,7 @@ const EN: Messages = {
   'composerAdd.btw.label': 'Ask a side question',
   'composerAdd.btw.description': 'Keep the main task running',
   'composerAdd.btw.textOnly': 'Remove attachments first',
-  'composerAdd.shell.label': 'Run command',
-  'composerAdd.shell.exitLabel': 'Exit shell mode',
-  'composerAdd.shell.description': 'Run a shell command directly',
-  'composerAdd.shell.chipLabel': 'Shell',
-  'composerAdd.shell.exitHint': 'Esc / Backspace to exit',
-  'composerAdd.shell.cwd': (v) => `Working directory: ${v?.cwd ?? ''}`,
-  'composerShell.attachmentsUnsupported':
-    'Remove attachments before running a shell command.',
-  'composerShell.busy':
-    'Wait for the current response to finish before running a shell command.',
+
   'local.send': 'Send a message to another session',
   'send.noAttachments': '/send takes text only; remove the attachments first',
   'send.workspaceLocked':
@@ -5930,6 +5922,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...READ_ALOUD_MESSAGES_EN,
   ...MCP_APP_MESSAGES_EN,
   ...VOICE_MESSAGES_EN,
+  ...SHELL_MODE_MESSAGES_EN,
   ...LIVE_MESSAGES_EN,
   ...COLLAB_MESSAGES_EN,
   ...SETTINGS_MESSAGES_EN,

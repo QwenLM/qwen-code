@@ -320,17 +320,7 @@ export const RU_PART2: Record<
   'composerAdd.btw.label': 'Задать побочный вопрос',
   'composerAdd.btw.description': 'Не прерывать основную задачу',
   'composerAdd.btw.textOnly': 'Сначала уберите вложения',
-  'composerAdd.shell.label': 'Выполнить команду',
-  'composerAdd.shell.exitLabel': 'Выйти из режима оболочки',
-  'composerAdd.shell.description':
-    'Запустить команду оболочки напрямую, без вызова модели',
-  'composerAdd.shell.chipLabel': 'Оболочка',
-  'composerAdd.shell.exitHint': 'Esc / Backspace — выйти',
-  'composerAdd.shell.cwd': (v) => `Рабочая папка: ${v?.cwd ?? ''}`,
-  'composerShell.attachmentsUnsupported':
-    'Уберите вложения перед выполнением shell-команды.',
-  'composerShell.busy':
-    'Дождитесь завершения текущего ответа перед выполнением shell-команды.',
+
   'local.send': 'Отправить сообщение в другой сеанс',
   'send.noAttachments':
     '/send принимает только текст; сначала уберите вложения',

@@ -16,6 +16,7 @@ import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_ZH } from './voice/messages.js';
 import { LIVE_MESSAGES_ZH } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_ZH } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_ZH } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_ZH } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_ZH } from './settings/messages.js';
@@ -1434,14 +1435,7 @@ export const ZH: Messages = {
   'composerAdd.btw.label': '顺带一问',
   'composerAdd.btw.description': '临时提问，不打断任务',
   'composerAdd.btw.textOnly': '请先移除附件',
-  'composerAdd.shell.label': '运行命令',
-  'composerAdd.shell.exitLabel': '退出命令模式',
-  'composerAdd.shell.description': '直接执行终端命令，不调用模型',
-  'composerAdd.shell.chipLabel': 'Shell',
-  'composerAdd.shell.exitHint': 'Esc / Backspace 退出',
-  'composerAdd.shell.cwd': (v) => `工作目录：${v?.cwd ?? ''}`,
-  'composerShell.attachmentsUnsupported': '运行 Shell 命令前请先移除附件。',
-  'composerShell.busy': '请等待当前回复完成后再运行 Shell 命令。',
+
   'local.send': '发送消息到另一个会话',
   'send.noAttachments': '/send 只能发送文字，请先移除附件',
   'send.workspaceLocked': '此视图只能向当前工作区发送消息并打开其中的会话。',
@@ -5608,6 +5602,7 @@ export const ZH: Messages = {
   ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,
+  ...SHELL_MODE_MESSAGES_ZH,
   ...LIVE_MESSAGES_ZH,
   ...COLLAB_MESSAGES_ZH,
   ...SETTINGS_MESSAGES_ZH,

@@ -3,7 +3,7 @@ import { getTranslator, type WebShellLanguage } from './i18n';
 import { ZH } from './i18n-zh-cn';
 import { ZH_TW } from './i18n-zh-tw';
 import { RU } from './i18n-ru';
-import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
+import { AR } from './i18n-ar';
 
 const SHELL_MODE_KEYS = [
   'composerAdd.shell.label',
@@ -23,7 +23,7 @@ describe('shell mode i18n catalogs', () => {
       ['zh-CN', ZH],
       ['zh-TW', ZH_TW],
       ['ru', RU],
-      ['ar', AR_INTERACTIVE_MESSAGES],
+      ['ar', AR],
     ];
     for (const [language, catalog] of catalogs) {
       const t = getTranslator(language);

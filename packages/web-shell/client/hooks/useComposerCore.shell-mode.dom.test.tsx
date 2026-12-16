@@ -568,6 +568,51 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
   });
 
+  it('removes a staged image before exiting shell mode on mobile Backspace', async () => {
+    const { harness, core } = await mount({
+      coarse: true,
+      onImageIngestionNotice: vi.fn(),
+    });
+    act(() => core().setShellMode(true));
+    const file = new File(['png'], 'image.png', { type: 'image/png' });
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: { files: [file], items: [], types: ['Files'], getData: () => '' },
+    });
+    const textarea = harness.getTextarea();
+    act(() => textarea.dispatchEvent(event));
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(core().pendingImageBatchCount).toBe(0);
+    });
+    expect(core().pastedImages).toHaveLength(1);
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Backspace',
+          code: 'Backspace',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(core().pastedImages).toEqual([]);
+    expect(core().shellMode).toBe(true);
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Backspace',
+          code: 'Backspace',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(core().shellMode).toBe(false);
+  });
+
   it('keeps shell mode on Backspace while a staged image batch is still pending', async () => {
     const { harness, core } = await mount({ onImageIngestionNotice: vi.fn() });
     act(() => core().setShellMode(true));
