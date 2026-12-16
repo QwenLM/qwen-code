@@ -397,12 +397,14 @@ function loadVoiceSettings(deps: WorkspaceVoiceRouteDeps): LoadedSettings {
           skipLoadEnvironment: true,
           skipWorkspaceSettings: workspaceTrusted === false,
           workspaceTrusted,
+          preserveInvalidWorkspaceSettings: true,
         }
       : {
           consumeCorruptionEnvVars: true,
           skipLoadEnvironment: workspaceTrusted === false,
           skipWorkspaceSettings: workspaceTrusted === false,
           workspaceTrusted,
+          preserveInvalidWorkspaceSettings: true,
         },
   );
 }
