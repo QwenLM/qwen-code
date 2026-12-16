@@ -7,7 +7,10 @@
 import yargs from 'yargs';
 import type { Argv } from 'yargs';
 import { addCommand } from './add.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import type { Mock } from 'vitest';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -42,8 +45,10 @@ vi.mock('os', async (importOriginal) => {
   };
 });
 
-vi.mock('../../config/settings.js', async () => {
-  const actual = await vi.importActual('../../config/settings.js');
+vi.mock('@qwen-code/settings/config/settings.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/settings/config/settings.js',
+  );
   return {
     ...actual,
     loadSettings: vi.fn(),
@@ -439,24 +444,12 @@ describe('mcp add command', () => {
 
       it('should use user scope by default', async () => {
         await parser.parseAsync(`add ${serverName} ${command}`);
+        expect(mockSetValue).toHaveBeenCalledTimes(1);
         expect(mockSetValue).toHaveBeenCalledWith(
           SettingScope.User,
           'mcpServers',
           expect.any(Object),
         );
-      });
-
-      it('should write to the USER scope by default', async () => {
-        await parser.parseAsync(`add my-new-server echo`);
-
-        // We expect setValue to be called once.
-        expect(mockSetValue).toHaveBeenCalledTimes(1);
-
-        // We get the scope that setValue was called with.
-        const calledScope = mockSetValue.mock.calls[0][0];
-
-        // We assert that the scope was User by default.
-        expect(calledScope).toBe(SettingScope.User);
       });
     });
 

@@ -16,7 +16,9 @@ import {
 } from './voice-workspace-target';
 
 interface VoiceWorkspaceSettingsState {
+  loading: boolean;
   descriptor: DaemonSettingDescriptor | undefined;
+  status: DaemonWorkspaceSettingsStatus | undefined;
   reload: () => Promise<DaemonWorkspaceSettingsStatus | undefined>;
 }
 
@@ -38,6 +40,7 @@ export function useVoiceWorkspaceSettings(
   currentRequestKeyRef.current = requestKey;
   const [state, setState] = useState<{
     ownerKey: string | undefined;
+    settled?: boolean;
     status: DaemonWorkspaceSettingsStatus | undefined;
   }>({
     ownerKey,
@@ -75,10 +78,16 @@ export function useVoiceWorkspaceSettings(
         request === requestRef.current &&
         currentRequestKeyRef.current === key
       ) {
-        setState({ ownerKey, status });
+        setState({ ownerKey, status, settled: true });
       }
       return status;
     } catch {
+      if (
+        request === requestRef.current &&
+        currentRequestKeyRef.current === key
+      ) {
+        setState((current) => ({ ...current, settled: true }));
+      }
       return undefined;
     }
   }, [client, ownerKey, requestKey, target]);
@@ -93,6 +102,8 @@ export function useVoiceWorkspaceSettings(
 
   const current = state.ownerKey === ownerKey ? state : undefined;
   return {
+    loading: !!ownerKey && !current?.settled,
+    status: current?.status,
     descriptor: current?.status?.settings.find(
       (setting) => setting.key === 'voiceModel',
     ),

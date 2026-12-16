@@ -65,6 +65,7 @@ import { classifyRetryError } from '../../utils/retryErrorClassification.js';
 import { retryContext } from '../../utils/retryContext.js';
 import { getErrorStatus } from '../../utils/errors.js';
 import { buildSessionAwareFetch } from '../outbound-session-id.js';
+import { markRequestDispatched } from '../loggingContentGenerator/request-dispatch.js';
 import {
   isRetryableStatuslessUpstreamError,
   isRetryableStreamTransportError,
@@ -279,8 +280,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
       this.contentGeneratorConfig.customHeaders,
     );
     // SDK 0.36 ignores fetchOptions, so bind the dispatcher at the fetch boundary.
-    const fetchWithDispatcher: typeof globalThis.fetch = (input, init) =>
-      sessionFetch(input, { ...init, ...runtimeOptions.fetchOptions });
+    const fetchWithDispatcher: typeof globalThis.fetch = (input, init) => {
+      markRequestDispatched();
+      return sessionFetch(input, { ...init, ...runtimeOptions.fetchOptions });
+    };
     // IdeaLab-style Anthropic proxies expect `Authorization: Bearer <token>`
     // instead of the SDK-default `x-api-key` header. Use the SDK's
     // `authToken` parameter (sends `Authorization: Bearer` natively) only
@@ -392,6 +395,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
 
     let stream: AsyncIterable<RawMessageStreamEvent>;
     try {
+      markRequestDispatched();
       stream = (await this.client.messages.create(
         streamingRequest as MessageCreateParamsStreaming,
         {

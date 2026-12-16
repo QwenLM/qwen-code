@@ -6,25 +6,31 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
-import { ideContextStore } from '@qwen-code/qwen-code-core';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
   evaluateDaemonWorkflowAncestorTrust,
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
   type DaemonTrustPolicySnapshot,
 } from './daemon-trust-policy.js';
-import { TrustLevel } from './trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 
 vi.mock('node:fs/promises');
-vi.mock('./settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   getUserSettingsPath: () => '/config/user.json',
   getSystemSettingsPath: () => '/config/system.json',
   getSystemDefaultsPath: () => '/config/system-defaults.json',
 }));
-vi.mock('./trustedFolders.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./trustedFolders.js')>();
-  return { ...actual, getTrustedFoldersPath: () => '/config/trusted.json' };
-});
+vi.mock(
+  '@qwen-code/settings/config/trustedFolders.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/trustedFolders.js')
+      >();
+    return { ...actual, getTrustedFoldersPath: () => '/config/trusted.json' };
+  },
+);
 
 const mockedFs = vi.mocked(fs);
 

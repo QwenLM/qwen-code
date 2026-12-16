@@ -32,6 +32,7 @@ import type {
   ManagedSideQueryCreate,
   ManagedSideQueryPage,
 } from './managed-side-query-types';
+import { nextFrameBoundary, parseEventFrameFields } from './managed-sse-fields';
 
 type Schemas = components['schemas'];
 
@@ -116,10 +117,11 @@ export class JavaManagedAgentHttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    message: string,
+    readonly serverMessage: string | undefined,
     readonly requestId?: string,
+    readonly traceId?: string,
   ) {
-    super(message);
+    super(serverMessage || `Managed Agent request failed (${status})`);
     this.name = 'JavaManagedAgentHttpError';
   }
 }
@@ -166,6 +168,14 @@ export class JavaManagedAgentClient {
       { sessionId, terminalId },
       signal,
     );
+  }
+
+  async runUserShell(
+    sessionId: string,
+    command: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.post('/sessions/shell', { sessionId, command }, signal);
   }
 
   terminalWebSocketUrl(sessionId: string, terminalId: string): string {
@@ -947,6 +957,17 @@ export class JavaManagedAgentClient {
     return this.post<ManagedArtifactPage>('/artifacts/query', request, signal);
   }
 
+  listWorkspaceArtifacts(
+    request: { workspaceId: string; cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedArtifactPage>(
+      '/workspaces/artifacts/query',
+      request,
+      signal,
+    );
+  }
+
   getArtifact(sessionId: string, artifactId: string, signal?: AbortSignal) {
     return this.post<ManagedArtifactResponse>(
       '/artifacts/get',
@@ -1420,36 +1441,6 @@ export class JavaManagedAgentClient {
   }
 }
 
-function nextFrameBoundary(
-  value: string,
-): { index: number; length: number } | undefined {
-  const match = /\r?\n\r?\n/.exec(value);
-  return match?.index === undefined
-    ? undefined
-    : { index: match.index, length: match[0].length };
-}
-
-function parseEventFrameFields(frame: string): {
-  data: string[];
-  id?: number;
-  name?: string;
-} {
-  const data: string[] = [];
-  let id: number | undefined;
-  let name: string | undefined;
-  for (const line of frame.split(/\r?\n/)) {
-    if (!line || line.startsWith(':')) continue;
-    const separator = line.indexOf(':');
-    const field = separator < 0 ? line : line.slice(0, separator);
-    const value =
-      separator < 0 ? '' : line.slice(separator + 1).replace(/^ /, '');
-    if (field === 'data') data.push(value);
-    if (field === 'id' && /^\d+$/.test(value)) id = Number(value);
-    if (field === 'event') name = value;
-  }
-  return { data, id, name };
-}
-
 function decodeEventFrame(
   frame: string,
 ): JavaAgentEvent | JavaAgentResyncRequired | undefined {
@@ -1479,8 +1470,9 @@ async function toHttpError(
   response: Response,
 ): Promise<JavaManagedAgentHttpError> {
   let code = `http_${response.status}`;
-  let message = `Managed Agent request failed (${response.status})`;
+  let message: string | undefined;
   let requestId = response.headers.get('x-request-id')?.trim() || undefined;
+  let traceId = response.headers.get('x-trace-id')?.trim() || undefined;
   try {
     const payload: unknown = await response.json();
     if (typeof payload === 'object' && payload !== null) {
@@ -1491,6 +1483,8 @@ async function toHttpError(
         if (typeof fields['message'] === 'string') message = fields['message'];
         if (typeof fields['request_id'] === 'string')
           requestId = fields['request_id'].trim() || undefined;
+        if (typeof fields['trace_id'] === 'string')
+          traceId = fields['trace_id'].trim() || undefined;
       }
     }
   } catch {
@@ -1501,5 +1495,6 @@ async function toHttpError(
     code,
     message,
     requestId,
+    traceId,
   );
 }

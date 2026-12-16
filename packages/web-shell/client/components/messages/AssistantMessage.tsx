@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from 'react';
 import {
   LightbulbIcon,
@@ -15,6 +16,8 @@ import {
 } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
+import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { TurnSources } from '../sources/TurnSources';
 import {
   useWebShellCustomization,
@@ -39,6 +42,7 @@ import type {
   QwenAgentMessageMeta,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonMessageAuthor } from '../../adapters/messageTypes';
+import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import { AuthorAvatar } from './AuthorAvatar';
 import { SquadTag } from './squad-tag';
 import { AgentMessageDetails, isBlankAgentText } from './agent-message-details';
@@ -54,9 +58,15 @@ import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './AssistantMessage.module.css';
 import { HookStatistics } from './HookStatistics';
 import type { HookStatisticsTurn } from './hook-statistics-context';
+import { ReadAloudButton } from '../../read-aloud/ReadAloudButton';
 
-interface AssistantMessageProps {
+export interface AssistantMessageProps {
+  sourceRecordIds?: readonly string[];
   hookTurn?: HookStatisticsTurn;
+  /** Stable message identity; read-aloud playback is keyed by it. */
+  messageId?: string;
+  /** Owning transcript key that qualifies the per-session message id. */
+  sessionKey?: string;
   content: string;
   author?: DaemonMessageAuthor;
   /** A workspace agent's reply: its run status, error, steps and tokens. */
@@ -77,10 +87,15 @@ interface AssistantMessageProps {
   customFooterInfo?: WebShellAssistantTurnFooterRenderInfo;
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
+  displayContent?: string;
+  copySource?: RefObject<HTMLDivElement | null>;
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  sourceRecordIds,
   hookTurn,
+  messageId,
+  sessionKey,
   content,
   author,
   agentMessage,
@@ -97,6 +112,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   customFooterInfo,
   turnSources,
   onSourceOpen,
+  displayContent = content,
+  copySource,
 }: AssistantMessageProps) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
@@ -116,11 +133,16 @@ export const AssistantMessage = memo(function AssistantMessage({
   const showFooter =
     !!content &&
     !blankAgentReply &&
-    (!isStreaming || hookTurn !== undefined) &&
+    !isStreaming &&
     (showFooterActions ||
       hookTurn !== undefined ||
       (turnSources?.length ?? 0) > 0) &&
     !documentMode;
+  const inlineHookFooter =
+    showFooter &&
+    !showFooterActions &&
+    !turnSources?.length &&
+    !footerAlwaysVisible;
   const customFooter = useMemo(
     () =>
       customFooterInfo
@@ -143,7 +165,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     (format: 'text' | 'markdown') => {
       let value = content;
       if (format === 'text') {
-        const body = contentRef.current;
+        const body = (copySource ?? contentRef).current;
         if (!body) return;
         const range = body.ownerDocument.createRange();
         range.selectNodeContents(body);
@@ -154,7 +176,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         .then(format === 'text' ? flashCopied : flashMarkdownCopied)
         .catch(warnClipboardWriteFailure);
     },
-    [content, flashCopied, flashMarkdownCopied],
+    [content, copySource, flashCopied, flashMarkdownCopied],
   );
   // Clicking the lit icon clears the mark; clicking the other one switches it.
   const handleFeedback = useCallback(
@@ -226,7 +248,9 @@ export const AssistantMessage = memo(function AssistantMessage({
     );
   }
   return (
-    <div className={styles.message}>
+    <div
+      className={`${styles.message}${inlineHookFooter ? ` ${styles.messageWithInlineHook}` : ''}`}
+    >
       {author && (
         <div className={styles.author}>
           <AuthorAvatar name={author.name} color={author.color} />
@@ -243,11 +267,11 @@ export const AssistantMessage = memo(function AssistantMessage({
         >
           <SelectionCopyMenu
             className={styles.contentBody}
-            content={content}
+            content={displayContent}
             enabled={renderMode === 'interactive' && !isStreaming}
           >
             <Markdown
-              content={content}
+              content={displayContent}
               source="assistant"
               isStreaming={isStreaming}
             />
@@ -264,6 +288,8 @@ export const AssistantMessage = memo(function AssistantMessage({
         <TooltipProvider delayDuration={300} disableHoverableContent>
           <div
             className={`${styles.messageFooter}${footerAlwaysVisible ? ` ${styles.messageFooterVisible}` : ''}`}
+            data-web-shell-message-footer=""
+            data-inline-hook-footer={inlineHookFooter ? '' : undefined}
           >
             {showFooterActions && (
               <>
@@ -297,6 +323,14 @@ export const AssistantMessage = memo(function AssistantMessage({
                     {t('assistant.copyMarkdownSource')}
                   </TooltipContent>
                 </Tooltip>
+                <ReadAloudButton
+                  content={displayContent}
+                  messageId={messageId}
+                  sessionKey={sessionKey}
+                  className={`${styles.copyButton} ${styles.readAloudButton}`}
+                  activeClassName={styles.readAloudButtonActive}
+                  errorClassName={styles.readAloudError}
+                />
               </>
             )}
             {showFooterActions && showAssistantFeedback && (
@@ -335,6 +369,12 @@ export const AssistantMessage = memo(function AssistantMessage({
                 </Tooltip>
               </>
             )}
+            {showFooterActions && (sourceRecordIds?.length ?? 0) > 0 && (
+              <TrajectoryLink
+                target={{ records: sourceRecordIds ?? [] }}
+                className={styles.copyButton}
+              />
+            )}
             {showFooterActions && showBranchAction && onBranchSession && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -358,7 +398,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               <TurnSources sources={turnSources} onOpen={onSourceOpen} />
             ) : null}
             {showFooterActions && timestamp !== undefined && (
-              <span className={styles.footerTime} aria-hidden="true">
+              <span
+                className={styles.footerTime}
+                data-web-shell-message-footer-time=""
+                aria-hidden="true"
+              >
                 {formatTimestamp(timestamp)}
               </span>
             )}
@@ -430,6 +474,8 @@ interface ThinkingMessageProps {
   content: string;
   author?: DaemonMessageAuthor;
   isStreaming?: boolean;
+  /** A subagent's thought, drawn outside its tool card. */
+  fromSubagent?: boolean;
   timestamp?: number;
   isLocateFlashing?: boolean;
   generateContent?: SessionContentGenerator;
@@ -477,6 +523,7 @@ interface ThinkingSummaryHeaderProps {
    */
   translateContent?: string;
   showTranslateButton: boolean;
+  hideTranslateWhenClosed: boolean;
   generateContent?: SessionContentGenerator;
   onToggle: () => void;
 }
@@ -494,10 +541,12 @@ const ThinkingSummaryHeader = memo(function ThinkingSummaryHeader({
   authorName,
   translateContent,
   showTranslateButton,
+  hideTranslateWhenClosed,
   generateContent,
   onToggle,
 }: ThinkingSummaryHeaderProps) {
   const { t } = useI18n();
+  const summaryRef = useRef<HTMLButtonElement>(null);
   return (
     <div
       className={`${styles.thinkingHeader}${
@@ -513,6 +562,7 @@ const ThinkingSummaryHeader = memo(function ThinkingSummaryHeader({
       }}
     >
       <button
+        ref={summaryRef}
         type="button"
         disabled={documentMode}
         tabIndex={documentMode ? -1 : undefined}
@@ -549,6 +599,8 @@ const ThinkingSummaryHeader = memo(function ThinkingSummaryHeader({
             content={translateContent}
             generateContent={generateContent}
             className={styles.translateButton}
+            hideWhenClosed={hideTranslateWhenClosed}
+            fallbackFocusRef={summaryRef}
           />
         )}
       <span
@@ -557,6 +609,7 @@ const ThinkingSummaryHeader = memo(function ThinkingSummaryHeader({
             ? styles.thinkingChevronDown
             : styles.thinkingChevronRight
         }
+        data-web-shell-thinking-chevron=""
         aria-hidden="true"
       />
     </div>
@@ -567,6 +620,7 @@ export const ThinkingMessage = memo(function ThinkingMessage({
   content,
   author,
   isStreaming,
+  fromSubagent,
   timestamp,
   isLocateFlashing = false,
   generateContent,
@@ -576,6 +630,7 @@ export const ThinkingMessage = memo(function ThinkingMessage({
   const documentMode = transcriptRenderMode === 'document';
   const documentExpanded = useTranscriptDocumentExpanded();
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
+  const [rewritten, onRewrittenChange] = useThinkingBodyRewrite(content);
   const showThinking = documentMode ? documentExpanded : thinkingExpanded;
   const thinkingActive = isStreaming === true;
   const startTimeRef = useRef(timestamp ?? Date.now());
@@ -646,10 +701,13 @@ export const ThinkingMessage = memo(function ThinkingMessage({
               translateContent={thinkingActive ? undefined : content}
               showTranslateButton={
                 !documentMode &&
-                language === 'zh-CN' &&
+                (language === 'zh-CN' ||
+                  language === 'zh-TW' ||
+                  language === 'ar') &&
                 !thinkingActive &&
                 generateContent !== undefined
               }
+              hideTranslateWhenClosed={!fromSubagent && rewritten}
               generateContent={generateContent}
               onToggle={handleToggle}
             />
@@ -657,10 +715,11 @@ export const ThinkingMessage = memo(function ThinkingMessage({
               <div className={styles.thinkingExpandedClip}>
                 <div className={styles.thinkingExpandedInner}>
                   <div className={styles.thinkingExpandedWrap}>
-                    <Markdown
+                    <ThinkingBody
                       content={content}
-                      source="thinking"
                       isStreaming={isStreaming}
+                      fromSubagent={fromSubagent}
+                      onRewrittenChange={onRewrittenChange}
                     />
                   </div>
                 </div>
@@ -678,6 +737,8 @@ interface ThinkingTranslateButtonProps {
   generateContent?: SessionContentGenerator;
   className?: string;
   mode?: 'translate' | 'explain-shell';
+  hideWhenClosed?: boolean;
+  fallbackFocusRef?: RefObject<HTMLButtonElement | null>;
 }
 
 export function ThinkingTranslateButton({
@@ -685,6 +746,8 @@ export function ThinkingTranslateButton({
   generateContent,
   className,
   mode = 'translate',
+  hideWhenClosed,
+  fallbackFocusRef,
 }: ThinkingTranslateButtonProps) {
   const { language, t } = useI18n();
   const [translationOpen, setTranslationOpen] = useState(false);
@@ -693,6 +756,22 @@ export function ThinkingTranslateButton({
   const [translationThinking, setTranslationThinking] = useState(false);
   const [translationError, setTranslationError] = useState(false);
   const translationAbortRef = useRef<AbortController | undefined>(undefined);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const setTriggerRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      const previous = triggerRef.current;
+      // A rewrite can remove the focused trigger after its popover has closed.
+      if (
+        !node &&
+        previous &&
+        getShadowAwareActiveElement(previous) === previous
+      ) {
+        fallbackFocusRef?.current?.focus({ preventScroll: true });
+      }
+      triggerRef.current = node;
+    },
+    [fallbackFocusRef],
+  );
 
   useEffect(
     () => () => {
@@ -724,7 +803,13 @@ export function ThinkingTranslateButton({
       let completed = false;
       try {
         const targetLanguage =
-          language === 'zh-CN' ? 'Simplified Chinese' : 'English';
+          language === 'zh-TW'
+            ? 'Traditional Chinese'
+            : language === 'zh-CN'
+              ? 'Simplified Chinese'
+              : language === 'ar'
+                ? 'Arabic'
+                : 'English';
         const prompt =
           mode === 'explain-shell'
             ? `Explain the following shell command in ${targetLanguage}. Describe what it does and call out any notable risks. Be concise and output only the explanation.\n\n\`\`\`shell\n${content}\n\`\`\``
@@ -784,12 +869,23 @@ export function ThinkingTranslateButton({
     setTranslationOpen(false);
   }, []);
 
+  const hidden = hideWhenClosed && !translationOpen;
+  useEffect(() => {
+    if (hidden && translationAbortRef.current) handleCancelOrCloseTranslation();
+  }, [hidden, handleCancelOrCloseTranslation]);
+
+  if (hidden) return null;
+
   return (
     <Popover open={translationOpen} onOpenChange={handleTranslationOpenChange}>
       <PopoverTrigger asChild>
         <button
+          ref={setTriggerRef}
           type="button"
           className={className}
+          data-web-shell-thinking-translate={
+            mode === 'translate' ? '' : undefined
+          }
           title={t(
             mode === 'explain-shell'
               ? 'approval.explain'
@@ -810,6 +906,17 @@ export function ThinkingTranslateButton({
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        onCloseAutoFocus={(event) => {
+          const fallback = fallbackFocusRef?.current;
+          if (
+            hideWhenClosed &&
+            fallback &&
+            isFocusUnclaimed(fallback.getRootNode())
+          ) {
+            event.preventDefault();
+            fallback.focus({ preventScroll: true });
+          }
+        }}
         // A width utility lets tailwind-merge drop PopoverContent's default w-72;
         // a CSS-module width ties on specificity and loses when utilities load later.
         className={`${styles.translationPopover} w-[min(480px,calc(100vw-32px))]`}

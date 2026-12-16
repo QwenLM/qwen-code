@@ -21,11 +21,20 @@ export const RU_PART4: Record<
   'sidebar.loadFailed':
     'Не удалось загрузить сессии. Нажмите, чтобы повторить.',
   'sidebar.renameFailed': 'Не удалось переименовать сессию',
+  'sidebar.renameAiSuggest': 'Сгенерировать название с ИИ',
+  'sidebar.renameAiSuggesting': 'Генерация названия…',
+  'sidebar.renameAiSuggestEmpty':
+    'Недостаточно сообщений для генерации названия',
+  'sidebar.renameAiSuggestTooLarge':
+    'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
   'sidebar.switchFailed': 'Не удалось переключить сессию',
   'sidebar.currentDeleteDisabled':
     'Текущая сессия выполняется и не может быть удалена',
+  'sidebar.deleteRunningDisabled':
+    'Сессию с фоновыми задачами нельзя удалить: удаление остановит их',
   'sidebar.currentStandaloneDeleteDisabled':
     'Сначала откройте другой чат, чтобы удалить текущую сессию без рабочей области',
   'sidebar.deleteConfirmDescription': (v) =>
@@ -53,8 +62,30 @@ export const RU_PART4: Record<
   'sidebar.exitSelection': 'Выйти из выбора',
   'sidebar.selectedSessions': (v) =>
     `Выбрано ${v?.count ?? 0} ${ruPlural(v?.count, 'сессия', 'сессии', 'сессий')}`,
+  'sidebar.selectAll': 'Выбрать все',
+  'sidebar.deselectAll': 'Снять выбор',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `Выбрать все видимые сессии в ${v?.name ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `Снять выбор со всех видимых сессий в ${v?.name ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    `Удалить ${v?.count ?? 0} ${ruPlural(v?.count, 'сессию', 'сессии', 'сессий')}?`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    v?.count === 1
+      ? '1 выбранная сессия и её история переписки будут удалены навсегда. Это действие нельзя отменить.'
+      : `Выбранные сессии (${v?.count ?? 0}) и их история переписки будут удалены навсегда. Это действие нельзя отменить.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'Включает текущий разговор — после удаления он будет закрыт.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'выбранная сессия выполняется или не может быть удалена и будет пропущена', 'выбранные сессии выполняются или не могут быть удалены и будут пропущены', 'выбранных сессий выполняются или не могут быть удалены и будут пропущены')}.`,
   'sidebar.unpin': 'Открепить',
   'sidebar.sessionGroup': 'Группа',
+  'sidebar.moveToWorkspace': 'Переместить в рабочую область…',
+  'sidebar.moveToWorkspaceHint':
+    'Разговор продолжится в выбранной рабочей области, и инструменты будут работать там. Сессия покинет группы текущей рабочей области.',
+  'sidebar.moveToWorkspaceFailed': 'Не удалось переместить сессию',
+  'sidebar.moveRunningDisabled':
+    'Дождитесь завершения сессии, чтобы переместить её',
   'sidebar.groupFilter': 'Группа сессий',
   'sidebar.groupAll': 'Все',
   'sidebar.groupPinned': 'Закреплённые',
@@ -104,11 +135,6 @@ export const RU_PART4: Record<
     'Восстановленная сводка очереди не может вернуть исходные вложения.',
   'queue.admissionUnknown':
     'Доставка не подтверждена. Проверьте сессию перед повторной попыткой.',
-  'queue.restoreUnknown': 'Восстановить локальную копию',
-  'queue.discardUnknown': 'Отбросить локальную копию',
-  'queue.continueEditing': 'Продолжить редактирование',
-  'queue.continueEditingConfirm':
-    'Запрос, возможно, уже выполняется. Продолжайте редактирование, только если принимаете риск повторной отправки.',
   'queue.commandBlocked':
     'Slash-команды нельзя ставить в очередь, пока выполняется ход.',
   'queue.commandGoalBlocked':
@@ -127,9 +153,14 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendAll': 'Отправить все',
+  'queue.thisTurn': 'Этот ход',
+  'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,
   'queue.sendNowTip':
-    'Немедленно отправить сообщения из очереди, прервав текущий ответ модели, если она ещё не начала вызов инструмента; выполняющиеся инструменты сначала завершатся',
+    'Отправить сообщения из очереди сейчас. Текущий ответ или вызов инструмента может прерваться. Команды оболочки с поддержкой фонового режима продолжат работу в фоне.',
   'queue.sendNowFailed': 'Не удалось немедленно отправить сообщения из очереди',
+  'queue.dragToReorder': 'Перетащите, чтобы изменить порядок',
+  'queue.reorderFailed': 'Не удалось изменить порядок сообщений в очереди',
   'queue.footer':
     'Нажмите ↑, чтобы изменить последнее сообщение в очереди · Esc — очистить очередь',
   'queue.imageCount': (v) =>
@@ -178,8 +209,23 @@ export const RU_PART4: Record<
   'background.peer': 'Сообщение из другой сессии',
   'background.details': 'Подробности',
   'background.processing': (v) => `Обработка результатов: ${v?.label ?? ''}`,
+  'background.peerFrom': (v) => `Из другой сессии (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Контроллер (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Процесс (${v?.who ?? ''})`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
+  'background.rounds.shell': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фоновой команды shell', 'цикла фоновых команд shell', 'циклов фоновых команд shell')}`,
+  'background.rounds.monitor': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл монитора', 'цикла монитора', 'циклов монитора')}`,
+  'background.rounds.agent': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фонового агента', 'цикла фоновых агентов', 'циклов фоновых агентов')}`,
+  'background.rounds.workflow': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фонового рабочего процесса', 'цикла фоновых рабочих процессов', 'циклов фоновых рабочих процессов')}`,
+  'background.rounds.generic': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'фоновый цикл', 'фоновых цикла', 'фоновых циклов')}`,
+  'background.rounds.expand': 'Развернуть фоновые циклы',
+  'background.rounds.collapse': 'Свернуть фоновые циклы',
   'system.taskCompleted': 'Фоновая задача завершена',
   'system.taskFailed': 'Фоновая задача завершилась ошибкой',
   'system.taskCancelled': 'Фоновая задача отменена',
@@ -229,6 +275,7 @@ export const RU_PART4: Record<
   'notification.agent.cancelled': (v) =>
     `Фоновый агент «${v?.description ?? ''}» отменён.`,
   'branch.failed': 'Не удалось создать ветку сессии.',
+  'branch.openFailed': 'Ветка создана. Откройте её в списке сессий.',
   'branch.stale':
     'Этот ответ больше не находится на активном пути истории. Транскрипт обновлён.',
   'branch.staleRefreshFailed':
@@ -276,29 +323,15 @@ export const RU_PART4: Record<
       'вызова инструмента',
       'вызовов инструментов',
     )}, заданного model.maxToolCallsPerTurn, и был остановлен. Сессия по-прежнему открыта — увеличьте лимит в настройках или отправьте новую инструкцию, чтобы продолжить.`,
-  'error.loopDetected.backstop': (vars) =>
-    `Этот ход достиг предела безопасности в ${vars?.limit} ${ruPlural(
-      vars?.limit,
-      'вызов инструмента',
-      'вызова инструмента',
-      'вызовов инструментов',
-    )} и был остановлен. Сессия по-прежнему открыта — отправьте новую инструкцию, чтобы продолжить, или задайте другой лимит через model.maxToolCallsPerTurn.`,
-  'error.loopDetected.stuckRepetition': (vars) =>
-    `После более чем ${vars?.limit} ${ruPlural(
-      vars?.limit,
-      'вызов инструмента',
-      'вызова инструмента',
-      'вызовов инструментов',
-    )} модель продолжала повторять один и тот же вызов, поэтому ход остановлен. Сессия по-прежнему открыта — попробуйте другую или более конкретную инструкцию.`,
-  'error.loopDetected.repeatedCall':
-    'Модель продолжала повторять один и тот же вызов инструмента в этом ходе, поэтому он остановлен. Сессия по-прежнему открыта — попробуйте другую или более конкретную инструкцию.',
   'error.loopDetected.providerDuplicateId':
     'Служба модели отправила вызов инструмента, который уже выполнялся, поэтому ход остановлен вместо повторного запуска. Сессия по-прежнему открыта — отправьте новое сообщение, чтобы продолжить.',
-  'error.loopDetected.invalidToolParams':
-    'Модель продолжала передавать некорректные аргументы одному и тому же инструменту, поэтому ход остановлен. Сессия по-прежнему открыта — попробуйте более конкретную инструкцию, чтобы продолжить.',
-  'error.loopDetected.repeatedToolFailure':
-    'Один и тот же инструмент продолжал завершаться с той же ошибкой после напоминания, поэтому ход остановлен. Сессия по-прежнему открыта — проверьте ошибки выше или попробуйте другой подход.',
   'shell.command': 'Команда shell',
+  'managed.shell.unavailable': 'Команды shell недоступны в этой сессии.',
+  'managed.shell.idle':
+    'Дождитесь завершения текущей операции перед запуском команды shell.',
+  'managed.shell.textOnly': 'Введите команду без вложений.',
+  'managed.userShell.timedOut': 'Время ожидания истекло',
+  'managed.userShell.exitCode': (v) => `Код выхода: ${v?.code}`,
   'shell.result.timedOut': 'Время ожидания истекло',
   'shell.result.notices': 'Замечания',
   'shell.result.truncated': 'Предпросмотр вывода обрезан',
@@ -308,7 +341,7 @@ export const RU_PART4: Record<
   'shell.result.copy': 'Копировать команду',
   'shell.result.details': 'Сведения о выполнении',
   'shell.result.directory': 'Каталог',
-  'shell.result.timeout': 'Таймаут',
+  'shell.result.timeout': 'Тайм-аут',
   'shell.result.timeoutMs': (v) => `${v?.milliseconds} мс`,
   'shell.result.defaultTimeout': 'Использовать значение по умолчанию',
   'shell.result.exitCode': 'Код выхода',
@@ -361,13 +394,17 @@ export const RU_PART4: Record<
   'slash.category.system': 'Системные команды',
   'language.changed': (v) => `Язык UI изменён на ${v?.language ?? ''}`,
   'language.current': (v) => `Текущий язык UI: ${v?.language ?? ''}`,
-  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, ru',
+  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar',
   'language.options': 'Доступные варианты:',
   'language.set': 'Задать язык UI',
+  'language.outputBusy':
+    'Нельзя изменить язык вывода, пока сессия занята. Повторите попытку в режиме ожидания.',
+  'language.outputGoalBlocked':
+    'Нельзя изменить язык вывода, пока сессией владеет цель или загружается её состояние.',
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':
-    'Использование: /language ui [en|zh-CN|ru] [--project|--global] | output <language>',
+    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
   'localCommand.noSession':
     'Пока нет активной сессии. Отправьте первое сообщение, прежде чем использовать эту команду.',
   'localCommand.diffNoWorkspace':
@@ -378,6 +415,24 @@ export const RU_PART4: Record<
     'Пока нет рабочей области, для которой можно показать запросы на слияние.',
   'localCommand.prsUnsupported':
     'Этот демон не поддерживает список запросов на слияние.',
+  'prCommand.usage': 'Использование: /pr <номер | url>',
+  'prCommand.noneBound': 'К этой сессии не привязан ни один PR.',
+  'prCommand.boundList': (v) => `Привязанные PR: ${v?.list ?? ''}`,
+  'prCommand.invalidRef':
+    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+  'prCommand.resolveFailed': (v) =>
+    `Не удалось определить PR #${v?.number ?? ''} через gh. Укажите полный URL PR.`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) недоступен или превысил время ожидания. Укажите полный URL PR для привязки без него.',
+  'prCommand.bound': (v) =>
+    `PR #${v?.number ?? ''} привязан к этой сессии: ${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} уже привязан к этой сессии: ${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `Не удалось привязать PR #${v?.number ?? ''}.`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `Не удалось привязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.readFailed': 'Не удалось прочитать привязки PR этой сессии.',
+  'prCommand.attachmentsUnsupported': 'Уберите вложения перед /pr.',
   'local.agents': 'Управлять субагентами',
   'local.bug': 'Отправить отчёт об ошибке',
   'local.compress': 'Сжать контекст в сводку',
@@ -416,7 +471,6 @@ export const RU_PART4: Record<
     'Превратить размытое намерение в проверяемую цель /goal',
   'skilldesc.loop':
     'Запускать запрос по расписанию или по собственным пробуждениям',
-  'skilldesc.newApp': 'Воркфлоу создания нового приложения с нуля',
   'skilldesc.qcHelper': 'Отвечать на вопросы об использовании Qwen Code',
   'skilldesc.review':
     'Проверять изменённый код на ошибки, безопасность и качество',
@@ -454,6 +508,9 @@ export const RU_PART4: Record<
   'local.approvalMode': 'Изменить режим подтверждения',
   'local.auth': 'Подключить поставщика LLM',
   'auth.title': 'Подключить поставщика',
+  'auth.connectModel': 'Подключить модель',
+  'auth.required': 'Подключите модель перед отправкой сообщения.',
+  'auth.saved': 'Настройки модели сохранены.',
   'auth.step.group': 'Тип',
   'auth.step.authorization': 'Авторизация',
   'auth.step.provider': 'Поставщик',
@@ -463,6 +520,9 @@ export const RU_PART4: Record<
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'ID моделей',
   'auth.step.advanced': 'Расширенные настройки',
+  'auth.format': 'Формат API',
+  'auth.optionalAdvanced': 'Расширенные настройки (необязательно)',
+  'auth.reviewConfig': 'Проверить настройки',
   'auth.protocol.openai': 'Совместимый с OpenAI',
   'auth.protocol.openaiDesc':
     'Стандартный формат OpenAI API (самый распространённый)',
@@ -473,7 +533,8 @@ export const RU_PART4: Record<
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key не может быть пустым.',
-  'auth.baseUrlInvalid': 'Base URL должен начинаться с http:// или https://.',
+  'auth.baseUrlInvalid':
+    'Введите корректный URL HTTP или HTTPS без имени пользователя и пароля.',
   'auth.baseUrlPrompt': 'Введите API endpoint для этого протокола.',
   'auth.baseUrlRequired': 'Base URL не может быть пустым.',
   'auth.documentation': 'Документация',
@@ -541,6 +602,10 @@ export const RU_PART4: Record<
   'local.goal': 'Задать цель и работать, пока она не будет достигнута',
   'local.recap': 'Сформировать обзор сессии',
   'recap.label': 'Обзор',
+  'recap.title': 'Итоги прошлого шага',
+  'recap.lastTurn': 'Начало последнего хода',
+  'recap.dismiss': 'Закрыть обзор',
+  'recap.regenerate': 'Создать обзор заново',
   'recap.loading': 'Формирование обзора...',
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
   'recap.failed': 'Не удалось сформировать обзор',

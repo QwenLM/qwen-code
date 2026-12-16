@@ -6,7 +6,7 @@
 
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
-import { SkillError } from '@qwen-code/qwen-code-core';
+import { SkillError } from '@qwen-code/qwen-code-core/skills/types.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -167,6 +167,30 @@ export const SERVE_STATUS_EXT_METHODS = {
 } as const;
 
 /**
+ * The client capability (`clientCapabilities._meta`) naming the Mod row
+ * sites a client draws. The child then runs each session's Mods on the
+ * `desktop` surface and answers `sessionModRow` for those sites.
+ */
+export const MOD_ROWS_CLIENT_CAPABILITY = 'qwen.modRows';
+
+/** The Mod row sites the Web Shell draws, which the bridge declares. */
+export const WEB_SHELL_MOD_ROW_SITES: readonly string[] = [
+  'AssistantMessage',
+  'Thinking',
+];
+
+/**
+ * A session's answer for one row: no hook hears its site, so the client asks
+ * no more of the session; its hooks did not answer in time or the session
+ * moved on, so it may ask again; or their answer, with `props` to draw only
+ * where they rewrote the row.
+ */
+export type BridgeModRowAnswer =
+  | { status: 'unhooked' }
+  | { status: 'unanswered' }
+  | { status: 'answered'; props?: Record<string, unknown> };
+
+/**
  * Control-plane (mutation) ACP extMethods introduced in Mutation control.
  * Distinct from `SERVE_STATUS_EXT_METHODS` so reviewers can grep mutation
  * surface independently from read-only diagnostics. Each route in
@@ -180,6 +204,12 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionSideTask: 'qwen/control/session/side_task',
   sessionForkAgent: 'qwen/control/session/fork_agent',
   sessionRecap: 'qwen/control/session/recap',
+  sessionChapterTitle: 'qwen/control/session/chapter_title',
+  /**
+   * Ask a session's Mods for a transcript row the client draws. Params:
+   * `{ sessionId, component, props }`; result: `BridgeModRowAnswer`.
+   */
+  sessionModRow: 'qwen/control/session/mod_row',
   sessionGenerationStart: 'qwen/control/session/generation/start',
   sessionGenerationCancel: 'qwen/control/session/generation/cancel',
   sessionBtw: 'qwen/control/session/btw',
@@ -189,10 +219,14 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionRewind: 'qwen/control/session/rewind',
   sessionContinue: 'qwen/control/session/continue',
   sessionTitle: 'qwen/control/session/title',
+  sessionTitleSuggest: 'qwen/control/session/title/suggest',
+  sessionTitleSuggestCancel: 'qwen/control/session/title/suggest/cancel',
   sessionParent: 'qwen/control/session/parent',
   sessionSource: 'qwen/control/session/source',
   sessionLiveConversation: 'qwen/control/session/live-conversation',
   sessionLiveTranscript: 'qwen/control/session/live-transcript',
+  /** Record a daemon-side model call (Live, voice) as session API usage. */
+  sessionModelUsage: 'qwen/control/session/model-usage',
   sessionBackgroundNotification: 'qwen/control/session/background_notification',
   /**
    * Session multi-agent: write an `agent_mention` / `agent_message` record
@@ -215,6 +249,13 @@ export const SERVE_CONTROL_EXT_METHODS = {
    * `{ decision, reloaded }`.
    */
   projectHooksApprove: 'qwen/control/workspace/hooks/approve',
+  /**
+   * Re-read settings and reload the hook registry of every live config bound
+   * to the workspace root, after the daemon persisted a hooks management
+   * write (disable/enable/delete/disableAllHooks). Params: `{ cwd }`; result:
+   * `{ reloaded }`. Best-effort: a cold daemon simply skips the call.
+   */
+  workspaceHooksReload: 'qwen/control/workspace/hooks/reload',
   workspaceAgentGenerate: 'qwen/control/workspace/agents/generate',
   workspaceGenerationStart: 'qwen/control/workspace/generation/start',
   workspaceGenerationCancel: 'qwen/control/workspace/generation/cancel',
@@ -264,6 +305,15 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionMcpRuntimeRemove: 'qwen/control/session/mcp/runtime-remove',
   /** Read a bounded settled `turn_result` from the active transcript. */
   sessionTurnStatus: 'qwen/control/session/turn_status',
+  /**
+   * Record a per-turn satisfied/not-satisfied mark into the session's
+   * telemetry pipeline. Params: `{ sessionId, promptId, rating: 'up' |
+   * 'down' }`; result: `{ recorded }` — false when the session workspace's
+   * `ui.enableUserFeedback` setting suppresses collection. The child maps
+   * the rating onto `UserFeedbackRating` and calls `logUserFeedback` with
+   * its own session Config.
+   */
+  sessionFeedback: 'qwen/control/session/feedback',
   workspaceMcpRuntimeAdd: 'qwen/control/workspace/mcp/runtime-add',
   workspaceMcpRuntimeRemove: 'qwen/control/workspace/mcp/runtime-remove',
   workspaceModelProvidersReload:
@@ -315,6 +365,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
    * `first-turn` mode, which waits for the sub-session's first turn to finish).
    */
   createSubSession: 'qwen/control/create-sub-session',
+  querySubSessions: 'qwen/control/query-sub-sessions',
+  cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
   liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',
@@ -636,6 +688,12 @@ export interface ServeWorkspaceProviderCurrent {
 
 export interface ServeWorkspaceProviderModel {
   configurationKey?: string;
+  /** Key of this route in the workspace model-preferences catalog. */
+  preferenceKey?: string;
+  /** Model route identity using the registered endpoint. */
+  registryRouteKey?: string;
+  /** Effective endpoint host, including any inherited endpoint setting. */
+  endpointHost?: string;
   modelId: string;
   baseModelId: string;
   name: string;
@@ -934,6 +992,12 @@ export interface ServeSessionShellTaskStatus {
   pid?: number;
   exitCode?: number;
   error?: string;
+  toolUseId?: string;
+}
+
+export interface ServeSessionMonitorRecentEvent {
+  at: number;
+  line: string;
 }
 
 export interface ServeSessionMonitorTaskStatus {
@@ -946,10 +1010,14 @@ export interface ServeSessionMonitorTaskStatus {
   endTime?: number;
   runtimeMs: number;
   command: string;
+  cwd?: string;
   pid?: number;
   eventCount: number;
   lastEventTime: number;
+  maxEvents?: number;
+  idleTimeoutMs?: number;
   droppedLines: number;
+  recentEvents?: ServeSessionMonitorRecentEvent[];
   exitCode?: number;
   error?: string;
   ownerAgentId?: string;
@@ -962,6 +1030,12 @@ export interface ServeWorkflowPhaseVisit {
   title: string;
   startedAt: number;
   endedAt?: number;
+}
+
+/** A phase the script declares in `meta.phases`, reached or not. */
+export interface ServeWorkflowPlannedPhase {
+  title: string;
+  detail?: string;
 }
 
 export type ServeWorkflowDispatchStatus =
@@ -1155,6 +1229,13 @@ export interface ServeSessionWorkflowTaskStatus {
   isBackgrounded: boolean;
   currentPhase: string | null;
   phaseVisits: ServeWorkflowPhaseVisit[];
+  /**
+   * The phases the script declares in `meta.phases`, in order. Present from
+   * the start of the run, so a client can show phases the script has not
+   * reached yet; absent when the script declares none, and on daemons that
+   * predate the field.
+   */
+  plannedPhases?: ServeWorkflowPlannedPhase[];
   dispatches: ServeWorkflowDispatchStatusEntry[];
   agentsDispatched: number;
   agentsCompleted: number;
@@ -1179,6 +1260,22 @@ export interface ServeSessionWorkflowTaskStatus {
   error?: string;
 }
 
+export interface ServeSessionScheduledTaskStatus {
+  id: string;
+  /** 'cron' for session-scoped cron_create jobs, 'wakeup' for self-paced loop_wakeup. */
+  source: 'cron' | 'wakeup';
+  cronExpr: string;
+  prompt: string;
+  recurring: boolean;
+  createdAt: number;
+  expiresAt: number | null;
+  lastFiredAt: number | null;
+  nextRunAt: number | null;
+  gate?: string;
+  /** False when the owning session's scheduler has been disabled. */
+  enabled?: boolean;
+}
+
 export type ServeSessionTaskStatus =
   | ServeSessionAgentTaskStatus
   | ServeSessionShellTaskStatus
@@ -1190,6 +1287,14 @@ export interface ServeSessionTasksStatus {
   sessionId: string;
   now: number;
   tasks: ServeSessionTaskStatus[];
+  /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
+  scheduledTasks?: ServeSessionScheduledTaskStatus[];
+}
+
+export interface ServeSessionShellChildProcess {
+  pid: number;
+  command: string;
+  state?: string;
 }
 
 /**
@@ -1207,10 +1312,27 @@ export interface ServeSessionShellTaskRuntime {
    * "how much this task holds".
    */
   memoryBytes?: number;
+  /** Normalized active state code (`R`, `S`, `D`, `T`, `Z`) for the process tree. */
+  processState?: string;
+  /** Cumulative process-tree CPU time in milliseconds. */
+  cpuTimeMs?: number;
+  /** Bounded summary of descendant processes under the shell pid. */
+  childProcesses?: ServeSessionShellChildProcess[];
+  /** Total descendant process count (may exceed `childProcesses.length`). */
+  childProcessCount?: number;
+  /**
+   * Epoch ms when the process health sample was collected; reused on 2s cache
+   * hits so clients can distinguish fresh CPU readings from cached ones.
+   */
+  processSampledAt?: number;
+  /** Statically detected stdout redirection target hint from the command string. */
+  outputRedirectedTarget?: string;
   /** Size of the captured stdout/stderr file, in bytes. */
   outputBytes?: number;
   /** Epoch ms of the output file's last write. */
   outputModifiedAt?: number;
+  /** Age of the captured output at sample time, in milliseconds. */
+  outputAgeMs?: number;
   /**
    * Tail of the captured stdout/stderr, sanitized for display. Absent when
    * the file is missing or empty.
@@ -1231,6 +1353,11 @@ export interface ServeSessionTaskRuntimeStatus {
   taskId: string;
   /** Null when the task is unknown/evicted or is not a shell task. */
   runtime: ServeSessionShellTaskRuntime | null;
+  /**
+   * Reconstructed shell task metadata when the task was evicted from the
+   * in-memory registry but its terminal sidecar remains on disk.
+   */
+  task?: ServeSessionShellTaskStatus;
 }
 
 export interface ServeSessionAgentsStatus {
@@ -1345,6 +1472,8 @@ export interface ServeSessionStatsToolByName {
   success: number;
   fail: number;
   durationMs: number;
+  /** Measured parts of the raw duration, in milliseconds. */
+  timing?: { attributedMs: number; overlapMs: number };
   decisions: {
     accept: number;
     reject: number;
@@ -1370,7 +1499,26 @@ export interface ServeSessionStatsSource {
   tokens: ServeSessionStatsModelMetrics['tokens'];
 }
 
-export interface ServeSessionStatsStatus {
+/**
+ * One model call the daemon made on a session's behalf (Live realtime reply,
+ * voice dictation), recorded in the session's usage like an agent API call.
+ */
+export interface SessionModelUsage {
+  model: string;
+  source: 'live' | 'voice';
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  durationMs: number;
+}
+
+export interface ServeSessionStatsStatus
+  extends Partial<
+    ReturnType<
+      import('@qwen-code/qwen-code-core/telemetry/usage-history.js').UsageHistory['snapshot']
+    >
+  > {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
   workspaceCwd: string;
@@ -1536,10 +1684,12 @@ export interface ServeHookEventMeta {
 export interface ServeCommandHookConfig {
   type: 'command';
   command: string;
+  /** Display text for an exec-form hook, with settings placeholders intact. */
+  commandText?: string;
   name?: string;
   description?: string;
   timeout?: number;
-  env?: Record<string, string>;
+  hasCustomPath?: boolean;
   async?: boolean;
   shell?: 'bash' | 'powershell';
   statusMessage?: string;
@@ -1551,7 +1701,6 @@ export interface ServeHttpHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  headers?: Record<string, string>;
   allowedEnvVars?: string[];
   if?: string;
   statusMessage?: string;
@@ -1600,6 +1749,23 @@ export type ServeHookSource =
   | 'extensions'
   | 'session';
 
+/**
+ * Read-only static health of a hook config, computed by the serve layer
+ * under the contract shared with the hooks-core PR (PR 1). Never executes
+ * the hook.
+ */
+export interface ServeHookHealthStatus {
+  status: 'ok' | 'warning' | 'broken';
+  code?:
+    | 'missing_executable'
+    | 'missing_script'
+    | 'platform_path_mismatch'
+    | 'legacy_ms_timeout';
+  message?: string;
+}
+
+export const HOOK_PUBLIC_PROJECTION = 'redacted-v1' as const;
+
 export interface ServeHookEntry {
   kind: 'hook';
   eventName: string;
@@ -1610,6 +1776,15 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
+  /** Child-to-daemon marker for already-redacted data; not a management field. */
+  publicProjection?: typeof HOOK_PUBLIC_PROJECTION;
+  /** Stable management key (v1 contract shared with hooks-core). */
+  hookKey?: string;
+  disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
+  ambiguous?: boolean;
+  /** Static health; absent when not requested or unavailable. */
+  health?: ServeHookHealthStatus;
+  muteMessage?: string;
   hookId?: string;
   skillRoot?: string;
 }
@@ -1637,6 +1812,20 @@ export interface ServeWorkspaceHooksStatus {
    */
   pendingApprovalHash?: string;
   errors?: ServeStatusCell[];
+  /** Effective top-level `disableAllHooks` across settings scopes. */
+  allHooksDisabled?: boolean;
+  /** Scope supplying the effective boolean, including an explicit false. */
+  allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
+  /**
+   * Union of `hooks.disabled` keys across settings scopes (dedup, ordered).
+   * Internal write/provenance state only: the raw keys may embed an expanded
+   * matcher, so HTTP responses always withhold the list.
+   */
+  disabledHookKeys?: string[];
+  /** Entries whose static health is `broken`. */
+  brokenCount?: number;
+  /** False when the daemon omitted the hooks write routes (e.g. paired engines). */
+  writable?: boolean;
 }
 
 export interface ServeSessionHooksStatus {
@@ -1773,6 +1962,8 @@ export interface ServeExtensionDetails {
 }
 
 export interface ServeExtensionEntry {
+  /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
+  archiveSha256?: string;
   kind: 'extension';
   id: string;
   name: string;

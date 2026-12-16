@@ -17,6 +17,7 @@ import { runForkedAgent, getCacheSafeParams } from '../agents/forkedAgent.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { formatDateForContext } from '../core/environmentContext.js';
+import { wrapAsyncHookContext } from '../hooks/async-hook-context.js';
 import { AUTO_MEMORY_TREE_CATEGORIES } from './types.js';
 
 vi.mock('./structured-scan.js', async (importOriginal) => {
@@ -110,7 +111,7 @@ describe('runAutoMemoryExtractionByAgent', () => {
     ]);
   });
 
-  it('derives touchedTopics from filesTouched and returns systemMessage', async () => {
+  it('derives touchedTopics from write receipts and returns systemMessage', async () => {
     const result = await extract(['/tmp/auto-memory/user/prefs.md']);
 
     expect(result).toEqual({
@@ -147,13 +148,33 @@ describe('runAutoMemoryExtractionByAgent', () => {
     expect(systemPrompt).toContain('Keep a blank line before and after lists.');
   });
 
-  it('strips runtime reminders and hidden reasoning from inherited history', async () => {
+  it('instructs the extractor to preserve user-authored conditions', async () => {
+    await extract([]);
+
+    const systemPrompt = forkedCall()?.systemPrompt;
+    expect(systemPrompt).toContain(
+      "Keep the user's original scope, ordering, prerequisites, exceptions, and level of obligation",
+    );
+    expect(systemPrompt).toContain(
+      'Leave unsupported conditions and fallbacks out of every saved field',
+    );
+    expect(systemPrompt).toContain('copy the rule and its qualifiers verbatim');
+    expect(systemPrompt).toContain(
+      'Ordering by itself leaves outcomes unspecified',
+    );
+    expect(systemPrompt).toContain(
+      'Keep a rule and all the conditions and exceptions that govern it in the same file',
+    );
+  });
+
+  it('strips reminders, async hook output and reasoning from inherited history', async () => {
     vi.mocked(getCacheSafeParams).mockReturnValue({
       generationConfig: {},
       history: [
         {
           role: 'user',
           parts: [
+            { text: wrapAsyncHookContext('background output') },
             {
               text: '<system-reminder>skill catalog</system-reminder>\n\nRemember that I prefer concise replies.',
             },
@@ -178,6 +199,10 @@ describe('runAutoMemoryExtractionByAgent', () => {
           ],
         },
         { role: 'model', parts: [{ text: 'Understood.' }] },
+        {
+          role: 'user',
+          parts: [{ text: wrapAsyncHookContext('late output') }],
+        },
       ],
       model: 'qwen3-coder-plus',
       version: 1,
@@ -821,8 +846,19 @@ describe('runAutoMemoryExtractionByAgent', () => {
       'Prefer updating an existing writable memory file',
     );
     expect(call?.taskPrompt).toContain(
-      'do not intentionally remove their valid entries from `MEMORY.md`',
+      'The runtime regenerates `MEMORY.md` after your writes.',
     );
+  });
+
+  it('passes index protection only for the extraction agent', async () => {
+    await extract([]);
+    const permissionManager = forkedCall()?.config.getPermissionManager?.();
+    await expect(
+      permissionManager!.evaluate({
+        toolName: ToolNames.WRITE_FILE,
+        filePath: '/tmp/user-memory/MEMORY.md',
+      }),
+    ).resolves.toBe('deny');
   });
 
   it('does not advertise unregistered tools to the extraction agent', async () => {
@@ -847,30 +883,65 @@ describe('runAutoMemoryExtractionByAgent', () => {
     ).rejects.toThrow('no cache-safe params');
   });
 
-  it('throws when the agent fails to complete', async () => {
-    vi.mocked(runForkedAgent).mockResolvedValue({
-      status: 'failed',
-      terminateReason: 'timeout',
-      filesTouched: [],
-    });
-
-    await expect(
-      runAutoMemoryExtractionByAgent(mockConfig, '/tmp/project'),
-    ).rejects.toThrow('timeout');
-  });
-
-  it('words the stop reason instead of passing the mode token through', async () => {
-    // The case above feeds a free-form reason, which passes through by
-    // design, so only this one fails if the conversion is reverted.
-    vi.mocked(runForkedAgent).mockResolvedValue({
-      status: 'failed',
+  it.each([
+    {
+      status: 'failed' as const,
       terminateReason: 'MAX_TURNS',
-      filesTouched: [],
-    });
+      message: 'Agent stopped: maximum turns reached.',
+    },
+    {
+      status: 'cancelled' as const,
+      terminateReason: 'CANCELLED',
+      message: 'Extraction agent did not complete successfully',
+    },
+  ])(
+    'returns successful body writes when the fork is $status',
+    async ({ status, terminateReason, message }) => {
+      vi.mocked(runForkedAgent).mockResolvedValue({
+        status,
+        terminateReason,
+        filesTouched: [
+          '/tmp/auto-memory/project/arch.md',
+          '/tmp/user-memory/feedback/prefs.md',
+        ],
+        filesWritten: ['/tmp/auto-memory/project/arch.md'],
+      });
 
-    await expect(
-      runAutoMemoryExtractionByAgent(mockConfig, '/tmp/project'),
-    ).rejects.toThrow('Agent stopped: maximum turns reached.');
+      const result = await runAutoMemoryExtractionByAgent(
+        mockConfig,
+        '/tmp/project',
+      );
+      expectScopes(result, ['project'], { project: true, user: false });
+      expect(result.failure?.error).toEqual(new Error(message));
+    },
+  );
+
+  it.each([false, true])(
+    'counts an index-only run as progress only with a successful read (%s)',
+    async (readIndex) => {
+      const index = '/tmp/auto-memory/MEMORY.md';
+      vi.mocked(runForkedAgent).mockResolvedValue({
+        status: 'completed',
+        filesTouched: [index],
+        filesRead: readIndex ? [index] : [],
+        filesWritten: [],
+      });
+
+      const result = await runAutoMemoryExtractionByAgent(mockConfig, '/tmp');
+      expect(result.hasToolActivity).toBe(readIndex);
+      expect(result.touchedTopics).toEqual([]);
+    },
+  );
+
+  it('requests full reconciliation if the fork rejects without receipts', async () => {
+    const error = new Error('model stream interrupted');
+    vi.mocked(runForkedAgent).mockRejectedValue(error);
+
+    const result = await runAutoMemoryExtractionByAgent(
+      mockConfig,
+      '/tmp/project',
+    );
+    expect(result.failure).toEqual({ error, reconcileAll: true });
   });
 
   it('ignores non-memory file paths in filesTouched', async () => {

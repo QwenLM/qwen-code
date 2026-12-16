@@ -3,7 +3,11 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .toolbar {
@@ -48,7 +52,8 @@
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
-  text-align: left;
+  line-height: 1.45;
+  text-align: start;
 }
 
 .row:hover,
@@ -81,7 +86,7 @@
 .number {
   min-width: 28px;
   color: var(--muted-foreground);
-  text-align: right;
+  text-align: end;
 }
 
 .provider {
@@ -102,7 +107,10 @@
 .badge {
   flex: 0 0 auto;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .detail {

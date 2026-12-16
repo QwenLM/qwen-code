@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -235,12 +235,176 @@ test('details button supports keyboard and Escape restores focus without navigat
   await expect(dialog).toHaveCount(0);
 });
 
-test('row opens a session without selecting it @smoke', async ({ page }) => {
+test('row opens an interactive side session without selecting it and supports full-screen jump or opt-out @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const panel = page.locator('[data-web-shell-session-panel]');
   const idle = panel.getByRole('row').filter({ hasText: 'Idle fixture' });
   await idle.locator('[data-web-shell-session-status]').click();
+  // Default on wide screens: keep overview mounted in compact queue mode and
+  // open the interactive session on the right without checking the row.
+  await expect(panel).toBeVisible();
+  await expect(panel).toHaveAttribute(
+    'data-web-shell-overview-compact',
+    'true',
+  );
+  await expect(panel.getByRole('checkbox', { checked: true })).toHaveCount(0);
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-session-id',
+    'idle-session',
+  );
+  await expect(
+    sidePane.locator('[data-web-shell-overview-side-title]'),
+  ).toHaveText('Idle fixture');
+  // Focus is handed from the autofocusing composer to the pane region, and
+  // the compact queue fits its list column without horizontal scrolling.
+  await expect(sidePane).toBeFocused();
+  await expect
+    .poll(() =>
+      panel
+        .locator('[data-slot="table-container"]')
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
+    )
+    .toBe(0);
+
+  // Switch sessions via the queue Previous button and close to restore full columns.
+  await sidePane.locator('[data-web-shell-overview-side-prev]').click();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-session-id',
+    'running-session',
+  );
+  // The composer's mount focus is handed back on every switch (also under
+  // React StrictMode's dev double-mount), so Alt+Arrow keeps navigating.
+  await expect(sidePane).toBeFocused();
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-session-id',
+    'idle-session',
+  );
+  await expect(sidePane).toBeFocused();
+  await sidePane.locator('[data-web-shell-overview-side-close]').click();
+  await expect(sidePane).toHaveCount(0);
+  await expect(
+    panel.getByRole('columnheader', { name: 'Status' }),
+  ).toBeVisible();
+
+  // Open again in side pane and jump to full-screen chat.
+  await panel
+    .getByRole('row')
+    .filter({ hasText: 'Idle fixture' })
+    .locator('[data-web-shell-session-status]')
+    .click();
+  await expect(sidePane).toBeVisible();
+  await sidePane.locator('[data-web-shell-overview-side-open-full]').click();
   await expect(panel).toHaveCount(0);
   await expect(page).toHaveURL(/\/session\/idle-session/);
+});
+
+test('Escape closes only the side pane and keeps the overview mounted @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const panel = page.locator('[data-web-shell-session-panel]');
+  await panel
+    .getByRole('row')
+    .filter({ hasText: 'Idle fixture' })
+    .locator('[data-web-shell-session-status]')
+    .click();
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await expect(sidePane).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sidePane).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(
+    panel.getByRole('columnheader', { name: 'Status' }),
+  ).toBeVisible();
+});
+
+test('compact queue fits without horizontal scroll at the narrowest split shell @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 820 });
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'qwen-web-shell-session-overview-split-ratio',
+      '0.3000',
+    ),
+  );
+  await page.goto('/');
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Session Overview', exact: true })
+    .click();
+  const panel = page.locator('[data-web-shell-session-panel]');
+  await panel
+    .getByRole('row')
+    .filter({ hasText: 'Idle fixture' })
+    .locator('[data-web-shell-session-status]')
+    .click();
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-mode',
+    'split',
+  );
+  await expect
+    .poll(() =>
+      panel
+        .locator('[data-slot="table-container"]')
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
+    )
+    .toBe(0);
+});
+
+test('toggling side panel off restores direct full-page navigation @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const panel = page.locator('[data-web-shell-session-panel]');
+  const toggle = panel.locator('[data-web-shell-overview-side-toggle]');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await panel
+    .getByRole('row')
+    .filter({ hasText: 'Idle fixture' })
+    .locator('[data-web-shell-session-status]')
+    .click();
+  await expect(panel).toHaveCount(0);
+  await expect(page).toHaveURL(/\/session\/idle-session/);
+});
+
+test('narrow viewport opens side session as an overlay and preserves filters on back @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 820 });
+  const panel = page.locator('[data-web-shell-session-panel]');
+  const search = panel.getByRole('textbox', {
+    name: 'Search title, branch, PR or ID…',
+  });
+  await search.fill('Approve');
+  await expect(panel.locator('[data-web-shell-session-title]')).toHaveText([
+    'Approve fixture',
+  ]);
+  await panel
+    .getByRole('button', { name: 'Approve fixture', exact: true })
+    .click();
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-mode',
+    'overlay',
+  );
+  await sidePane.locator('[data-web-shell-overview-side-back]').click();
+  await expect(sidePane).toHaveCount(0);
+  await expect(search).toHaveValue('Approve');
+  await expect(panel.locator('[data-web-shell-session-title]')).toHaveText([
+    'Approve fixture',
+  ]);
 });
 
 test('keeps text selection and rename drafts in the overview @smoke', async ({
@@ -419,65 +583,71 @@ for (const footerPosition of ['static', 'sticky'] as const) {
   });
 }
 
-for (const count of [4, 11]) {
-  test(`sorting during rename preserves keyboard navigation with ${count} sessions @smoke`, async ({
-    page,
-  }, testInfo) => {
-    const scenario = createWebShellDaemonScenario({
-      workspaceCwd,
-      sessionId: 'sort-0',
-      sessions: Array.from({ length: count }, (_, index) => ({
-        sessionId: `sort-${index}`,
+test.describe('sorting during rename', () => {
+  // These tests boot the app twice — once in beforeEach and once with their
+  // own scenario — so they need the same budget as the shadow-portal test.
+  test.describe.configure({ timeout: 120_000 });
+
+  for (const count of [4, 11]) {
+    test(`sorting during rename preserves keyboard navigation with ${count} sessions @smoke`, async ({
+      page,
+    }, testInfo) => {
+      const scenario = createWebShellDaemonScenario({
         workspaceCwd,
-        displayName: `Sort session ${index}`,
-        updatedAt: new Date(Date.UTC(2026, 8, 20 - index)).toISOString(),
-      })),
-      capabilities: {
-        features: [
-          'session_events',
-          'session_source_metadata',
-          'workspace_session_metadata',
-        ],
-      },
+        sessionId: 'sort-0',
+        sessions: Array.from({ length: count }, (_, index) => ({
+          sessionId: `sort-${index}`,
+          workspaceCwd,
+          displayName: `Sort session ${index}`,
+          updatedAt: new Date(Date.UTC(2026, 8, 20 - index)).toISOString(),
+        })),
+        capabilities: {
+          features: [
+            'session_events',
+            'session_source_metadata',
+            'workspace_session_metadata',
+          ],
+        },
+      });
+      await installMockDaemon(page, scenario, {
+        baseURL: String(testInfo.project.use.baseURL),
+      });
+      await page.evaluate(() =>
+        localStorage.setItem('qwen-web-shell-session-overview-page-size', '10'),
+      );
+      await page.goto('/');
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page
+        .getByRole('button', { name: 'Session Overview', exact: true })
+        .click();
+      const panel = page.locator('[data-web-shell-session-panel]');
+      await panel
+        .getByRole('row')
+        .filter({ hasText: 'Sort session 0' })
+        .getByRole('button', { name: 'Rename', exact: true })
+        .click();
+      const editor = panel.getByRole('textbox', {
+        name: 'Rename: Sort session 0',
+        exact: true,
+      });
+      await editor.fill('Unsaved name');
+      const sort = panel.getByRole('button', { name: 'Time', exact: true });
+      await sort.click();
+      await expect(
+        panel.getByRole('columnheader', { name: 'Time', exact: true }),
+      ).toHaveAttribute('aria-sort', 'ascending');
+      await expect(editor).toHaveCount(0);
+      await expect(sort).toBeFocused();
+      await expect(
+        panel.getByRole('button', { name: 'Sort session 0', exact: true }),
+      ).toHaveCount(count === 4 ? 1 : 0);
+      await page.keyboard.press('Tab');
+      await expect(
+        panel.locator('tbody').getByRole('checkbox').first(),
+      ).toBeFocused();
     });
-    await installMockDaemon(page, scenario, {
-      baseURL: String(testInfo.project.use.baseURL),
-    });
-    await page.evaluate(() =>
-      localStorage.setItem('qwen-web-shell-session-overview-page-size', '10'),
-    );
-    await page.goto('/');
-    await page.getByRole('button', { name: 'More', exact: true }).click();
-    await page
-      .getByRole('button', { name: 'Session Overview', exact: true })
-      .click();
-    const panel = page.locator('[data-web-shell-session-panel]');
-    await panel
-      .getByRole('row')
-      .filter({ hasText: 'Sort session 0' })
-      .getByRole('button', { name: 'Rename', exact: true })
-      .click();
-    const editor = panel.getByRole('textbox', {
-      name: 'Rename: Sort session 0',
-      exact: true,
-    });
-    await editor.fill('Unsaved name');
-    const sort = panel.getByRole('button', { name: 'Time', exact: true });
-    await sort.click();
-    await expect(
-      panel.getByRole('columnheader', { name: 'Time', exact: true }),
-    ).toHaveAttribute('aria-sort', 'ascending');
-    await expect(editor).toHaveCount(0);
-    await expect(sort).toBeFocused();
-    await expect(
-      panel.getByRole('button', { name: 'Sort session 0', exact: true }),
-    ).toHaveCount(count === 4 ? 1 : 0);
-    await page.keyboard.press('Tab');
-    await expect(
-      panel.locator('tbody').getByRole('checkbox').first(),
-    ).toBeFocused();
-  });
-}
+  }
+});
 
 test('hover details preserve a focused search field @smoke', async ({
   page,
@@ -499,47 +669,61 @@ test('hover details preserve a focused search field @smoke', async ({
   await expect(search).toBeFocused();
 });
 
-test('shadow portal details keep focus in the overview after hover replacement @smoke', async ({
-  page,
-}) => {
-  await page.goto('/e2e/session-overview-shadow-dom.html');
-  // A footer-only shell renders footer actions inline; there is no More menu.
-  await page
-    .getByRole('button', { name: 'Session Overview', exact: true })
-    .click();
-  const panel = page.locator('[data-web-shell-session-panel]');
-  await panel.getByRole('button', { name: 'Details for Idle fixture' }).click();
-  const copy = page.getByRole('button', { name: 'Copy session ID' });
-  await expect(copy).toBeFocused();
-  expect(
-    await copy.evaluate(
-      (element) => element.getRootNode() instanceof ShadowRoot,
-    ),
-  ).toBe(true);
-  const title = panel.getByRole('button', {
-    name: 'Approve fixture',
-    exact: true,
+test.describe('shadow portal details', () => {
+  // Boots the app twice (beforeEach on '/', then the shadow-DOM harness),
+  // which one-core contention stretches past the suite's 60s ceiling.
+  // describe-scoped so the 120s covers the beforeEach boot. #17063 raised it,
+  // #17067 withdrew the raise when its failure proved to be a deterministic
+  // More-locator timeout; this re-lands it for boot cost only. The budget buys
+  // reaching the assertions, not their outcome under load: a background
+  // refresh can remount the row and drop focus to <body>, and the copy button
+  // can resolve outside the shadow root (#17547).
+  test.describe.configure({ timeout: 120_000 });
+
+  test('shadow portal details keep focus in the overview after hover replacement @smoke', async ({
+    page,
+  }) => {
+    await page.goto('/e2e/session-overview-shadow-dom.html');
+    // A footer-only shell renders footer actions inline; there is no More menu.
+    await page
+      .getByRole('button', { name: 'Session Overview', exact: true })
+      .click();
+    const panel = page.locator('[data-web-shell-session-panel]');
+    await panel
+      .getByRole('button', { name: 'Details for Idle fixture' })
+      .click();
+    const copy = page.getByRole('button', { name: 'Copy session ID' });
+    await expect(copy).toBeFocused();
+    expect(
+      await copy.evaluate(
+        (element) => element.getRootNode() instanceof ShadowRoot,
+      ),
+    ).toBe(true);
+    const title = panel.getByRole('button', {
+      name: 'Approve fixture',
+      exact: true,
+    });
+    await title.hover();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
+    await expect(
+      page.getByRole('dialog', { name: 'Approve fixture', exact: true }),
+    ).toHaveAttribute('data-state', 'open');
+    await expect(title).toBeFocused();
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(title).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('link', { name: /#4567/ })).toBeFocused();
+    const search = panel.getByRole('textbox', {
+      name: 'Search title, branch, PR or ID…',
+    });
+    await search.focus();
+    await title.hover();
+    await expect(
+      page.getByRole('dialog', { name: 'Approve fixture', exact: true }),
+    ).toHaveAttribute('data-state', 'open');
+    await expect(search).toBeFocused();
   });
-  await title.hover();
-  await expect(page.getByRole('dialog')).toHaveCount(1);
-  await expect(
-    page.getByRole('dialog', { name: 'Approve fixture', exact: true }),
-  ).toHaveAttribute('data-state', 'open');
-  await expect(title).toBeFocused();
-  await page.mouse.move(0, 0);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(title).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(panel.getByRole('link', { name: /#4567/ })).toBeFocused();
-  const search = panel.getByRole('textbox', {
-    name: 'Search title, branch, PR or ID…',
-  });
-  await search.focus();
-  await title.hover();
-  await expect(
-    page.getByRole('dialog', { name: 'Approve fixture', exact: true }),
-  ).toHaveAttribute('data-state', 'open');
-  await expect(search).toBeFocused();
 });
 
 test('overview details stay inside an embedded shell @smoke', async ({

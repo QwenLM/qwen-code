@@ -22,7 +22,7 @@ import {
 } from './hosted-hook-model.js';
 
 const state = vi.hoisted(() => ({ config: undefined as unknown }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({ merged: {} }),
 }));
 vi.mock('../config/config.js', () => ({
@@ -145,7 +145,11 @@ describe('Hosted Hook model boundary', () => {
       sessionId: 'session-1',
       sessionIdGenerated: true,
       chatRecording: false,
+      acp: true,
     });
+    expect(vi.mocked(loadCliConfig).mock.calls[0]?.[1]).not.toHaveProperty(
+      'channel',
+    );
     expect(config.initialize).toHaveBeenCalledWith(
       expect.objectContaining({
         skipHooks: true,

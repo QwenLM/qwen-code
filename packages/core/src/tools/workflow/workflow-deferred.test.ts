@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runWithToolCallRuntime } from '../../code-mode/tool-call-runtime.js';
 import { Config, type ConfigParameters } from '../../config/config.js';
 import { buildDeferredToolsReminder } from '../../core/environmentContext.js';
 import {
@@ -13,7 +14,7 @@ import {
 } from '../../core/workflow-intent.js';
 import { WorkflowModeContext } from '../../core/workflow-mode.js';
 import { runWithAgentContext } from '../../agents/runtime/agent-context.js';
-import { MockTool } from '../../test-utils/mock-tool.js';
+import { ExecTool } from '../exec.js';
 import { ToolRegistry } from '../tool-registry.js';
 import { ToolSearchTool } from '../tool-search.js';
 import { resolveDeferredToolCall, ToolCallTool } from '../tool-call.js';
@@ -39,12 +40,13 @@ function fixture(params: Partial<ConfigParameters> = {}) {
   const search = new ToolSearchTool(config);
   registry.registerTool(search);
   registry.registerTool(new ToolCallTool());
-  registry.registerTool(new MockTool({ name: ToolNames.EXEC }));
+  const exec = new ExecTool(config);
+  registry.registerTool(exec);
   const workflow = new WorkflowTool(config);
   registry.registerTool(workflow);
   const lookup = (query = 'select:workflow') =>
     search.build({ query }).execute(new AbortController().signal);
-  return { config, registry, workflow, lookup };
+  return { config, registry, workflow, lookup, exec };
 }
 
 describe('deferred Workflow discovery', () => {
@@ -144,22 +146,32 @@ describe('deferred Workflow discovery', () => {
   });
 
   it('keeps CodeMode discovery behind exec without Direct bridge instructions', async () => {
-    const { config, registry, workflow, lookup } = fixture({
+    const { config, registry, workflow, exec } = fixture({
       codeModeOnly: true,
     });
     const declarations = registry.getFunctionDeclarations();
+    expect(declarations.map(({ name }) => name)).toEqual([ToolNames.EXEC]);
     expect(JSON.stringify(declarations)).not.toContain('tools.workflow(args:');
     expect(resolveWorkflowContext(config)?.bridgeWorkflowTool).toBe(false);
-    const result = await lookup();
-    const block = String(result.llmContent).match(
-      /<function>([\s\S]*?)<\/function>/,
+    const dispatch = vi.fn();
+    const result = await runWithToolCallRuntime(
+      { parentCallId: 'workflow-catalog', dispatch },
+      () =>
+        exec
+          .build({
+            source: `const { description, ...metadata } = ALL_TOOLS.find(t => t.name === 'workflow');
+text(metadata);`,
+          })
+          .execute(new AbortController().signal),
     );
-    expect(block).not.toBeNull();
-    expect(JSON.parse(block![1])).toMatchObject({
-      ...workflow.schema,
+    expect(result.error).toBeUndefined();
+    expect(JSON.parse(String(result.returnDisplay))).toMatchObject({
+      name: ToolNames.WORKFLOW,
+      parametersJsonSchema: workflow.schema.parametersJsonSchema,
       jsName: 'workflow',
+      deferred: true,
     });
-    expect(result.llmContent).toContain('through exec');
+    expect(dispatch).not.toHaveBeenCalled();
     expect(registry.getFunctionDeclarations()).toEqual(declarations);
   });
 
