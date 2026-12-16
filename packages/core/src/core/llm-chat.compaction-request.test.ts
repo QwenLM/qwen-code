@@ -263,6 +263,7 @@ describe('the request sent after a compaction', () => {
       providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
       compactedTokens: 30_500,
       sendsStartupContext: false,
+      fillsWindow: true,
     },
     {
       trigger: 'context-overflow retry without startup context',
@@ -270,6 +271,7 @@ describe('the request sent after a compaction', () => {
       compactedTokens: 30_000,
       sendsStartupContext: false,
       restoresStartupContext: false,
+      fillsWindow: true,
     },
     {
       trigger:
@@ -279,6 +281,7 @@ describe('the request sent after a compaction', () => {
       configuredWindow: 65_536,
       compactedTokens: 30_500,
       sendsStartupContext: false,
+      fillsWindow: true,
     },
   ])(
     'fits the $trigger request into the provider window',
@@ -289,6 +292,7 @@ describe('the request sent after a compaction', () => {
       sendsStartupContext,
       systemTokens,
       restoresStartupContext = true,
+      fillsWindow = false,
     }) => {
       const contextWindowSize = 32_768;
       const reactive = providerError !== undefined;
@@ -316,6 +320,7 @@ describe('the request sent after a compaction', () => {
         };
       });
       const generateContentStream = vi.fn();
+      let sentTokens = 0;
       if (reactive) {
         generateContentStream.mockRejectedValueOnce(new Error(providerError));
       }
@@ -329,7 +334,8 @@ describe('the request sent after a compaction', () => {
             user(request.config.systemInstruction ?? ''),
           ]);
           const output = request.config.maxOutputTokens;
-          expect(input + output).toBeLessThanOrEqual(contextWindowSize);
+          sentTokens = input + output;
+          expect(sentTokens).toBeLessThanOrEqual(contextWindowSize);
           return answer();
         },
       );
@@ -370,6 +376,8 @@ describe('the request sent after a compaction', () => {
       expect(getStartupContextLength(chat.getHistoryShallow())).toBe(
         restoresStartupContext ? 1 : 0,
       );
+      // The output cap is sized to the prompt sent, not to a larger one.
+      if (fillsWindow) expect(sentTokens).toBe(contextWindowSize);
     },
   );
 
