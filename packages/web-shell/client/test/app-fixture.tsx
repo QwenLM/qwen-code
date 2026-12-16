@@ -1190,6 +1190,12 @@ const {
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
         hostLiveStateWorkspaceCwds?: readonly string[];
+        resourceHealth?: {
+          loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+          hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
+          diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+        };
+        onInspectDaemonResource?: (tab: 'metrics' | 'overview') => void;
       } | null,
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
@@ -1861,6 +1867,9 @@ const overloadPauseStub = vi.hoisted(() => ({
         sampledAtMs: number;
       }
     | undefined,
+  hostMemory: undefined as
+    | import('../daemon/index.js').DaemonHostMemorySnapshot
+    | undefined,
   diskSpace: undefined as
     | import('../daemon/index.js').DaemonDiskSpaceSnapshot
     | undefined,
@@ -1888,6 +1897,7 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       paused: (enabled && overloadPauseStub.paused) || reactiveActive,
       pollOverloaded: enabled && overloadPauseStub.pollOverloaded,
       loadAdmission: enabled ? overloadPauseStub.loadAdmission : undefined,
+      hostMemory: enabled ? overloadPauseStub.hostMemory : undefined,
       diskSpace: enabled ? overloadPauseStub.diskSpace : undefined,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
       healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
@@ -2497,7 +2507,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+      hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
       diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+      showResourceStrip?: boolean;
       onInspectDiskSpace?: () => void;
       daemonHealthStatus?: 'ok' | 'warning' | 'error';
       daemonIssueCount?: number;
@@ -2590,6 +2603,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           ),
           'data-can-open-split-view': String(Boolean(props.canOpenSplitView)),
           'data-split-session-ids': JSON.stringify(props.splitSessionIds ?? []),
+          'data-show-resource-strip': String(Boolean(props.showResourceStrip)),
+          'data-has-load-admission': String(Boolean(props.loadAdmission)),
+          'data-host-memory-level': props.hostMemory?.level ?? '',
+          'data-disk-space-level': props.diskSpace?.level ?? '',
         },
         props.sessionHeader,
         props.sessionContent,
@@ -4717,6 +4734,7 @@ beforeEach(() => {
   overloadPauseStub.paused = false;
   overloadPauseStub.pollOverloaded = false;
   overloadPauseStub.loadAdmission = undefined;
+  overloadPauseStub.hostMemory = undefined;
   overloadPauseStub.diskSpace = undefined;
   overloadPauseStub.refusalMessage = undefined;
   overloadPauseStub.healthStatus = undefined;
