@@ -97,14 +97,17 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
-    void workPollTickReadsRunWithoutATransaction() {
+    void polledReadsRunWithoutATransaction() {
         var trace = new StoreLockTrace(source);
         var proxied = AgentLockContractTest.transactional(
                 new JdbcHarnessRequestStore(new ManagedSchemaJdbcTemplate(trace)), trace);
         assertThat(proxied.findPendingBoots(List.of("boot-a"), List.of())).isEmpty();
         assertThat(proxied.hasPendingUnaddressed()).isFalse();
+        assertThat(proxied.find(TENANT, "missing")).isNull();
+        assertThat(proxied.remainingMillis(TENANT, "missing")).isZero();
+        assertThat(proxied.findOpen(List.of(new Key(TENANT, "missing")))).isEmpty();
         assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN)
-                .filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED).hasSize(2)
+                .filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED).hasSize(5)
                 .allMatch(StoreLockTrace.Event::autoCommit);
     }
 

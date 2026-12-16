@@ -21,7 +21,10 @@ import {
 } from '@qwen-code/acp-bridge/status';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
-import { SettingScope, type LoadedSettings } from '../../config/settings.js';
+import {
+  SettingScope,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import { spawnedEnvironmentView } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
