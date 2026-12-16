@@ -14,10 +14,8 @@ import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
 } from './modelConfigUtils.js';
-import type { Settings } from '../config/settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-
-const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
 vi.mock(
   '@qwen-code/qwen-code-core/models/modelConfigResolver.js',
@@ -32,12 +30,6 @@ vi.mock(
     };
   },
 );
-
-vi.mock('./stdioHelpers.js', () => ({
-  writeStderrLine: mockWriteStderrLine,
-  writeStdoutLine: vi.fn(),
-  clearScreen: vi.fn(),
-}));
 
 describe('modelConfigUtils', () => {
   describe('model API selection', () => {
@@ -522,7 +514,6 @@ describe('modelConfigUtils', () => {
       process.env = { ...originalEnv };
       delete process.env['OPENAI_MODEL'];
       delete process.env['QWEN_MODEL'];
-      mockWriteStderrLine.mockClear();
     });
 
     afterEach(() => {
