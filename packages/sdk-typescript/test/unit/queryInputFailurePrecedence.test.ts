@@ -75,6 +75,56 @@ describe('input failure precedence after asynchronous transport teardown', () =>
     expect(await consumer).toMatchObject({ done: true });
   });
 
+  it('preserves init abort for a lazy consumer', async () => {
+    const transport = new Transport();
+    transport.write = () => {};
+    const abortController = new AbortController();
+    const q = new Query(transport, { abortController });
+    const streaming = q.streamInput(new Stream<SDKUserMessage>());
+    await tick();
+    abortController.abort();
+    await streaming;
+    await expect(q.next()).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('settles the iterator when transport shutdown rejects', async () => {
+    const transport = new Transport();
+    const failure = new Error('transport teardown failed');
+    transport.close = async () => {
+      throw failure;
+    };
+    const q = new Query(transport, {});
+    await q.initialized;
+    const consumer = q.next();
+    await expect(q.close()).rejects.toBe(failure);
+    await expect(consumer).resolves.toMatchObject({ done: true });
+    transport.messages.done();
+  });
+
+  it('delivers abort while transport shutdown is pending', async () => {
+    const transport = new Transport();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    transport.close = () => gate;
+    const abortController = new AbortController();
+    const q = new Query(transport, { abortController });
+    await q.initialized;
+    const consumer = q.next().catch((error: unknown) => error);
+    const closing = q.close();
+    try {
+      abortController.abort();
+      expect(await Promise.race([consumer, tick()])).toMatchObject({
+        name: 'AbortError',
+      });
+    } finally {
+      release();
+      await closing;
+      transport.messages.done();
+    }
+  });
+
   it.each([
     'fresh-error',
     'transport-error',

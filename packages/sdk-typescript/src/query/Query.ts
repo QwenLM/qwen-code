@@ -184,7 +184,9 @@ export class Query implements AsyncIterable<SDKMessage> {
       });
     } else {
       this.abortHandler = () => {
-        this.inputStream.error(new AbortError('Query aborted by user'));
+        if (this.inputStream.hasError === undefined) {
+          this.inputStream.error(new AbortError('Query aborted by user'));
+        }
         this.close().catch((err) => {
           logger.error('Error during abort cleanup:', err);
         });
@@ -194,19 +196,20 @@ export class Query implements AsyncIterable<SDKMessage> {
 
     this.initialized = this.initialize();
     this.initialized.catch((error) => {
-      // Propagate initialization errors to inputStream so users can catch them
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      if (
-        errorMessage.includes('Query is closed') &&
-        this.transport.exitError
-      ) {
-        // If query was closed due to transport error, propagate the transport error
-        this.inputStream.error(this.transport.exitError);
-      } else {
-        this.inputStream.error(
-          error instanceof Error ? error : new Error(errorMessage),
-        );
+      // Initialization can reject because an abort already closed the query.
+      if (this.inputStream.hasError === undefined) {
+        const errorMessage =
+          error instanceof Error ? error.message : String(error);
+        if (
+          errorMessage.includes('Query is closed') &&
+          this.transport.exitError
+        ) {
+          this.inputStream.error(this.transport.exitError);
+        } else {
+          this.inputStream.error(
+            error instanceof Error ? error : new Error(errorMessage),
+          );
+        }
       }
       this.close().catch((cleanupError) => {
         logger.error('Error during initialization cleanup:', cleanupError);
@@ -882,15 +885,6 @@ export class Query implements AsyncIterable<SDKMessage> {
 
     this.closed = true;
 
-    // Remove abort listener to prevent memory leak
-    if (this.abortHandler) {
-      this.abortController.signal.removeEventListener(
-        'abort',
-        this.abortHandler,
-      );
-      this.abortHandler = null;
-    }
-
     // Start teardown so the transport can record an already-visible exit
     // failure before we settle pending requests. Still clean them up if a
     // transport throws synchronously instead of returning a rejected promise.
@@ -918,15 +912,26 @@ export class Query implements AsyncIterable<SDKMessage> {
     }
     this.pendingMcpResponses.clear();
 
-    await closing;
+    // Keep the abort listener active while transport shutdown is pending.
+    try {
+      await closing;
+    } finally {
+      if (this.abortHandler) {
+        this.abortController.signal.removeEventListener(
+          'abort',
+          this.abortHandler,
+        );
+        this.abortHandler = null;
+      }
 
-    // A prior error wins. An abort during close can still supersede a
-    // clean completion, so checking settled here would hide that abort.
-    if (this.inputStream.hasError === undefined) {
-      if (this.abortController.signal.aborted) {
-        this.inputStream.error(new AbortError('Query aborted'));
-      } else {
-        this.inputStream.done();
+      // A prior error wins. An abort during close can still supersede a
+      // clean completion, so checking settled here would hide that abort.
+      if (this.inputStream.hasError === undefined) {
+        if (this.abortController.signal.aborted) {
+          this.inputStream.error(new AbortError('Query aborted'));
+        } else {
+          this.inputStream.done();
+        }
       }
     }
 
@@ -1023,6 +1028,11 @@ export class Query implements AsyncIterable<SDKMessage> {
     } catch (error) {
       if (this.abortController.signal.aborted) {
         logger.info('Aborted during input streaming');
+        if (!this.inputStream.settled) {
+          this.inputStream.error(
+            new AbortError('Query aborted during input streaming'),
+          );
+        }
         return;
       }
       if (this.closed) {
