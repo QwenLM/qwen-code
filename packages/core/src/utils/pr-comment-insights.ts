@@ -1118,7 +1118,7 @@ function extractHtmlContinuationLine(raw: string): string | undefined {
         if (!VOID_HTML_TAG_SET.has(name)) pushTag(name);
         if (BLOCK_HTML_TAG_SET.has(name)) out += '\n';
       }
-      if (name === 'pre') {
+      if (name === 'pre' || name === 'listing' || name === 'plaintext') {
         if (isClosing) preDepth = Math.max(0, preDepth - 1);
         else preDepth += 1;
       }
@@ -1306,6 +1306,22 @@ interface DetailsScanState {
 interface InlineDetailsContext {
   state: DetailsScanState;
   summaryFallbacks: SummaryFallback[];
+  whitespacePreserveDepth?: number;
+}
+
+function adjustWhitespacePreserveDepth(
+  raw: string,
+  context: InlineDetailsContext | undefined,
+  local: { depth: number },
+): void {
+  const tagRe = /<\/?(pre|listing|plaintext)\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  let next = context?.whitespacePreserveDepth ?? local.depth;
+  while ((match = tagRe.exec(raw)) !== null) {
+    next = match[0].startsWith('</') ? Math.max(0, next - 1) : next + 1;
+  }
+  if (context) context.whitespacePreserveDepth = next;
+  else local.depth = next;
 }
 
 function pushCollapsedMarkdown(state: DetailsScanState, raw: string): void {
@@ -1389,7 +1405,7 @@ function cleanHtmlToText(raw: string): string {
           out += '\n';
         }
       }
-      if (name === 'pre') {
+      if (name === 'pre' || name === 'listing' || name === 'plaintext') {
         if (isCloser) preDepth = Math.max(0, preDepth - 1);
         else preDepth += 1;
       }
@@ -1615,6 +1631,7 @@ function extractInlineTokensText(
   let rawTextSkip: string | null = null;
   let summaryCaptureDepth = 0;
   let capturedSummary = '';
+  const localWhitespace = { depth: 0 };
   for (const token of tokens) {
     if (token.type === 'html') {
       const htmlRaw = (token as Tokens.HTML).raw;
@@ -1629,6 +1646,7 @@ function extractInlineTokensText(
         rawTextSkip = rawTextOpen[1]!;
         continue;
       }
+      adjustWhitespacePreserveDepth(htmlRaw, details, localWhitespace);
     } else if (rawTextSkip !== null) {
       continue;
     }
@@ -1670,7 +1688,8 @@ function extractInlineTokensText(
         BR_TAG_RE.lastIndex = 0;
         if (
           lineBreak ||
-          (blockBoundaries && BLOCK_HTML_TAG_TEST_RE.test(htmlRaw))
+          (BLOCK_HTML_TAG_TEST_RE.test(htmlRaw) &&
+            (blockBoundaries || !/^<\/?(?:details|summary)\b/i.test(htmlRaw)))
         ) {
           out += '\n';
         }
@@ -1727,10 +1746,12 @@ function extractInlineTokensText(
           );
         } else {
           // Markdown soft line breaks render as a space inside a paragraph.
-          out += decodeHtmlEntities(textToken.text).replace(
-            /[ \t\r]*\r?\n[ \t]*/g,
-            ' ',
-          );
+          const text = decodeHtmlEntities(textToken.text);
+          const preserveWhitespace =
+            (details?.whitespacePreserveDepth ?? localWhitespace.depth) > 0;
+          out += preserveWhitespace
+            ? text
+            : text.replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
         }
         break;
       }
@@ -1781,7 +1802,8 @@ function extractInlineTokensText(
         BR_TAG_RE.lastIndex = 0;
         if (
           lineBreak ||
-          (blockBoundaries && BLOCK_HTML_TAG_TEST_RE.test(htmlRaw))
+          (BLOCK_HTML_TAG_TEST_RE.test(htmlRaw) &&
+            (blockBoundaries || !/^<\/?(?:details|summary)\b/i.test(htmlRaw)))
         ) {
           out += '\n';
         }

@@ -1041,4 +1041,48 @@ describe('extractCommentExcerpt rendered semantics', () => {
     expect(extractCommentExcerpt('<pre>a&#13;b</pre>')).toBe('ab');
     expect(extractCommentExcerpt('<pre>line1&#10;line2</pre>')).toBe('line1');
   });
+
+  it('preserves listing/plaintext newlines and Markdown block-tag boundaries', () => {
+    expect(extractCommentExcerpt('<listing>Line one\nLine two</listing>')).toBe(
+      'Line one',
+    );
+    expect(extractCommentExcerpt('<LISTING>Line one\nLine two</LISTING>')).toBe(
+      'Line one',
+    );
+    expect(
+      extractCommentExcerpt('<plaintext>Line one\nLine two</plaintext>'),
+    ).toBe('Line one');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary><listing>Line one\nLine two</listing></summary>Hidden',
+      ),
+    ).toBe('Line one');
+    expect(
+      extractCommentExcerpt('<div><listing>Line one\nLine two</listing></div>'),
+    ).toBe('Line one');
+
+    expect(
+      extractCommentExcerpt('Start <div\nclass="x">hello</div> tail'),
+    ).toBe('Start');
+    expect(extractCommentExcerpt('Alpha <br\nclass="x">Beta')).toBe('Alpha');
+    expect(extractCommentExcerpt('Start <div class="x">hello</div> tail')).toBe(
+      'Start',
+    );
+    expect(extractCommentExcerpt('Alpha <br class="x">Beta')).toBe('Alpha');
+    expect(extractCommentExcerpt('Start <section>hello</section> tail')).toBe(
+      'Start',
+    );
+    // Inline multiline tags and details keep their existing semantics.
+    expect(
+      extractCommentExcerpt('Start <span\nclass="x">hello</span> tail'),
+    ).toBe('Start hello tail');
+    expect(
+      extractCommentExcerpt('Hello <details open>Body</details> World'),
+    ).toBe('Hello');
+    expect(
+      extractCommentExcerpt(
+        'Fix this <details><summary>Logs</summary>secret stack</details> please',
+      ),
+    ).toBe('Fix this please');
+  });
 });
