@@ -31,18 +31,23 @@ import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-li
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
+import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
+import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1480,6 +1485,10 @@ export const ZH: Messages = {
   'session.recovery.interrupted_turn': '上次任务已中断，部分工具结果未保存。',
   'session.recovery.degraded_history': '会话历史不完整，无法继续中断的任务。',
   'session.recovery.continue': '继续执行',
+  'session.recovery.switchRetry': '换模型重试',
+  'session.recovery.switchContinue': '换模型继续',
+  'session.recovery.switchConfirm': (v) =>
+    `仅本会话切换到 ${v?.model}？操作可能重复。`,
   'session.recovery.confirmContinue': '确认并继续',
   'session.recovery.continuing': '正在继续…',
   'session.recovery.failed': '无法继续此会话。',
@@ -2902,13 +2911,10 @@ export const ZH: Messages = {
   'sidebar.overview.hooksDisabled': (v) => `${v?.count ?? 0} 个 hook（已禁用）`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} 个 hook，${v?.untrusted ?? 0} 个未加载（目录未受信任）。请启用 security.folderTrust.enabled 并信任该目录，或在交互式终端中运行 qwen 审查。`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} 个 hook，${v?.broken ?? 0} 个失效。打开 Hooks 管理以禁用或修复。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': '正在加载 hooks…',
-  'workspaceHooks.empty': '此工作区尚未配置任何 hook。',
-  'workspaceHooks.enabled': '已启用',
-  'workspaceHooks.disabled': '已禁用',
   'sidebar.forceRemoveWorkspace': '强制移除',
   'sidebar.removeWorkspaceTitle': '移除工作区',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -3415,6 +3421,9 @@ export const ZH: Messages = {
   'auth.step.apiKey': 'API Key',
   'auth.step.models': '模型 ID',
   'auth.step.advanced': '高级配置',
+  'auth.format': '接口格式',
+  'auth.optionalAdvanced': '高级配置（可选）',
+  'auth.reviewConfig': '核对配置',
   'auth.protocol.openai': 'OpenAI 兼容',
   'auth.protocol.openaiDesc': '标准 OpenAI API 格式（最常用）',
   'auth.protocol.anthropic': 'Anthropic 兼容',
@@ -3424,7 +3433,7 @@ export const ZH: Messages = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key 不能为空。',
-  'auth.baseUrlInvalid': 'Base URL 必须以 http:// 或 https:// 开头。',
+  'auth.baseUrlInvalid': '请输入不含用户名和密码的有效 HTTP 或 HTTPS 地址。',
   'auth.baseUrlPrompt': '输入此协议的 API endpoint。',
   'auth.baseUrlRequired': 'Base URL 不能为空。',
   'auth.documentation': '文档',
@@ -3493,7 +3502,9 @@ export const ZH: Messages = {
   'quickRecap.away': '离开期间有新的助手回复',
   'recap.label': '回顾',
   'recap.title': '上轮回顾',
+  'recap.lastTurn': '最近一轮开始时间',
   'recap.dismiss': '关闭回顾',
+  'recap.regenerate': '重新生成回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',
@@ -4014,6 +4025,11 @@ export const ZH: Messages = {
   'model.unavailable': '模型列表暂不可用，将使用守护进程默认模型。',
   'model.none': '没有可用模型',
   'model.select': '选择模型',
+  'model.favorites': '收藏',
+  'model.recent': '最近使用',
+  'model.pin': '收藏模型',
+  'model.unpin': '取消收藏',
+  'model.shortcuts': '快捷切换模型',
   'model.section': '模型',
   'model.search': '搜索模型',
   'reasoning.options': '选项',
@@ -5574,6 +5590,7 @@ export const ZH: Messages = {
   'localControl.disabledHint':
     '本地控制未开启。请在设置中开启后，配对同一网络下的手机。',
   'localControl.openSettings': '打开设置',
+  'localControl.guide': '配置 HTTPS 和添加到主屏幕',
   'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.placeholder': '描述任务，或用 @ 引用文件',
@@ -5610,16 +5627,21 @@ export const ZH: Messages = {
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...FONT_SCALE_MESSAGES_ZH,
+  ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
   ...SPREADSHEET_MESSAGES_ZH,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S3_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
+  ...WORKSPACE_REMOVAL_MESSAGES_ZH,
 };
