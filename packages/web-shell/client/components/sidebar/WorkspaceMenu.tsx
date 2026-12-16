@@ -15,8 +15,10 @@ import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  CloudUploadIcon,
   CopyIcon,
   EllipsisVerticalIcon,
+  ExternalLinkIcon,
   FolderClosedIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -62,6 +64,8 @@ export interface WorkspaceMenuActions {
   openTerminal?: () => void;
   newSession?: () => void;
   newWorktreeSession?: () => void;
+  openInManaged?: () => void;
+  openInManagedState?: 'open' | 'import' | 'importing';
   openPullRequests?: () => void;
   createGroup?: () => void;
   moveUp?: () => void;
@@ -113,6 +117,7 @@ export function hasWorkspaceMenuActions(
       actions.openTerminal ||
       actions.newSession ||
       actions.newWorktreeSession ||
+      actions.openInManaged ||
       actions.openPullRequests ||
       actions.createGroup ||
       actions.moveUp ||
@@ -246,6 +251,25 @@ export function WorkspaceMenu({
       <DropdownMenuItem key="worktree" onSelect={actions.newWorktreeSession}>
         <GitForkIcon />
         {t('sidebar.newWorktreeTask')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.openInManaged) {
+    const managedState = actions.openInManagedState ?? 'import';
+    primary.push(
+      <DropdownMenuItem
+        key="open-in-managed"
+        disabled={managedState === 'importing'}
+        data-testid="workspace-menu-managed-import"
+        data-managed-import-state={managedState}
+        onSelect={actions.openInManaged}
+      >
+        {managedState === 'open' ? <ExternalLinkIcon /> : <CloudUploadIcon />}
+        {managedState === 'open'
+          ? t('managedImport.menu.open')
+          : managedState === 'importing'
+            ? t('managedImport.menu.importing')
+            : t('managedImport.menu.import')}
       </DropdownMenuItem>,
     );
   }

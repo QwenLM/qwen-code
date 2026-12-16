@@ -11,7 +11,11 @@ import path from 'node:path';
 import type { AvailableModel, Config } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import { SettingScope, loadSettings, type LoadedSettings } from './settings.js';
+import {
+  SettingScope,
+  loadSettings,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getSubscriptionModelConfig,
   persistSubscriptionModel,
