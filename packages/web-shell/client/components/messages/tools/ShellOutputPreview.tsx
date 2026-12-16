@@ -63,8 +63,17 @@ function liveTail(lines: unknown[]) {
   let start = 0;
   while (start < joined.length) {
     const code = joined.charCodeAt(start);
-    if (code < 0xdc00 || code > 0xdfff) break;
-    start++;
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      start++;
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const low = joined.charCodeAt(start + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) break;
+      start++;
+      continue;
+    }
+    break;
   }
   return start ? joined.slice(start) : joined;
 }
