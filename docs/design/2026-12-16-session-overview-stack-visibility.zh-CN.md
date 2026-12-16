@@ -109,7 +109,9 @@ Stack 依赖关系。用户在处理几十路并行会话与堆叠 PR 时，无�
 
 ## 后续工作
 
-- S2：增加平铺 / 父子归组 / Stack 归组三种互斥总览视图与 Stack 级状态聚合。
+- S2：已在
+  [2026-12-17-session-overview-stack-grouping.zh-CN.md](2026-12-17-session-overview-stack-grouping.zh-CN.md)
+  实现。
 - S3：为父子与 Stack 聚合增加进度与阻塞摘要。
 - S4：为分诊呈现上游阻塞与下游影响计数。
 - S5：在右侧会话面板中展示 Stack 上下文与导航。

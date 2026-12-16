@@ -21,8 +21,10 @@ import {
   isSessionLive,
   matchesOverviewFilter,
   readGroupByParentPreference,
+  readOverviewGroupingPreference,
   STATUS_FILTERS,
   writeGroupByParentPreference,
+  writeOverviewGroupingPreference,
 } from './overview-model';
 
 function makeSession(
@@ -554,5 +556,132 @@ describe('overview-model stack derivation', () => {
       stackSize: 2,
       upstreamSessionIds: ['dep-parent'],
     });
+  });
+});
+
+describe('overview-model stack grouping', () => {
+  it('folds a stack under its bottom member with a stack-wide aggregate and chain order', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('solo', {
+          displayName: 'Solo',
+          updatedAt: '2026-12-14T12:00:00Z',
+        }),
+        makeSession('a2', {
+          hasTurnError: true,
+          updatedAt: '2026-12-14T10:05:00Z',
+          prs: [
+            makePr(802, {
+              headRefName: 'feat/a2',
+              baseRefName: 'feat/a1',
+            }),
+          ],
+        }),
+        makeSession('a1', {
+          updatedAt: '2026-12-14T10:00:00Z',
+          prs: [
+            makePr(801, {
+              headRefName: 'feat/a1',
+              baseRefName: 'main',
+            }),
+          ],
+        }),
+        makeSession('a3', {
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:10:00Z',
+          prs: [
+            makePr(803, {
+              headRefName: 'feat/a3',
+              baseRefName: 'feat/a2',
+            }),
+          ],
+        }),
+      ],
+      undefined,
+    );
+
+    const collapsed = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set(),
+    });
+    expect(collapsed.map((row) => row.card.sessionId)).toEqual(['a1', 'solo']);
+    expect(collapsed[0]).toMatchObject({
+      isGroupParent: true,
+      groupKind: 'stack',
+      depth: 0,
+      isExpanded: false,
+      childAggregate: {
+        total: 3,
+        attention: 0,
+        error: 1,
+        running: 1,
+        background: 0,
+        prAttention: 0,
+      },
+    });
+    expect(collapsed[0]!.groupMembers?.map((card) => card.sessionId)).toEqual([
+      'a1',
+      'a2',
+      'a3',
+    ]);
+
+    const expanded = buildOverviewDisplayRows(cards, {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set([getSessionIdentity(collapsed[0]!.card)]),
+    });
+    expect(expanded.map((row) => [row.card.sessionId, row.depth])).toEqual([
+      ['a1', 0],
+      ['a2', 1],
+      ['a3', 1],
+      ['solo', 0],
+    ]);
+
+    // Filtering away the bottom member re-roots the group at the first visible
+    // member, while a single visible member stays an ungrouped row.
+    const partial = buildOverviewDisplayRows(
+      cards.filter((card) => card.sessionId !== 'a1'),
+      {
+        groupByParent: false,
+        groupByStack: true,
+        expandedParentIds: new Set(),
+      },
+    );
+    expect(partial[0]!.card.sessionId).toBe('a2');
+    expect(partial[0]!.isGroupParent).toBe(true);
+    expect(partial[0]!.childAggregate?.total).toBe(2);
+
+    const single = buildOverviewDisplayRows(
+      cards.filter((card) => card.sessionId === 'a2'),
+      {
+        groupByParent: false,
+        groupByStack: true,
+        expandedParentIds: new Set(),
+      },
+    );
+    expect(single[0]).toMatchObject({
+      card: { sessionId: 'a2' },
+      isGroupParent: false,
+    });
+    expect(single[0]!.groupKind).toBeUndefined();
+  });
+
+  it('persists flat, parent, and stack grouping in the legacy preference key', () => {
+    window.localStorage.clear();
+    expect(readOverviewGroupingPreference()).toBe('flat');
+    writeOverviewGroupingPreference('parent');
+    expect(readOverviewGroupingPreference()).toBe('parent');
+    expect(readGroupByParentPreference()).toBe(true);
+    writeOverviewGroupingPreference('stack');
+    expect(readOverviewGroupingPreference()).toBe('stack');
+    expect(readGroupByParentPreference()).toBe(false);
+    expect(
+      window.localStorage.getItem(
+        'qwen-web-shell-session-overview-group-by-parent',
+      ),
+    ).toBe('stack');
+    writeOverviewGroupingPreference('flat');
+    expect(readOverviewGroupingPreference()).toBe('flat');
   });
 });

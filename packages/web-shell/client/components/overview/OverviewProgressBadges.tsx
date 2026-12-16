@@ -13,12 +13,14 @@ import {
   GitMergeIcon,
   GitPullRequestIcon,
   LayersIcon,
+  ListTreeIcon,
   ShieldQuestionIcon,
 } from 'lucide-react';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import styles from '../SessionOverviewPanel.module.css';
 import type {
   OverviewChildAggregate,
+  OverviewGroupKind,
   OverviewPrSummary,
   SessionCard,
 } from './overview-model';
@@ -189,10 +191,12 @@ export function OverviewStatusCell({
 export function OverviewMobileProgressStrip({
   card,
   childAggregate,
+  groupKind,
   t,
 }: {
   card: SessionCard;
   childAggregate?: OverviewChildAggregate;
+  groupKind?: OverviewGroupKind;
   t: Translate;
 }) {
   const { status, pendingPromptCount, hasRunningBackgroundTasks, prSummary } =
@@ -247,7 +251,12 @@ export function OverviewMobileProgressStrip({
         </span>
       )}
       {childAggregate && (
-        <OverviewGroupBadges aggregate={childAggregate} t={t} mobile />
+        <OverviewGroupBadges
+          aggregate={childAggregate}
+          groupKind={groupKind}
+          t={t}
+          mobile
+        />
       )}
       {relativeTime && (
         <span
@@ -265,11 +274,15 @@ export function OverviewGroupBadges({
   aggregate,
   t,
   mobile = false,
+  groupKind = 'parent',
 }: {
   aggregate: OverviewChildAggregate;
   t: Translate;
   mobile?: boolean;
+  groupKind?: OverviewGroupKind;
 }) {
+  const isStackGroup = groupKind === 'stack';
+  const GroupIcon = isStackGroup ? ListTreeIcon : LayersIcon;
   return (
     <span
       className={cx(
@@ -284,11 +297,19 @@ export function OverviewGroupBadges({
       <span
         className={cx(styles.progressPill, styles.progressPillMuted)}
         data-web-shell-overview-child-count={
-          mobile ? undefined : aggregate.total
+          mobile || isStackGroup ? undefined : aggregate.total
+        }
+        data-web-shell-overview-stack-group-count={
+          mobile || !isStackGroup ? undefined : aggregate.total
         }
       >
-        <LayersIcon className="size-2.5 shrink-0" aria-hidden="true" />
-        {t('sessionsOverview.childCount', { count: aggregate.total })}
+        <GroupIcon className="size-2.5 shrink-0" aria-hidden="true" />
+        {t(
+          isStackGroup
+            ? 'sessionsOverview.stackGroupCount'
+            : 'sessionsOverview.childCount',
+          { count: aggregate.total },
+        )}
       </span>
       {aggregate.attention > 0 && (
         <span

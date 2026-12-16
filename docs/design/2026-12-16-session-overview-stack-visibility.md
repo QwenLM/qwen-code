@@ -140,8 +140,8 @@ filter the queue down to stacked work.
 
 ## Follow-ups
 
-- S2: add mutually exclusive flat / parent-group / stack-group overview views
-  with stack-level status aggregates.
+- S2: implemented in
+  [2026-12-17-session-overview-stack-grouping.md](2026-12-17-session-overview-stack-grouping.md).
 - S3: extend parent and stack aggregates with progress and blocker summaries.
 - S4: surface upstream blockers and downstream impact counts for triage.
 - S5: show stack context and navigation in the right-hand side session pane.

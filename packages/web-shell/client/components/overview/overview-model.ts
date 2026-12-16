@@ -457,10 +457,13 @@ export interface OverviewChildAggregate {
   prAttention: number;
 }
 
+export type OverviewGroupKind = 'parent' | 'stack';
+
 export interface OverviewDisplayRow {
   card: SessionCard;
   depth: number;
   isGroupParent: boolean;
+  groupKind?: OverviewGroupKind;
   isExpanded: boolean;
   childAggregate?: OverviewChildAggregate;
   groupMembers?: SessionCard[];
@@ -498,16 +501,172 @@ function scopedParentLookupKey(scopeKey: string, sessionId: string): string {
   return `${scopeKey}\0${sessionId}`;
 }
 
+interface StackGroupEntry {
+  kind: 'group';
+  root: SessionCard;
+  members: SessionCard[];
+  aggregate: OverviewChildAggregate;
+  minPriority: number;
+  latestUpdated: string;
+  earliestUpdated: string;
+}
+
+interface StackSoloEntry {
+  kind: 'solo';
+  card: SessionCard;
+  minPriority: number;
+  latestUpdated: string;
+  earliestUpdated: string;
+}
+
+function buildStackGroupedRows(
+  cards: readonly SessionCard[],
+  expandedGroupIds: ReadonlySet<string>,
+  sortByTime: 'asc' | 'desc' | undefined,
+): OverviewDisplayRow[] {
+  const groups = new Map<
+    string,
+    { chain: readonly string[]; cards: SessionCard[] }
+  >();
+  const solo: SessionCard[] = [];
+  for (const card of cards) {
+    const stack = card.stack;
+    if (!stack || stack.stackSize < 2) {
+      solo.push(card);
+      continue;
+    }
+    const key = stack.stackChain.join('\u0000');
+    const group = groups.get(key);
+    if (group) group.cards.push(card);
+    else groups.set(key, { chain: stack.stackChain, cards: [card] });
+  }
+
+  const entries: Array<StackGroupEntry | StackSoloEntry> = solo.map((card) => ({
+    kind: 'solo' as const,
+    card,
+    minPriority: STATUS_PRIORITY[card.status],
+    latestUpdated: card.updatedAt ?? '',
+    earliestUpdated: card.updatedAt ?? '',
+  }));
+  for (const group of groups.values()) {
+    const byId = new Map(group.cards.map((card) => [card.sessionId, card]));
+    const members: SessionCard[] = [];
+    for (const sessionId of group.chain) {
+      const card = byId.get(sessionId);
+      if (!card) continue;
+      members.push(card);
+      byId.delete(sessionId);
+    }
+    for (const card of byId.values()) members.push(card);
+    if (members.length < 2) {
+      const card = members[0]!;
+      entries.push({
+        kind: 'solo',
+        card,
+        minPriority: STATUS_PRIORITY[card.status],
+        latestUpdated: card.updatedAt ?? '',
+        earliestUpdated: card.updatedAt ?? '',
+      });
+      continue;
+    }
+    const root = members[0]!;
+    const aggregate = createEmptyAggregate();
+    let minPriority = STATUS_PRIORITY[root.status];
+    let latestUpdated = root.updatedAt ?? '';
+    let earliestUpdated = latestUpdated;
+    for (const member of members) {
+      accumulateAggregate(aggregate, member);
+      minPriority = Math.min(minPriority, STATUS_PRIORITY[member.status]);
+      const updated = member.updatedAt ?? '';
+      if (updated > latestUpdated) latestUpdated = updated;
+      if (updated < earliestUpdated) earliestUpdated = updated;
+    }
+    entries.push({
+      kind: 'group',
+      root,
+      members,
+      aggregate,
+      minPriority,
+      latestUpdated,
+      earliestUpdated,
+    });
+  }
+
+  entries.sort((a, b) => {
+    if (sortByTime) {
+      const aTime = sortByTime === 'desc' ? a.latestUpdated : a.earliestUpdated;
+      const bTime = sortByTime === 'desc' ? b.latestUpdated : b.earliestUpdated;
+      const cmp =
+        sortByTime === 'asc'
+          ? aTime.localeCompare(bTime)
+          : bTime.localeCompare(aTime);
+      if (cmp !== 0) return cmp;
+    } else {
+      if (a.minPriority !== b.minPriority) {
+        return a.minPriority - b.minPriority;
+      }
+      const byTime = b.latestUpdated.localeCompare(a.latestUpdated);
+      if (byTime !== 0) return byTime;
+    }
+    const aKey = a.kind === 'group' ? a.root.sessionId : a.card.sessionId;
+    const bKey = b.kind === 'group' ? b.root.sessionId : b.card.sessionId;
+    return aKey.localeCompare(bKey);
+  });
+
+  const rows: OverviewDisplayRow[] = [];
+  for (const entry of entries) {
+    if (entry.kind === 'solo') {
+      rows.push({
+        card: entry.card,
+        depth: 0,
+        isGroupParent: false,
+        isExpanded: false,
+        isOrphanChild: false,
+      });
+      continue;
+    }
+    const rootIdentity = getSessionIdentity(entry.root);
+    const isExpanded = expandedGroupIds.has(rootIdentity);
+    rows.push({
+      card: entry.root,
+      depth: 0,
+      isGroupParent: true,
+      groupKind: 'stack',
+      isExpanded,
+      childAggregate: entry.aggregate,
+      groupMembers: entry.members,
+      isOrphanChild: false,
+    });
+    if (!isExpanded) continue;
+    for (const member of entry.members.slice(1)) {
+      rows.push({
+        card: member,
+        depth: 1,
+        isGroupParent: false,
+        isExpanded: false,
+        isOrphanChild: false,
+      });
+    }
+  }
+  return rows;
+}
+
 export function buildOverviewDisplayRows(
   cards: readonly SessionCard[],
   options: {
     groupByParent: boolean;
+    groupByStack?: boolean;
     expandedParentIds: ReadonlySet<string>;
     sortByTime?: 'asc' | 'desc';
   },
 ): OverviewDisplayRow[] {
-  const { groupByParent, expandedParentIds, sortByTime } = options;
-  if (!groupByParent) {
+  const {
+    groupByParent,
+    groupByStack = false,
+    expandedParentIds,
+    sortByTime,
+  } = options;
+  if (!groupByParent && !groupByStack) {
     return cards.map((card) => ({
       card,
       depth: 0,
@@ -515,6 +674,9 @@ export function buildOverviewDisplayRows(
       isExpanded: false,
       isOrphanChild: false,
     }));
+  }
+  if (groupByStack) {
+    return buildStackGroupedRows(cards, expandedParentIds, sortByTime);
   }
 
   const byScopedId = new Map<string, SessionCard>();
@@ -656,6 +818,7 @@ export function buildOverviewDisplayRows(
       isExpanded,
       ...(isGroupParent
         ? {
+            groupKind: 'parent' as const,
             childAggregate: aggregates.get(rootIdentity),
             groupMembers: [root, ...children],
           }
@@ -690,24 +853,41 @@ export function buildOverviewDisplayRows(
   return rows;
 }
 
+export type OverviewGrouping = 'flat' | 'parent' | 'stack';
+
+// The key predates stack grouping; it stores '1' (parent), 'stack', or '0'
+// so a saved parent-grouping preference survives the added mode.
 const GROUP_BY_PARENT_STORAGE_KEY =
   'qwen-web-shell-session-overview-group-by-parent';
 
-export function readGroupByParentPreference(): boolean {
+export function readOverviewGroupingPreference(): OverviewGrouping {
   try {
-    return window.localStorage.getItem(GROUP_BY_PARENT_STORAGE_KEY) === '1';
+    const stored = window.localStorage.getItem(GROUP_BY_PARENT_STORAGE_KEY);
+    if (stored === '1') return 'parent';
+    if (stored === 'stack') return 'stack';
+    return 'flat';
   } catch {
-    return false;
+    return 'flat';
   }
 }
 
-export function writeGroupByParentPreference(enabled: boolean): void {
+export function writeOverviewGroupingPreference(
+  grouping: OverviewGrouping,
+): void {
   try {
     window.localStorage.setItem(
       GROUP_BY_PARENT_STORAGE_KEY,
-      enabled ? '1' : '0',
+      grouping === 'parent' ? '1' : grouping === 'stack' ? 'stack' : '0',
     );
   } catch {
     // Ignore storage quota or sandbox restrictions.
   }
+}
+
+export function readGroupByParentPreference(): boolean {
+  return readOverviewGroupingPreference() === 'parent';
+}
+
+export function writeGroupByParentPreference(enabled: boolean): void {
+  writeOverviewGroupingPreference(enabled ? 'parent' : 'flat');
 }

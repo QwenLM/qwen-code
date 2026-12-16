@@ -902,6 +902,112 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     );
   });
 
+  it('switches between flat, parent, and stack grouping with stack-wide aggregates', async () => {
+    const stackPr = (number: number, head: string, base: string) => ({
+      number,
+      url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+      state: 'open' as const,
+      headRefName: head,
+      baseRefName: base,
+    });
+    sessionsState.sessions = [
+      makeSession('base', {
+        displayName: 'Base Task',
+        prs: [stackPr(701, 'feat/base', 'main')],
+      }),
+      makeSession('middle', {
+        displayName: 'Middle Task',
+        hasTurnError: true,
+        prs: [stackPr(702, 'feat/middle', 'feat/base')],
+      }),
+      makeSession('top', {
+        displayName: 'Top Task',
+        prs: [stackPr(703, 'feat/top', 'feat/middle')],
+      }),
+      makeSession('parent', { displayName: 'Parent Task' }),
+      makeSession('child', {
+        displayName: 'Child Task',
+        parentSessionId: 'parent',
+      }),
+      makeSession('solo', { displayName: 'Solo Task' }),
+    ];
+
+    renderPanel('en');
+    await flushAsync();
+    expect(rowTitles()).toHaveLength(6);
+    const parentToggle = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-group-toggle]',
+      )!;
+    const stackToggle = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-stack-group-toggle]',
+      )!;
+
+    act(() => click(parentToggle()));
+    expect(parentToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('false');
+    expect(rowTitles()).toHaveLength(5);
+    expect(rowTitles()).not.toContain('Child Task');
+
+    act(() => click(stackToggle()));
+    expect(parentToggle().getAttribute('aria-pressed')).toBe('false');
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(
+      window.localStorage.getItem(
+        'qwen-web-shell-session-overview-group-by-parent',
+      ),
+    ).toBe('stack');
+    expect(rowTitles().sort()).toEqual([
+      'Base Task',
+      'Child Task',
+      'Parent Task',
+      'Solo Task',
+    ]);
+    const stackRow = rowByTitle('Base Task');
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-stack="1/3"]'),
+    ).not.toBeNull();
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-stack-group-count="3"]')
+        ?.textContent,
+    ).toContain('3 stacked sessions');
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-child-errors="1"]')
+        ?.textContent,
+    ).toContain('1 error');
+    const expand = stackRow.querySelector(
+      '[data-web-shell-overview-group-expand]',
+    ) as HTMLButtonElement;
+    expect(expand.getAttribute('aria-label')).toBe(
+      'Expand stacked sessions for Base Task',
+    );
+    act(() => click(expand));
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    const expandedTitles = rowTitles();
+    expect(expandedTitles.indexOf('Middle Task')).toBeLessThan(
+      expandedTitles.indexOf('Top Task'),
+    );
+    expect(
+      rowByTitle('Middle Task').querySelector(
+        '[data-web-shell-overview-child-row="true"]',
+      ),
+    ).not.toBeNull();
+
+    const stackOnly = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-stack-only-toggle]',
+    )!;
+    act(() => click(stackOnly));
+    expect(rowTitles()).toEqual(['Base Task', 'Middle Task', 'Top Task']);
+    act(() => click(stackToggle()));
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('false');
+    expect(rowTitles().sort()).toEqual([
+      'Base Task',
+      'Middle Task',
+      'Top Task',
+    ]);
+  });
+
   it('renders localized zh-CN mission-control labels, progress pills, and confirmation dialogs', async () => {
     sessionsState.sessions = [
       makeSession('s-err-zh', {
@@ -952,6 +1058,14 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
       container!.querySelector('[data-web-shell-overview-group-toggle]')
         ?.textContent,
     ).toContain('父子归组');
+    expect(
+      container!.querySelector('[data-web-shell-overview-stack-group-toggle]')
+        ?.textContent,
+    ).toContain('Stack 归组');
+    expect(
+      container!.querySelector('[data-web-shell-overview-stack-only-toggle]')
+        ?.textContent,
+    ).toContain('仅堆叠');
 
     const runRow = rows()[1]!;
     expect(runRow.textContent).toContain('排队 +2');
@@ -1274,6 +1388,28 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     renderPanel('en');
     await flushAsync();
     expect(toggle().getAttribute('aria-pressed')).toBe('true');
+
+    const stackToggle = () =>
+      container!.querySelector(
+        '[data-web-shell-overview-stack-group-toggle]',
+      ) as HTMLButtonElement;
+    act(() => click(stackToggle()));
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    expect(
+      window.localStorage.getItem(
+        'qwen-web-shell-session-overview-group-by-parent',
+      ),
+    ).toBe('stack');
+
+    act(() => root!.unmount());
+    root = null;
+    container!.remove();
+    container = null;
+    renderPanel('en');
+    await flushAsync();
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
   });
 
   it('keeps a single batch in flight when stop is re-triggered mid-batch', async () => {
