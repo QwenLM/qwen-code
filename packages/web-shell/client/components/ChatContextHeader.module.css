@@ -13,7 +13,11 @@
   min-width: 0;
   flex: 1 1 auto;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 600;
 }
 
@@ -58,13 +62,19 @@
   flex: 0 1 auto;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  min-height: 26px;
+  height: auto;
+  padding-block: 3px;
   padding-inline: 7px;
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   border-radius: 7px;
   background: color-mix(in srgb, var(--muted) 55%, transparent);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   font-weight: 500;
   cursor: pointer;
 }
@@ -87,12 +97,18 @@
   flex: 0 1 auto;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  min-height: 26px;
+  height: auto;
+  padding-block: 3px;
   padding-inline: 6px;
   border-radius: 7px;
   background: color-mix(in srgb, var(--muted) 35%, transparent);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   font-weight: 500;
   cursor: default;
 }
@@ -115,7 +131,10 @@
 .breadcrumbSeparator {
   flex: 0 0 auto;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
   opacity: 0.55;
 }
@@ -136,16 +155,21 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 3px;
-  height: 22px;
+  min-height: 22px;
+  height: auto;
+  padding-block: 3px;
   padding-inline: 6px;
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   border-radius: 7px;
   background: color-mix(in srgb, var(--muted) 55%, transparent);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  line-height: 1;
+  line-height: 1.35;
 }
 
 button.stackEntry {
@@ -239,8 +263,9 @@ button.stackEntry:focus-visible {
   }
 
   .stackEntry {
-    height: 30px;
     min-height: 30px;
+    height: auto;
+    padding-block: 3px;
     padding-inline: 4px;
   }
 
@@ -304,13 +329,21 @@ button.workspaceIcon {
 /* The workspace's own name is the tooltip's subject, so it carries the weight
    and the size; the path below stays a quiet second line. */
 .workspaceTooltipName {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 600;
 }
 
 .workspaceTooltipPath {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
@@ -345,14 +378,18 @@ button.workspaceIcon {
 
 .artifactAction {
   width: auto;
+  min-height: 30px;
+  height: auto;
   gap: 3px;
-  padding: 0 7px;
+  padding: 3px 7px;
 }
 
 .scheduledAction {
   width: auto;
+  min-height: 30px;
+  height: auto;
   gap: 4px;
-  padding: 0 7px;
+  padding: 3px 7px;
   color: var(--foreground);
 }
 
@@ -362,9 +399,12 @@ button.workspaceIcon {
 }
 
 .artifactCount {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
 

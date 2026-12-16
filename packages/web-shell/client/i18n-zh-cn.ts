@@ -28,18 +28,27 @@ import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/w
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
+import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
+import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
+import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -208,20 +217,6 @@ export const ZH: Messages = {
   'remoteAccess.apply': '应用来源',
   'remoteAccess.copied': '已复制。',
   'remoteAccess.copyFailed': '复制失败，请显示并选中内容后手动复制。',
-
-  'oauthSession.title': 'OAuth 登录会话',
-  'oauthSession.description': '通过第三方 OAuth 签发的浏览器登录会话。',
-  'oauthSession.signedInAs': '当前登录身份',
-  'oauthSession.viaBearer':
-    '当前标签页通过 Bearer Token 认证，下方列出活跃的 OAuth 浏览器会话。',
-  'oauthSession.currentDevice': '当前会话',
-  'oauthSession.signOut': '退出登录',
-  'oauthSession.signOutOthers': '退出其他会话',
-  'oauthSession.revoke': '撤销',
-  'oauthSession.noSessions': '当前没有活跃的 OAuth 浏览器会话。',
-  'oauthSession.actionFailed': '无法更新 OAuth 会话。',
-  'oauthSession.provider': '身份提供商',
-  'oauthSession.expiresAt': '过期时间',
 
   'capacityChoice.persistenceUnconfirmed':
     '无法确认最后一轮被中断内容是否已保存。',
@@ -1292,11 +1287,12 @@ export const ZH: Messages = {
   'hooks.title': '钩子统计',
   'hooks.thisTurn': '本轮对话 · 主 Agent',
   'hooks.executions': '执行',
-  'hooks.blocked': '阻止',
+  'hooks.blocked': '拦截',
   'hooks.unsuccessful': '失败',
+  'hooks.count': (v) => `${v?.count ?? 0} 次`,
   'hooks.duration': '总耗时',
   'hooks.compactSummary': (v) =>
-    `${v?.executions ?? 0} 次执行 · ${v?.blocked ?? 0} 阻止 · ${v?.unsuccessful ?? 0} 失败 · ${v?.duration ?? '—'}`,
+    `执行 ${v?.executions ?? 0} 次 · 拦截 ${v?.blocked ?? 0} 次 · 失败 ${v?.unsuccessful ?? 0} 次 · 总耗时 ${v?.duration ?? '—'}`,
   'hooks.partial': '记录不完整，总计仅覆盖已记录的执行。',
   'hooks.more': '更多回复操作',
   'hooks.loading': '正在加载钩子…',
@@ -1314,7 +1310,7 @@ export const ZH: Messages = {
   'hooks.status.unknown': '结果未知',
   'hooks.status.dispatched': '已转后台',
   'hooks.status.success': '成功',
-  'hooks.status.blocked': '已阻止',
+  'hooks.status.blocked': '已拦截',
   'hooks.status.error': '失败',
   'hooks.status.timeout': '超时',
   'hooks.status.cancelled': '已取消',
@@ -1476,6 +1472,10 @@ export const ZH: Messages = {
   'session.recovery.interrupted_turn': '上次任务已中断，部分工具结果未保存。',
   'session.recovery.degraded_history': '会话历史不完整，无法继续中断的任务。',
   'session.recovery.continue': '继续执行',
+  'session.recovery.switchRetry': '换模型重试',
+  'session.recovery.switchContinue': '换模型继续',
+  'session.recovery.switchConfirm': (v) =>
+    `仅本会话切换到 ${v?.model}？操作可能重复。`,
   'session.recovery.confirmContinue': '确认并继续',
   'session.recovery.continuing': '正在继续…',
   'session.recovery.failed': '无法继续此会话。',
@@ -1687,6 +1687,8 @@ export const ZH: Messages = {
   'markdownTable.closeRowDetailsAria': (v) => `收起第 ${v?.index ?? ''} 行详情`,
   'markdownTable.detailsHeader': '单行详情',
   'markdownTable.cellDialogTitle': '当前字段值',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `当前字段值 · ${v.column}` : '当前字段值',
   'markdownTable.copyCell': '复制',
   'markdownTable.close': '关闭',
   'markdownTable.actions': '操作',
@@ -1761,6 +1763,11 @@ export const ZH: Messages = {
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': '系统提示词',
   'contextUsage.title': '上下文使用情况',
+  'contextUsage.sampledAt': (v) => `读取于 ${v?.time}`,
+  'contextUsage.samples': (v) => `最近 ${v?.count} 次读数`,
+  'contextUsage.beforeCompression': '距自动压缩还剩',
+  'contextUsage.composition': '估算明细',
+  'contextUsage.ofUsed': '占已用量',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
@@ -2894,13 +2901,10 @@ export const ZH: Messages = {
   'sidebar.overview.hooksDisabled': (v) => `${v?.count ?? 0} 个 hook（已禁用）`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} 个 hook，${v?.untrusted ?? 0} 个未加载（目录未受信任）。请启用 security.folderTrust.enabled 并信任该目录，或在交互式终端中运行 qwen 审查。`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} 个 hook，${v?.broken ?? 0} 个失效。打开 Hooks 管理以禁用或修复。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': '正在加载 hooks…',
-  'workspaceHooks.empty': '此工作区尚未配置任何 hook。',
-  'workspaceHooks.enabled': '已启用',
-  'workspaceHooks.disabled': '已禁用',
   'sidebar.forceRemoveWorkspace': '强制移除',
   'sidebar.removeWorkspaceTitle': '移除工作区',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -3125,6 +3129,8 @@ export const ZH: Messages = {
   'queue.sendNowTip':
     '立即发送排队的消息。可能打断当前回复或工具调用。可转后台的 shell 命令会继续运行。',
   'queue.sendNowFailed': '立即发送排队消息失败',
+  'queue.dragToReorder': '拖拽调整顺序',
+  'queue.reorderFailed': '调整排队消息顺序失败',
   'queue.footer': '按 ↑ 编辑最后一条排队消息 · Esc 清空队列',
   'queue.imageCount': (v) => `（+${v?.count ?? 0} 张图片）`,
   'queue.fileCount': (v) => `（+${v?.count ?? 0} 个文件）`,
@@ -3396,6 +3402,9 @@ export const ZH: Messages = {
   'local.approvalMode': '切换审批模式',
   'local.auth': '连接模型供应商',
   'auth.title': '连接供应商',
+  'auth.connectModel': '连接模型',
+  'auth.required': '请先连接模型，再发送消息。',
+  'auth.saved': '模型配置已保存。',
   'auth.step.group': '类型',
   'auth.step.authorization': '授权',
   'auth.step.provider': '供应商',
@@ -3405,6 +3414,9 @@ export const ZH: Messages = {
   'auth.step.apiKey': 'API Key',
   'auth.step.models': '模型 ID',
   'auth.step.advanced': '高级配置',
+  'auth.format': '接口格式',
+  'auth.optionalAdvanced': '高级配置（可选）',
+  'auth.reviewConfig': '核对配置',
   'auth.protocol.openai': 'OpenAI 兼容',
   'auth.protocol.openaiDesc': '标准 OpenAI API 格式（最常用）',
   'auth.protocol.anthropic': 'Anthropic 兼容',
@@ -3414,7 +3426,7 @@ export const ZH: Messages = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key 不能为空。',
-  'auth.baseUrlInvalid': 'Base URL 必须以 http:// 或 https:// 开头。',
+  'auth.baseUrlInvalid': '请输入不含用户名和密码的有效 HTTP 或 HTTPS 地址。',
   'auth.baseUrlPrompt': '输入此协议的 API endpoint。',
   'auth.baseUrlRequired': 'Base URL 不能为空。',
   'auth.documentation': '文档',
@@ -3478,7 +3490,9 @@ export const ZH: Messages = {
   'local.recap': '生成会话摘要',
   'recap.label': '回顾',
   'recap.title': '上轮回顾',
+  'recap.lastTurn': '最近一轮开始时间',
   'recap.dismiss': '关闭回顾',
+  'recap.regenerate': '重新生成回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',
@@ -3999,6 +4013,11 @@ export const ZH: Messages = {
   'model.unavailable': '模型列表暂不可用，将使用守护进程默认模型。',
   'model.none': '没有可用模型',
   'model.select': '选择模型',
+  'model.favorites': '收藏',
+  'model.recent': '最近使用',
+  'model.pin': '收藏模型',
+  'model.unpin': '取消收藏',
+  'model.shortcuts': '快捷切换模型',
   'model.section': '模型',
   'model.search': '搜索模型',
   'reasoning.options': '选项',
@@ -4618,8 +4637,16 @@ export const ZH: Messages = {
   'turn.executionSteps': (v) => `${v?.count ?? 0} 步`,
   'turn.toolCalls': (v) => `工具 ${v?.count ?? 0} 次`,
   'turn.thinkingCount': (v) => `思考 ${v?.count ?? 0} 次`,
-  'turn.stopped': '你已取消请求',
+  'turn.stopped': '你取消了请求',
   'turn.stoppedAfter': (v) => `你在 ${v?.duration ?? '0s'} 后取消了请求`,
+  'turn.stoppedNeutral': '请求已停止',
+  'turn.stoppedNeutralAfter': (v) => `请求在 ${v?.duration ?? '0s'} 后已停止`,
+  'turn.stoppedPermissionTimeout': '等待审批超时，请求已停止',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `等待审批超时，请求在 ${v?.duration ?? '0s'} 后已停止`,
+  'turn.stoppedQuestionTimeout': '等待回答超时，请求已停止',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `等待回答超时，请求在 ${v?.duration ?? '0s'} 后已停止`,
   'message.renderError': '此消息无法显示。',
   'tasks.title': '后台任务',
   'tasks.empty': '当前没有运行中的任务',
@@ -4853,10 +4880,12 @@ export const ZH: Messages = {
   'welcome.changeModel': '(/model 切换)',
   'welcome.defaultModel': '未知模型',
   'sessionsOverview.current': '当前',
-  'sessionsOverview.empty': '暂无会话',
+  'sessionsOverview.empty': '发送消息开始会话，在这里查看会话状态。',
+  'changeOverview.emptyUncommitted':
+    '修改工作区文件后，刷新即可查看未提交的变更。',
   'sessionsOverview.loadFailed': '加载会话失败',
   'sessionsOverview.loading': '正在加载会话…',
-  'sessionsOverview.noData': '暂无数据',
+  'sessionsOverview.noData': '没有匹配的会话',
   'sessionsOverview.openInSplit': '分屏打开',
   'sessionsOverview.openInSplitHint': '在本窗口内并排显示选中的会话',
   'sessionsOverview.splitLimit': (v) =>
@@ -5557,11 +5586,18 @@ export const ZH: Messages = {
   'localControl.disabledHint':
     '本地控制未开启。请在设置中开启后，配对同一网络下的手机。',
   'localControl.openSettings': '打开设置',
+  'localControl.guide': '配置 HTTPS 和添加到主屏幕',
   'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
+  'welcome.explore': '了解项目',
+  'welcome.explorePrompt':
+    '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
+  'welcome.run': '如何运行',
+  'welcome.runPrompt':
+    '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
@@ -5584,16 +5620,25 @@ export const ZH: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
+  ...WORKSPACE_PAGINATION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
+  ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...FONT_SCALE_MESSAGES_ZH,
+  ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
   ...SPREADSHEET_MESSAGES_ZH,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S2_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S3_MESSAGES_ZH,
+  ...WATCH_FLEET_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
+  ...WORKSPACE_REMOVAL_MESSAGES_ZH,
 };

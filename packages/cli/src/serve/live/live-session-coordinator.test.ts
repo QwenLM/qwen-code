@@ -1004,6 +1004,11 @@ describe('LiveSessionCoordinator', () => {
       ),
     );
     expect(harness.bridge.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(harness.bridge.sendPrompt).mock.calls[0][1]).toMatchObject(
+      {
+        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+      },
+    );
 
     await harness.finishTurn(0, [{ type: 'message', text: '已完成。' }]);
     await waitFor(() =>

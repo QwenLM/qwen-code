@@ -131,6 +131,7 @@ export interface ScheduledTasksSessionBridge {
     sessionId: string,
     req: {
       sessionId: string;
+      _meta?: Record<string, unknown>;
       prompt: Array<{ type: 'text'; text: string }>;
     },
     signal?: AbortSignal,
@@ -698,6 +699,7 @@ async function dispatchTaskToFreshSession(
       child.sessionId,
       {
         sessionId: child.sessionId,
+        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
         prompt: [
           {
             type: 'text',

@@ -585,9 +585,23 @@ export async function main() {
 
   // Load user settings — bare mode uses minimal config, normal mode loads full.
   markAcpStartup('settingsLoadStart');
-  const settings = isBareMode(argv.bare)
-    ? createMinimalSettings()
-    : loadSettings();
+  let settings: ReturnType<typeof loadSettings>;
+  if (isBareMode(argv.bare)) {
+    settings = createMinimalSettings();
+  } else if (argv.acp || argv.experimentalAcp) {
+    try {
+      settings = loadSettings(undefined, {
+        preserveInvalidWorkspaceSettings: true,
+      });
+    } catch {
+      settings = loadSettings(undefined, {
+        skipWorkspaceSettings: true,
+        preserveInvalidWorkspaceSettings: true,
+      });
+    }
+  } else {
+    settings = loadSettings();
+  }
   markAcpStartup('settingsLoadEnd');
   const executionSandboxSettings = validateExecutionSandboxSelection(
     settings.merged,

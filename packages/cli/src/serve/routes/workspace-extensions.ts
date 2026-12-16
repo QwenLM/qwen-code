@@ -7,7 +7,7 @@
 import { registerManagedPackagePreparation } from './managed-package-preparation.js';
 import * as crypto from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { isWithinRoot } from '../../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { MANAGED_PACKAGE_MAX_ARCHIVE_BYTES } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -49,7 +49,7 @@ import express, {
   type Response,
 } from 'express';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   lookupSkillDisablement,
   resolveSkillSettings,
@@ -580,6 +580,7 @@ const buildExtensionSkillStates = (
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !runtime.trusted,
       workspaceTrusted: runtime.trusted,
+      preserveInvalidWorkspaceSettings: true,
     }),
   );
   const parentEnabled =

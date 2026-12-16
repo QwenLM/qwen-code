@@ -13,6 +13,7 @@ import {
   ArchiveIcon,
   BotIcon,
   CableIcon,
+  ChevronDownIcon,
   DatabaseIcon,
   FileSearchIcon,
   FlaskConicalIcon,
@@ -70,6 +71,11 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '../ui/collapsible';
+import {
   Empty,
   EmptyContent,
   EmptyHeader,
@@ -106,6 +112,7 @@ import {
   SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from '../../settings';
+import { FontSizeSettingsControl } from '../../typography/FontSizeSettingsControl';
 import {
   collectPendingRestartLabels,
   formatDefaultSettingValue,
@@ -350,6 +357,7 @@ interface CategoryGroup {
 const LOCAL_SETTING_IDS = {
   careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
+  fontSize: 'builtin:font-size',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
   readAloud: 'builtin:read-aloud',
@@ -752,6 +760,7 @@ export function SettingsMessage({
       const localItems: LocalSettingItem[] = [
         { type: 'local', localKey: 'careMode' },
         { type: 'local', localKey: 'chatWidth' },
+        { type: 'local', localKey: 'fontSize' },
       ];
       if (hasArrowKeyHistory) {
         localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
@@ -1398,6 +1407,17 @@ export function SettingsMessage({
   const showModelManagement = activeGroup?.items.some(
     (item) => item.type === 'model-management',
   );
+  const auxiliaryRows = showModelManagement
+    ? activeRows.filter(
+        (item) =>
+          item.type === 'setting' &&
+          SUB_DIALOG_KEYS.has(item.setting.key) &&
+          item.setting.key !== 'modelFallbacks',
+      )
+    : [];
+  const advancedRows = auxiliaryRows.length
+    ? activeRows.filter((item) => !auxiliaryRows.includes(item))
+    : [];
   const modelPreferencesCwd =
     showModelManagement &&
     modelManagementSectionProps &&
@@ -1719,6 +1739,14 @@ export function SettingsMessage({
               </div>
             }
           />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'fontSize') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <FontSizeSettingsControl />
         </div>
       );
     }
@@ -2317,25 +2345,8 @@ export function SettingsMessage({
             )}
             {activeGroup && (!isFiltering || !showFilterToolbar) && (
               <div className="mx-auto w-full max-w-5xl">
-                {activeRows.length > 0 && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <CategoryIcon category={activeGroup.id} />
-                        {activeGroup.label}
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="-mb-(--card-spacing) p-0">
-                      <FieldGroup className="gap-0">
-                        {activeRows.map((item, index) =>
-                          renderPageRowItem(item, index),
-                        )}
-                      </FieldGroup>
-                    </CardContent>
-                  </Card>
-                )}
                 {showModelManagement && modelManagementSectionProps && (
-                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
+                  <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
                     {modelPreferencesCwd ? (
                       <WorkspaceModelSettings
                         {...modelManagementSectionProps}
@@ -2348,6 +2359,42 @@ export function SettingsMessage({
                       />
                     )}
                   </div>
+                )}
+                {activeRows.length > 0 && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2">
+                        <CategoryIcon category={activeGroup.id} />
+                        {auxiliaryRows.length
+                          ? t('settings.models.auxiliary')
+                          : activeGroup.label}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="-mb-(--card-spacing) p-0">
+                      <FieldGroup className="gap-0">
+                        {(auxiliaryRows.length
+                          ? auxiliaryRows
+                          : activeRows
+                        ).map(renderPageRowItem)}
+                      </FieldGroup>
+                      {advancedRows.length > 0 && (
+                        <Collapsible className="border-t">
+                          <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between px-5 text-sm font-medium max-md:px-4">
+                            {t('settings.models.advanced')}
+                            <ChevronDownIcon
+                              aria-hidden
+                              className="size-4 group-data-[state=open]:rotate-180"
+                            />
+                          </CollapsibleTrigger>
+                          <CollapsibleContent>
+                            <FieldGroup className="gap-0">
+                              {advancedRows.map(renderPageRowItem)}
+                            </FieldGroup>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      )}
+                    </CardContent>
+                  </Card>
                 )}
                 {showConnections && connections}
                 {showArchivedSessions && (

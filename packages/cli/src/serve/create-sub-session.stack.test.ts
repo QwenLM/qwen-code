@@ -373,7 +373,7 @@ it('peels an annotated tag to its commit for the recorded base', async () => {
   }
 }, 30000);
 
-it('records the remote-qualified short name for a remote tracking ref', async () => {
+it('records the branch tail for a remote tracking ref', async () => {
   const h = await makeStackHarness();
   try {
     const baseHead = h.git(h.root, 'rev-parse', 'HEAD');
@@ -382,7 +382,7 @@ it('records the remote-qualified short name for a remote tracking ref', async ()
     expect(h.git(result.worktreePath!, 'rev-parse', 'HEAD')).toBe(baseHead);
     expect(await h.sidecar(result.sessionId)).toMatchObject({
       worktreeBase: baseHead,
-      originalBranch: 'origin/main',
+      originalBranch: 'main',
     });
   } finally {
     await h.dispose();
