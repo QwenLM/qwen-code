@@ -71,7 +71,8 @@ This PR does **not** touch:
   `loadSession`, and daemon `/load`): their `maxBytes` budgets are at most
   256 MiB, far below the 1 GiB heal threshold, and a rename-based heal would
   change the inode that `loadSessionFromState` asserts against its pre-read
-  archive identity. The restore path is deliberately not wrapped;
+  archive identity. The restore path is deliberately not wrapped (both restore
+  projection reads pass `allowAutoCompact: false` to `getCachedIndex`);
   `sessionService.ts` is unchanged.
 
 ## Proposed solution
@@ -105,10 +106,11 @@ gate:
    directory scanner mistakes it for a session). Stale `.compact-*.tmp` files
    older than 10 minutes (crashed processes) are reaped when a compaction
    starts. Retained lines that are not rewired are emitted **byte-for-byte**; a
-   rewired line only substitutes the `parentUuid` token. A `parentUuid` pointing
-   at a removed node folds along the removed chain to the nearest retained
-   ancestor, with a visited set against cycles. The source's trailing-newline
-   state is reproduced.
+   rewired line only substitutes the ASCII `parentUuid` token in the original
+   line bytes, so malformed UTF-8 elsewhere on the line is preserved too. A
+   `parentUuid` pointing at a removed node folds along the removed chain to the
+   nearest retained ancestor, with a visited set against cycles. The source's
+   trailing-newline state is reproduced.
 5. Fail-closed reference guard: a removed uuid may appear in a retained line
    only as its single top-level `parentUuid`. Any other occurrence aborts the
    whole rewrite (`status: 'unsafe'`) rather than silently breaking a reference
@@ -123,11 +125,14 @@ gate:
    happens after the rewrite proved safe and before the replace, so a refusal
    leaves no sidecar behind. Only that HEAD snapshot survives: a checkpoint fork
    (`atRecordId`) of a compacted legacy transcript inherits no attribution,
-   matching a sidecar-era session, which keeps no per-turn inline history.
+   matching a sidecar-era session, which keeps no per-turn inline history. If a
+   later step (source re-check, backup, archive-generation re-assert, or rename)
+   aborts, a sidecar this compaction created is removed again.
 8. Re-check the source `size`/`mtimeMs`/`dev`/`ino`, optionally copy a full
    backup into `backupDir`, assert the archive generation captured in step 1
    again, then atomically `rename` the temp over the source with the original
-   permission bits. Failures clean the temp file up.
+   permission bits. Failures clean the temp file up, and remove a sidecar this
+   compaction created whenever the rename did not happen.
 
 `tryAutoCompactOversizedTranscript(options)` coordinates per canonical path with
 a single-flight map. It acts only when the file is over the cap, the probe finds
@@ -140,12 +145,16 @@ caller rethrows the original 413 instead of looping.
 - `session-transcript-reader.ts`: the oversized guard in `buildIndex` delegates
   to `assertTranscriptSnapshotIndexable` (same warn, same 413), and
   `getCachedIndex` becomes a thin wrapper over `getCachedIndexOnce` through
-  `withTranscriptAutoCompact`. On a `snapshot`-dimension 413 it heals once and
-  retries with the **replaced file's** identity, size, and mtime. The cursor and
-  turn-index snapshot tokens now read `fileIdentity` / `snapshotSize` /
-  `lastUpdated` from the built index, so a healed read issues a token describing
-  the bytes that actually exist (a no-op on the unhealed path, where the reader
-  already verified they match).
+  `withTranscriptAutoCompact`, except when a caller passes
+  `allowAutoCompact: false`. On a `snapshot`-dimension 413 the wrapper heals
+  once and retries with the **replaced file's** identity, size, and mtime. Both
+  restore projection reads (`readRestoreProjection` and
+  `readLiveRestoreProjection`) pass `allowAutoCompact: false`, so restore reads
+  keep their 413 and never rename the file; `readPage` and turn-index reads keep
+  the heal. The cursor and turn-index snapshot tokens now read `fileIdentity` /
+  `snapshotSize` / `lastUpdated` from the built index, so a healed read issues a
+  token describing the bytes that actually exist (a no-op on the unhealed path,
+  where the reader already verified they match).
 
 The reader wiring keeps the file-size ratchet: the reader stays under its
 7368-line ceiling and `sessionService.ts` under 7324.

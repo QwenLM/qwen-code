@@ -3363,7 +3363,11 @@ function makeNativeSelectErrorFactories() {
 
 async function getCachedIndex(
   params: Parameters<typeof getCachedIndexOnce>[0],
+  options: { allowAutoCompact?: boolean } = {},
 ): Promise<TranscriptIndex> {
+  if (options.allowAutoCompact === false) {
+    return getCachedIndexOnce(params);
+  }
   return withTranscriptAutoCompact(params, getCachedIndexOnce);
 }
 
@@ -5858,19 +5862,22 @@ export class SessionTranscriptReader {
     let index: TranscriptIndex;
     const indexStartedAt = performance.now();
     try {
-      index = await getCachedIndex({
-        filePath,
-        fileIdentity,
-        snapshotSize: stats.size,
-        lastUpdated,
-        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-        allowPersistedIndexCache: this.allowPersistedIndexCache,
-        onCacheState: (state) =>
-          addDaemonRequestAttribute(
-            'qwen-code.daemon.session_restore.index_cache_state',
-            state,
-          ),
-      });
+      index = await getCachedIndex(
+        {
+          filePath,
+          fileIdentity,
+          snapshotSize: stats.size,
+          lastUpdated,
+          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          onCacheState: (state) =>
+            addDaemonRequestAttribute(
+              'qwen-code.daemon.session_restore.index_cache_state',
+              state,
+            ),
+        },
+        { allowAutoCompact: false },
+      );
     } catch (error) {
       if (error instanceof EmptySessionTranscriptError) {
         if (
@@ -6632,19 +6639,22 @@ export class SessionTranscriptReader {
     const lastUpdated = new Date(stats.mtimeMs).toISOString();
     const indexStartedAt = performance.now();
     try {
-      index = await getCachedIndex({
-        filePath,
-        fileIdentity,
-        snapshotSize: stats.size,
-        lastUpdated,
-        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-        allowPersistedIndexCache: this.allowPersistedIndexCache,
-        onCacheState: (state) =>
-          addDaemonRequestAttribute(
-            'qwen-code.daemon.session_restore.index_cache_state',
-            state,
-          ),
-      });
+      index = await getCachedIndex(
+        {
+          filePath,
+          fileIdentity,
+          snapshotSize: stats.size,
+          lastUpdated,
+          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          onCacheState: (state) =>
+            addDaemonRequestAttribute(
+              'qwen-code.daemon.session_restore.index_cache_state',
+              state,
+            ),
+        },
+        { allowAutoCompact: false },
+      );
     } catch (error) {
       if (error instanceof EmptySessionTranscriptError) {
         if (

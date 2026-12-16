@@ -420,6 +420,46 @@ interface WriteOutcome {
   foreignReference?: string;
 }
 
+function isJsonWhitespaceByte(byte: number | undefined): boolean {
+  return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
+}
+
+/**
+ * Replace only the ASCII parentUuid key/value bytes so a rewired line keeps
+ * every other byte — including malformed UTF-8 — exactly as written.
+ */
+function rewriteParentUuidBytes(
+  line: Buffer,
+  parentUuid: string,
+  replacement: string,
+): Buffer | undefined {
+  const key = Buffer.from('"parentUuid"');
+  const value = Buffer.from(`"${parentUuid}"`, 'utf8');
+  let searchFrom = 0;
+  while (searchFrom < line.length) {
+    const keyAt = line.indexOf(key, searchFrom);
+    if (keyAt < 0) return undefined;
+    let cursor = keyAt + key.length;
+    while (isJsonWhitespaceByte(line[cursor])) cursor++;
+    if (line[cursor] === 0x3a) {
+      cursor++;
+      while (isJsonWhitespaceByte(line[cursor])) cursor++;
+      if (
+        cursor + value.length <= line.length &&
+        line.subarray(cursor, cursor + value.length).equals(value)
+      ) {
+        return Buffer.concat([
+          line.subarray(0, keyAt),
+          Buffer.from(replacement, 'utf8'),
+          line.subarray(cursor + value.length),
+        ]);
+      }
+    }
+    searchFrom = keyAt + 1;
+  }
+  return undefined;
+}
+
 async function writeCompactedTranscript(
   filePath: string,
   tempPath: string,
@@ -440,7 +480,7 @@ async function writeCompactedTranscript(
       const record = trimmed.length > 0 ? parseRecord(trimmed) : undefined;
       const uuid = record?.['uuid'];
       if (typeof uuid === 'string' && plan.removed.has(uuid)) return;
-      let output = text;
+      let payload = line;
       if (record && typeof uuid === 'string') {
         const parentUuid =
           typeof record['parentUuid'] === 'string'
@@ -454,20 +494,19 @@ async function writeCompactedTranscript(
         retainedUuids.add(uuid);
         if (parentUuid !== null && plan.removed.has(parentUuid)) {
           const folded = foldParentUuid(parentUuid, plan.removed);
-          const escaped = parentUuid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const pattern = new RegExp(`"parentUuid"\\s*:\\s*"${escaped}"`);
-          if (!pattern.test(output)) {
+          const rewired = rewriteParentUuidBytes(
+            line,
+            parentUuid,
+            folded === null ? '"parentUuid":null' : `"parentUuid":"${folded}"`,
+          );
+          if (rewired === undefined) {
             foreignReference = parentUuid;
             return;
           }
-          output = output.replace(
-            pattern,
-            folded === null ? '"parentUuid":null' : `"parentUuid":"${folded}"`,
-          );
+          payload = rewired;
           rewiredParentUuids += 1;
         }
       }
-      const payload = Buffer.from(output, 'utf8');
       if (!first) {
         await handle.write('\n');
         afterBytes += 1;
@@ -684,6 +723,8 @@ export async function compactSessionTranscript(
     const tempPath = tempTranscriptPath(filePath);
     let written: WriteOutcome;
     let migratedAttributionSidecar = false;
+    let createdSidecarPath: string | undefined;
+    let renamed = false;
     try {
       written = await writeCompactedTranscript(filePath, tempPath, plan);
       if (written.foreignReference !== undefined) {
@@ -735,6 +776,7 @@ export async function compactSessionTranscript(
               throw new Error('attribution sidecar was not written');
             }
             migratedAttributionSidecar = true;
+            createdSidecarPath = sidecarPath;
           } catch (error) {
             warn(
               options,
@@ -778,8 +820,14 @@ export async function compactSessionTranscript(
         return emptyResult('busy', stats.size);
       }
       await fsp.rename(tempPath, filePath);
+      renamed = true;
     } finally {
       await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+      if (createdSidecarPath !== undefined && !renamed) {
+        await fsp
+          .rm(createdSidecarPath, { force: true })
+          .catch(() => undefined);
+      }
     }
     const after = await fsp.stat(filePath);
     return {

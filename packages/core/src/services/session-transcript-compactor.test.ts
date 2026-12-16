@@ -596,12 +596,116 @@ describe('compactSessionTranscript', () => {
     );
     expect(result.status).toBe('busy');
     expect(await readFile(fixture.filePath, 'utf8')).toBe(before);
-    const { readdir } = await import('node:fs/promises');
+    const { access, readdir } = await import('node:fs/promises');
+    await expect(
+      access(join(fixture.chatsDir, `${SESSION_ID}.attribution.json`)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
     expect(
       (await readdir(fixture.chatsDir)).filter((name) =>
         name.startsWith('.compact-'),
       ),
     ).toEqual([]);
+  });
+
+  it('removes the migrated sidecar when a post-migration failure prevents the rename', async () => {
+    const { records } = chainFixture();
+    await writeFixture(records);
+    const before = await readFile(fixture.filePath);
+    const blocker = join(fixture.root, 'backup-path-is-a-file');
+    await writeFile(blocker, 'x');
+    const result = await compactSessionTranscript(
+      compactOptions({ backupDir: blocker }),
+    );
+    expect(result.status).toBe('unsafe');
+    expect(await readFile(fixture.filePath)).toEqual(before);
+    const { access, readdir } = await import('node:fs/promises');
+    await expect(
+      access(join(fixture.chatsDir, `${SESSION_ID}.attribution.json`)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(
+      (await readdir(fixture.chatsDir)).filter((name) =>
+        name.startsWith('.compact-'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('emits retained lines byte-for-byte and rewires only the parentUuid bytes', async () => {
+    const u1 = randomUUID();
+    const a1 = randomUUID();
+    const u2 = randomUUID();
+    const a2 = randomUUID();
+    const plain = Buffer.from(JSON.stringify(record(u1, null)), 'utf8');
+    const firstSnapshot = Buffer.from(
+      JSON.stringify(attribution(a1, u1, 1)),
+      'utf8',
+    );
+    const secondSnapshot = Buffer.from(
+      JSON.stringify(attribution(a2, a1, 2)),
+      'utf8',
+    );
+    const u2Raw = Buffer.from(
+      JSON.stringify(
+        record(u2, a1, { message: { role: 'user', content: 'prompt PAD' } }),
+      ),
+      'utf8',
+    );
+    const padAt = u2Raw.indexOf(Buffer.from('PAD'));
+    expect(padAt).toBeGreaterThan(0);
+    const u2Line = Buffer.concat([
+      u2Raw.subarray(0, padAt),
+      Buffer.from([0xff, 0xfe]),
+      u2Raw.subarray(padAt + 3),
+    ]);
+    const parentKey = Buffer.from(`"parentUuid":"${a1}"`, 'utf8');
+    const parentAt = u2Line.indexOf(parentKey);
+    expect(parentAt).toBeGreaterThan(0);
+    const expectedU2 = Buffer.concat([
+      u2Line.subarray(0, parentAt),
+      Buffer.from(`"parentUuid":"${u1}"`, 'utf8'),
+      u2Line.subarray(parentAt + parentKey.length),
+    ]);
+    const validJsonWithInvalidUtf8 = Buffer.concat([
+      Buffer.from('{"note":"'),
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('"}'),
+    ]);
+    const malformedLine = Buffer.concat([
+      Buffer.from('{not-json '),
+      Buffer.from([0xff, 0xfe]),
+    ]);
+    await writeFile(
+      fixture.filePath,
+      Buffer.concat([
+        plain,
+        Buffer.from('\n'),
+        firstSnapshot,
+        Buffer.from('\n'),
+        u2Line,
+        Buffer.from('\n'),
+        secondSnapshot,
+        Buffer.from('\n'),
+        validJsonWithInvalidUtf8,
+        Buffer.from('\n'),
+        malformedLine,
+        Buffer.from('\n'),
+      ]),
+    );
+
+    const result = await compactSessionTranscript(compactOptions());
+    expect(result.status).toBe('compacted');
+    expect(result.rewiredParentUuids).toBe(1);
+    expect(await readFile(fixture.filePath)).toEqual(
+      Buffer.concat([
+        plain,
+        Buffer.from('\n'),
+        expectedU2,
+        Buffer.from('\n'),
+        validJsonWithInvalidUtf8,
+        Buffer.from('\n'),
+        malformedLine,
+        Buffer.from('\n'),
+      ]),
+    );
   });
 
   it('reaps stale compaction temp files on start while keeping fresh ones', async () => {

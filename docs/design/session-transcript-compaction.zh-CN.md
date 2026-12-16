@@ -33,7 +33,7 @@ PR #20134 之前，`chatRecordingService` 每次归因变化都把完整快照�
 - `packages/core/src/services/chatRecordingService.ts` —— 写入侧瘦身与重锚预算由独立 PR 承接。
 - Rust 扫描器源码与 vendored 二进制 —— 无 `.rs` 改动，因此无需重编二进制。
 - `sessionService.loadArchivedSession` 的归档前置检查：归档转录超过调用方 `maxBytes` 时仍在恢复读取之前抛 413。归档会话通过显式 CLI/REST 入口瘦身。
-- 恢复读取（CLI `/resume`、ACP `loadSession`、daemon `/load` 背后的 `readSessionRestoreTranscript`）：它们的 `maxBytes` 预算最多 256 MiB，远低于 1 GiB 的自愈阈值；且基于 rename 的自愈会改变 inode，使 `loadSessionFromState` 针对读取前归档身份的断言失败。因此恢复路径刻意不包自愈，`sessionService.ts` 保持不变。
+- 恢复读取（CLI `/resume`、ACP `loadSession`、daemon `/load` 背后的 `readSessionRestoreTranscript`）：它们的 `maxBytes` 预算最多 256 MiB，远低于 1 GiB 的自愈阈值；且基于 rename 的自愈会改变 inode，使 `loadSessionFromState` 针对读取前归档身份的断言失败。因此恢复路径刻意不包自愈（两个 restore projection 读取都给 `getCachedIndex` 传 `allowAutoCompact: false`），`sessionService.ts` 保持不变。
 
 ## 方案
 
@@ -46,17 +46,17 @@ PR #20134 之前，`chatRecordingService` 每次归因变化都把完整快照�
 1. 获取 `SessionWriterLease`（`reclaimPolicy: 'local'`、`takeoverPolicy: 'never'`）。lease 被持有或已 sealed、或锁的归属无法验证时返回 `{ status: 'busy' }`——绝不改写活会话。随后取 `acquireSessionArchiveWriteLock`，读取归档 generation 并断言一次（这也会拒绝 `archive/` 中已存在副本的转录）。获取时捕获的 generation 会在 rename 之前再次断言，因此规划与替换之间的推进以 `busy` 中止。
 2. 规划：剥离**全部**内联 `system:attribution_snapshot`；剥离 `system:custom_title` / `system:session_source` 中与该子类型最新锚点同值的重锚重复行，保留最新一条。
 3. 尾部窗口守卫：仅当最新锚点在改写**之后**仍完整落在 64 KiB 尾部窗口内时，才剥离该子类型的重复行。距离按该锚点之后被删除的字节计算，包含另一子类型的删除量。若会漂出窗口，该子类型整体保留。取值不同的锚点永不剥离。
-4. 改写到同目录 `.compact-<uuid>.tmp`（绝不以 `.jsonl` 结尾，目录扫描器不会把它误认成会话）。瘦身开始时清理超过 10 分钟的陈旧 `.compact-*.tmp`（崩溃进程遗留）。未被重连的保留行**逐字节原样**输出；被重连的行只替换 `parentUuid` 记号。指向被删节点的 `parentUuid` 沿被删链折叠到最近的保留祖先，并用 visited 集合防环。源文件的尾换行状态被原样复现。
+4. 改写到同目录 `.compact-<uuid>.tmp`（绝不以 `.jsonl` 结尾，目录扫描器不会把它误认成会话）。瘦身开始时清理超过 10 分钟的陈旧 `.compact-*.tmp`（崩溃进程遗留）。未被重连的保留行**逐字节原样**输出；被重连的行只在原始行字节里替换 ASCII `parentUuid` 记号，因此同一行其他地方即使含非法 UTF-8 也原样保留。指向被删节点的 `parentUuid` 沿被删链折叠到最近的保留祖先，并用 visited 集合防环。源文件的尾换行状态被原样复现。
 5. fail-closed 引用守卫：被删 uuid 在保留行中只允许作为其唯一的顶层 `parentUuid` 出现。任何其他出现都会中止整次改写（`status: 'unsafe'`），而不是静默破坏本模块未建模的引用。
 6. 对已写文件做第二次流式校验：0 新增解析错误、0 悬空 `parentUuid`，且记录类型计数与「源计数减去被剥离记录」完全一致。
-7. 当 sidecar 尚不存在时，通过 `writeSessionAttributionSidecarAsync` 把**最后一条合法**归因快照迁移到 `<sid>.attribution.json`，随后要求该 sidecar 确实以常规文件存在：sidecar 写入器对超过 16 MiB 上限的载荷会静默跳过，而这一跳过以 `unsafe` 中止。该步骤发生在改写被证明安全之后、替换之前，因此拒绝改写不会留下 sidecar。只有这条 HEAD 快照保留下来：对已瘦身历史转录的检查点 fork（`atRecordId`）不继承归因，与不保留逐轮内联历史的 sidecar 时代会话一致。
-8. 复核源文件 `size`/`mtimeMs`/`dev`/`ino`，可选先全量备份到 `backupDir`，再次断言第 1 步捕获的归档 generation，再以原权限位原子 `rename` 覆盖源文件。失败时清理临时文件。
+7. 当 sidecar 尚不存在时，通过 `writeSessionAttributionSidecarAsync` 把**最后一条合法**归因快照迁移到 `<sid>.attribution.json`，随后要求该 sidecar 确实以常规文件存在：sidecar 写入器对超过 16 MiB 上限的载荷会静默跳过，而这一跳过以 `unsafe` 中止。该步骤发生在改写被证明安全之后、替换之前，因此改写前的拒绝不会留下 sidecar；若后续步骤（源复核、备份、归档 generation 再断言或 rename）中止，本次瘦身创建的 sidecar 会被再次删除。只有这条 HEAD 快照保留下来：对已瘦身历史转录的检查点 fork（`atRecordId`）不继承归因，与不保留逐轮内联历史的 sidecar 时代会话一致。
+8. 复核源文件 `size`/`mtimeMs`/`dev`/`ino`，可选先全量备份到 `backupDir`，再次断言第 1 步捕获的归档 generation，再以原权限位原子 `rename` 覆盖源文件。失败时清理临时文件；只要 rename 未发生，同时删除本次瘦身创建的 sidecar。
 
 `tryAutoCompactOversizedTranscript(options)` 按规范路径用 single-flight map 协调。仅当文件超限、探测确认含可回收冗余、且 `estimatedAfterBytes` **严格小于**上限时才执行。busy、不可回收或仍然超限的转录快速返回 `false`，让调用方原样重抛 413 而不是死循环。
 
 ### 读侧接线
 
-- `session-transcript-reader.ts`：`buildIndex` 的超限守卫委托给 `assertTranscriptSnapshotIndexable`（同样的 warn、同样的 413）；`getCachedIndex` 变成经由 `withTranscriptAutoCompact` 调用 `getCachedIndexOnce` 的薄包装。遇到 `snapshot` 维度的 413 时自愈一次，并用**被替换后文件**的 identity、size、mtime 重试。cursor 与 turn-index 快照令牌改为从已建索引读取 `fileIdentity` / `snapshotSize` / `lastUpdated`，因此自愈后的读取签发的令牌描述的是真实存在的字节（在未自愈路径上是 no-op，读侧本就校验过二者一致）。
+- `session-transcript-reader.ts`：`buildIndex` 的超限守卫委托给 `assertTranscriptSnapshotIndexable`（同样的 warn、同样的 413）；`getCachedIndex` 变成经由 `withTranscriptAutoCompact` 调用 `getCachedIndexOnce` 的薄包装，除非调用方传入 `allowAutoCompact: false`。遇到 `snapshot` 维度的 413 时自愈一次，并用**被替换后文件**的 identity、size、mtime 重试。两个 restore projection 读取（`readRestoreProjection` 与 `readLiveRestoreProjection`）都传 `allowAutoCompact: false`，因此恢复读取保持原有的 413 行为、绝不 rename 文件；`readPage` 与 turn-index 读取仍走自愈。cursor 与 turn-index 快照令牌改为从已建索引读取 `fileIdentity` / `snapshotSize` / `lastUpdated`，因此自愈后的读取签发的令牌描述的是真实存在的字节（在未自愈路径上是 no-op，读侧本就校验过二者一致）。
 - 恢复读取不包自愈：其 `maxBytes` 预算最多 256 MiB，远低于 1 GiB 自愈阈值；基于 rename 的自愈还会改变 `loadSessionFromState` 与读取前归档身份断言所用的 inode。413 自愈位于转录 reader 索引路径与显式 CLI/REST 入口；`sessionService.ts` 无改动。
 
 reader 接线守住行数棘轮：reader 保持在 7368 行上限之下，`sessionService.ts` 保持在 7324 之下。
