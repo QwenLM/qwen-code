@@ -606,3 +606,70 @@ describe('Composer shell alignment and compact icon contrast', () => {
     ]);
   });
 });
+
+describe('Composer font-scale contract', () => {
+  const single = (selector: string) =>
+    entries((candidate) => candidate === selector)[0]?.decls ?? [];
+  const normalized = (selector: string) =>
+    single(selector).map(tidy).join('; ');
+
+  it('scales the attachments cap on the declaration the strip actually reads', () => {
+    // Put the scale on the variable .container declares: a scaled fallback
+    // inside .attachments' var() is dead because .container always sets it.
+    expect(normalized('.container')).toMatch(
+      /--chat-editor-attachments-max-height:\s*calc\(\s*136px \* var\(--web-shell-font-scale, 1\)\s*\)/,
+    );
+    expect(single('.attachments')).toContain(
+      'max-height: var(--chat-editor-attachments-max-height, 136px)',
+    );
+  });
+
+  it('keeps the iOS anti-zoom floor on both composer textareas', () => {
+    for (const selector of ['.mobileTextarea', '.mobileExpandedTextarea']) {
+      expect(
+        { [selector]: single(selector) },
+        `${selector} must keep the 16px floor`,
+      ).toEqual({
+        [selector]: expect.arrayContaining([
+          'font-size: max(16px, var(--web-shell-text-base, 14px))',
+        ]),
+      });
+    }
+  });
+
+  it('pins the at-tab scroll chevron to the token and keeps its 22px box', () => {
+    const last = entries((candidate) => candidate === '.atTabScrollButton').at(
+      -1,
+    );
+    expect(last?.decls).toEqual(
+      expect.arrayContaining([
+        'width: 22px',
+        'padding: 0',
+        'font-size: var(--web-shell-text-lg, 16px)',
+        'line-height: 1',
+      ]),
+    );
+  });
+
+  it('truncates the upload caption on its own text box inside the scaled thumbnail', () => {
+    expect(single('.imageThumb')).toEqual(
+      expect.arrayContaining([
+        'width: calc(48px * var(--web-shell-font-scale, 1))',
+        'height: calc(48px * var(--web-shell-font-scale, 1))',
+      ]),
+    );
+    const caption = normalized('.imageUploadStatus');
+    expect(caption).toContain(
+      'font-size: min(var(--web-shell-text-3xs, 10px), 12px)',
+    );
+    expect(caption).toContain('overflow: hidden');
+    expect(caption).not.toContain('text-overflow');
+    const captionText = normalized('.imageUploadStatusText');
+    expect(captionText).toContain('display: block');
+    expect(captionText).toContain('min-width: 0');
+    expect(captionText).toContain('max-width: 100%');
+    expect(captionText).toContain('overflow: hidden');
+    expect(captionText).toContain('text-overflow: ellipsis');
+    expect(captionText).toContain('white-space: nowrap');
+  });
+});
