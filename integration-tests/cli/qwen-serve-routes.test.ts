@@ -417,6 +417,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_last_user_prompt_sort',
       'session_recency_sort',
       'session_created_at_sort',
+      'session_archived_at_sort',
       'session_catalog_batch',
       'session_info',
       'session_source_metadata',
@@ -533,6 +534,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_init',
       'workspace_github_setup',
       'workspace_github_prs',
+      'workspace_github_prs_refresh',
       'workspace_github_pr_files',
       'workspace_github_pr_resolve',
       'workspace_git_log_exclude_refs',
@@ -612,6 +614,7 @@ describe('qwen serve — capabilities envelope', () => {
       'web_terminal',
       'session_search_stream',
       'session_automatic_memory_opt_out',
+      'session_external_records',
     ]);
   });
 
