@@ -33,10 +33,7 @@ import {
   findDeletedLegacyAgentLaunchIds,
   type RootAgentToolOwnerResolver,
 } from '../agents/agent-transcript.js';
-import {
-  getAgentLaunchPromptId,
-  getCurrentAgentId,
-} from '../agents/runtime/agent-context.js';
+import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -126,7 +123,7 @@ import type {
 import type { Status } from '../core/coreToolScheduler.js';
 import type { AgentResultDisplay, FileDiff } from '../tools/tools.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
-import { slimUiTelemetryEventForPersistence } from './ui-telemetry-persistence-slim.js';
+import { buildUiTelemetryPayload } from './chat-recording-telemetry.js';
 import type {
   FileHistorySnapshot,
   SerializedFileHistorySnapshot,
@@ -170,7 +167,6 @@ import {
   messageGroupsSnapshot,
   MessageGroupDeletionError,
   parseMessageGroupTranscript,
-  rootOwnedTelemetrySubagentId,
   telemetryRecordIdentity,
   type DeleteMessageGroupsRequest,
   type DeleteMessageGroupsResult,
@@ -2581,7 +2577,7 @@ export class ChatRecordingService {
     this.clearPrefixUuidBloom();
     this.rebuildTurnBoundaries(
       sessionData.conversation.messages,
-      sessionData.lastCompletedUuid ?? undefined,
+      sessionData.lastCompletedUuid,
     );
     // Tracked separately from `userDisplayTextsForTitle`: that buffer keeps
     // only the newest 20 prompts, so its head is not the session's first turn.
@@ -3000,6 +2996,10 @@ export class ChatRecordingService {
       this.topologyFence.buffered.push({ record, options });
       return;
     }
+    if (options?.telemetrySidecar) {
+      this.enqueueUiTelemetrySidecar(record);
+      return;
+    }
     const legacyConversationFile = this.writerLeaseRequired
       ? undefined
       : this.ensureConversationFile();
@@ -3084,11 +3084,6 @@ export class ChatRecordingService {
       // reserved checkpoint so they cannot become siblings of the completed
       // turn and invalidate the active transcript topology.
       intent.record.parentUuid = this.lastRecordUuid;
-      if (intent.options?.telemetrySidecar) {
-        this.enqueueUiTelemetrySidecar(intent.record);
-        intent.resolve?.();
-        continue;
-      }
       if (intent.resolve && intent.reject) {
         void this.appendRecordStrict(intent.record, intent.options).then(
           intent.resolve,
@@ -4960,36 +4955,17 @@ export class ChatRecordingService {
   /**
    * Records a UI telemetry event for replaying metrics on resume.
    */
-  recordUiTelemetryEvent(
-    uiEvent:
-      | UiEvent
-      | RequestLifecycleRecord
-      | ToolLifecycleRecord
-      | HookLifecycleRecord,
-  ): void {
+  recordUiTelemetryEvent(uiEvent: UiTelemetryRecordPayload['uiEvent']): void {
     try {
-      const subagentId = rootOwnedTelemetrySubagentId(uiEvent);
-      const launchPromptId = subagentId
-        ? getAgentLaunchPromptId(this.getSessionId())
-        : undefined;
-      const rootOwner =
-        subagentId && !launchPromptId
-          ? this.rootAgentToolOwners()(subagentId)
-          : undefined;
-      const rootAgentPromptId = launchPromptId ?? rootOwner?.promptId;
-      const rootAgentToolUseId = rootOwner?.callId;
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'ui_telemetry',
-        systemPayload: {
-          uiEvent: slimUiTelemetryEventForPersistence(uiEvent),
-          ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
-          ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
-          ...(rootOwner?.legacyLaunchId
-            ? { rootAgentLegacyLaunchId: rootOwner.legacyLaunchId }
-            : {}),
-        } satisfies UiTelemetryRecordPayload,
+        systemPayload: buildUiTelemetryPayload(
+          uiEvent,
+          this.getSessionId(),
+          (agentId) => this.rootAgentToolOwners()(agentId),
+        ),
       };
       if (
         uiEvent['event.name'] === 'hook_lifecycle' &&
@@ -5009,24 +4985,13 @@ export class ChatRecordingService {
           );
         }
       }
-      if (this.managedSink) {
-        this.appendRecord(record);
-      } else if (this.topologyFence) {
-        this.topologyFence.buffered.push({
-          record,
-          options: { telemetrySidecar: true },
-        });
-      } else {
-        this.enqueueUiTelemetrySidecar(record);
-      }
+      this.appendRecord(record, { telemetrySidecar: !this.managedSink });
     } catch (error) {
       debugLogger.error('Error saving ui telemetry record:', error);
     }
   }
 
   private enqueueUiTelemetrySidecar(record: ChatRecord): void {
-    if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
-      return;
     const lease = this.binding?.lease;
     if (this.writerLeaseRequired && !lease) {
       this.enterWriteFailure(
@@ -5245,14 +5210,9 @@ export class ChatRecordingService {
     this.advanceBranch();
     this.pendingBranchToolCalls = collectPendingBranchToolCalls(messages);
 
-    // Ensure lastRecordUuid points to the end of the reconstructed chain.
-    // Sidecar telemetry merged after the main tail must not become the next
-    // main-transcript parent, so resumed sessions keep the persisted leaf.
-    if (lastRecordUuidOverride) {
-      this.lastRecordUuid = lastRecordUuidOverride;
-      this.lastPersistedRecordUuid = lastRecordUuidOverride;
-    } else if (messages.length > 0) {
-      this.lastRecordUuid = messages[messages.length - 1].uuid;
+    // Merged sidecar events can follow the persisted main-transcript leaf.
+    if (lastRecordUuidOverride || messages.length > 0) {
+      this.lastRecordUuid = lastRecordUuidOverride || messages.at(-1)!.uuid;
       this.lastPersistedRecordUuid = this.lastRecordUuid;
     }
   }

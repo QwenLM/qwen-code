@@ -97,15 +97,13 @@ import {
   readSessionAttributionSidecarAsync,
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
+import { collectReplayUiTelemetryEvents } from './session-telemetry-sidecar.js';
 import {
-  collectReplayUiTelemetryEvents,
-  filterActiveTelemetrySidecarRecords,
-  mergeTelemetryRecordsIntoMessages,
-  readSessionTelemetrySidecarRecords,
-  selectPageTelemetrySidecarRecords,
-  sessionTelemetrySidecarPath,
-} from './session-telemetry-sidecar.js';
-import { createRootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
+  mergePageTelemetry,
+  mergeReplayTelemetry,
+  readActiveTelemetry,
+  readProjectedHookTurn,
+} from './session-transcript-telemetry.js';
 import {
   ManagedSessionProjectionLimitError,
   readManagedSessionRecordsAndTitle,
@@ -234,7 +232,6 @@ import {
   buildHookTurnAggregate,
   clearTurnProjectionCache,
   createTurnIndexPreview,
-  getCachedProjectionHookTurn,
   getCachedTurnProjection,
   getTurnProjectionCacheStatsForTest,
   isAssistantPreviewCandidate,
@@ -242,7 +239,6 @@ import {
   navigationKindForRecord,
   putCachedTurnProjection,
   resolveCompactTurnProjectionSnapshot,
-  setCachedProjectionHookTurn,
   setTurnProjectionModeHookForTest,
   writePersistedTurnHookProjection,
   type CachedHookTurnAggregate,
@@ -5703,46 +5699,6 @@ export class SessionTranscriptReader {
     };
   }
 
-  private async readTelemetrySidecarHookRecords(
-    sessionId: string,
-    promptId: string,
-    options?: {
-      activeUuids?: ReadonlySet<string>;
-      deletedTelemetry?: TelemetryDeletionIds;
-    },
-  ): Promise<ChatRecord[]> {
-    const records = await readSessionTelemetrySidecarRecords(
-      sessionTelemetrySidecarPath(
-        path.dirname(this.getSessionFilePath(sessionId)),
-        sessionId,
-      ),
-      (record) => {
-        if (record.sessionId !== sessionId) return false;
-        const event = (
-          record.systemPayload as UiTelemetryRecordPayload | undefined
-        )?.uiEvent as
-          | { 'event.name'?: unknown; promptId?: unknown }
-          | undefined;
-        return (
-          event?.['event.name'] === 'hook_lifecycle' &&
-          event.promptId === promptId
-        );
-      },
-      {
-        lineFilter: (rawLine) => rawLine.includes('hook_lifecycle'),
-      },
-    );
-    return filterActiveTelemetrySidecarRecords(records, {
-      sessionId,
-      activeUuids: options?.activeUuids,
-      deletedTelemetry: options?.deletedTelemetry,
-      resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
-        this.storage.getProjectDir(),
-        sessionId,
-      ),
-    });
-  }
-
   async readTurnHooksPage(
     sessionId: string,
     promptId: string,
@@ -5780,43 +5736,20 @@ export class SessionTranscriptReader {
 
     let turn: CachedHookTurnAggregate | undefined;
     if (projection) {
-      const sidecarHooks = await this.readTelemetrySidecarHookRecords(
+      turn = await readProjectedHookTurn(
+        this.storage,
         sessionId,
+        projection,
         promptId,
+        estimateHookTurnBytes,
+        (onRecord) =>
+          forEachAggregatedRecordFromSegments(
+            projection.filePath,
+            projection.hookRecordsByPromptId.get(promptId) ?? [],
+            onRecord,
+            options.signal,
+          ),
       );
-      turn =
-        sidecarHooks.length === 0
-          ? getCachedProjectionHookTurn<CachedHookTurnAggregate>(
-              projection,
-              promptId,
-            )
-          : undefined;
-      if (!turn) {
-        const hookItems = projection.hookRecordsByPromptId.get(promptId) ?? [];
-        turn = await buildHookTurnAggregate({
-          sessionId,
-          promptId,
-          initialPartial: !projection.sourceReadComplete || projection.hasGaps,
-          hasTurnPromptId: () => projection.turnPromptIds.has(promptId),
-          forEachRecord: (onRecord) =>
-            forEachAggregatedRecordFromSegments(
-              projection.filePath,
-              hookItems,
-              onRecord,
-              options.signal,
-            ),
-          extraRecords: sidecarHooks,
-        });
-        if (!turn) return undefined;
-        if (sidecarHooks.length === 0) {
-          setCachedProjectionHookTurn(
-            projection,
-            promptId,
-            turn,
-            estimateHookTurnBytes(turn),
-          );
-        }
-      }
     } else if (index) {
       if (indexHasManagedHeader(index)) {
         return {
@@ -5827,18 +5760,11 @@ export class SessionTranscriptReader {
           coverage: 'unsupported',
         };
       }
-      const deletedTelemetry: TelemetryDeletionIds = {};
-      for (const field of TELEMETRY_DELETION_FIELDS) {
-        const ids = index.deletedTelemetry?.[field];
-        if (ids) deletedTelemetry[field] = [...ids];
-      }
-      const sidecarHooks = await this.readTelemetrySidecarHookRecords(
+      const { sidecar: sidecarHooks } = await readActiveTelemetry(
+        this.storage,
         sessionId,
+        index,
         promptId,
-        {
-          activeUuids: new Set(index.runtimeUuids),
-          deletedTelemetry,
-        },
       );
       const cacheKey = makeCacheKey(
         index.filePath,
@@ -6354,49 +6280,17 @@ export class SessionTranscriptReader {
     const titleSource = persistedTitle.source;
 
     const turnStateValue = turnState.finish();
-    const deletedTelemetry: TelemetryDeletionIds = {};
-    for (const field of TELEMETRY_DELETION_FIELDS) {
-      const ids = index.deletedTelemetry?.[field];
-      if (ids) deletedTelemetry[field] = [...ids];
-    }
-    const sidecarTelemetryRecords = filterActiveTelemetrySidecarRecords(
-      await readSessionTelemetrySidecarRecords(
-        sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
-      ),
-      {
-        sessionId,
-        activeUuids: new Set(index.runtimeUuids),
-        deletedTelemetry,
-        resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
-          this.storage.getProjectDir(),
-          sessionId,
-        ),
-      },
-    );
     const replayRecords = replaySelection
       ? replaySelection.uuids
           .map((uuid) => replayRecordsByUuid.get(uuid))
           .filter((record): record is ChatRecord => record !== undefined)
       : [];
-    if (
-      replaySelection &&
-      replayRecords.length > 0 &&
-      sidecarTelemetryRecords.length > 0
-    ) {
-      const replayUuids = new Set(replayRecords.map((record) => record.uuid));
-      const replaySidecar = sidecarTelemetryRecords.filter((record) =>
-        record.parentUuid === null
-          ? replayUuids.has(index.firstRecordUuid)
-          : replayUuids.has(record.parentUuid),
-      );
-      if (replaySidecar.length > 0) {
-        replayRecords.splice(
-          0,
-          replayRecords.length,
-          ...mergeTelemetryRecordsIntoMessages(replayRecords, replaySidecar),
-        );
-      }
-    }
+    const { deletedTelemetry, sidecar } = await mergeReplayTelemetry(
+      this.storage,
+      sessionId,
+      index,
+      replayRecords,
+    );
     const replayGoalRecords = replaySelection
       ? goalRecords.filter((record) => replayGoalSet.has(record.uuid))
       : [];
@@ -6449,9 +6343,7 @@ export class SessionTranscriptReader {
     const restoredFileHistory = fileHistory.finish();
     const artifactSnapshot = artifacts.finish();
     const completedToolCallIds = apiHistory.getCompletedToolCallIds();
-    uiTelemetryEvents.push(
-      ...collectReplayUiTelemetryEvents(sidecarTelemetryRecords),
-    );
+    uiTelemetryEvents.push(...collectReplayUiTelemetryEvents(sidecar));
     const runtime: SessionRuntimeResumeState = {
       apiHistory: apiHistory.finish(),
       ...(completedToolCallIds.length > 0 ? { completedToolCallIds } : {}),
@@ -6904,40 +6796,7 @@ export class SessionTranscriptReader {
     recordRestoreSelectionAttributes(index, selectedReadSet, replaySet);
 
     if (replayRecords.length > 0) {
-      const deletedTelemetry: TelemetryDeletionIds = {};
-      for (const field of TELEMETRY_DELETION_FIELDS) {
-        const ids = index.deletedTelemetry?.[field];
-        if (ids) deletedTelemetry[field] = [...ids];
-      }
-      const sidecarTelemetry = filterActiveTelemetrySidecarRecords(
-        await readSessionTelemetrySidecarRecords(
-          sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
-        ),
-        {
-          sessionId,
-          activeUuids: new Set(index.runtimeUuids),
-          deletedTelemetry,
-          resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
-            this.storage.getProjectDir(),
-            sessionId,
-          ),
-        },
-      );
-      if (sidecarTelemetry.length > 0) {
-        const replayUuids = new Set(replayRecords.map((record) => record.uuid));
-        const replaySidecar = sidecarTelemetry.filter((record) =>
-          record.parentUuid === null
-            ? replayUuids.has(index.firstRecordUuid)
-            : replayUuids.has(record.parentUuid),
-        );
-        if (replaySidecar.length > 0) {
-          replayRecords.splice(
-            0,
-            replayRecords.length,
-            ...mergeTelemetryRecordsIntoMessages(replayRecords, replaySidecar),
-          );
-        }
-      }
+      await mergeReplayTelemetry(this.storage, sessionId, index, replayRecords);
     }
 
     let replay: SessionRestoreReplayPage | undefined;
@@ -7296,36 +7155,12 @@ export class SessionTranscriptReader {
         forEachAggregatedRecord(index, [...uuids], onRecord),
     });
     ({ pageStartPosition, nextPosition } = restoredPage);
-    let records = restoredPage.records;
-    if (records.length > 0) {
-      const deletedTelemetry: TelemetryDeletionIds = {};
-      for (const field of TELEMETRY_DELETION_FIELDS) {
-        const ids = index.deletedTelemetry?.[field];
-        if (ids) deletedTelemetry[field] = [...ids];
-      }
-      const activeSidecar = filterActiveTelemetrySidecarRecords(
-        await readSessionTelemetrySidecarRecords(
-          sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
-        ),
-        {
-          sessionId,
-          activeUuids: new Set(index.runtimeUuids),
-          deletedTelemetry,
-          resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
-            this.storage.getProjectDir(),
-            sessionId,
-          ),
-        },
-      );
-      const pageTelemetry = selectPageTelemetrySidecarRecords(
-        activeSidecar,
-        records,
-        sessionId,
-      );
-      if (pageTelemetry.length > 0) {
-        records = mergeTelemetryRecordsIntoMessages(records, pageTelemetry);
-      }
-    }
+    const records = await mergePageTelemetry(
+      this.storage,
+      sessionId,
+      index,
+      restoredPage.records,
+    );
     const pageBranchPoints = branchPointsForRecords(index, records);
     const backwardGoalState =
       direction === 'backward' || options.atRecordId !== undefined

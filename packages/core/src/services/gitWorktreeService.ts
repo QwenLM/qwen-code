@@ -25,6 +25,7 @@ import { runGit, runGitCapture } from '../utils/git-branches.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
+import { GitRepoLayout } from './git-repo-layout.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import {
@@ -1944,17 +1945,10 @@ export interface GitWorktreeServiceOptions {
  * Git worktrees allow multiple working directories to share a single repository,
  * enabling isolated environments without copying the entire repo.
  */
-interface RepoLayout {
-  gitDir: string;
-  commonDir: string;
-  excludePath: string;
-  indexPath: string;
-}
-
 export class GitWorktreeService {
   private sourceRepoPath: string;
   private gitPromise: Promise<SimpleGit> | undefined;
-  private repoLayoutPromise: Promise<RepoLayout | null> | undefined;
+  private readonly repoLayout: GitRepoLayout;
   private repoTopLevelPromise: Promise<string | null> | undefined;
   private readonly customBaseDir?: string;
   private readonly userWorktreeRoot: ParsedWorktreeRoot;
@@ -1964,6 +1958,9 @@ export class GitWorktreeService {
     optionsOrCustomBaseDir?: string | GitWorktreeServiceOptions,
   ) {
     this.sourceRepoPath = path.resolve(sourceRepoPath);
+    this.repoLayout = new GitRepoLayout(this.sourceRepoPath, () =>
+      this.getGit(),
+    );
     if (typeof optionsOrCustomBaseDir === 'string') {
       this.customBaseDir = optionsOrCustomBaseDir;
       this.userWorktreeRoot = parseWorktreeRoot(undefined);
@@ -1979,95 +1976,6 @@ export class GitWorktreeService {
       simpleGit(this.sourceRepoPath).env(gitEnv()),
     );
     return this.gitPromise;
-  }
-
-  private async computeRepoLayout(): Promise<RepoLayout | null> {
-    const git = await this.getGit();
-    let rawFlexible: string;
-    try {
-      rawFlexible = await git.raw([
-        'rev-parse',
-        '--absolute-git-dir',
-        '--git-common-dir',
-        '--git-path',
-        'info/exclude',
-        '--git-path',
-        'index',
-      ]);
-    } catch {
-      return null;
-    }
-    const stripFinalLf = (value: string): string =>
-      value.endsWith('\n') ? value.slice(0, -1) : value;
-    const body = stripFinalLf(rawFlexible);
-    const lines = body.split('\n');
-    let gitDirRaw: string;
-    let commonDirRaw: string;
-    let excludeRel: string;
-    let indexRel: string;
-    if (lines.length === 4) {
-      gitDirRaw = lines[0]!;
-      commonDirRaw = lines[1]!;
-      excludeRel = lines[2]!;
-      indexRel = lines[3]!;
-    } else {
-      // A repository path containing a newline splits the combined answer
-      // across lines, so fall back to the single-value queries in parallel.
-      const [gitDirOut, commonDirOut, excludeOut, indexOut] = await Promise.all(
-        [
-          git
-            .raw(['rev-parse', '--absolute-git-dir'])
-            .then((out) => out.replace(/\n$/, ''))
-            .catch(() => ''),
-          git
-            .raw(['rev-parse', '--git-common-dir'])
-            .then((out) => out.trim())
-            .catch(() => ''),
-          git
-            .raw(['rev-parse', '--git-path', 'info/exclude'])
-            .then((out) => out.trim())
-            .catch(() => ''),
-          git
-            .raw(['rev-parse', '--git-path', 'index'])
-            .then((out) => out.trim())
-            .catch(() => ''),
-        ],
-      );
-      gitDirRaw = gitDirOut.trim();
-      commonDirRaw = commonDirOut;
-      excludeRel = excludeOut;
-      indexRel = indexOut;
-    }
-    if (
-      gitDirRaw.length === 0 ||
-      commonDirRaw.length === 0 ||
-      excludeRel.length === 0 ||
-      indexRel.length === 0
-    ) {
-      return null;
-    }
-    const resolveGitPath = (value: string): string =>
-      path.isAbsolute(value) ? value : path.resolve(this.sourceRepoPath, value);
-    return {
-      gitDir: resolveGitPath(gitDirRaw),
-      commonDir: resolveGitPath(commonDirRaw),
-      excludePath: resolveGitPath(excludeRel),
-      indexPath: resolveGitPath(indexRel),
-    };
-  }
-
-  private getRepoLayout(): Promise<RepoLayout | null> {
-    if (!this.repoLayoutPromise) {
-      const pending = this.computeRepoLayout();
-      this.repoLayoutPromise = pending;
-      const clearIfUnusable = (layout: RepoLayout | null): void => {
-        if (!layout && this.repoLayoutPromise === pending) {
-          this.repoLayoutPromise = undefined;
-        }
-      };
-      void pending.then(clearIfUnusable, () => clearIfUnusable(null));
-    }
-    return this.repoLayoutPromise;
   }
 
   /**
@@ -2423,7 +2331,7 @@ export class GitWorktreeService {
   }> {
     // NOTE: `git stash create` does NOT support --include-untracked;
     // untracked files are handled separately via file copy.
-    const layout = await this.getRepoLayout().catch(() => null);
+    const layout = await this.repoLayout.get().catch(() => null);
     const repoTop = await this.getRepoTopLevel().catch(() => null);
     const captured = await captureStashCreateSafe(
       this.sourceRepoPath,
@@ -4117,7 +4025,7 @@ export class GitWorktreeService {
 
       const git = await raceWithAbort(signal, () => this.getGit());
       signal?.throwIfAborted();
-      const layout = await raceWithAbort(signal, () => this.getRepoLayout());
+      const layout = await raceWithAbort(signal, () => this.repoLayout.get());
       signal?.throwIfAborted();
       const rawGitDir =
         layout?.gitDir ??
@@ -4817,18 +4725,7 @@ export class GitWorktreeService {
     // of worktree/non-worktree shape. (PR #4174 review #3259975237.)
     if (!hooksPath) {
       try {
-        const layout = await this.getRepoLayout().catch(() => null);
-        let resolvedCommonDir: string;
-        if (layout) {
-          resolvedCommonDir = layout.commonDir;
-        } else {
-          const commonDir = (
-            await (await this.getGit()).raw(['rev-parse', '--git-common-dir'])
-          ).trim();
-          resolvedCommonDir = path.isAbsolute(commonDir)
-            ? commonDir
-            : path.resolve(this.sourceRepoPath, commonDir);
-        }
+        const resolvedCommonDir = await this.repoLayout.getCommonDir();
         const candidate = path.join(resolvedCommonDir, 'hooks');
         await fs.stat(candidate);
         hooksPath = candidate;
@@ -5250,17 +5147,7 @@ export class GitWorktreeService {
     rule: string;
     targetSegments: readonly string[];
   } | null> {
-    const layout = await this.getRepoLayout().catch(() => null);
-    let excludePath: string;
-    if (layout) {
-      excludePath = layout.excludePath;
-    } else {
-      const git = await this.getGit();
-      const excludeRel = (
-        await git.raw(['rev-parse', '--git-path', 'info/exclude'])
-      ).trim();
-      excludePath = path.resolve(this.sourceRepoPath, excludeRel);
-    }
+    const excludePath = await this.repoLayout.getExcludePath();
     const realRoot = await fs
       .realpath(this.sourceRepoPath)
       .catch(() => this.sourceRepoPath);
