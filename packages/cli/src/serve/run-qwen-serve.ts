@@ -8656,7 +8656,7 @@ async function runQwenServeImpl(
     const { reconciler } = await watch.startReconciler({
       workspaceRegistry,
       fleet: autofixConcurrencyGate,
-      sessionPrRefreshTimer,
+      getSessionPrRefreshTimer: () => sessionPrRefreshTimer,
       runtimeReady,
       addAppDrain: (drain) => serveAppLifecycle.addAppDrain(drain),
     });

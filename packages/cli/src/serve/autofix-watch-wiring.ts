@@ -22,6 +22,10 @@ interface AutofixWatchWiringOptions {
 
 export function createAutofixWatchWiring(options: AutofixWatchWiringOptions) {
   let refresh: (() => Promise<void>) | undefined;
+  let refreshModuleAvailable = true;
+  let getSessionPrRefreshTimer:
+    | (() => { isRefreshAvailable(): boolean; intervalMs?: number } | undefined)
+    | undefined;
   return {
     bind(
       getBridge: () => AcpSessionBridge | undefined,
@@ -41,7 +45,9 @@ export function createAutofixWatchWiring(options: AutofixWatchWiringOptions) {
         }
         if (
           action === 'register' &&
-          !isSessionPrRefreshEnabledByEnv(options.runtimeBaseEnv)
+          (!isSessionPrRefreshEnabledByEnv(options.runtimeBaseEnv) ||
+            !refreshModuleAvailable ||
+            getSessionPrRefreshTimer?.()?.isRefreshAvailable() === false)
         ) {
           throw new Error('Watch and Fix requires daemon PR refresh');
         }
@@ -85,16 +91,15 @@ export function createAutofixWatchWiring(options: AutofixWatchWiringOptions) {
     async startReconciler({
       workspaceRegistry,
       fleet,
-      sessionPrRefreshTimer,
+      getSessionPrRefreshTimer: readSessionPrRefreshTimer,
       runtimeReady,
       addAppDrain,
     }: {
       workspaceRegistry: WorkspaceRegistry;
       fleet: Pick<AutofixPrFleetController, 'getSnapshot'>;
-      sessionPrRefreshTimer?: {
-        isRefreshAvailable(): boolean;
-        intervalMs?: number;
-      };
+      getSessionPrRefreshTimer?: () =>
+        | { isRefreshAvailable(): boolean; intervalMs?: number }
+        | undefined;
       runtimeReady: Promise<void>;
       addAppDrain: (drain: () => Promise<void>) => void;
     }) {
@@ -103,6 +108,8 @@ export function createAutofixWatchWiring(options: AutofixWatchWiringOptions) {
           import('./server/autofix-watch-reconciler.js'),
           import('./server/session-pr-refresh.js').catch(() => undefined),
         ]);
+      refreshModuleAvailable = sessionPrRefresh !== undefined;
+      getSessionPrRefreshTimer = readSessionPrRefreshTimer;
       const configuredNativeIntervalMs =
         options.hostedHarness || !sessionPrRefresh
           ? undefined
@@ -113,13 +120,16 @@ export function createAutofixWatchWiring(options: AutofixWatchWiringOptions) {
         workspaceRegistry,
         fleet,
         undefined,
-        () => ({
-          enabled:
-            configuredNativeIntervalMs !== undefined &&
-            (sessionPrRefreshTimer?.isRefreshAvailable() ?? true),
-          intervalMs:
-            sessionPrRefreshTimer?.intervalMs ?? configuredNativeIntervalMs,
-        }),
+        () => {
+          const timer = getSessionPrRefreshTimer?.();
+          return {
+            enabled:
+              configuredNativeIntervalMs !== undefined &&
+              refreshModuleAvailable &&
+              (timer?.isRefreshAvailable() ?? true),
+            intervalMs: timer?.intervalMs ?? configuredNativeIntervalMs,
+          };
+        },
       );
       refresh = reconciler.notifyChange;
       addAppDrain(reconciler.stop);

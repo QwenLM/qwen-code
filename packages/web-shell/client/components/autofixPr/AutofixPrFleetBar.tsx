@@ -238,7 +238,7 @@ export function AutofixPrFleetBar({
           type="button"
           size="sm"
           className={styles.touchControl}
-          disabled={anyBusy || batchTargetCount === 0}
+          disabled={anyBusy || paused || batchTargetCount === 0}
           onClick={onWatchAll}
           data-testid="watch-fleet-watch-all"
         >

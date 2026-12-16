@@ -827,6 +827,7 @@ export function AutofixPrWatchesDialog({
   }, [prGroups]);
 
   const handleWatchAll = useCallback(() => {
+    if (fleet.snapshot?.paused) return;
     const requests: AutofixPrDirectStartRequest[] = batchTargets.map((item) => {
       const watchEntry = item.watchEntry;
       const fallbackPrompt = watchEntry
@@ -1037,6 +1038,7 @@ export function AutofixPrWatchesDialog({
           <Button
             type="button"
             size="sm"
+            disabled={fleet.snapshot?.paused === true}
             onClick={() => setShowStartDialog(true)}
             data-testid="autofix-pr-add-watch"
           >
@@ -1384,7 +1386,7 @@ export function AutofixPrWatchesDialog({
           </div>
         ))}
       </div>
-      {showStartDialog && onStartWatch && (
+      {showStartDialog && onStartWatch && !fleet.snapshot?.paused && (
         <StartAutofixPrDialog
           workspaces={startableWorkspaces}
           defaultWorkspaceCwd={
