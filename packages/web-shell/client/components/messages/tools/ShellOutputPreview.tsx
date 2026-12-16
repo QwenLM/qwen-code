@@ -93,11 +93,17 @@ function tailWindow(text: string) {
   if (start > 0) {
     let opener = start - 1;
     while (opener >= 0 && /[0-9;]/.test(text[opener])) opener--;
-    if (opener >= 1 && text.startsWith('\x1b[', opener - 1)) {
-      let end = start;
+    let sequenceStart = -1;
+    if (opener >= 1 && text[opener] === '[' && text[opener - 1] === '\x1b') {
+      sequenceStart = opener - 1;
+    } else if (opener >= 0 && text.startsWith('\x1b[', opener)) {
+      sequenceStart = opener;
+    }
+    if (sequenceStart >= 0) {
+      let end = text[start] === '[' ? start + 1 : start;
       while (end < text.length && /[0-9;]/.test(text[end])) end++;
       if (text[end] === 'm') {
-        from = opener - 1;
+        from = sequenceStart;
       } else {
         from = end;
       }

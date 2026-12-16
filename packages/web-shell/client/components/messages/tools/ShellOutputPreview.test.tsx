@@ -128,6 +128,13 @@ it('skips an unterminated CSI sequence crossing the tail window boundary', () =>
   );
   expect(lines).toEqual(['…' + 'D'.repeat(159)]);
 });
+it('does not leak a CSI sequence when the tail window starts at its bracket', () => {
+  render('a'.repeat(100) + '\x1b[' + '31m\n' + 'b'.repeat(4091));
+  const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines).toEqual(['…' + 'b'.repeat(159)]);
+});
 it('does not split a surrogate pair in a live frame tail', () => {
   render(
     {
