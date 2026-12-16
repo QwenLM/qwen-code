@@ -444,12 +444,19 @@ export async function createReferenceDistribution({
   }
   const lifecycleV2ProfilesDefault = uniqueMatch(
     withoutComments(hostedHarnessContract),
-    /^[ \t]*process\.env\[HOSTED_LIFECYCLE_V2_PROFILES_ENV\][ \t]*\?\?[ \t]*'([^'\r\n]*)'[ \t]*$/gm,
+    // The default may wrap across lines (Prettier splits a long `??`), so allow
+    // an optional newline between the operator and the literal.
+    /^[ \t]*process\.env\[HOSTED_LIFECYCLE_V2_PROFILES_ENV\][ \t]*\?\?[ \t]*\r?\n?[ \t]*'([^'\r\n]*)'[ \t]*$/gm,
     'Hosted lifecycle v2 profile default',
   );
-  if (lifecycleV2ProfilesDefault !== 'hosted-workspace-shell/1') {
+  // External files stay on v1. Confined Shell advertises lifecycle v2 so saved
+  // confined Sessions can be recovered even when new admission is disabled.
+  if (
+    lifecycleV2ProfilesDefault !==
+    'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'
+  ) {
     throw new Error(
-      'Hosted lifecycle v2 profiles must default to canonical Shell only.',
+      'Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell.',
     );
   }
 
@@ -476,6 +483,8 @@ export async function createReferenceDistribution({
   const systemdFiles = [
     'qwen-hosted-harness.service',
     'qwen-managed-agent-server.service',
+    'qwen-managed-upgrade.socket',
+    'qwen-managed-upgrade.service',
     'harness.env.example',
     'server.env.example',
     'README.md',
@@ -494,6 +503,8 @@ export async function createReferenceDistribution({
     'qwen-managed-agent-bootstrap.mjs',
     'qwen-managed-agent-upgrade',
     'qwen-managed-agent-upgrade.mjs',
+    'managed-web-upgrade.mjs',
+    'managed-upgrade-runner.mjs',
   ]) {
     await copy(
       root,
@@ -619,6 +630,8 @@ export async function createReferenceDistribution({
     `${rootName}/bin/qwen-managed-agent-bootstrap.mjs`,
     `${rootName}/bin/qwen-managed-agent-upgrade`,
     `${rootName}/bin/qwen-managed-agent-upgrade.mjs`,
+    `${rootName}/bin/managed-web-upgrade.mjs`,
+    `${rootName}/bin/managed-upgrade-runner.mjs`,
     `${rootName}/config/application.example.yml`,
     ...systemdFiles.map((file) => `${rootName}/systemd/${file}`),
   ]) {

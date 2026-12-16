@@ -34,13 +34,13 @@ class WorkspaceCreationAdmissionLockTest {
         var data = new JdbcDataSource();
         data.setURL("jdbc:h2:mem:workspace-admission-lock-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(data);
         return data;
     }
 
     @BeforeEach
     void setup() {
         source = dataSource();
-        ManagedSchema.initialize(source);
         trace = new StoreLockTrace(source);
         jdbc = new ManagedSchemaJdbcTemplate(trace);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(trace));
@@ -165,7 +165,7 @@ class WorkspaceCreationAdmissionLockTest {
 
     private static void update(java.sql.Connection connection, String sql, String workspace) throws SQLException {
         try (var statement = connection.prepareStatement(sql)) {
-            statement.setBytes(1, workspace.getBytes(StandardCharsets.UTF_8));
+            statement.setString(1, workspace);
             assertThat(statement.executeUpdate()).isEqualTo(1);
         }
     }

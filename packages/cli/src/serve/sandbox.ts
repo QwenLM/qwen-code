@@ -12,7 +12,7 @@ import { quote, parse } from 'shell-quote';
 import {
   getUserSettingsDir,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { promisify } from 'node:util';
 import type {
   Config,
@@ -27,21 +27,22 @@ import {
   MODEL_CATALOG_REFRESH_ENV,
   MODEL_CATALOG_URL_ENV,
 } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
-import { BWRAP_MIGRATION_MESSAGE } from '../config/execution-sandbox-settings.js';
+import { BWRAP_MIGRATION_MESSAGE } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { randomBytes } from 'node:crypto';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
-import { parseSandboxImageName } from '../utils/sandboxImageName.js';
-import { isContainerPathWithinWorkdir } from '../utils/sandbox-path.js';
-import { parseSandboxMountSpec } from '../utils/sandboxMounts.js';
+import { parseSandboxImageName } from '@qwen-code/serve/support/utils/sandboxImageName.js';
+import { isContainerPathWithinWorkdir } from '@qwen-code/serve/support/utils/sandbox-path.js';
+import { parseSandboxMountSpec } from '@qwen-code/serve/support/utils/sandboxMounts.js';
 import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
   SKIP_UPDATE_CHECK_ENV_VAR,
-} from '../utils/processUtils.js';
+} from '@qwen-code/serve/support/utils/process-env-vars.js';
 import {
   QWEN_CODE_DESKTOP_ENV,
+  QWEN_CODE_MANAGED_RUNTIME_ENV,
   QWEN_CODE_SERVE_ENV,
-} from '../config/acp-channel-fallback.js';
+} from '@qwen-code/settings/config/acp-channel-fallback.js';
 
 const execAsync = promisify(exec);
 
@@ -96,6 +97,7 @@ export function getSandboxPassthroughEnvArgs(
     HOST_UPDATE_RELAUNCH_ENV_VAR,
     QWEN_CODE_SERVE_ENV,
     QWEN_CODE_DESKTOP_ENV,
+    QWEN_CODE_MANAGED_RUNTIME_ENV,
     // Workflow enablement is an operator decision; the inner CLI would
     // otherwise read only the mounted settings and ignore the exported switch.
     'QWEN_CODE_ENABLE_WORKFLOWS',
@@ -104,6 +106,7 @@ export function getSandboxPassthroughEnvArgs(
     // on/off must reach the inner CLI, not be shadowed by the mounted settings.
     'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
     'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   ].flatMap((envVar) =>
     env[envVar] === undefined ? [] : ['--env', `${envVar}=${env[envVar]}`],
   );
@@ -769,6 +772,12 @@ export async function start_sandbox(
   }
   if (process.env['OPENAI_MODEL']) {
     args.push('--env', `OPENAI_MODEL=${process.env['OPENAI_MODEL']}`);
+  }
+  if (process.env['OPENAI_WIRE_API']) {
+    args.push('--env', `OPENAI_WIRE_API=${process.env['OPENAI_WIRE_API']}`);
+  }
+  if (process.env['QWEN_MODEL']) {
+    args.push('--env', `QWEN_MODEL=${process.env['QWEN_MODEL']}`);
   }
 
   // copy GOOGLE_GENAI_USE_VERTEXAI

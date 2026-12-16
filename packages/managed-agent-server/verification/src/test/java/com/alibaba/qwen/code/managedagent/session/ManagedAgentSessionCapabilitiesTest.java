@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegist
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -251,8 +252,9 @@ class ManagedAgentSessionCapabilitiesTest {
         });
     }
 
-    @Test
-    void terminalCapabilityComposesOptInGrantShellAndPlacement() {
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    void userShellAndTerminalCapabilitiesUseTheirOwnOptInsAndPlacements(boolean external) {
         var store = mock(AgentStateStore.class);
         var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
         var harness = mock(HarnessConnector.class);
@@ -265,7 +267,7 @@ class ManagedAgentSessionCapabilitiesTest {
                 "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
         var session = new SessionRecord("tenant", "session", "qwen-code", "1", "title",
                 "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1, workspace, "default",
-                WorkspaceToolProfiles.SHELL, null, 1);
+                external ? WorkspaceToolProfiles.EXTERNAL_SHELL : WorkspaceToolProfiles.SHELL, null, 1);
         when(store.workspaceFilesEnabled()).thenReturn(true);
         when(store.workspaceShellEnabled()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
@@ -273,6 +275,8 @@ class ManagedAgentSessionCapabilitiesTest {
         when(harness.supportsApprovalSelection()).thenReturn(true);
         when(harness.supportsPlanMode()).thenReturn(true);
         when(harness.supportsLifecycle(anyString())).thenReturn(true);
+        when(harness.supportsSavedLifecycle(WorkspaceToolProfiles.EXTERNAL_SHELL)).thenReturn(true);
+        when(workspaces.externalShellAllowed(workspace)).thenReturn(true);
         when(workspaces.canRead("tenant", "actor", "workspace")).thenReturn(true);
         when(workspaces.findReadable(eq("tenant"), eq("actor"), anyCollection()))
                 .thenReturn(Map.of("workspace",
@@ -288,27 +292,34 @@ class ManagedAgentSessionCapabilitiesTest {
         var properties = mock(com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.class);
         var brokerSettings = mock(com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.RuntimeBroker.class);
         when(properties.getRuntimeBroker()).thenReturn(brokerSettings);
-        when(brokerSettings.isWebTerminal()).thenReturn(true);
         service.configureTerminal(properties);
         var resolver = mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class);
-        when(resolver.terminalCapable(session)).thenReturn(true);
+        when(resolver.terminalCapable(session)).thenReturn(!external);
+        when(resolver.externalUserShellCapable(session)).thenReturn(external);
         var factory = new StaticListableBeanFactory(Map.of("resolver", resolver));
         service.configureTerminalPlacement(factory.getBeanProvider(
                 com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class));
 
-        // Opt-in + OPERATOR grant + foreground Shell + attachable placement.
-        assertThat(service.getWebShellSession("tenant", "actor", "session")
-                .capabilities().terminal()).isTrue();
+        var disabled = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(disabled.terminal()).isNull();
+        assertThat(disabled.userShell()).isNull();
 
-        // A placement that can never attach must not advertise the terminal.
+        when(brokerSettings.isWebTerminal()).thenReturn(!external);
+        when(brokerSettings.isExternalUserShell()).thenReturn(external);
+        var enabled = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        if (external) {
+            var json = new ObjectMapper().valueToTree(enabled);
+            assertThat(json.has("terminal")).isFalse();
+            assertThat(json.path("userShell").booleanValue()).isTrue();
+        } else {
+            assertThat(enabled.terminal()).isTrue();
+        }
+        assertThat(enabled.userShell()).isTrue();
+
         when(resolver.terminalCapable(session)).thenReturn(false);
+        when(resolver.externalUserShellCapable(session)).thenReturn(false);
         assertThat(service.getWebShellSession("tenant", "actor", "session")
-                .capabilities().terminal()).isFalse();
-
-        // With the opt-in off the capability is omitted entirely (null).
-        when(brokerSettings.isWebTerminal()).thenReturn(false);
-        assertThat(service.getWebShellSession("tenant", "actor", "session")
-                .capabilities().terminal()).isNull();
+                .capabilities().userShell()).isFalse();
     }
 
     @ParameterizedTest

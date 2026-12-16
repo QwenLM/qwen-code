@@ -7,44 +7,52 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { discoverProviderModels } from '@qwen-code/qwen-code-core/providers/model-discovery.js';
 import {
-  AuthType,
   CODING_PLAN_CHINA_BASE_URL,
   CODING_PLAN_ENV_KEY,
   CODING_PLAN_GLOBAL_BASE_URL,
   codingPlanProvider,
+} from '@qwen-code/qwen-code-core/providers/presets/alibaba-coding-plan.js';
+import {
   TOKEN_PLAN_BASE_URL,
   TOKEN_PLAN_ENV_KEY,
   TOKEN_PLAN_GLOBAL_BASE_URL,
   tokenPlanProvider,
+} from '@qwen-code/qwen-code-core/providers/presets/alibaba-token-plan.js';
+import {
   buildProviderTemplate,
   computeModelListVersion,
   PROVIDER_METADATA_NS,
-  discoverProviderModels,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import {
   LoadedSettings,
   SettingScope,
   type SettingsFile,
-} from '../../config/settings.js';
-import { setNestedPropertySafe } from '../../config/settingsUtils.js';
+} from '@qwen-code/settings/config/settings.js';
+import { setNestedPropertySafe } from '@qwen-code/settings/config/settingsUtils.js';
 import { useProviderUpdates } from './useProviderUpdates.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/providers/model-discovery.js', () => ({
   discoverProviderModels: vi.fn(),
 }));
 
-vi.mock('../../config/settingsUtils.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../config/settingsUtils.js')>();
-  return {
-    ...actual,
-    backupSettingsFile: vi.fn(),
-    restoreSettingsFromBackup: vi.fn(),
-    cleanupSettingsBackup: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsUtils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsUtils.js')
+      >();
+    return {
+      ...actual,
+      backupSettingsFile: vi.fn(),
+      restoreSettingsFromBackup: vi.fn(),
+      cleanupSettingsBackup: vi.fn(),
+    };
+  },
+);
 
 const chinaTemplate = buildProviderTemplate(
   codingPlanProvider,

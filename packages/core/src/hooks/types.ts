@@ -4,9 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type { ChildProcess } from 'child_process';
+import type { Part, PartListUnion } from '@google/genai';
 import type { ToolArtifact } from '../tools/tools.js';
 import type { TaskStatus } from '../agents/tasks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { isCommandHookArgs } from '../utils/exec-hook-config.js';
+import { isHookIfRule } from './hook-if-rule.js';
+
+export {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  isCommandHookArgs,
+} from '../utils/exec-hook-config.js';
 
 const debugLogger = createDebugLogger('TRUSTED_HOOKS');
 
@@ -91,8 +99,19 @@ export const HOOKS_CONFIG_FIELDS = ['enabled', 'disabled', 'notifications'];
 export interface CommandHookConfig {
   type: HookType.Command;
   command: string;
+  /**
+   * Exec form: when set, `command` is the executable, spawned directly with
+   * these arguments and no shell.
+   */
+  args?: string[];
+  /** Executable as configured, before settings environment expansion. */
+  commandForDisplay?: string;
+  /** Args as configured, before settings environment expansion, for display. */
+  argsForDisplay?: string[];
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   timeout?: number;
   source?: HooksConfigSource;
   env?: Record<string, string>;
@@ -100,6 +119,10 @@ export interface CommandHookConfig {
   shell?: 'bash' | 'powershell';
   /** Custom status message to display while hook is executing */
   statusMessage?: string;
+  onFailure?: HookOnFailure;
+  if?: string;
+  /** Skill frontmatter only: remove the hook after its first successful run. */
+  once?: boolean;
 }
 
 /**
@@ -114,10 +137,19 @@ export interface HttpHookConfig {
   if?: string;
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   statusMessage?: string;
   once?: boolean;
   source?: HooksConfigSource;
+  onFailure?: HookOnFailure;
 }
+
+/**
+ * What happens to the action when a command or HTTP hook fails: `block`
+ * treats the failure as the hook's exit code 2.
+ */
+export type HookOnFailure = 'continue' | 'block';
 
 /**
  * Hook execution outcome - describes the result of hook execution
@@ -195,8 +227,11 @@ export interface PromptHookConfig {
   timeout?: number;
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   source?: HooksConfigSource;
   statusMessage?: string;
+  if?: string;
 }
 
 /**
@@ -230,16 +265,120 @@ export enum HookType {
   Prompt = 'prompt',
 }
 
+export function isNonBlankHookCommand(command: unknown): command is string {
+  return typeof command === 'string' && command.trim().length > 0;
+}
+
+/**
+ * What a command hook runs, exactly: the command, plus its `args` in exec
+ * form, so two exec-form hooks with the same executable stay distinct.
+ */
+export function commandHookIdentity(hook: CommandHookConfig): string {
+  return hook.args === undefined
+    ? hook.command
+    : JSON.stringify([hook.command, hook.args]);
+}
+
+/** A command hook as one readable line, with exec-form `args` appended. */
+export function formatCommandHook(
+  hook: Pick<CommandHookConfig, 'command' | 'args' | 'argsForDisplay'>,
+): string {
+  if (!isCommandHookArgs(hook.args)) return hook.command;
+  const args = isCommandHookArgs(hook.argsForDisplay)
+    ? hook.argsForDisplay
+    : hook.args;
+  return [hook.command, ...args]
+    .map((part) => (/^[^\s"']+$/.test(part) ? part : JSON.stringify(part)))
+    .join(' ');
+}
+
+const ON_FAILURE_BLOCKING_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.PreToolUse,
+  HookEventName.PostToolUse,
+  HookEventName.PostToolBatch,
+  HookEventName.UserPromptSubmit,
+  HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
+  HookEventName.PermissionRequest,
+  HookEventName.TodoCreated,
+]);
+
+export function onFailureNoEffectReason(
+  config: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string | undefined {
+  if (config.type !== HookType.Command && config.type !== HookType.Http) {
+    return `${config.type} hooks`;
+  }
+  if (config.type === HookType.Command && config.async === true) {
+    return 'async hooks';
+  }
+  if (
+    eventName !== undefined &&
+    (!ON_FAILURE_BLOCKING_EVENTS.has(eventName) ||
+      (eventName === HookEventName.TodoCreated &&
+        phase === HookPhase.PostWrite))
+  ) {
+    return `${eventName} hooks`;
+  }
+  return undefined;
+}
+
+export function withOnFailure(
+  hook: CommandHookConfig | HttpHookConfig,
+  key: string,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return hook.onFailure === 'block' &&
+    onFailureNoEffectReason(hook, eventName, phase) === undefined
+    ? `${key}:onFailure=block`
+    : key;
+}
+
 /**
  * Generate a unique key for a hook configuration
  */
-export function getHookKey(hook: HookConfig): string {
+export function getHookKey(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return withIf(hook, getHookKeyWithoutIf(hook, eventName, phase));
+}
+
+/**
+ * Keeps copies of one hook with different `if` conditions apart. A malformed
+ * `if` is ignored, so it does not set its hook apart either.
+ */
+export function withIf(hook: HookConfig, key: string): string {
+  return 'if' in hook && isHookIfRule(hook.if) ? `${key}:if=${hook.if}` : key;
+}
+
+function getHookKeyWithoutIf(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
   const name = hook.name ?? '';
   switch (hook.type) {
-    case HookType.Command:
-      return name ? `${name}:${hook.command}` : hook.command;
+    case HookType.Command: {
+      const identity = commandHookIdentity(hook);
+      return withOnFailure(
+        hook,
+        name ? `${name}:${identity}` : identity,
+        eventName,
+        phase,
+      );
+    }
     case HookType.Http:
-      return name ? `${name}:${hook.url}` : hook.url;
+      return withOnFailure(
+        hook,
+        name ? `${name}:${hook.url}` : hook.url,
+        eventName,
+        phase,
+      );
     case HookType.Function:
       return name
         ? `${name}:${hook.id ?? 'function'}`
@@ -462,18 +601,15 @@ export class DefaultHookOutput implements HookOutput {
    * Get the effective reason for blocking or stopping
    */
   getEffectiveReason(): string {
-    return this.stopReason || this.reason || 'No reason provided';
+    for (const reason of [this.stopReason, this.reason]) {
+      if (typeof reason === 'string' && reason.trim()) return reason;
+    }
+    return 'No reason provided';
   }
 
   protected getRawAdditionalContext(): string | undefined {
-    if (
-      this.hookSpecificOutput &&
-      'additionalContext' in this.hookSpecificOutput
-    ) {
-      const context = this.hookSpecificOutput['additionalContext'];
-      return typeof context === 'string' ? context : undefined;
-    }
-    return undefined;
+    const context = this.hookSpecificOutput?.['additionalContext'];
+    return typeof context === 'string' ? context : undefined;
   }
 
   /**
@@ -617,6 +753,36 @@ export function toUpdatedToolInput(
   }
 }
 
+function toReplacementPart(value: unknown): Part | null {
+  if (typeof value === 'string') return { text: value };
+  if (!isPlainObject(value)) return null;
+  if (typeof value['text'] === 'string') return { text: value['text'] };
+  const media = value['inlineData'];
+  return isPlainObject(media) &&
+    typeof media['mimeType'] === 'string' &&
+    typeof media['data'] === 'string'
+    ? { inlineData: { mimeType: media['mimeType'], data: media['data'] } }
+    : null;
+}
+
+/**
+ * A hook's replacement for the output the model sees, in the shape of
+ * `tool_response.llmContent`: `undefined` when absent, `null` when present but
+ * not an object whose `llmContent` is a string or text and inline-data parts.
+ */
+export function toUpdatedToolOutput(
+  value: unknown,
+): PartListUnion | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) return null;
+  const content = value['llmContent'];
+  if (typeof content === 'string') return content;
+  const parts = (Array.isArray(content) ? content : [content]).map(
+    toReplacementPart,
+  );
+  return parts.includes(null) ? null : (parts as Part[]);
+}
+
 /**
  * Specific hook output class for PostToolUse events.
  * Default behavior is to allow tool usage if the hook does not explicitly set a decision.
@@ -644,6 +810,11 @@ export class PostToolUseHookOutput extends DefaultHookOutput {
         'PostToolUseHookOutput: No explicit reason set, defaulting to "No reason provided"',
       );
     }
+  }
+
+  /** See {@link toUpdatedToolOutput}. */
+  getUpdatedToolOutput(): PartListUnion | null | undefined {
+    return toUpdatedToolOutput(this.hookSpecificOutput?.['updatedToolOutput']);
   }
 }
 
@@ -704,6 +875,20 @@ export class StopHookOutput extends DefaultHookOutput {
     }
     return `Stop hook feedback:\n${this.stopReason}`;
   }
+
+  /**
+   * The instruction that keeps the agent working, if any: the reason of a
+   * block, or else `additionalContext` unless `continue: false` ends the turn.
+   */
+  getContinuationReason(): string | undefined {
+    if (this.isBlockingDecision()) {
+      return this.getEffectiveReason();
+    }
+    if (this.shouldStopExecution()) {
+      return undefined;
+    }
+    return this.getAdditionalContext()?.trim() || undefined;
+  }
 }
 
 /**
@@ -747,7 +932,7 @@ export interface PermissionDeniedInput extends HookInput {
 export interface PermissionRequestDecision {
   behavior: 'allow' | 'deny';
   updatedInput?: Record<string, unknown>;
-  updatedPermissions?: PermissionSuggestion[];
+  updatedPermissions?: unknown[];
   message?: string;
   interrupt?: boolean;
 }
@@ -808,9 +993,9 @@ export class PermissionRequestHookOutput extends DefaultHookOutput {
   /**
    * Get updated permissions if permission was allowed with permission updates
    */
-  getUpdatedPermissions(): PermissionSuggestion[] | undefined {
-    const decision = this.getPermissionDecision();
-    return decision?.updatedPermissions;
+  getUpdatedPermissions(): unknown[] | undefined {
+    const updates = this.getPermissionDecision()?.updatedPermissions;
+    return Array.isArray(updates) ? updates : undefined;
   }
 }
 
@@ -861,6 +1046,7 @@ export interface PostToolUseOutput extends HookOutput {
     hookEventName: 'PostToolUse';
     additionalContext?: string;
     artifacts?: ToolArtifact[];
+    updatedToolOutput?: { llmContent: PartListUnion };
   };
 }
 
@@ -934,6 +1120,13 @@ export interface PostToolBatchOutput extends HookOutput {
 export interface UserPromptSubmitInput extends HookInput {
   prompt: string;
   submitted_prompt?: string;
+  /** The session that sent this prompt from another session. */
+  source?: UserPromptSource;
+}
+
+export interface UserPromptSource {
+  session_id: string;
+  cwd: string;
 }
 
 /**
@@ -1442,6 +1635,12 @@ export interface HookExecutionPlan {
 export interface PendingAsyncHook {
   hookId: string;
   hookName: string;
+  /**
+   * Optional per-hook identity for deduplicating repeated failure notices
+   * (for example exec-form hooks that share an executable like `node` but
+   * differ in `args`). Falls back to `hookName` when omitted.
+   */
+  dedupKey?: string;
   hookEvent: HookEventName;
   sessionId: string;
   startTime: number;

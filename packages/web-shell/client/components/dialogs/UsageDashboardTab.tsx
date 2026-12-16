@@ -21,7 +21,7 @@ import styles from './UsageDashboardTab.module.css';
 // it, so the label and the requested window can never drift.
 const HEATMAP_MONTHS = 12;
 // 30.44 = average days per month, so 12 months ≈ 365 days.
-const HEATMAP_DAYS = Math.round(HEATMAP_MONTHS * 30.44);
+export const USAGE_DASHBOARD_HEATMAP_DAYS = Math.round(HEATMAP_MONTHS * 30.44);
 
 // The summary-period toggle (mockup: Today / 7D / 30D). `week`/`month` map to
 // core's trailing 7/30-day windows.
@@ -201,7 +201,7 @@ export function UsageDashboardTab() {
   const [range, setRange] = useState<DaemonUsageRange>('today');
   const { dashboard, loading, error, reload } = useUsageDashboard({
     range,
-    heatmapDays: HEATMAP_DAYS,
+    heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
     autoLoad: true,
   });
 
@@ -235,7 +235,17 @@ export function UsageDashboardTab() {
           <div className={styles.state}>{t('daemon.usage.loading')}</div>
         ) : error ? (
           <div className={styles.state}>
-            {t('daemon.usage.failed')}: {error.message}
+            <div>
+              {t('daemon.usage.failed')}: {error.message}
+            </div>
+            <button
+              type="button"
+              className={styles.refresh}
+              onClick={() => void reload({ refresh: false })}
+              disabled={loading}
+            >
+              {t('common.retry')}
+            </button>
           </div>
         ) : (
           <div className={styles.state}>{t('daemon.usage.empty')}</div>
@@ -297,9 +307,7 @@ export function UsageDashboardTab() {
           />
           <Metric
             accent="output"
-            value={formatMegaTokens(
-              summary.outputTokens + summary.thoughtsTokens,
-            )}
+            value={formatMegaTokens(summary.outputTokens)}
             label={t('daemon.usage.outputTokens')}
             hint={t('daemon.usage.outputHint')}
           />

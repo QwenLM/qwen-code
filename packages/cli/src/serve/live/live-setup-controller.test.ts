@@ -7,7 +7,7 @@
 import { EventEmitter } from 'node:events';
 import { WebSocket } from 'ws';
 import { describe, expect, it, vi } from 'vitest';
-import type { Settings } from '../../config/settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { LiveHostCoordinator } from './live-host-coordinator.js';
 import { LiveHostInstaller } from './live-host-installer.js';
 import { LiveSetupController } from './live-setup-controller.js';

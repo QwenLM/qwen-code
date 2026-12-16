@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonSessionStatsStatus } from '@qwen-code/sdk/daemon';
 import {
   assistantTextEvent,
@@ -379,4 +379,141 @@ test('composer usage waits for a historical session to finish loading @smoke', a
   await expect(bar).toContainText('8.12M tok');
   expect(readsWhileLoading).toEqual([]);
   expect(reads.every(Boolean)).toBe(true);
+});
+
+test('scopes composer and usage-panel hero speed to the active model recent main requests', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const scenario = createWebShellDaemonScenario({
+    currentModel: 'deepseek-flash',
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const base = Date.UTC(2026, 11, 14, 10, 0);
+  const multiModelStats: DaemonSessionStatsStatus = {
+    v: 1,
+    sessionId: scenario.sessionId,
+    workspaceCwd: scenario.workspaceCwd,
+    sessionStartTimeMs: base,
+    durationMs: 600_000,
+    promptCount: 12,
+    models: {
+      'qwen4-max': {
+        api: { totalRequests: 120, totalErrors: 0, totalLatencyMs: 600_000 },
+        tokens: {
+          prompt: 3_000_000,
+          candidates: 60_000,
+          total: 3_060_000,
+          cached: 2_700_000,
+          thoughts: 0,
+        },
+        generation: {
+          timedRequests: 120,
+          totalTtftMs: 600_000,
+          totalGenerationDurationMs: 600_000,
+          totalThroughputOutputTokens: 60_000,
+          totalTimedGenerationDurationMs: 600_000,
+          totalOutputSpeedTokens: 60_000,
+          totalOutputSpeedDurationMs: 1_200_000, // 50 tok/s lifetime
+        },
+        timingSamples: [
+          {
+            at: base + 1_000,
+            ttftMs: 1_000,
+            generationMs: 1_000,
+            outputTokens: 100,
+          },
+          {
+            // Strictly newer than the active model, so dropping currentModel
+            // scoping would fall back to this 50 tok/s bucket.
+            at: base + 9_000,
+            ttftMs: 1_000,
+            generationMs: 1_000,
+            outputTokens: 100,
+          },
+        ],
+      },
+      'deepseek-flash': {
+        api: { totalRequests: 4, totalErrors: 0, totalLatencyMs: 30_000 },
+        tokens: {
+          prompt: 200_000,
+          candidates: 1_000,
+          total: 201_000,
+          cached: 160_000,
+          thoughts: 0,
+        },
+        generation: {
+          timedRequests: 4,
+          totalTtftMs: 21_500,
+          totalGenerationDurationMs: 6_500,
+          totalThroughputOutputTokens: 650,
+          totalTimedGenerationDurationMs: 6_500,
+          totalOutputSpeedTokens: 650,
+          totalOutputSpeedDurationMs: 28_000,
+        },
+        timingSamples: [
+          {
+            at: base + 5_000,
+            ttftMs: 400,
+            generationMs: 600,
+            outputTokens: 200,
+          },
+          {
+            at: base + 6_000,
+            ttftMs: 400,
+            generationMs: 600,
+            outputTokens: 200,
+          },
+          {
+            at: base + 7_000,
+            ttftMs: 400,
+            generationMs: 600,
+            outputTokens: 200,
+          },
+          {
+            at: base + 8_000,
+            ttftMs: 20_300,
+            generationMs: 4_700,
+            outputTokens: 50,
+            source: 'managed-auto-memory-extractor',
+          },
+        ],
+      },
+    },
+    tools: {
+      totalCalls: 0,
+      totalSuccess: 0,
+      totalFail: 0,
+      totalDurationMs: 0,
+      byName: {},
+    },
+    files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
+  };
+  await page.route('**/session/*/stats', (route) =>
+    route.fulfill({ json: multiModelStats }),
+  );
+  await page.goto(`/session/${scenario.sessionId}?language=zh-CN`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({ sessionId: scenario.sessionId, replayedCount: 0 }),
+  );
+
+  const bar = page.locator('[data-web-shell-composer-usage]');
+  await expect(bar).toContainText('200 tok/s');
+  const barButton = bar.getByRole('button');
+  await expect(barButton).toHaveAttribute(
+    'title',
+    /deepseek-flash · 最近 3 次主对话有效速度（含首 token）：200 tok\/s · 纯生成 333 tok\/s · 会话均值 49 tok\/s/,
+  );
+
+  await barButton.click();
+  const hero = page.getByTestId('token-usage-hero');
+  await expect(hero).toContainText('200 tok/s');
+  const speedCard = hero.locator(':scope > div', { hasText: '输出速度' });
+  await expect(speedCard).toHaveAttribute(
+    'title',
+    /deepseek-flash · 最近 3 次主对话有效速度（含首 token）：200 tok\/s/,
+  );
 });

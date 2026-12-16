@@ -18,15 +18,19 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import cliConfig from '../../packages/cli/vitest.config.js';
+import coreConfig from '../../packages/core/vitest.config.js';
 import checkUnitTestPrerequisites, {
   DIST_PREREQUISITES,
   GENERATED_PREREQUISITES,
   aliasedSpecifiers,
   checkAndReport,
+  distEntryFiles,
   findMissingPrerequisites,
   formatPrerequisiteMessage,
   normalizePackageKey,
 } from '../vitest-global-setup.js';
+import { getWorkspacePackageJsonPaths } from '../workspaces.js';
 
 const guardUrl = new URL('../vitest-global-setup.js', import.meta.url);
 
@@ -136,6 +140,20 @@ describe('vitest-global-setup prerequisite guard', () => {
     expect(missing).toHaveLength(1);
     expect(missing[0]).toContain('packages/core');
     expect(missing[0]).toContain('has not been built');
+  });
+
+  it('reports the unbuilt shared network policy before CLI test collection', () => {
+    root = buildFixtureRoot();
+    rmSync(path.join(root, 'packages/network-policy/dist/index.js'), {
+      force: true,
+    });
+
+    const missing = findMissingPrerequisites('packages/cli', root);
+    expect(missing).toHaveLength(1);
+    expect(missing[0]).toContain(
+      path.join('packages', 'network-policy', 'dist', 'index.js'),
+    );
+    expect(formatPrerequisiteMessage(missing)).toContain('npm run build');
   });
 
   it('names the fix command and the git-commit remedy only when applicable', () => {
@@ -361,23 +379,57 @@ describe('DIST_PREREQUISITES stays in sync with channel-registry', () => {
   });
 });
 
+describe('DIST_PREREQUISITES stays in sync with core dependencies', () => {
+  it('lists every built core workspace dependency without a source alias', () => {
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const readManifest = (file) =>
+      JSON.parse(readFileSync(path.join(root, file), 'utf8'));
+    const { workspaces } = readManifest('package.json');
+    const workspacePackages = new Map(
+      getWorkspacePackageJsonPaths(root, workspaces).map((file) => {
+        const manifest = readManifest(file);
+        return [
+          manifest.name,
+          { manifest, directory: path.posix.dirname(file) },
+        ];
+      }),
+    );
+    const core = readManifest('packages/core/package.json');
+    const aliases = aliasedSpecifiers(
+      path.join(root, 'packages/core/vitest.config.ts'),
+    );
+    for (const name of Object.keys(core.dependencies ?? {})) {
+      if (!name.startsWith('@qwen-code/') || aliases.has(name)) continue;
+      const dependency = workspacePackages.get(name);
+      expect(
+        dependency,
+        `missing workspace for core dependency ${name}`,
+      ).toBeDefined();
+      if (
+        distEntryFiles(dependency.manifest, dependency.directory).length === 0
+      )
+        continue;
+      expect(
+        DIST_PREREQUISITES['packages/core'],
+        `missing prerequisite entry for core dependency ${name}`,
+      ).toContain(dependency.directory);
+    }
+  });
+});
+
 describe('vitest configs stay wired to the guard', () => {
-  it.each(['packages/cli', 'packages/core'])(
-    '%s/vitest.config.ts wires the globalSetup guard',
-    (pkg) => {
-      const configPath = fileURLToPath(
-        new URL(`../../${pkg}/vitest.config.ts`, import.meta.url),
-      );
-      const source = readFileSync(configPath, 'utf8');
-      // The guard must be anchored to the config file via path.resolve so it
-      // loads regardless of vitest's root/cwd; a bare relative string would
-      // only resolve when vitest runs from inside the package directory.
-      // Checked as two substrings so the assertion is robust to prettier's
-      // line-wrapping of the path.resolve(...) call.
-      expect(source).toContain('globalSetup: path.resolve(');
-      expect(source).toContain("'../../scripts/vitest-global-setup.js'");
-    },
-  );
+  it('checks CLI prerequisites before reaping stale homes once per project', () => {
+    expect(cliConfig.test.globalSetup).toEqual([
+      fileURLToPath(guardUrl),
+      fileURLToPath(
+        new URL('../../packages/cli/vitest-global-setup.ts', import.meta.url),
+      ),
+    ]);
+  });
+
+  it('checks core prerequisites independently of the working directory', () => {
+    expect(coreConfig.test.globalSetup).toBe(fileURLToPath(guardUrl));
+  });
 });
 
 describe('guard probe edge cases (round 3)', () => {
