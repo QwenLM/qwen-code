@@ -511,19 +511,41 @@ function isTrustedVerifyAuthor(
 interface FenceState {
   char: '`' | '~';
   length: number;
+  maxCloseIndent: number;
+  containerIndent: number;
+  endOnContainerExit: boolean;
+}
+
+function listItemContentIndent(line: string): number | null {
+  const match = /^([ \t]*)([-*+]|\d+[.)])([ \t]+)(.*)$/.exec(line);
+  if (!match) return null;
+  const [, lead, marker, gap, rest] = match;
+  const leadCols = indentColumns(lead!);
+  let gapCols = 0;
+  for (const ch of gap!) {
+    if (ch === '\t') {
+      gapCols += 4 - ((leadCols + marker!.length + gapCols) % 4);
+    } else {
+      gapCols += 1;
+    }
+  }
+  const spacing = gapCols > 4 || rest!.trim() === '' ? 1 : gapCols;
+  return leadCols + marker!.length + spacing;
 }
 
 function updateFenceState(
   line: string,
   current: FenceState | null,
-  inList: boolean,
+  listIndent: number | null,
+  listLoose = false,
 ): { next: FenceState | null; isFenceLine: boolean } {
   const trimmed = line.trimStart();
+  const indent = indentColumns(line);
   if (current) {
     // An open fence always closes on its closer: test the closer before the
     // indented-code rejection so list-nested fences with column-0 bodies end.
     const closePattern = current.char === '`' ? /^`{3,}\s*$/ : /^~{3,}\s*$/;
-    if (closePattern.test(trimmed) && (indentColumns(line) <= 3 || inList)) {
+    if (closePattern.test(trimmed) && indent <= current.maxCloseIndent) {
       const count = trimmed.trimEnd().length;
       if (count >= current.length) {
         return { next: null, isFenceLine: true };
@@ -531,7 +553,11 @@ function updateFenceState(
     }
     return { next: current, isFenceLine: false };
   }
-  if (indentColumns(line) >= 4 && !inList) {
+  if (listIndent === null) {
+    if (indent >= 4) {
+      return { next: null, isFenceLine: false };
+    }
+  } else if (indent - listIndent > 3) {
     return { next: null, isFenceLine: false };
   }
   const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
@@ -542,7 +568,16 @@ function updateFenceState(
     if (char === '`' && trimmed.slice(token.length).includes('`')) {
       return { next: null, isFenceLine: false };
     }
-    return { next: { char, length: token.length }, isFenceLine: true };
+    return {
+      next: {
+        char,
+        length: token.length,
+        maxCloseIndent: (listIndent ?? 0) + 3,
+        containerIndent: listIndent ?? 0,
+        endOnContainerExit: listIndent !== null && listLoose,
+      },
+      isFenceLine: true,
+    };
   }
   return { next: null, isFenceLine: false };
 }
@@ -732,6 +767,25 @@ interface DetailsBlock {
  * original text. With `keepComments`, HTML comments survive the mask so
  * trailing machine markers can still be located outside code regions.
  */
+function findBacktickRunCloser(
+  line: string,
+  start: number,
+  length: number,
+): number {
+  let i = start;
+  while (i < line.length) {
+    if (line[i] !== '`') {
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (end < line.length && line[end] === '`') end += 1;
+    if (end - i === length) return i;
+    i = end;
+  }
+  return -1;
+}
+
 function maskForStructure(
   raw: string,
   keepComments = false,
@@ -742,17 +796,43 @@ function maskForStructure(
   let fence: FenceState | null = null;
   let inComment = false;
   let openTicks: string | null = null;
-  let inList = false;
+  let listIndent: number | null = null;
+  let listLoose = false;
   for (const line of lines) {
     // While a comment or a cross-line code span is open, its closing token may
     // sit on an indented / quoted / fence-looking line; only the char loop may
     // decide where it ends, so whole-line masks must not preempt it.
     if (!inComment && !openTicks) {
-      if (!fence) {
-        if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) inList = true;
-        else if (line.trim() && indentColumns(line) < 4) inList = false;
+      if (
+        fence?.endOnContainerExit &&
+        line.trim() !== '' &&
+        indentColumns(line) < fence.containerIndent
+      ) {
+        fence = null;
+        listIndent = null;
+        listLoose = false;
       }
-      const { next, isFenceLine } = updateFenceState(line, fence, inList);
+      if (!fence) {
+        const contentIndent = listItemContentIndent(line);
+        if (
+          contentIndent !== null &&
+          (indentColumns(line) < 4 || listIndent !== null)
+        ) {
+          listIndent = contentIndent;
+          listLoose = false;
+        } else if (line.trim() === '') {
+          if (listIndent !== null) listLoose = true;
+        } else if (listIndent !== null && indentColumns(line) < listIndent) {
+          listIndent = null;
+          listLoose = false;
+        }
+      }
+      const { next, isFenceLine } = updateFenceState(
+        line,
+        fence,
+        listIndent,
+        listLoose,
+      );
       if (isFenceLine) {
         fence = next;
         out.push(' '.repeat(line.length));
@@ -762,7 +842,7 @@ function maskForStructure(
         out.push(' '.repeat(line.length));
         continue;
       }
-      if (indentColumns(line) >= 4 && !inList) {
+      if (indentColumns(line) >= 4 && listIndent === null) {
         out.push(' '.repeat(line.length));
         continue;
       }
@@ -794,20 +874,13 @@ function maskForStructure(
         continue;
       }
       if (maskInlineCode && openTicks) {
-        const idx = line.indexOf(openTicks, pos);
+        const idx = findBacktickRunCloser(line, pos, openTicks.length);
         if (idx === -1) {
           masked += ' '.repeat(line.length - pos);
           pos = line.length;
           continue;
         }
         const after = idx + openTicks.length;
-        const prevTick = idx > 0 && line[idx - 1] === '`';
-        const nextTick = after < line.length && line[after] === '`';
-        if (prevTick || nextTick) {
-          masked += ' '.repeat(idx + 1 - pos);
-          pos = idx + 1;
-          continue;
-        }
         masked += ' '.repeat(after - pos);
         pos = after;
         openTicks = null;
@@ -817,13 +890,8 @@ function maskForStructure(
         let end = pos;
         while (end < line.length && line[end] === '`') end += 1;
         const ticks = line.slice(pos, end);
-        const idx = line.indexOf(ticks, end);
-        if (
-          idx !== -1 &&
-          !(
-            idx + ticks.length < line.length && line[idx + ticks.length] === '`'
-          )
-        ) {
+        const idx = findBacktickRunCloser(line, end, ticks.length);
+        if (idx !== -1) {
           masked += ' '.repeat(idx + ticks.length - pos);
           pos = idx + ticks.length;
           continue;
@@ -876,15 +944,19 @@ function isFoldTagAtStructureBoundary(
   line: string,
   start: number,
   end: number,
+  isClose: boolean,
+  lineHasOpenFold: boolean,
 ): boolean {
   let backslashes = 0;
   for (let i = start - 1; i >= 0 && line[i] === '\\'; i -= 1) {
     backslashes += 1;
   }
   if (backslashes % 2 === 1) return false;
-  const prefix = line.slice(0, start);
-  if (line.slice(end).trim() === '') return true;
-  return prefix.replace(/<details\b[^>]*>|<\/details>/gi, '').trim() === '';
+  const foldTagRe = /<details\b[^>]*>|<\/details>/gi;
+  const prefix = line.slice(0, start).replace(foldTagRe, '').trim();
+  if (prefix === '') return true;
+  if (!isClose || !lineHasOpenFold) return false;
+  return line.slice(end).replace(foldTagRe, '').trim() === '';
 }
 
 function findFoldRanges(masked: string): FoldRange[] {
@@ -892,20 +964,30 @@ function findFoldRanges(masked: string): FoldRange[] {
   const stack: Array<{ openStart: number; openEnd: number }> = [];
   const re = /<details\b[^>]*>|<\/details>/gi;
   let m: RegExpExecArray | null;
+  let currentLineStart = -1;
+  let lineOpenCount = 0;
   while ((m = re.exec(masked))) {
     const lineStart = masked.lastIndexOf('\n', m.index - 1) + 1;
     let lineEnd = masked.indexOf('\n', m.index);
     if (lineEnd === -1) lineEnd = masked.length;
+    if (lineStart !== currentLineStart) {
+      currentLineStart = lineStart;
+      lineOpenCount = 0;
+    }
+    const isClose = m[0][1] === '/';
     if (
       !isFoldTagAtStructureBoundary(
         masked.slice(lineStart, lineEnd),
         m.index - lineStart,
         m.index - lineStart + m[0].length,
+        isClose,
+        lineOpenCount > 0,
       )
     ) {
       continue;
     }
-    if (m[0][1] === '/') {
+    if (isClose) {
+      if (lineOpenCount > 0) lineOpenCount -= 1;
       const open = stack.pop();
       if (open) {
         ranges.push({
@@ -915,6 +997,7 @@ function findFoldRanges(masked: string): FoldRange[] {
         });
       }
     } else {
+      lineOpenCount += 1;
       stack.push({ openStart: m.index, openEnd: m.index + m[0].length });
     }
   }

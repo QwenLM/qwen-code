@@ -558,3 +558,126 @@ describe('R7 fence indentation and escaped fold boundary regressions', () => {
     expect(report?.summaryMarkdown).toContain('后续正文保留。');
   });
 });
+
+describe('R8 verify prose fold, list fence and inline-code regressions', () => {
+  const verifyHeader = [
+    '<!-- qwen-triage:verify -->',
+    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+    '**Sandboxed verification: ❌ not passed — findings detected**',
+    '',
+  ];
+  const reportOf = (lines: string[]) =>
+    parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_r8',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r8',
+              createdAt: '2026-12-16T04:10:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body: [...verifyHeader, ...lines].join('\n'),
+            },
+          ],
+        },
+      }),
+      '2026-12-16T05:00:00Z',
+    ).verificationReport;
+
+  it('treats details tags preceded by prose as literal text at line end', () => {
+    const closeReport = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '折叠以 </details>',
+      '后续正文保留。',
+      '</details>',
+    ]);
+    expect(closeReport?.summaryMarkdown).toContain('折叠以 </details>');
+    expect(closeReport?.summaryMarkdown).toContain('后续正文保留。');
+
+    const openReport = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '包裹在 <details>',
+      '后续正文保留。',
+      '</details>',
+    ]);
+    expect(openReport?.summaryMarkdown).toContain('包裹在 <details>');
+    expect(openReport?.summaryMarkdown).toContain('后续正文保留。');
+    expect(openReport?.summaryMarkdown).not.toContain('Sandboxed verification');
+
+    const bothReport = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      'Use <details> then close with </details>',
+      '后续正文保留。',
+      '</details>',
+    ]);
+    expect(bothReport?.summaryMarkdown).toContain(
+      'Use <details> then close with </details>',
+    );
+    expect(bothReport?.summaryMarkdown).toContain('后续正文保留。');
+  });
+
+  it('does not close a list-nested fence on a deeper-indented interior fence line', () => {
+    expect(
+      parseThreadSeverity(
+        [
+          '- item',
+          '    ~~~',
+          '    code',
+          '        ~~~',
+          '    **Critical** inside a code fence',
+          '    ~~~',
+        ].join('\n'),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseThreadSeverity(
+        [
+          '- item',
+          '    ```',
+          '    code',
+          '        ```',
+          '    **[Critical]** inside a code fence',
+          '    ```',
+        ].join('\n'),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('does not let a stale list-indented fence opener hide a following heading', () => {
+    const report = reportOf([
+      '- item',
+      '',
+      '    ~~~',
+      '    code sample',
+      '',
+      '## Findings',
+      '- F1: visible finding.',
+    ]);
+    expect(report?.findingsMarkdown).toContain('F1: visible finding.');
+  });
+
+  it('keeps a loose list continuation paragraph visible', () => {
+    const report = reportOf([
+      '- item',
+      '',
+      '    loose continuation paragraph.',
+      '',
+      '## Findings',
+      '- F1: visible finding.',
+    ]);
+    expect(report?.summaryMarkdown).toContain('loose continuation paragraph.');
+    expect(report?.findingsMarkdown).toContain('F1: visible finding.');
+  });
+
+  it('skips a longer backtick run when closing a single-tick code span', () => {
+    expect(
+      parseThreadSeverity('Use `code`` and then `**[Critical]**` text'),
+    ).toBe('critical');
+  });
+});
