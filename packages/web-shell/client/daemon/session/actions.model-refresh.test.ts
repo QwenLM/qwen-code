@@ -306,4 +306,61 @@ describe('model catalog refresh races', () => {
     });
     expect(result.context?.state.models).toBe(selectedModels);
   });
+
+  it('keeps merged provider metadata when an older refresh is ignored', () => {
+    const h = createModelRefreshHarness();
+    const selectedModels = {
+      currentModelId: 'new-model',
+      availableModels: [{ modelId: 'new-model' }],
+    };
+    h.replaceConnection({
+      ...h.getConnection(),
+      currentModel: 'new-model',
+      context: {
+        ...h.context,
+        state: { ...h.context.state, models: selectedModels },
+      },
+    });
+    recordModelStateOrder(selectedModels, 5);
+    const result = applyModelRefreshToConnection(h.getConnection(), {
+      isCurrent: () => true,
+      sessionId: 'session-a',
+      readOnly: false,
+      status: {
+        ...h.context,
+        state: {
+          ...h.context.state,
+          models: { currentModelId: 'old-model', availableModels: [] },
+        },
+      },
+      providers: {
+        v: 1,
+        workspaceCwd: '/workspace',
+        initialized: true,
+        providers: [
+          {
+            authType: 'openai',
+            models: [
+              {
+                modelId: 'new-model',
+                name: 'New Model',
+                description: 'Provider description',
+                isCurrent: true,
+              },
+            ],
+          },
+        ],
+      } as unknown as DaemonWorkspaceProvidersStatus,
+      refreshed: { models: [], currentModel: 'old-model' },
+      models: { models: [] },
+      currentModel: 'old-model',
+      priorModelMutation: 0,
+      modelMutationGeneration: 0,
+      modelReadOrder: 4,
+    });
+    expect(result.models?.[0]).toMatchObject({
+      id: 'new-model',
+      description: 'Provider description',
+    });
+  });
 });

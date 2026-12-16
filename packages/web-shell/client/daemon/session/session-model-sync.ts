@@ -13,7 +13,9 @@ import type {
 import {
   beginModelStateRead,
   getModelStateOrder,
+  mapProviderStatus,
   mapSessionContextModels,
+  mergeModelMetadata,
   recordModelStateOrder,
 } from './mappers.js';
 
@@ -122,12 +124,22 @@ export function applyModelRefreshToConnection(
       preserved !== undefined &&
       (preserved.models.length > 0 ||
         Array.isArray(preservedState?.['availableModels']));
+    const preservedModels =
+      preserved && hasPreservedCatalog
+        ? mergeModelMetadata(preserved.models, [
+            ...mapProviderStatus(providers).models,
+            ...(current.providers
+              ? mapProviderStatus(current.providers).models
+              : []),
+            ...(current.models ?? []),
+          ])
+        : current.models;
     return {
       ...current,
       providers,
       ...(preserved
         ? {
-            models: hasPreservedCatalog ? preserved.models : current.models,
+            models: hasPreservedCatalog ? preservedModels : current.models,
             contextWindow: preserved.contextWindow ?? current.contextWindow,
           }
         : {}),
