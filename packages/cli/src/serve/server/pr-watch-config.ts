@@ -29,7 +29,11 @@ export type PrTransitionType =
   | 'ci_failure'
   | 'merge_conflict'
   | 'head_change'
-  | 'state_change';
+  | 'state_change'
+  | 'checks_passed'
+  | 'checks_awaiting_approval'
+  | 'no_checks'
+  | 'merge_queue_removed';
 
 /**
  * The closed transition vocabulary. Exported so the operator setting's
@@ -41,6 +45,10 @@ export const PR_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
     'merge_conflict',
     'head_change',
     'state_change',
+    'checks_passed',
+    'checks_awaiting_approval',
+    'no_checks',
+    'merge_queue_removed',
   ]);
 
 export const SESSION_PR_WATCH_EVENTS_ENV = 'QWEN_SESSION_PR_WATCH_EVENTS';

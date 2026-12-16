@@ -36,8 +36,23 @@ import {
   PR_TRANSITION_TYPES,
   type PrTransitionType,
 } from './pr-watch-config.js';
+import {
+  PR_WATCH_MAX_CHECK_LIST,
+  PR_WATCH_MAX_REMARK_IDS,
+  type PrWatchEvalState,
+} from './pr-watch-evaluator.js';
 
 export { PR_TRANSITION_TYPES, type PrTransitionType };
+export type { PrWatchEvalState };
+
+export interface PrWatchStoredFingerprint {
+  status: string;
+  remarks: string;
+  observedAt: string;
+  inFlight: boolean;
+  remarksComplete: boolean;
+  headSha?: string;
+}
 
 export type PrWatchRoleGroup = 'review' | 'verify' | 'fix' | 'untyped';
 
@@ -86,6 +101,8 @@ export interface PrWatchState {
   failingChecksTotal?: number;
   pendingChecks?: string[];
   pendingChecksTotal?: number;
+  awaitingApprovalChecks?: string[];
+  awaitingApprovalChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
   /**
    * Undefined means this snapshot never learned approvers (the comment query
@@ -100,6 +117,9 @@ export interface PrWatchState {
   latestComment?: SessionPrCommentActivity;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  evalState?: PrWatchEvalState;
+  endedWatch?: PrWatchEvalState;
+  watchFingerprint?: PrWatchStoredFingerprint;
   ciFired?: string[];
   delivered?: string[];
   pending?: PrWatchPendingEntry[];
@@ -306,6 +326,174 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
   };
 }
 
+const MAX_FINGERPRINT_TEXT_LENGTH = 2048;
+const MAX_EVAL_STRING_LENGTH = 512;
+
+function isBoundedSafeText(value: unknown, maxLength: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= maxLength &&
+    !Array.from(value).some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 31 || code === 127;
+    })
+  );
+}
+
+function parseEvalStringList(value: unknown, cap: number): string[] | null {
+  if (!Array.isArray(value) || value.length > cap) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    if (!isSafeText(item, MAX_EVAL_STRING_LENGTH)) return null;
+    out.push(item);
+  }
+  return out;
+}
+
+function parseEvalState(value: unknown): PrWatchEvalState | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Partial<PrWatchEvalState>;
+  if (!isTimestamp(raw.startedAt) || !isTimestamp(raw.remarksThrough)) {
+    return null;
+  }
+  if (raw.headSha !== undefined && !isNonEmptyString(raw.headSha)) return null;
+  if (
+    raw.awaitingBaseline !== undefined &&
+    raw.awaitingBaseline !== 'all' &&
+    raw.awaitingBaseline !== 'checks'
+  ) {
+    return null;
+  }
+  const failedChecks = parseEvalStringList(
+    raw.failedChecks,
+    PR_WATCH_MAX_CHECK_LIST,
+  );
+  const passedChecks = parseEvalStringList(
+    raw.passedChecks,
+    PR_WATCH_MAX_CHECK_LIST,
+  );
+  const remarkIds = parseEvalStringList(raw.remarkIds, PR_WATCH_MAX_REMARK_IDS);
+  if (!failedChecks || !passedChecks || !remarkIds) return null;
+  if (typeof raw.passed !== 'boolean' || typeof raw.conflicting !== 'boolean') {
+    return null;
+  }
+  if (
+    typeof raw.wakes !== 'number' ||
+    !Number.isInteger(raw.wakes) ||
+    raw.wakes < 0 ||
+    raw.wakes > 1000
+  ) {
+    return null;
+  }
+  let owedChecks: string[] | undefined;
+  if (raw.owedChecks !== undefined) {
+    const parsed = parseEvalStringList(raw.owedChecks, PR_WATCH_MAX_CHECK_LIST);
+    if (!parsed) return null;
+    owedChecks = parsed;
+  }
+  let awaitingApproval: string[] | undefined;
+  if (raw.awaitingApproval !== undefined) {
+    const parsed = parseEvalStringList(
+      raw.awaitingApproval,
+      PR_WATCH_MAX_CHECK_LIST,
+    );
+    if (!parsed) return null;
+    awaitingApproval = parsed;
+  }
+  if (
+    raw.approvalAnnounced !== undefined &&
+    typeof raw.approvalAnnounced !== 'boolean'
+  ) {
+    return null;
+  }
+  if (
+    raw.checksPending !== undefined &&
+    typeof raw.checksPending !== 'boolean'
+  ) {
+    return null;
+  }
+  if (
+    raw.checksAwaitedSince !== undefined &&
+    raw.checksAwaitedSince !== null &&
+    !isTimestamp(raw.checksAwaitedSince)
+  ) {
+    return null;
+  }
+  if (
+    raw.rebaseRequired !== undefined &&
+    typeof raw.rebaseRequired !== 'boolean'
+  ) {
+    return null;
+  }
+  if (
+    raw.mergeQueueRemovalId !== undefined &&
+    raw.mergeQueueRemovalId !== null &&
+    !isSafeText(raw.mergeQueueRemovalId, 256)
+  ) {
+    return null;
+  }
+  return {
+    startedAt: raw.startedAt,
+    ...(raw.headSha !== undefined ? { headSha: raw.headSha } : {}),
+    ...(raw.awaitingBaseline !== undefined
+      ? { awaitingBaseline: raw.awaitingBaseline }
+      : {}),
+    failedChecks,
+    passed: raw.passed,
+    passedChecks,
+    ...(owedChecks !== undefined ? { owedChecks } : {}),
+    ...(awaitingApproval !== undefined ? { awaitingApproval } : {}),
+    ...(raw.approvalAnnounced !== undefined
+      ? { approvalAnnounced: raw.approvalAnnounced }
+      : {}),
+    ...(raw.checksPending !== undefined
+      ? { checksPending: raw.checksPending }
+      : {}),
+    ...(raw.checksAwaitedSince !== undefined
+      ? { checksAwaitedSince: raw.checksAwaitedSince }
+      : {}),
+    remarksThrough: raw.remarksThrough,
+    remarkIds,
+    conflicting: raw.conflicting,
+    ...(raw.rebaseRequired !== undefined
+      ? { rebaseRequired: raw.rebaseRequired }
+      : {}),
+    ...(raw.mergeQueueRemovalId !== undefined
+      ? { mergeQueueRemovalId: raw.mergeQueueRemovalId }
+      : {}),
+    wakes: raw.wakes,
+  };
+}
+
+function parseWatchFingerprint(
+  value: unknown,
+): PrWatchStoredFingerprint | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Partial<PrWatchStoredFingerprint>;
+  if (
+    !isBoundedSafeText(raw.status, MAX_FINGERPRINT_TEXT_LENGTH) ||
+    !isBoundedSafeText(raw.remarks, MAX_FINGERPRINT_TEXT_LENGTH) ||
+    !isTimestamp(raw.observedAt) ||
+    typeof raw.inFlight !== 'boolean' ||
+    typeof raw.remarksComplete !== 'boolean'
+  ) {
+    return null;
+  }
+  if (raw.headSha !== undefined && !isNonEmptyString(raw.headSha)) return null;
+  return {
+    status: raw.status,
+    remarks: raw.remarks,
+    observedAt: raw.observedAt,
+    inFlight: raw.inFlight,
+    remarksComplete: raw.remarksComplete,
+    ...(raw.headSha !== undefined ? { headSha: raw.headSha } : {}),
+  };
+}
+
 export function parsePrWatchState(
   value: unknown,
   expected?: PrWatchIdentity,
@@ -432,6 +620,26 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.awaitingApprovalChecks !== undefined &&
+    (!Array.isArray(state.awaitingApprovalChecks) ||
+      state.awaitingApprovalChecks.length >
+        SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT ||
+      !state.awaitingApprovalChecks.every((name) =>
+        isSafeText(name, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.awaitingApprovalChecksTotal !== undefined &&
+    (typeof state.awaitingApprovalChecksTotal !== 'number' ||
+      !Number.isInteger(state.awaitingApprovalChecksTotal) ||
+      state.awaitingApprovalChecksTotal <= 0 ||
+      state.awaitingApprovalChecksTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.reviewDecision !== undefined &&
     state.reviewDecision !== 'approved' &&
     state.reviewDecision !== 'changes_requested' &&
@@ -479,6 +687,24 @@ export function parsePrWatchState(
       state.unresolvedReviewThreads === undefined)
   ) {
     return null;
+  }
+  let evalState: PrWatchEvalState | undefined;
+  if (state.evalState !== undefined) {
+    const parsed = parseEvalState(state.evalState);
+    if (!parsed) return null;
+    evalState = parsed;
+  }
+  let endedWatch: PrWatchEvalState | undefined;
+  if (state.endedWatch !== undefined) {
+    const parsed = parseEvalState(state.endedWatch);
+    if (!parsed) return null;
+    endedWatch = parsed;
+  }
+  let watchFingerprint: PrWatchStoredFingerprint | undefined;
+  if (state.watchFingerprint !== undefined) {
+    const parsed = parseWatchFingerprint(state.watchFingerprint);
+    if (!parsed) return null;
+    watchFingerprint = parsed;
   }
   if (
     state.ciFired !== undefined &&
@@ -549,6 +775,12 @@ export function parsePrWatchState(
     ...(state.pendingChecksTotal !== undefined
       ? { pendingChecksTotal: state.pendingChecksTotal }
       : {}),
+    ...(state.awaitingApprovalChecks !== undefined
+      ? { awaitingApprovalChecks: [...state.awaitingApprovalChecks] }
+      : {}),
+    ...(state.awaitingApprovalChecksTotal !== undefined
+      ? { awaitingApprovalChecksTotal: state.awaitingApprovalChecksTotal }
+      : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
       : {}),
@@ -577,6 +809,9 @@ export function parsePrWatchState(
             state.unresolvedReviewThreadsTruncated,
         }
       : {}),
+    ...(evalState !== undefined ? { evalState } : {}),
+    ...(endedWatch !== undefined ? { endedWatch } : {}),
+    ...(watchFingerprint !== undefined ? { watchFingerprint } : {}),
     ...(state.ciFired !== undefined ? { ciFired: [...state.ciFired] } : {}),
     ...(state.delivered !== undefined
       ? { delivered: [...state.delivered] }

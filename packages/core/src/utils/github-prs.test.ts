@@ -515,7 +515,7 @@ describe('aggregateChecks', () => {
       ],
       'pending',
     ],
-    [[{ __typename: 'CheckRun', conclusion: 'ACTION_REQUIRED' }], 'failing'],
+    [[{ __typename: 'CheckRun', conclusion: 'ACTION_REQUIRED' }], 'pending'],
     [[{ __typename: 'CheckRun', conclusion: 'STARTUP_FAILURE' }], 'failing'],
     [
       [
@@ -1266,6 +1266,7 @@ describe('parseGhPrView', () => {
       checks: 'passing',
       failingChecks: [],
       pendingChecks: [],
+      checkEntries: [{ name: 'lint', status: 'success' }],
     });
   });
 
@@ -1323,14 +1324,10 @@ describe('parseGhPrView', () => {
       ],
     });
     expect(view.checks).toBe('failing');
-    expect(view.failingChecks).toEqual([
-      'zeta',
-      'ci/legacy',
-      'Nightly / zeta',
-      'alpha',
-    ]);
+    expect(view.failingChecks).toEqual(['zeta', 'ci/legacy', 'alpha']);
+    expect(view.awaitingApprovalChecks).toEqual(['Nightly / zeta']);
     // Nameless failures still count towards failingChecksTotal even when unnamed.
-    expect(view.failingChecksTotal).toBe(7);
+    expect(view.failingChecksTotal).toBe(6);
     expect(view.pendingChecks).toEqual(['e2e']);
 
     // Nameless failures alone still fail the head, with nothing to name, and
