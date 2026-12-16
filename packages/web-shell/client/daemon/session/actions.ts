@@ -60,6 +60,7 @@ import {
 } from './session-create-requests.js';
 import {
   extractHttpStatus,
+  getWorktreeRestoreIntegrityError,
   isInvalidClientIdError,
   isAcpChildCapacityError,
   isModelAuthRequired,
@@ -67,6 +68,7 @@ import {
   isSystemOverloadedError,
 } from './httpErrors.js';
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
+import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import {
   applyConfigOptions,
@@ -1304,13 +1306,18 @@ export function createDaemonSessionActions({
           displayNameHintSessionId: undefined,
         }));
       }
-      if (isSystemOverloadedError(error)) {
+      if (
+        isSystemOverloadedError(error) ||
+        getWorktreeRestoreIntegrityError(error)
+      ) {
         throw dispatchActionError(
           addNotice,
           options?.failureAction ?? `${capitalize(mode)} session failed`,
           error,
           options?.failureOperation ?? getSessionLoadNoticeOperation(mode),
-          { code: 'system_overloaded' },
+          isSystemOverloadedError(error)
+            ? { code: 'system_overloaded' }
+            : undefined,
         );
       }
       throw error;
@@ -3170,10 +3177,11 @@ export function createDaemonSessionActions({
         }
         if (
           targetSessionContext?.kind !== 'standalone' &&
+          targetSessionContext?.kind !== 'workspace' &&
           options?.modelServiceId !== undefined
         ) {
           throw new Error(
-            'Per-call modelServiceId is only supported for standalone session creation',
+            'Per-call modelServiceId is only supported for standalone or workspace session creation',
           );
         }
         // Fold the initial approval mode into the create request so the daemon
@@ -4913,18 +4921,24 @@ function dispatchActionError(
   const overloaded =
     isSystemOverloadedError(error) || opts?.code === 'system_overloaded';
   const lockOverride = buildWorktreeGitLockedNoticeOverride(error);
+  const restoreOverride = buildWorktreeRestoreIntegrityNoticeOverride(error);
   const noticeKey = opts?.noticeOnceKey;
   const dispatchedNoticeKeys = opts?.dispatchedNoticeKeys;
   if (!noticeKey || !dispatchedNoticeKeys?.has(noticeKey)) {
     addNotice({
-      severity: overloaded ? 'warning' : (lockOverride?.severity ?? 'error'),
+      severity: overloaded
+        ? 'warning'
+        : (lockOverride?.severity ?? restoreOverride?.severity ?? 'error'),
       category: 'user_action',
       operation,
       code: isAcpChildCapacityError(error)
         ? 'acp_child_capacity_exhausted'
         : overloaded
           ? 'system_overloaded'
-          : (lockOverride?.code ?? opts?.code ?? `daemon.${operation}.failed`),
+          : (lockOverride?.code ??
+            restoreOverride?.code ??
+            opts?.code ??
+            `daemon.${operation}.failed`),
       message: `${action}: ${message}`,
       debugMessage: message,
       recoverable: true,

@@ -20714,43 +20714,50 @@ describe('useLlmStream', () => {
     // Issue #10380: 413-driven compactions fire below the token threshold;
     // the notice must attribute the compaction to the request-body limit,
     // not to an input token limit the request never approached.
-    it('attributes the notice to the request-body limit for payload-overflow compactions', async () => {
-      mockSendMessageStream.mockReturnValue(
-        (async function* () {
-          yield {
-            type: ServerLlmEventType.ChatCompressed,
-            value: {
-              originalTokenCount: 100,
-              newTokenCount: 50,
-              triggerReason: 'payload_overflow',
-            },
-          };
-          yield {
-            type: ServerLlmEventType.Finished,
-            value: { reason: 'STOP', usageMetadata: undefined },
-          };
-        })(),
-      );
+    it.each([
+      ['payload_overflow' as const, 'exceeded the endpoint request-body limit'],
+      [
+        'repetitive_tool_calls' as const,
+        'was rejected for repetitive tool calls by',
+      ],
+    ])(
+      'attributes the notice accurately for %s compactions',
+      async (triggerReason, expectedSnippet) => {
+        mockSendMessageStream.mockReturnValue(
+          (async function* () {
+            yield {
+              type: ServerLlmEventType.ChatCompressed,
+              value: {
+                originalTokenCount: 100,
+                newTokenCount: 50,
+                triggerReason,
+              },
+            };
+            yield {
+              type: ServerLlmEventType.Finished,
+              value: { reason: 'STOP', usageMetadata: undefined },
+            };
+          })(),
+        );
 
-      const { result } = renderTestHook();
-      await act(async () => {
-        await result.current.submitQuery('test payload overflow compression');
-      });
+        const { result } = renderTestHook();
+        await act(async () => {
+          await result.current.submitQuery(`test ${triggerReason} compression`);
+        });
 
-      const infoItems = mockAddItem.mock.calls
-        .map(([item]) => item as HistoryItem)
-        .filter((item) => item.type === 'info');
-      expect(infoItems).toEqual([
-        expect.objectContaining({
-          text: expect.stringContaining(
-            'exceeded the endpoint request-body limit',
-          ),
-        }),
-      ]);
-      expect((infoItems[0] as HistoryItem).text).not.toContain(
-        'approached the input token limit',
-      );
-    });
+        const infoItems = mockAddItem.mock.calls
+          .map(([item]) => item as HistoryItem)
+          .filter((item) => item.type === 'info');
+        expect(infoItems).toEqual([
+          expect.objectContaining({
+            text: expect.stringContaining(expectedSnippet),
+          }),
+        ]);
+        expect((infoItems[0] as HistoryItem).text).not.toContain(
+          'approached the input token limit',
+        );
+      },
+    );
 
     it('renders unknown counts when the auto-compaction event value is null', async () => {
       mockSendMessageStream.mockReturnValue(

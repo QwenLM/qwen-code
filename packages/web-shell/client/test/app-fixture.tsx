@@ -4118,7 +4118,7 @@ function renderApp(
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await Promise.resolve();
+    await vi.dynamicImportSettled();
   });
 }
 
@@ -4226,6 +4226,11 @@ function mockRecapAwayCycle() {
     hidden = true;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
     now += 3 * 60 * 1000;
+    testState.blocks.push({
+      kind: 'assistant',
+      id: `reply-${now}`,
+      text: `Progress ${now}`,
+    });
     hidden = false;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
   };

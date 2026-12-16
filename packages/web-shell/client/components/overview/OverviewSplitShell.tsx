@@ -1,0 +1,364 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
+import { useI18n } from '../../i18n';
+import type { OverviewDisplayRow, SessionCard } from './overview-model';
+import {
+  clampOverviewSplitRatio,
+  OVERVIEW_DEFAULT_SPLIT_RATIO,
+  OVERVIEW_MAX_SPLIT_RATIO,
+  OVERVIEW_MIN_SPLIT_RATIO,
+  OVERVIEW_SIDE_BY_SIDE_MIN_WIDTH,
+  readOverviewSplitRatio,
+  resolveSideSessionNavigation,
+  writeOverviewSplitRatio,
+} from './overview-side-session-model';
+import type { OverviewSideSessionHost } from './overview-side-session-types';
+import { OverviewSideSessionPane } from './OverviewSideSessionPane';
+import type { OverviewSideSessionController } from './use-overview-side-session';
+import styles from './OverviewSideSessionPane.module.css';
+
+const SPLIT_STEP = 0.03;
+
+export interface OverviewSplitShellProps {
+  /** Whether a side session is currently open. */
+  sideOpen: boolean;
+  /** Scroll top captured from the resting host scroll container right before opening. */
+  capturedScrollTop?: number;
+  /** Called with the list column's latest scrollTop when closing back to the resting layout. */
+  onRestoreScrollTop?: (scrollTop: number) => void;
+  /** Notifies parent when desktop side-by-side compact layout toggles on/off. */
+  onSideBySideChange?: (isSideBySide: boolean) => void;
+  /** Render the left overview list; receives whether side-by-side compact mode is active. */
+  renderList: (options: { isSideBySide: boolean }) => ReactNode;
+  /** Render the side session pane; receives whether narrow overlay mode is active. */
+  renderSidePane?: (options: { overlay: boolean }) => ReactNode;
+}
+
+/**
+ * Coordinates the Session Overview resting state (zero extra scroll framing)
+ * with the active side-session layout:
+ *   - Container width >= 960px: resizable side-by-side split with independent scroll panes.
+ *   - Container width < 960px: full-bleed in-panel overlay while keeping the list mounted
+ *     underneath so search, filters, group expansion, and scroll position survive.
+ */
+export function OverviewSplitShell({
+  sideOpen,
+  capturedScrollTop,
+  onRestoreScrollTop,
+  onSideBySideChange,
+  renderList,
+  renderSidePane,
+}: OverviewSplitShellProps) {
+  const { t } = useI18n();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const listColumnRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const lastListScrollTopRef = useRef(0);
+  const wasSideOpenRef = useRef(false);
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window === 'undefined'
+      ? OVERVIEW_SIDE_BY_SIDE_MIN_WIDTH
+      : window.innerWidth,
+  );
+  const [splitRatio, setSplitRatio] = useState<number>(() =>
+    readOverviewSplitRatio(),
+  );
+  const [dragging, setDragging] = useState(false);
+
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    if (!sideOpen) {
+      if (wasSideOpenRef.current) {
+        wasSideOpenRef.current = false;
+        onRestoreScrollTop?.(lastListScrollTopRef.current);
+      }
+      return;
+    }
+    const listCol = listColumnRef.current;
+    if (!wasSideOpenRef.current) {
+      wasSideOpenRef.current = true;
+      const initialScroll = capturedScrollTop ?? 0;
+      lastListScrollTopRef.current = initialScroll;
+      if (listCol && initialScroll > 0) {
+        listCol.scrollTop = initialScroll;
+      }
+    }
+  }, [capturedScrollTop, onRestoreScrollTop, sideOpen]);
+
+  useLayoutEffect(() => {
+    if (!sideOpen) return;
+    const node = shellRef.current;
+    if (!node) return;
+    const measure = () => {
+      const width = node.getBoundingClientRect().width || node.clientWidth;
+      if (width > 0) setContainerWidth(width);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [sideOpen]);
+
+  const effectiveRatio = clampOverviewSplitRatio(splitRatio, containerWidth);
+  const isSideBySide =
+    sideOpen && containerWidth >= OVERVIEW_SIDE_BY_SIDE_MIN_WIDTH;
+  const isOverlay = sideOpen && !isSideBySide;
+
+  useLayoutEffect(() => {
+    onSideBySideChange?.(isSideBySide);
+  }, [isSideBySide, onSideBySideChange]);
+
+  useLayoutEffect(() => {
+    // Toggle via DOM attribute rather than a JSX prop so React 18 hosts do not
+    // warn on the React 19 boolean `inert` prop.
+    listColumnRef.current?.toggleAttribute('inert', isOverlay);
+  }, [isOverlay, sideOpen]);
+
+  const commitRatio = useCallback(
+    (nextRatio: number) => {
+      const clamped = clampOverviewSplitRatio(nextRatio, containerWidth);
+      setSplitRatio(clamped);
+      writeOverviewSplitRatio(clamped);
+    },
+    [containerWidth],
+  );
+
+  const handleSplitterPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      const shell = shellRef.current;
+      if (!shell) return;
+      event.preventDefault();
+      const rect = shell.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const isRtl =
+        typeof getComputedStyle === 'function' &&
+        getComputedStyle(shell).direction === 'rtl';
+      dragCleanupRef.current?.();
+      setDragging(true);
+      let latestRatio = effectiveRatio;
+
+      const onMove = (moveEvent: PointerEvent) => {
+        const rawOffset = isRtl
+          ? rect.right - moveEvent.clientX
+          : moveEvent.clientX - rect.left;
+        latestRatio = clampOverviewSplitRatio(
+          rawOffset / rect.width,
+          rect.width,
+        );
+        setSplitRatio(latestRatio);
+      };
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
+      };
+      const onUp = () => {
+        cleanup();
+        setDragging(false);
+        writeOverviewSplitRatio(latestRatio);
+      };
+      dragCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [effectiveRatio],
+  );
+
+  const handleSplitterKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const shell = shellRef.current;
+      const isRtl =
+        shell &&
+        typeof getComputedStyle === 'function' &&
+        getComputedStyle(shell).direction === 'rtl';
+      const direction = isRtl ? -1 : 1;
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        commitRatio(effectiveRatio - SPLIT_STEP * direction);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        commitRatio(effectiveRatio + SPLIT_STEP * direction);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        commitRatio(OVERVIEW_MIN_SPLIT_RATIO);
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        commitRatio(OVERVIEW_MAX_SPLIT_RATIO);
+      }
+    },
+    [commitRatio, effectiveRatio],
+  );
+
+  useEffect(() => {
+    if (!sideOpen) {
+      dragCleanupRef.current?.();
+      setDragging(false);
+    }
+  }, [sideOpen]);
+
+  // When closed, render the overview directly without an extra scroll wrapper
+  // so existing full-width resting density, sticky footer observation, and
+  // narrow horizontal table scrolling remain pixel-identical.
+  if (!sideOpen || !renderSidePane) {
+    return <>{renderList({ isSideBySide: false })}</>;
+  }
+
+  return (
+    <div
+      ref={shellRef}
+      className={styles.splitShell}
+      data-web-shell-overview-split="true"
+      data-web-shell-overview-split-mode={isSideBySide ? 'split' : 'overlay'}
+    >
+      <div
+        ref={listColumnRef}
+        className={
+          isSideBySide
+            ? `${styles.listColumn} ${styles.listColumnSplit}`
+            : styles.listColumn
+        }
+        style={
+          isSideBySide
+            ? { width: `${(effectiveRatio * 100).toFixed(2)}%` }
+            : undefined
+        }
+        aria-hidden={isOverlay || undefined}
+        onScroll={(event) => {
+          lastListScrollTopRef.current = event.currentTarget.scrollTop;
+        }}
+        data-web-shell-overview-list-column
+      >
+        {renderList({ isSideBySide })}
+      </div>
+      {isSideBySide && (
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label={t('sessionsOverview.sidePaneResize')}
+          aria-valuemin={Math.round(OVERVIEW_MIN_SPLIT_RATIO * 100)}
+          aria-valuemax={Math.round(OVERVIEW_MAX_SPLIT_RATIO * 100)}
+          aria-valuenow={Math.round(effectiveRatio * 100)}
+          className={
+            dragging
+              ? `${styles.splitter} ${styles.splitterDragging}`
+              : styles.splitter
+          }
+          data-web-shell-overview-splitter
+          onPointerDown={handleSplitterPointerDown}
+          onKeyDown={handleSplitterKeyDown}
+          onDoubleClick={() => commitRatio(OVERVIEW_DEFAULT_SPLIT_RATIO)}
+        />
+      )}
+      <div className={isOverlay ? styles.sideOverlay : styles.sideColumn}>
+        {renderSidePane({ overlay: isOverlay })}
+      </div>
+    </div>
+  );
+}
+
+export interface OverviewWithSideSessionProps {
+  sideSession: OverviewSideSessionController;
+  host?: OverviewSideSessionHost;
+  displayRows: readonly OverviewDisplayRow[];
+  sessionByIdentity: ReadonlyMap<string, DaemonSessionSummary>;
+  registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
+  scopeByWorkspace: boolean;
+  panelRef: RefObject<HTMLDivElement | null>;
+  onOpenFullScreen: (card: SessionCard) => void;
+  onOpenInNewTab: (sessionIds: string[]) => void;
+  children: ReactNode;
+}
+
+export function OverviewWithSideSession({
+  sideSession,
+  host,
+  displayRows,
+  sessionByIdentity,
+  registeredWorkspaces,
+  scopeByWorkspace,
+  panelRef,
+  onOpenFullScreen,
+  onOpenInNewTab,
+  children,
+}: OverviewWithSideSessionProps) {
+  const navigation = useMemo(
+    () => resolveSideSessionNavigation(displayRows, sideSession.activeIdentity),
+    [displayRows, sideSession.activeIdentity],
+  );
+  const handleRestoreScrollTop = useCallback(
+    (scrollTop: number) => {
+      const hostViewport = panelRef.current?.parentElement;
+      if (hostViewport && scrollTop > 0) {
+        hostViewport.scrollTop = scrollTop;
+      }
+    },
+    [panelRef],
+  );
+
+  return (
+    <OverviewSplitShell
+      sideOpen={sideSession.sideOpen}
+      capturedScrollTop={sideSession.capturedScrollTop}
+      onRestoreScrollTop={handleRestoreScrollTop}
+      onSideBySideChange={sideSession.setSideBySideActive}
+      renderList={() => children}
+      renderSidePane={
+        host && sideSession.activeCard && sideSession.activeIdentity
+          ? ({ overlay }) => (
+              <OverviewSideSessionPane
+                card={sideSession.activeCard!}
+                identity={sideSession.activeIdentity!}
+                sessionSummary={sessionByIdentity.get(
+                  sideSession.activeIdentity!,
+                )}
+                registeredWorkspaces={registeredWorkspaces}
+                scopeByWorkspace={scopeByWorkspace}
+                overlay={overlay}
+                host={host}
+                navigation={navigation}
+                canOpenInNewTab={sideSession.canOpenActiveInNewTab}
+                onNavigate={sideSession.navigateToCard}
+                onOpenFullScreen={onOpenFullScreen}
+                onOpenInNewTab={(sessionId) => onOpenInNewTab([sessionId])}
+                onClose={sideSession.closeSideSession}
+              />
+            )
+          : undefined
+      }
+    />
+  );
+}
