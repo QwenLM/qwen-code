@@ -47,7 +47,10 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
