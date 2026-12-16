@@ -20,11 +20,21 @@ for (const mobile of [false, true]) {
       const workspaceCwd = '/tmp/session-watch';
       const observedAt = new Date().toISOString();
       const url = 'https://github.com/example/repo/pull/12345';
+      const watchingUrl = 'https://github.com/example/repo/pull/12346';
       const scenario = createWebShellDaemonScenario({
         workspaceCwd,
         sessionId,
         displayName: 'Watch visibility',
         sessions: [
+          {
+            sessionId: 'watching-session',
+            workspaceCwd,
+            displayName: 'Review the latest changes to the sidebar layout',
+            clientCount: 1,
+            hasActivePrompt: false,
+            updatedAt: observedAt,
+            prs: [{ number: 12346, url: watchingUrl, state: 'open' }],
+          },
           {
             sessionId,
             workspaceCwd,
@@ -87,6 +97,20 @@ for (const mobile of [false, true]) {
                 })),
                 fix: null,
               },
+              {
+                pr: 12346,
+                repo: 'example/repo',
+                host: 'github.com',
+                url: watchingUrl,
+                session: 'watching-session',
+                stopped: null,
+                ended: null,
+                checkedRecently: true,
+                lastCheck: observedAt,
+                watch: { every: 2, reply: true, instructions: '' },
+                needsHuman: [],
+                fix: null,
+              },
             ],
           },
         }),
@@ -101,11 +125,7 @@ for (const mobile of [false, true]) {
       );
       const summary = page.locator('[data-web-shell-session-pr-summary]');
       const marker = '[data-autofix-pr-badge-state="needsHuman"]';
-      if (!mobile) {
-        const row = page.locator(`[data-web-shell-pr-badge] ${marker}`).first();
-        await expect(row).toBeVisible();
-        await expect(row).toContainText('2');
-      } else {
+      if (mobile) {
         const title = page
           .getByTestId('chat-context-header')
           .locator('[class*="primaryContent"]');
@@ -130,6 +150,32 @@ for (const mobile of [false, true]) {
         ).toBeLessThanOrEqual(1);
       }
       await page.screenshot({ path: testInfo.outputPath('watch.png') });
+      if (mobile) await page.getByRole('button', { name: 'Toggle menu' }).tap();
+      const badge = page
+        .locator('aside [data-web-shell-pr-badge]:visible')
+        .filter({ hasText: '#12346' })
+        .first();
+      const signal = badge.locator('[data-autofix-pr-badge-state="watching"]');
+      await expect(signal.locator('svg')).toBeVisible();
+      await expect(badge).toHaveAccessibleName(/Watching/i);
+      await expect(signal).toBeInViewport();
+      expect((await signal.boundingBox())!.width).toBeLessThanOrEqual(13);
+      await expect(
+        page
+          .locator(`aside [data-web-shell-pr-badge] ${marker} span:visible`)
+          .first(),
+      ).toHaveText('2');
+      if (mobile) {
+        await badge.tap();
+        await expect(
+          page.locator('[data-web-shell-session-action-sheet]'),
+        ).toContainText(/Watching/i);
+        await page.keyboard.press('Escape');
+        await page.keyboard.press('Escape');
+      } else {
+        await badge.hover();
+        await expect(page.getByRole('tooltip')).toContainText('Watching');
+      }
       await summary.click();
       await expect(summary).toHaveAttribute('aria-expanded', 'true');
     });
