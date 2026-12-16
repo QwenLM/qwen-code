@@ -1287,7 +1287,7 @@ describe('BackgroundAgentResumeService', () => {
       throw new Error('Expected resume execute context');
     }
     expect(contextArg.get('hook_context')).toBe('resume-context');
-    expect(contextArg.get('task_prompt')).toBe('continue');
+    expect(contextArg.get('task_prompt')).toBe('continue\n\nresume-context');
     expect(resumedInvocation).toBeUndefined();
     await waitForStatus(agentId, 'completed');
   });
@@ -1306,6 +1306,31 @@ describe('BackgroundAgentResumeService', () => {
     expect(subagent.execute).toHaveBeenCalledTimes(1);
     const contextArg = subagent.execute.mock.calls[0]![0];
     expect(contextArg.get('hook_context')).toBe('');
+  });
+
+  it('keeps SubagentStart context out of the resumed task when the system prompt places it', async () => {
+    const agentId = 'agent-placeholder';
+    seedPaused('session-placeholder', agentId, 'Resume with a placeholder', {
+      resolvedApprovalMode: 'auto-edit',
+    });
+    const subagent = stubSubagent();
+    const { service, subagentManager, hookSystem } = createService({
+      subagent,
+    });
+    subagentManager.loadSubagent.mockResolvedValue({
+      name: 'researcher',
+      systemPrompt: 'Research. Hook context: ${hook_context}',
+    } as never);
+    hookSystem.fireSubagentStartEvent.mockResolvedValue({
+      getAdditionalContext: () => 'resume-context',
+    });
+
+    await service.resumeBackgroundAgent(agentId, 'continue');
+
+    const contextArg = subagent.execute.mock.calls[0]![0];
+    expect(contextArg.get('hook_context')).toBe('resume-context');
+    expect(contextArg.get('task_prompt')).toBe('continue');
+    await waitForStatus(agentId, 'completed');
   });
 
   // #12424: the resumed agent is shown the skill listing exactly when
