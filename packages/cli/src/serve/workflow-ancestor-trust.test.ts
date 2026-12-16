@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowAncestorTrustContext } from '@qwen-code/acp-bridge/workflowAncestorTrust';
-import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
+import type { DaemonTrustPolicySnapshot } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   createWorkflowAncestorTrustHandler,

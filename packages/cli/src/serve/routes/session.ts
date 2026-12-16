@@ -290,12 +290,12 @@ import {
   extractPromptHistoryText,
   type WorkspaceInputHistoryKind,
 } from '../workspace-input-history.js';
-import { GENERATION_MAX_PROMPT_BYTES } from '../../acp-integration/generation.js';
+import { GENERATION_MAX_PROMPT_BYTES } from '@qwen-code/serve/support/acp-integration/generation.js';
 import {
   PERSIST_REASONING_SELECTION_META_KEY,
   REASONING_SELECTION_PERSISTED_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
-} from '../../acp-integration/model-configuration.js';
+} from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import {
   formatGenerationSse,
   GENERATION_HEARTBEAT_MS,
