@@ -27,14 +27,13 @@ type RouteEntry = readonly [HttpMethod, string, number, MutateMode, string];
 
 // Provenance: first derived from the pre-split monolith at ab4b5d675d7d, then
 // re-derived from the Express router stack after each main sync and extended
-// only by routes main added after that baseline (currently turn-chapter-title
-// and the three PR action routes from #20346: update-branch, blocking-reviews,
-// and reviews/:reviewId/dismiss, bringing the table to 135; #20790 adds
-// merge-info, merge, auto-merge, and auto-merge/disable, bringing it to 139;
-// #20845 adds mid-turn-messages/reorder, bringing it to 140). It matches the
-// pre-split table on the routes that existed at the baseline, not row-for-row:
-// turn-chapter-title does not exist at ab4b5d675d7d. A green run proves
-// head == this fixture, not head == base.
+// only by routes main added after that baseline. The additions include
+// turn-chapter-title, the three PR action routes from #20346 (update-branch,
+// blocking-reviews, and reviews/:reviewId/dismiss), the four PR merge routes
+// from #20790, and mid-turn reordering from #20845. The 140-route fixture
+// matches the pre-split table on the routes that existed at the baseline,
+// not row-for-row: turn-chapter-title does not exist at ab4b5d675d7d.
+// A green run proves head == this fixture, not head == base.
 const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ['POST', '/session/:id/title/suggest', 2, 'strict', 'middleware|<anon>'],
   [
