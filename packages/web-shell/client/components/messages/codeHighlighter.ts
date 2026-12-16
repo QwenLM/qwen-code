@@ -141,7 +141,20 @@ export function highlightToHtmlSync(
 ): string | null {
   if (highlighterInstance && loadedLanguages.has(lang)) {
     try {
-      const html = highlighterInstance.codeToHtml(code, { lang, theme });
+      const html = highlighterInstance.codeToHtml(code, {
+        lang,
+        theme,
+        colorReplacements: {
+          'github-light-default': {
+            '#cf222e': '#6545a5',
+            '#8250df': '#315cb8',
+            '#0a3069': '#23734d',
+            '#0550ae': '#285682',
+            '#6e7781': '#5d6978',
+            '#1f2328': '#303844',
+          },
+        },
+      });
       if (persist) setCache(cacheKey(code, lang, theme), html);
       return html;
     } catch (err) {

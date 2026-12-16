@@ -52,6 +52,7 @@
   border: 1.5px solid var(--agent-gray-200);
   border-radius: inherit;
   background: var(--chat-editor-bg-primary);
+  box-shadow: var(--chat-editor-shadow, none);
   opacity: 1;
   padding: 12px;
 }
