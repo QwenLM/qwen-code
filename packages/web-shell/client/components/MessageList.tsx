@@ -60,6 +60,10 @@ import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
 import { useAssistantFeedback } from '../hooks/useAssistantFeedback';
 import {
+  prefersReducedMotion,
+  resolveScrollBehavior,
+} from '../hooks/usePrefersReducedMotion';
+import {
   feedbackUserMessageOf,
   notifyAssistantFeedback,
   shouldOfferAssistantFeedback,
@@ -5176,9 +5180,7 @@ export const MessageList = memo(
         animation.cancel();
       }
       turnLayoutAnimations.current = [];
-      const reduceMotion =
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const reduceMotion = prefersReducedMotion();
       if (!reduceMotion) {
         containerRef.current
           ?.querySelectorAll<HTMLElement>('[data-message-row-key]')
@@ -5327,7 +5329,11 @@ export const MessageList = memo(
         const scrollHeight = el.scrollHeight;
         const bottom = scrollHeight - el.clientHeight;
         if (bottom <= 0) return;
-        if (behavior === 'auto' && Math.abs(el.scrollTop - bottom) <= 1) {
+        const effectiveBehavior = resolveScrollBehavior(behavior);
+        if (
+          effectiveBehavior === 'auto' &&
+          Math.abs(el.scrollTop - bottom) <= 1
+        ) {
           lastScrollTop.current = bottom;
           return;
         }
@@ -5335,8 +5341,8 @@ export const MessageList = memo(
         scrollCooldownCount.current += 1;
         const gen = scrollCooldownCount.current;
         scrollCooldown.current = true;
-        if (behavior === 'smooth') {
-          el.scrollTo({ top: scrollHeight, behavior });
+        if (effectiveBehavior === 'smooth') {
+          el.scrollTo({ top: scrollHeight, behavior: effectiveBehavior });
         } else {
           el.scrollTop = scrollHeight;
         }
@@ -5344,7 +5350,7 @@ export const MessageList = memo(
         lastScrollTop.current = bottom;
         reportCanScrollToBottom();
         const releaseCooldown = () => releaseScrollCooldown(gen);
-        if (behavior === 'smooth') {
+        if (effectiveBehavior === 'smooth') {
           setTimeout(releaseCooldown, 350);
         } else {
           requestAnimationFrame(releaseCooldown);
