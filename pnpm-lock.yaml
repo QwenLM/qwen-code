@@ -2088,6 +2088,9 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      '@qwen-code/settings':
+        specifier: workspace:*
+        version: link:../settings
       ansi-regex:
         specifier: 6.2.2
         version: 6.2.2
@@ -2122,9 +2125,15 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      dotenv:
+        specifier: ^17.1.0
+        version: 17.4.2
       jsonc-parser:
         specifier: ^3.3.1
         version: 3.3.1
+      proper-lockfile:
+        specifier: ^4.1.2
+        version: 4.1.2
       strip-json-comments:
         specifier: ^3.1.1
         version: 3.1.1

@@ -32,7 +32,9 @@ vi.mock('../../ui/utils/updateCheck.js', () => ({
   checkForUpdatesDetailed: mocks.check,
   describeUpdateCheckFailure: () => 'registry unreachable',
 }));
-vi.mock('../../config/settings.js', () => ({ loadSettings: mocks.settings }));
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
+  loadSettings: mocks.settings,
+}));
 vi.mock('../../utils/installationInfo.js', () => ({
   getInstallationInfo: mocks.installation,
   PackageManager: { NPM: 'npm', PNPM: 'pnpm', YARN: 'yarn', BUN: 'bun' },

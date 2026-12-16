@@ -699,7 +699,9 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
       click(document.querySelector('[data-slot="alert-dialog-action"]')!),
     );
     await flushAsync();
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('sa-run', undefined);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('sa-run', undefined, {
+      cancelReason: 'user',
+    });
     expect(sessionCatalogController.refreshWorkspace).not.toHaveBeenCalled();
     expect(standaloneListPage).toHaveBeenCalled();
   });
@@ -748,8 +750,12 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     );
     await flushAsync();
 
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('run-ok', undefined);
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('run-fail', undefined);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('run-ok', undefined, {
+      cancelReason: 'user',
+    });
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('run-fail', undefined, {
+      cancelReason: 'user',
+    });
     expect(container!.textContent).toContain(
       'Stopped 1 of 2 sessions; 1 failed (Run Fail: bridge busy)',
     );
@@ -862,8 +868,12 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
       click(document.querySelector('[data-slot="alert-dialog-action"]')!),
     );
     await flushAsync();
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('c1', undefined);
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('c2', undefined);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('c1', undefined, {
+      cancelReason: 'user',
+    });
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('c2', undefined, {
+      cancelReason: 'user',
+    });
   });
 
   it('persists the grouping preference across a remount', async () => {
@@ -934,8 +944,12 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     });
     await flushAsync();
     expect(workspaceClient.cancel).toHaveBeenCalledTimes(2);
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('r1', undefined);
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('r2', undefined);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('r1', undefined, {
+      cancelReason: 'user',
+    });
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('r2', undefined, {
+      cancelReason: 'user',
+    });
   });
 
   it('withholds Stop and Release for cards outside primary and trusted scopes', async () => {
