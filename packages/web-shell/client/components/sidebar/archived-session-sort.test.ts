@@ -89,6 +89,18 @@ describe('archived-session-sort', () => {
         questionSortSupported: true,
       }),
     ).toBe('updatedAt');
+    expect(
+      resolveEffectiveArchivedSort('lastUserPromptAt', {
+        archivedAtSortSupported: false,
+        questionSortSupported: false,
+      }),
+    ).toBe('updatedAt');
+    expect(
+      resolveEffectiveArchivedSort('lastUserPromptAt', {
+        archivedAtSortSupported: false,
+        questionSortSupported: true,
+      }),
+    ).toBe('lastUserPromptAt');
     writeArchivedSessionSort('http://localhost:7777', 'archivedAt');
     expect(readStoredArchivedSessionSort('http://localhost:7777')).toBe(
       'archivedAt',

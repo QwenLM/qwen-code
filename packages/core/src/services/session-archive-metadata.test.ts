@@ -455,6 +455,32 @@ describe('session-archive-metadata', () => {
     expect(compacted.get(keptId)).toBe('2026-11-26T10:00:00.000Z');
   });
 
+  it('recovers a fresh lock left behind by a crashed holder after the stale timeout', async () => {
+    const archiveDir = path.join(tmpDir, 'archive-stale-lock');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const lockDir = `${archiveMetadataPath(archiveDir)}.lock`;
+    fs.mkdirSync(lockDir);
+    const id = makeUuid('42');
+    await recordSessionArchived(archiveDir, id, {
+      archivedAt: '2026-11-25T10:00:00.000Z',
+    });
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.get(id)).toBe('2026-11-25T10:00:00.000Z');
+  }, 15_000);
+
+  it('queues clearSessionArchived behind an in-flight first recordSessionArchived', async () => {
+    const archiveDir = path.join(tmpDir, 'archive-race-clear');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const id = makeUuid('43');
+    const recordPromise = recordSessionArchived(archiveDir, id, {
+      archivedAt: '2026-11-25T10:00:00.000Z',
+    });
+    const clearPromise = clearSessionArchived(archiveDir, id);
+    await Promise.all([recordPromise, clearPromise]);
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.has(id)).toBe(false);
+  });
+
   it('enforces assertCanCommit before mutating the ledger', async () => {
     const archiveDir = path.join(tmpDir, 'archive');
     const id = makeUuid('9');
@@ -511,6 +537,7 @@ describe('SessionService archivedAt lifecycle', () => {
     const legacyItem = listed.items.find((item) => item.sessionId === legacyId);
     expect(newItem?.archivedAt).toBeDefined();
     expect(newItem?.archivedAt).not.toBe(oldMtime.toISOString());
+    expect(legacyItem).toBeDefined();
     expect(legacyItem?.archivedAt).toBeUndefined();
 
     const fetched = await service.getSessionListItem(newId, 'archived');

@@ -4035,6 +4035,7 @@ export async function listLiveWorkspaceSessionsForResponse(
         compareLiveSessionCursorKeys(
           getLiveSessionCursorKey(a, sortBy),
           getLiveSessionCursorKey(b, sortBy),
+          sortBy,
         ),
       );
     const afterCursor =
@@ -4045,6 +4046,7 @@ export async function listLiveWorkspaceSessionsForResponse(
               compareLiveSessionCursorKeys(
                 cursorKey,
                 getLiveSessionCursorKey(session, sortBy),
+                sortBy,
               ) < 0,
           );
     const page = afterCursor.slice(0, pageSize);

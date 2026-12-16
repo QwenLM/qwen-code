@@ -25,6 +25,8 @@ export const ARCHIVE_METADATA_COMPACT_MAX_BYTES = 256 * 1024;
 
 const ARCHIVE_SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 
+const LOCK_STALE_MS = 5000;
+
 const LOCK_OPTIONS: lockfile.LockOptions = {
   retries: {
     retries: 10,
@@ -33,7 +35,7 @@ const LOCK_OPTIONS: lockfile.LockOptions = {
     factor: 2,
     randomize: true,
   },
-  stale: 5000,
+  stale: LOCK_STALE_MS,
 };
 
 const mutationQueue = new Map<string, Promise<unknown>>();
@@ -185,7 +187,7 @@ async function withLedgerLock<T>(
   // During acquisition proper-lockfile may remove a stale directory. Once
   // acquired, its release and process-exit handlers must spare a successor.
   let mayRemove = () => true;
-  const release = await lockfile.lock(lockPath, {
+  const lockOptions: lockfile.LockOptions = {
     ...LOCK_OPTIONS,
     realpath: false,
     fs: {
@@ -201,7 +203,26 @@ async function withLedgerLock<T>(
     onCompromised(error) {
       compromised = error;
     },
-  });
+  };
+  // Span the full stale window plus margin so a lock left by a crashed holder
+  // is recovered instead of failing ELOCKED after ~0.7 s of inner retries.
+  const deadline = performance.now() + LOCK_STALE_MS + 2_000;
+  let release: () => Promise<void>;
+  for (;;) {
+    assertWriter?.();
+    try {
+      release = await lockfile.lock(lockPath, lockOptions);
+      break;
+    } catch (error) {
+      if (
+        !isNodeError(error) ||
+        error.code !== 'ELOCKED' ||
+        performance.now() >= deadline
+      ) {
+        throw error;
+      }
+    }
+  }
   try {
     // A stalled process can resume before its next heartbeat detects takeover.
     const identity = () =>
@@ -395,7 +416,9 @@ export async function clearSessionArchived(
   const normalizedId = normalizeArchiveSessionId(sessionId);
   if (!normalizedId) return;
   const filePath = archiveMetadataPath(archiveChatsDir);
-  if (!existsSync(filePath)) return;
+  if (!existsSync(filePath) && !mutationQueue.has(path.resolve(filePath))) {
+    return;
+  }
 
   await enqueueLedgerMutation(
     filePath,

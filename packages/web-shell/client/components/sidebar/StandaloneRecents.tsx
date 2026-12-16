@@ -311,14 +311,15 @@ export function StandaloneRecents({
       : sessions;
     if (
       archiveState === 'archived' &&
-      (clientSort === 'createdAt' || clientSort === 'alphabetical')
+      (clientSort === 'createdAt' || clientSort === 'alphabetical') &&
+      sortBy !== clientSort
     ) {
       return [...filtered].sort((a, b) =>
         compareArchivedSessions(a, b, clientSort),
       );
     }
     return filtered;
-  }, [archiveState, clientSort, query, sessions]);
+  }, [archiveState, clientSort, query, sessions, sortBy]);
 
   const hasMore = Boolean(cursor);
   useEffect(() => {
