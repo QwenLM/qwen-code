@@ -4549,6 +4549,15 @@ describe('ChatPane', () => {
       expect(await receipt).toBe(false);
     });
     expect(localStorage.getItem(key)).toBeNull();
+    setModel.mockResolvedValueOnce({} as never);
+    await act(async () => {
+      expect(
+        await latestChatEditorProps.onSelectModel('model-b', {
+          cancelPending: 'intent-1',
+        }),
+      ).toBe(true);
+    });
+    expect(localStorage.getItem(key)).toBeNull();
   });
   it("reflects the pane session's current mode and model", () => {
     connectionState.currentMode = 'auto-edit';
