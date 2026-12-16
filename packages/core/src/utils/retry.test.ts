@@ -1059,6 +1059,34 @@ describe('retryWithBackoff — Phase 4b retry context (ALS)', () => {
     expect(second.attempt).toBe(2);
   });
 
+  it('onRetry skipDelay resolves the wait early and clears its timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const fn = vi.fn().mockRejectedValue(httpError('boom', 500));
+      let skipCalled = false;
+      const promise = retryWithBackoff(fn, {
+        maxAttempts: 2,
+        initialDelayMs: 60_000,
+        maxDelayMs: 60_000,
+        onRetry: (info: RetryAttemptInfo) => {
+          skipCalled = true;
+          info.skipDelay?.();
+        },
+      });
+      const outcome = promise.then(
+        () => 'resolved',
+        () => 'rejected',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(outcome).resolves.toBe('rejected');
+      expect(skipCalled).toBe(true);
+      expect(fn).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('absence of onRetry is silent (no exception)', async () => {
     // No onRetry passed. Must not throw or warn.
     await expect(runRetry(createFailingFunction(1, 'ok'), tiny)).resolves.toBe(

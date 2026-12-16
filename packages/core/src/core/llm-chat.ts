@@ -41,6 +41,7 @@ import {
   isBudgetShrinkablePart,
 } from '../tools/tool-response-finalizer.js';
 import {
+  DEFAULT_RETRY_OPTIONS,
   retryWithBackoff,
   isUnattendedMode,
   type HeartbeatInfo,
@@ -72,7 +73,6 @@ import {
   containsXmlToolCalls,
   tryRecoverXmlToolCalls,
 } from './xml-tool-call-fallback.js';
-import { parseAndFormatApiError } from '../utils/errorParsing.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
 import {
   ESTIMATE_CLAMP_OVERHEAD_PAD,
@@ -83,8 +83,10 @@ import {
   type WindowBudget,
 } from './llm-chat-window-budget.js';
 import {
+  formatRetryErrorSummary,
   getRateLimitErrorDetails,
   getRateLimitRetryDelayMs,
+  getStreamRateLimitRetryPolicy,
   isRateLimitError,
   type RetryInfo,
 } from '../utils/rateLimit.js';
@@ -4659,25 +4661,30 @@ export class LlmChat {
             const acceptQuietToolResultCompletion =
               acceptQuietToolResultCompletionOnNextAttempt;
             acceptQuietToolResultCompletionOnNextAttempt = false;
-            const stream = await self.makeApiCallAndProcessStream(
-              model,
-              withReplNotice(buildAttemptContents()),
-              params,
-              prompt_id,
-              requestOverrides,
-              requestRouteKey,
-              turnGoalContext,
-              // Captured by value, so the attempt records exactly the prefix
-              // `buildAttemptContents()` just asked the model to resume from,
-              // even if a later branch resets the continuation.
-              transportContinuationPrefix.length > 0
-                ? transportContinuationPrefix
-                : undefined,
-              acceptQuietToolResultCompletion,
-              options?.onPreparedRequest,
-              promptTokensForClamp,
-              false,
-              onModelRequestDispatched,
+            const stream = yield* self.establishStreamWithRetryEvents(
+              (onRetryProgress) =>
+                self.makeApiCallAndProcessStream(
+                  model,
+                  withReplNotice(buildAttemptContents()),
+                  params,
+                  prompt_id,
+                  requestOverrides,
+                  requestRouteKey,
+                  turnGoalContext,
+                  // Captured by value, so the attempt records exactly the prefix
+                  // `buildAttemptContents()` just asked the model to resume from,
+                  // even if a later branch resets the continuation.
+                  transportContinuationPrefix.length > 0
+                    ? transportContinuationPrefix
+                    : undefined,
+                  acceptQuietToolResultCompletion,
+                  options?.onPreparedRequest,
+                  promptTokensForClamp,
+                  false,
+                  onModelRequestDispatched,
+                  rateLimitRetryCount > 0,
+                  onRetryProgress,
+                ),
             );
             streamEstablished = true;
 
@@ -4818,7 +4825,13 @@ export class LlmChat {
                 ...details,
               };
 
-              if (rateLimitRetryCount < maxRateLimitRetries) {
+              const retryPolicy = getStreamRateLimitRetryPolicy(error, {
+                maxRetries: maxRateLimitRetries,
+                initialDelayMs: retryInitialDelayMs,
+                maxDelayMs: retryMaxDelayMs,
+              });
+
+              if (rateLimitRetryCount < retryPolicy.maxRetries) {
                 // Discard any partial assistant turn from the failed attempt
                 // before scheduling the retry, so a stale partial does not leak
                 // into history or the JSONL transcript.
@@ -4826,18 +4839,18 @@ export class LlmChat {
                 rateLimitRetryCount++;
                 const delayMs = getRateLimitRetryDelayMs(rateLimitRetryCount, {
                   ...RATE_LIMIT_RETRY_OPTIONS,
-                  initialDelayMs: retryInitialDelayMs,
-                  maxDelayMs: retryMaxDelayMs,
+                  initialDelayMs: retryPolicy.initialDelayMs,
+                  maxDelayMs: retryPolicy.maxDelayMs,
                   error,
                 });
-                const message = parseAndFormatApiError(
-                  error instanceof Error ? error.message : String(error),
-                );
+                const statusCode =
+                  classification.statusCode ?? details.statusCode;
+                const message = formatRetryErrorSummary(error, statusCode);
                 debugLogger.warn('Rate limit retry scheduled', {
                   retryPath: 'stream',
                   retryDecision: 'retry',
                   attempt: rateLimitRetryCount,
-                  maxRetries: maxRateLimitRetries,
+                  maxRetries: retryPolicy.maxRetries,
                   retryDelayMs: delayMs,
                   ...diagnosticFields,
                 });
@@ -4851,9 +4864,11 @@ export class LlmChat {
                   retryInfo: {
                     message,
                     attempt: rateLimitRetryCount,
-                    maxRetries: maxRateLimitRetries,
+                    maxRetries: retryPolicy.maxRetries,
                     delayMs,
                     skipDelay: skip,
+                    ...(statusCode !== undefined ? { statusCode } : {}),
+                    phase: 'rate_limit',
                   },
                 };
                 await delayPromise;
@@ -4865,7 +4880,7 @@ export class LlmChat {
                 retryPath: 'stream',
                 retryDecision: 'exhausted',
                 attempts: rateLimitRetryCount,
-                maxRetries: maxRateLimitRetries,
+                maxRetries: retryPolicy.maxRetries,
                 ...diagnosticFields,
               });
             }
@@ -6294,6 +6309,55 @@ export class LlmChat {
   }
 
   /**
+   * Awaits stream establishment while forwarding inner HTTP retry waits as
+   * `StreamEventType.RETRY` events, so long backoff delays stay visible to
+   * the consumer before the stream exists.
+   */
+  private async *establishStreamWithRetryEvents(
+    start: (
+      onRetryProgress: (retryInfo: RetryInfo) => void,
+    ) => Promise<AsyncGenerator<GenerateContentResponse>>,
+  ): AsyncGenerator<StreamEvent, AsyncGenerator<GenerateContentResponse>> {
+    const pendingRetries: RetryInfo[] = [];
+    let wake: (() => void) | undefined;
+    let settled:
+      | { ok: true; stream: AsyncGenerator<GenerateContentResponse> }
+      | { ok: false; error: unknown }
+      | undefined;
+
+    start((retryInfo) => {
+      pendingRetries.push(retryInfo);
+      wake?.();
+    }).then(
+      (stream) => {
+        settled = { ok: true, stream };
+        wake?.();
+      },
+      (error: unknown) => {
+        settled = { ok: false, error };
+        wake?.();
+      },
+    );
+
+    for (;;) {
+      if (settled) {
+        if (!settled.ok) throw settled.error;
+        return settled.stream;
+      }
+      const retryInfo = pendingRetries.shift();
+      if (retryInfo) {
+        yield { type: StreamEventType.RETRY, retryInfo };
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        if (settled || pendingRetries.length > 0) resolve();
+      });
+      wake = undefined;
+    }
+  }
+
+  /**
    * Makes an API call with retry logic and returns the processed stream.
    *
    * When called without `overrides`, uses the session's primary content
@@ -6316,6 +6380,8 @@ export class LlmChat {
     promptTokensForClamp = 0,
     continuationInFlight = false,
     onModelRequestDispatched?: () => void,
+    singleAttempt = false,
+    onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     const generator =
       overrides?.contentGenerator ?? this.config.getContentGenerator();
@@ -6479,6 +6545,7 @@ export class LlmChat {
       extraRetryErrorCodes,
       persistentMode,
       signal: params.config?.abortSignal,
+      ...(singleAttempt ? { singleAttempt } : {}),
       ...(persistentMode
         ? {
             heartbeatFn: (info: HeartbeatInfo) => {
@@ -6489,6 +6556,22 @@ export class LlmChat {
           }
         : {}),
       onRetry: (info) => {
+        if (
+          onHttpRetryProgress &&
+          (info.delayMs >= 2000 || info.attempt >= 2)
+        ) {
+          onHttpRetryProgress({
+            message: formatRetryErrorSummary(info.error, info.errorStatus),
+            attempt: info.attempt,
+            maxRetries: singleAttempt ? 1 : DEFAULT_RETRY_OPTIONS.maxAttempts,
+            delayMs: info.delayMs,
+            skipDelay: info.skipDelay ?? (() => {}),
+            ...(info.errorStatus !== undefined
+              ? { statusCode: info.errorStatus }
+              : {}),
+            phase: 'http',
+          });
+        }
         logApiRetry(
           this.config,
           new ApiRetryEvent({
