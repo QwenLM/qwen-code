@@ -28,7 +28,10 @@ import {
   hookSource,
   sanitizeHookHealthForWire,
 } from '@qwen-code/serve/support/runtime/hook-wire-shape.js';
-import { SettingScope, type LoadedSettings } from '../config/settings.js';
+import {
+  SettingScope,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   indexHookPositions,
   readDisabledEntries,

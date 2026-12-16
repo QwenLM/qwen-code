@@ -17,18 +17,20 @@ export function PastedImageUploadStatus({ image }: { image: PromptImage }) {
           max={100}
           value={progress}
         />
-        <span>{progress}%</span>
+        <span className={styles.imageUploadStatusText}>{progress}%</span>
       </div>
     );
   }
 
   return (
     <span className={styles.imageUploadStatus} role="status">
-      {t(
-        upload.status === 'done'
-          ? 'composer.upload.done'
-          : 'composer.upload.error',
-      )}
+      <span className={styles.imageUploadStatusText}>
+        {t(
+          upload.status === 'done'
+            ? 'composer.upload.done'
+            : 'composer.upload.error',
+        )}
+      </span>
     </span>
   );
 }

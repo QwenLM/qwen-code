@@ -26,11 +26,13 @@ import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-li
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_EN } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
@@ -43,6 +45,7 @@ import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observab
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
+import { OAUTH_SESSION_MESSAGES_EN } from './components/oauth-session-messages.js';
 import {
   createContext,
   useContext,
@@ -207,21 +210,6 @@ const EN: Messages = {
   'remoteAccess.copied': 'Copied.',
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
-
-  'oauthSession.title': 'OAuth login sessions',
-  'oauthSession.description':
-    'Signed-in browser sessions issued through third-party OAuth.',
-  'oauthSession.signedInAs': 'Signed in as',
-  'oauthSession.viaBearer':
-    'This tab is authenticated with a bearer token. Active OAuth browser sessions are listed below.',
-  'oauthSession.currentDevice': 'Current session',
-  'oauthSession.signOut': 'Sign out',
-  'oauthSession.signOutOthers': 'Sign out other sessions',
-  'oauthSession.revoke': 'Revoke',
-  'oauthSession.noSessions': 'No active OAuth browser sessions.',
-  'oauthSession.actionFailed': 'Could not update OAuth sessions.',
-  'oauthSession.provider': 'Provider',
-  'oauthSession.expiresAt': 'Expires',
 
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
@@ -1477,6 +1465,10 @@ const EN: Messages = {
   'session.recovery.degraded_history':
     'Conversation history is incomplete. The interrupted task cannot be continued.',
   'session.recovery.continue': 'Continue execution',
+  'session.recovery.switchRetry': 'Switch model and retry',
+  'session.recovery.switchContinue': 'Switch model and continue',
+  'session.recovery.switchConfirm': (v) =>
+    `Switch to ${v?.model} for this session only? Actions may repeat.`,
   'session.recovery.confirmContinue': 'Confirm and continue',
   'session.recovery.continuing': 'Continuing…',
   'session.recovery.failed': 'Could not continue the conversation.',
@@ -3273,6 +3265,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',
+  'queue.dragToReorder': 'Drag to reorder',
+  'queue.reorderFailed': 'Failed to reorder queued messages',
   'queue.footer':
     'Press ↑ to edit the latest queued message · Esc to clear queue',
   'queue.imageCount': (v) => `(+${v?.count ?? 0} images)`,
@@ -3668,6 +3662,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'recap.title': 'Last turn recap',
   'recap.lastTurn': 'Latest turn started',
   'recap.dismiss': 'Dismiss recap',
+  'recap.regenerate': 'Regenerate recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
@@ -5933,12 +5928,15 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...SESSION_STACK_MESSAGES_EN,
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
+  ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...FONT_SCALE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
   ...SPREADSHEET_MESSAGES_EN,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
   ...WORKSPACE_PRS_S1_MESSAGES_EN,
   ...WORKSPACE_PRS_S2_MESSAGES_EN,

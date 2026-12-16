@@ -13,16 +13,19 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
+import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
@@ -153,20 +156,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'remoteAccess.apply': '應用來源',
   'remoteAccess.copied': '已複製。',
   'remoteAccess.copyFailed': '複製失敗，請顯示並選中內容後手動複製。',
-
-  'oauthSession.title': 'OAuth 登入會話',
-  'oauthSession.description': '透過第三方 OAuth 簽發的瀏覽器登入會話。',
-  'oauthSession.signedInAs': '目前登入身分',
-  'oauthSession.viaBearer':
-    '目前分頁透過 Bearer Token 認證，下方列出活躍的 OAuth 瀏覽器會話。',
-  'oauthSession.currentDevice': '目前會話',
-  'oauthSession.signOut': '登出',
-  'oauthSession.signOutOthers': '登出其他會話',
-  'oauthSession.revoke': '撤銷',
-  'oauthSession.noSessions': '目前沒有活躍的 OAuth 瀏覽器會話。',
-  'oauthSession.actionFailed': '無法更新 OAuth 會話。',
-  'oauthSession.provider': '身分提供者',
-  'oauthSession.expiresAt': '過期時間',
 
   'capacityChoice.persistenceUnconfirmed':
     '無法確認最後一輪被中斷內容是否已儲存。',
@@ -1349,6 +1338,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'session.recovery.interrupted_turn': '上次任務已中斷，部分工具結果未儲存。',
   'session.recovery.degraded_history': '會話歷史不完整，無法繼續中斷的任務。',
   'session.recovery.continue': '繼續執行',
+  'session.recovery.switchRetry': '換模型重試',
+  'session.recovery.switchContinue': '換模型繼續',
+  'session.recovery.switchConfirm': (v) =>
+    `僅本會話切換到 ${v?.model}？操作可能重複。`,
   'session.recovery.confirmContinue': '確認並繼續',
   'session.recovery.continuing': '正在繼續…',
   'session.recovery.failed': '無法繼續此會話。',
@@ -3204,6 +3197,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.sendNowTip':
     '立即傳送排隊的訊息。可能中斷目前的回覆或工具呼叫。可轉到背景的 shell 命令會繼續執行。',
   'queue.sendNowFailed': '立即傳送排隊訊息失敗',
+  'queue.dragToReorder': '拖曳調整順序',
+  'queue.reorderFailed': '調整排隊訊息順序失敗',
   'queue.footer': '按 ↑ 編輯最後一條排隊訊息 · Esc 清空佇列',
   'queue.imageCount': (v) => `（+${v?.count ?? 0} 張圖片）`,
   'queue.fileCount': (v) => `（+${v?.count ?? 0} 個檔案）`,
@@ -3566,6 +3561,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'recap.title': '上輪回顧',
   'recap.lastTurn': '最近一輪開始時間',
   'recap.dismiss': '關閉回顧',
+  'recap.regenerate': '重新產生回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
@@ -6702,7 +6698,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.description.general.enableAutoUpdate': '啟動時自動檢查並安裝更新。',
   'settings.label.general.showSessionRecap': '顯示會話回顧',
   'settings.description.general.showSessionRecap':
-    '離開終端一段時間後返回時，自動顯示一行“上次停在這裡”的回顧。預設關閉。也可以隨時使用 /recap 手動觸發。',
+    '離開一段時間後返回時，在輸入區上方自動顯示可展開的兩行“上次停在這裡”的回顧。預設關閉。也可以隨時使用 /recap 手動觸發。',
   'settings.label.general.sessionRecapAwayThresholdMinutes':
     '會話回顧離開閾值（分鐘）',
   'settings.description.general.sessionRecapAwayThresholdMinutes':
@@ -7399,9 +7395,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...FONT_SCALE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
+  ...OAUTH_SESSION_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,

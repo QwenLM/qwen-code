@@ -49,6 +49,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_mid_turn_message_mutation: [],
   session_mid_turn_message_query: [],
   session_mid_turn_send_now: [],
+  session_mid_turn_reorder: [],
   session_async_user_questions: [],
   session_cancel: [],
   session_events: [],
@@ -251,3 +252,21 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_search_stream: [],
   session_automatic_memory_opt_out: [],
 };
+
+/**
+ * Lossless transcript compaction for sessions whose history exceeds the
+ * daemon's indexing ceiling (`413 transcript_too_large`). Forward-declared here
+ * because the tag is not yet in the SDK `SERVE_CAPABILITY_REGISTRY` at this
+ * baseline; the exhaustive map above gains its `[]` entry when the backend
+ * registry lands. It gates an action, not a chat region, so no region flips.
+ */
+export const SESSION_TRANSCRIPT_COMPACT_FEATURE = 'session_transcript_compact';
+
+export function supportsSessionTranscriptCompact(
+  capabilities: { features?: readonly string[] } | undefined,
+): boolean {
+  return (
+    capabilities?.features?.includes(SESSION_TRANSCRIPT_COMPACT_FEATURE) ===
+    true
+  );
+}
