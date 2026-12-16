@@ -75,6 +75,14 @@ import {
 import { parseAndFormatApiError } from '../utils/errorParsing.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
 import {
+  ESTIMATE_CLAMP_OVERHEAD_PAD,
+  fitRestoredStartupContext,
+  getHardRescueFailureMessage,
+  reactiveRetryBudget,
+  shouldStopAfterHardRescue,
+  type WindowBudget,
+} from './llm-chat-window-budget.js';
+import {
   getRateLimitErrorDetails,
   getRateLimitRetryDelayMs,
   isRateLimitError,
@@ -564,38 +572,6 @@ function consolidateModelResponseParts(allModelParts: Part[]): Part[] {
   return consolidatedHistoryParts;
 }
 
-function shouldStopAfterHardRescue(
-  shouldForceFromHard: boolean,
-  hardLimit: number,
-  localPromptTokensAfterCompression: number,
-): boolean {
-  return shouldForceFromHard && localPromptTokensAfterCompression >= hardLimit;
-}
-
-function getHardRescueFailureMessage(
-  effectiveTokens: number,
-  hardLimit: number,
-  compressionInfo: ChatCompressionInfo,
-  localPromptTokensAfterCompression: number,
-): string {
-  const compressionStatus =
-    CompressionStatus[compressionInfo.compressionStatus] ??
-    String(compressionInfo.compressionStatus);
-  const tokenCount =
-    compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
-      ? Math.max(
-          compressionInfo.newTokenCount,
-          localPromptTokensAfterCompression,
-        )
-      : Math.max(effectiveTokens, localPromptTokensAfterCompression);
-  return (
-    `Context is too large to send safely after automatic compression. ` +
-    `Estimated prompt tokens: ${tokenCount}; hard limit: ${hardLimit}; ` +
-    `compression status: ${compressionStatus}. ` +
-    `Start a new session or reduce the resumed history before continuing.`
-  );
-}
-
 export enum StreamEventType {
   /** A regular content chunk from the API. */
   CHUNK = 'chunk',
@@ -931,22 +907,6 @@ function getToolArgumentStallRetryError(error: unknown) {
     ? { code: error.code }
     : undefined;
 }
-
-/**
- * Pad added when sizing the output clamp from an estimate-derived prompt
- * count. This includes a fresh session (`lastPromptTokenCount === 0`) and
- * counts propagated through compression or resume before provider usage is
- * available. A history-derived count can miss the system prompt, tool
- * definitions, and skill content — estimatePromptTokens documents this as
- * "typically ~15-20K of under-estimate" — so pad conservatively until
- * provider usage arrives. Counts derived from an API baseline may already
- * preserve some non-visible overhead; double-counting it is accepted because
- * the error direction is safe and provider usage self-corrects it. An
- * under-counted prompt is the one way `prompt + max_tokens` can overflow the
- * window (issue #5950). Sized to the documented worst case; costs nothing on
- * large windows (the output ceiling binds long before the pad matters).
- */
-const ESTIMATE_CLAMP_OVERHEAD_PAD = 20_000;
 
 /**
  * Cap on how many routes' token counts are retained while their route is
@@ -3689,45 +3649,22 @@ export class LlmChat {
       );
     const rebuildAfterCompaction = (
       startupContextWasMissing: boolean,
-      promptEstimate: number,
-      {
-        estimationPad = 0,
-        window = contextWindowForClamp,
-      }: { estimationPad?: number; window?: number } = {},
+      budget: WindowBudget,
     ) => {
       // The consumer can reinstall copies of the history at COMPRESSED.
       currentUserContent = this.history.at(-1);
-      const startupContextLength = startupContextWasMissing
-        ? getStartupContextLength(this.history)
-        : 0;
-      if (!startupContextLength) return buildRequestContents();
-
-      const restoredStartupTokens = Math.ceil(
-        estimateContentTokens(this.history.slice(0, startupContextLength)) *
-          CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
-      );
-      const promptWithStartup = Math.max(
-        0,
-        promptEstimate + restoredStartupTokens,
-      );
-      const promptForClamp = promptWithStartup + estimationPad;
-      // An estimation pad can exceed the window even when the request fits.
-      const promptForDeferral =
-        promptEstimate + estimationPad < window
-          ? promptForClamp
-          : promptWithStartup;
-      if (promptForDeferral >= window) {
-        // Defer startup context on the wire while keeping it in live history.
-        return buildRequestContents(startupContextLength);
+      const { startupContextLengthToSkip, maxOutputTokens } =
+        fitRestoredStartupContext(
+          this.history,
+          startupContextWasMissing,
+          params.config?.maxOutputTokens ?? outputCeiling,
+          budget,
+        );
+      if (maxOutputTokens !== undefined) {
+        this.lastRequestMaxOutputTokens = maxOutputTokens;
+        params = { ...params, config: { ...params.config, maxOutputTokens } };
       }
-      const maxOutputTokens = clampOutputTokensToWindow(
-        params.config?.maxOutputTokens ?? outputCeiling,
-        window,
-        promptForClamp,
-      );
-      this.lastRequestMaxOutputTokens = maxOutputTokens;
-      params = { ...params, config: { ...params.config, maxOutputTokens } };
-      return buildRequestContents();
+      return buildRequestContents(startupContextLengthToSkip);
     };
     const callerParams = params;
     try {
@@ -4523,11 +4460,11 @@ export class LlmChat {
             type: StreamEventType.COMPRESSED,
             info: compressionInfo,
           };
-          requestContents = rebuildAfterCompaction(
-            startupContextWasMissing,
-            promptTokensForClamp - estimationPad,
-            { estimationPad },
-          );
+          requestContents = rebuildAfterCompaction(startupContextWasMissing, {
+            promptEstimate: promptTokensForClamp - estimationPad,
+            window: contextWindowForClamp,
+            estimationPad,
+          });
         }
 
         let lastError: unknown = new Error('Request failed after all retries.');
@@ -5388,40 +5325,16 @@ export class LlmChat {
                       type: StreamEventType.COMPRESSED,
                       info: reactiveInfo,
                     };
-                    const compactedPromptEstimate =
-                      promptTokensForClamp -
-                      reactiveInfo.originalTokenCount +
-                      reactiveInfo.newTokenCount;
-                    const retryWindow =
-                      contextOverflow.limitKind === 'total'
-                        ? Math.min(
-                            contextWindowForClamp,
-                            contextOverflow.limitTokens ??
-                              contextWindowForClamp,
-                          )
-                        : contextWindowForClamp;
-                    if (repetitiveToolCalls.isRepetitiveToolCalls) {
-                      const maxOutputTokens = rr.recompressedRetryOutputTokens(
-                        outputCeiling,
-                        contextWindowForClamp,
-                        promptTokensForClamp,
-                        reactiveInfo,
-                      );
-                      self.lastRequestMaxOutputTokens = maxOutputTokens;
-                      params = {
-                        ...params,
-                        config: { ...params.config, maxOutputTokens },
-                      };
-                    }
                     requestContents = rebuildAfterCompaction(
                       startupContextWasMissing,
-                      repetitiveToolCalls.isRepetitiveToolCalls
-                        ? compactedPromptEstimate
-                        : Math.max(
-                            compactedPromptEstimate,
-                            reactiveInfo.newTokenCount,
-                          ),
-                      { window: retryWindow },
+                      reactiveRetryBudget(
+                        reactiveInfo,
+                        promptTokensForClamp,
+                        contextWindowForClamp,
+                        contextOverflow,
+                        repetitiveToolCalls.isRepetitiveToolCalls,
+                        outputCeiling,
+                      ),
                     );
                     // Drop the stale continuation before telling the UI to
                     // clear it: the consumer may cancel at the RETRY yield.
