@@ -981,4 +981,60 @@ describe('extractCommentExcerpt rendered semantics', () => {
       ),
     ).toBe('AD');
   });
+
+  it('preserves pre newlines, multiline inline HTML tags, foster-parented summaries, and headings', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary><pre>Line one\nLine two</pre></summary>Hidden',
+      ),
+    ).toBe('Line one');
+    expect(extractCommentExcerpt('<pre>Line one\nLine two</pre>')).toBe(
+      'Line one',
+    );
+    expect(
+      extractCommentExcerpt('<div><pre>Line one\nLine two</pre></div>'),
+    ).toBe('Line one');
+
+    expect(
+      extractCommentExcerpt('Start <span\nclass="x">hello</span> tail'),
+    ).toBe('Start hello tail');
+    expect(
+      extractCommentExcerpt('Start <a\nhref="https://x">link</a> tail'),
+    ).toBe('Start link tail');
+
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<table><summary>Logs</summary></table>\nHidden',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<table><tbody><summary>Logs</summary></tbody></table>\nHidden',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<table><colgroup><summary>Logs</summary></colgroup></table>\nHidden',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<table><tr><td><summary>Logs</summary></td></tr></table>\nHidden',
+      ),
+    ).toBeUndefined();
+
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary><h1>Title</h1>Body</summary>Hidden',
+      ),
+    ).toBe('Title');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n</details>\n' +
+          '<div>'.repeat(2000) +
+          '</span>'.repeat(2000) +
+          '\nVISIBLEMARK',
+      ),
+    ).toBe('VISIBLEMARK');
+  });
 });

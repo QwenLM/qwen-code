@@ -104,13 +104,25 @@ const BLOCK_HTML_TAG_TEST_RE = new RegExp(
   `^</?(?:${BLOCK_HTML_TAG_NAMES})\\b`,
   'i',
 );
-const BLOCK_HTML_TAG_SET = new Set(BLOCK_HTML_TAG_NAMES.split('|'));
+const BLOCK_HTML_TAG_SET = new Set(
+  BLOCK_HTML_TAG_NAMES.split('|').flatMap((name) =>
+    name === 'h[1-6]' ? ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] : [name],
+  ),
+);
 const HTML_TAG_SCAN_RE = /<\/?[a-zA-Z][^>]*>/g;
 const VOID_HTML_TAG_SET = new Set(
   'area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr'.split(
     '|',
   ),
 );
+const TABLE_FOSTER_CONTEXT_TAG_SET = new Set([
+  'table',
+  'tbody',
+  'thead',
+  'tfoot',
+  'tr',
+  'colgroup',
+]);
 const P_CLOSING_START_TAG_SET = new Set(
   'address|article|aside|blockquote|center|details|dialog|dir|div|dl|dt|dd|fieldset|figcaption|figure|footer|form|h1|h2|h3|h4|h5|h6|header|hgroup|hr|li|main|menu|nav|ol|p|pre|section|summary|table|ul'.split(
     '|',
@@ -270,7 +282,9 @@ function collectTopLevelSummaries(
         continue;
       }
       closeOpenHtmlElement(elementStack, 'p');
-      const directChild = elementStack.length === 0;
+      const directChild =
+        elementStack.length === 0 ||
+        elementStack.every((tag) => TABLE_FOSTER_CONTEXT_TAG_SET.has(tag));
       const closeRe = /<\/summary\s*>/gi;
       closeRe.lastIndex = end + 1;
       const close = closeRe.exec(depthMask);
@@ -1049,11 +1063,39 @@ function extractHtmlContinuationLine(raw: string): string | undefined {
   const masked = maskNonContent(visible, { htmlOnly: true, dropMasked: true });
   let out = '';
   let last = 0;
+  let preDepth = 0;
   const stack: string[] = [];
+  const stackPositions = new Map<string, number[]>();
+  const pushTag = (name: string): void => {
+    const positions = stackPositions.get(name);
+    if (positions) positions.push(stack.length);
+    else stackPositions.set(name, [stack.length]);
+    stack.push(name);
+  };
+  const popToTag = (name: string): boolean => {
+    const positions = stackPositions.get(name);
+    if (!positions || positions.length === 0) return false;
+    const target = positions[positions.length - 1]!;
+    while (stack.length > target) {
+      const removedIndex = stack.length - 1;
+      const removed = stack.pop()!;
+      const removedPositions = stackPositions.get(removed);
+      if (
+        removedPositions &&
+        removedPositions.length > 0 &&
+        removedPositions[removedPositions.length - 1] === removedIndex
+      ) {
+        removedPositions.pop();
+      }
+    }
+    return true;
+  };
+  const fold = (text: string): string =>
+    preDepth > 0 ? text : text.replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
   HTML_TAG_SCAN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = HTML_TAG_SCAN_RE.exec(masked)) !== null) {
-    out += masked.slice(last, match.index).replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
+    out += fold(masked.slice(last, match.index));
     const tag = match[0];
     const nameMatch = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/.exec(tag);
     if (nameMatch) {
@@ -1062,23 +1104,25 @@ function extractHtmlContinuationLine(raw: string): string | undefined {
       if (name === 'br') {
         out += '\n';
       } else if (isClosing) {
-        const index = stack.lastIndexOf(name);
-        if (index !== -1) {
-          stack.length = index;
-          if (BLOCK_HTML_TAG_SET.has(name)) out += '\n';
+        if (popToTag(name) && BLOCK_HTML_TAG_SET.has(name)) {
+          out += '\n';
         }
       } else {
         if (P_CLOSING_START_TAG_SET.has(name)) {
-          closeOpenHtmlElement(stack, 'p');
+          popToTag('p');
         }
-        if (name === 'li') closeOpenHtmlElement(stack, 'li');
-        if (!VOID_HTML_TAG_SET.has(name)) stack.push(name);
+        if (name === 'li') popToTag('li');
+        if (!VOID_HTML_TAG_SET.has(name)) pushTag(name);
         if (BLOCK_HTML_TAG_SET.has(name)) out += '\n';
+      }
+      if (name === 'pre') {
+        if (isClosing) preDepth = Math.max(0, preDepth - 1);
+        else preDepth += 1;
       }
     }
     last = match.index + tag.length;
   }
-  out += masked.slice(last).replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
+  out += fold(masked.slice(last));
   return finalizeCandidateLine(decodeHtmlEntities(out));
 }
 
@@ -1310,10 +1354,13 @@ function cleanHtmlToText(raw: string): string {
   let out = '';
   let last = 0;
   let summaryDepth = 0;
+  let preDepth = 0;
+  const fold = (text: string): string =>
+    preDepth > 0 ? text : text.replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
   HTML_TAG_SCAN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = HTML_TAG_SCAN_RE.exec(masked)) !== null) {
-    out += masked.slice(last, match.index).replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
+    out += fold(masked.slice(last, match.index));
     const tag = match[0];
     const nameMatch = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/.exec(tag);
     if (nameMatch) {
@@ -1336,10 +1383,14 @@ function cleanHtmlToText(raw: string): string {
           out += '\n';
         }
       }
+      if (name === 'pre') {
+        if (isCloser) preDepth = Math.max(0, preDepth - 1);
+        else preDepth += 1;
+      }
     }
     last = match.index + tag.length;
   }
-  out += masked.slice(last).replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
+  out += fold(masked.slice(last));
   return decodeHtmlEntities(out);
 }
 
@@ -1613,7 +1664,6 @@ function extractInlineTokensText(
         BR_TAG_RE.lastIndex = 0;
         if (
           lineBreak ||
-          visibleRaw.includes('\n') ||
           (blockBoundaries && BLOCK_HTML_TAG_TEST_RE.test(htmlRaw))
         ) {
           out += '\n';
