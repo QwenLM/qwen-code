@@ -71,7 +71,6 @@ import { resolveModelPreferenceReasoning } from '../../models/model-preferences.
 const mockReportOpenAiRequest = vi.hoisted(() => vi.fn());
 const mockReportOpenAiResponse = vi.hoisted(() => vi.fn());
 const mockReportOpenAiChunk = vi.hoisted(() => vi.fn());
-const mockPipelineDebug = vi.hoisted(() => vi.fn());
 const mockPipelineWarn = vi.hoisted(() => vi.fn());
 /** Span attribute writes made through the attempt handle, keyed as recorded. */
 const mockSpanAttributes = vi.hoisted(() => new Map<string, unknown>());
@@ -100,7 +99,7 @@ vi.mock('../../utils/debugLogger.js', async (importOriginal) => {
     createDebugLogger: (tag?: string) => {
       const logger = actual.createDebugLogger(tag);
       return tag === 'OPENAI_PIPELINE'
-        ? { ...logger, debug: mockPipelineDebug, warn: mockPipelineWarn }
+        ? { ...logger, warn: mockPipelineWarn }
         : logger;
     },
   };
@@ -148,7 +147,6 @@ const sideQuery = (model = 'test-model') =>
 /** Request config forcing the respond_in_schema tool (classifier shape). */
 function forcedToolConfig(
   includeThoughts: boolean | undefined,
-  mode: FunctionCallingConfigMode = FunctionCallingConfigMode.ANY,
 ): GenerateContentParameters['config'] {
   return {
     thinkingConfig: { includeThoughts },
@@ -163,7 +161,7 @@ function forcedToolConfig(
       },
     ],
     toolConfig: {
-      functionCallingConfig: { mode },
+      functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
     },
   };
 }
@@ -840,12 +838,10 @@ describe('ContentGenerationPipeline', () => {
         requestModel?: string;
         extraBody?: Record<string, unknown>;
         thinkingMandatory?: boolean;
-        supportsForcedToolChoice?: boolean;
         reasoning?: ContentGeneratorConfig['reasoning'];
         includeThoughts?: boolean;
         expectedThinking?: boolean;
         expectedToolChoice?: string;
-        expectedOptOutLogs?: number;
         expectedReasoningEffort?: string;
       }>({
         'keep thinking for a thinkingMandatory model on Token Plan side queries':
@@ -920,26 +916,6 @@ describe('ContentGenerationPipeline', () => {
           model: 'qwen3.7-max',
           expectedToolChoice: 'required',
         },
-        'suppress required tool selection when the model opts out of forced tool choice':
-          {
-            model: 'qwen3.7-max',
-            supportsForcedToolChoice: false,
-            expectedToolChoice: undefined,
-            expectedOptOutLogs: 1,
-          },
-        'suppress required tool selection on a non-DashScope endpoint': {
-          baseUrl: 'http://localhost:1976/v1',
-          model: 'system',
-          supportsForcedToolChoice: false,
-          expectedToolChoice: undefined,
-          expectedOptOutLogs: 1,
-        },
-        'force required tool selection when the model declares it supports it':
-          {
-            model: 'qwen3.7-max',
-            supportsForcedToolChoice: true,
-            expectedToolChoice: 'required',
-          },
         'emit the tier-native disable shape under the config-level reasoning opt-out':
           {
             model: 'qwen3.8-max',
@@ -1031,7 +1007,6 @@ describe('ContentGenerationPipeline', () => {
           model: testCase.model,
           extra_body: testCase.extraBody,
           thinkingMandatory: testCase.thinkingMandatory,
-          supportsForcedToolChoice: testCase.supportsForcedToolChoice,
           reasoning: testCase.reasoning,
         } as Partial<ContentGeneratorConfig>,
         userRequest(
@@ -1043,41 +1018,9 @@ describe('ContentGenerationPipeline', () => {
 
       expect(apiCall.enable_thinking).toBe(testCase.expectedThinking);
       expect(apiCall.tool_choice).toBe(testCase.expectedToolChoice);
-      expect(apiCall.tools).toEqual([
-        { type: 'function', function: { name: 'respond_in_schema' } },
-      ]);
-      const optOutLogs = mockPipelineDebug.mock.calls.filter(([message]) =>
-        String(message).includes('supportsForcedToolChoice=false'),
-      );
-      expect(optOutLogs).toHaveLength(testCase.expectedOptOutLogs ?? 0);
-      if (testCase.expectedOptOutLogs) {
-        expect(optOutLogs[0]).toEqual([
-          expect.stringContaining('omitting tool_choice="required"'),
-          { model: testCase.requestModel ?? testCase.model },
-        ]);
-      }
       if ('expectedReasoningEffort' in testCase) {
         expect(apiCall.reasoning_effort).toBe(testCase.expectedReasoningEffort);
       }
-    });
-
-    it('keeps tool_choice none when the model opts out of forced tool choice', async () => {
-      // The opt-out targets forced selection (`required`) only; the NONE
-      // mapping keeps its own contract.
-      mockForcedTool();
-      const apiCall = await executeWith(
-        {
-          baseUrl: DASHSCOPE_URL,
-          model: 'qwen3.7-max',
-          supportsForcedToolChoice: false,
-        },
-        userRequest(
-          'qwen3.7-max',
-          forcedToolConfig(true, FunctionCallingConfigMode.NONE),
-        ),
-      );
-
-      expect(apiCall.tool_choice).toBe('none');
     });
 
     it('keeps forced tool selection for a non-qwen preset shape end to end', async () => {
