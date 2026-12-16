@@ -7,8 +7,16 @@
 import { HistoryIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Card } from '../ui/card';
+import { ManualRecapDetails } from './ManualRecapDetails';
+import type { ManualRecap } from './manual-recap';
 
-export function RecapCard({ recap }: { recap: string }) {
+export function RecapCard({
+  recap,
+  data,
+}: {
+  recap: string;
+  data?: ManualRecap;
+}) {
   const { language, t } = useI18n();
 
   const text = recap.replaceAll('；', '；\n');
@@ -25,11 +33,8 @@ export function RecapCard({ recap }: { recap: string }) {
     .map((line) => line.trim().replace(/^[-*•]\s+/, ''))
     .filter(Boolean);
 
-  return (
-    <Card
-      className="mt-5 min-w-0 gap-2 rounded-[12px] bg-gray-50 p-3 text-secondary-foreground ring-0 dark:bg-muted dark:text-muted-foreground"
-      role="status"
-    >
+  const summary = (
+    <div role="status" className="flex flex-col gap-2">
       <div className="flex items-center gap-1 text-sm leading-[22px] font-medium">
         <HistoryIcon size={16} aria-hidden />
         {t('recap.title')}
@@ -48,6 +53,20 @@ export function RecapCard({ recap }: { recap: string }) {
           );
         })}
       </ul>
+    </div>
+  );
+  if (import.meta.env.MODE !== 'transcript' && data) {
+    return (
+      <ManualRecapDetails
+        recap={data}
+        preview={items.join(' ')}
+        summary={summary}
+      />
+    );
+  }
+  return (
+    <Card className="mt-5 min-w-0 gap-2 rounded-[12px] bg-gray-50 p-3 text-secondary-foreground ring-0 dark:bg-muted dark:text-muted-foreground">
+      {summary}
     </Card>
   );
 }

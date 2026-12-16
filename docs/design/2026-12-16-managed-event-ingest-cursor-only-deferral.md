@@ -2,7 +2,7 @@
 
 [English](2026-12-16-managed-event-ingest-cursor-only-deferral.md) | [简体中文](2026-12-16-managed-event-ingest-cursor-only-deferral.zh-CN.md)
 
-**Status:** Proposed
+**Status:** Implemented
 **Date:** 2026-12-16
 **Tracking:** Follow-up to `#20676` and to risk 1 ("Request rate") of [Managed Harness Event Ingest](2026-11-27-managed-harness-event-ingest.md)
 
@@ -89,32 +89,32 @@ Every other envelope counts as public, including any type added later. This foll
 Today, `tick()` skips the send when the batch is empty, no end marker is due and the heartbeat is not due. The new rule skips it when all four hold:
 
 - no envelope in the batch is public;
-- the batch has fewer than `MAX_EVENTS` (64) envelopes and `hasMore` is false;
+- the batch has fewer than `MAX_EVENTS` (64) envelopes;
 - no `recovery_blocked` marker is due;
 - less than `renewAfterMs` has passed since the last send.
 
 An empty batch has no public envelope, so it is one case of this rule, and the heartbeat path stays as it is. `wake()` runs the same tick, so a wake that finds only cursor-only envelopes also skips.
 
-Deferred envelopes stay ahead of the cursor. They go out in order with the next push, whatever triggers it: a public envelope, the heartbeat, a full batch or `hasMore`, an end marker, `flush()` or `park()`. When a push succeeds and `hasMore` is true, `tick()` schedules the next tick with `0` delay instead of `intervalMs` (250 ms), so a full cursor-only batch never leaves a waiting public event stranded behind a poll interval.
+Deferred envelopes stay ahead of the cursor. They go out in order with the next push, whatever triggers it: a public envelope, the heartbeat, a full batch, an end marker, `flush()` or `park()`. When a push succeeds, advances `cursor` or `deltaCursor`, and `hasMore` is true, `tick()` schedules the next tick with `0` delay instead of `intervalMs` (250 ms), so a full cursor-only batch never leaves a waiting public event stranded behind a poll interval (while a non-advancing `cursor_mismatch` cannot hot-loop at `0` ms).
 
 ### 3.3 Reuse built envelopes
 
 Building an envelope for an assistant, tool-result, or `umsg_` user message — or for `tool.intent` / `tool.receipt` progress — reads committed bodies through `session.managed.resources.read`. Once committed, `HttpManagedSessionResourceStore.read` fetches them from the control plane, which costs a pool borrow. A deferred batch is rebuilt on every 250 ms tick, so rebuilding it from scratch would repeat those reads.
 
 - **Cache.** The pump keeps the envelopes it has built in a map keyed by journal sequence. It drops entries at or below the acknowledged cursor, and clears the map on `cursor_mismatch` and in `finish()`.
-- **Invalidation.** `eventEnvelope(..., true)` for an assistant `message.committed` also reads two mutable inputs: `deltaBuffer()?.hasStreamedMessage(message.uuid)` (cleared by `HostedPromptDeltaBuffer.abandon()` on the 30 s backpressure timeout so `_meta.reconcileAssistantText` is attached) and `stores.supportsEphemeralTextDeltas?.()` (refreshed on `/writers:renew`). The cache tracks `(deltaBuffer()?.isAbandoned ?? false, stores.supportsEphemeralTextDeltas?.() === true)` and clears whenever either changes, so an abandoned or downgraded batch always rebuilds fresh envelopes.
+- **Invalidation.** `eventEnvelope(..., true)` for an assistant `message.committed` also reads two mutable inputs: `deltaBuffer()?.hasStreamedMessage(message.uuid)` (cleared by `HostedPromptDeltaBuffer.abandon()` on the 30 s backpressure timeout so `_meta.reconcileAssistantText` is attached) and `stores.supportsEphemeralTextDeltas?.()` (refreshed on `/writers:renew`). The cache tracks `(deltaBuffer(), deltaBuffer()?.isAbandoned ?? false, stores.supportsEphemeralTextDeltas?.() === true)` and clears whenever any of them changes, so an abandoned, cleared or downgraded batch always rebuilds fresh envelopes.
 - **Bound.** Because a full batch of `MAX_EVENTS` (64) sends immediately and `cursor_mismatch` clears the map, the map holds at most 64 entries. `managed_journal_event` envelopes still carry `data.record` (`ChatRecord`), which can exceed 64 KiB when chunked; pruning on acknowledgment and clearing in `finish()` limits how long they stay in memory.
 - **Same result.** Journal records do not change after commit, and the invalidation rule above covers the mutable inputs `eventEnvelope` reads, so the map returns the envelope today's code would send.
 
 ## 4. Design decisions and rationale
 
-| Decision                                              | Rationale                                                                                                                                                                                                                                                                                        |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Decide in the Harness, not in the control plane       | A push the control plane could ignore still costs the fence read, the Turn read, a wait for a connection and an HTTP round trip. Only the sender can avoid the request.                                                                                                                          |
-| Classify by envelope shape, not by journal kind       | The envelope already records what the projector will see. A list of journal kinds would duplicate that and could drift. Any shape not recognized counts as public.                                                                                                                               |
-| Bound deferral by the heartbeat                       | The control plane already treats an idle Turn this way: its 60 s lease is renewed every 20 s. A Turn whose only progress is cursor-only keeps the same lease margin (assuming the configured lease exceeds `DEFAULT_RENEW_AFTER_MS` of 20 s before the first receipt calibrates `renewAfterMs`). |
-| Keep the 250 ms poll                                  | Continuing deltas and tool updates have no wake of their own and depend on it. A longer poll would delay public events.                                                                                                                                                                          |
-| Send on a full batch or `hasMore` and drain at `0` ms | This bounds the envelope map at 64 entries and keeps a full cursor-only batch from delaying a later public event by more than one push round trip (without an extra 250 ms poll wait).                                                                                                           |
+| Decision                                           | Rationale                                                                                                                                                                                                                                                                                              |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Decide in the Harness, not in the control plane    | A push the control plane could ignore still costs the fence read, the Turn read, a wait for a connection and an HTTP round trip. Only the sender can avoid the request.                                                                                                                                |
+| Classify by envelope shape, not by journal kind    | The envelope already records what the projector will see. A list of journal kinds would duplicate that and could drift. Any shape not recognized counts as public.                                                                                                                                     |
+| Bound deferral by the heartbeat                    | The control plane already treats an idle Turn this way: its 60 s lease is renewed every 20 s. A Turn whose only progress is cursor-only keeps the same lease margin (assuming the configured lease exceeds `DEFAULT_RENEW_AFTER_MS` of 20 s before the first receipt calibrates `renewAfterMs`).       |
+| Keep the 250 ms poll                               | Continuing deltas and tool updates have no wake of their own and depend on it. A longer poll would delay public events.                                                                                                                                                                                |
+| Send on a full batch and drain `hasMore` at `0` ms | This bounds the envelope map at 64 entries and keeps a full cursor-only batch from delaying a later public event by more than one push round trip (without an extra 250 ms poll wait), while still coalescing a newly arrived public event that landed during a smaller cursor-only batch's body read. |
 
 ### Alternatives considered
 
@@ -143,7 +143,7 @@ In the measured Turn, about three pushes replace six:
 2. The continuing delta goes out on a poll.
 3. The settlement wake carries the final message together with the terminal.
 
-Each push removed saves three borrows and about 10 statements, including one `COMMIT`. Per Turn, that is about 9 borrows (from 18.48 to about 10), 30 statements and 3 commits. The A/B measured about 27 commits per Turn across the schema, so this removes about 11% of them.
+Each push removed saves three borrows and about 10 statements, including one `COMMIT`. Per Turn, that is about 9 borrows (from 18.48 to about 10), 30 statements and 3 commits. The [A/B](https://github.com/QwenLM/qwen-code/issues/20676#issuecomment-7756716283) measured about 27 commits per Turn across the schema, so this removes about 11% of them.
 
 A removed push holds the fence and lease reads (1.75 ms together) plus a write transaction that appends no public event, so it holds less than the measured mean of 11.38 ms. At 8–11 ms each, about 24–33 ms of hold per Turn is saved, 35–50% of ingest hold. The capacity model turns that into about 8–12% more capacity.
 

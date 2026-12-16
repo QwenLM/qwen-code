@@ -636,10 +636,18 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
     expect(health.issues).toEqual(summaryNoMetrics.issues);
     expect(health.daemon.qwenCodeVersion).toBe('0.30.0');
     expect(health.runtime.loadAdmission).toEqual(loadAdmission);
-    // Health envelope keeps only alerting mounts and omits healthy mounts.
+    // Health envelope keeps only alerting mounts and omits healthy mounts,
+    // while retaining the compact worst-mount headroom summary.
     expect(health.runtime.diskSpace).toEqual({
       ...diskSpace,
       mounts: [warningMount],
+      headroom: {
+        minFreeBytes: warningMount.freeBytes,
+        minFreeTotalBytes: warningMount.totalBytes,
+        minFreeRatio: warningMount.freeRatio,
+        minFreeInodeRatio: okMount.freeInodeRatio,
+        minFreeInodes: okMount.freeInodes,
+      },
     });
     expect(health.runtime.activity).toBeDefined();
     expect('capabilities' in health).toBe(false);
@@ -648,13 +656,30 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
     expect('security' in health).toBe(false);
     expect('metrics' in health.runtime).toBe(false);
 
+    const hostMemory = {
+      enabled: true,
+      level: 'ok' as const,
+      source: 'meminfo' as const,
+      scope: 'host' as const,
+      usedBytes: 40_000_000_000,
+      availableBytes: 24_000_000_000,
+      totalBytes: 64_000_000_000,
+      usedRatio: 0.625,
+      sampledAtMs: 5_000,
+      warnEnterRatio: 0.85,
+      critEnterRatio: 0.92,
+    };
     const healthyHealth = await buildDaemonStatusResponse('health', {
       ...sharedInputs,
       getLoadAdmissionSnapshot: () => ({
         ...loadAdmission,
         overloaded: false,
         reason: null,
+        // Rounded monitor wire values (see load-admission.ts) with realistic widths.
+        loadRatio: 0.288,
+        eventLoopLagP99Ms: 123.5,
       }),
+      getHostMemorySnapshot: () => hostMemory,
       getDiskSpaceSnapshot: () => ({
         enabled: true,
         level: 'ok' as const,
@@ -663,6 +688,14 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
       }),
     });
     expect(healthyHealth.runtime.diskSpace?.mounts).toEqual([]);
+    expect(healthyHealth.runtime.diskSpace?.headroom).toEqual({
+      minFreeBytes: okMount.freeBytes,
+      minFreeTotalBytes: okMount.totalBytes,
+      minFreeRatio: okMount.freeRatio,
+      minFreeInodeRatio: okMount.freeInodeRatio,
+      minFreeInodes: okMount.freeInodes,
+    });
+    expect(healthyHealth.runtime.hostMemory).toEqual(hostMemory);
     const healthBytes = Buffer.byteLength(
       JSON.stringify(healthyHealth),
       'utf8',
@@ -673,6 +706,27 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
     );
     expect(healthBytes).toBeLessThan(1_500);
     expect(healthBytes).toBeLessThan(summaryBytes / 5);
+
+    const criticalHostMemory = await buildDaemonStatusResponse('health', {
+      ...sharedInputs,
+      getHostMemorySnapshot: () => ({
+        ...hostMemory,
+        level: 'critical',
+        usedBytes: 60_000_000_000,
+        availableBytes: 4_000_000_000,
+        usedRatio: 0.9375,
+      }),
+    });
+    expect(criticalHostMemory.runtime.hostMemory?.level).toBe('critical');
+    expect(criticalHostMemory.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_host_memory_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
+    expect(criticalHostMemory.status).toBe('error');
 
     const secondWarningMount = {
       ...warningMount,

@@ -9,8 +9,11 @@ import {
   createLoadedSettingsAdapter,
   getRawModelProviders,
 } from './loadedSettingsAdapter.js';
-import { SettingScope, loadSettings } from './settings.js';
-import type { LoadedSettings } from './settings.js';
+import {
+  SettingScope,
+  loadSettings,
+} from '@qwen-code/settings/config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';

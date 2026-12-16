@@ -19,7 +19,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installManagedLocalRuntime } from './managed-local-download.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 
 describe('Managed server first-use download', () => {
   const version = '0.25.4-preview.1';

@@ -22,6 +22,7 @@ import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import { startFakeOpenAIServer, fakeToolCall } from '../fake-openai-server.js';
 import { pickE2eRenderer, resolveE2eCliCommand } from '../renderer-matrix.js';
 import { createUntil } from './wait.js';
+import { listFiles } from './list-files.js';
 import {
   InteractiveSession,
   sendAboutUntilRendered,
@@ -104,15 +105,8 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
       }>;
     };
   };
-  const files = (directory: string): string[] =>
-    existsSync(directory)
-      ? readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-          const file = join(directory, entry.name);
-          return entry.isDirectory() ? files(file) : [file];
-        })
-      : [];
   const journalFiles = () =>
-    files(runtimeDir).filter(
+    listFiles(runtimeDir).filter(
       (file) => file.endsWith('.jsonl') || file.endsWith('.telemetry.json'),
     );
   const journals = (): Journal[] =>

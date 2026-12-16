@@ -67,6 +67,10 @@ import {
   buildDiskSpaceIssue,
   type DiskSpaceSnapshot,
 } from './disk-space-monitor.js';
+import {
+  applyHostMemoryToIssues,
+  type HostMemorySnapshot,
+} from './host-memory-monitor.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -145,6 +149,8 @@ export interface DaemonStatusIssue {
     | 'daemon_runtime_failed'
     | 'daemon_log_degraded'
     | 'daemon_memory_pressure'
+    | 'daemon_host_memory_high'
+    | 'daemon_host_memory_critical'
     | 'daemon_disk_low'
     | 'daemon_disk_critical'
     | 'system_overloaded'
@@ -212,6 +218,7 @@ export interface BuildDaemonStatusOptions {
   metricsSince?: number;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
@@ -574,6 +581,7 @@ interface DaemonStatusRuntime {
    * gated by it.
    */
   loadAdmission?: LoadAdmissionSnapshot;
+  hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
   nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
@@ -1282,6 +1290,10 @@ export async function buildDaemonStatusResponse(
     issues.push(nativeScannerStatus.issue);
   }
   const runtimeCleanup = input.getCleanupSnapshot?.();
+  const hostMemorySnapshot = applyHostMemoryToIssues(
+    issues,
+    input.getHostMemorySnapshot,
+  );
   const diskSpaceSnapshot = input.getDiskSpaceSnapshot?.();
   const diskSpaceIssue = buildDiskSpaceIssue(diskSpaceSnapshot);
   if (diskSpaceIssue) {
@@ -1320,6 +1332,7 @@ export async function buildDaemonStatusResponse(
       activity,
       memoryPressure: runtimeMemory?.pressure,
       loadAdmission: loadAdmissionSnapshot,
+      hostMemory: hostMemorySnapshot,
       diskSpace: diskSpaceSnapshot,
     });
   }
@@ -1546,6 +1559,7 @@ export async function buildDaemonStatusResponse(
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),
+      ...(hostMemorySnapshot ? { hostMemory: hostMemorySnapshot } : {}),
       ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
       ...(nativeScannerStatus
         ? { nativeScanner: nativeScannerStatus.nativeScanner }
