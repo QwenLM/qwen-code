@@ -406,6 +406,87 @@ describe('App side-task archive', () => {
     },
   );
 
+  it('keeps the archive catalog when a refresh fails before loading any rows', async () => {
+    mockConnection.capabilities.features = [
+      'session_side_task',
+      'session_archive',
+    ];
+    const storageKey = 'qwen-code-web-shell-right-panel-state';
+    const activeTask = {
+      sessionId: 'active-side-session',
+      displayName: 'Active side task',
+      workspaceCwd: '/tmp/project',
+    };
+    const archivedTask = {
+      ...activeTask,
+      sessionId: 'archived-side-session',
+      displayName: 'Archived side task',
+    };
+    const activeTab = {
+      id: 'side-task:active',
+      kind: 'side_task',
+      title: activeTask.displayName,
+      sessionId: activeTask.sessionId,
+      parentSessionId: 'session-1',
+      workspaceCwd: activeTask.workspaceCwd,
+    };
+    const savedPanel = () =>
+      JSON.parse(window.localStorage.getItem(storageKey) ?? '{}')[
+        '/tmp/project\0session-1'
+      ];
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: activeTab.id,
+          tabs: [activeTab],
+        },
+      }),
+    );
+    const loadArchived = vi.fn(async () => ({ sessions: [archivedTask] }));
+    mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+      async (_cwd: string, options?: { archiveState?: string }) =>
+        options?.archiveState === 'archived'
+          ? loadArchived()
+          : { sessions: [activeTask] },
+    );
+
+    const { container } = renderApp();
+    await flush();
+    const previousItems = testState.latestArtifactPanelProps?.archivedSideTasks;
+    expect(previousItems).toEqual([
+      expect.objectContaining({ sessionId: archivedTask.sessionId }),
+    ]);
+    const previousPanel = savedPanel();
+    expect(previousPanel).toMatchObject({
+      activeTabId: activeTab.id,
+      tabs: [expect.objectContaining({ id: activeTab.id })],
+    });
+    expect(loadArchived).toHaveBeenCalledTimes(1);
+
+    loadArchived.mockRejectedValue(new Error('Archive first page unavailable'));
+    const togglePanel = () => {
+      const toggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Toggle right panel"]',
+      );
+      expect(toggle).not.toBeNull();
+      act(() => toggle!.click());
+    };
+    togglePanel();
+    await flush();
+    togglePanel();
+    await flush();
+
+    expect(loadArchived).toHaveBeenCalledTimes(3);
+    expect(testState.latestArtifactPanelProps).toMatchObject({
+      archivedSideTasks: previousItems,
+      sideTaskArchiveLoadFailed: true,
+      sideTaskArchiveRetrying: false,
+    });
+    expect(savedPanel()).toEqual(previousPanel);
+  });
+
   it('does not load the side-task archive for a closed panel with only a file tab', async () => {
     mockConnection.capabilities.features = [
       'session_side_task',
