@@ -3,13 +3,14 @@ import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
+  promptIdFor,
   replayCompleteEvent,
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
 
 for (const width of [1360, 390]) {
-  test(`PR suggestions preserve the draft at ${width}px`, async ({
+  test(`PR suggestions preserve the draft at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -82,5 +83,16 @@ for (const width of [1360, 390]) {
     expect(body).not.toContain('unsent draft');
     await expect(editor).toContainText('unsent draft');
     await expect(chips).toHaveCount(0);
+    const nextId = promptIdFor(
+      daemon.promptRequests()[0]!.body as Parameters<typeof promptIdFor>[0],
+    );
+    await daemon.sendEvent(
+      assistantTextEvent('Repair finished', { sessionId, id: 5 }),
+    );
+    await daemon.sendEvent(turnCompleteEvent(nextId, { sessionId, id: 6 }));
+    await expect(page.getByText('Repair finished').first()).toBeVisible();
+    await expect(editor).toContainText('unsent draft');
+    await expect(chips).toHaveCount(0);
+    expect(daemon.promptRequests()).toHaveLength(1);
   });
 }

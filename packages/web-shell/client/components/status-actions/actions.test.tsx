@@ -10,11 +10,9 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { prMessages } from './pr-messages';
+import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
-import {
-  ensurePrAttentionBaseline,
-  resetPrAttentionAckForTests,
-} from '../../utils/prAttention';
+import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
 import { useStatusTail } from './StatusTail';
@@ -258,6 +256,50 @@ it.each(WEB_SHELL_LANGUAGES)(
         render({ prOptions, summary: { ...summary, prs: [invalid] } });
         expect(chips()).toHaveLength(0);
       }
+      for (const stopped of [null, 'closed', 'merged'] as const) {
+        const record = {
+          pr: pr.number,
+          repo: 'test/repo',
+          host: 'github.com',
+          url: pr.url,
+          headRefName: 'feature',
+          headSha: activity.headSha,
+          pushes: 0,
+          maxPushes: 10,
+          session: 'other',
+          preparedAt: null,
+          lastCheck: null,
+          checkedRecently: false,
+          lastRound: null,
+          stopped,
+          ended: null,
+          needsHuman: [],
+          worktreeExists: true,
+          fix: null,
+          watch: {
+            every: 2,
+            reply: true,
+            instructions: '',
+            task: 'feedc0ffee12',
+          },
+        };
+        const lists = new Map([
+          ['', { available: true as const, root: '/repo', watches: [record] }],
+        ]);
+        const watch = {
+          loaded: true,
+          lists,
+          watchIndex: indexAutofixPrWatches(lists),
+          error: null,
+          reload: vi.fn(),
+          canStartInWorkspace: vi.fn(),
+          startInNewSession: vi.fn(),
+          startInSession: vi.fn(),
+          openWatch: vi.fn(),
+        };
+        render({ prOptions: { ...prOptions, watch }, summary });
+        expect.soft(chips(), `watch ${stopped ?? 'pending'}`).toHaveLength(0);
+      }
       render({ prOptions, summary });
       expect(chips()).toHaveLength(2);
       expect(chips()[0]!.textContent).toContain('#12');
@@ -277,7 +319,9 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(chips()[0]!.textContent).toBe(
         `PR #12: ${prMessages[language].labels.all}`,
       );
-      act(() => ensurePrAttentionBaseline(owner.sessionId, pr));
+      expect(submit.mock.calls.at(-1)?.[0]).toContain(
+        prMessages[language].read,
+      );
       const fresh = {
         observedAt,
         commentsObservedAt: observedAt,

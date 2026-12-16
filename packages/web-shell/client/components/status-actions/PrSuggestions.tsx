@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { WebShellLanguage } from '../../i18n-language';
@@ -16,6 +16,7 @@ import {
 } from '../../utils/autofixPrWatches';
 import {
   derivePrAttention,
+  ensurePrAttentionBaseline,
   getPrAttentionAckVersion,
   subscribePrAttentionAck,
 } from '../../utils/prAttention';
@@ -46,14 +47,19 @@ export function usePrSuggestions(
     getPrAttentionAckVersion,
     getPrAttentionAckVersion,
   );
-  if (
-    !options ||
-    !session ||
-    session.isArchived ||
-    session.hasActivePrompt ||
-    session.prsUnreadable
-  )
-    return;
+  const eligible =
+    !!options &&
+    !!session &&
+    !session.isArchived &&
+    !session.hasActivePrompt &&
+    !session.prsUnreadable;
+  useEffect(() => {
+    if (!eligible) return;
+    for (const pr of openableSessionPrs(session.prs ?? [])) {
+      if (pr.state === 'open') ensurePrAttentionBaseline(session.sessionId, pr);
+    }
+  }, [eligible, session?.sessionId, session?.prs]);
+  if (!eligible) return;
   const { language, watch, compact, submit, clear } = options;
   const text = prMessages[language];
   if (watch && !isAutofixWatchStateReady(watch, session.workspaceCwd)) return;
@@ -79,6 +85,12 @@ export function usePrSuggestions(
     const expires = observed + statusLifetime;
     if (!(observed <= now && now < expires)) continue;
     const entry = watch && findWatchForPr(watch.watchIndex, target.url);
+    if (
+      entry?.phase === 'merged' ||
+      entry?.phase === 'closed' ||
+      entry?.phase === 'idle'
+    )
+      continue;
     const attention = derivePrAttention(session.sessionId, pr);
     const kinds = prSuggestions(
       attention,

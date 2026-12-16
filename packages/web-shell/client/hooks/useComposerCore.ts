@@ -6510,10 +6510,10 @@ export function useComposerCore(
           : viewRef.current?.state.doc.toString();
       const draftAtSubmit = readDraft();
       const submissionIdentity = composerIdentityRef.current;
-      let recordedHistory = false;
-      const recordHistory = () => {
-        if (recordedHistory) return;
-        recordedHistory = true;
+      let committed = false;
+      const commit = () => {
+        if (committed) return;
+        committed = true;
         if (
           composerMountedRef.current &&
           composerIdentityRef.current.promptHistoryStorageKey ===
@@ -6526,23 +6526,15 @@ export function useComposerCore(
             text,
             submissionIdentity.promptHistoryFallbackStorageKey,
           );
-        }
-      };
-      const accepted = onSubmitRef.current(text, undefined, undefined, () => {
-        recordHistory();
-        if (
-          !composerMountedRef.current ||
-          composerIdentityRef.current.promptHistoryStorageKey !==
-            submissionIdentity.promptHistoryStorageKey
-        ) {
           return;
         }
         const currentDraft = readDraft();
         if (currentDraft !== undefined && currentDraft !== draftAtSubmit)
           return;
         commitAccepted();
-      });
-      if (accepted !== false) recordHistory();
+      };
+      const accepted = onSubmitRef.current(text, undefined, undefined, commit);
+      if (accepted !== false) commit();
       return true;
     },
     [isTouchComposer, submitGuardsBlock],

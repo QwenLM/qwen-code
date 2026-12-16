@@ -26413,14 +26413,19 @@ export function App({
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
   const { leadingTail, prDetails } = useStatusTail({
-    prOptions: {
-      language: selectedLanguage,
-      watch: autofixPrContextValue,
-      compact: compactShell,
-      submit: (prompt, commit) =>
-        editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
-      clear: clearFollowup,
-    },
+    prOptions:
+      sessionIsStandalone ||
+      hasQueuedPrompts ||
+      !canStartAutofixInWorkspace(activeWorkspaceCwd)
+        ? undefined
+        : {
+            language: selectedLanguage,
+            watch: autofixPrContextValue,
+            compact: compactShell,
+            submit: (prompt, commit) =>
+              editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+            clear: clearFollowup,
+          },
     leading: sessionAgentTail,
     blocked: tailDisabled || !connected || sessionHasActivePrompt,
     idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,

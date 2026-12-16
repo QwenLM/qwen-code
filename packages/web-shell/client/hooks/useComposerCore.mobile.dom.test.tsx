@@ -1888,6 +1888,36 @@ describe('touch editing-row keys', () => {
     expect(commitAccepted).not.toHaveBeenCalled();
   });
 
+  it('commits a synchronous chip without a host callback but waits for deferred admission', async () => {
+    mockTouchDevice();
+    let deferred: (() => void) | undefined;
+    const onSubmit: UseComposerCoreOptions['onSubmit'] = (
+      text,
+      _images,
+      _files,
+      commit,
+    ) => {
+      if (text === 'sync') return true;
+      deferred = commit;
+      return false;
+    };
+    await mount({ sessionId: 'chip-admission', onSubmit });
+    const commit = vi.fn();
+    act(() => {
+      latest!.selectFollowupChip('sync', commit);
+    });
+    expect(commit).toHaveBeenCalledOnce();
+    act(() => {
+      latest!.selectFollowupChip('deferred', commit);
+    });
+    expect(commit).toHaveBeenCalledOnce();
+    act(() => {
+      deferred?.();
+      deferred?.();
+    });
+    expect(commit).toHaveBeenCalledTimes(2);
+  });
+
   it('commits the chip on touch when the draft is untouched', async () => {
     mockTouchDevice();
     const onSubmit = vi.fn(
