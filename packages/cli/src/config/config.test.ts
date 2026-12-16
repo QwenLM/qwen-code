@@ -6478,6 +6478,31 @@ describe('loadCliConfig folderTrust', () => {
 
     expect(config.isTrustedFolder()).toBe(false);
   });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, true],
+  ] as const)(
+    'gates output-language.md on trust (trusted=%s, global=%s)',
+    async (isTrusted, hasGlobal) => {
+      const file = 'output-language.md';
+      const proj = path.join(new Storage(process.cwd()).getQwenDir(), file);
+      const globalFile = path.join(Storage.getGlobalQwenDir(), file);
+      vi.mocked(isWorkspaceTrusted).mockReturnValue({
+        isTrusted,
+        source: 'file',
+      });
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p) => p === proj || (hasGlobal && p === globalFile),
+      );
+      process.argv = ['node', 'script.js'];
+      const argv = await parseArguments();
+      const config = await loadCliConfig({}, argv, process.cwd(), []);
+      const expected = isTrusted ? proj : hasGlobal ? globalFile : undefined;
+      expect(config.getOutputLanguageFilePath()).toBe(expected);
+    },
+  );
 });
 
 describe('loadCliConfig allowPrivateNetworkHooks', () => {
