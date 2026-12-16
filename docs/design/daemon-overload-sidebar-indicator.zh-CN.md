@@ -129,7 +129,7 @@
 | `docs/design/daemon-overload-sidebar-indicator.md`                                     | 英文设计文档                                                 |
 | `docs/design/daemon-overload-sidebar-indicator.zh-CN.md`                               | 中文设计文档                                                 |
 | `packages/cli/src/serve/managed-local-web.ts`                                          | 导出共享 `parseManagedLocalJavaUrl` 供 monitor 创建前校验    |
-| `packages/cli/src/serve/routes/session.ts`                                             | 冷 `worktree-restore` 改磁盘前过载预检（warm 会话不受阻断）  |
+| `packages/cli/src/serve/routes/session/worktree-ownership-routes.ts`                   | 冷 `worktree-restore` 改磁盘前过载预检（warm 会话不受阻断）  |
 | `packages/cli/src/serve/routes/session-worktree-restore.test.ts`                       | 冷恢复过载 503 与 warm 负向对照测试                          |
 | `packages/cli/src/serve/server.ts`                                                     | 默认 bridge `loadAdmissionMonitor` 所有权与释放              |
 | `packages/cli/src/serve/server-default-bridge-wiring.test.ts`                          | 默认 bridge monitor 生命周期与前置校验测试                   |

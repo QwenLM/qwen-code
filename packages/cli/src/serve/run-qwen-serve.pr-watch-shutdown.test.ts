@@ -23,7 +23,7 @@ import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
-import * as settingsModule from '../config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 import * as coreRuntime from './core-runtime.js';
 import * as serverModule from './server.js';
 

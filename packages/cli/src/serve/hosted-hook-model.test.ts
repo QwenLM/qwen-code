@@ -22,7 +22,7 @@ import {
 } from './hosted-hook-model.js';
 
 const state = vi.hoisted(() => ({ config: undefined as unknown }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({ merged: {} }),
 }));
 vi.mock('../config/config.js', () => ({

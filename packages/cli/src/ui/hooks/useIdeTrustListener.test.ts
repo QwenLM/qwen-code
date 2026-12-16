@@ -15,9 +15,9 @@ import {
 } from '@qwen-code/qwen-code-core/ide/ide-client.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { useIdeTrustListener } from './useIdeTrustListener.js';
-import * as trustedFolders from '../../config/trustedFolders.js';
+import * as trustedFolders from '@qwen-code/settings/config/trustedFolders.js';
 import { useSettings } from '../contexts/SettingsContext.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 // Mock dependencies
 vi.mock(
@@ -52,7 +52,7 @@ vi.mock('@qwen-code/qwen-code-core/ide/ideContext.js', () => ({
   },
 }));
 
-vi.mock('../../config/trustedFolders.js');
+vi.mock('@qwen-code/settings/config/trustedFolders.js');
 vi.mock('../contexts/SettingsContext.js');
 
 describe('useIdeTrustListener', () => {

@@ -46,12 +46,16 @@ import {
 } from '../../session-catalog/session-catalog-hooks';
 import { useWorkspaceOverview } from '../sidebar/useWorkspaceOverview';
 import { summarizeSessions } from '../sidebar/workspaceOverviewModel';
-import { useWorkspaceRemoval } from './useWorkspaceRemoval';
+import {
+  resolveWorkspaceRemovalDisabledReason,
+  useWorkspaceRemoval,
+} from './useWorkspaceRemoval';
 import { useWorkspaceTrustGrant } from './use-workspace-trust-grant';
 import { WorkspaceRemovalDialog } from './WorkspaceRemovalDialog';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { DataTable, type DataTableColumnMeta } from '../ui/data-table';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { TooltipProvider } from '../ui/tooltip';
 import styles from './WorkspacesOverviewPanel.module.css';
 
@@ -290,6 +294,8 @@ export interface WorkspacesOverviewPanelProps {
   /** Opens the existing Add-workspace dialog; hidden when not registered. */
   onAddWorkspace?: () => void;
   onError?: (error: unknown, message: string) => void;
+  /** Non-fatal warnings about an action that did commit; falls back to `onError`. */
+  onWarning?: (message: string) => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
 }
 
@@ -303,6 +309,7 @@ export function WorkspacesOverviewPanel({
   onNewSession,
   onAddWorkspace,
   onError,
+  onWarning,
   initialFocusRef,
 }: WorkspacesOverviewPanelProps) {
   const { t } = useI18n();
@@ -348,6 +355,11 @@ export function WorkspacesOverviewPanel({
     },
     onError: reportError,
     errorMessage: t('sidebar.removeWorkspaceError'),
+    onWarning: (message) =>
+      onWarning ? onWarning(message) : reportError(new Error(message), message),
+    discoveryRecordWarningMessage: t(
+      'sidebar.removeWorkspaceDiscoveryRecordWarning',
+    ),
     blockForce: (candidate) =>
       Boolean(connection.sessionId) &&
       connection.workspaceCwd === candidate.cwd,
@@ -438,8 +450,15 @@ export function WorkspacesOverviewPanel({
         header: t('workspacesOverview.column.actions'),
         cell: ({ row }) => {
           const ws = row.original;
-          const canRemove =
-            removalEnabled && !ws.primary && ws.removable === true;
+          const removeDisabledReason = resolveWorkspaceRemovalDisabledReason(
+            ws,
+            removalEnabled,
+            {
+              primary: t('sidebar.removeWorkspacePrimaryDisabled'),
+              static: t('sidebar.removeWorkspaceStaticDisabled'),
+            },
+          );
+          const canRemove = removalEnabled && !removeDisabledReason;
           return (
             <span className={styles.actionsCell}>
               {!ws.trusted && trustGrantEnabled ? (
@@ -463,7 +482,7 @@ export function WorkspacesOverviewPanel({
                   {t('workspacesOverview.newTask')}
                 </Button>
               )}
-              {canRemove && (
+              {canRemove ? (
                 <Button
                   size="icon"
                   variant="ghost"
@@ -474,7 +493,31 @@ export function WorkspacesOverviewPanel({
                 >
                   <Trash2Icon />
                 </Button>
-              )}
+              ) : removeDisabledReason ? (
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <span className="inline-flex" title={removeDisabledReason}>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="pointer-events-none"
+                        aria-label={`${t('workspacesOverview.remove')}: ${removeDisabledReason}`}
+                        title={removeDisabledReason}
+                        disabled
+                      >
+                        <Trash2Icon />
+                      </Button>
+                    </span>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    side="top"
+                    align="end"
+                    className="w-auto max-w-xs text-xs"
+                  >
+                    {removeDisabledReason}
+                  </PopoverContent>
+                </Popover>
+              ) : null}
             </span>
           );
         },

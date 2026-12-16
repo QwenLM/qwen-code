@@ -278,7 +278,7 @@ vi.mock('@qwen-code/settings/utils/stderr-line.js', () => ({
   writeStderrLineSafe: mockWriteStderrLineSafe,
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
