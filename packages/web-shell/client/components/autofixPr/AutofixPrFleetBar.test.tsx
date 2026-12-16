@@ -37,6 +37,7 @@ function makeProps(
       all: 8,
       readyToMerge: 2,
       needsHuman: 1,
+      auditing: 0,
       active: 3,
       fixing: 1,
       queued: 1,
@@ -301,6 +302,7 @@ describe('AutofixPrFleetBar', () => {
         all: 8,
         readyToMerge: 2,
         needsHuman: 1,
+        auditing: 0,
         active: 3,
         fixing: 1,
         queued: 1,
@@ -478,5 +480,131 @@ describe('AutofixPrFleetBar', () => {
 
     act(() => bRoot.unmount());
     badgeRoot.remove();
+  });
+
+  it('renders Auditing filter bucket, active auditing counter, audit notice, and zh-CN localization', () => {
+    const onFilterChange = vi.fn();
+    const el = renderBar(
+      makeProps({
+        counts: {
+          all: 5,
+          readyToMerge: 1,
+          needsHuman: 1,
+          auditing: 2,
+          active: 3,
+          fixing: 0,
+          queued: 0,
+          watching: 1,
+          unwatched: 0,
+        },
+        activeFilter: 'auditing',
+        onFilterChange,
+        fleetSnapshot: {
+          paused: false,
+          running: 1,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          auditing: [
+            {
+              prKey: 'github.com/acme/widgets#1',
+              sessionId: 's1',
+              workspaceCwd: '/repo',
+              phase: 'open_ended',
+              openEndedCleanRounds: 1,
+              requiredCleanRounds: 2,
+              totalRounds: 1,
+              maxAuditRounds: 6,
+              adversarialPassed: false,
+              updatedAt: '2026-12-15T01:00:00Z',
+            },
+            {
+              prKey: 'github.com/acme/widgets#2',
+              sessionId: 's2',
+              workspaceCwd: '/repo',
+              phase: 'adversarial',
+              openEndedCleanRounds: 2,
+              requiredCleanRounds: 2,
+              totalRounds: 3,
+              maxAuditRounds: 6,
+              adversarialPassed: false,
+              updatedAt: '2026-12-15T01:01:00Z',
+            },
+          ],
+        },
+        notice: {
+          kind: 'audit_triggered',
+          status: 'started',
+          prKey: 'github.com/acme/widgets#1',
+        },
+      }),
+    );
+
+    const auditingFilter = el.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-filter-auditing"]',
+    )!;
+    expect(auditingFilter.getAttribute('aria-pressed')).toBe('true');
+    expect(auditingFilter.textContent).toContain('Auditing');
+    expect(auditingFilter.textContent).toContain('2');
+    act(() => auditingFilter.click());
+    expect(onFilterChange).toHaveBeenCalledWith('auditing');
+
+    expect(
+      el.querySelector('[data-testid="watch-fleet-auditing-count"]')
+        ?.textContent,
+    ).toBe('Auditing 2');
+    expect(
+      el.querySelector('[data-testid="watch-fleet-notice"]')?.textContent,
+    ).toContain('Post-fix audit started.');
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+
+    const zhEl = renderBar(
+      makeProps({
+        counts: {
+          all: 2,
+          readyToMerge: 0,
+          needsHuman: 0,
+          auditing: 1,
+          active: 1,
+          fixing: 0,
+          queued: 0,
+          watching: 0,
+          unwatched: 1,
+        },
+        fleetSnapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+          auditing: [
+            {
+              prKey: 'github.com/acme/widgets#1',
+              sessionId: 's1',
+              workspaceCwd: '/repo',
+              phase: 'open_ended',
+              openEndedCleanRounds: 0,
+              requiredCleanRounds: 2,
+              totalRounds: 0,
+              maxAuditRounds: 6,
+              adversarialPassed: false,
+              updatedAt: '2026-12-15T01:00:00Z',
+            },
+          ],
+        },
+      }),
+      'zh-CN',
+    );
+    expect(
+      zhEl.querySelector('[data-testid="watch-fleet-filter-auditing"]')
+        ?.textContent,
+    ).toContain('审计中');
+    expect(
+      zhEl.querySelector('[data-testid="watch-fleet-auditing-count"]')
+        ?.textContent,
+    ).toBe('审计中 1');
   });
 });

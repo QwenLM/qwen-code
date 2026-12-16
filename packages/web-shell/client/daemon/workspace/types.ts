@@ -796,6 +796,7 @@ export interface DaemonWorkspaceActions
   // Token-usage dashboard (read-only)
   loadUsageDashboard(opts?: {
     range?: DaemonUsageRange;
+    date?: string;
     heatmapDays?: number;
     refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;

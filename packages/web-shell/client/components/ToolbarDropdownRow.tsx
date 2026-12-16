@@ -219,7 +219,7 @@ export function ToolbarDropdownRow({
           ? undefined
           : buildModelRowTitle(item.label, activeHealth, language)
       }
-      aria-label={item.label}
+      aria-label={pickerContext ? item.label : undefined}
       aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}
       data-disabled={item.disabled ? '' : undefined}
