@@ -10,6 +10,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createGoalRuntime } from '../goals/goal-runtime.js';
 import { LITE_READ_BUF_SIZE } from '../utils/sessionStorageUtils.js';
 import {
   CATALOG_HEAD_WINDOW_BUF_SIZE,
@@ -216,6 +217,68 @@ describe('SessionService catalog transcript reads', () => {
     expect(await expectSingleOpen()).toMatchObject({
       prompt: 'Explain the changes',
     });
+  });
+
+  it('prefers the saved regular prompt when it falls after the first ten records', async () => {
+    const question = 'Explain the changes';
+    const turns = Array.from({ length: 5 }, (_, index) => [
+      mention(`@reviewer Question ${index + 1}`),
+      line('user', { subtype: 'agent_message' }),
+    ]);
+    fs.writeFileSync(
+      transcript,
+      [...turns.flat(), prompt(question)].join('\n'),
+    );
+    expect(
+      writeSessionTitleSidecar(
+        sessionTitleSidecarPath(path.dirname(transcript), SESSION_ID),
+        question,
+        'prompt',
+      ),
+    ).toBe(true);
+
+    expect((await service.listSessions()).items).toMatchObject([
+      { prompt: question },
+    ]);
+    expect(await service.readCatalogSessionItem(SESSION_ID)).toMatchObject({
+      prompt: question,
+    });
+    expect(await service.getSessionListItem(SESSION_ID)).toMatchObject({
+      prompt: question,
+    });
+    expect(await service.getSessionDisplayName(SESSION_ID)).toBe(question);
+    expect(await service.findSessionTitlesByPrefix('@reviewer')).toEqual([]);
+  });
+
+  it('keeps the Goal objective searchable when a mention supplies the preview', async () => {
+    const question = '@reviewer Check the logs';
+    const objective = 'Ship the requested change';
+    fs.writeFileSync(transcript, `${mention(question)}\n`);
+    const runtime = createGoalRuntime({
+      journal: {
+        getTranscriptCursor: () => ({ recordId: 'message' }),
+        recordGoalState: (uuid, systemPayload) => {
+          const record = line('system', {
+            uuid,
+            parentUuid: 'message',
+            subtype: 'goal_state',
+            systemPayload,
+          });
+          return fs.promises.appendFile(transcript, `${record}\n`);
+        },
+      },
+    });
+    try {
+      await runtime.dispatch({ action: 'create', objective });
+    } finally {
+      runtime.dispose();
+    }
+
+    const expected = { prompt: question, goalObjective: objective };
+    expect((await service.listSessions()).items).toMatchObject([expected]);
+    expect(await service.getSessionListItem(SESSION_ID)).toMatchObject(
+      expected,
+    );
   });
 
   it.each(['long first record', 'glued head records'])(

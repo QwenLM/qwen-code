@@ -2767,9 +2767,7 @@ export class SessionService {
     return '';
   }
 
-  private extractFirstPromptFromRecords(records: ChatRecord[]): string {
-    const prompt = this.extractFirstRegularPrompt(records);
-    if (prompt) return prompt;
+  private extractFirstUserMention(records: ChatRecord[]): string {
     for (const record of records) {
       if (record.type !== 'user' || record.subtype !== 'agent_mention') {
         continue;
@@ -3330,7 +3328,7 @@ export class SessionService {
     ) {
       return null;
     }
-    const prompt = this.extractFirstPromptFromRecords(records);
+    const prompt = this.extractFirstRegularPrompt(records);
     signal?.throwIfAborted();
     const titleInfo =
       catalog?.title ??
@@ -3349,7 +3347,7 @@ export class SessionService {
               ...(strictTitleSidecar ? { rethrowTransientError: true } : {}),
             })
           : readSessionTitleSidecar(sidecarPath);
-    const fallbackPrompt =
+    const regularPrompt =
       prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
     const titleFromSidecar =
       sidecar && sidecar.source !== 'prompt'
@@ -3360,7 +3358,7 @@ export class SessionService {
     const goalObjective = forCatalog
       ? undefined
       : this.resolveGoalObjective(
-          fallbackPrompt,
+          regularPrompt,
           fallbackTitle,
           filePath,
           records,
@@ -3372,7 +3370,7 @@ export class SessionService {
       cwd: firstRecord.cwd,
       startTime: firstRecord.timestamp,
       mtime,
-      prompt: fallbackPrompt,
+      prompt: regularPrompt || this.extractFirstUserMention(records),
       gitBranch: firstRecord.gitBranch,
       filePath,
       customTitle: fallbackTitle,
@@ -3830,12 +3828,12 @@ export class SessionService {
         undefined,
         { fd: handle.fd, size: stats.size },
       );
-      const prompt = this.extractFirstPromptFromRecords(records);
+      const prompt = this.extractFirstRegularPrompt(records);
       const sidecar =
         prompt && titleInfo.title
           ? undefined
           : this.readSessionTitleSidecarForSession(sessionId, archiveState);
-      const fallbackPrompt =
+      const regularPrompt =
         prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
       const fallbackTitle =
         titleInfo.title ||
@@ -3847,12 +3845,12 @@ export class SessionService {
         cwd: firstRecord.cwd,
         startTime: firstRecord.timestamp,
         mtime: stats.mtimeMs,
-        prompt: fallbackPrompt,
+        prompt: regularPrompt || this.extractFirstUserMention(records),
         gitBranch: firstRecord.gitBranch,
         filePath,
         customTitle: fallbackTitle,
         goalObjective: this.resolveGoalObjective(
-          fallbackPrompt,
+          regularPrompt,
           fallbackTitle,
           filePath,
           records,
@@ -6696,11 +6694,19 @@ export class SessionService {
     ) {
       return { status: 'not-member' };
     }
-    const name =
-      titleInfo.title ||
-      this.extractFirstPromptFromRecords(records) ||
-      undefined;
-    return name ? { status: 'name', name } : { status: 'no-name' };
+    const name = titleInfo.title || this.extractFirstRegularPrompt(records);
+    if (name) return { status: 'name', name };
+    const mention = this.extractFirstUserMention(records);
+    if (!mention) return { status: 'no-name' };
+
+    const sidecarPath = sessionTitleSidecarPath(
+      path.dirname(filePath),
+      path.basename(filePath, '.jsonl'),
+    );
+    // Keep the caller's existing fallback when a regular prompt is saved.
+    return readSessionTitleSidecar(sidecarPath)?.source === 'prompt'
+      ? { status: 'no-name' }
+      : { status: 'name', name: mention };
   }
 
   private async readSessionDisplayNameFromFile(
@@ -6832,14 +6838,14 @@ export class SessionService {
         continue;
       }
 
-      const prompt = this.extractFirstPromptFromRecords(records);
-
       matches.push({
         sessionId: firstRecord.sessionId,
         cwd: firstRecord.cwd,
         startTime: firstRecord.timestamp,
         mtime: file.mtime,
-        prompt,
+        prompt:
+          this.extractFirstRegularPrompt(records) ||
+          this.extractFirstUserMention(records),
         gitBranch: firstRecord.gitBranch,
         filePath,
         // messageCount intentionally omitted; see SessionListItem for

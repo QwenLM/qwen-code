@@ -1204,15 +1204,13 @@ fn scan_one_catalog_entry(
     }
 
     let HeadMetadata {
-        prompt_text,
+        mut prompt_text,
         prompt_input_annotations,
         parent_session_id,
         mut source_type,
         mut source_id,
         saw_session_source,
     } = head_meta;
-    // Only consider mentions after the bounded search for a regular prompt.
-    let prompt_text = prompt_text.or_else(|| first_human_mention(&records));
 
     let (tail_start_in_buf, tail_end_in_buf, first_seg_partial) = if fits {
         let off = size.saturating_sub(LITE_READ_BUF_SIZE);
@@ -1317,6 +1315,9 @@ fn scan_one_catalog_entry(
         } else {
             (None, None)
         };
+    if prompt_text.is_none() && sidecar_source.as_deref() != Some("prompt") {
+        prompt_text = first_human_mention(&records);
+    }
 
     CatalogEntry {
         name,
@@ -1902,6 +1903,40 @@ mod tests {
         let prompt = r#"{"type":"user","systemPayload":{"displayText":"Ordinary question"}}"#;
         fs::write(dir.join(name), format!("{head}\n{snapshot}\n{prompt}\n")).unwrap();
         assert_eq!(scan().prompt_text.as_deref(), Some("Ordinary question"));
+    }
+
+    #[test]
+    fn human_mention_does_not_override_saved_regular_prompt() {
+        let dir = TestDir::new("saved-prompt");
+        let name = "11111111-1111-4111-8111-111111111111.jsonl";
+        let sidecar_name = "11111111-1111-4111-8111-111111111111.title.json";
+        let mention = r#"{"sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","subtype":"agent_mention","systemPayload":{"displayText":"@reviewer Check this"}}"#;
+        let reply = r#"{"type":"user","subtype":"agent_message"}"#;
+        let prompt = r#"{"type":"user","systemPayload":{"displayText":"Ordinary question"}}"#;
+        let replies = format!("{reply}\n").repeat(9);
+        fs::write(dir.join(name), format!("{mention}\n{replies}{prompt}\n")).unwrap();
+        fs::write(
+            dir.join(sidecar_name),
+            r#"{"version":1,"displayName":"Ordinary question","source":"prompt"}"#,
+        )
+        .unwrap();
+
+        let entry = scan_one_catalog_entry(
+            &dir.0,
+            name.into(),
+            1.0,
+            &HashSet::from([sidecar_name.into()]),
+            &HashSet::new(),
+            &HashMap::new(),
+            &mut Vec::new(),
+        );
+        assert_eq!(entry.status, "ok");
+        assert_eq!(entry.prompt_text, None);
+        assert_eq!(
+            entry.sidecar_display_name.as_deref(),
+            Some("Ordinary question")
+        );
+        assert_eq!(entry.sidecar_source.as_deref(), Some("prompt"));
     }
 
     #[test]
