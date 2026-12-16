@@ -6543,7 +6543,7 @@ export function useComposerCore(
       };
       const accepted = onSubmitRef.current(text, undefined, undefined, commit);
       if (accepted !== false) commit();
-      return true;
+      return committed;
     },
     [isTouchComposer, submitGuardsBlock],
   );

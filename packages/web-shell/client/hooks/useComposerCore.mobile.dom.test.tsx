@@ -1908,11 +1908,11 @@ describe('touch editing-row keys', () => {
     await mount({ sessionId: 'chip-admission', onSubmit });
     const commit = vi.fn();
     act(() => {
-      latest!.selectFollowupChip('sync', commit);
+      expect(latest!.selectFollowupChip('sync', commit)).toBe(true);
     });
     expect(commit).toHaveBeenCalledOnce();
     act(() => {
-      latest!.selectFollowupChip('deferred', commit);
+      expect(latest!.selectFollowupChip('deferred', commit)).toBe(false);
     });
     expect(commit).toHaveBeenCalledOnce();
     act(() => {
