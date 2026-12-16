@@ -61,6 +61,8 @@ export function useBackgroundTasks(
   const owner = ownerRef.current;
   const onScheduledTasksRef = useRef(onScheduledTasks);
   onScheduledTasksRef.current = onScheduledTasks;
+  const onSnapshotReceivedRef = useRef(onSnapshotReceived);
+  onSnapshotReceivedRef.current = onSnapshotReceived;
   const [tasks, setTasks] = useState<DaemonSessionTaskWithWorkflowStatus[]>([]);
   const tasksOwnerRef = useRef({ owner, sessionId });
   const [pollingActive, setPollingActive] = useState(false);
@@ -131,7 +133,7 @@ export function useBackgroundTasks(
           )
             return;
           setTasks(snapshot.tasks);
-          onSnapshotReceived?.(Date.now());
+          onSnapshotReceivedRef.current?.(Date.now());
           if (snapshot.scheduledTasks !== undefined) {
             onScheduledTasksRef.current?.(snapshot.scheduledTasks);
             hasPendingSchedulesRef.current = snapshot.scheduledTasks.some(
@@ -196,7 +198,6 @@ export function useBackgroundTasks(
     availability,
     available,
     connected,
-    onSnapshotReceived,
     owner,
     pollingActive,
     scheduledTaskActivityKey,

@@ -137,7 +137,7 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'tasks.obs.cpuIdle': '靜默',
   'runningCommands.health.background': '背景',
   'runningCommands.health.output': (v) => `上次輸出 ${v?.['duration']} 前`,
-  'runningCommands.health.idle': 'CPU 閒置',
+  'runningCommands.health.idle': 'CPU 靜默',
   'tasks.obs.childProcesses': '子處理程序樹',
   'tasks.obs.childProcessesOf': (v) =>
     `子處理程序樹（顯示 ${v?.['shown'] ?? 0}/${v?.['total'] ?? 0}）`,

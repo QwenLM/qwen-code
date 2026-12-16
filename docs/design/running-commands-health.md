@@ -8,9 +8,9 @@ A foreground `sleep` can dominate the transcript while the build is only a shell
 
 ## Design
 
-- `App` places `RunningShellHealth` next to the existing composer task slot. Use the same session tasks as `ComposerTaskChips`, one line per running shell in snapshot order, with bounded scrolling for parallel work. Prefer the task description and show elapsed time from daemon `runtimeMs` plus local time since receipt, not client minus server wall clocks.
+- `App` places `RunningShellHealth` next to the existing composer task slot. Use the same session tasks as `ComposerTaskChips`, one line per running shell in snapshot order, with bounded scrolling for parallel work. Prefer the task description and show elapsed time from daemon `runtimeMs` plus local time since that `runtimeMs` value was accepted. Re-anchor only when `runtimeMs` changes, so conditional 304 snapshots that reuse the previous value do not reset the clock; never subtract client and server wall clocks.
 - `useBackgroundTasks` records receipt on accepted snapshots only. Hide the summary on disconnect, owner change, terminal or missing tasks, or after 10 seconds without refresh (three missed 3-second intervals, including intentional pauses). The shared UI clock makes no requests.
-- Reuse #20457: `ShellTaskDetail` shares only output age and cumulative CPU samples through an app-local channel. Match response session and task IDs, never descriptions, proximity or a foreground command. Use distinct process samples for CPU changes. Suppress stale evidence after 10 seconds. An empty log is not an output event. Without an open detail there may be no evidence; never infer a hang. Use the existing interactive task catalog for all five languages.
+- Reuse #20457: `ShellTaskDetail` shares only output age and cumulative CPU samples through an app-local channel. Match response session and task IDs, never descriptions, proximity or a foreground command. Use distinct process samples for CPU changes; an exact server probe-cache hit repeats both the probe and CPU, so it keeps the previous idle verdict instead of flipping. Suppress stale evidence after 10 seconds. An empty log is not an output event. Without an open detail there may be no evidence; never infer a hang. Use the existing interactive task catalog for all five languages.
 
 ## Acceptance and open questions
 

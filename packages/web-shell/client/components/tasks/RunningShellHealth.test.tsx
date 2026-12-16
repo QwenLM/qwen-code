@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -39,6 +45,7 @@ beforeEach(() => {
   host = document.createElement('div');
   root = createRoot(host);
   channel = createShellHealthChannel('a');
+  actions.getTaskRuntime.mockReset();
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -96,7 +103,7 @@ it('keeps unlinked parallel tasks independent even with identical descriptions a
     '500 ms',
   );
   render([build, { ...other, status: 'completed' }]);
-  expect(host.textContent).toBe('BackgroundBuild3m 14s');
+  expect(host.textContent).toBe('BackgroundBuild3m 15s');
   render([]);
   expect(host.childElementCount).toBe(0);
 });
@@ -105,6 +112,9 @@ it('requires distinct increasing server probes to show CPU idle, not missing dat
   render();
   publish({ outputBytes: 0, outputAgeMs: 90000 });
   expect(host.textContent).toBe('BackgroundBuild3m 14s');
+  publish({ cpuTimeMs: 0 });
+  publish({ cpuTimeMs: 0 });
+  expect(host.textContent).toContain('CPU time: 0 ms');
   const sample = { cpuTimeMs: 0, processSampledAt: 1000 };
   publish(sample);
   advance(3000);
@@ -112,10 +122,95 @@ it('requires distinct increasing server probes to show CPU idle, not missing dat
   expect(host.textContent).toContain('CPU time: 0 ms');
   publish({ ...sample, processSampledAt: 4000 });
   expect(host.textContent).toContain('CPU idle');
+  advance(1000);
+  publish({ ...sample, processSampledAt: 4000 });
+  expect(host.textContent).toContain('CPU idle');
   publish({ cpuTimeMs: 350, processSampledAt: 7000 });
   expect(host.textContent).toContain('CPU time: 350 ms');
   publish(null);
-  expect(host.textContent).toBe('BackgroundBuild3m 17s');
+  expect(host.textContent).toBe('BackgroundBuild3m 18s');
+});
+
+it('keeps elapsed monotonic across cached snapshots and re-anchors only when runtimeMs changes', () => {
+  render();
+  advance(4000);
+  render();
+  expect(host.textContent).toBe('BackgroundBuild3m 18s');
+  advance(2000);
+  expect(host.textContent).toBe('BackgroundBuild3m 20s');
+  render([{ ...build, runtimeMs: 201000 }]);
+  expect(host.textContent).toBe('BackgroundBuild3m 21s');
+  advance(1000);
+  expect(host.textContent).toBe('BackgroundBuild3m 22s');
+});
+
+it('does not report CPU idle across a stale gap or a decreasing probe', () => {
+  render();
+  publish({ cpuTimeMs: 0, processSampledAt: 1000 });
+  advance(5000);
+  render();
+  advance(5000);
+  render();
+  publish({ cpuTimeMs: 0, processSampledAt: 11000 });
+  expect(host.textContent).toContain('CPU time: 0 ms');
+  publish({ cpuTimeMs: 0, processSampledAt: 12000 });
+  expect(host.textContent).toContain('CPU idle');
+  publish({ cpuTimeMs: 0, processSampledAt: 11000 });
+  expect(host.textContent).toContain('CPU time: 0 ms');
+});
+
+it('drops samples from a terminal channel publish and from a non-running task detail', async () => {
+  actions.getTaskRuntime.mockResolvedValue({
+    v: 1,
+    sessionId: 'a',
+    taskId: 'build',
+    runtime: { cpuTimeMs: 321 },
+  });
+  render();
+  act(() =>
+    channel.publish({
+      v: 1,
+      sessionId: 'a',
+      taskId: 'build',
+      runtime: { cpuTimeMs: 60 },
+      task: { ...build, status: 'completed' },
+    }),
+  );
+  expect(host.textContent).not.toContain('CPU');
+  act(() =>
+    channel.publish({
+      v: 1,
+      sessionId: 'a',
+      taskId: 'build',
+      runtime: { cpuTimeMs: 61 },
+      task: { ...build, status: 'running' },
+    }),
+  );
+  expect(host.textContent).toContain('CPU time: 61 ms');
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <ShellHealthContext.Provider value={channel}>
+          <RunningShellHealth key="a" tasks={[build]} receivedAt={Date.now()} />
+          <ShellTaskDetail task={{ ...build, status: 'completed' }} />
+        </ShellHealthContext.Provider>
+      </I18nProvider>,
+    );
+  });
+  expect(actions.getTaskRuntime).toHaveBeenCalledWith('build');
+  expect(host.textContent).toContain('CPU time: 61 ms');
+  expect(host.textContent).not.toContain('321');
+});
+
+it('falls back to the task id and sanitizes and truncates the title', () => {
+  render([{ ...build, description: '  ', command: '', id: 'bg_fallback' }]);
+  expect(host.textContent).toBe('Backgroundbg_fallback3m 14s');
+  render([{ ...build, description: 'a\u0007b' }]);
+  expect(host.querySelector('bdi')?.textContent).toBe('a\\u0007b');
+  render([{ ...build, description: 'y'.repeat(200) }]);
+  const title = host.querySelector('bdi');
+  expect(title?.textContent).toBe('y'.repeat(160));
+  expect(title?.getAttribute('title')).toBe('y'.repeat(160));
 });
 
 it('expires detail independently, hides stale snapshots and clears same-id evidence on session switch', () => {
@@ -124,7 +219,7 @@ it('expires detail independently, hides stale snapshots and clears same-id evide
   advance(6000);
   render();
   advance(4000);
-  expect(host.textContent).toBe('BackgroundBuild3m 18s');
+  expect(host.textContent).toBe('BackgroundBuild3m 24s');
   publish({ cpuTimeMs: 60 });
   expect(host.textContent).toContain('60 ms');
   advance(6000);

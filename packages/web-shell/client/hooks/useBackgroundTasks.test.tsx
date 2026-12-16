@@ -111,6 +111,11 @@ function monitor(
 }
 
 const onSnapshotReceived = vi.fn();
+let snapshotCallback: (at: number) => void = onSnapshotReceived;
+const renderedSessions: Array<{
+  sessionId: string | undefined;
+  taskIds: string[];
+}> = [];
 
 function Harness() {
   latestTasks = useBackgroundTasks(
@@ -122,8 +127,12 @@ function Harness() {
     workflowsEnabled,
     scheduledTasksHandler,
     scheduledTaskActivityKey,
-    onSnapshotReceived,
+    snapshotCallback,
   );
+  renderedSessions.push({
+    sessionId,
+    taskIds: latestTasks.map((task) => task.id),
+  });
   return null;
 }
 
@@ -154,6 +163,8 @@ beforeEach(() => {
   scheduledTaskActivityKey = '';
   scheduledTasksHandler.mockReset();
   latestTasks = [];
+  snapshotCallback = onSnapshotReceived;
+  renderedSessions.length = 0;
   sdkMock.actions.getTasks.mockReset();
   sdkMock.actions.getWorkflowTasks.mockReset();
   sdkMock.ownerVersion = 0;
@@ -484,6 +495,22 @@ describe('useBackgroundTasks', () => {
     expect(sdkMock.actions.getTasks.mock.calls.length).toBeGreaterThan(0);
     // `monitor()` stamps startTime from the clock, so compare identity.
     expect(latestTasks.map((task) => task.id)).toEqual(['monitor-b']);
+    expect(
+      renderedSessions
+        .filter((rendered) => rendered.sessionId === 'session-b')
+        .every((rendered) => !rendered.taskIds.includes('monitor-a')),
+    ).toBe(true);
+  });
+
+  it('does not rearm polling when the snapshot receipt callback identity changes', async () => {
+    sdkMock.actions.getTasks.mockResolvedValue(
+      snapshot('session-a', [monitor('m1', 'running')]),
+    );
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    snapshotCallback = () => {};
+    await rerenderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
   });
 
   it('keeps same-session polling paused across an attachment change', async () => {

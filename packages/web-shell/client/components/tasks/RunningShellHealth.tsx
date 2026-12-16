@@ -1,4 +1,10 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type {
   DaemonSessionShellTaskStatus,
   DaemonSessionTaskRuntimeStatus,
@@ -59,20 +65,48 @@ export const ShellHealthContext = createContext<ReturnType<
 function ShellRow({
   task,
   now,
-  elapsed,
+  receivedAt,
 }: {
   task: DaemonSessionShellTaskStatus;
   now: number;
-  elapsed: number;
+  receivedAt: number;
 }) {
   const { t } = useI18n();
   const channel = useContext(ShellHealthContext);
   const [sample, setSample] = useState<Sample>();
+  const anchorRef = useRef({
+    taskId: task.id,
+    runtimeMs: task.runtimeMs,
+    at: receivedAt,
+  });
+  // Conditional tasks snapshots (304) reuse the previous runtimeMs, so only a
+  // changed runtimeMs re-anchors the local elapsed clock.
+  if (
+    anchorRef.current.taskId !== task.id ||
+    anchorRef.current.runtimeMs !== task.runtimeMs
+  ) {
+    anchorRef.current = {
+      taskId: task.id,
+      runtimeMs: task.runtimeMs,
+      at: receivedAt,
+    };
+  }
+  const elapsed = Math.max(0, now - anchorRef.current.at);
   useEffect(
     () =>
       channel?.subscribe(task.id, (next) => {
         setSample((prev) => {
           if (!next || !prev || next.at - prev.at >= FRESH_MS) return next;
+          if (
+            next.cpu !== undefined &&
+            next.cpu === prev.cpu &&
+            next.probe !== undefined &&
+            next.probe === prev.probe
+          ) {
+            // Exact server-side probe cache hit: keep the previous verdict
+            // instead of flipping between idle and active on the same sample.
+            return { ...next, idle: prev.idle };
+          }
           return {
             ...next,
             idle:
@@ -134,7 +168,7 @@ export function RunningShellHealth({
   return (
     <div className={styles.summary} data-testid="running-shell-health">
       {shells.map((task) => (
-        <ShellRow key={task.id} task={task} now={now} elapsed={elapsed} />
+        <ShellRow key={task.id} task={task} now={now} receivedAt={receivedAt} />
       ))}
     </div>
   );
