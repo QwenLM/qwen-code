@@ -1057,4 +1057,97 @@ describe('AutofixConcurrencyGate', () => {
       },
     ]);
   });
+
+  it('refreshes stale queued collision keys when fresh detection reshapes clusters', async () => {
+    gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
+    const d1 = deferred();
+    const d2 = deferred();
+    const d3 = deferred();
+    let started2 = false;
+    gate.setCollisionGroups([
+      {
+        groupKey: 'hotspot:k1',
+        prKeys: ['github.com/o/r#1', 'github.com/o/r#2'],
+        sharedFiles: ['src/A.ts'],
+        activePrKey: null,
+      },
+    ]);
+    const r1 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#1',
+        sessionId: 's1',
+        workspaceCwd: '/w1',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:k1',
+      },
+      async () => {
+        await d1.promise;
+      },
+    );
+    expect(r1.status).toBe('started');
+    const r2 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#2',
+        sessionId: 's2',
+        workspaceCwd: '/w2',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:k1',
+      },
+      async () => {
+        started2 = true;
+        await d2.promise;
+      },
+    );
+    expect(r2.status).toBe('queued');
+
+    // Fresh detection: #1 leaves the cluster; queued #2 and new #3 share src/B.ts.
+    gate.setCollisionGroups([
+      {
+        groupKey: 'hotspot:k2',
+        prKeys: ['github.com/o/r#2', 'github.com/o/r#3'],
+        sharedFiles: ['src/B.ts'],
+        activePrKey: null,
+      },
+    ]);
+    expect(gate.getSnapshot().queued[0]?.collisionGroupKey).toBe('hotspot:k2');
+
+    const r3 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#3',
+        sessionId: 's3',
+        workspaceCwd: '/w3',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:k2',
+      },
+      async () => {
+        await d3.promise;
+      },
+    );
+    expect(r3.status).toBe('started');
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#1',
+      'github.com/o/r#3',
+    ]);
+
+    // Releasing #1 must NOT start queued #2 while #3 holds hotspot:k2.
+    d1.resolve();
+    await r1.done;
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#3',
+    ]);
+    expect(gate.getSnapshot().queued.map((q) => q.prKey)).toEqual([
+      'github.com/o/r#2',
+    ]);
+    expect(started2).toBe(false);
+
+    // Finishing #3 releases hotspot:k2 so queued #2 starts and completes.
+    d3.resolve();
+    await r3.done;
+    await Promise.resolve();
+    expect(started2).toBe(true);
+    d2.resolve();
+    await r2.done;
+    expect(gate.getSnapshot().running).toEqual([]);
+    expect(gate.getSnapshot().queued).toEqual([]);
+  });
 });

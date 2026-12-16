@@ -212,9 +212,11 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
   /**
    * Replaces the latest detected hotspot collision group metadata surfaced in
    * `getSnapshot().collisionGroups` (with `activePrKey` resolved live from
-   * currently running leases). Busy-group checks also consult this membership,
-   * so callers must apply the latest detection result before enqueueing PRs
-   * whose collision-cluster key may have changed since an earlier tick.
+   * currently running leases), refreshes `collisionGroupKey` on queued entries
+   * that belong to a group in this latest detection, and lets busy-group checks
+   * consult this membership. Callers must apply the latest detection result
+   * before enqueueing PRs whose collision-cluster key may have changed since an
+   * earlier tick.
    */
   setCollisionGroups(
     groups: readonly AutofixFleetCollisionGroupSummary[],
@@ -241,6 +243,26 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
       });
     }
     this.configuredCollisionGroups = next;
+    const groupByPrKey = new Map<string, string>();
+    for (const group of next) {
+      for (const prKey of group.prKeys) {
+        if (!groupByPrKey.has(prKey)) groupByPrKey.set(prKey, group.groupKey);
+      }
+    }
+    for (const record of this.queuedByKey.values()) {
+      const latestGroupKey = groupByPrKey.get(record.entry.prKey);
+      if (
+        latestGroupKey === undefined ||
+        record.collisionGroupKey === latestGroupKey
+      ) {
+        continue;
+      }
+      record.collisionGroupKey = latestGroupKey;
+      record.entry = {
+        ...record.entry,
+        collisionGroupKey: latestGroupKey,
+      };
+    }
   }
 
   isPaused(): boolean {
