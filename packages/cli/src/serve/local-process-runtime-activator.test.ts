@@ -12,7 +12,10 @@ import {
   LocalProcessRuntimeActivator,
   managedWorkerEnvironment,
 } from './local-process-runtime-activator.js';
-import { ProcessRegistry } from '@qwen-code/acp-bridge';
+import {
+  ProcessRegistry,
+  ProcessTreeExitTimeoutError,
+} from '@qwen-code/acp-bridge';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
@@ -88,9 +91,9 @@ function scope(id = 'a') {
   };
 }
 
-// The registry still owns the child after the stub rejects. Tests can let
-// the worker exit later or leave it for the registry to stop at shutdown.
-function stubFailingTerminate() {
+// A timeout can precede registry release. A failed tree cleanup can also
+// be reported after the registry has already released the direct child.
+function stubFailingTerminate(failureAfterRelease?: Error) {
   let exitWorker!: () => Promise<void>;
   const originalReserve = ProcessRegistry.prototype.reserve;
   const reserveSpy = vi
@@ -111,7 +114,11 @@ function stubFailingTerminate() {
           return {
             ...tracked,
             terminate: async () => {
-              throw new Error(
+              if (failureAfterRelease) {
+                await exitWorker();
+                throw failureAfterRelease;
+              }
+              throw new ProcessTreeExitTimeoutError(
                 'ACP child did not exit with its owned process groups (surviving pgids=[stub])',
               );
             },
@@ -409,7 +416,35 @@ process.on('SIGTERM', () => process.exit(0));
     }
   });
 
-  it('recovers capacity after the registry releases a worker whose stop failed', async () => {
+  it('keeps the slot when registry release precedes a tree cleanup failure', async () => {
+    const failure = new Error('process-tree cleanup failed');
+    stubFailingTerminate(failure);
+    const { activator } = await setup(1);
+    const workspace = scope();
+    const use = activator.activate(workspace);
+    await use.endpoint;
+    try {
+      use.beginOperation()(false);
+      use.release('cancelled');
+      await expect(use.exited).rejects.toBe(failure);
+      await expect(
+        activator.activate(workspace).endpoint,
+      ).rejects.toMatchObject({
+        code: 'managed_runtime_unavailable',
+      });
+      await expect(
+        activator.activate(scope('b')).endpoint,
+      ).rejects.toMatchObject({
+        code: 'managed_runtime_capacity_exhausted',
+      });
+      await expect(activator.close()).rejects.toBe(failure);
+    } finally {
+      active.splice(active.indexOf(activator), 1);
+      await activator.close().catch(() => {});
+    }
+  });
+
+  it('recovers capacity after the registry releases a worker whose stop timed out', async () => {
     const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
     const workspace = scope();
@@ -471,7 +506,7 @@ process.on('SIGTERM', () => process.exit(0));
     }
   });
 
-  it('preserves the registry shutdown aggregate after an earlier cleanup failure', async () => {
+  it('preserves the registry shutdown aggregate over earlier and current failures', async () => {
     const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
     const workspace = scope();
@@ -484,6 +519,14 @@ process.on('SIGTERM', () => process.exit(0));
     // Let the fixture exit normally so a forced exit on Windows cannot
     // cause the real shutdown to throw before the stub returns its error.
     await exitWorker();
+    const next = activator.activate(scope('b'));
+    await next.endpoint;
+    const removalFailure = new Error('current removal failed');
+    vi.mocked(rm).mockRejectedValueOnce(removalFailure);
+    let nested: Promise<void> | undefined;
+    next.signal.addEventListener('abort', () => {
+      nested = activator.close();
+    });
     const realShutdown = ProcessRegistry.prototype.shutdown;
     const aggregate = new AggregateError(
       [new Error('surviving pgids=[stub]')],
@@ -498,7 +541,13 @@ process.on('SIGTERM', () => process.exit(0));
     onTestFinished(() => shutdownSpy.mockRestore());
     // close() is the assertion, so keep the activator out of afterEach.
     active.splice(active.indexOf(activator), 1);
-    await expect(activator.close()).rejects.toBe(aggregate);
+    const closing = activator.close();
+    await Promise.all([
+      expect(next.exited).rejects.toBe(removalFailure),
+      expect(closing).rejects.toBe(aggregate),
+      expect(nested).rejects.toBe(aggregate),
+    ]);
+    expect(shutdownSpy).toHaveBeenCalledOnce();
   });
 
   it.each(['resolve', 'reject'])(
@@ -528,6 +577,9 @@ process.on('SIGTERM', () => process.exit(0));
           removal.reject(failure);
           for (const caller of callers)
             await expect(caller).rejects.toBe(failure);
+          await expect(
+            activator.revokeWorkspace(workspace.runtime),
+          ).rejects.toBe(failure);
         } else {
           removal.resolve();
           await Promise.all(callers);
@@ -579,6 +631,32 @@ process.on('SIGTERM', () => process.exit(0));
     await activator.revokeWorkspace(workspace.runtime);
     await activator.close();
     expect(rm).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the first recorded failure when both stops began before close', async () => {
+    const { activator } = await setup(1);
+    const first = scope();
+    const second = scope('b');
+    await activator.activate(first).endpoint;
+    const earlier = new Error('earlier failure');
+    vi.mocked(rm).mockRejectedValueOnce(earlier);
+    const later = new Error('later failure');
+    try {
+      await expect(activator.revokeWorkspace(first.runtime)).rejects.toBe(
+        earlier,
+      );
+      await activator.activate(second).endpoint;
+      vi.mocked(rm).mockRejectedValueOnce(later);
+      const revoke = activator.revokeWorkspace(second.runtime);
+      const closing = activator.close();
+      await Promise.all([
+        expect(revoke).rejects.toBe(later),
+        expect(closing).rejects.toBe(earlier),
+      ]);
+    } finally {
+      active.splice(active.indexOf(activator), 1);
+      await activator.close().catch(() => {});
+    }
   });
 
   it.each(['pending', 'settled'])(

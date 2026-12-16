@@ -13,6 +13,7 @@ import {
   createDeferred,
   ProcessRegistry,
   ProcessExitError,
+  ProcessTreeExitTimeoutError,
   type TrackedChildProcess,
 } from '@qwen-code/acp-bridge';
 import {
@@ -120,7 +121,7 @@ export class LocalProcessRuntimeActivator {
     }
     if (!generation) {
       const limit = this.options.maxWorkers ?? 4;
-      // A failed stop still occupies its slot until the registry releases it.
+      // Unverified process trees still count. Directory removal uses no slot.
       const admitted = this.generations.size;
       let eviction: Promise<void> | undefined;
       if (admitted > limit)
@@ -308,7 +309,9 @@ export class LocalProcessRuntimeActivator {
           new ManagedRuntimeReleasedError('Managed Runtime Gateway stopped.'),
         ),
       );
-    const results = await Promise.allSettled([...stops, ...pending]);
+    const results = await Promise.allSettled(stops);
+    // Earlier stops contribute only through firstCleanupFailure, in failure order.
+    await Promise.allSettled(pending);
     // A surviving child takes precedence over any output cleanup error.
     await this.registry.shutdown();
     const failure = results.find((result) => result.status === 'rejected');
@@ -469,8 +472,9 @@ export class LocalProcessRuntimeActivator {
           await g.tracked.terminate();
         } catch (error) {
           if (!(error instanceof ProcessExitError)) {
-            // Termination can time out before the registry observes the exit.
-            void g.tracked.registryReleased.then(releaseSlot);
+            // A tree cleanup error can outlive registry ownership of the root.
+            if (error instanceof ProcessTreeExitTimeoutError)
+              void g.tracked.registryReleased.then(releaseSlot);
             throw error;
           }
           this.log(g, 'terminated');

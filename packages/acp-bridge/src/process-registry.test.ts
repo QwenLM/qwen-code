@@ -19,7 +19,11 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-import { ProcessRegistry, ProcessExitError } from './process-registry.js';
+import {
+  ProcessRegistry,
+  ProcessExitError,
+  ProcessTreeExitTimeoutError,
+} from './process-registry.js';
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const PS = '/bin/ps';
@@ -419,12 +423,33 @@ describe('ProcessRegistry', () => {
     const terminating = tracked.terminate().catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(10_000);
 
+    await expect(terminating).resolves.toBeInstanceOf(
+      ProcessTreeExitTimeoutError,
+    );
     await expect(terminating).resolves.toMatchObject({
       message: expect.stringContaining(
         'did not exit with its owned process groups within 10000ms',
       ),
     });
     expect(registry.activeProcessCount).toBe(1);
+  });
+
+  it('keeps a failed tree snapshot distinct from a timeout when the deadline expires', async () => {
+    vi.useFakeTimers();
+    setPlatform('linux');
+    setAsyncProcessTable('');
+    const tracked = new ProcessRegistry()
+      .reserve()
+      .attach(fakeChild(1234), { ownsProcessTree: true });
+    vi.spyOn(process, 'kill').mockReturnValue(true);
+    const terminating = tracked.terminate().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(terminating).resolves.toMatchObject({
+      message: expect.stringContaining('process-tree snapshot failed'),
+    });
+    await expect(terminating).resolves.not.toBeInstanceOf(
+      ProcessTreeExitTimeoutError,
+    );
   });
 
   it('does not expand ownership from a reused root pid after root exit', async () => {
@@ -884,8 +909,38 @@ describe('ProcessRegistry', () => {
     await expect(tracked.terminate()).rejects.toThrow(
       'process-tree cleanup failed',
     );
+    await tracked.registryReleased;
+    await expect(tracked.terminate()).rejects.not.toBeInstanceOf(
+      ProcessTreeExitTimeoutError,
+    );
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   });
+
+  it.each([true, false])(
+    'distinguishes a late Windows exit after taskkill succeeds or fails (success: %s)',
+    async (success) => {
+      vi.useFakeTimers();
+      setPlatform('win32');
+      const child = fakeChild(1234);
+      mockExecFile.mockImplementation((...args: unknown[]) => {
+        const callback = args[3] as StringExecCallback;
+        callback(success ? null : errno('EACCES'), '', '');
+        return new EventEmitter();
+      });
+      const tracked = new ProcessRegistry()
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      const terminating = tracked.terminate().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const failure = await terminating;
+      expect(failure).toMatchObject({
+        message: expect.stringContaining('did not exit within 10000ms'),
+      });
+      expect(failure instanceof ProcessTreeExitTimeoutError).toBe(success);
+      child.emit('exit', 0, null);
+      await tracked.registryReleased;
+    },
+  );
 
   it('uses synchronous Windows taskkill before the direct fallback', () => {
     setPlatform('win32');

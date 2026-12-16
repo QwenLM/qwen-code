@@ -32,6 +32,15 @@ const STRING_EXEC_OPTIONS: ExecFileOptionsWithStringEncoding = {
 /** A proven exit with a nonzero code or signal, not a failure to prove cleanup. */
 export class ProcessExitError extends Error {}
 
+/** Only the exit deadline elapsed. A later registry release can free capacity. */
+export class ProcessTreeExitTimeoutError extends Error {}
+
+function treeExitTimeout(message: string, cleanupError?: Error): Error {
+  return cleanupError
+    ? new Error(`${message}; ${cleanupError.message}`)
+    : new ProcessTreeExitTimeoutError(message);
+}
+
 export interface ProcessAttachmentOptions {
   /**
    * The caller owns the complete process tree rooted at this child. POSIX
@@ -438,12 +447,10 @@ class TrackedChild implements TrackedChildProcess {
       }
       if (now >= exitDeadline) {
         const groups = survivingGroups.join(',') || 'none';
-        const proof = this.cleanupProofError
-          ? `; ${this.cleanupProofError.message}`
-          : '';
-        throw new Error(
+        throw treeExitTimeout(
           `ACP child pid=${rootPid} did not exit with its owned process groups ` +
-            `within ${EXIT_DEADLINE_MS}ms (surviving pgids=${groups})${proof}`,
+            `within ${EXIT_DEADLINE_MS}ms (surviving pgids=${groups})`,
+          this.cleanupProofError,
         );
       }
       await delay(
@@ -472,9 +479,9 @@ class TrackedChild implements TrackedChildProcess {
     );
     const exitInfo = await waitForPromise(this.exited, remainingMs).catch(
       () => {
-        throw new Error(
-          `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms` +
-            (treeKillError ? `; ${treeKillError.message}` : ''),
+        throw treeExitTimeout(
+          `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms`,
+          treeKillError,
         );
       },
     );
