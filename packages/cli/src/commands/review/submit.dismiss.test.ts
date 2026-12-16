@@ -67,9 +67,11 @@ vi.mock('../../utils/version.js', () => ({
   getCliVersion: vi.fn().mockResolvedValue('0.30.0'),
 }));
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(() => ({

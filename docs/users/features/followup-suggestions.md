@@ -38,7 +38,7 @@ In Web Shell, set `ui.followupSuggestionCount` to `2` or `3` to show a clickable
 - Select **Show full text** to read past the two-line previews before sending. Select **Show previews** to return to the shorter view.
 - Select **You might also ask** to collapse or reopen the list. Select **Dismiss all** (×) to discard the whole list without sending anything.
 - Chips replace the inline ghost-text hint (and on touch devices, the single tappable fill chip) for that turn — a turn produces one face or the other, never both.
-- The follow-up list stays visible until you submit a prompt or switch sessions (unlike the single inline hint, typing does not hide the chips), and records the clicked follow-up in prompt history.
+- Typing does not hide the list. If you return to the session or reload the page in the same tab within 30 minutes of the list first appearing, Web Shell can restore a cached list without another model call. You must still be using the same server, credentials and workspace, and the list must still match the latest completed foreground reply. Used or dismissed lists do not return. Only prompts you send appear in prompt history.
 - Each chip is 2–80 characters with no word-count cap; slash (`/`) and shell (`!`) commands are never emitted as clickable chips so a single click cannot auto-execute a command.
 - `1` (the default) keeps the single inline suggestion (or single tappable fill chip on touch).
 
@@ -83,8 +83,8 @@ Because daemon-side generation happens for every client attached to the session,
 
 Suggestions are automatically dismissed when:
 
-- You start typing (single inline hint only; clickable chips remain visible until submitted or switching sessions)
-- A new model turn begins
+- You start typing (single inline hint only)
+- You submit a new prompt or a new foreground turn begins (background notifications do not dismiss the list)
 - The suggestion is accepted
 
 ## Fast Model

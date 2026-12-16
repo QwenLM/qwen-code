@@ -23,7 +23,7 @@ import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
 } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
 import {
