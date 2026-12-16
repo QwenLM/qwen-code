@@ -458,24 +458,31 @@ public final class WorkspaceRuntimeResolver {
         RuntimeScope scope = new RuntimeScope(tenantId, workspaceId,
                 Long.toString(workspaceGeneration), registered.mountRoot(),
                 capabilityDigest, "workspace");
-        requireExternalWorkspaceCurrent(scope, workspaceId);
+        requireExternalWorkspaceCurrent(scope, workspaceId, registered);
         return scope;
     }
 
-    /** 共享 external Workspace 没有 owning Session，只校验原注册和 scope 连续性。 */
+    /** Shared external Workspaces have no owning Session, so verify only the registration and scope continuity. */
     public void requireExternalWorkspaceCurrent(
             RuntimeScope scope, String storageId) {
-        boolean executable = externalExecutionConfigured && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
-                .equals(scope.getCapabilityDigest());
-        if (externalRegistrations == null
-                || !scope.getWorkspaceId().equals(storageId)
-                || !executable && !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
-                || !"workspace".equals(scope.getIsolationClass())) {
+        if (externalRegistrations == null) {
             throw WorkspaceExecutionStore.unavailable();
         }
         var registered = externalRegistrations.find(
                         scope.getTenantId(), storageId)
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
+        requireExternalWorkspaceCurrent(scope, storageId, registered);
+    }
+
+    private void requireExternalWorkspaceCurrent(RuntimeScope scope, String storageId,
+            ExternalStorageRegistry.RegisteredExternalStorage registered) {
+        boolean executable = externalExecutionConfigured && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                .equals(scope.getCapabilityDigest());
+        if (!scope.getWorkspaceId().equals(storageId)
+                || !executable && !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                || !"workspace".equals(scope.getIsolationClass())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         if (registered.ephemeral() && (!executable || !scope.getTenantId().equals(registered.ephemeralTenantId()))
                 || !storageId.equals(registered.tenantWorkspaceId())
                 || !"workspace".equals(externalIsolationClass(registered))

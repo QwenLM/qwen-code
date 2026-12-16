@@ -373,7 +373,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.deliverables.field.id': 'ID',
   'managed.deliverables.field.path': '路徑',
   'managed.deliverables.field.managedId': '託管 ID',
-  'managed.deliverables.field.turn': '輪次',
   'managed.deliverables.turnHistory': '輪次歷史',
   'managed.phase.created': '已建立',
   'managed.creationSkillsFromSettings':

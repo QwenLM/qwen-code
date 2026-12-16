@@ -240,7 +240,7 @@ public class ManagedDeliverableService {
         try {
             requireDownloadableSession(tenant, sessionId);
             String id = DeliverableValidation.validateDeliverableId(deliverableId);
-            DeliverableRecord record = store.findDeliverable(tenant.tenantId(),
+            DeliverableRecord record = store.findDeliverableMetadata(tenant.tenantId(),
                             sessionId, id)
                     .orElseThrow(ManagedDeliverableService::notFound);
             if ("removed".equals(record.status())) {
@@ -295,15 +295,17 @@ public class ManagedDeliverableService {
             long started = System.nanoTime();
             long timeoutNanos = readTimeout.toNanos();
             long revalidationNanos = readRevalidationInterval.toNanos();
-            long[] nextAccessCheck = {Long.MIN_VALUE};
+            boolean[] accessChecked = {false};
+            long[] lastAccessCheck = {0L};
             Runnable guard = () -> {
                 long now = System.nanoTime();
                 if (now - started > timeoutNanos) {
                     throw unavailable();
                 }
-                if (now >= nextAccessCheck[0]) {
+                if (!accessChecked[0] || now - lastAccessCheck[0] >= revalidationNanos) {
                     requireDownloadableSession(tenant, sessionId);
-                    nextAccessCheck[0] = now + revalidationNanos;
+                    lastAccessCheck[0] = now;
+                    accessChecked[0] = true;
                 }
             };
             try {
@@ -353,13 +355,23 @@ public class ManagedDeliverableService {
                         byte[] buffer = new byte[STREAM_BUFFER_BYTES];
                         int count = input.read(buffer);
                         guard.run();
+                        if (count > size) {
+                            throw unavailable();
+                        }
                         writeContentHeaders(response, record, etag, selection, size);
                         response.flushBuffer();
+                        OutputStream output = response.getOutputStream();
                         while (count != -1) {
-                            guard.run();
-                            response.getOutputStream().write(buffer, 0, count);
+                            if (sent + count > size) {
+                                throw new IOException(
+                                        "Deliverable stream exceeded expected " + size + " bytes");
+                            }
+                            output.write(buffer, 0, count);
                             sent += count;
                             count = input.read(buffer);
+                            if (count != -1) {
+                                guard.run();
+                            }
                         }
                         if (sent != size) {
                             throw new IOException(
@@ -397,8 +409,14 @@ public class ManagedDeliverableService {
                 ? null : request.promptId().trim();
         String explicitTurnId = DeliverableValidation.validateOptionalTurnId(
                 request.turnId());
+        if (request.deliverables() == null || request.deliverables().isEmpty()) {
+            throw badRequest("invalid_deliverable", "At least one deliverable item is required.");
+        }
         List<UpsertCommand> commands = new ArrayList<>(request.deliverables().size());
         for (InternalDeliverableItem item : request.deliverables()) {
+            if (item == null) {
+                throw badRequest("invalid_deliverable", "Deliverable item is required.");
+            }
             commands.add(DeliverableValidation.validateUpsert(
                     item.title(), item.kind(), item.storage(),
                     StringUtils.isBlank(item.source()) ? "tool" : item.source(),
@@ -432,7 +450,7 @@ public class ManagedDeliverableService {
                 expectedSha256);
         String mimeType = DeliverableValidation.validateOptionalMimeType(
                 rawMimeType);
-        DeliverableRecord existing = store.findDeliverable(tenantId, sessionId, id)
+        DeliverableRecord existing = store.findDeliverableMetadata(tenantId, sessionId, id)
                 .orElseThrow(ManagedDeliverableService::notFound);
         if ("removed".equals(existing.status())) {
             throw notFound();

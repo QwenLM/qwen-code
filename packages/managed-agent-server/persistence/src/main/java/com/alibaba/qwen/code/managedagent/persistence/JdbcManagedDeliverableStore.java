@@ -156,6 +156,13 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
     }
 
     @Override
+    public Optional<DeliverableRecord> findDeliverableMetadata(String tenantId,
+            String sessionId, String deliverableId) {
+        return findById(tenantId, sessionId, deliverableId)
+                .map(row -> row.withAttributions(List.of()));
+    }
+
+    @Override
     public DeliverablePage listDeliverables(String tenantId, String sessionId,
             List<String> turnIds, boolean includeRemoved,
             Long beforeUpdatedAt, String beforeDeliverableId, int limit) {
@@ -241,8 +248,8 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                         turnId, "removed", nextRevision, source, null, null,
                         null, now);
             }
-            DeliverableRecord record = loadSingle(tenantId, sessionId,
-                    deliverableId);
+            DeliverableRecord record = withLoadedAttributions(tenantId, sessionId,
+                    existing.withRemoved(nextRevision, nextTurnId, source, now));
             String sourceKey = "deliverable:" + deliverableId + ":rev:"
                     + nextRevision + ":removed";
             events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
@@ -317,8 +324,9 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                         existing.source(), existing.toolName(),
                         existing.toolCallId(), existing.hookEventName(), now);
             }
-            DeliverableRecord record = loadSingle(tenantId, sessionId,
-                    deliverableId);
+            DeliverableRecord record = withLoadedAttributions(tenantId, sessionId,
+                    existing.withAttachedContent(command.objectKey(), command.sha256(),
+                            command.sizeBytes(), nextMimeType, nextRevision, now));
             String sourceKey = "deliverable:" + deliverableId + ":rev:"
                     + nextRevision + ":content:" + command.sha256();
             events.appendPublicEventIfAbsent(tenantId, sessionId,
@@ -438,8 +446,16 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                         command.toolName(), command.toolCallId(),
                         command.hookEventName(), now);
             }
-            DeliverableRecord restored = loadSingle(tenantId, sessionId,
-                    existing.deliverableId());
+            Map<String, Object> storedMetadata = metadataJson == null
+                    ? null : new LinkedHashMap<>(command.metadata());
+            DeliverableRecord restored = withLoadedAttributions(tenantId, sessionId,
+                    existing.withRestored(command.kind(), command.storage(),
+                            command.source(), command.contentStatus(), command.title(),
+                            command.description(), command.workspacePath(),
+                            command.managedId(), command.url(), command.mimeType(),
+                            command.sizeBytes(), storedMetadata, nextRevision, turnId,
+                            command.toolName(), command.toolCallId(),
+                            command.hookEventName(), now));
             String sourceKey = "deliverable:" + restored.deliverableId()
                     + ":rev:" + nextRevision + ":created";
             events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
@@ -479,9 +495,9 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                         sessionId, existing);
                 return new UpsertResult(unchanged, null, null);
             }
-            boolean alreadyAttributed = hasTurnAttribution(tenantId, sessionId,
-                    existing.deliverableId(), turnId);
-            if (alreadyAttributed && Objects.equals(existing.latestTurnId(), turnId)) {
+            Optional<String> existingAction = findTurnAttributionAction(tenantId,
+                    sessionId, existing.deliverableId(), turnId);
+            if (existingAction.isPresent() && Objects.equals(existing.latestTurnId(), turnId)) {
                 DeliverableRecord unchanged = withLoadedAttributions(tenantId,
                         sessionId, existing);
                 return new UpsertResult(unchanged, null, null);
@@ -496,12 +512,11 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             if (updated == 0) {
                 throw new OptimisticConflictException();
             }
-            upsertTurnAttribution(tenantId, sessionId, existing.deliverableId(),
-                    turnId, "referenced", existing.revision(), command.source(),
-                    command.toolName(), command.toolCallId(),
-                    command.hookEventName(), now);
-            DeliverableRecord referenced = loadSingle(tenantId, sessionId,
-                    existing.deliverableId());
+            upsertTurnAttributionWithExisting(tenantId, sessionId, existing.deliverableId(),
+                    turnId, existingAction, "referenced", existing.revision(), command.source(),
+                    command.toolName(), command.toolCallId(), command.hookEventName(), now);
+            DeliverableRecord referenced = withLoadedAttributions(tenantId, sessionId,
+                    existing.withReferenced(turnId, now));
             String sourceKey = "deliverable:" + referenced.deliverableId()
                     + ":rev:" + existing.revision() + ":ref:" + turnId;
             events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
@@ -545,8 +560,14 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                     command.toolName(), command.toolCallId(),
                     command.hookEventName(), now);
         }
-        DeliverableRecord changed = loadSingle(tenantId, sessionId,
-                existing.deliverableId());
+        Map<String, Object> storedMetadata = metadataJson == null
+                ? null : new LinkedHashMap<>(nextMetadata);
+        DeliverableRecord changed = withLoadedAttributions(tenantId, sessionId,
+                existing.withUpdated(nextKind, command.source(), nextContentStatus,
+                        nextTitle, nextDescription, nextMimeType, nextSizeBytes,
+                        nextSha256, nextObjectKey, storedMetadata, nextRevision,
+                        nextTurnId, nextToolName, nextToolCallId, nextHookEventName,
+                        now));
         String sourceKey = "deliverable:" + changed.deliverableId()
                 + ":rev:" + nextRevision + ":updated";
         String obsoleteObjectKey = clearingObject ? existing.objectKey() : null;
@@ -560,19 +581,23 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             String deliverableId, String turnId, String incomingAction,
             long revision, String source, String toolName, String toolCallId,
             String hookEventName, long occurredAt) {
-        List<String> existingActions = jdbc.queryForList(
-                "SELECT action FROM ma_session_deliverable_turn"
-                        + " WHERE tenant_id = ? AND session_id = ?"
-                        + " AND deliverable_id = ? AND turn_id = ?",
-                String.class, tenantId, sessionId, deliverableId, turnId);
-        if (existingActions.isEmpty()) {
+        upsertTurnAttributionWithExisting(tenantId, sessionId, deliverableId, turnId,
+                findTurnAttributionAction(tenantId, sessionId, deliverableId, turnId),
+                incomingAction, revision, source, toolName, toolCallId, hookEventName,
+                occurredAt);
+    }
+
+    private void upsertTurnAttributionWithExisting(String tenantId, String sessionId,
+            String deliverableId, String turnId, Optional<String> existingAction,
+            String incomingAction, long revision, String source, String toolName,
+            String toolCallId, String hookEventName, long occurredAt) {
+        if (existingAction.isEmpty()) {
             insertTurnAttribution(tenantId, sessionId, deliverableId, turnId,
                     incomingAction, revision, source, toolName, toolCallId,
                     hookEventName, occurredAt);
             return;
         }
-        String mergedAction = mergeTurnAction(existingActions.getFirst(),
-                incomingAction);
+        String mergedAction = mergeTurnAction(existingAction.get(), incomingAction);
         jdbc.update(
                 "UPDATE ma_session_deliverable_turn SET action = ?, revision = ?,"
                         + " source = ?, tool_name = COALESCE(?, tool_name),"
@@ -584,6 +609,16 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                 mergedAction, revision, source, toolName, toolCallId,
                 hookEventName, occurredAt, tenantId, sessionId, deliverableId,
                 turnId);
+    }
+
+    private Optional<String> findTurnAttributionAction(String tenantId, String sessionId,
+            String deliverableId, String turnId) {
+        List<String> rows = jdbc.queryForList(
+                "SELECT action FROM ma_session_deliverable_turn"
+                        + " WHERE tenant_id = ? AND session_id = ?"
+                        + " AND deliverable_id = ? AND turn_id = ?",
+                String.class, tenantId, sessionId, deliverableId, turnId);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
 
     private static String mergeTurnAction(String existing, String incoming) {
@@ -658,16 +693,6 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         return incoming;
     }
 
-    private boolean hasTurnAttribution(String tenantId, String sessionId,
-            String deliverableId, String turnId) {
-        Integer count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM ma_session_deliverable_turn"
-                        + " WHERE tenant_id = ? AND session_id = ?"
-                        + " AND deliverable_id = ? AND turn_id = ?",
-                Integer.class, tenantId, sessionId, deliverableId, turnId);
-        return count != null && count > 0;
-    }
-
     private void lockLiveSession(String tenantId, String sessionId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT status, deleted_at, retired_at FROM ma_session"
@@ -730,13 +755,6 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                 tenantId, sessionId, List.of(row.deliverableId()));
         return row.withAttributions(
                 attributions.getOrDefault(row.deliverableId(), List.of()));
-    }
-
-    private DeliverableRecord loadSingle(String tenantId, String sessionId,
-            String deliverableId) {
-        RawDeliverable row = findById(tenantId, sessionId, deliverableId)
-                .orElseThrow(DeliverableRowMappers::notFound);
-        return withLoadedAttributions(tenantId, sessionId, row);
     }
 
     private Map<String, List<TurnAttributionRecord>> loadAttributions(

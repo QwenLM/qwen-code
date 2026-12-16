@@ -80,11 +80,19 @@ public final class EmbeddedManagedAgentBootstrap implements AutoCloseable, Smart
     }
 
     private Object resolve(Class<?> service) {
-        AnnotationConfigApplicationContext current = context;
-        if (!active || current == null || !current.isActive()) {
-            throw new IllegalStateException("Embedded Managed Agent is unavailable", initializationFailure);
+        if (active) {
+            Object cached = resolvedBeans.get(service);
+            if (cached != null) {
+                return cached;
+            }
         }
-        return resolvedBeans.computeIfAbsent(service, current::getBean);
+        synchronized (this) {
+            AnnotationConfigApplicationContext current = context;
+            if (!active || current == null || !current.isActive()) {
+                throw new IllegalStateException("Embedded Managed Agent is unavailable", initializationFailure);
+            }
+            return resolvedBeans.computeIfAbsent(service, current::getBean);
+        }
     }
 
     @Override

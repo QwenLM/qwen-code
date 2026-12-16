@@ -29,6 +29,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -46,6 +47,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Session-exclusive scratch workers placed by an operator-run HTTP provider.
@@ -69,6 +71,8 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     static final int MAX_PLACEMENTS = 1024;
     protected static final int HANDLE_VERSION = 1;
     private static final int BOOT_LIMIT = 32 * 1024;
+    private static final Pattern CAPABILITY_DIGEST_PATTERN = Pattern.compile("sha256:[0-9a-f]{64}");
+    private static final Pattern IDENTITY_HEX_PATTERN = Pattern.compile("[0-9a-f]{64}");
     // This build's Maven version. The Managed runtime release sets it to the
     // CLI version, so the provider can start the worker from the same release.
     static final String WORKER_VERSION = workerVersion();
@@ -168,9 +172,9 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 || binding.isDrainRequested() || binding.getOperationOwner() == null) {
             throw conflict();
         }
-        validate(binding.getRequest(), binding.getProvisionSeed());
+        Map<String, Object> boot = validate(binding.getRequest(), binding.getProvisionSeed());
         if (binding.getResourceHandle() != null) {
-            validateHandle(binding.getRequest(), binding.getProvisionSeed(), binding.getResourceHandle());
+            validateHandle(binding.getRequest(), binding.getProvisionSeed(), binding.getResourceHandle(), boot);
         }
         admitPlacement(binding.getRequest(), binding.getProvisionSeed(), binding.getResourceHandle(), false);
     }
@@ -179,14 +183,15 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
             RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
         return supplyAsync(() -> {
-            validate(request, seed);
+            Map<String, Object> boot = validate(request, seed);
             if (knownHandle != null) {
-                validateHandle(request, seed, knownHandle);
+                validateHandle(request, seed, knownHandle, boot);
             }
             Placement retained = admitPlacement(request, seed, knownHandle, true);
             RuntimeResourceHandle original = knownHandle != null ? knownHandle : retained.handle();
             RuntimeResourceHandle handle = original != null ? original
-                    : new RuntimeResourceHandle(kind(), handleVersion(request), resourceHandleValue(request, seed));
+                    : new RuntimeResourceHandle(kind(), handleVersion(request),
+                            resourceHandleValue(request, seed, boot));
             savePlacement(new Placement(request, seed, handle, retained.endpoint()));
             return handle;
         });
@@ -200,7 +205,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         return supplyAsync(() -> {
-            validate(request, seed);
+            Map<String, Object> boot = validate(request, seed);
             Placement saved;
             synchronized (placements) {
                 saved = placements.get(seed);
@@ -208,12 +213,13 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
             if (saved == null || saved.handle() == null || !saved.request().equals(request)) {
                 throw conflict();
             }
+            String expectedIdentity = identity(request, boot);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("protocolVersion", 1);
             body.put("provisionRequestId", seed.getProvisionRequestId());
-            body.put("identity", identity(request, seed));
+            body.put("identity", expectedIdentity);
             body.put("scope", scope(request));
-            body.put("boot", bootDocument(request, seed));
+            body.put("boot", boot);
             body.put("handle", saved.handle().getValue().get("provider"));
             body.put("workerVersion", WORKER_VERSION);
             Map<String, Object> response;
@@ -234,8 +240,9 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
             long deadline = System.nanoTime() + startupTimeout.toNanos();
             long pause = 200;
             try {
-                while (System.nanoTime() < deadline) {
-                    RuntimeObservation observed = observe(request, seed, saved.handle(), true);
+                while (deadline - System.nanoTime() > 0L) {
+                    RuntimeObservation observed = observe(
+                            request, seed, saved.handle(), expectedIdentity, true);
                     if (observed.getOutcome() == RuntimeObservation.Outcome.READY) {
                         savePlacement(new Placement(request, seed, saved.handle(), observed.getEndpoint()));
                         return lease(seed, observed.getEndpoint());
@@ -282,8 +289,8 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         return supplyAsync(() -> {
             Placement retained = null;
             try {
-                validate(request, seed);
-                validateHandle(request, seed, handle);
+                Map<String, Object> boot = validate(request, seed);
+                String expectedIdentity = validateHandle(request, seed, handle, boot);
                 if (lastLease != null && !seed.matches(lastLease)) {
                     throw conflict();
                 }
@@ -296,14 +303,15 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 if (lastLease != null && !lastLease.getEndpoint().equals(originalEndpoint)) {
                     throw conflict();
                 }
-                RuntimeObservation observation = observe(request, seed, handle, establishing);
+                RuntimeObservation observation = observe(
+                        request, seed, handle, expectedIdentity, establishing);
                 // UNKNOWN means the provider lost its process-local attachment,
                 // not that the Worker is gone. Reattach only the exact original
                 // endpoint; never enter provisioning or mint a replacement.
                 if (observation.getOutcome() == RuntimeObservation.Outcome.UNKNOWN
                         && lastLease != null && supportsReattach(request)) {
                     try {
-                        observation = reattach(request, seed, handle, originalEndpoint);
+                        observation = reattach(request, seed, handle, boot, expectedIdentity, originalEndpoint);
                     } catch (RuntimeBrokerException failure) {
                         if ("runtime_broker_resource_conflict".equals(failure.getCode())) {
                             // A GONE reattach answer is an identity verdict
@@ -419,25 +427,25 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
      * extra readiness probe never adds an exchange to every dispatch.
      */
     private RuntimeObservation observe(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
-            RuntimeResourceHandle handle, boolean establishing) {
-        validateHandle(request, seed, handle);
+            RuntimeResourceHandle handle, String expectedIdentity, boolean establishing) {
+        validateHandleWithIdentity(request, seed, handle, expectedIdentity);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("protocolVersion", 1);
         body.put("provisionRequestId", seed.getProvisionRequestId());
-        body.put("identity", identity(request, seed));
+        body.put("identity", expectedIdentity);
         body.put("handle", handle.getValue().get("provider"));
         Map<String, Object> response = call(client.observe(Map.copyOf(body)));
         return observation(request, seed, handle, response, establishing);
     }
 
     private RuntimeObservation reattach(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
-            RuntimeResourceHandle handle, URI endpoint) {
+            RuntimeResourceHandle handle, Map<String, Object> boot, String expectedIdentity, URI endpoint) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("protocolVersion", 1);
         body.put("provisionRequestId", seed.getProvisionRequestId());
-        body.put("identity", identity(request, seed));
+        body.put("identity", expectedIdentity);
         body.put("scope", scope(request));
-        body.put("boot", bootDocument(request, seed));
+        body.put("boot", boot);
         body.put("handle", handle.getValue().get("provider"));
         body.put("endpoint", endpoint.toString());
         Map<String, Object> response = call(client.reattach(Map.copyOf(body)));
@@ -652,7 +660,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         return List.of(seed.getProvisionalRuntimeId(), seed.getLeaseId(), seed.getEpoch(), seed.getToken());
     }
 
-    private void validate(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+    private Map<String, Object> validate(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         if (request == null || seed == null || !kind().equals(request.getProvisionerKind())
                 || !("session".equals(request.getScope().getIsolationClass())
                         || ExternalWorkspaceProvisioner.isWorkspaceRequest(request))) {
@@ -661,14 +669,16 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         String cwd = request.getScope().getCanonicalCwd();
         if (!cwd.startsWith("/") || Arrays.stream(cwd.substring(1).split("/", -1))
                 .anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))
-                || !request.getScope().getCapabilityDigest().matches("sha256:[0-9a-f]{64}")
+                || !CAPABILITY_DIGEST_PATTERN.matcher(request.getScope().getCapabilityDigest()).matches()
                 || seed.getEpoch() > 9_007_199_254_740_991L) {
             throw conflict();
         }
         validateProfile(request, seed);
-        if (JsonCodec.encode(bootDocument(request, seed)).length > BOOT_LIMIT) {
+        Map<String, Object> boot = bootDocument(request, seed);
+        if (JsonCodec.encode(boot).length > BOOT_LIMIT) {
             throw conflict();
         }
+        return boot;
     }
 
     /**
@@ -701,12 +711,12 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
             validateHandleFields(request, seed, handle);
             if (!hasHistoricalHandleShape(request, handle)
                     || !(handle.getValue().get("identity") instanceof String identity)
-                    || !identity.matches("[0-9a-f]{64}")) {
+                    || !IDENTITY_HEX_PATTERN.matcher(identity).matches()) {
                 throw conflict();
             }
         } else {
-            validate(request, seed);
-            validateHandle(request, seed, binding.getResourceHandle());
+            Map<String, Object> boot = validate(request, seed);
+            validateHandle(request, seed, binding.getResourceHandle(), boot);
         }
         if (binding.getLease() != null
                 && !seed.matches(binding.getLease())) {
@@ -746,12 +756,12 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 binding.getProvisionSeed().getProvisionRequestId());
         body.put("identity",
                 binding.getResourceHandle().getValue().get("identity"));
-        body.put("scope", java.util.Collections.unmodifiableMap(
+        body.put("scope", Collections.unmodifiableMap(
                 scope(binding.getRequest())));
         body.put("boot", boot);
         body.put("handle",
                 binding.getResourceHandle().getValue().get("provider"));
-        return java.util.Collections.unmodifiableMap(body);
+        return Collections.unmodifiableMap(body);
     }
 
     /** Validates durable originals without observing, allocating or adopting a placement. */
@@ -764,11 +774,10 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         }
         RuntimeProvisionRequest request = binding.getRequest();
         RuntimeProvisionSeed seed = binding.getProvisionSeed();
-        validate(request, seed);
+        Map<String, Object> boot = validate(request, seed);
         if (!seed.matches(binding.getLease())) {
             throw conflict();
         }
-        Map<String, Object> boot = bootDocument(request, seed);
         validateHandle(request, seed, binding.getResourceHandle(), boot);
         synchronized (placements) {
             for (Placement saved : placements.values()) {
@@ -784,18 +793,20 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         return boot;
     }
 
-    private void validateHandle(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
-            RuntimeResourceHandle handle) {
-        validateHandle(request, seed, handle, bootDocument(request, seed));
+    private String validateHandle(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            RuntimeResourceHandle handle, Map<String, Object> boot) {
+        String expectedIdentity = identity(request, boot);
+        validateHandleWithIdentity(request, seed, handle, expectedIdentity);
+        return expectedIdentity;
     }
 
-    private void validateHandle(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
-            RuntimeResourceHandle handle, Map<String, Object> boot) {
+    private void validateHandleWithIdentity(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            RuntimeResourceHandle handle, String expectedIdentity) {
         validateHandleFields(request, seed, handle);
         var configuration = handleConfiguration(request);
         if (handle.getValue().size() != 4 + configuration.size()
                 || !handle.getValue().entrySet().containsAll(configuration.entrySet())
-                || !identity(request, boot).equals(handle.getValue().get("identity"))) {
+                || !expectedIdentity.equals(handle.getValue().get("identity"))) {
             throw conflict();
         }
     }
@@ -816,17 +827,14 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         return Map.of();
     }
 
-    private Map<String, Object> resourceHandleValue(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+    private Map<String, Object> resourceHandleValue(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            Map<String, Object> boot) {
         Map<String, Object> value = new LinkedHashMap<>(handleConfiguration(request));
         value.put("providerId", providerId);
         value.put("provisionRequestId", seed.getProvisionRequestId());
-        value.put("identity", identity(request, seed));
+        value.put("identity", identity(request, boot));
         value.put("provider", Map.of("requestId", seed.getProvisionRequestId()));
         return Map.copyOf(value);
-    }
-
-    private String identity(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
-        return identity(request, bootDocument(request, seed));
     }
 
     private String identity(RuntimeProvisionRequest request, Map<String, Object> originalBoot) {

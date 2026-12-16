@@ -11,6 +11,10 @@ import type {
 
 type Reader = NonNullable<ManagedAgentProvider['hooks']>;
 type Hook = ManagedSessionHooks['catalogs'][number]['hooks'][number];
+interface IndexedHook {
+  readonly key: string;
+  readonly hook: Hook;
+}
 
 export function ManagedSessionHooksDialog({
   reader,
@@ -27,7 +31,7 @@ export function ManagedSessionHooksDialog({
   const { sessionId } = session;
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<
-    Hook[] | 'loading' | 'error' | JavaManagedAgentHttpError
+    IndexedHook[] | 'loading' | 'error' | JavaManagedAgentHttpError
   >('loading');
   useEffect(() => {
     const controller = new AbortController();
@@ -40,16 +44,20 @@ export function ManagedSessionHooksDialog({
           catalog?.object !== 'agent.hook_catalog' ||
           catalog.session_id !== sessionId ||
           !Array.isArray(catalog.catalogs) ||
-          catalog.catalogs.length > 1 ||
           catalog.catalogs.some((entry) => !Array.isArray(entry?.hooks))
         ) {
           setResult('error');
           return;
         }
-        const hooks = catalog.catalogs[0]?.hooks ?? [];
+        const hooks = catalog.catalogs.flatMap((entry, catalogIndex) =>
+          entry.hooks.map((hook, hookIndex) => ({
+            key: `${catalogIndex}:${hook?.hook_id ?? ''}:${hookIndex}`,
+            hook,
+          })),
+        );
         if (
           hooks.some(
-            (hook) =>
+            ({ hook }) =>
               typeof hook?.hook_id !== 'string' ||
               typeof hook.event_name !== 'string' ||
               typeof hook.type !== 'string' ||
@@ -103,8 +111,8 @@ export function ManagedSessionHooksDialog({
         <p className="text-sm text-muted-foreground">{t('common.noResults')}</p>
       ) : (
         <ul className="divide-y divide-border text-sm">
-          {result.map((hook) => (
-            <li key={hook.hook_id} className="space-y-1 py-2">
+          {result.map(({ key, hook }) => (
+            <li key={key} className="space-y-1 py-2">
               <p className="break-all font-medium">{hook.hook_id}</p>
               <p className="break-words text-muted-foreground">
                 {hook.event_name} · {hook.type}

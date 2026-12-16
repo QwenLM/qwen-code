@@ -16,6 +16,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /** The external-package-child launch snapshot: its admitted MCP server names
  * and its extension pins, resolved against the parent's package proof. */
@@ -24,14 +25,19 @@ final class ExternalPackageChildAdmission {
 
     static Optional<List<String>> mcpServers(AgentSessionQueries sessionQueries, JdbcTemplate jdbc, ObjectMapper objectMapper,
             SessionRecord session, RuntimeBindingRecord binding, List<Map<String, Object>> packages) {
-        if (!sessionQueries.hasExternalPackageChildAdmission(session.tenantId(), session.sessionId())) {
-            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The external package admission is missing");
-        }
         var lineage = sessionQueries.findChildLineage(session.tenantId(), session.sessionId());
         if (lineage == null) {
+            if (!sessionQueries.hasExternalPackageChildAdmission(session.tenantId(), session.sessionId())) {
+                throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The external package admission is missing");
+            }
             return Optional.empty();
         }
-        if (!sessionQueries.hasExternalPackageChildAdmission(session.tenantId(), lineage.parentSessionId())) {
+        Set<String> admitted = ManagedReceipts.externalPackageChildAdmissions(
+                jdbc, session.tenantId(), session.sessionId(), lineage.parentSessionId());
+        if (!admitted.contains(session.sessionId())) {
+            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The external package admission is missing");
+        }
+        if (!admitted.contains(lineage.parentSessionId())) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The parent external package admission is missing");
         }
         var proof = WorkspaceAttachmentAuthorizer.packageChildProof(jdbc, session.workspace(), session.sessionId(), binding, false);

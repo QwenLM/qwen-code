@@ -145,8 +145,8 @@ export async function fetchManagedExtensionPackage(
     active = new Map();
     inFlightFetches.set(cache, active);
   }
-  const existing = active.get(digest);
-  if (existing) {
+  let existing: Promise<void> | undefined;
+  while ((existing = active.get(digest)) !== undefined) {
     try {
       await existing;
       return;

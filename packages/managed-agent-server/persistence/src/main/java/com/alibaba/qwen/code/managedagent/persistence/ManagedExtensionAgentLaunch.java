@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -255,7 +256,7 @@ public final class ManagedExtensionAgentLaunch {
                 parent.workspace().getWorkspaceId(), Long.toString(parent.workspace().getWorkspaceGeneration()),
                 parent.workspace().getStorageId(), parent.sessionId(), ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,
                 parent.sessionId(), memberId, parent.sessionId(),
-                com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
         if (capabilities.size() != 1) {
             throw refused();
         }

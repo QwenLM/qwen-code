@@ -473,7 +473,12 @@ export class ManagedExtensionRuntime {
           newlyMaterialized.map((assetRoot) =>
             activePackages.some((active) => active.assetRoot === assetRoot)
               ? Promise.resolve()
-              : fs.rm(assetRoot, { recursive: true, force: true }),
+              : Promise.all([
+                  fs.rm(assetRoot, { recursive: true, force: true }),
+                  fs
+                    .rm(`${assetRoot}.integrity`, { force: true })
+                    .catch(() => undefined),
+                ]),
           ),
         );
         throw firstFailure.reason;
@@ -995,6 +1000,8 @@ export function registerManagedExtensionRuntimeRoutes(
     authorizeManagedRuntime(identity),
     managedRuntimeJsonBody(64 * 1024),
     async (req, res) => {
+      let digests: string[];
+      let prematerialize: boolean;
       try {
         const body = req.body as Record<string, unknown>;
         if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -1014,14 +1021,19 @@ export function registerManagedExtensionRuntimeRoutes(
         ) {
           throw new Error('Invalid probe request.');
         }
-        const digests: string[] = [];
+        digests = [];
         for (const item of body['digests']) {
           if (typeof item !== 'string' || !PACKAGE_DIGEST_PATTERN.test(item)) {
             throw new Error('Invalid probe digest.');
           }
           digests.push(item);
         }
-        const prematerialize = body['prematerialize'] === true;
+        prematerialize = body['prematerialize'] === true;
+      } catch {
+        res.status(400).json({ code: 'managed_extension_probe_invalid' });
+        return;
+      }
+      try {
         const templateDirs = prematerialize
           ? new Map<string, string>()
           : undefined;
@@ -1042,7 +1054,7 @@ export function registerManagedExtensionRuntimeRoutes(
           missing: result.missing,
         });
       } catch {
-        res.status(400).json({ code: 'managed_extension_probe_invalid' });
+        res.status(503).json({ code: 'managed_extension_probe_failed' });
       }
     },
   );

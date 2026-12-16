@@ -383,7 +383,6 @@ export const RU_PART1: Record<
   'managed.deliverables.field.id': 'ID',
   'managed.deliverables.field.path': 'Путь',
   'managed.deliverables.field.managedId': 'Управляемый ID',
-  'managed.deliverables.field.turn': 'Ход',
   'managed.deliverables.turnHistory': 'История ходов',
   'managed.phase.created': 'Создано',
   'managed.creationSkillsFromSettings':

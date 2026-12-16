@@ -224,5 +224,64 @@ final class DeliverableRowMappers {
                     latestTurnId, toolName, toolCallId, hookEventName,
                     createdAt, updatedAt, version, list);
         }
+
+        RawDeliverable withRemoved(long nextRevision, String nextTurnId,
+                String nextSource, long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, kind, storage, nextSource, "removed", contentStatus,
+                    title, description, workspacePath, managedId, url, mimeType,
+                    sizeBytes, sha256, objectKey, metadata, nextRevision,
+                    nextTurnId, toolName, toolCallId, hookEventName,
+                    createdAt, now, version + 1);
+        }
+
+        RawDeliverable withAttachedContent(String nextObjectKey, String nextSha256,
+                long nextSizeBytes, String nextMimeType, long nextRevision, long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, kind, storage, source, status, "available",
+                    title, description, workspacePath, managedId, url, nextMimeType,
+                    nextSizeBytes, nextSha256, nextObjectKey, metadata, nextRevision,
+                    latestTurnId, toolName, toolCallId, hookEventName,
+                    createdAt, now, version + 1);
+        }
+
+        RawDeliverable withReferenced(String nextTurnId, long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, kind, storage, source, status, contentStatus,
+                    title, description, workspacePath, managedId, url, mimeType,
+                    sizeBytes, sha256, objectKey, metadata, revision,
+                    nextTurnId, toolName, toolCallId, hookEventName,
+                    createdAt, now, version + 1);
+        }
+
+        RawDeliverable withRestored(String nextKind, String nextStorage,
+                String nextSource, String nextContentStatus, String nextTitle,
+                String nextDescription, String nextWorkspacePath, String nextManagedId,
+                String nextUrl, String nextMimeType, Long nextSizeBytes,
+                Map<String, Object> nextMetadata, long nextRevision, String nextTurnId,
+                String nextToolName, String nextToolCallId, String nextHookEventName,
+                long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, nextKind, nextStorage, nextSource, "available",
+                    nextContentStatus, nextTitle, nextDescription, nextWorkspacePath,
+                    nextManagedId, nextUrl, nextMimeType, nextSizeBytes, null, null,
+                    nextMetadata, nextRevision, nextTurnId, nextToolName,
+                    nextToolCallId, nextHookEventName, createdAt, now, version + 1);
+        }
+
+        RawDeliverable withUpdated(String nextKind, String nextSource,
+                String nextContentStatus, String nextTitle, String nextDescription,
+                String nextMimeType, Long nextSizeBytes, String nextSha256,
+                String nextObjectKey, Map<String, Object> nextMetadata,
+                long nextRevision, String nextTurnId, String nextToolName,
+                String nextToolCallId, String nextHookEventName, long now) {
+            return new RawDeliverable(tenantId, sessionId, deliverableId,
+                    dedupeKey, nextKind, storage, nextSource, status,
+                    nextContentStatus, nextTitle, nextDescription, workspacePath,
+                    managedId, url, nextMimeType, nextSizeBytes, nextSha256,
+                    nextObjectKey, nextMetadata, nextRevision, nextTurnId,
+                    nextToolName, nextToolCallId, nextHookEventName,
+                    createdAt, now, version + 1);
+        }
     }
 }

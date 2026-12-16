@@ -34,10 +34,9 @@ import {
 
 const debugLogger = createDebugLogger('HOSTED_DELIVERABLE_PUBLISHER');
 
-export const DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES = 32 * 1024 * 1024;
-export const HOSTED_DELIVERABLE_CHUNK_BYTES =
-  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES;
-export const HOSTED_DELIVERABLE_MAX_ARTIFACTS = 20;
+const DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES = 32 * 1024 * 1024;
+const HOSTED_DELIVERABLE_CHUNK_BYTES = MANAGED_DELIVERABLE_MAX_CHUNK_BYTES;
+const HOSTED_DELIVERABLE_MAX_ARTIFACTS = 20;
 const MAX_CACHED_UNTRACKED_PATHS = 2048;
 // Reserve 1 slot below the 64-entry Java transport/server cap for core
 // RecordArtifactTool derived markers (derivedFromTitle / expandedFromDirectory).
@@ -794,9 +793,28 @@ export class HostedDeliverablePublisher {
         if (!firstSent) {
           firstSent = true;
           const chunk = Buffer.from(first.bytesBase64, 'base64');
+          if (chunk.byteLength === 0 && !first.eof) {
+            controller.error(
+              new Error(
+                'Workspace deliverable stream returned an empty chunk.',
+              ),
+            );
+            return;
+          }
+          if (chunk.byteLength > maxContentBytes) {
+            controller.error(
+              new Error(
+                'Workspace deliverable exceeded maximum size during upload.',
+              ),
+            );
+            return;
+          }
           offset = chunk.byteLength;
           if (chunk.byteLength > 0) {
             controller.enqueue(chunk);
+          }
+          if (first.eof) {
+            controller.close();
           }
           return;
         }
@@ -818,10 +836,24 @@ export class HostedDeliverablePublisher {
           );
           return;
         }
+        if (next.offset !== offset) {
+          controller.error(
+            new Error('Workspace deliverable chunk offset mismatch.'),
+          );
+          return;
+        }
         const chunk = Buffer.from(next.bytesBase64, 'base64');
         if (chunk.byteLength === 0 && !next.eof) {
           controller.error(
             new Error('Workspace deliverable stream returned an empty chunk.'),
+          );
+          return;
+        }
+        if (offset + chunk.byteLength > maxContentBytes) {
+          controller.error(
+            new Error(
+              'Workspace deliverable exceeded maximum size during upload.',
+            ),
           );
           return;
         }

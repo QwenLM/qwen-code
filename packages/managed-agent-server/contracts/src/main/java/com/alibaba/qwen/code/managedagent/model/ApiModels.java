@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -259,7 +260,7 @@ public final class ApiModels {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record PublicSessionCloseProof(PublicCommandOperation operation,
-            @JsonProperty("drain_receipts") List<com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt> drainReceipts) {
+            @JsonProperty("drain_receipts") List<RuntimeDrainReceipt> drainReceipts) {
     }
 
     public record PublicList<T>(String object, List<T> data,

@@ -72,6 +72,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * HTTP client for private Runtime attestation, context and tool routes.
@@ -121,6 +122,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private static final String CHANNEL_ID_PATTERN =
             "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
     private static final String CAPTURE_ID_PATTERN = "[a-z0-9_-]{1,128}";
+    private static final Pattern EXTENSION_DIGEST_PATTERN = Pattern.compile("[a-f0-9]{64}");
     public static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
     private static final Set<String> RESPONSE_FIELDS = Set.of(
             "protocolVersion", "runtimeInstanceId", "runtimeIncarnation",
@@ -175,6 +177,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private static final String ATTR_WORKER_OUTCOME = "managed_agent.runtime.worker_call.outcome";
 
     private final WorkerHttpAdapter adapter;
+    private final HttpClient ownedClient;
     private final Duration requestTimeout;
     private final Function<RuntimeLease, URI> endpointResolver;
     private ExtensionPreparation extensionPreparation;
@@ -279,11 +282,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     }
 
     public HttpRuntimeTransport() {
-        this(HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .connectTimeout(Duration.ofSeconds(5))
-                .build(), REQUEST_TIMEOUT);
+        this(defaultHttpClient(), REQUEST_TIMEOUT, RuntimeLease::getEndpoint, true);
     }
 
     public HttpRuntimeTransport(HttpClient client) {
@@ -295,9 +294,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     }
 
     public HttpRuntimeTransport(Function<RuntimeLease, URI> endpointResolver) {
-        this(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
-                .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5)).build(),
-                REQUEST_TIMEOUT, endpointResolver);
+        this(defaultHttpClient(), REQUEST_TIMEOUT, endpointResolver, true);
     }
 
     public HttpRuntimeTransport(WorkerHttpAdapter adapter, Function<RuntimeLease, URI> endpointResolver) {
@@ -309,10 +306,20 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     }
 
     HttpRuntimeTransport(HttpClient client, Duration requestTimeout, Function<RuntimeLease, URI> endpointResolver) {
-        this(requireClientAdapter(client), requestTimeout, endpointResolver);
+        this(client, requestTimeout, endpointResolver, false);
+    }
+
+    private HttpRuntimeTransport(HttpClient client, Duration requestTimeout,
+            Function<RuntimeLease, URI> endpointResolver, boolean ownsClient) {
+        this(requireClientAdapter(client), ownsClient ? client : null, requestTimeout, endpointResolver);
     }
 
     HttpRuntimeTransport(WorkerHttpAdapter adapter, Duration requestTimeout,
+            Function<RuntimeLease, URI> endpointResolver) {
+        this(adapter, null, requestTimeout, endpointResolver);
+    }
+
+    private HttpRuntimeTransport(WorkerHttpAdapter adapter, HttpClient ownedClient, Duration requestTimeout,
             Function<RuntimeLease, URI> endpointResolver) {
         if (adapter == null) {
             throw new IllegalArgumentException("adapter is required");
@@ -322,8 +329,23 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             throw new IllegalArgumentException("requestTimeout is required");
         }
         this.adapter = adapter;
+        this.ownedClient = ownedClient;
         this.requestTimeout = requestTimeout;
         this.endpointResolver = Objects.requireNonNull(endpointResolver, "endpointResolver");
+    }
+
+    private static HttpClient defaultHttpClient() {
+        return HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
+    }
+
+    public void close() {
+        if (ownedClient != null) {
+            ownedClient.shutdownNow();
+        }
     }
 
     private static WorkerHttpAdapter requireClientAdapter(HttpClient client) {
@@ -1762,7 +1784,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         }
         Set<String> unique = new LinkedHashSet<>();
         for (String digest : digests) {
-            if (digest == null || !digest.matches("[a-f0-9]{64}")) {
+            if (digest == null || !EXTENSION_DIGEST_PATTERN.matcher(digest).matches()) {
                 throw new IllegalArgumentException("Valid extension archive digests are required");
             }
             unique.add(digest);
@@ -1880,7 +1902,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     }
 
     private HttpRequest.Builder extensionPackageRequest(RuntimeBindingRecord runtime, String digest, String suffix) {
-        if (runtime == null || runtime.getLease() == null || digest == null || !digest.matches("[a-f0-9]{64}")) {
+        if (runtime == null || runtime.getLease() == null || digest == null
+                || !EXTENSION_DIGEST_PATTERN.matcher(digest).matches()) {
             throw new IllegalArgumentException("An original Runtime and extension archive digest are required");
         }
         return extensionPackageRequest(runtime.getLease(), digest + suffix);

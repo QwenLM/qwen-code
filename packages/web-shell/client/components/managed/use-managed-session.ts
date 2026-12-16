@@ -970,7 +970,10 @@ export function useManagedSession(
       if (!abort.signal.aborted) setLoadingOlder(false);
     }
   }, [provider, clientId, sessionId, loadingOlder]);
-  const reload = useCallback(() => setRevision((current) => current + 1), []);
+  const reload = useCallback(() => {
+    setRevision((current) => current + 1);
+    setDeliverablesVersion((current) => current + 1);
+  }, []);
   const visible =
     state.sessionId === sessionId
       ? state

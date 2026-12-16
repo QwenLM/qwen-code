@@ -3625,6 +3625,7 @@ class ManagedSessionStoreHttpClient {
     readonly mimeType?: string;
     readonly signal?: AbortSignal;
   }): Promise<ManagedDeliverableRecord> {
+    request.signal?.throwIfAborted();
     if (this.ownershipRelease) {
       throw corrupt('ownership release has fenced this writer.');
     }
@@ -3634,6 +3635,7 @@ class ManagedSessionStoreHttpClient {
       );
     }
     await this.ensureWriter();
+    request.signal?.throwIfAborted();
     const grant = this.requireGrant();
     const query = new URLSearchParams({
       workspaceId: this.sessionKey.workspaceId,
@@ -3650,77 +3652,107 @@ class ManagedSessionStoreHttpClient {
       query.set('mimeType', request.mimeType);
     }
     const routePath = `/deliverables/${encodeURIComponent(request.deliverableId)}/content:upload`;
-    const timeoutSignal = AbortSignal.timeout(
-      Math.max(this.requestTimeoutMs, 120_000),
-    );
-    const signal = request.signal
-      ? AbortSignal.any([request.signal, timeoutSignal])
-      : timeoutSignal;
     const isStream = !(request.body instanceof Uint8Array);
-    let response: Response;
-    try {
-      const init: RequestInit & { duplex?: 'half' } = {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/octet-stream',
-          [HTTP_MANAGED_SESSION_STORE_CONTRACT.tenantHeader]:
-            this.sessionKey.tenantId,
-          [HTTP_MANAGED_SESSION_STORE_CONTRACT.writerTokenHeader]:
-            this.writerToken,
-          ...(this.lifecycleAuthority
-            ? {
-                'X-Qwen-Lifecycle-Operation-Id':
-                  this.lifecycleAuthority.operationId,
-                'X-Qwen-Lifecycle-Claim-Generation': String(
-                  this.lifecycleAuthority.claimGeneration,
-                ),
-              }
-            : {}),
-          ...getInternalTracePropagationHeaders(),
-        },
-        body: request.body as BodyInit,
-        signal,
-        ...(isStream ? { duplex: 'half' } : {}),
-      };
-      response = await this.fetchFn(
-        `${this.sessionUrl()}${routePath}?${query.toString()}`,
-        init,
-      );
-    } catch (error) {
-      throw new ManagedSessionStoreTransportError(
-        `Managed Session Store request failed: ${error instanceof Error ? error.message : String(error)}.`,
-      );
+    const budgetMs = Math.max(this.requestTimeoutMs, 120_000);
+    const deadline = Date.now() + budgetMs;
+    const uploadOnce = async (
+      attemptTimeoutMs: number,
+    ): Promise<ManagedDeliverableRecord> => {
+      request.signal?.throwIfAborted();
+      const timeoutSignal = AbortSignal.timeout(Math.max(1, attemptTimeoutMs));
+      const signal = request.signal
+        ? AbortSignal.any([request.signal, timeoutSignal])
+        : timeoutSignal;
+      let response: Response;
+      try {
+        const init: RequestInit & { duplex?: 'half' } = {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/octet-stream',
+            [HTTP_MANAGED_SESSION_STORE_CONTRACT.tenantHeader]:
+              this.sessionKey.tenantId,
+            [HTTP_MANAGED_SESSION_STORE_CONTRACT.writerTokenHeader]:
+              this.writerToken,
+            ...(this.lifecycleAuthority
+              ? {
+                  'X-Qwen-Lifecycle-Operation-Id':
+                    this.lifecycleAuthority.operationId,
+                  'X-Qwen-Lifecycle-Claim-Generation': String(
+                    this.lifecycleAuthority.claimGeneration,
+                  ),
+                }
+              : {}),
+            ...getInternalTracePropagationHeaders(),
+          },
+          body: request.body as BodyInit,
+          signal,
+          ...(isStream ? { duplex: 'half' } : {}),
+        };
+        response = await this.fetchFn(
+          `${this.sessionUrl()}${routePath}?${query.toString()}`,
+          init,
+        );
+      } catch (error) {
+        throw new ManagedSessionStoreTransportError(
+          `Managed Session Store request failed: ${error instanceof Error ? error.message : String(error)}.`,
+        );
+      }
+      if (!response.ok) {
+        const error = await readHttpError(response);
+        if (error.code === 'managed_session_writer_boot_lapsed')
+          this.expireGrant();
+        throw new ManagedSessionStoreHttpError(
+          response.status,
+          error.code,
+          error.message,
+          undefined,
+          error.details,
+          `POST ${routePath}`,
+        );
+      }
+      if (response.headers.get('Cache-Control') !== 'no-store') {
+        throw corrupt(
+          'Managed Session Store response is missing Cache-Control: no-store.',
+        );
+      }
+      let json: unknown;
+      try {
+        json = await response.json();
+      } catch (error) {
+        throw corrupt(
+          `Managed Session Store returned invalid JSON: ${error instanceof Error ? error.message : String(error)}.`,
+        );
+      }
+      const envelope = asRecord(json, 'deliverable upload response');
+      return parseDeliverableRecord(envelope['deliverable']);
+    };
+    if (isStream) {
+      return await uploadOnce(budgetMs);
     }
-    if (!response.ok) {
-      const error = await readHttpError(response);
-      if (error.code === 'managed_session_writer_boot_lapsed')
-        this.expireGrant();
-      throw new ManagedSessionStoreHttpError(
-        response.status,
-        error.code,
-        error.message,
-        undefined,
-        error.details,
-        `POST ${routePath}`,
-      );
+    let attempt = 0;
+    for (;;) {
+      attempt++;
+      try {
+        return await uploadOnce(Math.max(1, deadline - Date.now()));
+      } catch (error) {
+        if (request.signal?.aborted) throw error;
+        const contended =
+          error instanceof ManagedSessionStoreHttpError &&
+          error.status === 503 &&
+          error.remoteCode === 'tenant_guard_contended';
+        if (contended && deadline - Date.now() > 250) {
+          debugLogger.debug(
+            `Managed Session Store POST ${routePath} attempt ${attempt} found the tenant guard contended; retrying.`,
+          );
+          await sleepAbortable(250, request.signal);
+          if (request.signal?.aborted) throw error;
+          continue;
+        }
+        throw error;
+      }
     }
-    if (response.headers.get('Cache-Control') !== 'no-store') {
-      throw corrupt(
-        'Managed Session Store response is missing Cache-Control: no-store.',
-      );
-    }
-    let json: unknown;
-    try {
-      json = await response.json();
-    } catch (error) {
-      throw corrupt(
-        `Managed Session Store returned invalid JSON: ${error instanceof Error ? error.message : String(error)}.`,
-      );
-    }
-    const envelope = asRecord(json, 'deliverable upload response');
-    return parseDeliverableRecord(envelope['deliverable']);
   }
 
   async blockRecovery(request: {
@@ -4431,10 +4463,11 @@ class ManagedSessionStoreHttpClient {
         return await run(Math.max(1, attemptDeadline - Date.now()));
       } catch (error) {
         if (signal?.aborted) throw error;
-        // rolled the transaction back before writing anything. Keep retrying
-        // it — on any route — for the rest of this request budget instead of
-        // spending the three-attempt cap in ~15 s and latching the Session's
-        // writes behind a contention window it could have outlasted (#13800).
+        // A tenant_guard_contended 503 means the store rolled the transaction
+        // back before writing anything. Keep retrying it — on any route — for
+        // the rest of this request budget instead of spending the three-attempt
+        // cap in ~15 s and latching the Session's writes behind a contention
+        // window it could have outlasted (#13800).
         const contended =
           error instanceof ManagedSessionStoreHttpError &&
           error.status === 503 &&
@@ -4445,7 +4478,8 @@ class ManagedSessionStoreHttpClient {
             `Managed Session Store ${method} ${path} attempt ${attempt} found the tenant guard contended; retrying.`,
           );
           guardRetries++;
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          await sleepAbortable(250, signal);
+          if (signal?.aborted) throw error;
           continue;
         }
         const transient =
@@ -4502,12 +4536,11 @@ class ManagedSessionStoreHttpClient {
         debugLogger.debug(
           `Managed Session Store ${method} ${path} attempt ${attempt} failed (${error instanceof Error ? error.message : String(error)}); retrying.`,
         );
-        await new Promise((resolve) =>
-          setTimeout(
-            resolve,
-            200 * (attempt - guardRetries) + Math.floor(Math.random() * 100),
-          ),
+        await sleepAbortable(
+          200 * (attempt - guardRetries) + Math.floor(Math.random() * 100),
+          signal,
         );
+        if (signal?.aborted) throw error;
       }
     }
   }
@@ -5243,4 +5276,20 @@ function parseDeliverableRecord(value: unknown): ManagedDeliverableRecord {
     ...(sizeBytes !== null ? { size_bytes: sizeBytes } : {}),
     ...(mimeType !== null ? { mime_type: mimeType } : {}),
   };
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

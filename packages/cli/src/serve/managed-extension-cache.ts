@@ -259,42 +259,49 @@ export class ManagedExtensionCache {
         mode: 0o600,
         flag: 'wx',
       });
-      // Replace any stale/corrupt template atomically via quarantine rename.
-      const stale = path.join(templateRoot, `.stale-${digest}-${randomUUID()}`);
-      await fs.rename(templateDir, stale).catch(() => undefined);
-      await fs
-        .rename(integrityPath, `${stale}.integrity`)
-        .catch(() => undefined);
+      // Publish directly first so a concurrent process's live templateDir is
+      // never moved or deleted; quarantine only if an existing entry is corrupt.
       try {
         await fs.rename(stage, templateDir);
         await fs.rename(stageIntegrity, integrityPath);
       } catch (renameError) {
-        // Another process may have published the identical immutable template concurrently.
-        try {
-          const existingIntegrity = (
-            await fs.readFile(integrityPath, 'utf8')
-          ).trim();
-          if (
-            existingIntegrity &&
-            (await this.treeDigest(templateDir)) === existingIntegrity
-          ) {
-            return {
-              dir: templateDir,
-              integrity: existingIntegrity,
-              archive: archiveFp,
-            };
-          }
-        } catch {
-          // Propagate original rename error.
+        const existingValid = await this.treeDigest(templateDir)
+          .then((existingDigest) => existingDigest === integrity)
+          .catch(() => false);
+        if (existingValid) {
+          await fs.rename(stageIntegrity, integrityPath).catch(() => undefined);
+          return { dir: templateDir, integrity, archive: archiveFp };
         }
-        throw renameError;
-      } finally {
+        const stale = path.join(
+          templateRoot,
+          `.stale-${digest}-${randomUUID()}`,
+        );
+        await fs.rename(templateDir, stale).catch(() => undefined);
         await fs
-          .rm(stale, { recursive: true, force: true })
+          .rename(integrityPath, `${stale}.integrity`)
           .catch(() => undefined);
-        await fs
-          .rm(`${stale}.integrity`, { force: true })
-          .catch(() => undefined);
+        try {
+          await fs.rename(stage, templateDir);
+          await fs.rename(stageIntegrity, integrityPath);
+        } catch {
+          const recoveredValid = await this.treeDigest(templateDir)
+            .then((existingDigest) => existingDigest === integrity)
+            .catch(() => false);
+          if (recoveredValid) {
+            await fs
+              .rename(stageIntegrity, integrityPath)
+              .catch(() => undefined);
+            return { dir: templateDir, integrity, archive: archiveFp };
+          }
+          throw renameError;
+        } finally {
+          await fs
+            .rm(stale, { recursive: true, force: true })
+            .catch(() => undefined);
+          await fs
+            .rm(`${stale}.integrity`, { force: true })
+            .catch(() => undefined);
+        }
       }
       return { dir: templateDir, integrity, archive: archiveFp };
     } finally {

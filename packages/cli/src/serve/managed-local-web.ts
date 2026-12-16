@@ -371,6 +371,7 @@ export function mountManagedLocalWeb(
         'content-type',
         'accept',
         'if-match',
+        'if-range',
         'range',
         'traceparent',
         'tracestate',

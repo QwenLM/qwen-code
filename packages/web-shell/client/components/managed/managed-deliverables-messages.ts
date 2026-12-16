@@ -38,7 +38,6 @@ export const MANAGED_DELIVERABLES_MESSAGES_EN: Record<
   'managed.deliverables.field.id': 'ID',
   'managed.deliverables.field.path': 'Path',
   'managed.deliverables.field.managedId': 'Managed ID',
-  'managed.deliverables.field.turn': 'Turn',
   'managed.deliverables.turnHistory': 'Turn History',
 };
 
@@ -61,6 +60,5 @@ export const MANAGED_DELIVERABLES_MESSAGES_ZH: Record<
   'managed.deliverables.field.id': 'ID',
   'managed.deliverables.field.path': '路径',
   'managed.deliverables.field.managedId': '托管 ID',
-  'managed.deliverables.field.turn': '轮次',
   'managed.deliverables.turnHistory': '轮次历史',
 };

@@ -534,6 +534,7 @@ export function parseManagedRuntimeProviderResult(
         ],
         ['mimeType'],
       );
+      const maxBase64Length = Math.ceil(operation.maxBytes / 3) * 4;
       if (
         typeof result['workspacePath'] !== 'string' ||
         !result['workspacePath'] ||
@@ -541,10 +542,12 @@ export function parseManagedRuntimeProviderResult(
         typeof result['sizeBytes'] !== 'number' ||
         !Number.isSafeInteger(result['sizeBytes']) ||
         result['sizeBytes'] < 0 ||
+        result['sizeBytes'] > operation.maxTotalBytes ||
         typeof result['offset'] !== 'number' ||
         !Number.isSafeInteger(result['offset']) ||
-        result['offset'] < 0 ||
+        result['offset'] !== operation.offset ||
         typeof result['bytesBase64'] !== 'string' ||
+        result['bytesBase64'].length > maxBase64Length ||
         typeof result['eof'] !== 'boolean' ||
         typeof result['fingerprint'] !== 'string' ||
         !result['fingerprint'] ||

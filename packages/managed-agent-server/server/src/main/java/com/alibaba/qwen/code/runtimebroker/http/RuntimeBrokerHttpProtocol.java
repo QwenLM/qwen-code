@@ -283,6 +283,10 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod()) && "/runtimes:confirm-child-dispatch".equals(relative)) {
+                if (childRelays == null) {
+                    throw new RuntimeBrokerException(503, "runtime_broker_unavailable",
+                            "Child dispatch relay is unavailable.", false);
+                }
                 Map<String, Object> body = requestBody(exchange, "child dispatch request");
                 requireProtocol(body);
                 JsonCodec.requiredString(body, "requestId", "child dispatch request");
@@ -293,17 +297,24 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 if (lifecycleAuthority(exchange) != null) {
                     throw new IllegalArgumentException("Invalid child dispatch authority");
                 }
-                complete(exchange, service.selectedBinding(child, bindingId, Long.parseLong(generation), null), binding -> {
-                    if (!HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
-                        throw new IllegalArgumentException("Expected a shared child Runtime");
-                    }
-                    var scope = binding.getRequest().getScope();
-                    childRelays.recordDispatchRuntime(scope.getTenantId(), child, prompt, scope.getWorkspaceId(),
-                            Long.parseLong(scope.getWorkspaceGeneration()),
-                            new ChildResultRelayStore.DispatchRuntime(binding.getBindingId(), binding.getGeneration()));
-                    return Map.of("protocolVersion", 1, "harnessSessionId", child, "childPromptId", prompt,
-                            "bindingId", bindingId, "generation", generation);
-                });
+                complete(exchange, service.selectedBinding(child, bindingId, Long.parseLong(generation), null)
+                        .thenApplyAsync(binding -> {
+                            if (!HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
+                                throw new IllegalArgumentException("Expected a shared child Runtime");
+                            }
+                            var scope = binding.getRequest().getScope();
+                            try {
+                                childRelays.recordDispatchRuntime(scope.getTenantId(), child, prompt,
+                                        scope.getWorkspaceId(), Long.parseLong(scope.getWorkspaceGeneration()),
+                                        new ChildResultRelayStore.DispatchRuntime(
+                                                binding.getBindingId(), binding.getGeneration()));
+                            } catch (IllegalStateException error) {
+                                throw new RuntimeBrokerException(409, "runtime_session_conflict",
+                                        error.getMessage(), false, error);
+                            }
+                            return Map.of("protocolVersion", 1, "harnessSessionId", child, "childPromptId", prompt,
+                                    "bindingId", bindingId, "generation", generation);
+                        }, executor), Function.identity());
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod())
@@ -1076,6 +1087,10 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                     StringUtils.isBlank(message)
                             ? "Tenant guard is contended; retry." : message,
                     true, managedFailure, managedFailure.getDetails());
+        } else if (actual instanceof RejectedExecutionException) {
+            failure = new RuntimeBrokerException(503,
+                    "runtime_broker_overloaded",
+                    "Runtime Broker request capacity is exhausted.", true);
         } else if (actual instanceof IllegalArgumentException) {
             failure = new RuntimeBrokerException(400,
                     "runtime_broker_invalid_request",

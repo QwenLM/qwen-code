@@ -124,10 +124,11 @@ public final class WorkspaceAttachmentAuthorizer {
         }
         // Verdicts per matched row: 0 structural mismatch, 1 refused only by
         // operator-mutable grant or registry state, 2 authorized.
-        String executionActor = cancellation || committedStop ? null
-                : external ? externalExecutionActor(binding, session.sessionId(), authority != null || legacyClose)
+        boolean cleanup = authority != null || legacyClose;
+        boolean joinExternalActor = external && !cancellation && !committedStop;
+        String executionActor = cancellation || committedStop || external ? null
                 : inheritedExecutionActor(jdbc, binding, session.sessionId());
-        List<Integer> grants = jdbc.query("SELECT s.tenant_id, s.session_id,"
+        List<GrantRow> grants = jdbc.query("SELECT s.tenant_id, s.session_id,"
                 + " s.agent_id AS session_agent,"
                 + " s.agent_definition_digest AS session_definition_digest,"
                 + " s.status AS session_status,"
@@ -146,7 +147,12 @@ public final class WorkspaceAttachmentAuthorizer {
                 + " r.workspace_generation, r.storage_id, r.state,"
                 + " s.tenant_id AS command_tenant, s.session_id AS command_session,"
                 + " a.tenant_id AS access_tenant, a.workspace_id AS access_workspace,"
-                + " a.role")
+                + " a.role"
+                + (joinExternalActor
+                        ? ", s.parent_session_id, s.root_session_id, s.child_depth,"
+                                + " s.parent_child_run_id, s.public_child_agents_version,"
+                                + " s.tool_profile, s.external_package_child_proof_json"
+                        : ""))
                 + " FROM ma_session s"
                 + (cancellation
                         ? " JOIN ma_turn t ON t.tenant_id = s.tenant_id"
@@ -156,7 +162,10 @@ public final class WorkspaceAttachmentAuthorizer {
                         : " JOIN ma_workspace r ON r.tenant_id = s.tenant_id"
                 + " AND r.workspace_id = s.workspace_id"
                 + " JOIN ma_workspace_access a ON a.tenant_id = r.tenant_id"
-                + " AND a.workspace_id = r.workspace_id AND a.actor_id = ?"
+                + " AND a.workspace_id = r.workspace_id"
+                + (joinExternalActor
+                        ? " AND a.actor_id = COALESCE(s.owner_actor_key, s.creator_actor_key)"
+                        : " AND a.actor_id = ?")
                 + " AND a.role IN ('READER', 'OPERATOR', 'OWNER')")
                 + " WHERE s.tenant_id = ? AND s.session_id = ?",
                 (row, index) -> {
@@ -191,26 +200,55 @@ public final class WorkspaceAttachmentAuthorizer {
                             && binding.getWorkspaceGeneration() == row.getLong("workspace_generation")
                             && binding.getStorageId().equals(row.getString("storage_id")));
                     if (!structural) {
-                        return 0;
+                        return new GrantRow(0, null);
+                    }
+                    ExternalSessionRow externalRow = null;
+                    if (joinExternalActor) {
+                        String parentSessionId = row.getString("parent_session_id");
+                        if (parentSessionId != null) {
+                            externalRow = new ExternalSessionRow(
+                                    parentSessionId, row.getString("root_session_id"),
+                                    row.getObject("child_depth") == null ? null : row.getInt("child_depth"),
+                                    row.getString("parent_child_run_id"),
+                                    row.getInt("public_child_agents_version"),
+                                    row.getString("tool_profile"),
+                                    row.getString("session_agent"),
+                                    row.getString("session_definition_digest"),
+                                    row.getString("external_package_child_proof_json"));
+                            if (!externalRow.validPackageChild()) {
+                                return new GrantRow(0, null);
+                            }
+                        }
                     }
                     // Grants and registry state are operator-mutable: a
                     // refusal stemming only from them is not the structural
                     // verdict the terminal exit promises.
-                    return cancellation || committedStop
+                    int verdict = cancellation || committedStop
                             || ("ACTIVE".equals(row.getString("state"))
                                     && WorkspaceAccess.valueOf(row.getString("role"))
                                             .atLeast(WorkspaceAccess.OPERATOR))
                             ? 2 : 1;
+                    return new GrantRow(verdict, externalRow);
                 },
-                cancellation || committedStop ? new Object[] {session.tenantId(), session.sessionId()}
+                cancellation || committedStop || joinExternalActor
+                        ? new Object[] {session.tenantId(), session.sessionId()}
                         : new Object[] {executionActor, session.tenantId(), session.sessionId()});
         if (grants.size() != 1) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        if (grants.getFirst() == 1) {
+        GrantRow grant = grants.getFirst();
+        if (grant.verdict() == 0) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        if (grant.externalRow() != null
+                && verifyPackageChildProof(jdbc, binding, grant.externalRow().parentSessionId(),
+                        grant.externalRow().proofJson(), null, cleanup) == null) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        if (grant.verdict() == 1) {
             throw actionResponse ? WorkspaceExecutionStore.unavailablePendingGrant() : WorkspaceExecutionStore.unavailable();
         }
-        if (grants.getFirst() != 2) {
+        if (grant.verdict() != 2) {
             throw WorkspaceExecutionStore.unavailable();
         }
     }
@@ -292,33 +330,12 @@ public final class WorkspaceAttachmentAuthorizer {
         throw WorkspaceExecutionStore.unavailable();
     }
 
-    private String externalExecutionActor(ContextBinding binding, String sessionId, boolean cleanup) {
-        var rows = jdbc.query("SELECT parent_session_id, root_session_id, child_depth, parent_child_run_id,"
-                        + " public_child_agents_version, tool_profile, agent_id, agent_definition_digest,"
-                        + " COALESCE(owner_actor_key, creator_actor_key), external_package_child_proof_json"
-                        + " FROM ma_session WHERE tenant_id=? AND session_id=?",
-                (row, index) -> new ExternalSessionRow(
-                        row.getString(1), row.getString(2),
-                        row.getObject(3) == null ? null : row.getInt(3),
-                        row.getString(4), row.getInt(5), row.getString(6),
-                        row.getString(7), row.getString(8), row.getString(9), row.getString(10)),
-                binding.getTenantId(), sessionId);
-        if (rows.size() != 1 || rows.getFirst().actor() == null) {
-            throw unavailable();
-        }
-        ExternalSessionRow row = rows.getFirst();
-        if (row.parentSessionId() != null
-                && (!row.validPackageChild()
-                        || verifyPackageChildProof(jdbc, binding, row.parentSessionId(),
-                                row.proofJson(), null, cleanup) == null)) {
-            throw unavailable();
-        }
-        return row.actor();
+    private record GrantRow(int verdict, ExternalSessionRow externalRow) {
     }
 
     private record ExternalSessionRow(String parentSessionId, String rootSessionId, Integer childDepth,
             String parentChildRunId, int publicChildAgentsVersion, String toolProfile, String agentId,
-            String agentDefinitionDigest, String actor, String proofJson) {
+            String agentDefinitionDigest, String proofJson) {
         boolean validPackageChild() {
             return parentSessionId != null
                     && parentSessionId.equals(rootSessionId)

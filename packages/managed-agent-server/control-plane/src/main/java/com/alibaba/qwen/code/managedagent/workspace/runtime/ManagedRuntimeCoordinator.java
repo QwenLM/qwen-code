@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
@@ -38,6 +39,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -50,6 +52,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     private final RuntimeProvisioner primaryProvisioner;
     private final RuntimeBindingRepository extensionBindings;
     private final WorkspacePhysicalTransport extensionTransport;
+    private final Executor extensionExecutor;
     private final Set<String> retired = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Set<String>> confirmedWorkerDigests = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> cachedFetchCapabilities = new ConcurrentHashMap<>();
@@ -61,6 +64,14 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
             ChildWorkspaceProvider childWorkspaces,
             SshWorkspaceService ssh, RuntimeProvisioner primaryProvisioner, RuntimeBindingRepository extensionBindings,
             WorkspacePhysicalTransport extensionTransport) {
+        this(service, store, workspaces, childWorkspaces, ssh, primaryProvisioner, extensionBindings, extensionTransport,
+                Runnable::run);
+    }
+
+    public ManagedRuntimeCoordinator(RuntimeBrokerOperations service, SessionQueryStore store, WorkspaceRuntimeResolver workspaces,
+            ChildWorkspaceProvider childWorkspaces,
+            SshWorkspaceService ssh, RuntimeProvisioner primaryProvisioner, RuntimeBindingRepository extensionBindings,
+            WorkspacePhysicalTransport extensionTransport, Executor extensionExecutor) {
         this.service = service;
         this.store = store;
         this.workspaces = workspaces;
@@ -69,6 +80,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         this.primaryProvisioner = primaryProvisioner;
         this.extensionBindings = extensionBindings;
         this.extensionTransport = extensionTransport;
+        this.extensionExecutor = extensionExecutor == null ? Runnable::run : extensionExecutor;
     }
 
     public static HarnessSessionResolver resolver(SessionQueryStore store, WorkspaceRuntimeResolver workspaces,
@@ -198,6 +210,12 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     public void configureExtensions(ExtensionPackages packages) {
         extensionTransport.configureExtensionPreparation((binding, sessionId, operation) -> {
             String tenant = binding.getRequest().getScope().getTenantId();
+            SessionRecord session;
+            try {
+                session = store.requireSession(tenant, sessionId);
+            } catch (RuntimeException error) {
+                return CompletableFuture.failedFuture(error);
+            }
             @SuppressWarnings("unchecked")
             var selected = (List<Map<String, Object>>) operation.get("extensions");
             List<ManagedExtensionPackages.Pin> parsedPins = new ArrayList<>(selected.size());
@@ -219,7 +237,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                 probedStage = CompletableFuture.completedFuture(Set.copyOf(allDigests));
             } else {
                 try {
-                    var activeBinding = requireExtensionBinding(tenant, sessionId, binding);
+                    var activeBinding = requireExtensionBinding(tenant, session, binding);
                     var rawProbe = extensionTransport.probeExtensionPackages(activeBinding, unconfirmedDigests, false);
                     probedStage = (rawProbe == null ? CompletableFuture.<Set<String>>completedFuture(Set.of()) : rawProbe)
                             .handle((found, error) -> {
@@ -234,7 +252,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                     return CompletableFuture.failedFuture(error);
                 }
             }
-            return probedStage.thenCompose(presentDigests -> {
+            return probedStage.thenComposeAsync(presentDigests -> {
                 boolean anyMissing = allDigests.stream().anyMatch(digest -> !presentDigests.contains(digest));
                 CompletionStage<Boolean> capability = CompletableFuture.completedFuture(false);
                 if (anyMissing && WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(binding.getRequest())
@@ -244,7 +262,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                         capability = CompletableFuture.completedFuture(cachedCapability);
                     } else {
                         try {
-                            var rawCap = extensionTransport.supportsExtensionFetch(requireExtensionBinding(tenant, sessionId, binding));
+                            var rawCap = extensionTransport.supportsExtensionFetch(requireExtensionBinding(tenant, session, binding));
                             capability = (rawCap == null ? CompletableFuture.<Boolean>completedFuture(false) : rawCap)
                                     .handle((supported, error) -> {
                                         if (error != null || supported == null) {
@@ -263,8 +281,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                         }
                     }
                 }
-                return capability.thenCompose(fetch -> {
-                    SessionRecord session = store.requireSession(tenant, sessionId);
+                return capability.thenComposeAsync(fetch -> {
                     boolean externalChildren = session.publicChildAgentsVersion() == 1
                             && store.hasExternalPackageChildAdmission(tenant, sessionId);
                     Optional<List<String>> childServers;
@@ -302,7 +319,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                     }
                     CompletableFuture<Void> delivery = uploadExtensionsBounded(
                             packages, binding, session, toUpload, fetch, settings, manifests, bindingKey);
-                    return delivery.thenApply(ignored -> {
+                    return delivery.thenApplyAsync(ignored -> {
                         Map<String, Object> orderedSettings = new LinkedHashMap<>();
                         Map<String, Object> orderedManifests = new LinkedHashMap<>();
                         for (var parsed : parsedPins) {
@@ -324,9 +341,9 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                             childServers.ifPresent(servers -> prepared.put("externalPackageChildMcpServers", servers));
                         }
                         return prepared;
-                    });
-                });
-            });
+                    }, extensionExecutor);
+                }, extensionExecutor);
+            }, extensionExecutor);
         });
     }
 
@@ -341,8 +358,9 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         int workers = Math.min(EXTENSION_UPLOAD_CONCURRENCY, toUpload.size());
         CompletableFuture<?>[] chains = new CompletableFuture<?>[workers];
         for (int i = 0; i < workers; i++) {
-            chains[i] = runNextExtensionUpload(
-                    packages, binding, session, toUpload, nextIndex, failed, fetch, settings, manifests, bindingKey);
+            chains[i] = CompletableFuture.completedFuture(null).thenComposeAsync(ignored -> runNextExtensionUpload(
+                    packages, binding, session, toUpload, nextIndex, failed, fetch, settings, manifests, bindingKey),
+                    extensionExecutor);
         }
         return CompletableFuture.allOf(chains);
     }
@@ -365,8 +383,9 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                         failed.set(true);
                     }
                 })
-                .thenCompose(ignored -> runNextExtensionUpload(
-                        packages, binding, session, toUpload, nextIndex, failed, fetch, settings, manifests, bindingKey));
+                .thenComposeAsync(ignored -> runNextExtensionUpload(
+                        packages, binding, session, toUpload, nextIndex, failed, fetch, settings, manifests, bindingKey),
+                        extensionExecutor);
     }
 
     private static String extensionCacheKey(RuntimeBindingRecord binding) {
@@ -426,10 +445,6 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         }
     }
 
-    private RuntimeBindingRecord requireExtensionBinding(String tenantId, String sessionId, RuntimeBindingRecord expected) {
-        return requireExtensionBinding(tenantId, store.requireSession(tenantId, sessionId), expected);
-    }
-
     private RuntimeBindingRecord requireExtensionBinding(String tenantId, SessionRecord session, RuntimeBindingRecord expected) {
         var binding = extensionBindings.findById(expected.getBindingId());
         // Content-addressed archives belong to the Worker cache. Workspace-shared
@@ -461,7 +476,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
             case ExtensionPackages.ResolvedPackage staged -> extensionTransport.installExtensionPackage(binding, digest, staged.archive());
             case ExtensionPackages.SignedPackage signed -> extensionTransport.fetchExtensionPackage(binding, digest, signed.download());
         };
-        return installation.thenApply(result -> {
+        return installation.thenApplyAsync(result -> {
             var current = extensionBindings.findById(expected.getBindingId());
             if (current == null || current.getGeneration() != binding.getGeneration()
                     || !current.getRequest().equals(binding.getRequest())
@@ -471,7 +486,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                 throw WorkspaceExecutionStore.unavailable();
             }
             return result;
-        });
+        }, extensionExecutor);
     }
 
     private static boolean sameExtensionLease(RuntimeLease left, RuntimeLease right) {
@@ -537,7 +552,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     }
 
     @Override
-    public CompletionStage<List<com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt>> drainHarnessReceipts(String tenantId,
+    public CompletionStage<List<RuntimeDrainReceipt>> drainHarnessReceipts(String tenantId,
             String sessionId) {
         return service.drainHarnessReceipts(tenantId, sessionId);
     }

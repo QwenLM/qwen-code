@@ -4,8 +4,6 @@ import type { ManagedAgentRequestOptions } from './managed-agent-provider';
 type Schemas = components['schemas'];
 
 export type ManagedDeliverableArtifact = Schemas['PublicDeliverableArtifact'];
-export type ManagedDeliverableTurnAttribution =
-  Schemas['PublicDeliverableTurnAttribution'];
 export type ManagedDeliverableArtifactPage =
   Schemas['WebShellDeliverableArtifactPage'];
 export type ManagedDeliverableQueryRequest =
@@ -14,13 +12,13 @@ export type ManagedDeliverableQueryRequest =
 export interface ManagedDeliverableContentOptions {
   revision?: number;
   signal?: AbortSignal;
+  maxBytes?: number;
 }
 
 export interface ManagedDeliverableQueryOptions
   extends ManagedAgentRequestOptions {
   turnId?: string;
   turnIds?: readonly string[];
-  includeRemoved?: boolean;
   cursor?: string;
   limit?: number;
 }

@@ -629,7 +629,10 @@ describe('HostedWorkspaceToolTurn deliverables & record_artifact gating', () => 
         mimeType: 'text/markdown',
       } satisfies DeliverableFileChunkResult);
 
-    const turn = createTurn({ profile: 'hosted-workspace-files/1' });
+    const turn = createTurn({
+      profile: 'hosted-workspace-files/1',
+      deliverableTracking: createHostedDeliverableTrackingState(true),
+    });
     const signal = new AbortController().signal;
     await turn.declarations(signal);
     const calls = [

@@ -43,6 +43,8 @@ public class ManagedActionService {
     private static final int INPUT_PREVIEW_BYTES = 8192;
     private static final int MAX_CURSOR_LENGTH = 512;
     private static final Pattern CURSOR_TIMESTAMP = Pattern.compile("0|[1-9][0-9]{0,18}");
+    private static final Pattern MCP_SERVER_ID = Pattern.compile("[A-Za-z0-9_.-]{1,128}:[A-Za-z0-9_.-]{1,128}");
+    private static final Pattern MCP_OPERATION_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,128}");
     private static final Pattern CURSOR_SESSION = Pattern.compile("[0-9a-f-]{36}");
     private static final Pattern UPPERCASE_LETTER = Pattern.compile("([A-Z])");
     private static final Pattern MCP_TOOL_ALIAS = Pattern.compile("mcp_[0-9a-f]{32}");
@@ -497,7 +499,7 @@ public class ManagedActionService {
         if (!"mcp-invoke".equals(input.path("kind").textValue()) || !"tool_call".equals(request.path("kind").textValue())
                 || !tenant.equals(input.path("sessionKey").path("tenantId").textValue())
                 || !session.equals(input.path("sessionKey").path("sessionId").textValue()) || !request.path("arguments").isObject()
-                || !server.matches("[A-Za-z0-9_.-]{1,128}:[A-Za-z0-9_.-]{1,128}") || !operation.matches("[A-Za-z0-9_.-]{1,128}")) {
+                || !MCP_SERVER_ID.matcher(server).matches() || !MCP_OPERATION_NAME.matcher(operation).matches()) {
             return null;
         }
         var identity = json.createArrayNode().add(server);

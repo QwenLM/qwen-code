@@ -143,16 +143,9 @@ public class ManagedAgentProperties
     }
 
     @Getter
+    @Setter
     public static class Schema {
         private boolean initializeEnabled = true;
-
-        public void setInitializeEnabled(boolean value) {
-            initializeEnabled = value;
-        }
-
-        public boolean isInitializeEnabled() {
-            return initializeEnabled;
-        }
     }
 
     @Override

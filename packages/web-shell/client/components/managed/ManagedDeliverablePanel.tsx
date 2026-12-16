@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DownloadIcon, ExternalLinkIcon, EyeIcon, XIcon } from 'lucide-react';
 import { useWebShellCustomization } from '../../customization';
+import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
@@ -75,10 +76,15 @@ export interface ManagedDeliverablePanelProps {
   error?: string | null;
   truncated?: boolean;
   onSelectArtifact: (artifactId: string | undefined) => void;
-  onDownload?: (artifact: WebShellSessionArtifact) => Promise<void>;
+  onRefresh?: () => Promise<void> | void;
+  onDownload?: (
+    artifact: WebShellSessionArtifact,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   onReadContent?: (
     artifact: WebShellSessionArtifact,
     signal?: AbortSignal,
+    maxBytes?: number,
   ) => Promise<Blob>;
   onClose: () => void;
 }
@@ -95,6 +101,7 @@ export function ManagedDeliverablePanel({
   error,
   truncated = false,
   onSelectArtifact,
+  onRefresh,
   onDownload,
   onReadContent,
   onClose,
@@ -105,6 +112,21 @@ export function ManagedDeliverablePanel({
   const onHostArtifactClick = artifactCustomization?.onClick;
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    setDownloadError(null);
+  }, [selectedArtifactId]);
 
   const selected = selectedArtifactId
     ? artifacts.find((item) => item.id === selectedArtifactId)
@@ -132,21 +154,34 @@ export function ManagedDeliverablePanel({
 
   const handleDownload = async (artifact: WebShellSessionArtifact) => {
     if (!onDownload || downloadingId) return;
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
     setDownloadingId(artifact.id);
     setDownloadError(null);
     try {
-      await onDownload(artifact);
+      await onDownload(artifact, controller.signal);
     } catch (caught) {
-      setDownloadError(
-        caught instanceof Error ? caught.message : String(caught),
-      );
+      if (!controller.signal.aborted && mountedRef.current) {
+        setDownloadError(
+          caught instanceof Error ? caught.message : String(caught),
+        );
+      }
     } finally {
-      setDownloadingId(null);
+      if (downloadAbortRef.current === controller) {
+        downloadAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setDownloadingId(null);
+      }
     }
   };
 
-  const renderListItems = (items: readonly WebShellSessionArtifact[]) => (
-    <ul className="space-y-1.5" data-testid="managed-deliverable-list">
+  const renderListItems = (
+    items: readonly WebShellSessionArtifact[],
+    testId?: string,
+  ) => (
+    <ul className="space-y-1.5" data-testid={testId}>
       {items.map((artifact) => {
         const hookContext = {
           turnId: artifact.turnId,
@@ -190,7 +225,7 @@ export function ManagedDeliverablePanel({
 
   return (
     <aside
-      className="flex min-h-0 w-full flex-col overflow-hidden border-l bg-background text-foreground"
+      className="flex min-h-0 w-full flex-col overflow-hidden border-s bg-background text-foreground"
       aria-label={t('environment.artifacts')}
       data-testid="managed-deliverable-panel"
     >
@@ -201,6 +236,7 @@ export function ManagedDeliverablePanel({
               type="button"
               variant="ghost"
               size="sm"
+              aria-label={t('common.back')}
               onClick={() => onSelectArtifact(undefined)}
             >
               ←
@@ -225,9 +261,22 @@ export function ManagedDeliverablePanel({
 
       <div className="flex-1 space-y-3 overflow-y-auto p-3 text-sm">
         {error && (
-          <p className="text-xs text-destructive" role="alert">
-            {error}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="min-w-0 text-xs text-destructive" role="alert">
+              {error}
+            </p>
+            {onRefresh && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                onClick={() => void onRefresh()}
+              >
+                {t('common.retry')}
+              </Button>
+            )}
+          </div>
         )}
         {downloadError && (
           <p className="text-xs text-destructive" role="alert">
@@ -252,7 +301,7 @@ export function ManagedDeliverablePanel({
             {t('environment.artifactsEmpty')}
           </p>
         ) : hasRoleGrouping ? (
-          <div className="space-y-3">
+          <div className="space-y-3" data-testid="managed-deliverable-list">
             {deliverables.length > 0 && (
               <section
                 className="space-y-1.5"
@@ -279,7 +328,7 @@ export function ManagedDeliverablePanel({
             </section>
           </div>
         ) : (
-          renderListItems(artifacts)
+          renderListItems(artifacts, 'managed-deliverable-list')
         )}
         {!selected && truncated && (
           <p
@@ -308,9 +357,11 @@ function DeliverableDetail({
   onReadContent?: (
     artifact: WebShellSessionArtifact,
     signal?: AbortSignal,
+    maxBytes?: number,
   ) => Promise<Blob>;
 }) {
   const { t } = useI18n();
+  const openExternalLink = useExternalLinkOpener();
   const { artifact: artifactCustomization } = useWebShellCustomization();
   const resolveMeta = artifactCustomization?.resolveMeta;
   const onHostArtifactClick = artifactCustomization?.onClick;
@@ -348,8 +399,16 @@ function DeliverableDetail({
     };
   }, []);
 
+  const previewLoaded =
+    previewState.kind === 'text' || previewState.kind === 'image';
+
   const handlePreview = async () => {
-    if (!onReadContent || !previewMode || previewState.kind === 'loading') {
+    if (
+      !onReadContent ||
+      !previewMode ||
+      previewState.kind === 'loading' ||
+      previewLoaded
+    ) {
       return;
     }
     abortRef.current?.abort();
@@ -357,7 +416,11 @@ function DeliverableDetail({
     abortRef.current = controller;
     setPreviewState({ kind: 'loading' });
     try {
-      const blob = await onReadContent(artifact, controller.signal);
+      const blob = await onReadContent(
+        artifact,
+        controller.signal,
+        MAX_INLINE_PREVIEW_BYTES,
+      );
       if (controller.signal.aborted) return;
       if (
         typeof blob.size === 'number' &&
@@ -385,7 +448,12 @@ function DeliverableDetail({
       if (controller.signal.aborted) return;
       setPreviewState({
         kind: 'error',
-        message: caught instanceof Error ? caught.message : String(caught),
+        message:
+          caught instanceof Error && caught.name === 'DeliverableSizeLimitError'
+            ? t('managed.deliverables.previewTooLarge')
+            : caught instanceof Error
+              ? caught.message
+              : String(caught),
       });
     }
   };
@@ -422,10 +490,10 @@ function DeliverableDetail({
             type="button"
             variant="outline"
             size="sm"
-            disabled={previewState.kind === 'loading'}
+            disabled={previewState.kind === 'loading' || previewLoaded}
             onClick={() => void handlePreview()}
           >
-            <EyeIcon className="mr-1.5 size-3.5" />
+            <EyeIcon className="me-1.5 size-3.5" />
             {t('turnOutputs.preview')}
           </Button>
         )}
@@ -437,7 +505,7 @@ function DeliverableDetail({
             disabled={downloading}
             onClick={onDownload}
           >
-            <DownloadIcon className="mr-1.5 size-3.5" />
+            <DownloadIcon className="me-1.5 size-3.5" />
             {t(downloading ? 'common.downloading' : 'common.download')}
           </Button>
         )}
@@ -454,7 +522,9 @@ function DeliverableDetail({
                 }) === true
               ) {
                 event.preventDefault();
+                return;
               }
+              openExternalLink(event, safeExternalUrl);
             }}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium hover:bg-accent"
           >
@@ -475,7 +545,7 @@ function DeliverableDetail({
       {previewState.kind === 'image' && (
         <img
           src={previewState.url}
-          alt={artifactDisplayName(artifact)}
+          alt={resolvedMeta?.title?.trim() || artifactDisplayName(artifact)}
           className="max-h-72 w-full rounded-md border object-contain"
           data-testid="managed-deliverable-preview-image"
         />
@@ -535,7 +605,7 @@ function DeliverableDetail({
         {artifact.turnId && (
           <>
             <dt className="text-muted-foreground">
-              {t('managed.deliverables.field.turn')}
+              {t('artifact.field.turn')}
             </dt>
             <dd className="break-all font-mono">{artifact.turnId}</dd>
           </>

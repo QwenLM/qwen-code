@@ -365,7 +365,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.deliverables.field.id': 'المعرّف',
   'managed.deliverables.field.path': 'المسار',
   'managed.deliverables.field.managedId': 'المعرّف المُدار',
-  'managed.deliverables.field.turn': 'الدور',
   'managed.deliverables.turnHistory': 'سجل الأدوار',
   'managed.phase.created': 'تم الإنشاء',
   'managed.creationSkillsFromSettings':

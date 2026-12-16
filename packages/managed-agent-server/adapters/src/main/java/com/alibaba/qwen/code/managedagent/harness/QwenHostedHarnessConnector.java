@@ -684,8 +684,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
      */
     boolean serves(String tenantId, String sessionId, LifecycleClaim lifecycle) {
         SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        var childContext = new PublicChildContext(session);
         if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()
-                || session.publicChildAgentsVersion() == 1 && sessions.hasExternalPackageChildAdmission(tenantId, sessionId)
+                || session.publicChildAgentsVersion() == 1 && childContext.externalPackageAdmitted()
                         && !supportsExternalPackageChildAgents()
                 || session.modelConfigDigest() != null && !supportsModelConfiguration()
                 || session.memoryStoreId() != null && !supportsPersonalMemory()
@@ -695,7 +696,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             return false;
         }
         try {
-            mcpServers(session, compiledDefinition(session));
+            mcpServers(session, compiledDefinition(session, childContext));
             if (lifecycle == null) {
                 requireApprovalSelectionSupport(session);
                 return true;

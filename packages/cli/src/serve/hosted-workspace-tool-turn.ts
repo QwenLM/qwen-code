@@ -2154,7 +2154,7 @@ export class HostedWorkspaceToolTurn {
           {
             ...hostedDeliverableTrackingOptions(
               extras.deliverableTracking ??
-                createHostedDeliverableTrackingState(true),
+                createHostedDeliverableTrackingState(false),
             ),
             canReadWorkspace: () =>
               (this.acquired || this.broker.acquired) &&

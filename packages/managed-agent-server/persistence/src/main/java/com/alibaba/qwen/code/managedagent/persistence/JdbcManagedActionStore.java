@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
@@ -46,8 +47,7 @@ import static com.alibaba.qwen.code.managedagent.persistence.ManagedActionJourna
 
 @Repository
 @Qualifier("managedAgentTransactionManager")
-public class JdbcManagedActionStore
-        implements ManagedActionStore {
+public class JdbcManagedActionStore implements ManagedActionStore {
     private final JdbcTemplate jdbc;
     private final AgentStateStore sessions;
     private final PackageChildGrantAdmission packageChildGrants;
@@ -57,7 +57,7 @@ public class JdbcManagedActionStore
         this(jdbc, sessions, new JdbcManagedExtensionRecordStore(jdbc, sessions));
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public JdbcManagedActionStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, AgentStateStore sessions, JdbcManagedExtensionRecordStore records) {
         this.jdbc = jdbc;
         this.sessions = sessions;
@@ -431,7 +431,7 @@ public class JdbcManagedActionStore
         return packageChildGrants.packageChildGrant(tenantId, actorId, parent, child);
     }
 
-    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OperationAdmission admit(
             String tenantId,
             String sessionId,

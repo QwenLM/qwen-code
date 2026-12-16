@@ -589,20 +589,45 @@ function ManagedSessionsContent({
   );
   const handleTurnOutputOpen = useCallback(
     (request: TurnOutputOpenRequest) => {
-      if (onRightPanelOpen && onRightPanelOpen(request) !== false) {
+      const normalized =
+        sessionId && !request.sourceSessionId
+          ? { ...request, sourceSessionId: sessionId }
+          : request;
+      if (onRightPanelOpen && onRightPanelOpen(normalized) !== false) {
         return;
       }
-      if (request.kind === 'artifact' && sessionId) {
+      if (normalized.kind === 'artifact' && sessionId) {
         setTaskPanelSession(undefined);
         setOutputTarget(undefined);
         setDeliverablePanelState({
           sessionId,
-          selectedArtifactId: request.artifactId,
+          selectedArtifactId: normalized.artifactId,
         });
       }
     },
     [onRightPanelOpen, sessionId],
   );
+  useEffect(() => {
+    const selectedId = deliverablePanelState?.selectedArtifactId;
+    if (
+      !deliverablePanelOpen ||
+      !selectedId ||
+      deliverablesState.loading ||
+      deliverablesState.artifacts.some((item) => item.id === selectedId)
+    ) {
+      return;
+    }
+    setDeliverablePanelState((current) =>
+      current && current.selectedArtifactId === selectedId
+        ? { sessionId: current.sessionId }
+        : current,
+    );
+  }, [
+    deliverablePanelOpen,
+    deliverablePanelState?.selectedArtifactId,
+    deliverablesState.artifacts,
+    deliverablesState.loading,
+  ]);
   const worktreeReady =
     !summary?.worktree || summary.worktree.state === 'ready';
   const active = summary && isManagedSessionRunning(summary.phase);
@@ -1366,16 +1391,26 @@ function ManagedSessionsContent({
     );
   const deliverablesByTurn = useMemo(() => {
     if (deliverablesState.artifacts.length === 0) {
-      deliverablesByTurnRef.current = EMPTY_TURN_ARTIFACTS;
       return EMPTY_TURN_ARTIFACTS;
     }
-    const next = stabilizeTurnArtifacts(
+    return stabilizeTurnArtifacts(
       deliverablesByTurnRef.current,
       getArtifactsByTurn(messages, deliverablesState.artifacts),
     );
-    deliverablesByTurnRef.current = next;
-    return next;
   }, [messages, deliverablesState.artifacts]);
+  useEffect(() => {
+    deliverablesByTurnRef.current = deliverablesByTurn;
+  }, [deliverablesByTurn]);
+  const handleTranscriptError = useCallback(
+    (failure: unknown, fallback: string) => {
+      setError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : fallback,
+      );
+    },
+    [setError],
+  );
   const latestSuccessfulTodos = useMemo(
     () => getLatestSuccessfulTodos(messages),
     [messages],
@@ -2908,6 +2943,7 @@ function ManagedSessionsContent({
             selectedArtifactId: artifactId,
           })
         }
+        onRefresh={deliverablesState.refresh}
         onDownload={deliverablesState.downloadArtifact}
         onReadContent={deliverablesState.readArtifactContent}
         onClose={() => setDeliverablePanelState(undefined)}
@@ -3137,7 +3173,7 @@ function ManagedSessionsContent({
                   }
                   setTaskPanelSession(taskPanelOpen ? undefined : sessionId);
                 }}
-                rightPanelOpen={Boolean(outputTarget)}
+                rightPanelOpen={Boolean(outputTarget) || deliverablePanelOpen}
                 rightPanelAvailable={rightPanelAvailable}
                 onToggleRightPanel={() => {
                   if (outputTarget) {
@@ -3149,6 +3185,10 @@ function ManagedSessionsContent({
                     // focus through ManagedRightPanel's onCloseAutoFocus hook.
                     if (canDockRightPanel && !rightPanelFloating)
                       restoreOutputFocus();
+                    return;
+                  }
+                  if (deliverablePanelOpen) {
+                    setDeliverablePanelState(undefined);
                     return;
                   }
                   openRightPanel({ sessionId: summary.sessionId });
@@ -3407,6 +3447,7 @@ function ManagedSessionsContent({
                     deliverablesByTurn.size > 0
                       ? deliverablesState.downloadArtifact
                       : undefined,
+                  onError: handleTranscriptError,
                   activeTurnStartedAt: active ? summary?.admittedAt : undefined,
                   hideSessionTimeline: true,
                   welcomeHeader:

@@ -74,24 +74,8 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     }
 
     public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
-            String providerId, Duration startupTimeout, RuntimeTransport transport) {
-        this(client, registry, providerId, startupTimeout, transport, null, null);
-    }
-
-    public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
             String providerId, Duration startupTimeout, String extensionCacheDirectory) {
         this(client, registry, providerId, startupTimeout, new HttpRuntimeTransport(), extensionCacheDirectory, null);
-    }
-
-    public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
-            String providerId, Duration startupTimeout, String extensionCacheDirectory,
-            RuntimeBindingRepository bindings) {
-        this(client, registry, providerId, startupTimeout, new HttpRuntimeTransport(), extensionCacheDirectory, bindings);
-    }
-
-    ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
-            String providerId, Duration startupTimeout, RuntimeTransport transport, String extensionCacheDirectory) {
-        this(client, registry, providerId, startupTimeout, transport, extensionCacheDirectory, null);
     }
 
     ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
@@ -191,9 +175,11 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
                         // This path brings the saved original up or repairs it,
                         // so the establishing probe runs — the same contract the
                         // base class documents for this flag.
-                        requireOriginalReady(binding, observation(request, seed, handle, response, true));
+                        ExternalStorageRegistry.RegisteredExternalStorage registered = binding(request);
+                        requireOriginalReady(binding,
+                                observation(request, seed, handle, response, true, registered));
                         if (!(response.get("storage") instanceof Map<?, ?> evidence)
-                                || !(binding(request).ephemeral()
+                                || !(registered.ephemeral()
                                         ? "same-runtime"
                                         : "confirms").equals(
                                                 evidence.get("continuity"))) {
@@ -247,8 +233,9 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     @Override
     public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
         try {
-            validatedSavedBoot(binding);
-            return !binding(binding.getRequest()).ephemeral() || executable(binding.getRequest());
+            Map<String, Object> boot = validatedSavedBoot(binding);
+            Map<?, ?> storage = (Map<?, ?>) boot.get("storage");
+            return !"ephemeral".equals(storage.get("kind")) || executable(binding.getRequest());
         } catch (RuntimeBrokerException failure) {
             if (failure.isRetryable()) {
                 throw failure;
@@ -266,12 +253,12 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
                 throw refuse("workspace_close_identity_unverified", "External Workspace drain is not authorized.");
             }
             boolean extensions = executable(binding.getRequest());
-            if (binding(binding.getRequest()).ephemeral() && !extensions) {
+            Map<String, Object> boot = validatedSavedBoot(binding);
+            Map<?, ?> storage = (Map<?, ?>) boot.get("storage");
+            if ("ephemeral".equals(storage.get("kind")) && !extensions) {
                 throw refuse("ephemeral_workspace_recovery_required",
                         "Ephemeral Workspace cannot be remounted.");
             }
-            Map<String, Object> boot = validatedSavedBoot(binding);
-            Map<?, ?> storage = (Map<?, ?>) boot.get("storage");
             long revision = ((Number) storage.get("registrationRevision")).longValue();
             var stop = transport.stopExternalWorkspaceDrained(binding.getLease(), binding.getRequest(),
                     binding.getProvisionSeed(), revision).toCompletableFuture();
@@ -347,8 +334,13 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     @Override
     protected RuntimeObservation observation(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, Map<String, Object> response, boolean establishing) {
+        return observation(request, seed, handle, response, establishing, binding(request));
+    }
+
+    private RuntimeObservation observation(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            RuntimeResourceHandle handle, Map<String, Object> response, boolean establishing,
+            ExternalStorageRegistry.RegisteredExternalStorage registered) {
         Object reported = response.get("storage");
-        ExternalStorageRegistry.RegisteredExternalStorage registered = binding(request);
         // The external foreground-Shell lane is session-isolated by contract,
         // so its registration is durable even when a scratch-shaped alias
         // would otherwise be read as ephemeral. It also needs positive

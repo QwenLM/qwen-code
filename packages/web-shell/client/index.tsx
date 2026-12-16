@@ -74,7 +74,6 @@ export type {
   ManagedDeliverableContentOptions,
   ManagedDeliverableQueryOptions,
   ManagedDeliverableQueryRequest,
-  ManagedDeliverableTurnAttribution,
   ManagedDeliverablesProvider,
 } from './components/managed/managed-deliverables-types';
 export {
