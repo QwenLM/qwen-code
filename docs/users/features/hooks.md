@@ -783,7 +783,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
   "permission_mode": "default | plan | auto_edit | auto | yolo",
   "tool_name": "name of the tool that was executed",
   "tool_input": "object containing the tool's input parameters",
-  "tool_response": "object containing the tool's response",
+  "tool_response": "object with the tool's llmContent (the output the model receives) and returnDisplay (what the user sees)",
   "tool_use_id": "unique identifier for this tool use instance (internal format, e.g., toolu_xxx)",
   "tool_call_id": "original API call ID from the LLM provider (e.g., call_xxx for OpenAI/Qwen) (optional)",
   "duration_ms": "tool execution time in milliseconds, excluding approval (optional)"
@@ -795,6 +795,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
 - `decision`: "allow", "deny", "block" (defaults to "allow" if not specified)
 - `reason`: reason for the decision
 - `hookSpecificOutput.additionalContext`: additional information to be included
+- `hookSpecificOutput.updatedToolOutput`: replaces the output the model receives, for example to redact or shorten it (see [Replacing the tool output](#replacing-the-tool-output))
 - `continue: false`: the tool's result is kept, and the turn ends after the batch. Together with `decision: "block"` or `"deny"`, the result is instead replaced by an error carrying `stopReason`, and the turn goes on.
 
 A failed hook with `"onFailure": "block"` supplies a deny decision and a reason. The setting on its own leaves the successful tool result in place. Replacing the result requires both a blocking decision and `continue: false`.
@@ -810,6 +811,28 @@ A failed hook with `"onFailure": "block"` supplies a deny decision and a reason.
   }
 }
 ```
+
+##### Replacing the tool output
+
+`updatedToolOutput` replaces the output the model receives from the tool. It holds an `llmContent` shaped like `tool_response.llmContent`: a string, or a list whose items are strings, `{"text": "..."}` parts or `{"inlineData": {"mimeType": "...", "data": "<base64>"}}` parts.
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PostToolUse",
+    "updatedToolOutput": { "llmContent": "DATABASE_URL=[redacted]" }
+  }
+}
+```
+
+- The tool has already run, and its effects stay. Only what the model receives changes: the tool's own display still reaches the terminal and ACP clients, and is saved with the session.
+- The replacement is subject to the same output limits as the tool's own output, and the hook's `additionalContext` is added after it.
+- When the tool saved its full output to a file, that file is not attached to the replacement. The model learns of the file only if the replacement mentions it, so a hook that redacts the output should also leave out the file's path.
+- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel, they all receive the same `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks that run sequentially each receive the previous replacement as `tool_response.llmContent`.
+- `updatedToolOutput` is ignored when it comes from an async hook, or from a command hook that exits with a code other than 0 or 2. A hook that fails or times out replaces nothing, so the model receives the tool's own output.
+- When a hook also stops the call (`continue: false` with a blocking decision), the model receives the stop error instead, and no output is used.
+- In Code Mode, the replacement also reaches an `exec` script that calls the tool. Unless it begins with the tool's own output, the structured fields taken from that output, such as a search's matches, are left out and the result is marked `truncated`.
+- The Hosted Harness does not apply `updatedToolOutput` yet; the model receives the tool's own output there.
 
 #### PostToolUseFailure
 
