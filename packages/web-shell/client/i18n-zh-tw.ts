@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
@@ -22,6 +23,8 @@ import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
+import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
@@ -1561,6 +1564,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'markdownTable.closeRowDetailsAria': (v) => `收起第 ${v?.index ?? ''} 行詳情`,
   'markdownTable.detailsHeader': '單行詳情',
   'markdownTable.cellDialogTitle': '當前欄位值',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `當前欄位值 · ${v.column}` : '當前欄位值',
   'markdownTable.copyCell': '複製',
   'markdownTable.close': '關閉',
   'markdownTable.actions': '操作',
@@ -1635,6 +1640,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': '系統提示詞',
   'contextUsage.title': '上下文使用情況',
+  'contextUsage.sampledAt': (v) => `讀取於 ${v?.time}`,
+  'contextUsage.samples': (v) => `最近 ${v?.count} 次讀數`,
+  'contextUsage.beforeCompression': '距自動壓縮還剩',
+  'contextUsage.composition': '估算明細',
+  'contextUsage.ofUsed': '佔已用量',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
@@ -2820,13 +2830,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.overview.hooksDisabled': (v) => `${v?.count ?? 0} 個 hook（已禁用）`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} 個 hook，${v?.untrusted ?? 0} 個未載入（目錄未受信任）。請啟用 security.folderTrust.enabled 並信任該目錄，或在互動式終端中執行 qwen 審查。`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} 個 hook，${v?.broken ?? 0} 個失效。開啟 Hooks 管理以停用或修復。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': '正在載入 hooks…',
-  'workspaceHooks.empty': '此工作區尚未配置任何 hook。',
-  'workspaceHooks.enabled': '已啟用',
-  'workspaceHooks.disabled': '已禁用',
   'sidebar.forceRemoveWorkspace': '強制移除',
   'sidebar.removeWorkspaceTitle': '移除工作區',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -2837,6 +2844,12 @@ export const ZH_TW: Record<string, MessageValue> = {
     '請先切換到其他工作區或關閉當前會話，再執行強制移除。',
   'sidebar.removeWorkspaceInProgress':
     '另一個客戶端正在移除此工作區，請在操作完成後重新整理。',
+  'sidebar.removeWorkspacePrimaryDisabled': '主工作區無法移除',
+  'sidebar.removeWorkspaceStaticDisabled': '此工作區無法在執行時移除',
+  'sidebar.removeWorkspaceStartupNotice':
+    '此工作區透過啟動參數 --workspace 傳入。移除後會立即卸載且不再由 qwen daemon restart 恢復；若外部指令碼或服務固定傳入了 --workspace，重啟前請同步更新。',
+  'sidebar.removeWorkspaceDiscoveryRecordWarning':
+    '工作區已移除，但 daemon 未能更新它的發現記錄。在記錄可寫之前，qwen daemon restart 仍可能恢復它。',
   'sidebar.removeWorkspaceError': '移除工作區失敗',
   'sidebar.removeWorkspaceSessions': (v) => `會話：${v?.count ?? 0}`,
   'sidebar.removeWorkspacePrompts': (v) => `活動提示：${v?.count ?? 0}`,
@@ -3438,6 +3451,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'auth.step.apiKey': 'API Key',
   'auth.step.models': '模型 ID',
   'auth.step.advanced': '高階配置',
+  'auth.format': '介面格式',
+  'auth.optionalAdvanced': '高階配置（選填）',
+  'auth.reviewConfig': '核對配置',
   'auth.protocol.openai': 'OpenAI 相容',
   'auth.protocol.openaiDesc': '標準 OpenAI API 格式（最常用）',
   'auth.protocol.anthropic': 'Anthropic 相容',
@@ -3447,7 +3463,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key 不能為空。',
-  'auth.baseUrlInvalid': 'Base URL 必須以 http:// 或 https:// 開頭。',
+  'auth.baseUrlInvalid':
+    '請輸入不含使用者名稱與密碼的有效 HTTP 或 HTTPS 網址。',
   'auth.baseUrlPrompt': '輸入此協議的 API endpoint。',
   'auth.baseUrlRequired': 'Base URL 不能為空。',
   'auth.documentation': '文件',
@@ -3511,6 +3528,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
   'recap.title': '上輪回顧',
+  'recap.lastTurn': '最近一輪開始時間',
   'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
@@ -4443,6 +4461,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.bar.cacheHit': (v) => `快取命中 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `總計 ${v?.total ?? 0} · 輸入 ${v?.input ?? 0}（快取 ${v?.cached ?? 0}） · 輸出 ${v?.output ?? 0}`,
+  'tokenUsage.bar.speedRecentEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主對話有效速度（含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedRecentGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主對話生成速度（不含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}該模型累計有效速度（含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}該模型累計生成速度（不含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedGenDetail': (v) => `純生成 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvg': (v) => `會話均值 ${v?.speed ?? ''}`,
   'channelEvents.title': '頻道事件',
   'channelEvents.subtitle':
     '每個頻道做了什麼：接收或跳過了什麼、發表了什麼、入站任務如何流轉、輪詢是否正常。',
@@ -5098,10 +5126,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'welcome.changeModel': '(/model 切換)',
   'welcome.defaultModel': '未知模型',
   'sessionsOverview.current': '當前',
-  'sessionsOverview.empty': '暫無會話',
+  'sessionsOverview.empty': '傳送訊息開始對話，在這裡查看對話狀態。',
+  'changeOverview.emptyUncommitted':
+    '修改工作區檔案後，重新整理即可查看尚未提交的變更。',
   'sessionsOverview.loadFailed': '載入會話失敗',
   'sessionsOverview.loading': '正在載入會話…',
-  'sessionsOverview.noData': '暫無資料',
+  'sessionsOverview.noData': '沒有符合條件的對話',
   'sessionsOverview.openInSplit': '分屏開啟',
   'sessionsOverview.openInSplitHint': '在本視窗內並排顯示選中的會話',
   'sessionsOverview.splitLimit': (v) =>
@@ -5951,11 +5981,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.disabledHint':
     '本地控制未開啟。請在設定中開啟後，配對同一網路下的手機。',
   'localControl.openSettings': '開啟設定',
+  'localControl.guide': '設定 HTTPS 與加入主畫面',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.placeholder': '描述任務，或用 @ 引用檔案',
   'welcome.prompt': '你想構建什麼？',
   'welcome.taskSuggestions': '任務建議',
+  'welcome.explore': '瞭解專案',
+  'welcome.explorePrompt':
+    '請介紹這個專案的用途，指出主要檔案並說明它們的作用。不要修改檔案。',
+  'welcome.run': '如何執行',
+  'welcome.runPrompt':
+    '請查看專案文件和設定，告訴我如何在本機啟動專案。不要執行命令或修改檔案。',
   'welcome.titlePrefix': '歡迎使用',
   'welcome.tipLabel': '提示：',
   'browserNotifications.label': '任務通知',
@@ -7308,6 +7345,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  'hooks.source.user': '使用者',
+  'hooks.source.project': '專案',
+  'hooks.source.system': '系統',
+  'hooks.source.extensions': '擴充功能',
+  'hooks.source.session': '工作階段',
+  'hooks.source.unknown': '未知來源',
+  ...WORKSPACE_HOOKS_MESSAGES_ZH_TW,
   ...SPREADSHEET_MESSAGES_ZH_TW,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
@@ -7317,6 +7361,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,

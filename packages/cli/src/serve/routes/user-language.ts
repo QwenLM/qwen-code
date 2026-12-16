@@ -117,6 +117,7 @@ export function registerUserLanguageRoutes(
           const configuredLanguage = loadSettings(runtime.workspaceCwd, {
             skipLoadEnvironment: true,
             workspaceTrusted: true,
+            preserveInvalidWorkspaceSettings: true,
           }).merged.general?.language;
           effective =
             typeof configuredLanguage === 'string'

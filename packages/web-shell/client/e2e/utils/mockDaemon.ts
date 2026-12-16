@@ -957,6 +957,7 @@ function isDaemonPath(path: string): boolean {
       path,
     ) ||
     /^\/workspaces\/.+\/github\/prs\/?$/.test(path) ||
+    /^\/workspaces\/.+\/github\/prs\/resolve\/?$/.test(path) ||
     /^\/workspaces\/.+\/github\/(prs\/create|default-branch)\/?$/.test(path) ||
     /^\/workspace\/github\/(prs\/create|default-branch)\/?$/.test(path) ||
     path === '/session' ||
@@ -1239,6 +1240,12 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && /^\/workspaces\/.+\/github\/prs\/?$/.test(path)) {
+    return true;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/.+\/github\/prs\/resolve\/?$/.test(path)
+  ) {
     return true;
   }
   if (
@@ -2015,6 +2022,37 @@ async function handleDaemonRoute(
         pullRequests: [],
       },
     );
+    return;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/.+\/github\/prs\/resolve\/?$/.test(path)
+  ) {
+    const ref = searchParams.get('ref') ?? '';
+    const match = (scenario.gitHubPrs?.pullRequests ?? []).find(
+      (pr) => String(pr.number) === ref || pr.url === ref,
+    );
+    if (match) {
+      const state =
+        match.state === 'merged' || match.state === 'closed'
+          ? match.state
+          : 'open';
+      await json(route, {
+        v: 1,
+        workspaceCwd: scenario.workspaceCwd,
+        status: 'pr',
+        number: match.number,
+        url: match.url,
+        state,
+      });
+    } else {
+      await json(route, {
+        v: 1,
+        workspaceCwd: scenario.workspaceCwd,
+        status: 'error',
+        reason: 'failed',
+      });
+    }
     return;
   }
   if (
