@@ -351,6 +351,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
+// Merging main c1712087323fe measures 2,153,108 injected JS bytes (component
+// CSS 1,968,792). This is main's own growth, not this branch's: main's own push
+// run 49473119511 (head c1712087323fe) fails the same gate with the identical
+// 2,153,108 / ceiling 2,152,199, and this branch's unminified
+// web-shell/dist/transcript.js contains none of the PR's identifiers, so it
+// contributes 0 bytes. Re-track to the measurement with the same 713 / 1,713
+// margins; the prior ledger rows are kept.
 // Merging main d987c59ed4c3 on top of that row with the
 // session-external-records branch measures 2,153,436 injected JS bytes
 // (component CSS 1,988,057, byte identical to main's own build of the same
