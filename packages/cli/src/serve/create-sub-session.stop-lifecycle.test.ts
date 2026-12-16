@@ -26,15 +26,21 @@ const { createSubSessionLauncher } = await import('./create-sub-session.js');
 const WS_A = '/tmp/ws-a';
 const WS_B = '/tmp/ws-b';
 
-function createTwoWorkspaces() {
+function createTwoWorkspaces(options?: {
+  notificationAcks?: boolean[];
+  blockTarget?: boolean;
+}) {
   const archiveCoordinator = new SessionArchiveCoordinator();
   const a = makeFakeBridge({
-    notificationAcks: Array.from({ length: 1000 }, () => false),
+    notificationAcks:
+      options?.notificationAcks ?? Array.from({ length: 1000 }, () => false),
     approvalModes: { caller: 'default' },
   });
   const b = makeFakeBridge({
     defaultMode: 'yolo',
-    events: (promptId) => [chunk('from b'), turnComplete(promptId)],
+    ...(options?.blockTarget
+      ? { events: () => [], blockAfterEvents: true }
+      : { events: (promptId) => [chunk('from b'), turnComplete(promptId)] }),
   });
   const targetActive = true;
   const launcherB = createSubSessionLauncher({
@@ -99,6 +105,33 @@ describe('sub-session stop lifecycle', () => {
     expect(a.notifications).toEqual([]);
     expect(b.notifications).toEqual([]);
     await launcherA.stop();
+  });
+
+  it('delivers one cancelled notification when the target stops before completion delivery', async () => {
+    const { a, b, launcherA, launcherB } = createTwoWorkspaces({
+      notificationAcks: [],
+      blockTarget: true,
+    });
+    try {
+      await launcherA.launch({
+        prompt: 'p',
+        completion: 'sent',
+        workspace: WS_B,
+        workspaceGeneration: 'generation-b',
+        callerSessionId: 'caller',
+      });
+      await vi.waitFor(() => expect(b.subscriptions).toHaveLength(1));
+      await launcherB.stop('workspace_stopped');
+      await vi.waitFor(() => expect(a.notifications).toHaveLength(1), {
+        timeout: 1000,
+      });
+      expect(a.notifications[0]?.notification).toMatchObject({
+        status: 'cancelled',
+      });
+    } finally {
+      await launcherA.stop();
+      await launcherB.stop();
+    }
   });
 
   it('stop waits for an in-flight follow-up restore and never dispatches it', async () => {

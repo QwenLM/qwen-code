@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as acpBridge from '@qwen-code/acp-bridge/bridge';
 import type {
@@ -18,6 +19,7 @@ import * as qwenCore from '@qwen-code/qwen-code-core';
 import { runQwenServe } from './run-qwen-serve.js';
 import * as createSubSessionModule from './create-sub-session.js';
 import type { SubSessionLauncher } from './create-sub-session.js';
+import * as serverModule from './server.js';
 import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
@@ -189,6 +191,70 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
       );
     } finally {
       await handle.close();
+    }
+  }, 45_000);
+
+  it('waits for runtime app disposal before close resolves', async () => {
+    const root = tmpDir!;
+    const primary = path.join(root, 'ws-primary');
+    fs.mkdirSync(primary, { recursive: true });
+    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+      enabled: false,
+      sensitiveSpanAttributeMaxLength: 1024 * 1024,
+    });
+    vi.spyOn(trustedFoldersRuntime, 'getWorkspaceTrustStatus').mockReturnValue({
+      effective: { state: 'trusted' },
+    } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() =>
+      makeFakeBridge(),
+    );
+    let runtimeApp: express.Express | undefined;
+    vi.spyOn(serverModule, 'createServeApp').mockImplementation(() => {
+      runtimeApp = express();
+      return runtimeApp;
+    });
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: primary,
+        token: 'shutdown-wiring-token',
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        daemonLogBaseDir: path.join(root, 'debug'),
+      },
+    );
+    let releaseStopper: (() => void) | undefined;
+    try {
+      expect(runtimeApp).toBeDefined();
+      const stoppers = runtimeApp!.locals['subSessionStoppers'] as Array<
+        () => void | Promise<void>
+      >;
+      expect(Array.isArray(stoppers)).toBe(true);
+      stoppers.push(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseStopper = resolve;
+          }),
+      );
+      let closed = false;
+      const closePromise = handle.close().then(() => {
+        closed = true;
+      });
+      await vi.waitFor(() => expect(releaseStopper).toBeDefined(), {
+        timeout: 3000,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(closed).toBe(false);
+      releaseStopper!();
+      await closePromise;
+      expect(closed).toBe(true);
+    } finally {
+      releaseStopper?.();
+      await handle.close().catch(() => undefined);
     }
   }, 45_000);
 });
