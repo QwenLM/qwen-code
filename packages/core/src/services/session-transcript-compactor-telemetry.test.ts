@@ -5,7 +5,14 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -235,5 +242,38 @@ describe('transcript compaction telemetry sidecar anchoring', () => {
     });
     expect(result.status).toBe('compacted');
     expect(await readFile(fx.sidecarPath, 'utf8')).toBe(sidecarRaw);
+  });
+
+  it('aborts as unsafe and leaves the transcript untouched when the telemetry sidecar cannot be read', async () => {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+    const fx = await createFixture();
+    const transcriptRaw = serializeLines([
+      userRecord('u1', null),
+      customTitleRecord('c1', 'u1'),
+      assistantRecord('a1', 'c1'),
+      customTitleRecord('c2', 'a1'),
+    ]);
+    await writeFile(fx.filePath, transcriptRaw);
+    await writeFile(
+      fx.sidecarPath,
+      serializeLines([telemetrySidecarRecord('t4', 'c1', 'exec-unreadable')]),
+    );
+    await chmod(fx.sidecarPath, 0o000);
+    try {
+      const result = await compactSessionTranscript({
+        filePath: fx.filePath,
+        runtimeBaseDir: fx.runtimeBaseDir,
+        sessionId: SESSION_ID,
+        processKind: 'daemon',
+      });
+      expect(result.status).toBe('unsafe');
+      expect(result.removedRecords).toEqual({
+        attributionSnapshots: 0,
+        redundantReanchors: 0,
+      });
+      expect(await readFile(fx.filePath, 'utf8')).toBe(transcriptRaw);
+    } finally {
+      await chmod(fx.sidecarPath, 0o644).catch(() => undefined);
+    }
   });
 });

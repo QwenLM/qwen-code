@@ -832,8 +832,11 @@ export async function compactSessionTranscript(
         options.sessionId,
       );
       try {
-        const rawTelemetry =
-          await readSessionTelemetrySidecarRecords(telemetrySidecarPath);
+        const rawTelemetry = await readSessionTelemetrySidecarRecords(
+          telemetrySidecarPath,
+          undefined,
+          { throwOnReadError: true },
+        );
         let changed = false;
         const updatedTelemetry = rawTelemetry.map((record) => {
           const anchor = record.parentUuid;

@@ -97,7 +97,10 @@ function isTelemetryRecord(record: ChatRecord): boolean {
 export async function forEachSessionTelemetrySidecarRecord(
   filePath: string,
   onRecord: (record: ChatRecord) => void,
-  options?: { lineFilter?: (rawLine: string) => boolean },
+  options?: {
+    lineFilter?: (rawLine: string) => boolean;
+    throwOnReadError?: boolean;
+  },
 ): Promise<void> {
   if (!fs.existsSync(filePath)) return;
   let handle: FileHandle | undefined;
@@ -121,7 +124,9 @@ export async function forEachSessionTelemetrySidecarRecord(
     }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') {
+    if (options?.throwOnReadError) {
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    } else if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') {
       debugLogger.debug(
         `Failed to read telemetry sidecar ${filePath}: ${
           error instanceof Error ? error.message : String(error)
@@ -138,7 +143,10 @@ export async function forEachSessionTelemetrySidecarRecord(
 export async function readSessionTelemetrySidecarRecords(
   filePath: string,
   filter?: (record: ChatRecord) => boolean,
-  options?: { lineFilter?: (rawLine: string) => boolean },
+  options?: {
+    lineFilter?: (rawLine: string) => boolean;
+    throwOnReadError?: boolean;
+  },
 ): Promise<ChatRecord[]> {
   const records: ChatRecord[] = [];
   await forEachSessionTelemetrySidecarRecord(

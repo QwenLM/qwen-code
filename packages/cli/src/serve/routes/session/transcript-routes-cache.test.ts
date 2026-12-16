@@ -463,6 +463,42 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(spy).toHaveBeenCalledTimes(2);
   });
 
+  it('omits the transcript ETag when only the telemetry sidecar mutates mid-read', async () => {
+    const { sessionId, app } = setup();
+    const file = await writeSessionTranscript(workspaceCwd, sessionId);
+    const sidecar = path.join(
+      path.dirname(file),
+      `${sessionId}.telemetry.json`,
+    );
+    await fs.writeFile(sidecar, '\n');
+    const origReadPage = SessionTranscriptReader.prototype.readPage;
+    let mutated = false;
+    const spy = vi
+      .spyOn(SessionTranscriptReader.prototype, 'readPage')
+      .mockImplementation(async function (
+        this: SessionTranscriptReader,
+        ...args
+      ) {
+        const result = await origReadPage.apply(this, args);
+        if (!mutated) {
+          mutated = true;
+          await fs.appendFile(sidecar, '\n');
+        }
+        return result;
+      });
+
+    const midRace = await request(app).get(`/session/${sessionId}/transcript`);
+    expect(midRace.status).toBe(200);
+    expect(String(midRace.headers['etag'] ?? '')).not.toMatch(
+      /tr-[A-Za-z0-9_-]{27}/,
+    );
+
+    const settled = await request(app).get(`/session/${sessionId}/transcript`);
+    expect(settled.status).toBe(200);
+    expect(settled.headers['etag']).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
   it('calls getSessionSummary at most twice per transcript read and skips caching when activePrompt flips during flush', async () => {
     const { sessionId, app, runtime } = setup({ live: true, active: false });
     await writeSessionTranscript(workspaceCwd, sessionId);
