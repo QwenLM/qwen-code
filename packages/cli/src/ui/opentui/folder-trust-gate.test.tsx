@@ -111,7 +111,7 @@ vi.mock(
 vi.mock('../../utils/processUtils.js', () => ({
   relaunchApp: trust.relaunchApp,
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLineSafe: vi.fn(),
 }));
 vi.mock('node:process', async () => {
@@ -278,7 +278,7 @@ describe('OpenTuiFolderTrustGate (#56 startup gate)', () => {
 
   it('keeps the gate open when persisting the decision fails', async () => {
     const stderr = vi.mocked(
-      await import('../../utils/stdioHelpers.js'),
+      await import('@qwen-code/serve/support/utils/stdioHelpers.js'),
     ).writeStderrLineSafe;
     trust.setValue.mockImplementationOnce(() => {
       throw new Error('locked');

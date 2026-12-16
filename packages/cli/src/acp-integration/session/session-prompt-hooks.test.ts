@@ -25,6 +25,8 @@ import {
   agentMessageChunks,
   channelWorkflowOrigin,
   pinLegacyLoop,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -1691,38 +1693,6 @@ describe('Session', () => {
             return { tool, executed, confirmed };
           }
 
-          /**
-           * Answers hook requests with raw hook outputs by event name, as the
-           * hook runner does, and lists the inputs each event was fired with.
-           */
-          function hookBus(outputs: Record<string, object> = {}) {
-            const request = vi.fn(async (req: core.HookExecutionRequest) => ({
-              success: true,
-              output: outputs[req.eventName] ?? {},
-            }));
-            mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
-            const calls = (eventName: string) =>
-              request.mock.calls
-                .map(([req], index) => ({
-                  input: req.input,
-                  order: request.mock.invocationCallOrder[index],
-                  eventName: req.eventName,
-                }))
-                .filter((call) => call.eventName === eventName);
-            return {
-              inputs: (eventName: string) =>
-                calls(eventName).map((call) => call.input),
-              order: (eventName: string) => calls(eventName)[0]?.order,
-            };
-          }
-
-          /** A PermissionRequest hook output that allows the call. */
-          const allowOutput = (decision: object = {}) => ({
-            hookSpecificOutput: {
-              decision: { behavior: 'allow', ...decision },
-            },
-          });
-
           async function promptWith(
             args: Record<string, unknown>,
             approvalMode = ApprovalMode.DEFAULT,
@@ -2628,7 +2598,6 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
-          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
@@ -2748,6 +2717,8 @@ describe('Session', () => {
             // Not a cancellation: the session is blocked.
             expect(await outcome).toMatchObject({
               code: -32603,
+              // No cause: the message is not suffixed with "(undefined)".
+              message: unknown.message,
               data: { errorKind: 'managed_runtime_outcome_unknown' },
             });
             expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
@@ -2857,6 +2828,27 @@ describe('Session', () => {
           expect(
             tool.build.mock.results[0]!.value.execute,
           ).not.toHaveBeenCalled();
+        });
+
+        it('keeps the error kind of a raw unknown outcome that carries a cause', async () => {
+          // A raw error can reach the prompt catch by a route that bypasses
+          // the tool batch, such as a cancelled turn's settlement.
+          const unknown = new ManagedRuntimeOutcomeUnknownError(
+            'The Runtime worker stopped answering for a tool call.',
+            { cause: new Error('read ECONNRESET') },
+          );
+          mockChat.sendMessageStream = vi.fn().mockRejectedValue(unknown);
+
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'continue' }],
+            }),
+          ).rejects.toMatchObject({
+            code: -32603,
+            message: `${unknown.message} (read ECONNRESET)`,
+            data: { errorKind: 'managed_runtime_outcome_unknown' },
+          });
         });
 
         it('refuses a turn in a session that is blocked', async () => {
