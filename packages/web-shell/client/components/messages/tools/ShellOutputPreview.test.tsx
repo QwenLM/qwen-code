@@ -105,6 +105,59 @@ it('does not leak a long CSI parameter run cut by the tail window boundary', () 
   );
   expect(lines).toEqual(['…' + 'C'.repeat(159)]);
 });
+it('does not leak a CSI parameter run longer than the tail window', () => {
+  render(
+    'P'.repeat(100) + '\x1b[' + '0;'.repeat(3000) + '31m\n' + 'C'.repeat(3000),
+  );
+  const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines).toEqual(['…' + 'C'.repeat(159)]);
+});
+it('skips an unterminated CSI sequence crossing the tail window boundary', () => {
+  render(
+    'P'.repeat(100) +
+      '\x1b[' +
+      '0;'.repeat(600) +
+      '31' +
+      '\n' +
+      'D'.repeat(4000),
+  );
+  const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines).toEqual(['…' + 'D'.repeat(159)]);
+});
+it('does not split a surrogate pair in a live frame tail', () => {
+  render(
+    {
+      ansiOutput: [
+        [{ text: 'a' + '\u{1F642}' + '\n' + 'y'.repeat(4089) }],
+        [{ text: 'tail' }],
+      ],
+    },
+    'in_progress',
+  );
+  const nodes = [...container.querySelectorAll('[dir="ltr"]')];
+  expect(nodes.map((el) => el.textContent)).toEqual([
+    '…' + 'y'.repeat(159),
+    'tail',
+  ]);
+  for (const node of nodes) {
+    const value = node.textContent ?? '';
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const low = value.charCodeAt(i + 1);
+        expect(low).toBeGreaterThanOrEqual(0xdc00);
+        expect(low).toBeLessThanOrEqual(0xdfff);
+        i++;
+      } else {
+        expect(code >= 0xdc00 && code <= 0xdfff).toBe(false);
+      }
+    }
+  }
+});
 it('does not split a surrogate pair at the tail window boundary', () => {
   render('Z'.repeat(100) + '\u{1F642}' + '\n' + 'B'.repeat(4094));
   const nodes = [...container.querySelectorAll('[dir="ltr"]')];

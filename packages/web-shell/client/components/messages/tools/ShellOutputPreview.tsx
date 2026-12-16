@@ -43,7 +43,12 @@ function liveTail(lines: unknown[]) {
         typeof token.text !== 'string'
       )
         return '';
-      const text = token.text.slice(-left);
+      let cut = token.text.length > left ? token.text.length - left : 0;
+      if (cut > 0) {
+        const code = token.text.charCodeAt(cut);
+        if (code >= 0xdc00 && code <= 0xdfff) cut++;
+      }
+      const text = token.text.slice(cut);
       parts.push(text);
       left -= text.length;
       budget--;
@@ -85,13 +90,17 @@ function tailWindow(text: string) {
     start++;
   }
   let from = start;
-  for (let i = start - 1; i >= Math.max(0, start - tailLimit); i--) {
-    if (
-      text.startsWith('\x1b[', i) &&
-      /^[0-9;]*$/.test(text.slice(i + 2, start))
-    ) {
-      from = i;
-      break;
+  if (start > 0) {
+    let opener = start - 1;
+    while (opener >= 0 && /[0-9;]/.test(text[opener])) opener--;
+    if (opener >= 1 && text.startsWith('\x1b[', opener - 1)) {
+      let end = start;
+      while (end < text.length && /[0-9;]/.test(text[end])) end++;
+      if (text[end] === 'm') {
+        from = opener - 1;
+      } else {
+        from = end;
+      }
     }
   }
   const parsed = parseAnsi(text.slice(from))
