@@ -14,8 +14,8 @@ import {
   type Mock,
 } from 'vitest';
 import { listMcpServers } from './list.js';
-import { loadSettings } from '../../config/settings.js';
-import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
 import {
@@ -51,7 +51,7 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
   clearScreen: vi.fn(),
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(),
 }));
 vi.mock('../../config/mcpServers.js', () => ({
@@ -62,7 +62,7 @@ vi.mock('../../config/mcpApprovals.js', () => ({
     getState: vi.fn(() => 'approved'),
   })),
 }));
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(),
 }));
 vi.mock('@qwen-code/qwen-code-core', async () => {

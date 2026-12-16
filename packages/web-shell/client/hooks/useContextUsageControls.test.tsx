@@ -637,6 +637,7 @@ describe('resolveWebShellBackendCapabilities', () => {
       contextUsage: true,
       plan: true,
       approval: true,
+      tasks: true,
       contextUsageSync: false,
     });
   });
@@ -652,6 +653,7 @@ describe('resolveWebShellBackendCapabilities', () => {
       contextUsage: false,
       plan: true,
       approval: true,
+      tasks: true,
       contextUsageSync: false,
     });
   });

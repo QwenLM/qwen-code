@@ -10,6 +10,8 @@ import {
 import { ManagedAgentWebShell } from './components/LazyPages';
 import { ManagedGatewayContext } from './components/managed/ManagedStandaloneSidebar';
 import { RootErrorFallback } from './components/RootErrorFallback';
+import { StandaloneContext } from './config/standalone';
+import { FontScaleProvider } from './typography/font-scale-context';
 import type { WebShellLanguage } from './i18n';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
 
@@ -148,13 +150,20 @@ export function ManagedStandaloneApp({
   }
   if (state.gatewayOptions) {
     return (
-      <ManagedGatewayContext.Provider value>
-        <ManagedGatewaySurface
-          options={state.gatewayOptions}
-          enableDeploymentUpgrade={state.enableDeploymentUpgrade}
-          language={language}
-        />
-      </ManagedGatewayContext.Provider>
+      <FontScaleProvider standalone>
+        {/* ManagedAgentWebShell mounts its own provider; without this marker
+            standalone resolves false and a stored `system` preference would
+            silently stay at 100%. */}
+        <StandaloneContext.Provider value>
+          <ManagedGatewayContext.Provider value>
+            <ManagedGatewaySurface
+              options={state.gatewayOptions}
+              enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+              language={language}
+            />
+          </ManagedGatewayContext.Provider>
+        </StandaloneContext.Provider>
+      </FontScaleProvider>
     );
   }
   if (!state.provider) {
@@ -177,7 +186,11 @@ export function ManagedStandaloneApp({
       </div>
     );
   }
-  return children(state.provider, state.enableDeploymentUpgrade === true);
+  return (
+    <FontScaleProvider standalone>
+      {children(state.provider, state.enableDeploymentUpgrade === true)}
+    </FontScaleProvider>
+  );
 }
 
 function selectedGatewaySession(): string | undefined {

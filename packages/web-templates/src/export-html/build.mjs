@@ -372,7 +372,23 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,153,702 injected JS bytes on Node 22.23.4 x64 (component CSS
 // 1,981,552); the FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-track to the
 // actual merged measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_702;
+// Merging main db93ab93a7a0 on top of the cancel-reason branch: the pinned
+// merge tree over base 5091f3fd2d measures 2,155,837 injected JS bytes on CI
+// Node 22.23.4 x64 (component CSS 1,981,697, unchanged from that base row),
+// +2,198 over main's own 2,153,639 there — six new turn.stopped* keys in the
+// three catalogs the document entry inlines (EN, ZH-CN and AR; zh-TW and RU
+// are transcript-stubbed) plus the transcript-reachable promptCancellation
+// normalizer. Main has since measured 2,153,709 at b587564a74 (+70, and
+// db93ab93a7a0 touches only packages/core, which the transcript entry does
+// not import), so this merged tree projects to 2,155,907, inside the
+// re-tracked ceiling. Re-track with the same 713 / 1,713 margins.
+// Merging main 5b4208fb461c on top of the manual-compression feedback/cancel
+// branch measures 2,156,892 injected JS bytes on Node 22.23.4 x64 (component
+// CSS 1,989,117); the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides'
+// ledger rows are kept (this branch's 5091f3fd2d7c row and main's db93ab93a7a0
+// cancel-reason row); neither parent's number describes the merged tree, so
+// re-track to the actual merged measurement with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_156_892;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
