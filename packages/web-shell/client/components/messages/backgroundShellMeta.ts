@@ -16,12 +16,10 @@ export interface BackgroundShellMeta {
 const STARTED_BANNER_RE =
   /^Background shell(?:\s+(\S+))?\s+started\b(?:\s*\(pid\s+(\d+)\))?/i;
 const PID_LINE_RE = /^pid:\s*(\d+)\s*$/im;
-const OUTPUT_FILE_LINE_RE =
-  /^(?:output file|Output snapshot[^:\n]*):\s*(.+)$/im;
 const BANNER_ENVELOPE_RE =
   /^Background shell(?:\s+(\S+))?\s+started\b(?:\s*\(pid\s+(\d+)\))?\.$/i;
 const OUTPUT_FILE_ENVELOPE_RE =
-  /^(?:output file|Output snapshot at promote time saved to):\s*(.+)$/i;
+  /^(?:output file|Output snapshot at promote time saved to):\s*(.+)$/im;
 
 export function isBackgroundShellBannerLine(line: string): boolean {
   return BANNER_ENVELOPE_RE.test(line);
@@ -45,7 +43,7 @@ export function parseBackgroundShellMeta(
   const legacy = Boolean(banner && !banner[1]);
   const pid = banner?.[2] ?? (legacy ? PID_LINE_RE.exec(raw)?.[1] : undefined);
   const outputFile = legacy
-    ? OUTPUT_FILE_LINE_RE.exec(raw)?.[1]?.trim()
+    ? OUTPUT_FILE_ENVELOPE_RE.exec(raw)?.[1]?.trim()
     : undefined;
   return { taskId, pid, outputFile };
 }
