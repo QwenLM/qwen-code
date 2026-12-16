@@ -13,6 +13,7 @@ import { I18nProvider } from '../i18n';
 import type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
+  WebShellModelPickerItemDetailsContext,
   WebShellModelPickerMount,
   WebShellModelPickerOptions,
 } from '../model-picker';
@@ -127,32 +128,35 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
   container.append(content);
 
   const card = document.createElement('div');
-  card.dataset.demoOverlay = initial.model.id;
-  card.dataset.demoPane = pane(initial);
-  card.setAttribute('role', 'dialog');
-  card.setAttribute('aria-label', `${initial.model.label} details`);
-  card.hidden = true;
-  card.dataset.webShellModelPricing = '';
-  card.style.cssText = 'position:fixed;z-index:2000';
-  const title = document.createElement('strong');
-  title.textContent = 'Credit multiplier';
-  const explanation = document.createElement('dl');
-  const period = document.createElement('dt');
-  period.textContent = 'All day';
-  const value = document.createElement('dd');
-  value.textContent = rate.textContent;
-  explanation.append(period, value);
-  const action = document.createElement('button');
-  action.type = 'button';
-  action.textContent = 'Read model details';
-  action.style.cssText =
-    'padding:6px;border:1px solid currentColor;border-radius:4px;cursor:pointer';
-  action.addEventListener('click', () => count('actions'));
-  card.append(title, explanation, action);
-  initial.overlayContainer.append(card);
+  if (!initial.hoverCardManaged) {
+    card.dataset.demoOverlay = initial.model.id;
+    card.dataset.demoPane = pane(initial);
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', `${initial.model.label} details`);
+    card.hidden = true;
+    card.dataset.webShellModelPricing = '';
+    card.style.cssText = 'position:fixed;z-index:2000';
+    const title = document.createElement('strong');
+    title.textContent = 'Credit multiplier';
+    const explanation = document.createElement('dl');
+    const period = document.createElement('dt');
+    period.textContent = 'All day';
+    const value = document.createElement('dd');
+    value.textContent = rate.textContent;
+    explanation.append(period, value);
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.textContent = 'Read model details';
+    action.style.cssText =
+      'padding:6px;border:1px solid currentColor;border-radius:4px;cursor:pointer';
+    action.addEventListener('click', () => count('actions'));
+    card.append(title, explanation, action);
+    initial.overlayContainer.append(card);
+  }
 
   let restoringFocus = false;
   const show = () => {
+    if (context.hoverCardManaged) return;
     const rect = context.rowElement.getBoundingClientRect();
     card.style.left = `${Math.max(8, Math.min(rect.right + 12, window.innerWidth - 248))}px`;
     card.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - 160))}px`;
@@ -163,6 +167,7 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
     show();
   };
   const leave = (event: PointerEvent | FocusEvent) => {
+    if (context.hoverCardManaged) return;
     if (event instanceof PointerEvent && event.pointerType === 'touch') return;
     const next = event.relatedTarget;
     if (
@@ -193,14 +198,18 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
     context.rowElement.focus();
     restoringFocus = false;
   };
-  initial.rowElement.addEventListener('pointerenter', enter);
-  initial.rowElement.addEventListener('pointerleave', leave);
-  initial.rowElement.addEventListener('focus', focus);
-  initial.rowElement.addEventListener('blur', leave);
-  initial.rowElement.addEventListener('click', touch);
-  card.addEventListener('pointerleave', leave);
-  card.addEventListener('focusout', leave);
-  card.addEventListener('keydown', escape);
+  if (!initial.hoverCardManaged) {
+    initial.rowElement.addEventListener('pointerenter', enter);
+    initial.rowElement.addEventListener('pointerleave', leave);
+    initial.rowElement.addEventListener('focus', focus);
+    initial.rowElement.addEventListener('blur', leave);
+    initial.rowElement.addEventListener('click', touch);
+    card.addEventListener('pointerleave', leave);
+    card.addEventListener('focusout', leave);
+    card.addEventListener('keydown', escape);
+  } else if (params.get('touch') === '1') {
+    initial.rowElement.addEventListener('click', touch);
+  }
 
   const update = (next: WebShellModelPickerItemContext) => {
     context = next;
@@ -236,6 +245,35 @@ const failRow: WebShellModelPickerMount<
   }
   return undefined;
 };
+const mountDetails: WebShellModelPickerMount<
+  WebShellModelPickerItemDetailsContext
+> = (container, initial) => {
+  if (initial.model.id === gamma) return undefined;
+  count('mounts');
+  const box = container.ownerDocument.createElement('div');
+  box.dataset.demoDetails = initial.model.id;
+  box.style.cssText = 'display:grid;gap:4px;font-size:12px;line-height:18px';
+  const title = container.ownerDocument.createElement('strong');
+  const summary = container.ownerDocument.createElement('span');
+  box.append(title, summary);
+  container.append(box);
+  const update = (context: WebShellModelPickerItemDetailsContext) => {
+    title.textContent = context.model.label;
+    summary.textContent = `Credit multiplier 0.5× · hasReasoning=${context.hasReasoningControls}`;
+  };
+  update(initial);
+  return {
+    update(next) {
+      count('updates');
+      update(next);
+    },
+    dispose() {
+      count('disposes');
+      box.remove();
+    },
+  };
+};
+
 const modelPicker: WebShellModelPickerOptions = {
   mountHeader,
   displayContentByModelId: {
@@ -243,6 +281,7 @@ const modelPicker: WebShellModelPickerOptions = {
     [beta]: mountRow,
     [gamma]: params.has('failure') ? failRow : mountRow,
   },
+  ...(params.get('details') === '1' ? { mountItemDetails: mountDetails } : {}),
 };
 
 function Demo() {

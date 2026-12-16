@@ -21,6 +21,7 @@ import type {
   RefObject,
   DragEvent as ReactDragEvent,
   ChangeEvent as ReactChangeEvent,
+  KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -43,6 +44,7 @@ import type {
 } from '../completions/slashCompletion';
 import { useI18n } from '../i18n';
 import { ComposerReasoningControls } from './ComposerReasoningControls';
+import { useModelHoverCard } from './ModelHoverCard';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
@@ -399,7 +401,12 @@ interface ChatEditorProps {
     WebShellModelPickerContext,
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
   >;
-  availableModels?: Array<{ id: string; label?: string }>;
+  availableModels?: Array<{
+    id: string;
+    label?: string;
+    description?: string;
+    reasoningPreview?: DaemonReasoningControls;
+  }>;
   onConnectModel?: () => void;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
@@ -848,6 +855,7 @@ function ModelIcon() {
 
 interface DropdownItem extends ToolbarDropdownItem, ModelShortcutItem {
   description?: string;
+  reasoningPreview?: DaemonReasoningControls;
   icon?: ReactNode;
   disabled?: boolean;
   tooltip?: string;
@@ -932,6 +940,11 @@ function ToolbarDropdownRow({
   modelPicker,
   pickerContext,
   overlayRoot,
+  hoverCardManaged,
+  onHoverRow,
+  onFocusRow,
+  onClearHover,
+  onRowKeyDown,
 }: {
   item: DropdownItem;
   activeId: string;
@@ -943,6 +956,11 @@ function ToolbarDropdownRow({
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: ModelPickerContext;
   overlayRoot: HTMLElement | null;
+  hoverCardManaged?: boolean;
+  onHoverRow?: (id: string, rowElement: HTMLElement) => void;
+  onFocusRow?: (id: string, rowElement: HTMLElement) => void;
+  onClearHover?: () => void;
+  onRowKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const [rowElement, setRowElement] = useState<HTMLButtonElement | null>(null);
   const [customActive, setCustomActive] = useState(false);
@@ -963,6 +981,7 @@ function ToolbarDropdownRow({
             },
             isSelected: selected,
             rowElement,
+            ...(hoverCardManaged ? { hoverCardManaged: true } : {}),
           }
         : undefined,
     [
@@ -973,6 +992,7 @@ function ToolbarDropdownRow({
       item.disabled,
       item.tooltip,
       selected,
+      hoverCardManaged,
     ],
   );
   const nativeContent = hasCheckItems ? (
@@ -982,7 +1002,7 @@ function ToolbarDropdownRow({
       )}
       <span className={styles.dropdownItemContent}>
         <span className={styles.dropdownItemLabel}>{item.label}</span>
-        {item.description && (
+        {!pickerContext && item.description && (
           <span className={styles.dropdownItemDesc}>{item.description}</span>
         )}
       </span>
@@ -1002,6 +1022,18 @@ function ToolbarDropdownRow({
       data-disabled={item.disabled ? '' : undefined}
       data-web-shell-unavailable-model={item.disabled ? '' : undefined}
       data-model-id={item.id}
+      onPointerEnter={(event) => {
+        if (event.pointerType === 'touch') return;
+        if (item.disabled) onClearHover?.();
+        else onHoverRow?.(item.id, event.currentTarget);
+      }}
+      onFocus={(event) => {
+        if (item.disabled) onClearHover?.();
+        else onFocusRow?.(item.id, event.currentTarget);
+      }}
+      onKeyDown={(event) => {
+        if (!item.disabled) onRowKeyDown?.(event);
+      }}
       onClick={(event) => {
         if (item.disabled) {
           event.preventDefault();
@@ -1062,6 +1094,9 @@ function ToolbarPopover({
   onConnectModel,
   recentChoices,
   reasoningControls,
+  currentReasoning,
+  effortBusy = false,
+  onSelectEffort,
   compact = false,
   modePopover = false,
   onSelectCloseAutoFocus,
@@ -1080,6 +1115,12 @@ function ToolbarPopover({
   onConnectModel?: () => void;
   recentChoices?: ReactNode;
   reasoningControls?: ReactNode;
+  currentReasoning?: DaemonReasoningControls;
+  effortBusy?: boolean;
+  onSelectEffort?: (
+    modelId: string,
+    value: ReasoningSelection,
+  ) => SelectionResult;
   compact?: boolean;
   modePopover?: boolean;
   onSelectCloseAutoFocus?: () => void;
@@ -1087,7 +1128,7 @@ function ToolbarPopover({
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: ModelPickerContext;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   // Touch and narrow viewports open toolbar pickers (model and approval mode)
   // as bottom sheets instead of anchored popovers.
@@ -1101,7 +1142,11 @@ function ToolbarPopover({
   const sheetBodyRef = useRef<HTMLDivElement>(null);
   const sheetFooterRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [popoverElement, setPopoverElement] = useState<HTMLDivElement | null>(
+    null,
+  );
   const searchable = Boolean(pickerContext) && items.length > 8;
+  const hoverEnabled = !mobileSheet && open && Boolean(pickerContext);
   const scopeKey = JSON.stringify([
     pickerContext?.sessionId,
     pickerContext?.workspaceId,
@@ -1111,11 +1156,27 @@ function ToolbarPopover({
   const overlayRoot = useModelPickerOverlays(Boolean(modelPicker) && open);
   const isHostOverlayEvent = (event: Event) =>
     isModelPickerOverlayEvent(overlayRoot, event);
-  const hasRichItems = items.some((item) => item.description || item.icon);
+  const hasRichItems =
+    !pickerContext && items.some((item) => item.description || item.icon);
   const visibleItems = searchable
     ? filterToolbarDropdownItems(items, searchQuery)
     : items;
   const touchSizing = mobileSheet && isCoarsePointerDevice();
+  const hover = useModelHoverCard({
+    hoverEnabled,
+    visibleItems,
+    activeId,
+    currentReasoning,
+    effortBusy,
+    modelPicker,
+    pickerContext,
+    overlayRoot,
+    scopeKey,
+    popoverElement,
+    collisionBoundary,
+    isRtl,
+    onSelectEffort,
+  });
 
   useEffect(() => {
     if (!open || !searchable) setSearchQuery('');
@@ -1152,6 +1213,7 @@ function ToolbarPopover({
         hasCheckItems={hasCheckItems}
         onSelect={(id) => {
           selectionRef.current = true;
+          hover.dismissHoverCard();
           if (mobileSheet && !modePopover) {
             setSearchQuery('');
             sheetFooterRef.current?.focus();
@@ -1165,12 +1227,17 @@ function ToolbarPopover({
         modelPicker={modelPicker}
         pickerContext={pickerContext}
         overlayRoot={overlayRoot}
+        hoverCardManaged={Boolean(
+          !mobileSheet && modelPicker?.mountItemDetails,
+        )}
+        {...hover.rowHoverProps}
       />
     </ModelShortcutRow>
   );
   const dropdownItems = (
     <div
       className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
+      onScroll={hoverEnabled ? hover.handleListScroll : undefined}
     >
       {modelRefresh?.refresh && modelRefresh.error && (
         <div className="flex shrink-0 items-center gap-2 px-2 [overflow-wrap:anywhere]">
@@ -1364,6 +1431,7 @@ function ToolbarPopover({
         </PopoverTrigger>
       )}
       <PopoverContent
+        ref={setPopoverElement}
         side="top"
         align="start"
         collisionPadding={8}
@@ -1371,13 +1439,16 @@ function ToolbarPopover({
         data-web-shell-toolbar-popover
         data-web-shell-compact-overlay={compact ? '' : undefined}
         data-web-shell-model-picker={pickerContext ? '' : undefined}
-        data-web-shell-reasoning-popover={reasoningControls ? '' : undefined}
         aria-label={pickerContext ? t('model.select') : undefined}
         data-web-shell-mode-popover={modePopover ? '' : undefined}
         onClick={(event) => event.stopPropagation()}
+        {...hover.popoverPointerProps}
         onEscapeKeyDown={(event) => {
-          if (isHostOverlayEvent(event)) event.preventDefault();
-          else escapeRef.current = true;
+          if (isHostOverlayEvent(event) || hover.handleEscapeKeyDown()) {
+            event.preventDefault();
+          } else {
+            escapeRef.current = true;
+          }
         }}
         onOpenAutoFocus={(event) => {
           if (!pickerContext) return;
@@ -1394,7 +1465,11 @@ function ToolbarPopover({
           if (target.closest('[data-web-shell-toolbar-popover-trigger]')) {
             handoffRef.current = true;
           }
-          if (target.closest('[data-web-shell-unavailable-model-tooltip]')) {
+          if (
+            target.closest(
+              '[data-web-shell-unavailable-model-tooltip], [data-web-shell-model-hover-card]',
+            )
+          ) {
             event.preventDefault();
           }
         }}
@@ -1406,7 +1481,9 @@ function ToolbarPopover({
           const target = event.target;
           if (
             target instanceof Element &&
-            target.closest('[data-web-shell-unavailable-model-tooltip]')
+            target.closest(
+              '[data-web-shell-unavailable-model-tooltip], [data-web-shell-model-hover-card]',
+            )
           ) {
             event.preventDefault();
           }
@@ -1445,9 +1522,7 @@ function ToolbarPopover({
         }}
       >
         {list}
-        {reasoningControls && (
-          <div className={styles.effortSection}>{reasoningControls}</div>
-        )}
+        {hover.hoverCard}
       </PopoverContent>
     </Popover>
   );
@@ -2814,8 +2889,6 @@ export const ChatEditor = memo(
     }, [modeItemIds, modeControlGone, disabled, focusComposer]);
     const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
     const mobileModelSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
-    const [effortOpen, setEffortOpen] = useState(false);
-    const effortHandoffRef = useRef(false);
     const choices = useComposerEffort({
       scope: pickerContext,
       currentModel,
@@ -2826,14 +2899,12 @@ export const ChatEditor = memo(
       open: modelDropdownOpen,
       close: () => {
         setModelDropdownOpen(false);
-        setEffortOpen(false);
         if (!mobileModelSheet) core.focus();
       },
     });
     useEffect(() => {
       if (modelControlsDisabled && !choices.busy && !mobileModelSheet) {
         setModelDropdownOpen(false);
-        setEffortOpen(false);
       }
     }, [modelControlsDisabled, choices.busy, mobileModelSheet]);
     const [internalActiveContextMenu, setInternalActiveContextMenu] = useState<
@@ -3167,14 +3238,7 @@ export const ChatEditor = memo(
       )
         return;
       void choices.selectModel(modelId);
-      if (source === 'shortcut') {
-        setModelDropdownOpen(false);
-        core.closeSlashMenu();
-        core.closeAtMenu();
-        core.focus();
-        return;
-      }
-      if (!source && modelId === currentModel) {
+      if (source !== 'sheet') {
         setModelDropdownOpen(false);
         core.closeSlashMenu();
         core.closeAtMenu();
@@ -3217,9 +3281,14 @@ export const ChatEditor = memo(
       .slice(0, 3);
     const reasoningControls = reasoning && (
       <ComposerReasoningControls
+        variant="slider"
         reasoning={reasoning}
         busy={choices.busy || modelControlsDisabled}
-        onSelect={onSelectReasoningEffort ? choices.selectEffort : undefined}
+        onSelect={
+          onSelectReasoningEffort
+            ? (value) => choices.selectEffort(value, { dismiss: false })
+            : undefined
+        }
       />
     );
     const showCancelButton = isRunning && !core.hasContent;
@@ -3405,7 +3474,6 @@ export const ChatEditor = memo(
           reasoning.effort !== 'default'
         ? t(`reasoning.effort.${reasoning.effort}`)
         : t('reasoning.thinking');
-    const splitModel = !mobileModelSheet && !!reasoning;
     const modelChipLabel = reasoning
       ? `${modelLabel} · ${effortLabel}`
       : modelLabel;
@@ -3697,10 +3765,6 @@ export const ChatEditor = memo(
       mobileBelowContextRowVisible,
       showMobileControlsRow,
     } = mobileControls;
-    const effortShortcutVisible = splitModel && mobileControls.showModelLabel;
-    useEffect(() => {
-      if (!effortShortcutVisible) setEffortOpen(false);
-    }, [effortShortcutVisible]);
     useRestoreMovedSessionControlFocus({
       containerRef,
       pendingFocusSelectorRef,
@@ -4112,9 +4176,7 @@ export const ChatEditor = memo(
               onOpenChange={(open) => {
                 setModeDropdownOpen(open);
                 if (open) {
-                  if (effortOpen) effortHandoffRef.current = true;
                   setModelDropdownOpen(false);
-                  setEffortOpen(false);
                 }
               }}
               onSelect={handleModeSelect}
@@ -4353,11 +4415,7 @@ export const ChatEditor = memo(
         {showModelAction && (
           <div
             className={`${styles.dropdownWrapper} ${
-              mobileControls.showModelLabel
-                ? splitModel
-                  ? styles.splitModel
-                  : ''
-                : styles.dropdownWrapperCompact
+              mobileControls.showModelLabel ? '' : styles.dropdownWrapperCompact
             }`}
           >
             <ToolbarPopover
@@ -4370,8 +4428,6 @@ export const ChatEditor = memo(
               onOpenChange={(open) => {
                 setModelDropdownOpen(open);
                 if (open) {
-                  if (effortOpen) effortHandoffRef.current = true;
-                  setEffortOpen(false);
                   setModeDropdownOpen(false);
                   void modelRefresh?.refresh?.();
                 }
@@ -4383,6 +4439,13 @@ export const ChatEditor = memo(
               tooltip={modelLabel}
               recentChoices={recent.length > 0 ? recent : null}
               reasoningControls={reasoningControls}
+              currentReasoning={reasoning}
+              effortBusy={choices.busy || modelControlsDisabled}
+              onSelectEffort={
+                onSelectReasoningEffort
+                  ? (modelId, value) => choices.selectModel(modelId, value)
+                  : undefined
+              }
               trigger={
                 <button
                   className={`${styles.toolBtn} ${styles.modelToolBtn} ${
@@ -4405,7 +4468,7 @@ export const ChatEditor = memo(
                   </span>
                   {mobileControls.showModelLabel && (
                     <span className={styles.toolBtnText}>
-                      {splitModel ? modelLabel : normalizedModelChipLabel}
+                      {normalizedModelChipLabel}
                     </span>
                   )}
                   <span className={styles.toolBtnArrow}>
@@ -4414,52 +4477,6 @@ export const ChatEditor = memo(
                 </button>
               }
             />
-            {effortShortcutVisible && (
-              <Popover
-                open={effortOpen}
-                onOpenChange={(open) => {
-                  setEffortOpen(open);
-                  if (open) {
-                    effortHandoffRef.current = false;
-                    setModelDropdownOpen(false);
-                    setModeDropdownOpen(false);
-                    core.closeSlashMenu();
-                    core.closeAtMenu();
-                  }
-                }}
-              >
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    data-web-shell-toolbar-popover-trigger
-                    data-web-shell-effort-button
-                    disabled={modelControlsDisabled}
-                    className={styles.toolBtn}
-                    aria-label={`${t('reasoning.effort')}: ${effortLabel}`}
-                  >
-                    {effortLabel}
-                    <span className={styles.toolBtnArrow}>
-                      <ChevronDownIcon />
-                    </span>
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent
-                  side="top"
-                  align="end"
-                  data-web-shell-toolbar-popover
-                  aria-label={t('reasoning.effort')}
-                  onClick={(event) => event.stopPropagation()}
-                  onCloseAutoFocus={(event) => {
-                    if (effortHandoffRef.current) {
-                      effortHandoffRef.current = false;
-                      event.preventDefault();
-                    }
-                  }}
-                >
-                  {reasoningControls}
-                </PopoverContent>
-              </Popover>
-            )}
           </div>
         )}
       </>

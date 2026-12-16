@@ -23,6 +23,20 @@ export interface WebShellModelPickerItemContext
   };
   readonly isSelected: boolean;
   readonly rowElement: HTMLElement;
+  /** True when the desktop picker provides the unified side hover card. */
+  readonly hoverCardManaged?: boolean;
+}
+
+export interface WebShellModelPickerItemDetailsContext
+  extends WebShellModelPickerContext {
+  readonly model: {
+    readonly id: string;
+    readonly label: string;
+    readonly disabled: boolean;
+    readonly tooltip?: string;
+  };
+  readonly isSelected: boolean;
+  readonly hasReasoningControls: boolean;
 }
 
 /** Keep mount functions stable; create an independent view for each call. */
@@ -44,4 +58,5 @@ export interface WebShellModelPickerOptions {
       Record<string, WebShellModelPickerMount<WebShellModelPickerItemContext>>
     >
   >;
+  readonly mountItemDetails?: WebShellModelPickerMount<WebShellModelPickerItemDetailsContext>;
 }

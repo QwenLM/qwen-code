@@ -162,15 +162,29 @@ for (const failure of ['decline', 'throw']) {
   });
 }
 
-test('keeps search and effort fixed while scrolling the desktop list @smoke', async ({
+test('keeps search fixed while scrolling and avoids overlapping host overlays @smoke', async ({
   page,
 }) => {
   await openDemo(page, '?reasoning=1&manyModels=1');
   await openPicker(page);
   const search = page.getByRole('searchbox', { name: 'Search models' });
-  const effort = page.locator('[data-web-shell-model-reasoning]');
   await expect(search).toBeFocused();
-  await expect(effort).toBeVisible();
+  await row(page, alpha).hover();
+  const hoverCard = page.locator('[data-web-shell-model-hover-card]');
+  const legacyOverlay = page.locator(
+    `[data-demo-overlay="${alpha}"][data-demo-pane="left"]`,
+  );
+  await expect(hoverCard).toBeVisible();
+  await expect(legacyOverlay).toBeVisible();
+  const cardBox = (await hoverCard.boundingBox())!;
+  const legacyBox = (await legacyOverlay.boundingBox())!;
+  const overlaps =
+    cardBox.x < legacyBox.x + legacyBox.width &&
+    cardBox.x + cardBox.width > legacyBox.x &&
+    cardBox.y < legacyBox.y + legacyBox.height &&
+    cardBox.y + cardBox.height > legacyBox.y;
+  expect(overlaps).toBe(false);
+
   const last = row(page, gamma);
   await expect(last).not.toBeInViewport();
   await expect(page.locator('[data-web-shell-model-picker]')).toHaveCSS(
@@ -178,16 +192,33 @@ test('keeps search and effort fixed while scrolling the desktop list @smoke', as
     'none',
   );
   const top = await search.boundingBox();
-  const bottom = await effort.boundingBox();
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeInViewport({ ratio: 1 });
   await expect(row(page, alpha)).not.toBeInViewport();
+  await expect(hoverCard).toBeHidden();
   expect(await search.boundingBox()).toEqual(top);
-  expect(await effort.boundingBox()).toEqual(bottom);
   await search.fill('Beta');
   await expect(search).toBeVisible();
   await expect(row(page, beta)).toBeInViewport();
-  await expect(effort).toBeVisible();
+});
+
+test('mounts host item details into the unified desktop hover card without legacy overlap', async ({
+  page,
+}) => {
+  await openDemo(page, '?reasoning=1&details=1');
+  await openPicker(page);
+  await row(page, alpha).hover();
+  const card = page.locator('[data-web-shell-model-hover-card]');
+  await expect(card).toBeVisible();
+  await expect(card.locator(`[data-demo-details="${alpha}"]`)).toContainText(
+    'Credit multiplier 0.5× · hasReasoning=true',
+  );
+  await expect(card.locator('[data-web-shell-model-reasoning]')).toBeVisible();
+  await expect(page.locator(`[data-demo-overlay="${alpha}"]`)).toHaveCount(0);
+  await page.getByTestId('outside').click();
+  await expect(card).toHaveCount(0);
+  const final = await stats(page);
+  expect(final.disposes).toBe(final.mounts);
 });
 
 for (const { height, tallHeader, withoutReasoning } of [

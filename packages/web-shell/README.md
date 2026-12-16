@@ -1257,9 +1257,10 @@ mount 成功则使用宿主内容；省略、返回 `null`/`undefined` 或同步
 
 ## 模型选择器自定义内容
 
-`modelPicker` 可为输入框模型列表挂载头部，并通过 `displayContentByModelId` 按原始
-模型 id 替换整块行展示内容。宿主控制名称、图标、价格等内容，并自行决定是否提供
-hover。Web Shell 保留搜索、选择、禁用状态和原生选中、禁用标记。该配置同时适用于
+`modelPicker` 可为输入框模型列表挂载头部、通过 `displayContentByModelId` 按原始
+模型 id 替换整块行展示内容，并可选通过 `mountItemDetails` 向桌面端统一 hover 卡片
+上半区注入模型详情。宿主控制名称、图标、价格等内容，并自行决定是否提供
+hover。Web Shell 保留搜索、选择、禁用状态、原生选中/禁用标记以及卡片下半区的思考强度控制。该配置同时适用于
 主输入框、分屏、侧边任务和托管会话的输入框选择器。
 
 ```ts
@@ -1286,13 +1287,28 @@ const modelPicker: WebShellModelPickerOptions = {
       return { update, dispose: () => text.remove() };
     },
   },
+  mountItemDetails(container, initial) {
+    const title = container.ownerDocument.createElement('strong');
+    container.append(title);
+    const update = (info: typeof initial) => {
+      title.textContent = info.model.label;
+    };
+    update(initial);
+    return { update, dispose: () => title.remove() };
+  },
 };
 ```
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
 `0.5×` 为虚构展示数据。打开选择器时直接展示模型列表。列表去重后超过 8 行
-（含不可用模型）时在顶部显示搜索框。搜索框和底部的思考强度入口保持固定，
+（含不可用模型）时在顶部显示搜索框。搜索框（及移动端的底部思考强度滑块）保持固定，
 宿主头部位于滚动列表最前面。`currentModelId` 始终来自所属输入框实际选中的模型。
+
+桌面端若同时配置了 `mountItemDetails`，行级上下文 `WebShellModelPickerItemContext` 会携带
+`hoverCardManaged: true`，宿主可在 `displayContentByModelId` 中跳过旧版自建桌面 hover 卡片，
+仅保留移动端的长按交互；若宿主暂未接入 `mountItemDetails`，Web Shell 会检测 `overlayContainer`
+中的可见宿主浮层并自动翻转或错位避让，避免双浮层重叠。`mountItemDetails` 返回
+`null`/`undefined` 或同步抛错时回退到原生模型详情（`hasReasoningControls` 表示卡片下方是否展示思考强度）。
 
 Web Shell 在模型行左侧显示模型图标或勾号，在不可用行末尾显示锁。宿主可以在
 行内容中使用 `data-web-shell-model-new` 标记新模型标签，用
