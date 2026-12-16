@@ -70,11 +70,14 @@ export function ChannelAlias({
   const skipSaveRef = useRef(true);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const wasEditingRef = useRef(false);
+  const restoreFocusRef = useRef(false);
   const key = validChannelKey(channelKey);
   useEffect(() => {
     if (draft === undefined && wasEditingRef.current) {
       wasEditingRef.current = false;
-      editButtonRef.current?.focus();
+      const restore = restoreFocusRef.current;
+      restoreFocusRef.current = false;
+      if (restore) editButtonRef.current?.focus();
     }
   }, [draft]);
   useEffect(
@@ -92,6 +95,7 @@ export function ChannelAlias({
   function startEdit() {
     skipSaveRef.current = false;
     wasEditingRef.current = true;
+    restoreFocusRef.current = false;
     const alias = channelAliasFor(validKey);
     draftRef.current = alias;
     setDraft(alias);
@@ -137,7 +141,14 @@ export function ChannelAlias({
               draftRef.current = event.target.value;
               setDraft(event.target.value);
             }}
-            onBlur={save}
+            onBlur={(event) => {
+              if (skipSaveRef.current) return;
+              const target = event.relatedTarget;
+              restoreFocusRef.current =
+                target instanceof Element &&
+                target.closest('[data-channel-alias-save]') !== null;
+              save();
+            }}
             onKeyDown={(event) => {
               event.stopPropagation();
               if (
@@ -148,10 +159,12 @@ export function ChannelAlias({
               }
               if (event.key === 'Enter') {
                 event.preventDefault();
+                restoreFocusRef.current = true;
                 save();
               }
               if (event.key === 'Escape') {
                 event.preventDefault();
+                restoreFocusRef.current = true;
                 skipSaveRef.current = true;
                 draftRef.current = undefined;
                 setDraft(undefined);
@@ -163,6 +176,7 @@ export function ChannelAlias({
             variant="ghost"
             className="size-11"
             size="icon"
+            data-channel-alias-save
             aria-label={t('common.save')}
             onClick={save}
           >

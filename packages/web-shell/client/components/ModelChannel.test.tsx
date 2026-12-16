@@ -209,6 +209,42 @@ it('ignores WebKit IME keyCode 229 confirmation keys while editing', () => {
   }
 });
 
+it('does not steal focus when an alias blur saves into another field', async () => {
+  await loadLanguage('en');
+  const key = '1'.repeat(64);
+  localStorage.clear();
+  const search = document.createElement('input');
+  const host = document.createElement('div');
+  document.body.append(search, host);
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Blue'));
+    act(() => search.focus());
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+    expect(document.activeElement).toBe(search);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Blue');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    search.remove();
+    localStorage.clear();
+  }
+});
+
 it('keeps the draft open when storage rejects an alias write', async () => {
   await loadLanguage('en');
   const key = 'f'.repeat(64);
