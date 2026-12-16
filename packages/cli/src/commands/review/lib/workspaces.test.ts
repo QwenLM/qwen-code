@@ -609,6 +609,22 @@ describe('rootBuildFanOutScript', () => {
     rmSync(parent, { recursive: true, force: true });
   });
 
+  it('reads a hand-off script under a `..`-prefixed child directory inside the root', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'ws-'));
+    const root = join(parent, 'repo');
+    mkdirSync(join(root, '..scripts'), { recursive: true });
+    writeFileSync(
+      join(root, '..scripts', 'build.js'),
+      "execSync('pnpm -r run build');",
+    );
+    writeFileSync(join(parent, 'outside.js'), "execSync('pnpm -r run build');");
+    expect(rootBuildFanOutScript(root, 'node ..scripts/build.js')).toBe(
+      '..scripts/build.js',
+    );
+    expect(rootBuildFanOutScript(root, 'node ../outside.js')).toBeUndefined();
+    rmSync(parent, { recursive: true, force: true });
+  });
+
   it("follows a link that stays inside the root, and reads no file of more than a script's size", () => {
     const root = withRoot({
       'tools/build.js': "execSync('pnpm -r run build');",

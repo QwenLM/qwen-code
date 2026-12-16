@@ -13,6 +13,7 @@ import type {
   DeviceFlowProviderId,
   DeviceFlowRegistry,
 } from '../auth/device-flow.js';
+import type { DaemonCleanupSnapshot } from '../daemon-cleanup.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   buildDaemonStatusResponse,
@@ -56,6 +57,7 @@ interface RegisterDaemonStatusRoutesDeps {
   getSupportedDeviceFlowProviders: () => DeviceFlowProviderId[];
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
+  oauthEnabled?: boolean;
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures?: () => readonly ChannelRestoreFailure[];
@@ -69,6 +71,7 @@ interface RegisterDaemonStatusRoutesDeps {
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
+  getCleanupSnapshot?: () => DaemonCleanupSnapshot | undefined;
 }
 
 export function registerDaemonStatusRoutes(
@@ -104,6 +107,7 @@ export function registerDaemonStatusRoutes(
           supportedDeviceFlowProviders: deps.getSupportedDeviceFlowProviders(),
           deviceFlowRegistry: deps.deviceFlowRegistry,
           sessionShellCommandEnabled: deps.sessionShellCommandEnabled,
+          oauthEnabled: deps.oauthEnabled,
           getChannelWorkerSnapshot: deps.getChannelWorkerSnapshot,
           getChannelWorkerSnapshots: deps.getChannelWorkerSnapshots,
           getChannelRestoreFailures: deps.getChannelRestoreFailures,
@@ -112,6 +116,7 @@ export function registerDaemonStatusRoutes(
           getMetricsSeries: deps.getMetricsSeries,
           getSlowRoutes: deps.getSlowRoutes,
           includeMetrics: parsedQuery.includeMetrics,
+          metricsSince: parsedQuery.metricsSince,
           getTotalSessionAdmissionSnapshot:
             deps.getTotalSessionAdmissionSnapshot,
           getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,
@@ -122,6 +127,7 @@ export function registerDaemonStatusRoutes(
           getNativeScannerHealth: () =>
             summarizeNativeScannerHealth(inspectSessionScannerHealth())!
               .nativeScanner,
+          getCleanupSnapshot: deps.getCleanupSnapshot,
         }),
       );
     } catch (err) {

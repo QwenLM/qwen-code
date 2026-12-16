@@ -97,10 +97,10 @@ export interface RankedInputHistoryMatch {
 **磁盘格式（`<project-temp>/input_history.json`，仅 `prompt`）：**
 
 - v2 JSON 对象：`{ "version": 2, "items": InputHistoryItem[] }`，沿用按文件路径串行队列与 `0o600` 原子替换。
-- **读取向后兼容**：旧版 v1 `string[]` 文件无损读取为 `{ text, count: 1, lastUsedAt: 0 }`；损坏文件仍抛出错误，绝不静默覆盖。
+- **读取向后兼容**：读取旧版 v1 `string[]` 文件时，按每条文本的有效重复次数恢复 `count`（未重复时为 `1`），`lastUsedAt` 为 `0`；损坏文件仍抛出错误，绝不静默覆盖。
 - **写入操作**：
-  - `appendWorkspaceInputHistory(workspaceCwd, 'prompt', rawEntry)`：trim 并校验长度；若条目已存在则 `count + 1`、更新 `lastUsedAt`、保留 `pinned`/`pinnedAt` 并移至最新尾（连续重复提交也递增计数）；否则追加 `{ text, count: 1, lastUsedAt: now }`；执行 `pruneInputHistoryItems` 后原子写盘。为避免既走 `/session/:id/prompt` 又由浏览器补录 `POST /workspace/input-history` 的斜杠命令被双重计数，Prompt 写入按来源记录 5 秒内的一次性跨源回声令牌（`session` ↔ `client` 双向配对消费，不重复递增 `count`；同源连发始终正常计次）。由于配对基于时间窗而非跨接口提交 ID，若单次发送的两条腿因 daemon 繁忙或移动网络较慢相隔超过 5 秒到达，令牌会过期并导致两条腿各计一次。每次追加都会清扫**所有**工作区路径上的过期令牌，避免空闲工作区的 prompt 原文在 daemon 生命周期内被无限期驻留。
-  - `setWorkspaceInputHistoryPinned(workspaceCwd, rawEntry, pinned)`：更新已有条目的 `pinned`/`pinnedAt`（若置顶本地已知但尚未落盘的条目则创建 `{ count: 1, lastUsedAt: now, pinned: true, pinnedAt: now }`）；取消置顶保留条目为普通历史并重新执行裁剪；返回最新快照。
+  - `appendWorkspaceInputHistory(workspaceCwd, 'prompt', rawEntry, now, source, recordUsage = true)`：trim 并校验长度；若条目已存在则 `count + 1`、更新 `lastUsedAt`、保留 `pinned`/`pinnedAt` 并移至最新尾（连续重复提交也递增计数）；否则追加 `{ text, count: 1, lastUsedAt: now }`；执行 `pruneInputHistoryItems` 后原子写盘。从未提交过的已有条目（`lastUsedAt === 0` 且 `count <= 1`，无论来自置顶未落盘条目、`recordUsage: false` 的草稿保全，还是旧版 v1 迁移）首次带时间戳的提交计为 `1` 而非 `2`，与浏览器客户端的计数一致；已是 `count > 1` 的未盖时间戳条目仍正常递增。新的真实发送递增不会产生这种状态：计次追加一律更新 `lastUsedAt`，草稿保全原样复制，置顶未落盘条目种子为 `count: 1`。该状态可从旧版或外部写入的数据中保留下来：写成 `{ count: 3, lastUsedAt: 0 }` 的 v2 条目，或重复同一文本的 v1 `string[]`（`normalizeInputHistoryItems` 会把重复计数累加）。该子句保留这类已累计的计数，而不是把它重置为 `1`。传 `recordUsage: false` 时条目照常落盘（或刷新位置）但 `count` 与 `lastUsedAt` 保持不变——新条目记为 `{ count: 1, lastUsedAt: 0 }`——且不记录回声令牌，因此保全未发送草稿不会抬高频次。为避免既走 `/session/:id/prompt` 又由浏览器补录 `POST /workspace/input-history` 的斜杠命令被双重计数，Prompt 写入按来源记录 5 秒内的一次性跨源回声令牌（`session` ↔ `client` 双向配对消费，不重复递增 `count`；同源连发始终正常计次）。由于配对基于时间窗而非跨接口提交 ID，若单次发送的两条腿因 daemon 繁忙或移动网络较慢相隔超过 5 秒到达，令牌会过期并导致两条腿各计一次。每次追加都会清扫**所有**工作区路径上的过期令牌，避免空闲工作区的 prompt 原文在 daemon 生命周期内被无限期驻留。
+  - `setWorkspaceInputHistoryPinned(workspaceCwd, rawEntry, pinned)`：**就地**更新已有条目的 `pinned`/`pinnedAt`，不改变其位置；若置顶尚未落盘的条目，则按新旧次序插入——插到第一个 `lastUsedAt` >= 种子值 `0` 的同伴之前，即**最旧端**而不是最新尾——记为 `{ count: 1, lastUsedAt: 0, pinned: true, pinnedAt: now }`，使其首次真实提交计为 `1`，且未提交过的 prompt 不会成为 `ArrowUp` 的第一召回项。取消置顶把条目降级为普通历史，**完全不重排数组**：本来就在数组里的条目保持它被置顶前的确切位置（若重排，会把未盖戳条目从最新尾移到最旧位，使 `ArrowUp` 最后才召回它、上限裁剪最先淘汰它）。同时在这次裁剪中豁免它，使在 `100` 条普通上限处取消置顶淘汰的是 frecency 最低的**其他**条目（每条 `count` 均为 `1` 时即最旧条目，见上文裁剪规则），而不是刚取消置顶的这条；返回最新快照。
   - `deleteWorkspaceInputHistoryEntry(workspaceCwd, rawEntry)`：幂等移除匹配条目（无论是否置顶），文件不存在时不创建空文件，且保留在途的跨源回声令牌，使刚删除发送的迟到对向请求被吸收而不复活条目；返回最新快照。
 - **快照与 `ETag`**：
   - `WorkspaceInputHistorySnapshot` 保留 `{ kind, entries, revision }`，并对 `kind === 'prompt'` 附带 `items?: InputHistoryItem[]`。
@@ -131,10 +131,15 @@ export interface RankedInputHistoryMatch {
   - 保留 `${storageKey}` 为纯 `string[]`，完整兼容既有浏览器数据、测试及严格时间顺序的 `navigateUp`/`navigateDown` 回溯。
   - 在 `${storageKey}:meta` 中旁存 `Record<string, { count, lastUsedAt, pinned?, pinnedAt? }>`，随 `push`、`pushInputHistoryEntry`、`setPinned`、`remove` 与 `applyRemoteEntries` 同步维护。由于键就是 prompt 原文，这些映射使用 null 原型，确保名为 `__proto__` 的 prompt 保持为自有属性，而不会触发原型 setter 并在下次写入时被丢弃。
   - `applyRemoteEntries(..., remoteItems?)` 在收到 `remoteItems` 时合并权威服务端元数据（对仍在 pending 中的本地提交保留更高本地计数，并救回超出 100 条合并窗口的纯本地离线置顶项，同时绝不复活曾从 daemon 同步且已在远端删除的置顶项），并且在文本序列未变但元数据（`count`、`pinned`、`pinnedAt`）变化时同样返回 `true`，保证已打开的历史面板即时刷新。
+  - 置顶或处理远端快照并重建元数据时，累计次数大于 `1` 的 legacy 条目保留原有计数，缺失时补齐而不是重置为 `1`；远端或旁路已有明确计数时仍以该计数为准。单次的旧版出现记录不会在本来无变化的合并中凭空新增 sidecar 元数据。这些重建不表示又发生一次真实发送，也不会让条目绕过后续的 frecency 衰减淘汰。
+  - 取消置顶在本地镜像 daemon：条目保持它被置顶前的确切位置（不重排），并作为 `protectedText` 传入该次裁剪，使其在 `100` 条普通上限下不被淘汰；置顶一条不在数组中的文本时插到最旧端，与 daemon 一致。计算插入位置时会先物化完整历史（**包括仅存于元数据中的置顶同伴**），既不打乱这些同伴，也不会让新置顶的未提交文本最终回到最新尾。主 hook 的 `push` 与独立 `pushInputHistoryEntry` 都先移除 trim 后相同的旧行，再将该文本追加到最新尾，因此降级恢复的文本不会在 ArrowUp 中重复召回；使用计数仍从原始行与显式元数据推导，不从归并后的数组重新计算。若有界 `string[]` 丢失了文本但独立的置顶元数据仍存活，降级会把文本恢复为普通历史而不是将其删除。
+  - 权威快照在 recency 合并后恢复置顶项的位置，而不是把它们一律追加到尾部：本地已乐观置顶的项保持本地位置；仅有远端位置的项锚定到下一个已合并远端同伴之前（或上一个之后），因此本地独有前缀与被裁掉的远端前缀都不会使其错位。因合并窗口缺失的置顶项仍单独救回，且不会把 v1 合法尾部条目当成缺失种子处理。合并后再次裁剪，使所有窗口合计都满足 30 条置顶上限及普通上限/frecency 规则。
+  - `recordMetaUsage` 同样镜像 daemon 的首次发送钳制：元数据为 `{ count: 1, lastUsedAt: 0 }` 的条目（置顶种子、草稿保全、或经远端快照水化）首次真实发送计为 `1`，徽章不再先显示 `×2` 待权威快照到达后回落，离线时也不再停留在 `×2`；已带 `count > 1` 的未盖戳条目仍正常递增。v1 文本重复且缺少旁路元数据时，沿用原始出现次数，与 daemon 的归一化一致；已有旁路计数始终优先。
+  - 合并在最终分类裁剪前保留下沉窗口外、frecency 仍有竞争力的高频条目与已在窗内的本地置顶，不承诺任意久远的高计数条目都能越过衰减排分。`recordUsage: false` 的草稿在快照只是回放 push 时已见 revision 时继续保持 pending。新版权威快照若已包含该文本，且用量达到本地「不递增计数」的保全元数据，则完成这次 preservation 写入而**不宣称发生了真实发送**。若远端另有 `lastUsedAt` 严格更大的真实发送，保全草稿仍留在该发送之后，不能被提升为更晚召回项，同时保留其计数与 pending 保护；普通真实发送仍要求远端 `count` 与 `lastUsedAt` 达到 pending 值。仍缺席于新版权威快照的草稿候选项按与其他 pending 条目相同的有界 miss/退役路径处理，后续远端删除不会让它们永久 pending。内容不变的 200 合并会重试此前失败的本地写入，`304` 也在不改 ETag 的前提下重试尚未落盘的 history/meta 写入。
   - 本地乐观执行 `setPinned` 与 `remove` 时递增 `mutationVersionRef`，防止在途的旧 `GET` 响应覆写刚完成的操作；远端 `PATCH`/`DELETE` 按点击顺序 FIFO 串行发出，写队列在途期间到达的 `prompt` `GET` 同步推迟到写队列排空后再执行，且 `PATCH`/`DELETE` 的瞬时网络错误经 `/health` 探测而不直接锁死会话操作；当 `PATCH`/`DELETE` 返回且期间无更新的本地变更时，用权威快照收敛并刷新 `ETag`。
 - **Composer 集成（`packages/web-shell/client/hooks/useComposerCore.ts`）**：
   - 在保留 `searchMatches: string[]` 的前提下，扩展 `SearchState` 增加 `searchItems: RankedInputHistoryMatch[]`、`canManageHistory: boolean`（`!shellMode`）、`toggleHistoryPin` 与 `deleteHistoryEntry`。
-  - 在 `handleSearchKeyDown` 中补充 `ArrowUp`/`ArrowDown` 循环上下选择，与现有 `Ctrl+R`、`Tab`、`Enter`、`Escape` 共存。
+  - 在 `handleSearchKeyDown` 中补充 `ArrowUp`/`ArrowDown` 循环上下选择，与现有 `Ctrl+R`、`Tab`、`Enter`、`Escape` 共存；并在非 shell 模式下补充 `Alt+P`（切换当前行置顶）与 `Alt+Delete`（删除当前行）。未按住 Shift 时，置顶快捷键在挂载和 `layoutchange` 时经 `navigator.keyboard.getLayoutMap()` 解析 `event.code`，因此 Dvorak 下 QWERTY-P 位置上报的是 `l`，不会误触发；该 API 缺失或映射表不含当前 `event.code` 时只接受 `event.key === 'p'` 或美国 Option+P 的 `('π', 'KeyP')`，不会为该物理键位上的任意字符置顶。删除行接受 `Backspace` **仅限查询为空**，因为 Apple 键盘的「delete」键上报为 `Backspace`；查询非空时，`Alt+Backspace` 有意留给搜索输入框的「向前删除一个词」手势。
 - **独立历史面板组件（`packages/web-shell/client/components/composer/HistorySearchPanel.tsx`）**：
   - 从 `ChatEditor.tsx` 拆出独立组件，使 `ChatEditor.tsx` 保持在行数棘轮之下。
   - 空查询且存在置顶或常用条目时展示分区标题（**置顶**、**常用**、**最近**）；若仅有普通最近条目则不展示多余标题。
@@ -149,13 +154,14 @@ export interface RankedInputHistoryMatch {
 - **文件行数棘轮**：`ChatEditor.tsx`（6100 行）与 `useComposerCore.ts`（7385 行）受 `scripts/ts-file-size-ratchet.json` 门控。通过拆分 `HistorySearchPanel.tsx` 与把排序/淘汰下沉至 `packages/core/src/utils/input-history.ts`，两文件均不超限。
 - **触摸指针与布局安全**：行尾操作按钮必须阻止 `mousedown` 默认失焦行为，并使用 `margin-inline-start: auto` 锚定行尾而非 `justify-content: space-between`，避免触屏按压导致同行控件横移或点击错位。
 - **多工作区隔离**：`/workspaces/:workspace/input-history` 的 `PATCH`/`DELETE` 路由必须严格校验可信工作区与未关闭 generation，绝不回落 primary runtime。
+- **旧版排序边界**：旧构建把「置顶时尚未提交的 prompt」追加到最新尾，这一状态与 v1 列表中合法的最新条目无法区分，因此取消置顶不猜测、不迁移其位置。新的置顶操作会把缺失条目放到最旧端。若要刻意改变旧条目的最近使用位置，可从历史中删除它、真实重新提交该文本，再重新置顶；仅取消置顶并再次置顶不能建立新的位置。
 - **多语言完整覆盖**：新增文案须同步补齐 EN、zh-CN、zh-TW（不得混入简体专用字）、ru、ar 五套词典。
 
 ## 验证计划
 
 1. **Core 单元测试（`packages/core/src/utils/input-history.test.ts`）**：验证 Frecency 时间衰减、无时间戳旧记录权重、30 条置顶上限、最近 30 条保护 + 超 100 条 Frecency 淘汰、全 `count=1` 时退化为精确 FIFO、空查询分区与去重、多词查询分层排序，以及裸/带参数 `/` 命令过滤。
 2. **Daemon 存储与路由测试（`packages/cli/src/serve/workspace-input-history.test.ts`、`routes/workspace-input-history.test.ts`、`server.test.ts`）**：验证 v1→v2 兼容读取、损坏文件拒绝覆盖、连续重复提交递增 `count`、置顶/取消置顶/删除落盘与 `ETag` 刷新、多工作区信任/generation/不回落 primary，以及能力清单断言。
-3. **Web Shell 单测与 DOM 测试（`inputHistory.actions.test.ts`、`useInputHistory.test.tsx`、`useComposerCore.dom.test.tsx`、`useComposerCore.input-history-sync.dom.test.tsx`、`HistorySearchPanel.test.tsx`、`ChatEditor.test.tsx`、`i18n.test.ts`）**：验证乐观置顶/删除对陈旧 `GET` 的免疫、仅元数据变化触发的跨端面板刷新、`ArrowUp`/`ArrowDown` 导航、点击填入与行尾一键发送、桌面端带参数 `/` 保留以及旧版 daemon 降级。
+3. **Web Shell 单测与 DOM 测试（`inputHistory.actions.test.ts`、`useInputHistory.test.tsx`、`useComposerCore.dom.test.tsx`、`useComposerCore.history-search.dom.test.tsx`、`useComposerCore.input-history-sync.dom.test.tsx`、`HistorySearchPanel.test.tsx`、`ChatEditor.test.tsx`、`i18n.test.ts`）**：验证乐观置顶/删除对陈旧 `GET` 的免疫、仅元数据变化触发的跨端面板刷新、`ArrowUp`/`ArrowDown` 导航、点击填入与行尾一键发送、桌面端带参数 `/` 保留以及旧版 daemon 降级。
 4. **构建、类型检查、Lint 与棘轮门禁**：运行 `npm run build && npm run typecheck`、改动文件 ESLint/Prettier 检查以及 `scripts/tests/ts-file-size-ratchet.test.js`。
 
 ## 验收标准

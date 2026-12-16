@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const workspace = vi.hoisted(() => ({ baseUrl: 'http://localhost' }));
+const uiMock = vi.hoisted(() => ({ locale: 'en', theme: 'light' }));
 const availabilityMock = vi.hoisted(() => ({
   enabled: false,
   available: true,
@@ -84,24 +85,31 @@ vi.mock('@xterm/xterm', () => ({
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: vi.fn(() => ({ fit })),
 }));
-vi.mock('../../themeContext', () => ({ useTheme: () => 'light' }));
+vi.mock('../../themeContext', () => ({ useTheme: () => uiMock.theme }));
 vi.mock('../../config/daemon', () => ({ getDaemonToken: () => '' }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => workspace,
 }));
-vi.mock('../../i18n', () => ({
-  useI18n: () => ({
-    t: (key: string, values?: Record<string, string>) =>
-      ({
+vi.mock('../../i18n', () => {
+  // A fresh translator bound to the locale at render time, mirroring useI18n
+  // rebuilding `t` on a language switch (so a captured `t` stays stale).
+  const makeT =
+    (locale: string) => (key: string, values?: Record<string, string>) => {
+      const en: Record<string, string> = {
         'terminal.notice.exited': `Process exited with code ${values?.['exitCode'] ?? '?'}`,
         'terminal.notice.error': `Error: ${values?.['message'] ?? ''}`,
         'terminal.notice.unknownError': 'Unknown error',
         'terminal.notice.reconnecting': 'Connection lost — reconnecting…',
         'terminal.notice.protocolMismatch':
           'Terminal protocol changed; restart the daemon and reload this page.',
-      })[key] ?? key,
-  }),
-}));
+      };
+      const zh: Record<string, string> = {
+        'terminal.notice.reconnecting': '连接已断开，正在重连…',
+      };
+      return (locale === 'zh-CN' ? zh : en)[key] ?? en[key] ?? key;
+    };
+  return { useI18n: () => ({ t: makeT(uiMock.locale) }) };
+});
 
 import { Terminal } from '@xterm/xterm';
 import {
@@ -163,6 +171,8 @@ describe('TerminalPanel', () => {
     availabilityMock.listeners.clear();
     terminalInstances.length = 0;
     workspace.baseUrl = 'http://localhost';
+    uiMock.locale = 'en';
+    uiMock.theme = 'light';
     FakeWebSocket.instances.length = 0;
     vi.stubGlobal('WebSocket', FakeWebSocket);
     vi.stubGlobal(
@@ -737,6 +747,66 @@ describe('TerminalPanel', () => {
 
     expect(terminal.blur).toHaveBeenCalledOnce();
     expect(ws.send).not.toHaveBeenCalled();
+  });
+
+  it('does not release or close the PTY when its tab loses focus', async () => {
+    const ws = await render();
+    act(() => ws.open());
+
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          active={false}
+        />,
+      );
+    });
+    act(() => {
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      );
+    });
+
+    // Losing focus is a visibility change, not a close: the live socket must
+    // survive the round-trip without a release frame or a reconnect.
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(ws.send).not.toHaveBeenCalledWith('\x00{"type":"release"}');
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('renders reconnect notices in the current locale after a language switch', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    uiMock.locale = 'zh-CN';
+    act(() => {
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      );
+    });
+    terminal.writeln.mockClear();
+    act(() => ws.closeWith(1006));
+    expect(terminal.writeln).toHaveBeenCalledWith(
+      expect.stringContaining('连接已断开，正在重连…'),
+    );
+  });
+
+  it('applies a theme switch to the live terminal without a remount', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    const instancesBefore = terminalInstances.length;
+    const socketsBefore = FakeWebSocket.instances.length;
+    uiMock.theme = 'dark';
+    act(() => {
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      );
+    });
+    expect(terminal.options.theme).toEqual(
+      expect.objectContaining({ background: '#0a0a0a' }),
+    );
+    expect(terminalInstances.length).toBe(instancesBefore);
+    expect(FakeWebSocket.instances.length).toBe(socketsBefore);
   });
 
   it('passes a visible selection background to xterm in the light theme', async () => {

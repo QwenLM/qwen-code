@@ -145,6 +145,101 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('titles an exact closed chapter only in its live owner and tolerates an unknown zone on reads', async () => {
+    const sessionId = '22222222-2222-4222-8222-222222222223';
+    const primaryCwd = path.join(tmpDir, 'title-primary');
+    const ownerCwd = path.join(tmpDir, 'title-owner');
+    await fs.mkdir(primaryCwd, { recursive: true });
+    await fs.mkdir(ownerCwd, { recursive: true });
+    const filePath = await writeSessionTranscript(ownerCwd, sessionId);
+    await fs.appendFile(
+      filePath,
+      [
+        { uuid: 'u2', parentUuid: 'a1', timestamp: '2026-12-07T01:00:00.000Z' },
+        { uuid: 'u3', parentUuid: 'u2', timestamp: '2026-12-08T00:00:00.000Z' },
+      ]
+        .map(
+          (turn) =>
+            JSON.stringify({
+              ...turn,
+              sessionId,
+              type: 'user',
+              message: { role: 'user', parts: [{ text: turn.uuid }] },
+            }) + '\n',
+        )
+        .join(''),
+    );
+    const primary = makeRuntime({
+      workspaceId: 'primary',
+      workspaceCwd: primaryCwd,
+      primary: true,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+    });
+    const owner = makeRuntime({
+      workspaceId: 'owner',
+      workspaceCwd: ownerCwd,
+      primary: false,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+    });
+    vi.mocked(owner.bridge.getSessionSummary).mockReturnValue({
+      sessionId,
+      workspaceCwd: ownerCwd,
+      createdAt: '2026-12-07T00:00:00.000Z',
+      clientCount: 1,
+      hasActivePrompt: false,
+    });
+    const generateTitle = vi.fn(async () => 'Earlier work');
+    owner.bridge.generateSessionChapterTitle = generateTitle;
+    const app = makeApp([primary, owner]);
+    for (const prefix of ['', '/workspaces/owner']) {
+      const index = await request(app)
+        .get(`${prefix}/session/${sessionId}/turn-index`)
+        .query({ chapterTimeZone: 'Unknown/Zone' })
+        .expect(200);
+      expect(index.body).toMatchObject({ totalTurns: 3 });
+      expect(index.body).not.toHaveProperty('chapters');
+    }
+
+    const titlePath = `/session/${sessionId}/turn-chapter-title`;
+    await request(app)
+      .post(titlePath)
+      .send({
+        firstTurnId: 'u1',
+        lastTurnId: 'u2',
+        chapterTimeZone: 'Unknown/Zone',
+      })
+      .expect(400);
+    for (const [firstTurnId, lastTurnId] of [
+      ['u1', 'u1'],
+      ['u2', 'u2'],
+      ['u3', 'u3'],
+    ]) {
+      await request(app)
+        .post(titlePath)
+        .send({ firstTurnId, lastTurnId, chapterTimeZone: 'UTC' })
+        .expect(200, { title: null });
+    }
+    expect(generateTitle).not.toHaveBeenCalled();
+    await request(app)
+      .post(titlePath)
+      .set('X-Qwen-Client-Id', 'client-1')
+      .send({ firstTurnId: 'u1', lastTurnId: 'u2', chapterTimeZone: 'UTC' })
+      .expect(200, { title: 'Earlier work' });
+    expect(generateTitle).toHaveBeenCalledExactlyOnceWith(
+      sessionId,
+      {
+        cacheKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+        dialogue: JSON.stringify([
+          { user: 'hello', reply: 'reply' },
+          { user: 'u2' },
+        ]),
+      },
+      { clientId: 'client-1' },
+    );
+  });
+
   it('never creates or populates the persisted index cache on untrusted secondary workspace routes', async () => {
     const primaryCwd = path.join(tmpDir, 'primary');
     const secondaryCwd = path.join(tmpDir, 'secondary-untrusted');

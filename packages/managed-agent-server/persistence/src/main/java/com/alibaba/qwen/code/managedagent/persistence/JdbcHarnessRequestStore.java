@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
@@ -162,6 +163,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public boolean hasPendingUnaddressed() {
         return !jdbc.queryForList("SELECT id FROM ma_harness_request WHERE holder_boot_id IS NULL AND state = 'PENDING'"
                 + " AND deadline > " + NOW + " LIMIT 1", Long.class).isEmpty();
@@ -207,6 +209,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // Waiting callers poll this; a single read needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Outcome find(String tenant, String requestId) {
         var rows = jdbc.query("SELECT state, delivered_at, reply_status, reply_headers_json, reply_body,"
                 + " gmt_create, gmt_modified"
@@ -235,6 +239,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public long remainingMillis(String tenant, String requestId) {
         var rows = jdbc.query("SELECT deadline, " + NOW + " FROM ma_harness_request WHERE tenant_id = ? AND request_id = ?",
                 (row, index) -> row.getLong(1) - row.getLong(2), tenant, requestId);
@@ -242,6 +247,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // The holder-wait tick runs every 50 ms; its reads need no transaction around them.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<Key> findOpen(Collection<Key> keys) {
         List<Key> all = List.copyOf(keys);
         Set<Key> open = new HashSet<>();
@@ -262,6 +269,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // The work poll ticks every 50 ms; a single read needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<String> findPendingBoots(Collection<String> bootIds, Collection<String> full) {
         if (bootIds.isEmpty()) {
             return Set.of();

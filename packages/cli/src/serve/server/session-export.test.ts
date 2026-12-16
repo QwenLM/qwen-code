@@ -5,10 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  SessionService,
-  type ResumedSessionData,
-} from '@qwen-code/qwen-code-core';
+import type { ResumedSessionData } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   collectSessionData,
   collectSessionMetadata,

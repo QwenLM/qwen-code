@@ -19,7 +19,7 @@ import {
   QWEN_DAEMON_WORKSPACE_ENV,
   QWEN_SERVER_TOKEN_ENV,
 } from './channel-worker-env.js';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type { ChannelWebhookTask } from '@qwen-code/channel-base';
 import {
   CHANNEL_WORKER_KILL_GRACE_MS,
@@ -243,7 +243,7 @@ export interface CreateChannelWorkerSupervisorOptions {
    * so rotating this file in place invalidates the merged bundle and rebuilds
    * it from the NEW contents — the same restart loop. Either way, rotating
    * `--tls-cert` requires a daemon restart; see the HTTPS / TLS notes in
-   * docs/users/qwen-serve.md.
+   * docs/users/qwen-serve-security.md.
    */
   tlsCaCertPath?: string;
   startupTimeoutMs?: number;

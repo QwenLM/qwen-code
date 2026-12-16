@@ -5,21 +5,25 @@
  */
 
 import {
-  AuthType,
-  MODEL_GENERATION_CONFIG_FIELDS,
-  type ContentGeneratorConfig,
-  type ContentGeneratorConfigSources,
   normalizeReasoningEffort,
   REASONING_EFFORT_TIERS,
-  resolveModelConfig,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { MODEL_GENERATION_CONFIG_FIELDS } from '@qwen-code/qwen-code-core/models/constants.js';
+import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
+import {
   resolveModelSelectionAuthType,
   tryResolveModelProtocol,
   resolveProviderProtocol,
-  type ModelConfigSourcesInput,
-  type ModelProvidersConfig,
-  type ProviderModelConfig,
-  type ProviderProtocolConfig,
-  stripRuntimeSnapshotPrefix,
+} from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { stripRuntimeSnapshotPrefix } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
+import type {
+  ContentGeneratorConfig,
+  ContentGeneratorConfigSources,
+  ModelConfigSourcesInput,
+  ModelProvidersConfig,
+  ProviderModelConfig,
+  ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
 import type { Settings } from '../config/settings.js';
 import { getBuiltinDeepSeekReasoning } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';

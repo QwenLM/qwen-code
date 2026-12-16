@@ -617,4 +617,75 @@ describe('workspace-input-history routes', () => {
     expect(unknownDelete.status).toBe(400);
     expect(unknownDelete.body.code).toBe('workspace_mismatch');
   });
+
+  it('honours recordUsage on POST: false keeps usage flat, non-boolean is 400, absent defaults to true', async () => {
+    const app = createApp();
+
+    // Draft preservation seeds an entry that has never been submitted.
+    const draft = await request(app)
+      .post('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'draft prompt', recordUsage: false });
+    expect(draft.status).toBe(200);
+    expect(draft.body.items).toEqual([
+      { text: 'draft prompt', count: 1, lastUsedAt: 0 },
+    ]);
+
+    const draftAgain = await request(app)
+      .post('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'draft prompt', recordUsage: false });
+    expect(draftAgain.body.items).toEqual([
+      { text: 'draft prompt', count: 1, lastUsedAt: 0 },
+    ]);
+
+    // Absent recordUsage defaults to true, and the first genuine submission of
+    // a draft-preserved entry counts as 1 rather than 2.
+    const firstSend = await request(app)
+      .post('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'draft prompt' });
+    expect(firstSend.status).toBe(200);
+    expect(firstSend.body.items[0]).toMatchObject({
+      text: 'draft prompt',
+      count: 1,
+    });
+    expect(firstSend.body.items[0].lastUsedAt).toBeGreaterThan(0);
+
+    const secondSend = await request(app)
+      .post('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'draft prompt' });
+    expect(secondSend.body.items[0]).toMatchObject({ count: 2 });
+
+    // Explicit false leaves an already-used entry's count and recency untouched.
+    const flat = await request(app)
+      .post('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'draft prompt', recordUsage: false });
+    expect(flat.body.items[0]).toEqual({
+      text: 'draft prompt',
+      count: 2,
+      lastUsedAt: secondSend.body.items[0].lastUsedAt,
+    });
+
+    const badRecordUsage = await request(app)
+      .post('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'draft prompt', recordUsage: 'no' });
+    expect(badRecordUsage.status).toBe(400);
+    expect(badRecordUsage.body.code).toBe('invalid_record_usage');
+
+    // The workspace-qualified route forwards the same flag.
+    const secondaryDraft = await request(app)
+      .post('/workspaces/secondary/input-history')
+      .send({ kind: 'prompt', entry: 'secondary draft', recordUsage: false });
+    expect(secondaryDraft.status).toBe(200);
+    expect(secondaryDraft.body.items).toEqual([
+      { text: 'secondary draft', count: 1, lastUsedAt: 0 },
+    ]);
+    const secondarySend = await request(app)
+      .post('/workspaces/secondary/input-history')
+      .send({ kind: 'prompt', entry: 'secondary draft' });
+    expect(secondarySend.body.items[0]).toMatchObject({ count: 1 });
+    const secondaryBad = await request(app)
+      .post('/workspaces/secondary/input-history')
+      .send({ kind: 'prompt', entry: 'secondary draft', recordUsage: 'no' });
+    expect(secondaryBad.status).toBe(400);
+    expect(secondaryBad.body.code).toBe('invalid_record_usage');
+  });
 });

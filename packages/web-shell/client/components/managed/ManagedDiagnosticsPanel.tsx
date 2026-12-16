@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ManagedActivityView } from './ManagedActivityView';
+import { ManagedCoverageReasons } from './ManagedCoverageReasons';
 import { ManagedInvocationTree } from './ManagedInvocationTree';
 import type { ReactNode } from 'react';
 import { Button } from '../ui/button';
@@ -21,6 +22,7 @@ import type {
   ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
 import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
+import { managedBucketOutputSpeed } from './managed-usage-stats';
 import {
   useManagedDiagnostics,
   type ManagedDiagnosticsTab,
@@ -37,43 +39,6 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       <span className="text-muted-foreground">{label}</span>
       <span className="break-all text-end tabular-nums">{children}</span>
     </div>
-  );
-}
-
-function CoverageReasons({ reasons }: { reasons: string[] }) {
-  const t = useManagedDiagnosticsText();
-  const labels = {
-    legacy_history: 'legacyHistory',
-    unclosed_turn: 'unclosedTurn',
-    unclosed_model_attempt: 'unclosedModel',
-    unclosed_maintenance: 'unclosedMaintenance',
-    observation_error: 'observationError',
-    missing_usage: 'missingUsage',
-    interrupted_observation: 'interruptedObservation',
-    counter_overflow: 'counterOverflow',
-    attribution_incomplete: 'attributionIncomplete',
-    details_truncated: 'detailsTruncated',
-    resource_read_limit: 'resourceReadLimit',
-    configuration_history_limit: 'configurationHistoryLimit',
-    mcp_history_limit: 'mcpHistoryLimit',
-    extension_attribution_unavailable: 'extensionAttributionUnavailable',
-    invalid_resource: 'invalidResource',
-    resource_unavailable: 'resourceUnavailable',
-    public_output_limit: 'publicOutputLimit',
-    child_unavailable: 'childrenUnavailable',
-    predecessor_unavailable: 'predecessorUnavailable',
-    description_unavailable: 'descriptionUnavailable',
-    invocation_unavailable: 'invocationUnavailable',
-  } as const;
-  if (reasons.length === 0) return null;
-  return (
-    <ul className="space-y-1 text-sm text-muted-foreground">
-      {[...new Set(reasons)].map((reason) => (
-        <li key={reason}>
-          {t(labels[reason as keyof typeof labels] ?? 'unknownCoverage')}
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -135,8 +100,28 @@ function ContextSnapshot({ value }: { value: ManagedDiagnosticContextUsage }) {
   );
 }
 
-function ModelMetrics({ metrics }: { metrics: ModelBucket }) {
+type ManagedRecentCall = NonNullable<
+  ManagedDiagnosticStats['statistics']
+>['recent'][number];
+
+function ModelMetrics({
+  metrics,
+  recent,
+  matches,
+  samplesTruncated,
+}: {
+  metrics: ModelBucket;
+  recent?: readonly ManagedRecentCall[];
+  matches?: (modelKey: string) => boolean;
+  samplesTruncated?: boolean;
+}) {
   const t = useManagedDiagnosticsText();
+  const speed = managedBucketOutputSpeed(
+    metrics,
+    recent ?? [],
+    matches,
+    samplesTruncated ?? false,
+  );
   const token = (key: keyof ModelBucket['tokens']) => {
     const known = metrics.usageKnown[key];
     if (metrics.requests.total > 0 && known === 0) return t('unknown');
@@ -171,12 +156,7 @@ function ModelMetrics({ metrics }: { metrics: ModelBucket }) {
           : t('unknown')}
       </Field>
       <Field label={t('speed')}>
-        {metrics.timing.totalGenerationMs > 0
-          ? (
-              (metrics.timing.throughputOutputTokens * 1000) /
-              metrics.timing.totalGenerationMs
-            ).toFixed(1)
-          : t('unknown')}
+        {speed !== undefined ? speed.toFixed(1) : t('unknown')}
       </Field>
       <Field label={t('retries')}>
         {metrics.backoffRetries.toLocaleString()}
@@ -202,13 +182,21 @@ function StatisticsSnapshot({ value }: { value: ManagedDiagnosticStats }) {
           ? new Date(statistics.observedAt).toLocaleString()
           : t('unknown')}
       </Field>
-      <ModelMetrics metrics={statistics.totals} />
+      <ModelMetrics
+        metrics={statistics.totals}
+        recent={statistics.recent}
+        samplesTruncated={statistics.samplesTruncated}
+      />
       {(['main', 'hook', 'compression'] as const).map((source) => (
         <details key={source}>
           <summary className="cursor-pointer font-medium">
             {t(source)} · {statistics.sources[source].requests.total}
           </summary>
-          <ModelMetrics metrics={statistics.sources[source]} />
+          <ModelMetrics
+            metrics={statistics.sources[source]}
+            recent={statistics.recent.filter((call) => call.source === source)}
+            samplesTruncated={statistics.samplesTruncated}
+          />
         </details>
       ))}
       {statistics.models.map((model) => (
@@ -217,7 +205,12 @@ function StatisticsSnapshot({ value }: { value: ManagedDiagnosticStats }) {
             {model.name ?? model.key.slice(0, 12)}
             {model.nameTruncated ? '…' : ''}
           </summary>
-          <ModelMetrics metrics={model.metrics} />
+          <ModelMetrics
+            metrics={model.metrics}
+            recent={statistics.recent}
+            matches={(key) => key === model.key}
+            samplesTruncated={statistics.samplesTruncated}
+          />
         </details>
       ))}
       {statistics.overflow.requests.total > 0 && (
@@ -225,7 +218,14 @@ function StatisticsSnapshot({ value }: { value: ManagedDiagnosticStats }) {
           <summary className="cursor-pointer font-medium">
             {t('otherModels')}
           </summary>
-          <ModelMetrics metrics={statistics.overflow} />
+          <ModelMetrics
+            metrics={statistics.overflow}
+            recent={statistics.recent}
+            matches={(key) =>
+              !statistics.models.some((model) => model.key === key)
+            }
+            samplesTruncated={statistics.samplesTruncated}
+          />
         </details>
       )}
       {statistics.recent.length > 0 && (
@@ -524,7 +524,7 @@ export function ManagedDiagnosticsPanel({
                   </p>
                 )}
                 {snapshot && (
-                  <CoverageReasons
+                  <ManagedCoverageReasons
                     reasons={[
                       ...snapshot.value.coverageReasons,
                       ...(snapshot.kind === 'statistics'

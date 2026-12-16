@@ -16,6 +16,7 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.config.title': 'Configuration & capabilities',
   'daemon.config.authRequired': 'Auth required',
   'daemon.config.tokenConfigured': 'Token configured',
+  'daemon.config.oauthEnabled': 'OAuth login',
   'daemon.config.authNone': 'Auth optional',
   'daemon.config.featuresCount': (v) =>
     v?.['count'] === 1 ? '1 feature' : `${v?.['count'] ?? 0} features`,
@@ -108,6 +109,7 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.config.title': '配置与能力',
   'daemon.config.authRequired': '强制鉴权',
   'daemon.config.tokenConfigured': '已配置令牌',
+  'daemon.config.oauthEnabled': 'OAuth 登录',
   'daemon.config.authNone': '未强制鉴权',
   'daemon.config.featuresCount': (v) => `${v?.['count'] ?? 0} 项能力`,
   'daemon.memory.title': '内存与压力',
@@ -199,6 +201,7 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.config.title': '設定與能力',
   'daemon.config.authRequired': '強制鑑權',
   'daemon.config.tokenConfigured': '已設定令牌',
+  'daemon.config.oauthEnabled': 'OAuth 登入',
   'daemon.config.authNone': '未強制鑑權',
   'daemon.config.featuresCount': (v) => `${v?.['count'] ?? 0} 項能力`,
   'daemon.memory.title': '記憶體與壓力',
@@ -290,6 +293,7 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemon.config.title': 'Конфигурация и возможности',
   'daemon.config.authRequired': 'Требуется auth',
   'daemon.config.tokenConfigured': 'Токен настроен',
+  'daemon.config.oauthEnabled': 'Вход через OAuth',
   'daemon.config.authNone': 'Auth необязателен',
   'daemon.config.featuresCount': (v) => `Возможностей: ${v?.['count'] ?? 0}`,
   'daemon.memory.title': 'Память и давление',
@@ -382,6 +386,7 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.config.title': 'الإعدادات والقدرات',
   'daemon.config.authRequired': 'المصادقة مطلوبة',
   'daemon.config.tokenConfigured': 'الرمز مهيّأ',
+  'daemon.config.oauthEnabled': 'تسجيل الدخول عبر OAuth',
   'daemon.config.authNone': 'المصادقة اختيارية',
   'daemon.config.featuresCount': (v) =>
     arPlural(

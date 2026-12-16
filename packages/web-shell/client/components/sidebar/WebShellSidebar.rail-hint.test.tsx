@@ -219,7 +219,7 @@ describe('WebShellSidebar rail hints, hover suppression, and nested overlays', (
     renderSidebar({
       mobileOpen: true,
       layout: 'rail',
-      containerWidth: 390,
+      containerWidth: 481,
     });
     await flushSidebar();
 
@@ -336,7 +336,7 @@ describe('WebShellSidebar rail hints, hover suppression, and nested overlays', (
     renderSidebar({
       mobileOpen: true,
       layout: 'rail',
-      containerWidth: 390,
+      containerWidth: 481,
     });
     await flushSidebar();
     const drawerRow = sessionRow('Alpha session');

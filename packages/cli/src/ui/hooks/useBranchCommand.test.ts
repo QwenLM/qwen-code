@@ -67,6 +67,7 @@ describe('useBranchCommand', () => {
     settings: mockSettings,
     historyManager: { clearItems, loadHistory, addItem },
     startNewSession: startNewSessionUI,
+    dropSessionWatchTasks: vi.fn(),
     seedPromptCount,
     clearPendingState,
     setSessionName,
@@ -158,6 +159,7 @@ describe('useBranchCommand', () => {
       getBackgroundShellRegistry: () => backgroundShellRegistry,
       getWorkflowRunRegistry: () => workflowRunRegistry,
       startNewSession: startNewSessionConfig,
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady,
       getDebugLogger: () => ({ warn: vi.fn() }),
     };

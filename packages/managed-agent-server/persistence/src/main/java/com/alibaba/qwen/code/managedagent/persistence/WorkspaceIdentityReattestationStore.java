@@ -356,8 +356,9 @@ public final class WorkspaceIdentityReattestationStore {
                     Integer.class, alias.path("tenant_id").asText(), alias.path("storage_id").asText()).isEmpty(), "runtime_not_retired");
             check(jdbc.queryForList("SELECT 1 FROM ma_session_head h JOIN ma_workspace w ON w.tenant_id = h.tenant_id"
                     + " AND w.workspace_id = h.workspace_id WHERE w.tenant_id = ? AND w.storage_id = ?"
-                    + " AND h.state = 'ACTIVE' AND (h.writer_lease_until IS NULL OR h.writer_lease_until > ?)", Integer.class, alias.path("tenant_id").asText(),
-                    alias.path("storage_id").asText(), System.currentTimeMillis()).isEmpty(), "journal_writer_active");
+                    + " AND h.state = 'ACTIVE' AND (h.writer_lease_until IS NULL OR " + HeadLiveness.writerLive("h") + ")",
+                    Integer.class, alias.path("tenant_id").asText(), alias.path("storage_id").asText()).isEmpty(),
+                    "journal_writer_active");
             check(jdbc.queryForList("SELECT 1 FROM ma_session s JOIN ma_turn t ON t.tenant_id = s.tenant_id"
                     + " AND t.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
                     + " AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')"

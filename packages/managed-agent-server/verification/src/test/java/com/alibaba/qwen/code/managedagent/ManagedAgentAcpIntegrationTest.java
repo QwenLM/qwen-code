@@ -285,6 +285,11 @@ class ManagedAgentAcpIntegrationTest {
                 next(output);
                 assertThat(next(output).path("method").asText()).isEqualTo("session/request_permission");
                 events.add(event(3, null, "stream.reconciled", null, Map.of(), false));
+                JsonNode resync = next(output);
+                assertThat(resync.path("method").asText()).isEqualTo("_qwen/notify");
+                assertThat(resync.at("/params/kind").asText()).isEqualTo("state_resync_required");
+                assertThat(resync.at("/params/data/sessionId").asText()).isEqualTo(SESSION);
+                assertThat(resync.at("/params/data/reason").asText()).isEqualTo("stream_reconciled");
                 assertThatThrownBy(() -> next(output)).hasRootCauseMessage("ACP stream ended before the next frame.");
             }
         } finally {
@@ -2896,6 +2901,7 @@ class ManagedAgentAcpIntegrationTest {
             // Force the WS session pump to exit on a transient 503 poll error while the SQL binding stays open.
             failNextPoll.set(true);
             awaitCondition(() -> pollFailures.get() == 1 && countActiveSessionPumps() == 0);
+            assertThat(collector.nextJson(json).at("/params/kind").asText()).isEqualTo("stream_error");
 
             // 1. Direct JSON-RPC permission reply frame (no method) re-attaches the detached pump and completes Turn 1.
             ws.sendText("""
@@ -2909,6 +2915,7 @@ class ManagedAgentAcpIntegrationTest {
             // 2. Force another transient pump exit, then send session/set_mode -> pump re-attaches and delivers reply.
             failNextPoll.set(true);
             awaitCondition(() -> pollFailures.get() == 2 && countActiveSessionPumps() == 0);
+            assertThat(collector.nextJson(json).at("/params/kind").asText()).isEqualTo("stream_error");
 
             ws.sendText("""
                     {"jsonrpc":"2.0","id":10,"method":"session/set_mode",
@@ -2925,13 +2932,18 @@ class ManagedAgentAcpIntegrationTest {
 
     @Test
     void initializeAdvertisesQwenVendorMethodsOnHttpAndWebSocketWithoutLeakingWsConnectionId() throws Exception {
+        // runtime-broker.enabled=false in this test context, so _qwen/session/shell is omitted.
         List<String> expectedMethods = List.of(
+                "_qwen/file/list",
+                "_qwen/file/read",
                 "_qwen/health",
                 "_qwen/session/artifacts",
+                "_qwen/session/btw",
                 "_qwen/session/context",
                 "_qwen/session/context_usage",
                 "_qwen/session/detach",
                 "_qwen/session/heartbeat",
+                "_qwen/session/recap",
                 "_qwen/session/tasks",
                 "_qwen/session/tasks/cancel",
                 "_qwen/session/update_metadata",
@@ -2949,6 +2961,16 @@ class ManagedAgentAcpIntegrationTest {
             httpQwenMeta.path("methods").forEach(node -> httpMethods.add(node.asText()));
             assertThat(httpMethods).containsExactlyElementsOf(expectedMethods);
             assertThat(httpQwenMeta.has("connectionId")).isFalse();
+
+            // Calling _qwen/session/shell when Runtime Broker user shell is disabled fails synchronously with 403.
+            var disabledShell = post(connId, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"_qwen/session/shell",
+                     "params":{"sessionId":"s1","command":"pwd"}}
+                    """, 403);
+            JsonNode disabledErr = json.readTree(disabledShell.body());
+            assertThat(disabledErr.path("id").asInt()).isEqualTo(2);
+            assertThat(disabledErr.at("/error/data/code").asText()).isEqualTo("session_shell_disabled");
+            assertThat(disabledErr.at("/error/data/httpStatus").asInt()).isEqualTo(403);
         } finally {
             close(connId);
         }

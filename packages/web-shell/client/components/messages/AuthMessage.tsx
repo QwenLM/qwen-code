@@ -268,7 +268,9 @@ export function AuthMessage({
   const [maxTokens, setMaxTokens] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<
+    string | { field: string; message: string } | null
+  >(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -325,7 +327,24 @@ export function AuthMessage({
     { value: 'responses', label: t('auth.api.responses') },
   ];
   const currentStep = steps[stepIndex] as AuthStep | undefined;
-  const shouldReview = provider?.showAdvancedConfig === true;
+  const customForm =
+    setupBackView === 'groups' &&
+    steps.includes('baseUrl') &&
+    !Array.isArray(provider?.baseUrl) &&
+    steps.includes('apiKey') &&
+    steps.includes('models');
+  const [expanded, setExpanded] = useState(false);
+  const formats = protocolOptions.flatMap(({ value, label }) =>
+    value === 'openai' && provider?.steps.includes('wireApi')
+      ? apiOptions.map((api) => ({
+          value: api.value,
+          label: `${label} · ${api.label}`,
+        }))
+      : [{ value, label }],
+  );
+  const format =
+    protocol === 'openai' && steps.includes('wireApi') ? wireApi : protocol;
+  const shouldReview = customForm || provider?.showAdvancedConfig === true;
   const isInputStep =
     currentStep === 'apiKey' ||
     currentStep === 'models' ||
@@ -372,6 +391,7 @@ export function AuthMessage({
       nextProvider: DaemonAuthProviderDescriptor,
       backView: AuthView = 'providers',
     ) => {
+      setExpanded(false);
       setProvider(nextProvider);
       setSetupBackView(backView);
       const nextProtocol =
@@ -424,7 +444,7 @@ export function AuthMessage({
         return;
       }
       setView('step');
-      setStepIndex(Math.max(0, steps.length - 1));
+      if (!customForm) setStepIndex(steps.length - 1);
       return;
     }
     if (stepIndex > 0) {
@@ -432,8 +452,12 @@ export function AuthMessage({
       setOptionIndex(0);
       return;
     }
+    if (customForm) {
+      setApiKey('');
+      setProvider(null);
+    }
     setView(setupBackView);
-  }, [onClose, setupBackView, stepIndex, steps.length, view]);
+  }, [customForm, onClose, setupBackView, stepIndex, steps.length, view]);
 
   const advancedConfig = useMemo<
     DaemonAuthProviderInstallRequest['advancedConfig']
@@ -478,6 +502,32 @@ export function AuthMessage({
     maxTokens,
   ]);
 
+  useEffect(() => {
+    if (!customForm) return;
+    const heading = document.getElementById(`${fieldId}-heading`);
+    heading?.scrollIntoView?.({ block: 'start' });
+    const target =
+      view === 'step'
+        ? bodyRef.current?.querySelector<HTMLElement>('[role="combobox"]')
+        : heading;
+    target?.focus();
+  }, [customForm, fieldId, view]);
+
+  const fail = useCallback(
+    (field: string, message: string) => {
+      if (customForm && !['baseUrl', 'apiKey', 'models'].includes(field))
+        setExpanded(true);
+      setError({ field, message });
+      return false;
+    },
+    [customForm],
+  );
+  useEffect(() => {
+    if (customForm && error && typeof error !== 'string') {
+      document.getElementById(`${fieldId}-${error.field}`)?.focus();
+    }
+  }, [customForm, error, fieldId]);
+
   const validateAdvanced = useCallback(() => {
     if (!steps.includes('advancedConfig')) return true;
     if (
@@ -486,8 +536,7 @@ export function AuthMessage({
         wireApi === 'responses' ||
         !normalizeModelIds(models).every(isVoiceModelId))
     ) {
-      setError(t('auth.purpose.voiceHint'));
-      return false;
+      return fail('purpose', t('auth.purpose.voiceHint'));
     }
     if (purpose === 'image') {
       try {
@@ -495,17 +544,22 @@ export function AuthMessage({
         if (url.protocol !== 'https:' || url.search || url.hash)
           throw new Error();
       } catch {
-        setError(t('auth.purpose.imageHint'));
-        return false;
+        return fail('purpose', t('auth.purpose.imageHint'));
       }
     }
-    for (const [value, label] of [
-      [contextWindow, 'auth.advanced.contextWindow'],
-      [purpose === 'chat' ? maxTokens : '', 'auth.advanced.maxTokens'],
+    for (const [key, value, label] of [
+      ['context', contextWindow, 'auth.advanced.contextWindow'],
+      [
+        'output',
+        purpose === 'chat' ? maxTokens : '',
+        'auth.advanced.maxTokens',
+      ],
     ]) {
       if (invalidTokenLimit(value)) {
-        setError(t('auth.advanced.tokenLimitInvalid', { field: t(label) }));
-        return false;
+        return fail(
+          key,
+          t('auth.advanced.tokenLimitInvalid', { field: t(label) }),
+        );
       }
     }
     if (
@@ -516,11 +570,11 @@ export function AuthMessage({
       !modalityAudio &&
       !modalityPdf
     ) {
-      setError(t('auth.advanced.modalitiesRequired'));
-      return false;
+      return fail('modality', t('auth.advanced.modalitiesRequired'));
     }
     return true;
   }, [
+    fail,
     purpose,
     protocol,
     wireApi,
@@ -572,10 +626,11 @@ export function AuthMessage({
         }
         if (!isCurrent()) return;
         if (!syncFailed && purpose === 'chat') onChatProviderConfigured?.();
+        const message = purpose === 'chat' ? t('auth.saved') : result.message;
         onMessage(
           syncFailed
-            ? `${result.message}\n\n${t('settings.models.runtimeSyncFailed')}`
-            : result.message,
+            ? `${message}\n\n${t('settings.models.runtimeSyncFailed')}`
+            : message,
         );
         onClose();
       })
@@ -609,29 +664,34 @@ export function AuthMessage({
 
   const goNext = useCallback(() => {
     if (!provider || saving) return;
-    if (currentStep === 'baseUrl') {
-      const effective = baseUrl.trim() || defaultBaseUrl(protocol, wireApi);
-      if (!effective) {
-        setError(t('auth.baseUrlRequired'));
-        return;
-      }
-      if (!/^https?:\/\//i.test(effective)) {
-        setError(t('auth.baseUrlInvalid'));
-        return;
+    if (customForm || currentStep === 'baseUrl') {
+      const effective =
+        baseUrl.trim() || (customForm ? '' : defaultBaseUrl(protocol, wireApi));
+      if (!effective) return fail('baseUrl', t('auth.baseUrlRequired'));
+      try {
+        if (!/^https?:\/\//i.test(effective)) throw new Error();
+        if (customForm) {
+          const url = new URL(effective);
+          if (url.username || url.password) throw new Error();
+        }
+      } catch {
+        return fail('baseUrl', t('auth.baseUrlInvalid'));
       }
       if (!baseUrl.trim()) setBaseUrl(effective);
     }
-    if (currentStep === 'apiKey' && apiKey.trim().length === 0) {
-      setError(t('auth.apiKeyRequired'));
-      return;
+    if ((customForm || currentStep === 'apiKey') && !apiKey.trim()) {
+      return fail('apiKey', t('auth.apiKeyRequired'));
     }
-    if (currentStep === 'models' && normalizeModelIds(models).length === 0) {
-      setError(t('auth.modelsRequired'));
-      return;
+    if (
+      (customForm || currentStep === 'models') &&
+      !normalizeModelIds(models).length
+    ) {
+      return fail('models', t('auth.modelsRequired'));
     }
-    if (currentStep === 'advancedConfig' && !validateAdvanced()) return;
+    if ((customForm || currentStep === 'advancedConfig') && !validateAdvanced())
+      return;
     setError(null);
-    if (stepIndex >= steps.length - 1) {
+    if (customForm || stepIndex >= steps.length - 1) {
       if (shouldReview) {
         setView('review');
       } else {
@@ -646,6 +706,8 @@ export function AuthMessage({
     apiKey,
     baseUrl,
     currentStep,
+    customForm,
+    fail,
     models,
     saving,
     validateAdvanced,
@@ -863,15 +925,15 @@ export function AuthMessage({
     </div>
   );
 
-  const renderStep = () => {
-    if (!provider || !currentStep) return null;
-    if (currentStep === 'protocol') {
+  const renderStep = (step: AuthStep | undefined) => {
+    if (!provider || !step) return null;
+    if (step === 'protocol') {
       return renderOptions(protocolOptions, optionIndex, setOptionIndex);
     }
-    if (currentStep === 'wireApi') {
+    if (step === 'wireApi') {
       return renderOptions(apiOptions, optionIndex, setOptionIndex);
     }
-    if (currentStep === 'baseUrl') {
+    if (step === 'baseUrl') {
       if (Array.isArray(provider.baseUrl)) {
         return renderOptions(
           provider.baseUrl.map((option: DaemonAuthProviderBaseUrlOption) => ({
@@ -885,8 +947,12 @@ export function AuthMessage({
       }
       return (
         <>
-          <div className={styles.text}>{t('auth.baseUrlPrompt')}</div>
+          {!customForm && (
+            <div className={styles.text}>{t('auth.baseUrlPrompt')}</div>
+          )}
           <input
+            id={`${fieldId}-${step}`}
+            aria-invalid={typeof error === 'object' && error?.field === step}
             className={styles.input}
             value={baseUrl}
             aria-label={t('auth.step.baseUrl')}
@@ -903,7 +969,7 @@ export function AuthMessage({
                 goNext();
               }
             }}
-            autoFocus
+            autoFocus={!customForm}
           />
           {provider.documentationUrl && (
             <a
@@ -921,7 +987,7 @@ export function AuthMessage({
         </>
       );
     }
-    if (currentStep === 'apiKey') {
+    if (step === 'apiKey') {
       return (
         <>
           {provider.documentationUrl && (
@@ -938,6 +1004,8 @@ export function AuthMessage({
             </a>
           )}
           <input
+            id={`${fieldId}-${step}`}
+            aria-invalid={typeof error === 'object' && error?.field === step}
             className={styles.input}
             type="password"
             value={apiKey}
@@ -958,12 +1026,12 @@ export function AuthMessage({
                 goNext();
               }
             }}
-            autoFocus
+            autoFocus={!customForm}
           />
         </>
       );
     }
-    if (currentStep === 'models') {
+    if (step === 'models') {
       const defaultIds = modelIds(provider);
       return (
         <>
@@ -973,6 +1041,8 @@ export function AuthMessage({
             </div>
           )}
           <input
+            id={`${fieldId}-${step}`}
+            aria-invalid={typeof error === 'object' && error?.field === step}
             className={styles.input}
             value={models}
             aria-label={t('auth.step.models')}
@@ -989,7 +1059,7 @@ export function AuthMessage({
                 goNext();
               }
             }}
-            autoFocus
+            autoFocus={!customForm}
           />
         </>
       );
@@ -1309,7 +1379,65 @@ export function AuthMessage({
         setProviderIndex,
       );
     }
-    if (view === 'step') return renderStep();
+    if (view === 'step') {
+      if (!customForm || !provider) return renderStep(currentStep);
+      return (
+        <div className="grid min-w-0 gap-3 font-sans">
+          <Select
+            value={format}
+            onValueChange={(value) => {
+              const api = apiOptions.find((option) => option.value === value);
+              const nextProtocol = api ? 'openai' : value;
+              if (
+                !provider.baseUrl &&
+                baseUrl === defaultBaseUrl(protocol, wireApi)
+              ) {
+                setBaseUrl(defaultBaseUrl(nextProtocol, api?.value));
+              }
+              setProtocol(nextProtocol);
+              setWireApi(api?.value ?? 'chat-completions');
+              setError(null);
+            }}
+          >
+            <SelectTrigger
+              className="w-full min-w-0 min-h-10"
+              aria-label={t('auth.format')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {formats.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {(['baseUrl', 'apiKey', 'models'] as const).map((step) => (
+            <div key={step} className="min-w-0">
+              <FieldLabel htmlFor={`${fieldId}-${step}`}>
+                {titleForStep(step, provider, t)}
+              </FieldLabel>
+              {renderStep(step)}
+            </div>
+          ))}
+          {steps.includes('advancedConfig') && (
+            <>
+              <button
+                type="button"
+                className="min-h-10 text-start text-muted-foreground"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+              >
+                <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>
+                {t('auth.optionalAdvanced')}
+              </button>
+              {expanded && renderStep('advancedConfig')}
+            </>
+          )}
+        </div>
+      );
+    }
     return (
       <>
         <div className={styles.text}>{t('auth.reviewText')}</div>
@@ -1338,7 +1466,10 @@ export function AuthMessage({
       save();
       return;
     }
-    if (isInputStep || currentStep === 'advancedConfig') {
+    if (
+      view === 'step' &&
+      (customForm || isInputStep || currentStep === 'advancedConfig')
+    ) {
       goNext();
       return;
     }
@@ -1513,27 +1644,42 @@ export function AuthMessage({
       }}
     >
       <div className={styles.steps}>
-        {stepItems.map((label, index) => {
-          const stepNumber = index + 1;
-          return (
-            <div
-              key={`${stepNumber}:${label}`}
-              className={`${styles.stepPill} ${
-                stepNumber === activeStep ? styles.stepPillActive : ''
-              } ${stepNumber < activeStep ? styles.stepPillDone : ''}`}
-            >
-              <span className={styles.stepNumber}>{stepNumber}</span>
-              <span className={styles.stepLabel}>{label}</span>
-            </div>
-          );
-        })}
+        {customForm && provider ? (
+          <div
+            id={`${fieldId}-heading`}
+            tabIndex={-1}
+            className="flex w-full justify-between font-sans outline-none"
+          >
+            <strong>
+              {view === 'review' ? t('auth.reviewConfig') : t(provider.label)}
+            </strong>
+            <span className="text-muted-foreground" dir="ltr">
+              {view === 'review' ? 3 : 2} / 3
+            </span>
+          </div>
+        ) : (
+          stepItems.map((label, index) => {
+            const stepNumber = index + 1;
+            return (
+              <div
+                key={`${stepNumber}:${label}`}
+                className={`${styles.stepPill} ${
+                  stepNumber === activeStep ? styles.stepPillActive : ''
+                } ${stepNumber < activeStep ? styles.stepPillDone : ''}`}
+              >
+                <span className={styles.stepNumber}>{stepNumber}</span>
+                <span className={styles.stepLabel}>{label}</span>
+              </div>
+            );
+          })
+        )}
       </div>
       <div ref={bodyRef} className={styles.body}>
         {body}
       </div>
       {error && (
         <div className={styles.error} role="alert">
-          {error}
+          {typeof error === 'string' ? error : error.message}
         </div>
       )}
       <div className={styles.actions}>
@@ -1549,13 +1695,20 @@ export function AuthMessage({
           type="button"
           className={styles.actionButton}
           onClick={primaryAction}
-          disabled={loading || saving}
+          disabled={
+            loading ||
+            saving ||
+            (customForm &&
+              (!allowAdd || !formats.some((item) => item.value === format)))
+          }
         >
           {view === 'review'
             ? saving
               ? t('auth.saving')
               : t('auth.save')
-            : t('common.next')}
+            : customForm
+              ? t('auth.reviewConfig')
+              : t('common.next')}
         </button>
       </div>
     </div>

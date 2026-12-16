@@ -6,13 +6,12 @@
  */
 
 import { act } from 'react';
-import type { Root } from 'react-dom/client';
 import type {
   DaemonClient,
   DaemonSessionListPage,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   getSessionCatalogStore,
   loadSessionCatalogOnce,
@@ -50,15 +49,6 @@ function makeSummary(
     ...overrides,
   };
 }
-
-const roots: Root[] = [];
-
-afterEach(() => {
-  act(() => {
-    while (roots.length > 0) roots.pop()?.unmount();
-  });
-  document.body.replaceChildren();
-});
 
 describe('restoreSessionStatusSummary', () => {
   function makeArgs(overrides: Record<string, unknown> = {}) {
@@ -293,12 +283,15 @@ describe('restoreSessionStatusSummary', () => {
     expect(applied(args.setCurrentSessionSummary, prev)?.prs).toEqual([]);
   });
 
-  it('ignores a standalone error-state payload and a superseded request generation', async () => {
+  it('ignores a standalone creating-state payload and a superseded request generation', async () => {
     const args = makeArgs({ sessionContextKind: 'standalone' });
     const client = args.client as unknown as {
       getStandaloneSession: ReturnType<typeof vi.fn>;
     };
-    client.getStandaloneSession.mockResolvedValue({ state: 'error' });
+    client.getStandaloneSession.mockResolvedValue({
+      sessionId: 's1',
+      state: 'creating',
+    });
     restoreSessionStatusSummary(args);
     await act(async () => {
       await Promise.resolve();
