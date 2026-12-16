@@ -8660,10 +8660,14 @@ async function runQwenServeImpl(
       runtimeReady,
       addAppDrain: (drain) => serveAppLifecycle.addAppDrain(drain),
     });
+    let autofixFleetAuditHooks:
+      | import('./routes/autofix-pr-fleet.js').AutofixPrFleetAuditRouteHooks
+      | undefined;
     const app = runtime.createServeApp(opts, () => actualPort, {
       readWatchEvidence: reconciler.evidence,
       ...getHostCapabilities(),
       autofixFleet: autofixConcurrencyGate,
+      getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
       ...(runtime.mountHostedHarnessSubsystem
@@ -8977,14 +8981,24 @@ async function runQwenServeImpl(
                 webhookRuntime,
                 settingsRuntime,
                 configMod,
+                auditBridgeMod,
               ] = await Promise.all([
                 import('./server/pr-watch-deps.js'),
                 import('./server/pr-watch-store.js'),
                 loadChannelWebhookConfigRuntime(),
                 loadSettingsRuntimeModules(),
                 import('./server/pr-watch-config.js'),
+                import('./server/autofix-fleet-audit-bridge.js'),
               ]);
               if (gen !== sessionPrRefreshGeneration) return;
+              autofixFleetAuditHooks =
+                auditBridgeMod.createAutofixFleetAuditRouteDeps({
+                  workspaceRegistry,
+                  getCentralDriver: () =>
+                    resolvePrWatchDeps()?.autofixCentralDriver,
+                  getWatchDir: () => resolvePrWatchDeps()?.watch.watchDir,
+                  getLocks: () => resolvePrWatchDeps()?.watch.locks,
+                });
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;

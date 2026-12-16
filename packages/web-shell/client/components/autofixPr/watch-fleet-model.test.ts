@@ -588,6 +588,7 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
       all: 6,
       readyToMerge: 1,
       needsHuman: 1,
+      auditing: 0,
       active: 2,
       fixing: 0,
       queued: 1,
@@ -596,6 +597,8 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     });
 
     expect(matchesWatchFleetFilter('fixing', 'active')).toBe(true);
+    expect(matchesWatchFleetFilter('auditing', 'auditing')).toBe(true);
+    expect(matchesWatchFleetFilter('auditing', 'active')).toBe(true);
     expect(matchesWatchFleetFilter('queued', 'active')).toBe(true);
     expect(matchesWatchFleetFilter('watching', 'active')).toBe(true);
     expect(matchesWatchFleetFilter('ready_to_merge', 'active')).toBe(false);
@@ -667,5 +670,158 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     });
     expect(matchesWatchFleetFilter('needs_human', 'needs_human')).toBe(true);
     expect(matchesWatchFleetFilter('needs_human', 'unwatched')).toBe(false);
+  });
+
+  it('parses optional Slice 7 audit extensions backward-compatibly and guards ready_to_merge by headSha', () => {
+    const parsed = parseAutofixPrFleetSnapshot({
+      v: 1,
+      paused: false,
+      maxConcurrentRounds: 3,
+      centralDriverEnabled: true,
+      running: [],
+      queued: [],
+      auditing: [
+        {
+          prKey: 'github.com/acme/widgets#20',
+          prNumber: 20,
+          prUrl: 'https://github.com/acme/widgets/pull/20',
+          sessionId: 'sess-20',
+          workspaceCwd: '/repo',
+          phase: 'open_ended',
+          targetHeadSha: 'sha-20',
+          openEndedCleanRounds: 1,
+          requiredCleanRounds: 2,
+          totalRounds: 2,
+          maxAuditRounds: 6,
+          adversarialPassed: false,
+          auditSessionId: 'audit-20',
+          modelServiceId: 'deepseek-v4.1-flash-1217',
+          reasoningEffort: 'max',
+          updatedAt: '2026-12-15T01:00:00Z',
+        },
+      ],
+      auditStates: {
+        'github.com/acme/widgets#21': {
+          prKey: 'github.com/acme/widgets#21',
+          sessionId: 'sess-21',
+          workspaceCwd: '/repo',
+          phase: 'findings_dispatched',
+          targetHeadSha: 'sha-21',
+          openEndedCleanRounds: 0,
+          requiredCleanRounds: 2,
+          totalRounds: 1,
+          maxAuditRounds: 6,
+          adversarialPassed: false,
+          updatedAt: '2026-12-15T01:01:00Z',
+        },
+      },
+      collisionGroups: [
+        {
+          groupKey: 'g1',
+          prKeys: ['github.com/acme/widgets#20', 'github.com/acme/widgets#21'],
+          sharedFiles: ['src/index.ts'],
+          activePrKey: 'github.com/acme/widgets#20',
+        },
+      ],
+    });
+    expect(parsed?.auditing).toHaveLength(1);
+    expect(parsed?.auditStates?.['github.com/acme/widgets#21']?.phase).toBe(
+      'findings_dispatched',
+    );
+    expect(parsed?.collisionGroups).toHaveLength(1);
+
+    const readyActivity = {
+      reviewDecision: 'approved',
+      checks: 'passing',
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'clean',
+      isDraft: false,
+    };
+
+    // Active open_ended audit -> auditing bucket, NOT ready_to_merge, excluded from batch targets.
+    const fleet = classifyOpenPrFleet([
+      {
+        prNumber: 20,
+        prUrl: 'https://github.com/acme/widgets/pull/20',
+        prState: 'open',
+        headSha: 'sha-20',
+        activity: readyActivity,
+        auditEntry: parsed!.auditing![0],
+      },
+      {
+        // findings_dispatched on matching headSha -> conservatively NOT ready_to_merge.
+        prNumber: 21,
+        prUrl: 'https://github.com/acme/widgets/pull/21',
+        prState: 'open',
+        headSha: 'sha-21',
+        activity: readyActivity,
+        auditEntry: parsed!.auditStates!['github.com/acme/widgets#21'],
+      },
+      {
+        // findings_dispatched on STALE headSha -> does not block new headSha.
+        prNumber: 22,
+        prUrl: 'https://github.com/acme/widgets/pull/22',
+        prState: 'open',
+        headSha: 'sha-22-new',
+        activity: readyActivity,
+        auditEntry: {
+          ...parsed!.auditStates!['github.com/acme/widgets#21']!,
+          prKey: 'github.com/acme/widgets#22',
+          targetHeadSha: 'sha-22-old',
+        },
+      },
+      {
+        // needs_human audit on matching headSha -> needs_human, NOT ready_to_merge.
+        prNumber: 23,
+        prUrl: 'https://github.com/acme/widgets/pull/23',
+        prState: 'open',
+        headSha: 'sha-23',
+        activity: readyActivity,
+        auditEntry: {
+          ...parsed!.auditStates!['github.com/acme/widgets#21']!,
+          prKey: 'github.com/acme/widgets#23',
+          phase: 'needs_human',
+          targetHeadSha: 'sha-23',
+        },
+      },
+      {
+        // clean audit on matching headSha -> allowed into ready_to_merge.
+        prNumber: 24,
+        prUrl: 'https://github.com/acme/widgets/pull/24',
+        prState: 'open',
+        headSha: 'sha-24',
+        activity: readyActivity,
+        auditEntry: {
+          ...parsed!.auditStates!['github.com/acme/widgets#21']!,
+          prKey: 'github.com/acme/widgets#24',
+          phase: 'clean',
+          auditedHeadSha: 'sha-24',
+          targetHeadSha: 'sha-24',
+        },
+      },
+    ]);
+
+    expect(fleet.map((item) => [item.prNumber, item.bucket])).toEqual([
+      [23, 'needs_human'],
+      [24, 'ready_to_merge'],
+      [22, 'ready_to_merge'],
+      [20, 'auditing'],
+      [21, 'watching'],
+    ]);
+    expect(summarizeWatchFleetBuckets(fleet)).toEqual({
+      all: 5,
+      readyToMerge: 2,
+      needsHuman: 1,
+      auditing: 1,
+      active: 2,
+      fixing: 0,
+      queued: 0,
+      watching: 1,
+      unwatched: 0,
+    });
+    expect(
+      selectBatchWatchTargets(fleet).map((item) => item.prNumber),
+    ).not.toContain(20);
   });
 });

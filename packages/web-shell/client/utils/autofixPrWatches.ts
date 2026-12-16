@@ -314,6 +314,59 @@ export function normalizePrUrlKey(url: string): string | null {
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}#${pr}`;
 }
 
+const PR_KEY_HOST_RE = /^([^/#\s]+)\/([^/#\s]+)\/([^/#\s]+)#([1-9]\d*)$/;
+const PR_KEY_SHORT_RE = /^([^/#\s]+)\/([^/#\s]+)#([1-9]\d*)$/;
+
+export interface AutofixPrKeyParts {
+  host: string;
+  repo: string;
+  number: number;
+}
+
+/** Parse an anchored `host/owner/repo#number` or `owner/repo#number` key. */
+export function parseAutofixPrKeyParts(
+  prKey: string,
+): AutofixPrKeyParts | null {
+  const trimmed = prKey.trim();
+  if (!trimmed) return null;
+  const hostMatch = PR_KEY_HOST_RE.exec(trimmed);
+  if (hostMatch) {
+    const number = Number(hostMatch[4]);
+    if (!Number.isSafeInteger(number)) return null;
+    return {
+      host: hostMatch[1]!,
+      repo: `${hostMatch[2]!}/${hostMatch[3]!}`,
+      number,
+    };
+  }
+  const shortMatch = PR_KEY_SHORT_RE.exec(trimmed);
+  if (shortMatch) {
+    const number = Number(shortMatch[3]);
+    if (!Number.isSafeInteger(number)) return null;
+    return {
+      host: 'github.com',
+      repo: `${shortMatch[1]!}/${shortMatch[2]!}`,
+      number,
+    };
+  }
+  return null;
+}
+
+/** Canonical `host/owner/repo#number` key for a PR key, or null if invalid. */
+export function canonicalizeAutofixPrKey(prKey: string): string | null {
+  const parts = parseAutofixPrKeyParts(prKey);
+  return parts
+    ? `${parts.host.toLowerCase()}/${parts.repo.toLowerCase()}#${parts.number}`
+    : null;
+}
+
+/** Derive a PR URL from a canonical `host/owner/repo#number` or short key. */
+export function prKeyToPrUrl(prKey: string): string | undefined {
+  const parts = parseAutofixPrKeyParts(prKey);
+  if (!parts) return undefined;
+  return `https://${parts.host}/${parts.repo}/pull/${parts.number}`;
+}
+
 export type ParsedAutofixPrInput =
   | { kind: 'url'; url: string; number: number }
   | { kind: 'number'; number: number };

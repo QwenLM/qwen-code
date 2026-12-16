@@ -386,7 +386,10 @@ import {
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
   type ReadWatchEvidence,
 } from './routes/autofix-pr-watches.js';
-import { registerAutofixPrFleetRoutes } from './routes/autofix-pr-fleet.js';
+import {
+  registerAutofixPrFleetRoutes,
+  type AutofixPrFleetAuditRouteHooks,
+} from './routes/autofix-pr-fleet.js';
 import type { AutofixConcurrencyGate } from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
@@ -851,6 +854,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<void>;
   autofixFleet?: AutofixConcurrencyGate;
   readWatchEvidence?: ReadWatchEvidence;
+  getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
 }
 
 /**
@@ -4271,7 +4275,12 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });
   if (deps.autofixFleet) {
-    registerAutofixPrFleetRoutes(app, { fleet: deps.autofixFleet });
+    registerAutofixPrFleetRoutes(app, {
+      fleet: deps.autofixFleet,
+      ...(deps.getAutofixFleetAuditHooks
+        ? { getAuditHooks: deps.getAutofixFleetAuditHooks }
+        : {}),
+    });
   }
 
   // Being joined as a runtime (`hosts/service`, `hosts/connect`) needs only

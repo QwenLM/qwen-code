@@ -45,6 +45,7 @@ import {
   type AutofixPrStartSessionRequest,
 } from '../autofixPr/AutofixPrContext';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { AutofixPrAuditBadge } from '../autofixPr/AutofixPrAuditBadge';
 import {
   AutofixPrFleetBar,
   WatchFleetPrBadges,
@@ -52,11 +53,19 @@ import {
 import { AutofixPrWatchSummary } from '../autofixPr/AutofixPrWatchSummary';
 import { useAutofixPrFleet } from '../autofixPr/use-autofix-pr-fleet';
 import {
+  canonicalizeAuditPrKey,
+  derivePrNumberFromAuditKey,
+  derivePrUrlFromAuditKey,
+  indexAuditEntriesByPrKey,
+  indexCollisionGroupsByPrKey,
+} from '../autofixPr/watch-fleet-audit';
+import {
   classifyOpenPrFleet,
   indexFleetItemsByPrKey,
   matchesWatchFleetFilter,
   selectBatchWatchTargets,
   summarizeWatchFleetBuckets,
+  type ClassifiedFleetPr,
   type OpenPrFleetInput,
   type WatchFleetFilter,
 } from '../autofixPr/watch-fleet-model';
@@ -586,10 +595,15 @@ export function AutofixPrWatchesDialog({
     ],
   );
 
-  const fleetItemByKey = useMemo(
-    () => indexFleetItemsByPrKey(fleet.snapshot),
+  const fleetIndexes = useMemo(
+    () => ({
+      fleetItemByKey: indexFleetItemsByPrKey(fleet.snapshot),
+      auditByKey: indexAuditEntriesByPrKey(fleet.snapshot),
+      collisionByKey: indexCollisionGroupsByPrKey(fleet.snapshot),
+    }),
     [fleet.snapshot],
   );
+  const { fleetItemByKey, auditByKey, collisionByKey } = fleetIndexes;
 
   const canStartInCwd = useCallback(
     (cwd?: string, hasSession = false) => {
@@ -701,6 +715,9 @@ export function AutofixPrWatchesDialog({
         })[0];
       const activity = primaryRow?.activity ?? latestLinkActivity;
       const watchEntry = findPrKeyedEntry(watchIndex, prKey);
+      const headSha = primaryRow?.watch.headSha ?? watchEntry?.watch.headSha;
+      const auditEntry = findPrKeyedEntry(auditByKey, prKey);
+      const collisionGroup = findPrKeyedEntry(collisionByKey, prKey);
 
       inputs.push({
         prNumber: primaryRow?.watch.pr ?? parsed.number,
@@ -711,11 +728,14 @@ export function AutofixPrWatchesDialog({
         ...(sessionId ? { sessionId } : {}),
         ...(workspaceCwd ? { workspaceCwd } : {}),
         canStart: canStartInCwd(workspaceCwd, sessionId !== undefined),
+        ...(headSha ? { headSha } : {}),
         ...(activity ? { activity } : {}),
         ...(watchEntry ? { watchEntry } : {}),
         ...(findPrKeyedEntry(fleetItemByKey, prKey)
           ? { fleetItem: findPrKeyedEntry(fleetItemByKey, prKey) }
           : {}),
+        ...(auditEntry ? { auditEntry } : {}),
+        ...(collisionGroup ? { collisionGroup } : {}),
         pendingStart:
           fleet.pendingPrKeys.has(prKey) || fleet.admittedPrKeys.has(prKey),
         localQueued: fleet.queuedPrKeys.has(prKey),
@@ -741,6 +761,8 @@ export function AutofixPrWatchesDialog({
           if (seenCanonicalKeys.has(canonicalPrKey)) continue;
           seenCanonicalKeys.add(canonicalPrKey);
           const watchEntry = findPrKeyedEntry(watchIndex, prKey);
+          const auditEntry = findPrKeyedEntry(auditByKey, prKey);
+          const collisionGroup = findPrKeyedEntry(collisionByKey, prKey);
           inputs.push({
             prNumber: pr.number || parsed.number,
             prUrl: parsed.url,
@@ -749,11 +771,16 @@ export function AutofixPrWatchesDialog({
             sessionId: session.sessionId,
             workspaceCwd: session.workspaceCwd ?? cwd,
             canStart: canStartInCwd(session.workspaceCwd ?? cwd, true),
+            ...(watchEntry?.watch.headSha
+              ? { headSha: watchEntry.watch.headSha }
+              : {}),
             ...(pr.activity ? { activity: pr.activity } : {}),
             ...(watchEntry ? { watchEntry } : {}),
             ...(findPrKeyedEntry(fleetItemByKey, prKey)
               ? { fleetItem: findPrKeyedEntry(fleetItemByKey, prKey) }
               : {}),
+            ...(auditEntry ? { auditEntry } : {}),
+            ...(collisionGroup ? { collisionGroup } : {}),
             pendingStart:
               fleet.pendingPrKeys.has(prKey) || fleet.admittedPrKeys.has(prKey),
             localQueued: fleet.queuedPrKeys.has(prKey),
@@ -768,6 +795,8 @@ export function AutofixPrWatchesDialog({
       if (seenCanonicalKeys.has(itemCanonical)) continue;
       seenCanonicalKeys.add(itemCanonical);
       const watchEntry = findPrKeyedEntry(watchIndex, item.prKey);
+      const auditEntry = findPrKeyedEntry(auditByKey, item.prKey);
+      const collisionGroup = findPrKeyedEntry(collisionByKey, item.prKey);
       inputs.push({
         prNumber: item.prNumber ?? 0,
         prUrl: item.prUrl,
@@ -777,8 +806,13 @@ export function AutofixPrWatchesDialog({
         ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
         ...(item.workspaceCwd ? { workspaceCwd: item.workspaceCwd } : {}),
         canStart: canStartInCwd(item.workspaceCwd),
+        ...(watchEntry?.watch.headSha
+          ? { headSha: watchEntry.watch.headSha }
+          : {}),
         ...(watchEntry ? { watchEntry } : {}),
         fleetItem: item,
+        ...(auditEntry ? { auditEntry } : {}),
+        ...(collisionGroup ? { collisionGroup } : {}),
         pendingStart:
           fleet.pendingPrKeys.has(item.prKey) ||
           fleet.admittedPrKeys.has(item.prKey),
@@ -786,10 +820,52 @@ export function AutofixPrWatchesDialog({
       });
     }
 
+    for (const entry of auditByKey.values()) {
+      if (entry.phase === 'idle') continue;
+      const entryCanonical = canonicalKey(entry.prKey);
+      if (seenCanonicalKeys.has(entryCanonical)) continue;
+      const prUrl = entry.prUrl ?? derivePrUrlFromAuditKey(entry.prKey);
+      if (!prUrl) continue;
+      const workspaceCwd = entry.workspaceCwd || undefined;
+      const catalogState = lookupCatalogPrState(
+        prUrl,
+        entry.sessionId,
+        workspaceCwd,
+      );
+      if (catalogState === 'merged' || catalogState === 'closed') continue;
+      const watchEntry = findPrKeyedEntry(watchIndex, entry.prKey);
+      if (watchEntry?.phase === 'merged' || watchEntry?.phase === 'closed') {
+        continue;
+      }
+      seenCanonicalKeys.add(entryCanonical);
+      const collisionGroup = findPrKeyedEntry(collisionByKey, entry.prKey);
+      inputs.push({
+        prNumber:
+          entry.prNumber ?? derivePrNumberFromAuditKey(entry.prKey) ?? 0,
+        prUrl,
+        prState: catalogState ?? 'open',
+        sessionId: entry.sessionId,
+        ...(workspaceCwd ? { workspaceCwd } : {}),
+        canStart: canStartInCwd(workspaceCwd, true),
+        ...(watchEntry?.watch.headSha
+          ? { headSha: watchEntry.watch.headSha }
+          : {}),
+        ...(watchEntry ? { watchEntry } : {}),
+        auditEntry: entry,
+        ...(collisionGroup ? { collisionGroup } : {}),
+        pendingStart:
+          fleet.pendingPrKeys.has(entry.prKey) ||
+          fleet.admittedPrKeys.has(entry.prKey),
+        localQueued: fleet.queuedPrKeys.has(entry.prKey),
+      });
+    }
+
     return classifyOpenPrFleet(inputs, fleet.preferences.mode === 'auto');
   }, [
+    auditByKey,
     canStartInCwd,
     client,
+    collisionByKey,
     defaultWorkspaceCwd,
     fleet.admittedPrKeys,
     fleet.pendingPrKeys,
@@ -958,6 +1034,65 @@ export function AutofixPrWatchesDialog({
     Boolean(targetKey) &&
     visibleLinkOnly.some((prGroup) => prGroup.key === targetKey) &&
     !visible.some(({ cards }) => cards.some((c) => c.key === targetKey));
+  const fleetAuditReported =
+    fleet.snapshot?.auditing !== undefined ||
+    fleet.snapshot?.auditStates !== undefined;
+
+  const renderAuditBadge = (item: ClassifiedFleetPr | undefined) => {
+    if (!item) return null;
+    const knownWorkspaces = lockedWorkspace ? [lockedWorkspace] : workspaceList;
+    const matchedWorkspace = knownWorkspaces.find(
+      (ws) =>
+        (item.workspaceId && ws.id === item.workspaceId) ||
+        (item.workspaceCwd && ws.cwd === item.workspaceCwd),
+    );
+    const workspaceId = item.workspaceId ?? matchedWorkspace?.id;
+    const workspaceCwd = item.workspaceCwd ?? matchedWorkspace?.cwd;
+    const workspaceTrusted =
+      knownWorkspaces.length === 0
+        ? true
+        : Boolean(matchedWorkspace && matchedWorkspace.trusted !== false);
+    const canReaudit = Boolean(
+      fleet.fleetApiAvailable &&
+        fleetAuditReported &&
+        fleet.auditMutationAvailable &&
+        fleet.triggerAudit &&
+        workspaceTrusted &&
+        item.sessionId &&
+        (workspaceId || workspaceCwd),
+    );
+    const pendingKey =
+      canonicalizeAuditPrKey(item.prKey) ?? canonicalKey(item.prKey);
+    const reauditing = Boolean(fleet.pendingAuditPrKeys?.has(pendingKey));
+    return (
+      <AutofixPrAuditBadge
+        auditEntry={item.auditEntry}
+        collisionGroup={item.collisionGroup}
+        currentHeadSha={item.headSha}
+        workspaceCwd={workspaceCwd}
+        canReaudit={canReaudit}
+        reauditing={reauditing}
+        onReaudit={
+          canReaudit && fleet.triggerAudit && item.sessionId
+            ? () => {
+                void fleet.triggerAudit!({
+                  sessionId: item.sessionId!,
+                  prKey: item.prKey,
+                  ...(workspaceId ? { workspaceId } : {}),
+                  ...(workspaceCwd ? { workspaceCwd } : {}),
+                  force: true,
+                });
+              }
+            : undefined
+        }
+        onOpenAuditSession={(auditSessionId, auditCwd) => {
+          const cwd = auditCwd || workspaceCwd;
+          onOpenSession(auditSessionId, ...(cwd !== undefined ? [cwd] : []));
+        }}
+      />
+    );
+  };
+
   const linkOnlyCards = visibleLinkOnly.map((prGroup) => {
     const prKey = normalizePrUrlKey(prGroup.url);
     const classified = findPrKeyedEntry(classifiedByKey, prKey);
@@ -968,6 +1103,7 @@ export function AutofixPrWatchesDialog({
         data-pr-link={prGroup.key}
       >
         {classified && <WatchFleetPrBadges item={classified} />}
+        {renderAuditBadge(classified)}
         <PrLinkGroup group={prGroup} onOpenSession={onOpenSession} />
         {sharedWatches && classified && !classified.isActivelyWatched && (
           <div className="flex justify-end pt-1">
@@ -995,6 +1131,7 @@ export function AutofixPrWatchesDialog({
       data-pr-fleet-item={item.prKey}
     >
       <WatchFleetPrBadges item={item} />
+      {renderAuditBadge(item)}
       <a
         className="font-medium text-primary hover:underline break-all"
         href={item.prUrl}
@@ -1167,6 +1304,7 @@ export function AutofixPrWatchesDialog({
                     data-pr-link={prGroup.key}
                   >
                     {classified && <WatchFleetPrBadges item={classified} />}
+                    {renderAuditBadge(classified)}
                     <PrLinkGroup
                       group={prGroup}
                       onOpenSession={onOpenSession}
