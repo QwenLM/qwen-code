@@ -357,18 +357,35 @@ export function createAutofixWatchReconciler(
     observations = next;
   }
 
+  let rescan = false;
+  function runSweepLoop() {
+    pending = (async () => {
+      do {
+        rescan = false;
+        await sweep().catch(() => observations.clear());
+      } while (rescan && !signal.aborted);
+    })().finally(() => {
+      pending = undefined;
+    });
+    return pending;
+  }
   function reconcile() {
     if (signal.aborted) return Promise.resolve();
-    pending ??= sweep()
-      .catch(() => observations.clear())
-      .finally(() => {
-        pending = undefined;
-      });
+    pending ??= runSweepLoop();
     return pending;
+  }
+  function notifyChange() {
+    if (signal.aborted) return Promise.resolve();
+    if (pending) {
+      rescan = true;
+      return pending;
+    }
+    return runSweepLoop();
   }
   return {
     evidence,
     reconcile,
+    notifyChange,
     start() {
       if (timer || signal.aborted) return;
       timer = setInterval(() => void reconcile(), MINUTE);

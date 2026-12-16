@@ -323,3 +323,30 @@ it('keeps ambiguity when three or more active observations share the same PR', a
   expect(service.evidence(watch, root)).toBe('unknown');
   await service.stop();
 });
+
+it('runs one follow-up sweep when notifyChange arrives during an in-flight reconcile', async () => {
+  const { registry, fleet } = setup();
+  let releaseFirst!: () => void;
+  let calls = 0;
+  const service = createAutofixWatchReconciler(registry, fleet, {
+    snapshot: async () => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        return [];
+      }
+      return [{ ...row, job: 'present' }];
+    },
+    ensureRegistered: vi.fn(async () => 'refused' as const),
+  });
+  const first = service.reconcile();
+  await vi.waitFor(() => expect(calls).toBe(1));
+  const second = service.notifyChange();
+  releaseFirst();
+  await Promise.all([first, second]);
+  expect(calls).toBe(2);
+  expect(service.evidence(watch, root)).toBe('present');
+  await service.stop();
+});

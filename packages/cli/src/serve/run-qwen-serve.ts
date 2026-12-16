@@ -6273,6 +6273,7 @@ async function runQwenServeImpl(
     const { sessionAttachmentsRoots } = await import(
       './session-attachments-root.js'
     );
+    const refreshWatchReconciler: { current?: () => Promise<void> } = {};
     const createAutofixWatchHandler =
       (
         getBridge: () => AcpSessionBridge | undefined,
@@ -6329,6 +6330,7 @@ async function runQwenServeImpl(
             action === 'register' ? registerAutofixWatch : disableAutofixWatch
           )(input);
         });
+        void refreshWatchReconciler.current?.();
       };
     const createCurrentSessionScheduledTaskHandler =
       (
@@ -8835,6 +8837,7 @@ async function runQwenServeImpl(
           sessionPrRefreshTimer?.intervalMs ?? configuredNativeIntervalMs,
       }),
     );
+    refreshWatchReconciler.current = reconciler.notifyChange;
     serveAppLifecycle.addAppDrain(reconciler.stop);
     void runtimeReady.then(reconciler.start, () => undefined);
     const app = runtime.createServeApp(opts, () => actualPort, {
