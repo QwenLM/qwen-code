@@ -387,7 +387,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // own growth (this PR's new Web Shell messages are transcript-stubbed and
 // contribute 0 renderer-JS bytes). Re-track to the actual merged measurement
 // with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_095;
+// Merging main 23a95c196bad onto this PR measures 2,159,675 injected JS bytes
+// (component CSS 1,992,502). The +580 over 2,159,095 is main's own growth
+// (new web-shell PR/suggestion and composer-hover entries; this PR contributes
+// 0 renderer-JS bytes). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_675;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

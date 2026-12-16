@@ -111,7 +111,7 @@ describe('parseGhPrCommentActivity excerpts and sandboxed verification', () => {
       id: 'PRRC_inline',
       createdAt: '2026-12-13T01:06:00Z',
       author: 'reviewer',
-      excerpt: 'Quoted line',
+      excerpt: 'Quoted line Use sanitizeBoundedText here.',
     });
     expect(result.verification).toBeUndefined();
   });

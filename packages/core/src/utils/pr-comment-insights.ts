@@ -106,6 +106,21 @@ const BLOCK_HTML_TAG_TEST_RE = new RegExp(
 );
 const BLOCK_HTML_TAG_SET = new Set(BLOCK_HTML_TAG_NAMES.split('|'));
 const HTML_TAG_SCAN_RE = /<\/?[a-zA-Z][^>]*>/g;
+const VOID_HTML_TAG_SET = new Set(
+  'area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr'.split(
+    '|',
+  ),
+);
+const P_CLOSING_START_TAG_SET = new Set(
+  'address|article|aside|blockquote|center|details|dialog|dir|div|dl|dt|dd|fieldset|figcaption|figure|footer|form|h1|h2|h3|h4|h5|h6|header|hgroup|hr|li|main|menu|nav|ol|p|pre|section|summary|table|ul'.split(
+    '|',
+  ),
+);
+
+function closeOpenHtmlElement(stack: string[], name: string): void {
+  const index = stack.lastIndexOf(name);
+  if (index !== -1) stack.length = index;
+}
 
 function isControlOrBidiCodePoint(code: number): boolean {
   // C0/C1 control characters, bidi overrides/isolates, zero-width marks, BOM,
@@ -222,6 +237,7 @@ function collectTopLevelSummaries(
 ): void {
   let depth = 0;
   let i = 0;
+  const elementStack: string[] = [];
   while (i < depthMask.length) {
     const lt = depthMask.indexOf('<', i);
     if (lt === -1) break;
@@ -232,24 +248,38 @@ function collectTopLevelSummaries(
     const end = findTagEnd(depthMask, lt);
     if (end === -1) break;
     const tag = depthMask.slice(lt, end + 1);
-    if (/^<details\b/i.test(tag)) {
-      depth += 1;
+    const nameMatch = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/.exec(tag);
+    if (!nameMatch) {
       i = end + 1;
       continue;
     }
-    if (/^<\/details\s*>/i.test(tag)) {
-      depth = Math.max(0, depth - 1);
+    const isClosing = nameMatch[1] === '/';
+    const tagName = nameMatch[2]!.toLowerCase();
+    if (tagName === 'details') {
+      depth = isClosing ? Math.max(0, depth - 1) : depth + 1;
       i = end + 1;
       continue;
     }
-    if (/^<summary\b/i.test(tag)) {
-      if (depth !== 0) {
+    if (depth !== 0) {
+      i = end + 1;
+      continue;
+    }
+    if (tagName === 'summary') {
+      if (isClosing) {
         i = end + 1;
         continue;
       }
+      closeOpenHtmlElement(elementStack, 'p');
+      const directChild = elementStack.length === 0;
       const closeRe = /<\/summary\s*>/gi;
       closeRe.lastIndex = end + 1;
       const close = closeRe.exec(depthMask);
+      if (!directChild) {
+        // A wrapped `<summary>` is not the disclosure label; skip its body (and
+        // later sibling summaries) so hidden text cannot become an excerpt.
+        i = close ? close.index + close[0].length : depthMask.length;
+        continue;
+      }
       const bodyEnd = close ? close.index : depthMask.length;
       let bodyText = maskNonContent(regionInner.slice(end + 1, bodyEnd), {
         keepCodeSpans: true,
@@ -276,15 +306,29 @@ function collectTopLevelSummaries(
           text: bodyText,
           htmlBlock: !bodyContext.includes('m'),
         });
-        i = close.index + close[0].length;
-        continue;
+        // Only the first direct `<summary>` is the disclosure label; later
+        // siblings are hidden detail content.
+        return;
       }
       summaryFallbacks.push({
         text: bodyText,
         htmlBlock: !contextMask.slice(end + 1, bodyEnd).includes('m'),
       });
-      i = depthMask.length;
+      return;
+    }
+    if (isClosing) {
+      closeOpenHtmlElement(elementStack, tagName);
+      i = end + 1;
       continue;
+    }
+    if (P_CLOSING_START_TAG_SET.has(tagName)) {
+      closeOpenHtmlElement(elementStack, 'p');
+    }
+    if (tagName === 'li') {
+      closeOpenHtmlElement(elementStack, 'li');
+    }
+    if (!VOID_HTML_TAG_SET.has(tagName)) {
+      elementStack.push(tagName);
     }
     i = end + 1;
   }
@@ -906,7 +950,7 @@ function removeCollapsedDetails(
       } else if (wasExpanded) {
         // The renderer lays an expanded `<details>` out as a block; keep its
         // closing tag as a line boundary so surrounding text does not splice.
-        visible += '\n';
+        visible += '<br>';
       }
     } else {
       const expanded = DETAILS_OPEN_ATTR_RE.test(match[0]);
@@ -924,7 +968,7 @@ function removeCollapsedDetails(
         state.regionMaskInner.push(tagMask);
         state.regionContextInner.push('h'.repeat(tagRaw.length));
       } else {
-        visible += '\n';
+        visible += '<br>';
       }
     }
     last = tagEnd;
@@ -1000,10 +1044,48 @@ function leadingHtmlBlockEnd(
   return rawBody.length;
 }
 
+function extractHtmlContinuationLine(raw: string): string | undefined {
+  const visible = stripCollapsedDetailsInFragment(raw);
+  const masked = maskNonContent(visible, { htmlOnly: true, dropMasked: true });
+  let out = '';
+  let last = 0;
+  const stack: string[] = [];
+  HTML_TAG_SCAN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HTML_TAG_SCAN_RE.exec(masked)) !== null) {
+    out += masked.slice(last, match.index).replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
+    const tag = match[0];
+    const nameMatch = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/.exec(tag);
+    if (nameMatch) {
+      const isClosing = nameMatch[1] === '/';
+      const name = nameMatch[2]!.toLowerCase();
+      if (name === 'br') {
+        out += '\n';
+      } else if (isClosing) {
+        const index = stack.lastIndexOf(name);
+        if (index !== -1) {
+          stack.length = index;
+          if (BLOCK_HTML_TAG_SET.has(name)) out += '\n';
+        }
+      } else {
+        if (P_CLOSING_START_TAG_SET.has(name)) {
+          closeOpenHtmlElement(stack, 'p');
+        }
+        if (name === 'li') closeOpenHtmlElement(stack, 'li');
+        if (!VOID_HTML_TAG_SET.has(name)) stack.push(name);
+        if (BLOCK_HTML_TAG_SET.has(name)) out += '\n';
+      }
+    }
+    last = match.index + tag.length;
+  }
+  out += masked.slice(last).replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
+  return finalizeCandidateLine(decodeHtmlEntities(out));
+}
+
 function skipLeadingCommentsAndDetails(
   rawBody: string,
   summaryFallbacks: SummaryFallback[],
-): string {
+): { remaining: string; continuationLine?: string } {
   // Mask lazily with CommonMark block context: backticks/tildes inside an
   // HTML block are literal, while real Markdown code fences stay masked.
   let masked: { mask: string; context: string } | null = null;
@@ -1018,6 +1100,42 @@ function skipLeadingCommentsAndDetails(
         context,
       };
     })());
+  const takeHtmlContinuation = (
+    cursor: number,
+  ): { next: number; line?: string } => {
+    let nextNonWhitespace = cursor;
+    while (
+      nextNonWhitespace < rawBody.length &&
+      /\s/.test(rawBody[nextNonWhitespace]!)
+    ) {
+      nextNonWhitespace += 1;
+    }
+    if (nextNonWhitespace >= rawBody.length) {
+      return { next: rawBody.length };
+    }
+    const { context } = getMasked();
+    if (context[nextNonWhitespace] !== 'h') {
+      return { next: cursor };
+    }
+    const firstNewline = rawBody.indexOf('\n', cursor);
+    let lineStart = firstNewline === -1 ? rawBody.length : firstNewline + 1;
+    let blockEnd = rawBody.length;
+    while (lineStart < rawBody.length) {
+      const newline = rawBody.indexOf('\n', lineStart);
+      const lineEnd = newline === -1 ? rawBody.length : newline;
+      if (/^[ \t\r]*$/.test(rawBody.slice(lineStart, lineEnd))) {
+        blockEnd = lineStart;
+        break;
+      }
+      if (newline === -1) break;
+      lineStart = lineEnd + 1;
+    }
+    const line = extractHtmlContinuationLine(rawBody.slice(cursor, blockEnd));
+    if (line !== undefined) {
+      return { next: rawBody.length, line };
+    }
+    return { next: blockEnd };
+  };
   let cursor = 0;
   while (cursor < rawBody.length) {
     while (cursor < rawBody.length && /\s/.test(rawBody[cursor]!)) {
@@ -1025,7 +1143,7 @@ function skipLeadingCommentsAndDetails(
     }
     if (rawBody.startsWith('<!--', cursor)) {
       const end = rawBody.indexOf('-->', cursor + 4);
-      if (end === -1) return '';
+      if (end === -1) return { remaining: '' };
       cursor = end + 3;
       continue;
     }
@@ -1088,11 +1206,16 @@ function skipLeadingCommentsAndDetails(
         context.slice(openerEnd, innerBound),
       );
       cursor = blockEnd;
+      const continuation = takeHtmlContinuation(cursor);
+      if (continuation.line !== undefined) {
+        return { remaining: '', continuationLine: continuation.line };
+      }
+      cursor = continuation.next;
       continue;
     }
     break;
   }
-  return rawBody.slice(cursor);
+  return { remaining: rawBody.slice(cursor) };
 }
 
 function sliceSafePrefix(raw: string, maxChars: number): string {
@@ -1145,15 +1268,52 @@ function pushCollapsedMarkdown(state: DetailsScanState, raw: string): void {
   state.regionContextInner.push('m'.repeat(raw.length));
 }
 
+function stripCollapsedDetailsInFragment(raw: string): string {
+  const masked = maskNonContent(raw, { htmlOnly: true });
+  let out = '';
+  let last = 0;
+  let collapsedDepth = 0;
+  const stack: boolean[] = [];
+  DETAILS_TAG_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = DETAILS_TAG_RE.exec(masked)) !== null) {
+    const tagStart = match.index;
+    const tagEnd = tagStart + match[0].length;
+    if (collapsedDepth === 0) out += raw.slice(last, tagStart);
+    if (match[1] === '/') {
+      const popped = stack.pop();
+      if (popped === false) {
+        collapsedDepth = Math.max(0, collapsedDepth - 1);
+      } else if (popped === true && collapsedDepth === 0) {
+        out += '<br>';
+      }
+    } else {
+      const expanded = DETAILS_OPEN_ATTR_RE.test(match[0]);
+      stack.push(expanded);
+      if (!expanded) {
+        collapsedDepth += 1;
+      } else if (collapsedDepth === 0) {
+        out += '<br>';
+      }
+    }
+    last = tagEnd;
+  }
+  if (collapsedDepth === 0) out += raw.slice(last);
+  return out;
+}
+
 function cleanHtmlToText(raw: string): string {
-  const masked = maskNonContent(raw, { htmlOnly: true, dropMasked: true });
+  const masked = maskNonContent(stripCollapsedDetailsInFragment(raw), {
+    htmlOnly: true,
+    dropMasked: true,
+  });
   let out = '';
   let last = 0;
   let summaryDepth = 0;
   HTML_TAG_SCAN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = HTML_TAG_SCAN_RE.exec(masked)) !== null) {
-    out += masked.slice(last, match.index);
+    out += masked.slice(last, match.index).replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
     const tag = match[0];
     const nameMatch = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/.exec(tag);
     if (nameMatch) {
@@ -1179,7 +1339,7 @@ function cleanHtmlToText(raw: string): string {
     }
     last = match.index + tag.length;
   }
-  out += masked.slice(last);
+  out += masked.slice(last).replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
   return decodeHtmlEntities(out);
 }
 
@@ -1212,7 +1372,7 @@ function extractHtmlBlockSummaryLine(raw: string): string | undefined {
         nestedLine = extractHtmlBlockSummaryLine(nestedSummaries[0]!.text);
       }
     }
-    out += '\n' + (nestedLine ?? '') + '\n';
+    out += '<br>' + (nestedLine ?? '') + '<br>';
     last = blockEnd;
     DETAILS_TAG_RE.lastIndex = blockEnd;
   }
@@ -1453,6 +1613,7 @@ function extractInlineTokensText(
         BR_TAG_RE.lastIndex = 0;
         if (
           lineBreak ||
+          visibleRaw.includes('\n') ||
           (blockBoundaries && BLOCK_HTML_TAG_TEST_RE.test(htmlRaw))
         ) {
           out += '\n';
@@ -1509,7 +1670,11 @@ function extractInlineTokensText(
             captureCollapsedSummaries,
           );
         } else {
-          out += decodeHtmlEntities(textToken.text);
+          // Markdown soft line breaks render as a space inside a paragraph.
+          out += decodeHtmlEntities(textToken.text).replace(
+            /[ \t\r]*\r?\n[ \t]*/g,
+            ' ',
+          );
         }
         break;
       }
@@ -1724,7 +1889,11 @@ export function extractCommentExcerpt(rawBody: string): string | undefined {
     return undefined;
   }
   const summaryFallbacks: SummaryFallback[] = [];
-  const remaining = skipLeadingCommentsAndDetails(rawBody, summaryFallbacks);
+  const leading = skipLeadingCommentsAndDetails(rawBody, summaryFallbacks);
+  if (leading.continuationLine !== undefined) {
+    return leading.continuationLine;
+  }
+  const remaining = leading.remaining;
   if (remaining.trim().length > 0) {
     const bounded = sliceSafePrefix(remaining, MAX_EXCERPT_SCAN_CHARS);
     const tokens = Lexer.lex(bounded);

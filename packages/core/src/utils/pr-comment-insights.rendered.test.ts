@@ -498,7 +498,7 @@ describe('extractCommentExcerpt rendered semantics', () => {
       extractCommentExcerpt(
         '<details>\nUse `</details>` literally\nVISIBLEMARK after',
       ),
-    ).toBe('` literally');
+    ).toBe('` literally VISIBLEMARK after');
   });
 
   it('drops inert template content', () => {
@@ -605,7 +605,7 @@ describe('extractCommentExcerpt rendered semantics', () => {
           '',
         ].join('\r\n'),
       ),
-    ).toBe('`');
+    ).toBe('` SECRETHIDDEN');
     expect(
       extractCommentExcerpt(
         [
@@ -636,7 +636,7 @@ describe('extractCommentExcerpt rendered semantics', () => {
     );
     expect(
       extractCommentExcerpt('<?php echo 1; ?> VISIBLE same line\nNEXT'),
-    ).toBe('VISIBLE same line');
+    ).toBe('VISIBLE same line NEXT');
     expect(extractCommentExcerpt('<!DOCTYPE html>\nVISIBLE after')).toBe(
       'VISIBLE after',
     );
@@ -688,7 +688,7 @@ describe('extractCommentExcerpt rendered semantics', () => {
       extractCommentExcerpt(
         '<details>\n<summary>Logs</summary>\n\n<x-note>\n`</details>`\nSECRETHIDDEN\n\nVISIBLE request',
       ),
-    ).toBe('`');
+    ).toBe('` SECRETHIDDEN');
   });
 
   it('collects the leading renderer line when a summary nests another details', () => {
@@ -899,5 +899,86 @@ describe('extractCommentExcerpt rendered semantics', () => {
         '<details>\n<summary>\n\n- item\n- item2\n\n</summary>hidden</details>',
       ),
     ).toBe('item');
+  });
+
+  it('only uses a direct-child summary as the collapsed fallback', () => {
+    for (const wrapper of [
+      '<strong><summary>Logs</summary></strong>',
+      '<blockquote><summary>Logs</summary></blockquote>',
+      '<span><summary>Logs</summary></span>',
+      '<div><summary>Logs</summary></div>',
+      '<section><summary>Logs</summary></section>',
+      '<table><tr><td><summary>Logs</summary></td></tr></table>',
+    ]) {
+      expect(
+        extractCommentExcerpt(`<div></div>\n<details>\n${wrapper}\nHidden`),
+      ).toBeUndefined();
+    }
+    expect(
+      extractCommentExcerpt(
+        '<details><strong><summary>Logs</summary></strong>Hidden</details>',
+      ),
+    ).toBeUndefined();
+    // A <p> start tag is implicitly closed by <summary> in HTML parsing.
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<p><summary>Logs</summary></p>\nHidden',
+      ),
+    ).toBe('Logs');
+    // Only the first direct-child summary is the disclosure label, even empty.
+    expect(
+      extractCommentExcerpt(
+        '<details><summary></summary><summary>B</summary>Hidden</details>',
+      ),
+    ).toBeUndefined();
+  });
+
+  it('matches rendered line boundaries and soft breaks for summaries and details', () => {
+    expect(
+      extractCommentExcerpt('Hello <details open>Body</details> World'),
+    ).toBe('Hello');
+    expect(extractCommentExcerpt('Inline <details open>X</details> tail')).toBe(
+      'Inline',
+    );
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n```\n</details>\n```\nVISIBLEMARK',
+      ),
+    ).toBe('``` VISIBLEMARK');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n<pre></details></pre>\nSECRETMARK\n</details>\nVISIBLEMARK',
+      ),
+    ).toBe('SECRETMARK VISIBLEMARK');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n<div></details></div>\nSECRETMARK </pre> VISIBLEMARK',
+      ),
+    ).toBe('SECRETMARK VISIBLEMARK');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\nLine one\nLine two\n\n</summary>hidden</details>',
+      ),
+    ).toBe('Line one Line two');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\n> quote\n> more\n\n</summary>hidden</details>',
+      ),
+    ).toBe('quote more');
+    expect(
+      extractCommentExcerpt(
+        '<details open>\n<summary>\n\nLogs\nSECRETMARK\n\n</summary>Hidden</details>',
+      ),
+    ).toBe('Logs SECRETMARK');
+    expect(
+      extractCommentExcerpt(
+        '<details open><summary>Logs\nSECRETMARK</summary>Hidden</details>',
+      ),
+    ).toBe('Logs SECRETMARK');
+    expect(
+      extractCommentExcerpt(
+        '<details open><summary>A<details><summary>B</summary>C</details>D</details>',
+      ),
+    ).toBe('AD');
   });
 });
