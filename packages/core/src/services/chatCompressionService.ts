@@ -1389,7 +1389,6 @@ export class ChatCompressionService {
         COMPACT_MAX_OUTPUT_TOKENS <=
       reactiveContextCeiling;
     const canShareCache =
-      compactionMaxAttempts > 1 &&
       sideQueryOnMainRoute &&
       providerSupportsCacheSharing &&
       hasProviderTokenCount &&
@@ -1405,26 +1404,23 @@ export class ChatCompressionService {
       !opts.requestPayloadTooLarge &&
       !opts.repetitiveToolCalls;
     if (!canShareCache) {
-      const reason =
-        compactionMaxAttempts <= 1
-          ? 'single-attempt compression skips cache sharing'
-          : !sideQueryOnMainRoute
-            ? 'distinct compaction model'
-            : !providerSupportsCacheSharing
-              ? 'provider does not support cache sharing'
-              : !hasProviderTokenCount
-                ? 'no provider-reported token-count anchor'
-                : !sharedRequestFits
-                  ? `shared request exceeds the effective context limit: ` +
-                    `prompt=${sharedPromptTokenCount}, ` +
-                    `directive=${sharedDirectiveTokenCount}, reserve=${COMPACT_MAX_OUTPUT_TOKENS}, ` +
-                    `effectiveLimit=${reactiveContextCeiling}, window=${contextLimit}, ` +
-                    `ceiling=${opts.observedServerCeiling ?? 'none'}`
-                  : summaryHistoryChanged
-                    ? 'removed runtime instructions from the warmed prefix'
-                    : opts.repetitiveToolCalls
-                      ? 'repetitive-tool-calls recovery ships the folded cold path only'
-                      : 'payload-overflow recovery ships the slimmed cold path only';
+      const reason = !sideQueryOnMainRoute
+        ? 'distinct compaction model'
+        : !providerSupportsCacheSharing
+          ? 'provider does not support cache sharing'
+          : !hasProviderTokenCount
+            ? 'no provider-reported token-count anchor'
+            : !sharedRequestFits
+              ? `shared request exceeds the effective context limit: ` +
+                `prompt=${sharedPromptTokenCount}, ` +
+                `directive=${sharedDirectiveTokenCount}, reserve=${COMPACT_MAX_OUTPUT_TOKENS}, ` +
+                `effectiveLimit=${reactiveContextCeiling}, window=${contextLimit}, ` +
+                `ceiling=${opts.observedServerCeiling ?? 'none'}`
+              : summaryHistoryChanged
+                ? 'removed runtime instructions from the warmed prefix'
+                : opts.repetitiveToolCalls
+                  ? 'repetitive-tool-calls recovery ships the folded cold path only'
+                  : 'payload-overflow recovery ships the slimmed cold path only';
       debugLogger.debug(`[compaction] skipping cache sharing: ${reason}`);
     }
     if (canShareCache) {
@@ -1510,6 +1506,30 @@ export class ChatCompressionService {
         if (getRepetitiveToolCallsErrorInfo(error).isRepetitiveToolCalls) {
           coldToolCallsFolded = true;
           coldInput = undefined;
+        }
+        if (
+          compactionMaxAttempts <= 1 &&
+          !isContextLengthExceededError(error)
+        ) {
+          const apiErrorDetail = formatCompressionApiErrorDetail(
+            error,
+            compactionErrorContext,
+          );
+          config
+            .getDebugLogger()
+            .warn(
+              `[chat-compression] cache-sharing request failed; single-attempt ` +
+                `compression will not fall back to a second request: ${String(error)}`,
+            );
+          return {
+            newHistory: null,
+            info: {
+              originalTokenCount: originalHistoryTokenCount,
+              newTokenCount: originalHistoryTokenCount,
+              compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+              ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
+            },
+          };
         }
         config
           .getDebugLogger()

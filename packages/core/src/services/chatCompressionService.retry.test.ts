@@ -308,20 +308,35 @@ describe('ChatCompressionService retry policy and API error detail', () => {
     );
   });
 
-  it('skips cache sharing so automatic compaction stays within one attempt', async () => {
+  it('bounds automatic cache-sharing 429 to a single attempt without cold fallback', async () => {
     const { generateText, run } = makeFixture();
-    const coldSpy = vi
-      .spyOn(sideQueryModule, 'runSideQuery')
-      .mockResolvedValue({
-        text: '<state_snapshot>cold summary</state_snapshot>',
-        usage: usage(170_000, 500),
-      } as never);
+    generateText.mockRejectedValue(
+      new Error('Failed to generate text content: 429', {
+        cause: Object.assign(new Error('429 Too many requests'), {
+          status: 429,
+        }),
+      }),
+    );
+    const coldSpy = vi.spyOn(sideQueryModule, 'runSideQuery');
 
-    await run({ force: true, trigger: 'auto' });
+    const result = await run({ force: true, trigger: 'auto' });
 
-    expect(generateText).not.toHaveBeenCalled();
-    const coldArgs = coldSpy.mock.calls[0]![1] as { maxAttempts: number };
-    expect(coldArgs.maxAttempts).toBeLessThanOrEqual(1);
+    const sharedArgs = generateText.mock.calls[0]![0] as {
+      maxAttempts: number;
+      boundedRetries: boolean;
+      promptCacheSharing: boolean;
+    };
+    expect(sharedArgs).toMatchObject({
+      maxAttempts: 1,
+      boundedRetries: true,
+      promptCacheSharing: true,
+    });
+    expect(sharedArgs.maxAttempts).toBeLessThanOrEqual(1);
+    expect(coldSpy).not.toHaveBeenCalled();
+    expect(result.info.compressionStatus).toBe(
+      CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+    );
+    expect(result.info.apiErrorDetail).toBe('HTTP 429 (rate-limit)');
   });
 
   it('surfaces the Qwen OAuth free-tier quota detail through retryWithBackoff', async () => {
