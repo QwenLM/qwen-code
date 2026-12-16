@@ -285,6 +285,11 @@ import type {
 import { ChatSurface } from './chat-core/ChatSurface';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
+import {
+  modelRouteKeys,
+  modelShortcutKey,
+  recordModelSwitch,
+} from './components/model-shortcuts';
 import { reasoningPreviewSupports } from './components/use-composer-effort';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
@@ -5129,6 +5134,14 @@ export function App({
       activeWorkspaceCwd,
       workspace.baseUrl,
     ],
+  );
+  const modelRoutes = useMemo(
+    () => modelRouteKeys(connection.models),
+    [connection.models],
+  );
+  const modelShortcutsKey = useMemo(
+    () => modelShortcutKey(modelPickerScope),
+    [modelPickerScope],
   );
   // The chat header always answers "which workspace is this session in?": the
   // workspace's name when there is one, and nothing when the session lives
@@ -23159,6 +23172,7 @@ export function App({
                 .setModel(modelArg)
                 .then(() => {
                   if (!owner.isCurrent()) return;
+                  recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
                   setPendingModel(modelArg);
                 })
                 .catch((error: unknown) => {
@@ -24055,6 +24069,8 @@ export function App({
       reconcileCatalogRename,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
+      modelShortcutsKey,
+      modelRoutes,
       setPendingModel,
       selectWelcomeModel,
       openVoiceModelPicker,
@@ -25066,6 +25082,7 @@ export function App({
           ) {
             return false;
           }
+          recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
           setPendingModel(modelId);
           return true;
         })
@@ -25085,6 +25102,8 @@ export function App({
       sessionOwnerGuard,
       setPendingModel,
       selectWelcomeModel,
+      modelShortcutsKey,
+      modelRoutes,
       t,
     ],
   );
@@ -31098,6 +31117,7 @@ export function App({
                               ? () => setShowAuthDialog(true)
                               : undefined,
                           modelPickerScope,
+                          modelShortcutsKey, modelRoutes,
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,
