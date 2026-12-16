@@ -2385,6 +2385,23 @@ describe('createGitHubPullRequest', () => {
     expect(seenEnv?.['SSH_ASKPASS']).toBe('/tmp/ssh-askpass');
     expect(seenEnv).not.toHaveProperty('GIT_DIR');
   });
+
+  it('appends --draft only when draft is explicitly true', async () => {
+    const dir = tmp.repo();
+    const seenArgs: string[][] = [];
+    mockExec((cb, args) => {
+      seenArgs.push(args as string[]);
+      cb(null, 'https://github.com/o/r/pull/88\n', '');
+    });
+
+    await createGitHubPullRequest(dir, { title: 'Draft PR', draft: true });
+    await createGitHubPullRequest(dir, { title: 'Ready PR', draft: false });
+    await createGitHubPullRequest(dir, { title: 'Default PR' });
+
+    expect(seenArgs[0]).toContain('--draft');
+    expect(seenArgs[1]).not.toContain('--draft');
+    expect(seenArgs[2]).not.toContain('--draft');
+  });
 });
 
 describe('normalizeRemoteToWebUrl', () => {
