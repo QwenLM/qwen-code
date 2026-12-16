@@ -488,6 +488,74 @@ describe('buildShareableSplitUrl', () => {
     expect(next.searchParams.get('opaque')).toBe('tokenized');
     expect(url.hash).toBe('#/session/token-session?view=grid&next=a%20b');
   });
+
+  it('preserves benign encoded equals and slash values in routed fragments and nested queries', () => {
+    const shared = new URL(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host/session/s1#/session/a?q=a%3D%2F',
+      ),
+    );
+    expect(shared.searchParams.get('split')).toBe('s1');
+    expect(shared.hash).toBe('#/session/a?q=a%3D%2F');
+    expect(
+      new URLSearchParams(shared.hash.slice(shared.hash.indexOf('?') + 1)).get(
+        'q',
+      ),
+    ).toBe('a=/');
+
+    const nested =
+      'https://daemon.example/callback?param=' +
+      encodeURIComponent('file=/etc/hosts');
+    const nestedUrl = new URL(
+      buildSplitUrl(
+        ['s1'],
+        `https://host/session/s1?next=${encodeURIComponent(nested)}`,
+      ),
+    );
+    const next = new URL(nestedUrl.searchParams.get('next')!);
+    expect(next.searchParams.get('param')).toBe('file=/etc/hosts');
+
+    const flat = new URL(
+      buildSplitUrl(['s1'], 'https://host/session/s1?param=a%3D%2F'),
+    );
+    expect(flat.searchParams.get('param')).toBe('a=/');
+  });
+
+  it('fails closed for token assignments nested in a callback path with a suffix query', () => {
+    const inner = 'token=S3CR3T_XYZ?x=1';
+    const middle = encodeURIComponent(
+      `https://d.example/cb0?next=${encodeURIComponent(inner)}`,
+    );
+    const outer = encodeURIComponent(`https://d.example/cb1?next=${middle}`);
+    const shared = new URL(
+      buildSplitUrl(['s1'], `https://host/session/s1?next=${outer}`),
+    );
+    expect(shared.toString()).not.toContain('S3CR3T_XYZ');
+    expect(shared.pathname).toBe('/');
+    expect(shared.searchParams.get('split')).toBe('s1');
+    const cb1 = new URL(shared.searchParams.get('next')!);
+    expect(`${cb1.origin}${cb1.pathname}`).toBe('https://d.example/cb1');
+    const cb0 = new URL(cb1.searchParams.get('next')!);
+    expect(cb0.toString()).toBe('https://d.example/cb0');
+    expect(cb0.searchParams.has('next')).toBe(false);
+  });
+
+  it('preserves benign nested callback paths whose first segment is token', () => {
+    for (const nested of [
+      'https://d.example/token?view=1',
+      'https://d.example/token',
+      'token?view=1',
+    ]) {
+      const shared = new URL(
+        buildSplitUrl(
+          ['s1'],
+          `https://host/session/s1?next=${encodeURIComponent(nested)}`,
+        ),
+      );
+      expect(shared.searchParams.get('next')).toBe(nested);
+    }
+  });
 });
 
 describe('encoded token keys', () => {

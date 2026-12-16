@@ -198,6 +198,16 @@ describe('useSplitLayout pure helpers', () => {
     expect(Object.values(floored).reduce((a, b) => a + b, 0)).toBeCloseTo(2, 6);
   });
 
+  it('enforces the gesture weight floor on ultra-wide rows after removal', () => {
+    const floored = enforcePaneWidthFloor({
+      paneIds: ['a', 'b'],
+      weights: { a: 0.05, b: 0.95 },
+      containerWidth: 10000,
+    });
+    expect(floored.a).toBeCloseTo(SPLIT_MIN_WEIGHT_FLOOR, 6);
+    expect(floored.b).toBeCloseTo(1.8, 6);
+  });
+
   it('resets all pane weights to 1', () => {
     expect(resetPaneWeights(['a', 'b', 'c'])).toEqual({ a: 1, b: 1, c: 1 });
   });

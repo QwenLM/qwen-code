@@ -71,7 +71,7 @@ function ControlledSplitHarness({
   onSplitSessionIdsChange,
   onSessionCreated,
   onError,
-  onExit,
+  onExit = () => undefined,
 }: {
   requestedPaneIds: readonly string[];
   actualPaneIdsRef?: { current: string[] };

@@ -272,6 +272,70 @@ describe('SplitView pending provider attachment cleanup', () => {
     expect(targetDetachCalls('s-props-removed')).toHaveLength(1);
   });
 
+  it('keeps an admitted pane handoff when the pane list becomes read-only before attachment', async () => {
+    const onPanesChange = vi.fn();
+    const onExit = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-admitted-readonly',
+      clientId: 'admitted-readonly-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const props = {
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      onExit,
+      canAcceptNewPanes: true,
+    };
+    renderSplit(props);
+    const attachment = deferProviderAttachment();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).toHaveBeenCalledExactlyOnceWith([
+      's1',
+      's2',
+      's-admitted-readonly',
+    ]);
+
+    renderSplit({
+      ...props,
+      sessionIds: ['s1', 's2', 's-admitted-readonly'],
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    renderSplit({
+      ...props,
+      sessionIds: ['s1', 's2', 's-admitted-readonly'],
+      canAcceptNewPanes: false,
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(targetDetachCalls('s-admitted-readonly')).toEqual([]);
+    expect(
+      container
+        .querySelector('[data-provider-session="s-admitted-readonly"]')
+        ?.getAttribute('data-clientid'),
+    ).toBe('admitted-readonly-client');
+    expect(paneOrder()).toEqual(['s1', 's2', 's-admitted-readonly']);
+
+    await act(async () => {
+      attachment.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(targetDetachCalls('s-admitted-readonly')).toEqual([]);
+  });
+
   it('keeps an unseen proposal when unrelated pane ids disappear and preserves attached-provider cleanup', async () => {
     const onPanesChange = vi.fn();
     workspaceClient.createOrAttachSession.mockResolvedValueOnce({

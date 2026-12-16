@@ -6784,6 +6784,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     };
   }, [appSession, connection.sessionId, viewStateSupported]);
 
+  const connectionContextValue = useMemo(
+    () =>
+      hasSessionAdapter || workspace?.hasSessionAdapter
+        ? { ...connection, hasSessionAdapter: true as const }
+        : connection,
+    [connection, hasSessionAdapter, workspace?.hasSessionAdapter],
+  );
+
   return (
     <GeneratedUiScopeContext.Provider value={generatedUiScopeContext}>
       <McpAppGeneratedUiOwnerContext.Provider value={generatedUiOwner}>
@@ -6795,11 +6803,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   value={turnNavigationStore}
                 >
                   <DaemonConnectionContext.Provider
-                    value={
-                      hasSessionAdapter || workspace?.hasSessionAdapter
-                        ? { ...connection, hasSessionAdapter: true as const }
-                        : connection
-                    }
+                    value={connectionContextValue}
                   >
                     <DaemonPromptStatusContext.Provider value={promptStatus}>
                       <DaemonSessionNoticesContext.Provider

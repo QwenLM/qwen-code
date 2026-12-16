@@ -28,7 +28,8 @@
   cursor: default;
 }
 
-.copied {
+.iconButton.copied,
+.iconButton.copied:hover:not(:disabled) {
   color: var(--status-done-fg, var(--primary));
   border-color: var(--status-done-fg, var(--primary));
 }

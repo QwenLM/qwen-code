@@ -858,9 +858,13 @@ export function SplitView({
         createdPaneClientIdsRef.current.delete(id);
         createdPaneWorkspacesRef.current.delete(id);
         pendingCreatedPaneIdsRef.current.delete(id);
+        pendingPaneFocusEpochsRef.current.delete(id);
       }
     }
-    if (draggingPaneIdRef.current && !active.has(draggingPaneIdRef.current)) {
+    if (
+      draggingPaneIdRef.current &&
+      (!active.has(draggingPaneIdRef.current) || active.size < 2)
+    ) {
       draggingPaneIdRef.current = null;
       setDraggingPaneId(null);
       setDropTargetPaneId(null);
@@ -1205,7 +1209,9 @@ export function SplitView({
     for (const pending of Array.from(
       nativeCreationHandoffsRef.current.values(),
     )) {
-      pending.cancel();
+      if (!paneIdsRef.current.includes(pending.sessionId)) {
+        pending.cancel();
+      }
     }
     cancelPendingPanePreparation();
     settleControlledPane(false, true);
@@ -1470,6 +1476,7 @@ export function SplitView({
               }
             } else {
               setStatePaneIds(next);
+              pendingPaneFocusEpochsRef.current.delete(created.sessionId);
               if (
                 mountedRef.current &&
                 creationEpoch === paneInteractionEpochRef.current

@@ -775,6 +775,7 @@ describe('App session callbacks', () => {
     renderApp({ managedAgentProvider });
     await flush();
     expect(testState.latestSplitViewProps?.overloadPaused).toBe(false);
+    window.history.replaceState(null, '', '/');
   });
 
   it('preserves the legacy split Voice workspace fallback', async () => {
@@ -1178,8 +1179,7 @@ describe('App session callbacks', () => {
       expect(
         container.querySelector('[data-testid="split-initial"]')?.textContent,
       ).toBe(accepted.join(','));
-      // The opened-split admission/acceptance handoff is covered by the
-      // focused controlled-intent suite.
+      // Opened-split handoff is covered by the controlled-intent suite.
     },
   );
 
