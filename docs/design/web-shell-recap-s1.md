@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-`AutoRecapHint` truncates the recap to one line and relies on hover for the rest. Touch and keyboard users need a way to read and copy it without leaving the composer. Automatic recap remains opt-in. No trigger, settings, history, API, manual message rendering or Managed integration changes.
+`AutoRecapHint` truncates the recap to one line and relies on hover for the rest. Touch and keyboard users need a way to read and copy it without leaving the composer. Automatic recap remains opt-in. No trigger, setting value, history, API or manual message rendering changes. The shared wrapper also presents Managed automatic recaps as the same expandable/copy/dismiss card (without Regenerate unless the caller supplies it); Managed trigger and storage behavior are unchanged. Setting description copy is updated to describe the two-line expandable card.
 
 ## Design
 

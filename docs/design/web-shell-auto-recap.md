@@ -46,4 +46,7 @@ still produces an inline result when the setting is off. Cover late results
 after switching sessions, sending, and turning off the setting in focused
 tests. Verify the user preference fallback when qualified settings are
 unavailable and dismissal after an accepted mid-message agent mention. Check
-the list layout in light and dark themes and on narrow screens.
+the list layout in light and dark themes and on narrow screens. Also verify
+expand/collapse with Enter, Space and touch, copying, the optional regenerate
+action, and the two-line minimum floor under a shrunken visual viewport (see
+[web-shell-recap-s1.md](web-shell-recap-s1.md)).
