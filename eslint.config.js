@@ -724,7 +724,7 @@ export default tseslint.config(
   {
     files: [
       'packages/cli/src/acp-integration/acpAgent.ts',      // console infrastructure for ACP mode
-      'packages/cli/src/utils/stdioHelpers.ts',            // wraps console.clear()
+      'packages/serve/src/support/utils/stdioHelpers.ts',  // wraps console.clear()
     ],
     rules: { 'no-console': 'off' },
   },

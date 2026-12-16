@@ -7,10 +7,10 @@ Status: in progress, tracked in #19476. Done: the boundary check
 the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
 `runtime/` (#19537); the settings layer's references to the terminal UI cut
-(#19774). In progress: block L, moving leaf modules in batches, and block T,
-whose package (#19822) holds twenty-two modules of the settings layer, moved
-leaves first, with the layer's defaults and file bytes pinned by tests
-(#19932). The rest is proposed.
+(#19774); block T, which moved the whole settings layer into its own package
+(#19822), leaves first, with the layer's defaults and file bytes pinned by
+tests (#19932). In progress: block L, moving leaf modules in batches, and
+block U. The rest is proposed.
 
 ## Problem
 
@@ -115,7 +115,9 @@ The CLI reads the package from source wherever it reads core from source: the
 path mappings of `packages/cli/tsconfig.json`, which esbuild also reads when it
 bundles; the aliases of `packages/cli/vitest.config.ts`; and the loader that
 `scripts/dev.js` writes, which `npm run dev:daemon` also goes through. Neither
-the CLI tests nor a dev run need a build of the package. Its own `tsconfig.json`
+the CLI tests nor a dev run need a build of the package. The scripts tests alias
+it to its source as well: the CI lane for a Java-only change runs a scripts
+suite that loads serve modules and builds no package. Its own `tsconfig.json`
 copies the core and `acp-bridge` entries of `packages/cli/tsconfig.json`, so a
 core or bridge module resolves to the same file from either package and the
 bundle holds one copy of it; when those entries change, both files change
@@ -134,7 +136,11 @@ it moves piece by piece. The modules moved first import nothing but Node's
 built-ins. Since the migration scheduler, the first that imports core, the
 package depends on core: its `tsconfig.json` copies the core entries as
 serve's does, its tests read core from source, and the checks of core
-subpaths cover it.
+subpaths cover it. Block U's modules import the layer, so serve depends on
+settings from the first of them on: serve's `tsconfig.json` copies the CLI's
+settings entry, its tests read the layer from source, and
+`scripts/tests/core-subpath-exports-resolution.test.js` checks that the layer
+bundles from its source, not its build output, from either package.
 
 `acp-integration` keeps importing moved modules through the re-exports at their
 old paths. Its lint rule from #8084 rejects every specifier with a `serve`
@@ -254,10 +260,12 @@ cut along that line:
   mock of a module on the allowlist, none of them of the `runtime/` modules
   that move first; `utils/stdioHelpers.ts` (3) and `config/settings.ts` (2)
   belong to block T, whose plan has to allow for it. The fix is to mock the new
-  path. Block T leaves `utils/stdioHelpers.ts` in the CLI, so its mocks keep
-  applying to the code that calls it, and serve's imports of it are block L's.
-  The settings layer writes through its own copies of the two writers it took
-  from it, and a test that reads those writes mocks the package's module.
+  path. Block T left `utils/stdioHelpers.ts` in the CLI, and block L moves it to
+  the serve package with every mock of it in one pull request; a branch cut
+  before that move that adds a mock of the old path fails the check once it
+  merges `main`, and the fix is the same. The settings layer writes through its
+  own copies of the two writers it took from it, and a test that reads those
+  writes mocks the package's module.
 
 ## Validation and acceptance
 
@@ -286,7 +294,7 @@ When the last block is done:
 
 - The date of the move, set in #19476 seven days ahead once the allowlist is
   close to empty.
-- Owners of blocks U, H and M.
+- The owner of block M.
 - Which process hosts the Managed engine's ACP child when a host other than
   `packages/cli` runs the daemon. Today it is the CLI running the daemon,
   started with `--acp-execution-engine managed`; this work keeps that.

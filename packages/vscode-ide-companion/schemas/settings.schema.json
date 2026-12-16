@@ -35,6 +35,13 @@
           "default": 128,
           "minimum": 0
         },
+        "maxSubSessionDepth": {
+          "description": "Maximum depth for new create_sub_session calls in the same project workspace. The first child is level 1. Workspace settings cannot override this limit.",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 100
+        },
         "maxConcurrentSubSessionsPerCaller": {
           "description": "Per-session ceiling on concurrent in-flight sub-sessions spawned via the create_sub_session tool.",
           "type": "integer",
@@ -71,6 +78,36 @@
             }
           }
         },
+        "cleanup": {
+          "description": "Automatic background cleanup for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies. Re-read on every pass, so changes take effect without restarting the daemon.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Run periodic safe cleanup in qwen serve (expired tool-result payloads, unreferenced managed npm update versions, and stale clean agent worktrees). Session-scoped sweeps such as file-history, debug logs, subagents, and empty project directories belong to the daemon housekeeping engine and are not controlled by this key.",
+              "type": "boolean",
+              "default": true
+            },
+            "intervalHours": {
+              "description": "Hours between scheduled daemon cleanup passes, measured from the previous pass completion. An integer from 1 through 596 — the largest whole hour below the Node 32-bit timer maximum; invalid values fall back to the default.",
+              "type": "integer",
+              "default": 6,
+              "minimum": 1,
+              "maximum": 596
+            },
+            "keepUpdateVersions": {
+              "description": "Number of newest managed npm update versions to retain per launcher, in addition to the active version, the pinned running version, versions held by a live cross-process lease, and versions modified within the last 24 hours.",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1
+            },
+            "staleAgentWorktreeDays": {
+              "description": "Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon. Dirty or unmerged worktrees and registered workspace roots are always preserved.",
+              "type": "integer",
+              "default": 7,
+              "minimum": 1
+            }
+          }
+        },
         "oauth": {
           "description": "Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
@@ -104,6 +141,78 @@
               "description": "In safe_closeout mode, delete the merged local branch via its pinned OID and any origin branch still at that same OID (--force-with-lease) after detaching a clean dedicated linked worktree.",
               "type": "boolean",
               "default": false
+            },
+            "audit": {
+              "description": "Post-fix multi-round open-ended and adversarial code audit settings for Watch and Fix pull requests. Configured in user or system settings; repository workspace overrides are ignored for trust safety.",
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "description": "When true (together with centralDriver), run isolated read-only multi-round open-ended and adversarial audits after a fix pushes a new head SHA. Defaults to false.",
+                  "type": "boolean",
+                  "default": false
+                },
+                "modelServiceId": {
+                  "description": "Preferred ACP modelServiceId for read-only audit sessions (for example \"<model>(<provider>)\" or a bare model ID). Leave empty to use the workspace default model.",
+                  "type": "string",
+                  "default": ""
+                },
+                "fallbackModelServiceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "maxItems": 8,
+                  "default": [],
+                  "description": "Ordered fallback ACP modelServiceIds (up to 8) tried when the primary audit model hits HTTP 403 quota exhaustion, HTTP 429 rate limiting, or is not registered."
+                },
+                "reasoningEffort": {
+                  "description": "Explicit reasoning effort applied to read-only audit sessions via startupConfig. Defaults to \"max\". Options: low, medium, high, xhigh, max, default, none",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "default",
+                    "none"
+                  ],
+                  "default": "max"
+                },
+                "openEndedCleanRounds": {
+                  "description": "Number of consecutive clean Stage 1 open-ended blind audit rounds required before entering Stage 2 adversarial audit (integer 1-5, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 5
+                },
+                "maxAuditRounds": {
+                  "description": "Maximum total audit rounds for one fix-audit cycle before escalating to needs_human (integer 1-10, default 5).",
+                  "type": "integer",
+                  "default": 5,
+                  "minimum": 1,
+                  "maximum": 10
+                },
+                "adversarial": {
+                  "description": "When true, run a Stage 2 adversarial red-team audit round after Stage 1 achieves the required consecutive clean rounds. Defaults to true.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "maxConcurrentAudits": {
+                  "description": "Maximum number of concurrent read-only audit sessions running across all watched PRs (integer 1-8, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 8
+                },
+                "auditTimeoutMs": {
+                  "description": "Maximum wall-clock duration in milliseconds for a single audit session round (integer 60000-3600000, default 900000).",
+                  "type": "integer",
+                  "default": 900000,
+                  "minimum": 60000,
+                  "maximum": 3600000
+                }
+              }
             }
           }
         }
@@ -475,6 +584,11 @@
               "description": "List the Artifacts entry in the Web Shell sidebar. Turning it off hides the workspace artifact library button only — a session's own artifacts panel is unaffected.",
               "type": "boolean",
               "default": true
+            },
+            "showResourceStrip": {
+              "description": "Pin a compact daemon load, memory, and disk headroom strip at the top of the Web Shell sidebar even when healthy.",
+              "type": "boolean",
+              "default": false
             }
           }
         },
@@ -1452,12 +1566,12 @@
       "type": "object",
       "properties": {
         "listing": {
-          "description": "Tier for the session-start <available_skills> listing. 'names' (default) renders skill names only; descriptions are discovered on demand via the Skill tool's `query` parameter (select:<name> or keywords), cutting the resident listing by ~85%. 'full' renders name + description for every skill as before. Event-driven deltas (skills enabled mid-session or activated by file access) always carry full descriptions in either mode. Options: names, full",
+          "description": "Tier for the session-start <available_skills> listing. 'full' (default) includes skill names and descriptions. 'names' lists only names to reduce context usage; the model can request descriptions via the Skill tool's `query` parameter (select:<name> or keywords). Event-driven deltas (skills enabled mid-session or activated by file access) always carry full descriptions in either mode. Options: names, full",
           "enum": [
             "names",
             "full"
           ],
-          "default": "names"
+          "default": "full"
         },
         "disabledLevels": {
           "description": "Skill discovery levels to skip entirely. Supported levels are project, user, extension, and bundled. UNION-merged across settings scopes.",

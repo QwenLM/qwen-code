@@ -53,10 +53,18 @@ export {
 
 import type { FunctionDeclaration } from '@google/genai';
 import { existsSync } from 'node:fs';
-import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
+import {
+  MCPOAuthProvider,
+  type MCPOAuthConfig,
+} from '../mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '../mcp/oauth-token-storage.js';
 import { OAuthUtils } from '../mcp/oauth-utils.js';
 import type { OAuthCredentials } from '../mcp/token-storage/types.js';
+import {
+  SilentMcpOAuthClientProvider,
+  credentialsBindToConfiguredUrl,
+} from '../mcp/silent-oauth-client-provider.js';
+export { credentialsBindToConfiguredUrl } from '../mcp/silent-oauth-client-provider.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { ResourceRegistry } from '../resources/resource-registry.js';
 import {
@@ -117,6 +125,8 @@ export const MCP_APP_RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app';
  * Upper bound on `tools/list` round-trips for one server. The @google/genai
  * pager this walk replaced stopped after 100 tools, so a 100-page ceiling is
  * never stricter for a server that returns at least one tool per page.
+ * Also caps the raw-request prompts/list and resources/list walks (the
+ * modern typed helpers page inside the SDK).
  */
 export const MCP_MAX_TOOL_LIST_PAGES = 100;
 
@@ -735,7 +745,7 @@ export class McpClient {
    */
   async discover(
     cliConfig: Config,
-    opts?: { preserveStatusOnFailure?: boolean },
+    opts?: { preserveStatusOnFailure?: boolean; discoveryStartedAt?: number },
   ): Promise<void> {
     // legacy
     // `discover()` path (used by non-pool sessions and any direct
@@ -753,7 +763,10 @@ export class McpClient {
     // to applying filters; pool callers explicitly opt out.
     const { tools, prompts, resources } = await this.discoverAndReturn(
       cliConfig,
-      { preserveStatusOnFailure: opts?.preserveStatusOnFailure },
+      {
+        preserveStatusOnFailure: opts?.preserveStatusOnFailure,
+        discoveryStartedAt: opts?.discoveryStartedAt,
+      },
     );
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
@@ -814,12 +827,15 @@ export class McpClient {
    *   inconsistently across sessions).
    * @param opts.preserveStatusOnFailure Skip the DISCONNECTED flip.
    *   See `discover()`. Defaults to `false`.
+   * @param opts.discoveryStartedAt When the caller's discovery timer
+   *   started, if before `connect()`; paging counts from it.
    */
   async discoverAndReturn(
     cliConfig: Config,
     opts?: {
       applyConfigFilters?: boolean;
       preserveStatusOnFailure?: boolean;
+      discoveryStartedAt?: number;
     },
   ): Promise<{
     tools: DiscoveredMCPTool[];
@@ -836,9 +852,13 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
+      const pageOptions = discoveryPageOptions(
+        this.serverConfig,
+        opts?.discoveryStartedAt,
+      );
       const [prompts, resources, toolDiscovery] = await Promise.all([
-        listMcpPrompts(this.serverName, this.client),
-        listMcpResources(this.serverName, this.client),
+        listMcpPrompts(this.serverName, this.client, pageOptions),
+        listMcpResources(this.serverName, this.client, pageOptions),
         discoverToolsWithMetadata(
           this.serverName,
           this.serverConfig,
@@ -1420,53 +1440,91 @@ export async function attemptAutomaticMcpOAuth(
   return recovery;
 }
 
+function stripAuthorizationHeader(
+  headers: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== 'authorization') {
+      filtered[key] = value;
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+function createSilentOAuthProvider(
+  mcpServerName: string,
+  mcpServerConfig: MCPServerConfig,
+  oauthConfig?: MCPOAuthConfig,
+  tokenStorage?: MCPOAuthTokenStorage,
+  oauthProvider?: MCPOAuthProvider,
+): SilentMcpOAuthClientProvider {
+  return new SilentMcpOAuthClientProvider({
+    serverName: mcpServerName,
+    mcpServerConfig,
+    oauthConfig,
+    tokenStorage,
+    oauthProvider,
+    onAuthRequired: (wwwAuthenticate) => {
+      setMcpOAuthRequirement(mcpServerName, mcpServerConfig, wwwAuthenticate);
+    },
+    onAuthRecovered: () => {
+      clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
+    },
+  });
+}
+
 /**
- * Create a transport with OAuth token for the given server configuration.
- *
- * @param mcpServerName The name of the MCP server
- * @param mcpServerConfig The MCP server configuration
- * @param accessToken The OAuth access token
- * @returns The transport with OAuth token, or null if creation fails
+ * Create a transport with runtime OAuth silent token refresh.
  */
 async function createTransportWithOAuth(
   mcpServerName: string,
   mcpServerConfig: MCPServerConfig,
-  accessToken: string,
+  oauthConfig?: MCPOAuthConfig,
+  tokenStorage?: MCPOAuthTokenStorage,
+  oauthProvider?: MCPOAuthProvider,
 ): Promise<StreamableHTTPClientTransport | SSEClientTransport | null> {
   try {
+    const silentAuthProvider = createSilentOAuthProvider(
+      mcpServerName,
+      mcpServerConfig,
+      oauthConfig,
+      tokenStorage,
+      oauthProvider,
+    );
+    const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+
     if (mcpServerConfig.httpUrl) {
-      // Create HTTP transport with OAuth token
-      const oauthHeaders = {
-        ...mcpServerConfig.headers,
-        Authorization: `Bearer ${accessToken}`,
-      };
       const oauthTransportOptions: StreamableHTTPClientTransportOptions = {
         fetch: createMcpStreamableHttpFetch(mcpServerName, mcpServerConfig),
-        requestInit: {
-          headers: oauthHeaders,
-          ...(agentPluginForbidsRedirect(
-            mcpServerConfig,
-            new Headers(oauthHeaders),
-          )
+        authProvider: silentAuthProvider,
+      };
+      if (customHeaders || mcpServerConfig.agentPluginV1 === true) {
+        oauthTransportOptions.requestInit = {
+          ...(customHeaders ? { headers: customHeaders } : {}),
+          ...(mcpServerConfig.agentPluginV1 === true
             ? { redirect: 'manual' as const }
             : {}),
-        },
-      };
+        };
+      }
 
       return new StreamableHTTPClientTransport(
         new URL(mcpServerConfig.httpUrl),
         oauthTransportOptions,
       );
-    } else if (mcpServerConfig.url) {
-      // Create SSE transport with OAuth token in Authorization header
-      return new SSEClientTransport(new URL(mcpServerConfig.url), {
-        requestInit: {
-          headers: {
-            ...mcpServerConfig.headers,
-            Authorization: `Bearer ${accessToken}`,
-          },
-        },
-      });
+    }
+
+    if (mcpServerConfig.url) {
+      const sseOptions: SSEClientTransportOptions = {
+        authProvider: silentAuthProvider,
+      };
+      if (customHeaders) {
+        sseOptions.requestInit = { headers: customHeaders };
+      }
+      return new SSEClientTransport(new URL(mcpServerConfig.url), sseOptions);
     }
 
     return null;
@@ -2086,6 +2144,136 @@ function canUseModernTypedHelper(
   );
 }
 
+/** Options for the paged `prompts/list` / `resources/list` walk. */
+export interface ListPagesOptions {
+  /**
+   * Epoch ms by which every page after the first must finish, retries
+   * included; the pages already listed are returned. The first page is
+   * always requested.
+   */
+  deadline?: number;
+}
+
+/**
+ * A caller that runs discovery under `discoveryTimeoutFor(cfg)` passes when
+ * its timer started; a timeout there drops the whole server, tools included.
+ * Later prompt/resource pages must then finish by 80% of that budget, so
+ * registration still fits; a partial list is better than a disconnected
+ * server. Without a timer there is no deadline, only the page cap. Applies
+ * to the raw-request walk; modern sessions with the capability declared use
+ * the SDK's typed helper, which this does not bound.
+ */
+export function discoveryPageOptions(
+  cfg: MCPServerConfig,
+  timerStartedAt: number | undefined,
+): ListPagesOptions {
+  if (timerStartedAt === undefined) return {};
+  // Whole milliseconds: `AbortSignal.timeout` rejects fractional delays.
+  return {
+    deadline: timerStartedAt + Math.floor(discoveryTimeoutFor(cfg) * 0.8),
+  };
+}
+
+/**
+ * Walks a `prompts/list` or `resources/list` cursor chain. The v2 typed
+ * helpers already aggregate pages, but the raw-request path used by legacy
+ * (2025-era) sessions, and by modern sessions without the capability, would
+ * otherwise return only the first page.
+ */
+async function collectPages<T>(
+  mcpServerName: string,
+  method: 'prompts/list' | 'resources/list',
+  fetchPage: (
+    cursor: string | undefined,
+    signal?: AbortSignal,
+  ) => Promise<{ items: T[]; nextCursor?: string }>,
+  keyOf: (item: T) => string,
+  deadline?: number,
+): Promise<T[]> {
+  const items: T[] = [];
+  const seenKeys = new Set<string>();
+  const seenCursors = new Set<string>();
+  const stop = (reason: string) =>
+    debugLogger.warn(
+      `MCP server '${mcpServerName}' ${reason} in ${method}; ` +
+        `stopping after ${items.length} entries.`,
+    );
+  let cursor: string | undefined;
+  let barrenPages = 0;
+  for (let pages = 0; ; pages++) {
+    if (pages >= MCP_MAX_TOOL_LIST_PAGES) {
+      stop(`was still paginating after ${MCP_MAX_TOOL_LIST_PAGES} pages`);
+      break;
+    }
+    const remainingMs =
+      deadline === undefined ? undefined : deadline - Date.now();
+    if (cursor !== undefined && remainingMs !== undefined && remainingMs <= 0) {
+      stop('was still paginating at the discovery page budget');
+      break;
+    }
+    let page: { items: T[]; nextCursor?: string };
+    try {
+      if (cursor === undefined) {
+        // The caller's retry covers the first page.
+        page = await fetchPage(cursor);
+      } else {
+        // Later pages retry here so a transient error doesn't cut the
+        // listing short, bounded by what is left of the page budget.
+        const signal =
+          remainingMs === undefined
+            ? undefined
+            : AbortSignal.timeout(remainingMs);
+        const pageCursor = cursor;
+        page = await retryWithBackoff(
+          () => fetchPage(pageCursor, signal),
+          `${mcpServerName}/${method}`,
+          { signal },
+        );
+      }
+    } catch (error) {
+      // The first page keeps the caller's error handling; a later page
+      // failing must not discard the pages already listed.
+      if (cursor === undefined) throw error;
+      stop(`failed on a later page (${getErrorMessage(error)})`);
+      break;
+    }
+    const next = page.nextCursor;
+    const before = items.length;
+    for (const item of page.items) {
+      const key = keyOf(item);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      items.push(item);
+    }
+    // A server that ignores the cursor answers with the page it already
+    // sent (duplicates are dropped above).
+    if (cursor !== undefined && next === cursor) {
+      stop(`ignored cursor '${cursor}'`);
+      break;
+    }
+    // A server that mints a fresh cursor per call while repeating the same
+    // entries would otherwise run to the page cap.
+    barrenPages =
+      cursor !== undefined && items.length === before ? barrenPages + 1 : 0;
+    if (barrenPages >= 2) {
+      stop('returned no new entries on 2 pages in a row');
+      break;
+    }
+    // `''` is a valid opaque cursor: the MCP client SDK's own page walk,
+    // used for modern sessions, follows it too. tools/list treats it as
+    // terminal only because of the @google/genai pager.
+    if (next === undefined) break;
+    // A server that cycles through cursors would otherwise loop forever.
+    if (seenCursors.has(next)) {
+      stop(`repeated cursor '${next}'`);
+      break;
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
+  return items;
+}
+
 /**
  * Pure prompt listing. Asks the MCP server for its prompts and returns
  * enriched `DiscoveredMCPPrompt[]` (with `serverName` + bound `invoke`)
@@ -2110,16 +2298,30 @@ function canUseModernTypedHelper(
 export async function listMcpPrompts(
   mcpServerName: string,
   mcpClient: Client,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPPrompt[]> {
   try {
     const response = await retryWithBackoff(
       () =>
         canUseModernTypedHelper(mcpClient, 'prompts')
           ? mcpClient.listPrompts()
-          : mcpClient.request(
-              { method: 'prompts/list', params: {} },
-              ListPromptsResultSchema,
-            ),
+          : collectPages(
+              mcpServerName,
+              'prompts/list',
+              async (cursor, signal) => {
+                const page = await mcpClient.request(
+                  {
+                    method: 'prompts/list',
+                    params: cursor === undefined ? {} : { cursor },
+                  },
+                  ListPromptsResultSchema,
+                  signal === undefined ? undefined : { signal },
+                );
+                return { items: page.prompts, nextCursor: page.nextCursor };
+              },
+              (prompt) => prompt.name,
+              options?.deadline,
+            ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
     );
 
@@ -2224,21 +2426,35 @@ export async function invokeMcpPrompt(
  * not found`, swallowed below.
  *
  * When the capability is declared, the v2 helper also aggregates cursor
- * pagination. Legacy sessions preserve the existing first-page behavior.
+ * pagination; other sessions walk the cursor chain in `collectPages`.
  */
 export async function listMcpResources(
   mcpServerName: string,
   mcpClient: Client,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPResource[]> {
   try {
     const response = await retryWithBackoff(
       () =>
         canUseModernTypedHelper(mcpClient, 'resources')
           ? mcpClient.listResources()
-          : mcpClient.request(
-              { method: 'resources/list', params: {} },
-              ListResourcesResultSchema,
-            ),
+          : collectPages(
+              mcpServerName,
+              'resources/list',
+              async (cursor, signal) => {
+                const page = await mcpClient.request(
+                  {
+                    method: 'resources/list',
+                    params: cursor === undefined ? {} : { cursor },
+                  },
+                  ListResourcesResultSchema,
+                  signal === undefined ? undefined : { signal },
+                );
+                return { items: page.resources, nextCursor: page.nextCursor };
+              },
+              (resource) => resource.uri,
+              options?.deadline,
+            ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
     );
 
@@ -2446,11 +2662,17 @@ export async function connectToMcpServer(
             );
 
             if (accessToken) {
-              // Create transport with OAuth token
+              // Create transport with runtime OAuth silent refresh
               const oauthTransport = await createTransportWithOAuth(
                 mcpServerName,
                 mcpServerConfig,
-                accessToken,
+                {
+                  ...mcpServerConfig.oauth,
+                  clientId:
+                    mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                },
+                tokenStorage,
+                authProvider,
               );
               if (oauthTransport) {
                 unlistenDirectories = bindWorkspaceRoots(
@@ -2583,11 +2805,17 @@ export async function connectToMcpServer(
                 },
               );
               if (accessToken) {
-                // Create transport with OAuth token
+                // Create transport with runtime OAuth silent refresh
                 const oauthTransport = await createTransportWithOAuth(
                   mcpServerName,
                   mcpServerConfig,
-                  accessToken,
+                  {
+                    ...mcpServerConfig.oauth,
+                    clientId:
+                      mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                  },
+                  tokenStorage,
+                  authProvider,
                 );
                 if (oauthTransport) {
                   unlistenDirectories = bindWorkspaceRoots(
@@ -2694,41 +2922,6 @@ function loadGoogleAuthModule<T>(load: () => Promise<T>): Promise<T> {
   });
 }
 
-/**
- * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
- * credentials are recorded against the endpoint they were issued for
- * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
- * or delete them, because the credential store is keyed by the bare server
- * name and an agent-declared spec can shadow a session spec under that name.
- */
-function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw);
-    parsed.hash = '';
-    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
-    return parsed.toString();
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * True when the stored credentials were issued for the endpoint this server
- * config currently points at. Credentials with no recorded URL cannot be
- * verified and are treated as unbound (fail closed).
- */
-export function credentialsBindToConfiguredUrl(
-  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
-  config: MCPServerConfig,
-): boolean {
-  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
-  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
-  return (
-    configured !== undefined && issued !== undefined && configured === issued
-  );
-}
-
 /** Visible for Testing */
 export async function createTransport(
   mcpServerName: string,
@@ -2811,8 +3004,8 @@ export async function createTransport(
   }
 
   // Check if we have OAuth configuration or stored tokens
-  let accessToken: string | null = null;
-  let hasOAuthConfig = mcpServerConfig.oauth?.enabled;
+  let silentAuthProvider: SilentMcpOAuthClientProvider | undefined;
+  const hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
   const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
 
@@ -2839,7 +3032,7 @@ export async function createTransport(
       );
     }
     const authProvider = new MCPOAuthProvider(tokenStorage);
-    accessToken = await authProvider.getValidToken(
+    const accessToken = await authProvider.getValidToken(
       mcpServerName,
       mcpServerConfig.oauth,
     );
@@ -2854,6 +3047,13 @@ export async function createTransport(
           getMcpOAuthDialogInstruction('authenticate', mcpServerName),
       );
     }
+    silentAuthProvider = createSilentOAuthProvider(
+      mcpServerName,
+      mcpServerConfig,
+      mcpServerConfig.oauth,
+      tokenStorage,
+      authProvider,
+    );
   } else {
     // Check if we have stored OAuth tokens for this server (from previous authentication)
     const tokenStorage = new MCPOAuthTokenStorage();
@@ -2869,13 +3069,19 @@ export async function createTransport(
       );
     } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);
-      accessToken = await authProvider.getValidToken(mcpServerName, {
+      const accessToken = await authProvider.getValidToken(mcpServerName, {
         // Pass client ID if available
         clientId: credentials.clientId,
       });
 
       if (accessToken) {
-        hasOAuthConfig = true;
+        silentAuthProvider = createSilentOAuthProvider(
+          mcpServerName,
+          mcpServerConfig,
+          { clientId: credentials.clientId },
+          tokenStorage,
+          authProvider,
+        );
         debugLogger.debug(
           `Found stored OAuth token for server '${mcpServerName}'`,
         );
@@ -2893,14 +3099,12 @@ export async function createTransport(
       fetch: createMcpStreamableHttpFetch(mcpServerName, mcpServerConfig),
     };
 
-    // Set up headers with OAuth token if available
-    if (hasOAuthConfig && accessToken) {
-      transportOptions.requestInit = {
-        headers: {
-          ...mcpServerConfig.headers,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      };
+    if (silentAuthProvider) {
+      transportOptions.authProvider = silentAuthProvider;
+      const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+      if (customHeaders) {
+        transportOptions.requestInit = { headers: customHeaders };
+      }
     } else if (mcpServerConfig.headers) {
       transportOptions.requestInit = {
         headers: mcpServerConfig.headers,
@@ -2909,14 +3113,19 @@ export async function createTransport(
 
     // The compatibility fetch answers the request it issues, but the SDK
     // resolves a redirect before that, against this field.
-    if (
-      transportOptions.requestInit &&
-      agentPluginForbidsRedirect(
-        mcpServerConfig,
-        new Headers(transportOptions.requestInit.headers as HeadersInit),
-      )
-    ) {
-      transportOptions.requestInit.redirect = 'manual';
+    const forbidPluginRedirect =
+      (mcpServerConfig.agentPluginV1 === true &&
+        silentAuthProvider !== undefined) ||
+      (transportOptions.requestInit !== undefined &&
+        agentPluginForbidsRedirect(
+          mcpServerConfig,
+          new Headers(transportOptions.requestInit.headers as HeadersInit),
+        ));
+    if (forbidPluginRedirect) {
+      transportOptions.requestInit = {
+        ...transportOptions.requestInit,
+        redirect: 'manual',
+      };
     }
 
     return new StreamableHTTPClientTransport(
@@ -2928,14 +3137,12 @@ export async function createTransport(
   if (mcpServerConfig.url) {
     const transportOptions: SSEClientTransportOptions = {};
 
-    // Set up headers with OAuth token if available
-    if (hasOAuthConfig && accessToken) {
-      transportOptions.requestInit = {
-        headers: {
-          ...mcpServerConfig.headers,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      };
+    if (silentAuthProvider) {
+      transportOptions.authProvider = silentAuthProvider;
+      const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+      if (customHeaders) {
+        transportOptions.requestInit = { headers: customHeaders };
+      }
     } else if (mcpServerConfig.headers) {
       transportOptions.requestInit = {
         headers: mcpServerConfig.headers,

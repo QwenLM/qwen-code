@@ -106,6 +106,7 @@ fn is_export_droppable_internal_system_subtype(subtype: &str) -> bool {
             | "session_execution_engine"
             | "session_approval_mode"
             | "session_workflow_mode"
+            | "session_automatic_memory"
             | "branch_checkpoint"
             | "goal_turn_end"
             | "tool_loop_end"

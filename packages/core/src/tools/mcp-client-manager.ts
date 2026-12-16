@@ -394,6 +394,8 @@ export interface McpClientManagerOptions {
  */
 export class McpClientManager {
   private clients: Map<string, McpClient> = new Map();
+  /** When each server's current discovery timer started. */
+  private discoveryTimerStarts = new Map<string, number>();
   private readonly toolRegistry: ToolRegistry;
   private readonly cliConfig: Config;
   private discoveryState: MCPDiscoveryState = MCPDiscoveryState.NOT_STARTED;
@@ -1271,11 +1273,16 @@ export class McpClientManager {
     cliConfig: Config,
     reconnect = false,
   ): Promise<void> {
+    // Read before any await: the timer that owns this start may fire and
+    // clear it while this attempt is still connecting.
+    const discoveryStartedAt = this.discoveryTimerStarts.get(serverName);
     const serverConfig = this.getDiscoverableServerConfig(
       serverName,
       cliConfig,
     );
-    if (!serverConfig) return;
+    if (!serverConfig) {
+      return;
+    }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
       const previous = this.pooledConnections.get(serverName);
       await this.discoverAllMcpToolsViaPool(cliConfig);
@@ -1304,6 +1311,7 @@ export class McpClientManager {
     const discoveryPromise = this.discoverMcpToolsForServerInternal(
       serverName,
       cliConfig,
+      discoveryStartedAt,
     );
     this.serverDiscoveryPromises.set(serverName, discoveryPromise);
 
@@ -1319,6 +1327,7 @@ export class McpClientManager {
   private async discoverMcpToolsForServerInternal(
     serverName: string,
     cliConfig: Config,
+    discoveryStartedAt: number | undefined,
   ): Promise<void> {
     const serverConfig = this.getDiscoverableServerConfig(
       serverName,
@@ -1460,7 +1469,9 @@ export class McpClientManager {
 
     try {
       await client.connect();
-      await client.discover(cliConfig);
+      await client.discover(cliConfig, {
+        discoveryStartedAt,
+      });
       // Record the connected-config key of the config this client is now
       // connected with, so the incremental reconcile can detect a later
       // in-place config change and reconnect (mirrors the pool path's
@@ -1955,6 +1966,7 @@ export class McpClientManager {
     this.consecutiveFailures.clear();
     this.isReconnecting.clear();
     this.serverDiscoveryPromises.clear();
+    this.discoveryTimerStarts.clear();
     // clean shutdown releases ALL budget slots. A subsequent
     // `discoverAllMcpTools*` (e.g. the `discoverAllMcpTools` call in
     // its own body line 90, which awaits `this.stop()` first) starts
@@ -2003,6 +2015,7 @@ export class McpClientManager {
         this.consecutiveFailures.delete(serverName);
         this.isReconnecting.delete(serverName);
         this.serverDiscoveryPromises.delete(serverName);
+        this.discoveryTimerStarts.delete(serverName);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
     } else if (pooled) {
@@ -2491,9 +2504,21 @@ export class McpClientManager {
   ): Promise<T> {
     const timeoutMs = this.discoveryTimeoutFor(serverConfig);
     let timedOut = false;
+    const startedAt = Date.now();
+    this.discoveryTimerStarts.set(serverName, startedAt);
+    // Only the attempt that owns this timer may use its start time; a later
+    // manual reconnect must count from its own connect.
+    const forgetStart = () => {
+      if (this.discoveryTimerStarts.get(serverName) === startedAt) {
+        this.discoveryTimerStarts.delete(serverName);
+      }
+    };
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(async () => {
         timedOut = true;
+        // The attempt may still be pending; a later reconnect must not
+        // inherit this timer's start.
+        forgetStart();
         // CRITICAL: rejecting `runWithDiscoveryTimeout` does NOT cancel
         // the underlying `discoverMcpToolsForServer` — it keeps trying
         // to `connect()` / `discover()`, and if the slow server
@@ -2602,6 +2627,7 @@ export class McpClientManager {
       fn().then(
         (value) => {
           clearTimeout(timer);
+          forgetStart();
           // Suppress success after timeout — the timeout already
           // rejected the outer promise; resolving it again is a no-op
           // but the success path would also re-emit
@@ -2611,6 +2637,7 @@ export class McpClientManager {
         },
         (err) => {
           clearTimeout(timer);
+          forgetStart();
           if (!timedOut) {
             reject(err instanceof Error ? err : new Error(String(err)));
           }
@@ -3040,7 +3067,10 @@ export class McpClientManager {
   ): Promise<void> {
     try {
       await runWithTimeout(
-        client.discover(this.cliConfig, { preserveStatusOnFailure: true }),
+        client.discover(this.cliConfig, {
+          preserveStatusOnFailure: true,
+          discoveryStartedAt: Date.now(),
+        }),
         timeoutMs,
         `discovery after lazy spawn of '${serverName}'`,
       );

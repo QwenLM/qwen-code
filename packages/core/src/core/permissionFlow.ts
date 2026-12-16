@@ -19,6 +19,7 @@
  * `invocation.getConfirmationDetails()`.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import type { AnyToolInvocation } from '../tools/tools.js';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -32,6 +33,31 @@ import type { PermissionDecision } from '../permissions/types.js';
 import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 
 export type PermissionFlowPermission = PermissionDecision;
+
+export function canUsePortableApproval(
+  config: Config,
+  toolName: string,
+  flow: PermissionFlowResult,
+  approvedInput: Record<string, unknown> | undefined,
+  params: Record<string, unknown>,
+): boolean {
+  if (
+    !approvedInput ||
+    flow.pmForcedAsk ||
+    flow.requiresUserInteraction ||
+    flow.finalPermission === 'deny' ||
+    config.getDisableAllHooks()
+  )
+    return false;
+  const mode = config.getApprovalMode();
+  return (
+    (mode === ApprovalMode.DEFAULT || mode === ApprovalMode.AUTO_EDIT) &&
+    toolName !== ToolNames.ASK_USER_QUESTION &&
+    toolName !== ToolNames.ENTER_PLAN_MODE &&
+    toolName !== ToolNames.EXIT_PLAN_MODE &&
+    isDeepStrictEqual(approvedInput, params)
+  );
+}
 
 /** Plan constrains actions while Shell keeps the selected execution policy. */
 export function getToolApprovalMode(
