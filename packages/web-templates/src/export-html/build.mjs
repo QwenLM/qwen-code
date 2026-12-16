@@ -407,7 +407,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // CSS 1,993,211): both branches' new keys coexist in the three inlined
 // catalogs. Re-track to the merged measurement with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_045;
+// Merging main 93a7bbdb7732 (transcript compaction and archive follow-ups)
+// measures 2,160,059 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 1,994,806). Re-track to the merged measurement with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_059;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
