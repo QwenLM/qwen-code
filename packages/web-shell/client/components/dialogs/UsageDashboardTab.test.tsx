@@ -365,6 +365,8 @@ describe('UsageDashboardTab', () => {
     expect(lastUsageOpts?.date).toBeUndefined();
     expect(lastUsageOpts?.range).toBe('week');
     expect(container!.querySelector('input')?.value).toBe('');
+    act(() => rows()[0]!.closest('button')!.click());
+    expect(lastUsageOpts).toMatchObject({ range: 'today', date: '2026-06-30' });
   });
 
   it('preserves daemon-local navigation across loading and failure', () => {
@@ -383,6 +385,21 @@ describe('UsageDashboardTab', () => {
     expect(next.disabled).toBe(true);
     const input = container!.querySelector('input')!;
     expect(input.min).toBe('2023-03-02');
+    const previous = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Previous day"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, input.min);
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(lastUsageOpts?.date).toBe('2023-03-02');
+    expect(previous.disabled).toBe(true);
+    act(() => previous.click());
+    expect(lastUsageOpts?.date).toBe('2023-03-02');
+    act(() => segments()[0]!.click());
     expect(input.max).toBe('2024-03-01');
     act(() =>
       container!

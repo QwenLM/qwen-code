@@ -53,6 +53,31 @@ describe('DaemonClient.usageDashboard', () => {
     },
   );
 
+  it('checks yesterday against the penultimate daemon day, not today', async () => {
+    const recentDaily = ['2024-02-29', '2024-03-01'].map((date) => ({
+      date,
+      tokens: 1,
+      sessions: 1,
+    }));
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ date: '2024-02-29', recentDaily }))
+      .mockResolvedValueOnce(
+        Response.json({ date: '2024-03-01', recentDaily }),
+      );
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      fetch,
+    });
+    await expect(
+      client.usageDashboard({ date: 'yesterday' }),
+    ).resolves.toMatchObject({ date: '2024-02-29' });
+    await expect(client.usageDashboard({ date: 'yesterday' })).rejects.toThrow(
+      'requested usage date',
+    );
+  });
+
   it('passes a local date without adding a range and returns recent usage', async () => {
     const date = '2024-02-29';
     const recentDaily = [{ date, tokens: 42, sessions: 1 }];

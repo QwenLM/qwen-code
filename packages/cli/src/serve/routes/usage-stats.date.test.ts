@@ -58,7 +58,12 @@ describe('GET /usage/dashboard by local date', () => {
     expect(loadSources).toHaveBeenCalledTimes(2);
   });
 
-  it('uses calendar days when the target day skips 23:30 in America/Nuuk', async () => {
+  it('uses calendar days when the target day skips 23:30 in America/Nuuk', async ({
+    onTestFinished,
+  }) => {
+    vi.stubEnv('TZ', 'America/Nuuk');
+    onTestFinished(() => vi.unstubAllEnvs());
+    expect(new Date(2026, 2, 28, 23, 30).getDate()).toBe(29);
     const app = express();
     registerUsageStatsRoutes(app, {
       loadSources: async () => ({ records: [], ledgerDaily: new Map() }),
