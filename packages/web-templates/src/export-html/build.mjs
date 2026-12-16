@@ -356,17 +356,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // table-value-format module) measures 2,153,787 injected JS bytes on Node
 // 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
 // with the same 713 / 1,713 margins so the hard ceiling clears.
-// Merging main db93ab93a7a0 on top of the cancel-reason branch: the pinned
-// merge tree over base 5091f3fd2d measures 2,155,837 injected JS bytes on CI
-// Node 22.23.4 x64 (component CSS 1,981,697, unchanged from that base row),
-// +2,198 over main's own 2,153,639 there — six new turn.stopped* keys in the
-// three catalogs the document entry inlines (EN, ZH-CN and AR; zh-TW and RU
-// are transcript-stubbed) plus the transcript-reachable promptCancellation
-// normalizer. Main has since measured 2,153,709 at b587564a74 (+70, and
-// db93ab93a7a0 touches only packages/core, which the transcript entry does
-// not import), so this merged tree projects to 2,155,907, inside the
-// re-tracked ceiling. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_155_837;
+// Merging main 5b4208fb461c plus the S2 user-shell card fixes (execution-id
+// cancellation, retainedBytes accounting for settled/truncated/eventId shell
+// blocks, timedOut result, terminal/copy outcome lines, localized signal
+// detail, reduced-motion/hover CSS) measures 2,164,915 injected JS bytes on
+// Node 22.23.4 x64 (component CSS 1,993,445), tracked with the same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_164_915;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

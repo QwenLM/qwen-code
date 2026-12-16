@@ -1757,9 +1757,11 @@ function appendUserShellBlock(
     }
     const writable = getWritableBlockById(state, candidate.id);
     if (writable?.kind === 'user_shell') {
-      appendUserShellText(state, writable, event.text);
+      const bytesBeforeFields = estimateBlockBytes(writable);
       writable.updatedAt = state.now;
       if (event.eventId !== undefined) writable.eventId = event.eventId;
+      state.retainedBytes += estimateBlockBytes(writable) - bytesBeforeFields;
+      appendUserShellText(state, writable, event.text);
     }
     return;
   }
@@ -1772,9 +1774,11 @@ function appendUserShellBlock(
   ) {
     const writable = getWritableBlockById(state, last.id);
     if (writable?.kind === 'user_shell') {
-      appendUserShellText(state, writable, event.text);
+      const bytesBeforeFields = estimateBlockBytes(writable);
       writable.updatedAt = state.now;
       if (event.eventId !== undefined) writable.eventId = event.eventId;
+      state.retainedBytes += estimateBlockBytes(writable) - bytesBeforeFields;
+      appendUserShellText(state, writable, event.text);
     }
     return;
   }

@@ -382,6 +382,42 @@ describe('user shell transcript projection', () => {
     expect(truncated.retainedBytes).toBe(expectedBytes(truncated));
   });
 
+  it('accounts retainedBytes when a later output first assigns eventId', () => {
+    const idlessCommand = (executionId?: string) =>
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'user_shell_command',
+        data: {
+          sessionId: 's1',
+          command: 'cmd-A',
+          ...(executionId ? { executionId } : {}),
+          _meta: { serverTimestamp: 1000 },
+        },
+      });
+    const assertBalanced = (events: DaemonUiEvent[]) => {
+      const state = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 10 }),
+        events,
+        { now: 20 },
+      );
+      expect(state.blocks[0]).toMatchObject({
+        kind: 'user_shell',
+        eventId: 1000,
+      });
+      expect(state.retainedBytes).toBe(
+        state.blocks.reduce(
+          (total, block) => total + estimateDaemonTranscriptBlockBytes(block),
+          0,
+        ),
+      );
+    };
+    assertBalanced([
+      ...idlessCommand('exec-A'),
+      ...outputEvents(1000, 'out\n', 'exec-A'),
+    ]);
+    assertBalanced([...idlessCommand(), ...outputEvents(1000, 'legacy\n')]);
+  });
+
   it('settles the earlier command when its execution id result arrives first', () => {
     let state = createDaemonTranscriptState({ now: 10 });
     state = reduceDaemonTranscriptEvents(
