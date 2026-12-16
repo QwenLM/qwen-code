@@ -52,7 +52,7 @@ import * as fs from 'node:fs/promises';
 import { watch, type FSWatcher } from 'chokidar';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { resolveLanguage, resolveLanguageSetting } from '../i18n/index.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { mapSkillConfigToStatus } from '@qwen-code/serve/support/runtime/workspace-skills-mapping.js';
 import { resolveSkillSettings } from '@qwen-code/serve/support/config/skill-settings.js';
 import {

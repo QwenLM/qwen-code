@@ -65,6 +65,7 @@ import { resolveHookExecutionOwner } from './hook-execution-context.js';
 import type { AsyncHookRegistry } from './asyncHookRegistry.js';
 import { FileChangedWatcher } from './file-changed-watcher.js';
 import { runWithHookExecutionOwner } from './hook-execution-context.js';
+import { applySessionStartOutputs } from './session-start-outputs.js';
 import { runWithInvocationContext } from '../utils/invocation-context.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
 
@@ -615,7 +616,12 @@ export class HookSystem {
       this.fileWatchingEndedSession = undefined;
       this.fileWatchingAllowed = true;
       this.fileWatchingSessionId = sessionId;
-      await this.refreshFileWatching(result, HookEventName.SessionStart);
+      // Applying starts first so the title is recorded in the session checked
+      // above, not one started while the watcher update awaits.
+      await Promise.all([
+        applySessionStartOutputs(this.config, result.allOutputs, source),
+        this.refreshFileWatching(result, HookEventName.SessionStart),
+      ]);
     }
     return result.finalOutput
       ? createHookOutput('SessionStart', result.finalOutput)
