@@ -12166,7 +12166,7 @@ export class Config {
     return run;
   }
 
-  private canToggleDisableAllHooks(): boolean {
+  canToggleDisableAllHooks(): boolean {
     return !(
       this.shellExecutionSandbox ||
       this.getBareMode() ||

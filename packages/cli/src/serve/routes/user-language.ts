@@ -5,7 +5,10 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { getCurrentLanguage, setLanguageAsync } from '../../i18n/index.js';
 import {
   resolveOutputLanguageOrPreserveAuto,
@@ -117,6 +120,7 @@ export function registerUserLanguageRoutes(
           const configuredLanguage = loadSettings(runtime.workspaceCwd, {
             skipLoadEnvironment: true,
             workspaceTrusted: true,
+            preserveInvalidWorkspaceSettings: true,
           }).merged.general?.language;
           effective =
             typeof configuredLanguage === 'string'
