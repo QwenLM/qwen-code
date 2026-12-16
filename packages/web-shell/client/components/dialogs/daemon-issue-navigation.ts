@@ -138,8 +138,8 @@ const NAVIGATION_BY_ISSUE_CODE: Readonly<
 
 // Channel worker codes keep the existing ChannelRecoveryAction retry button
 // instead of duplicating it with a navigation jump.
-export function resolveDaemonIssueNavigation(
-  issue: Pick<{ code: string }, 'code'> | { code: string },
-): DaemonIssueNavigation | null {
+export function resolveDaemonIssueNavigation(issue: {
+  code: string;
+}): DaemonIssueNavigation | null {
   return NAVIGATION_BY_ISSUE_CODE[issue.code] ?? null;
 }
