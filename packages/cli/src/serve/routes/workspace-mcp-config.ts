@@ -7,11 +7,14 @@
 import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getSettingDefinition,
   validateSettingValue,
-} from '../../config/settingsUtils.js';
+} from '@qwen-code/settings/config/settingsUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { validateMcpRuntimeServerName } from '../server/request-helpers.js';
 import {
@@ -66,6 +69,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 function buildMcpConfigStatus(workspaceCwd: string) {
   const settings = loadSettings(workspaceCwd, {
     skipLoadEnvironment: true,
+    preserveInvalidWorkspaceSettings: true,
   });
   const effective = asRecord(settings.merged.mcpServers);
   const user = asRecord(settings.user.settings.mcpServers);
@@ -328,6 +332,7 @@ function registerFor(
               async () => {
                 const settings = loadSettings(target.workspaceCwd, {
                   skipLoadEnvironment: true,
+                  preserveInvalidWorkspaceSettings: true,
                 });
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];

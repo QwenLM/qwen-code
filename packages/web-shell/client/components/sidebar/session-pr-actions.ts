@@ -2,8 +2,14 @@ import { useMemo } from 'react';
 import type {
   DaemonClient,
   DaemonSessionPrBlockingReviewsResult,
+  DaemonSessionPrDisableAutoMergeResult,
   DaemonSessionPrDismissReviewResult,
+  DaemonSessionPrEnableAutoMergeOptions,
+  DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeInfo,
+  DaemonSessionPrMergeOptions,
+  DaemonSessionPrMergeResult,
   DaemonSessionPrUpdateBranchResult,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
@@ -15,19 +21,36 @@ import {
 } from './session-pr-refresh';
 
 export const SESSION_PR_ACTIONS_FEATURE = 'session_pr_actions' as const;
+export const SESSION_PR_MERGE_FEATURE = 'session_pr_merge' as const;
+
+export interface SessionPrMergeHandlers {
+  getMergeInfo: (pr: DaemonSessionPrInfo) => Promise<DaemonSessionPrMergeInfo>;
+  merge: (
+    pr: DaemonSessionPrInfo,
+    options: DaemonSessionPrMergeOptions,
+  ) => Promise<DaemonSessionPrMergeResult>;
+  enableAutoMerge: (
+    pr: DaemonSessionPrInfo,
+    options: DaemonSessionPrEnableAutoMergeOptions,
+  ) => Promise<DaemonSessionPrEnableAutoMergeResult>;
+  disableAutoMerge: (
+    pr: DaemonSessionPrInfo,
+  ) => Promise<DaemonSessionPrDisableAutoMergeResult>;
+}
 
 export interface SessionPrActionHandlers {
-  updateBranch: (
+  updateBranch?: (
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrUpdateBranchResult>;
-  listBlockingReviews: (
+  listBlockingReviews?: (
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrBlockingReviewsResult>;
-  dismissReview: (
+  dismissReview?: (
     pr: DaemonSessionPrInfo,
     reviewId: string,
     message: string,
   ) => Promise<DaemonSessionPrDismissReviewResult>;
+  merge?: SessionPrMergeHandlers;
 }
 
 export function canPerformSessionPrActions(pr: DaemonSessionPrInfo): boolean {
@@ -74,6 +97,7 @@ interface SessionPrActionsOptions {
   scope: SessionPrWorkspaceScope;
   client: Pick<DaemonClient, 'workspaceByCwd'>;
   sessionPrActionsEnabled: boolean;
+  sessionPrMergeEnabled?: boolean;
   standalone: boolean;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
 }
@@ -83,9 +107,11 @@ export function createSessionPrActions(
   sessionId: string,
 ): SessionPrActionHandlers | undefined {
   const { scope } = options;
+  const actionsEnabled = options.sessionPrActionsEnabled;
+  const mergeEnabled = options.sessionPrMergeEnabled === true;
   if (
     options.standalone ||
-    !options.sessionPrActionsEnabled ||
+    (!actionsEnabled && !mergeEnabled) ||
     !scope.cwd.trim() ||
     (scope.kind !== 'primary' &&
       scope.kind !== 'locked' &&
@@ -102,8 +128,9 @@ export function createSessionPrActions(
       // GitHub action; the returned PR snapshot still updates the open view.
     }
   };
-  return {
-    updateBranch: async (pr) => {
+  const handlers: SessionPrActionHandlers = {};
+  if (actionsEnabled) {
+    handlers.updateBranch = async (pr) => {
       try {
         return await options.client
           .workspaceByCwd(cwd)
@@ -115,12 +142,12 @@ export function createSessionPrActions(
       } finally {
         await reconcileCatalog();
       }
-    },
-    listBlockingReviews: (pr) =>
+    };
+    handlers.listBlockingReviews = (pr) =>
       options.client
         .workspaceByCwd(cwd)
-        .listSessionPrBlockingReviews(sessionId, pr.number),
-    dismissReview: async (pr, reviewId, message) => {
+        .listSessionPrBlockingReviews(sessionId, pr.number);
+    handlers.dismissReview = async (pr, reviewId, message) => {
       try {
         return await options.client
           .workspaceByCwd(cwd)
@@ -128,8 +155,44 @@ export function createSessionPrActions(
       } finally {
         await reconcileCatalog();
       }
-    },
-  };
+    };
+  }
+  if (mergeEnabled) {
+    handlers.merge = {
+      getMergeInfo: (pr) =>
+        options.client
+          .workspaceByCwd(cwd)
+          .getSessionPrMergeInfo(sessionId, pr.number),
+      merge: async (pr, mergeOptions) => {
+        try {
+          return await options.client
+            .workspaceByCwd(cwd)
+            .mergeSessionPr(sessionId, pr.number, mergeOptions);
+        } finally {
+          await reconcileCatalog();
+        }
+      },
+      enableAutoMerge: async (pr, autoMergeOptions) => {
+        try {
+          return await options.client
+            .workspaceByCwd(cwd)
+            .enableSessionPrAutoMerge(sessionId, pr.number, autoMergeOptions);
+        } finally {
+          await reconcileCatalog();
+        }
+      },
+      disableAutoMerge: async (pr) => {
+        try {
+          return await options.client
+            .workspaceByCwd(cwd)
+            .disableSessionPrAutoMerge(sessionId, pr.number);
+        } finally {
+          await reconcileCatalog();
+        }
+      },
+    };
+  }
+  return handlers;
 }
 
 export function createSessionPrWorkspaceBindings(options: {
@@ -171,6 +234,8 @@ export function createSessionPrWorkspaceBindings(options: {
         client: options.client,
         sessionPrActionsEnabled:
           options.features?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
+        sessionPrMergeEnabled:
+          options.features?.includes(SESSION_PR_MERGE_FEATURE) === true,
         standalone,
         refreshWorkspace: options.refreshWorkspace,
       },
@@ -189,12 +254,15 @@ export function createSessionPrActionsFactory<
 }) {
   const sessionPrActionsEnabled =
     options.features?.includes(SESSION_PR_ACTIONS_FEATURE) === true;
+  const sessionPrMergeEnabled =
+    options.features?.includes(SESSION_PR_MERGE_FEATURE) === true;
   return (session: TSession, extra: { standalone?: boolean } = {}) =>
     createSessionPrActions(
       {
         scope: options.resolveScope(session),
         client: options.client,
         sessionPrActionsEnabled,
+        sessionPrMergeEnabled,
         standalone: Boolean(extra.standalone),
         refreshWorkspace: options.refreshWorkspace,
       },
