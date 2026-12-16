@@ -8,10 +8,10 @@ A command count hides failures, while opening 30 calls can expose nine sleeps in
 
 ## Design
 
-Connect a separate ShellHistory projection and CSS module to ToolGroup and localize `runningCommands.history.*` in all five catalogs. Count Shell calls only. Show the counter line only when a group holds at least two Shell calls; a lone Shell call keeps its existing single-tool row. Cancellation wins over failure; timeouts, errors, signals and nonzero exits are failures. Require a valid foreground `shell_result` with exit code zero for success. Treat launch receipts and insufficient evidence as unknown. The failure button opens the group and reveals the first failing row in place.
+Connect a separate ShellHistory projection and CSS module to ToolGroup and localize `runningCommands.history.*` in all five catalogs. Count Shell calls only. Show the counter line only when a group holds at least two Shell calls; a lone Shell call keeps its existing single-tool row. Cancellation wins over failure; timeouts, errors, signals and nonzero exits are failures. Require a valid foreground `shell_result` with exit code zero for success. Treat launch receipts and insufficient evidence as unknown. The failure button pauses tail follow, opens the group and reveals the first failing row in place; a reveal request arriving after a folded run is mounted opens that run too.
 
 Collapse adjacent successful waits and a narrow allowlist of repeated read-only probes, including alternating polls. Match complete command arguments, never descriptions. Split on changes in directory, parent, agent or probe, intervening thoughts, other tools and uncertain results. Never combine across groups. Unrecognized syntax stays visible; this is a presentation heuristic, not a security policy. Expand in original order using the existing rows.
 
 ## Acceptance and open questions
 
-Verify counts, failure navigation, reversible ordering, reveal into a folded run and boundaries with component tests and desktop/mobile browser replay. Check the export size gate. No open protocol decisions; historical approvals absent from the projection cannot be inferred.
+Verify counts, failure navigation, mixed-group labelling, post-mount reveal into a folded run, reversible ordering and boundaries with component tests and desktop/mobile browser replay. Check the export size gate. No open protocol decisions; historical approvals absent from the projection cannot be inferred.

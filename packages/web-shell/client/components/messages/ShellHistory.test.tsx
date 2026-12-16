@@ -7,6 +7,7 @@ import { getTranslator, I18nProvider } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import {
   createToolRevealStore,
+  ToolRevealFollowPauseProvider,
   ToolRevealProvider,
 } from '../../toolRevealContext';
 import { projectShellHistory } from './ShellHistory';
@@ -270,6 +271,61 @@ it('keeps a lone shell turn and a one-shell mixed group free of counters', () =>
   expect(mixed.textContent).not.toContain('1 succeeded');
 });
 
+it('labels Shell calls in a mixed group', () => {
+  const div = mount(
+    <I18nProvider language="en">
+      <ToolGroup
+        tools={[
+          shell('a'),
+          shell('b'),
+          shell('read', '', {
+            toolName: 'ReadFile',
+            rawOutput: 'file contents',
+          }),
+        ]}
+      />
+    </I18nProvider>,
+  );
+  const succeeded = Array.from(div.querySelectorAll('span')).find(
+    (span) => span.textContent === '2 succeeded',
+  );
+  expect(succeeded).toBeDefined();
+  expect(
+    Array.from(succeeded!.parentElement!.children, (el) => el.textContent),
+  ).toEqual(['Shell', '2 succeeded', '0 failed', '0 cancelled', '0 unknown']);
+});
+
+it('pauses list follow before revealing the first failure', () => {
+  const tools = [
+    shell('a', 'sleep 10'),
+    shell('b', 'sleep 10'),
+    shell('fail', 'echo bad', { status: 'failed' }),
+  ];
+  const pause = vi.fn();
+  const div = mount(
+    <I18nProvider language="en">
+      <ToolRevealFollowPauseProvider pause={pause}>
+        <ToolGroup tools={tools} />
+      </ToolRevealFollowPauseProvider>
+    </I18nProvider>,
+  );
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+    frames.push(cb),
+  );
+  const failure = div.querySelector<HTMLButtonElement>(
+    'button[aria-label*="first failed command"]',
+  )!;
+  act(() => failure.click());
+  expect(pause).toHaveBeenCalledTimes(1);
+  const row = div.querySelector<HTMLElement>(
+    '[data-transcript-tool-call-id="fail"]',
+  )!;
+  row.scrollIntoView = vi.fn();
+  frames.forEach((cb) => cb(0));
+  expect(row.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+});
+
 it('opens a folded poll run when a reveal request targets one of its rows', () => {
   const tools = [
     shell('w1', 'sleep 10'),
@@ -290,6 +346,33 @@ it('opens a folded poll run when a reveal request targets one of its rows', () =
       (row) => row.dataset.transcriptToolCallId,
     ),
   ).toEqual(['w1', 'c1', 'w2', 'c2']);
+});
+
+it('opens a mounted folded poll run when a reveal request arrives later', () => {
+  const tools = [
+    shell('w1', 'sleep 10'),
+    shell('c1', 'tail -n 5 build.log'),
+    shell('w2', 'sleep 10'),
+    shell('c2', 'tail -n 5 build.log'),
+  ];
+  const store = createToolRevealStore();
+  const div = mount(
+    <ToolRevealProvider store={store}>
+      <ToolGroup tools={tools} />
+    </ToolRevealProvider>,
+  );
+  const header = div.querySelector<HTMLButtonElement>(
+    'button[class*="chatSummary"]',
+  )!;
+  act(() => header.click());
+  const rows = () =>
+    Array.from(
+      div.querySelectorAll<HTMLElement>('[data-transcript-tool-call-id]'),
+      (row) => row.dataset.transcriptToolCallId,
+    );
+  expect(rows()).toEqual([]);
+  act(() => store.request('w2'));
+  expect(rows()).toEqual(['w1', 'c1', 'w2', 'c2']);
 });
 
 it('leaves active, approval and document presentations alone', () => {

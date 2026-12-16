@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { ACPToolCall, ToolGroupMessage } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { useToolRevealFollowPause } from '../../toolRevealContext';
 import { isShellResultDisplay } from '../../utils/shell-result-display';
 import { isShellToolName } from './toolFormatting';
 import styles from './ShellHistory.module.css';
@@ -163,6 +164,7 @@ export function ShellHistory({
   reveal: (id: string) => void;
 }) {
   const { t } = useI18n();
+  const pauseFollow = useToolRevealFollowPause();
   const { counts, firstFailure } = history;
   const total =
     counts.succeeded + counts.failed + counts.cancelled + counts.unknown;
@@ -181,6 +183,7 @@ export function ShellHistory({
           aria-label={`${failed} · ${t('runningCommands.history.first')}`}
           onClick={(event) => {
             const group = event.currentTarget.parentElement?.parentElement;
+            pauseFollow?.();
             reveal(firstFailure);
             requestAnimationFrame(() => {
               const target = Array.from(
