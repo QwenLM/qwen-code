@@ -134,6 +134,7 @@ import {
   parseManagedLocalJavaUrl,
   type ManagedLocalWebOptions,
 } from './managed-local-web.js';
+import { mountManagedLocalForkRoutes } from './managed-local-fork.js';
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
 import {
   mountWorkspaceMemoryRoutes,
@@ -2779,6 +2780,7 @@ export function createServeApp(
       [
         '/managed/boot',
         '/managed/acp',
+        '/managed/local',
         '/managed/local/ops',
         '/api/agent',
         '/v1/agents',
@@ -2804,6 +2806,14 @@ export function createServeApp(
   // transcript JSON — the wrapper compresses those while leaving SSE, static
   // assets, and attachment downloads untouched (see gzip-response.ts).
   app.use(gzipJsonResponses());
+
+  if (deps.managedLocalWeb) {
+    mountManagedLocalForkRoutes(app, {
+      managedLocalWeb: deps.managedLocalWeb,
+      workspaceRegistry,
+      isPrimaryWorkspaceTrusted,
+    });
+  }
 
   const hostedHarness =
     opts.profile === 'hosted-harness'
