@@ -64,6 +64,13 @@ export interface AutofixPrFleetBarProps {
   onDismissNotice: () => void;
 }
 
+const AUDIT_TRIGGER_NOTICE_KEY = {
+  started: 'watchFleet.audit.notice.started',
+  queued: 'watchFleet.audit.notice.queued',
+  already_running: 'watchFleet.audit.notice.alreadyRunning',
+  already_clean: 'watchFleet.audit.notice.alreadyClean',
+} as const;
+
 export function AutofixPrFleetBar({
   counts,
   activeFilter,
@@ -122,6 +129,12 @@ export function AutofixPrFleetBar({
       icon: AlertTriangleIcon,
     },
     {
+      id: 'auditing',
+      label: t('watchFleet.filter.auditing'),
+      count: counts.auditing,
+      icon: ShieldCheckIcon,
+    },
+    {
       id: 'active',
       label: t('watchFleet.filter.active'),
       count: counts.active,
@@ -175,6 +188,8 @@ export function AutofixPrFleetBar({
         return t('watchFleet.notice.resumed');
       case 'control_unsupported':
         return t('watchFleet.notice.controlUnsupported');
+      case 'audit_triggered':
+        return t(AUDIT_TRIGGER_NOTICE_KEY[notice.status]);
       case 'error':
         return t('watchFleet.notice.fleetActionFailed', {
           error: notice.message,
@@ -235,6 +250,19 @@ export function AutofixPrFleetBar({
                 })}
               </span>
             </span>
+            {(fleetSnapshot.auditing?.length ?? 0) > 0 && (
+              <span
+                className={styles.queueBadge}
+                data-testid="watch-fleet-auditing-count"
+              >
+                <ShieldCheckIcon size={13} aria-hidden="true" />
+                <span>
+                  {t('watchFleet.queue.auditing', {
+                    count: fleetSnapshot.auditing!.length,
+                  })}
+                </span>
+              </span>
+            )}
             {paused && (
               <span
                 className={`${styles.queueBadge} ${styles.pausedBadge}`}
@@ -540,6 +568,15 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
         >
           <WrenchIcon size={12} aria-hidden="true" />
           <span>{t('watchFleet.badge.fixing')}</span>
+        </span>
+      )}
+      {item.bucket === 'auditing' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeRunning}`}
+          data-fleet-badge="auditing"
+        >
+          <ShieldCheckIcon size={12} aria-hidden="true" />
+          <span>{t('watchFleet.badge.auditing')}</span>
         </span>
       )}
       {item.bucket === 'queued' && (

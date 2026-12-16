@@ -127,6 +127,7 @@ export function getWatchFleetTriagePriority(
 
   if (
     input.bucket === 'fixing' ||
+    input.bucket === 'auditing' ||
     fleetState === 'fixing' ||
     fleetState === 'running' ||
     phase === 'fixing'

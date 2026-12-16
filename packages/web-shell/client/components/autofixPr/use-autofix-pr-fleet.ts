@@ -16,6 +16,7 @@ import type {
   AutofixPrBatchStartItemResult,
   AutofixPrBatchStartSummary,
   AutofixPrDirectStartRequest,
+  AutofixPrFleetAuditRequest,
   AutofixPrFleetContextValue,
   AutofixPrFleetNotice,
   AutofixPrInSessionRequest,
@@ -28,6 +29,7 @@ import {
   executeBatchWatchStarts,
   type AutofixPrStartClient,
 } from './autofix-pr-start-client';
+import { canonicalizeAuditPrKey } from './watch-fleet-audit';
 import {
   loadWatchFleetPreferences,
   saveWatchFleetPreferences,
@@ -106,6 +108,9 @@ export function useAutofixPrFleet({
   const [snapshot, setSnapshot] = useState<AutofixPrFleetSnapshot | null>(null);
   const [fleetApiAvailable, setFleetApiAvailable] = useState(false);
   const [fleetMutationAvailable, setFleetMutationAvailable] = useState(true);
+  const [auditMutationAvailable, setAuditMutationAvailable] = useState(() =>
+    Boolean(startClient.triggerAudit),
+  );
   const [directStartAvailable, setDirectStartAvailable] = useState(() =>
     Boolean(injectedClient || baseUrl),
   );
@@ -116,6 +121,9 @@ export function useAutofixPrFleet({
     () => new Set(),
   );
   const [localQueuedPrKeys, setLocalQueuedPrKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [pendingAuditPrKeys, setPendingAuditPrKeys] = useState<
     ReadonlySet<string>
   >(() => new Set());
   const [busyAction, setBusyAction] = useState<
@@ -132,9 +140,11 @@ export function useAutofixPrFleet({
   const aliveRef = useRef(true);
   const pendingRef = useRef<Set<string>>(new Set());
   const admittedRef = useRef<Set<string>>(new Set());
+  const pendingAuditRef = useRef<Set<string>>(new Set());
   const busyActionRef = useRef<'pause' | 'resume' | 'batch' | null>(null);
   const fleetUnsupportedRef = useRef(false);
   const startUnsupportedRef = useRef(false);
+  const auditUnsupportedRef = useRef(false);
   const legacySerialQueueRef = useRef<Promise<void>>(Promise.resolve());
   const fleetSeqRef = useRef(0);
   const fleetRequestRef = useRef<ReturnType<
@@ -170,13 +180,17 @@ export function useAutofixPrFleet({
     transportStartClientRef.current = startClient;
     fleetUnsupportedRef.current = false;
     startUnsupportedRef.current = false;
+    auditUnsupportedRef.current = false;
     fleetSeqRef.current += 1;
     fleetRequestRef.current = null;
     admittedRef.current.clear();
+    pendingAuditRef.current.clear();
     setAdmittedPrKeys(new Set());
+    setPendingAuditPrKeys(new Set());
     setSnapshot(null);
     setFleetApiAvailable(false);
     setFleetMutationAvailable(true);
+    setAuditMutationAvailable(Boolean(startClient.triggerAudit));
     setDirectStartAvailable(Boolean(injectedClient || baseUrl));
     setLocalQueuedPrKeys(new Set());
   }, [baseUrl, injectedClient, startClient]);
@@ -707,6 +721,73 @@ export function useAutofixPrFleet({
     updateBusyAction,
   ]);
 
+  const triggerAudit = useCallback(
+    async (request: AutofixPrFleetAuditRequest) => {
+      if (
+        !fleetApiAvailable ||
+        auditUnsupportedRef.current ||
+        !startClient.triggerAudit
+      ) {
+        return;
+      }
+      const key = canonicalizeAuditPrKey(request.prKey) ?? request.prKey.trim();
+      if (!key || pendingAuditRef.current.has(key)) return;
+
+      const explicitCwd = nonEmptyCwd(request.workspaceCwd);
+      const explicitId =
+        request.workspaceId?.trim() ||
+        (explicitCwd ? workspaceIdByCwd.get(explicitCwd) : undefined);
+
+      pendingAuditRef.current.add(key);
+      if (aliveRef.current) {
+        setPendingAuditPrKeys(new Set(pendingAuditRef.current));
+      }
+
+      const activeClient = startClient;
+      try {
+        const res = await activeClient.triggerAudit!({
+          sessionId: request.sessionId,
+          prKey: request.prKey,
+          ...(explicitId ? { workspaceId: explicitId } : {}),
+          ...(explicitCwd ? { workspaceCwd: explicitCwd } : {}),
+          ...(request.force !== undefined ? { force: request.force } : {}),
+        });
+        if (
+          !aliveRef.current ||
+          transportStartClientRef.current !== activeClient
+        ) {
+          return;
+        }
+        if (!res.supported) {
+          auditUnsupportedRef.current = true;
+          setAuditMutationAvailable(false);
+          return;
+        }
+        if (!res.ok) {
+          setLastNotice({
+            kind: 'error',
+            message: res.error,
+          });
+          return;
+        }
+        setLastNotice({
+          kind: 'audit_triggered',
+          status: res.response.status,
+          prKey: res.response.prKey,
+        });
+        void reloadFleet();
+      } finally {
+        if (transportStartClientRef.current === activeClient) {
+          pendingAuditRef.current.delete(key);
+          if (aliveRef.current) {
+            setPendingAuditPrKeys(new Set(pendingAuditRef.current));
+          }
+        }
+      }
+    },
+    [fleetApiAvailable, reloadFleet, startClient, workspaceIdByCwd],
+  );
+
   const queuedPrKeys = useMemo<ReadonlySet<string>>(() => {
     const keys = new Set<string>(localQueuedPrKeys);
     for (const item of snapshot?.items ?? []) {
@@ -725,10 +806,12 @@ export function useAutofixPrFleet({
       snapshot,
       fleetApiAvailable,
       fleetMutationAvailable,
+      auditMutationAvailable,
       directStartAvailable,
       pendingPrKeys,
       admittedPrKeys,
       queuedPrKeys,
+      pendingAuditPrKeys,
       busyAction,
       batchProgress,
       lastNotice,
@@ -738,9 +821,11 @@ export function useAutofixPrFleet({
       pauseFleet,
       resumeFleet,
       reloadFleet,
+      triggerAudit,
     }),
     [
       admittedPrKeys,
+      auditMutationAvailable,
       batchProgress,
       busyAction,
       clearNotice,
@@ -749,6 +834,7 @@ export function useAutofixPrFleet({
       fleetMutationAvailable,
       lastNotice,
       pauseFleet,
+      pendingAuditPrKeys,
       pendingPrKeys,
       preferences,
       queuedPrKeys,
@@ -759,6 +845,7 @@ export function useAutofixPrFleet({
       snapshot,
       startBatchWatch,
       startWatchNonPreemptive,
+      triggerAudit,
     ],
   );
 }

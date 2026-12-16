@@ -198,6 +198,9 @@ describe('watch fleet triage priority', () => {
 
   it('classifies executing, waiting, healthy, and terminal states', () => {
     expect(getWatchFleetTriagePriority({ bucket: 'fixing' })).toBe('executing');
+    expect(getWatchFleetTriagePriority({ bucket: 'auditing' })).toBe(
+      'executing',
+    );
     expect(getWatchFleetTriagePriority({ fleetState: 'running' })).toBe(
       'executing',
     );

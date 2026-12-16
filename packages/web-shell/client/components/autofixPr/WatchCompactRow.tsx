@@ -64,6 +64,7 @@ interface WatchCompactRowCommonProps {
   defaultExpanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
   badges?: ReactNode;
+  auditBadge?: ReactNode;
   className?: string;
   testId?: string;
 }
@@ -220,6 +221,11 @@ function catalogStatus(
               })
             : t('watchFleet.badge.needsHuman'),
         tone: styles.toneAttention,
+      };
+    case 'auditing':
+      return {
+        label: t('watchFleet.badge.auditing'),
+        tone: styles.toneRunning,
       };
     case 'fixing':
       return { label: t('watchFleet.badge.fixing'), tone: styles.toneRunning };
@@ -523,6 +529,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
           <ChevronDownIcon aria-hidden="true" />
         </button>
       </div>
+      {props.auditBadge}
       {isExpanded && (
         <div
           id={detailsId}
