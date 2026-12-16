@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react';
+import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -14,6 +14,8 @@ import { createJavaManagedAgentProvider } from './components/managed/java-manage
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
 import type { WebShellResolvedBrand } from './brandContext';
 import { extractInlineScript, readIndexHtml } from './test/indexHtmlTestUtils';
+import { PromptLinkContext } from './config/standalone';
+import type { ParsedPromptLink } from './utils/prompt-link';
 
 interface CapturedWorkspaceSessionProps {
   urlNavigation?: { basePath?: string };
@@ -28,6 +30,10 @@ interface CapturedWorkspaceSessionProps {
 const testState = vi.hoisted(() => ({
   props: undefined as CapturedWorkspaceSessionProps | undefined,
   notificationEnabled: undefined as boolean | undefined,
+  promptLink: undefined as
+    | { link: ParsedPromptLink; dismiss: () => void }
+    | null
+    | undefined,
   throwOnRender: false,
   tokenSurvivesReload: true,
   renderCount: 0,
@@ -49,6 +55,7 @@ vi.mock('./components/WorkspaceSessionProvider', () => ({
     }
     testState.props = props;
     testState.notificationEnabled = useBrowserNotificationSettings()?.enabled;
+    testState.promptLink = useContext(PromptLinkContext);
     return null;
   },
 }));
@@ -67,7 +74,7 @@ vi.mock('./config/daemon', () => ({
   waitForDaemonTokenMessage: vi.fn(),
 }));
 
-import { StandaloneApp } from './main';
+import { LocalStandaloneApp, StandaloneApp } from './main';
 
 describe('StandaloneApp', () => {
   let container: HTMLDivElement;
@@ -75,6 +82,7 @@ describe('StandaloneApp', () => {
 
   beforeEach(() => {
     testState.props = undefined;
+    testState.promptLink = undefined;
     testState.throwOnRender = false;
     testState.tokenSurvivesReload = true;
     testState.renderCount = 0;
@@ -102,6 +110,45 @@ describe('StandaloneApp', () => {
     // A failing assertion mid-test must not leak the console.error spy into
     // later tests in this file.
     vi.restoreAllMocks();
+  });
+
+  it('provides the initial prompt link and follows same-document fragment links', () => {
+    const initial: ParsedPromptLink = {
+      text: 'first',
+      removed: 0,
+    };
+    act(() =>
+      root.render(
+        <LocalStandaloneApp token="token" initialPromptLink={initial} />,
+      ),
+    );
+    expect(testState.promptLink?.link).toEqual(initial);
+    act(() => {
+      window.history.replaceState(null, '', '/#prompt=second');
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(testState.promptLink?.link).toMatchObject({ text: 'second' });
+    act(() => testState.promptLink?.dismiss());
+    expect(testState.promptLink).toBeNull();
+  });
+
+  it('ignores and scrubs prompt fragments when prompt links are disabled', () => {
+    const initial: ParsedPromptLink = { text: 'first', removed: 0 };
+    act(() =>
+      root.render(
+        <LocalStandaloneApp
+          token="token"
+          initialPromptLink={initial}
+          promptLinksEnabled={false}
+        />,
+      ),
+    );
+    act(() => {
+      window.history.replaceState(null, '', '/#prompt=second');
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(testState.promptLink?.link).toEqual(initial);
+    expect(window.location.hash).toBe('');
   });
 
   it.each([undefined, false, true])(

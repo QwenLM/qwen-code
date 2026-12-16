@@ -84,6 +84,7 @@ it('waits for readiness and only applies cleaned text after confirmation', () =>
   show();
   expect(document.body.textContent).toContain('已移除隐藏字符数： 1');
   expect(document.body.textContent).toContain('请先阅读再填入草稿');
+  expect(document.body.textContent).toContain('/one · s');
   expect(setText).not.toHaveBeenCalled();
   click('用作草稿');
   expect(saveCurrentDraftToHistory).not.toHaveBeenCalled();

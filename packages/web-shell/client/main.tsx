@@ -3,7 +3,11 @@ import './styles/globals.css';
 import React from 'react';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
 import { PromptLinkContext, StandaloneContext } from './config/standalone';
-import { type ParsedPromptLink, takePromptLink } from './utils/prompt-link';
+import {
+  listenForPromptLinks,
+  type ParsedPromptLink,
+  takePromptLink,
+} from './utils/prompt-link';
 import {
   ALL_CHAT_HEADER_ITEMS,
   type WebShellChatHeaderItem,
@@ -498,14 +502,24 @@ export function StandaloneApp({
   );
 }
 
-function LocalStandaloneApp({
+export function LocalStandaloneApp({
   token,
   initialPromptLink,
+  promptLinksEnabled = !REQUESTED_DAEMON_TARGET,
 }: {
   token?: string;
   initialPromptLink?: ParsedPromptLink;
+  promptLinksEnabled?: boolean;
 }) {
   const [link, setLink] = useState(initialPromptLink);
+  useEffect(
+    () =>
+      listenForPromptLinks(
+        (nextLink) => setLink(nextLink),
+        () => promptLinksEnabled,
+      ),
+    [promptLinksEnabled],
+  );
   const pendingLink = useMemo(
     () => (link ? { link, dismiss: () => setLink(undefined) } : null),
     [link],

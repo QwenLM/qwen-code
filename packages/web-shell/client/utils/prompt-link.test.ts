@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { parsePromptLink, takePromptLink } from './prompt-link';
+import {
+  listenForPromptLinks,
+  parsePromptLink,
+  takePromptLink,
+  type ParsedPromptLink,
+} from './prompt-link';
 
 const parse = (text: string, path = '/') =>
   parsePromptLink(
@@ -26,6 +31,37 @@ describe('parsePromptLink', () => {
     expect(parse('a\u{E0100}b')).toMatchObject({ text: 'ab', removed: 1 });
   });
 
+  it('preserves RGI tag-sequence flags and orthographic script joiners', () => {
+    for (const flag of ['🏴󠁧󠁢󠁥󠁮󠁧󠁿', '🏴󠁧󠁢󠁳󠁣󠁴󠁿', '🏴󠁧󠁢󠁷󠁬󠁳󠁿']) {
+      expect(parse(flag)).toEqual({
+        sessionId: undefined,
+        workspaceId: undefined,
+        text: flag,
+        removed: 0,
+      });
+    }
+    for (const text of ['می\u200Cخواهم', 'क्\u200Cष', 'ක්\u200Dර']) {
+      expect(parse(text)).toMatchObject({ text, removed: 0 });
+    }
+  });
+
+  it('still strips malformed tag sequences and non-script joiners', () => {
+    expect(parse('🏴\u{E0061}')).toMatchObject({ text: '🏴', removed: 1 });
+    expect(parse('🏴\u{E0061}\u{E007F}\u{E0062}')).toMatchObject({
+      text: '🏴\u{E0061}\u{E007F}',
+      removed: 1,
+    });
+    expect(parse('x\u{E0061}\u{E007F}')).toMatchObject({
+      text: 'x',
+      removed: 2,
+    });
+    expect(parse('🏴\u{E0041}\u{E007F}')).toMatchObject({
+      text: '🏴',
+      removed: 2,
+    });
+    expect(parse('a\u200C/b')).toMatchObject({ text: 'a/b', removed: 1 });
+  });
+
   it('rejects commands after cleaning, oversized, hidden-only, and duplicate values', () => {
     for (const text of ['\u200b', '  \u200d/cmd', '!cmd', 'a'.repeat(8001)]) {
       expect(parse(text)?.text).toBe('');
@@ -44,9 +80,21 @@ describe('parsePromptLink', () => {
       text: 'hello',
       removed: 0,
     });
+    expect(parse('hello', '/app/session/')).toEqual({
+      sessionId: undefined,
+      workspaceId: undefined,
+      text: 'hello',
+      removed: 0,
+    });
     expect(parse('hello', '/app/session/abc?workspace=ws-2')).toEqual({
       sessionId: 'abc',
       workspaceId: 'ws-2',
+      text: 'hello',
+      removed: 0,
+    });
+    expect(parse('hello', '/app/session/session/abc')).toEqual({
+      sessionId: 'abc',
+      workspaceId: undefined,
       text: 'hello',
       removed: 0,
     });
@@ -88,5 +136,39 @@ describe('takePromptLink', () => {
     expect(location.search).toBe('?x=1&workspace=ws-1');
     expect(history.state).toEqual({ n: 1 });
     expect(takePromptLink()).toBeUndefined();
+  });
+
+  it('consumes same-document prompt fragments on hashchange once', () => {
+    history.replaceState(null, '', '/');
+    const seen: ParsedPromptLink[] = [];
+    const unsubscribe = listenForPromptLinks((link) => seen.push(link));
+    history.replaceState(null, '', '/#prompt=Second%20document');
+    window.dispatchEvent(new Event('hashchange'));
+    expect(seen).toEqual([
+      {
+        sessionId: undefined,
+        workspaceId: undefined,
+        text: 'Second document',
+        removed: 0,
+      },
+    ]);
+    expect(location.hash).toBe('');
+    window.dispatchEvent(new Event('hashchange'));
+    expect(seen).toHaveLength(1);
+    unsubscribe();
+  });
+
+  it('scrubs same-document prompt fragments without applying when disabled', () => {
+    history.replaceState(null, '', '/');
+    const seen: ParsedPromptLink[] = [];
+    const unsubscribe = listenForPromptLinks(
+      (link) => seen.push(link),
+      () => false,
+    );
+    history.replaceState(null, '', '/#prompt=Hidden');
+    window.dispatchEvent(new Event('hashchange'));
+    expect(seen).toEqual([]);
+    expect(location.hash).toBe('');
+    unsubscribe();
   });
 });

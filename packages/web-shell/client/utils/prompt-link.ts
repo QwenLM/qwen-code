@@ -1,9 +1,14 @@
 import { readNavigationUrl } from './navigationUrl';
 import { inferStandaloneBasePath } from './sessionPath';
 
+const HIDDEN_CHARACTER =
+  /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u{E0000}-\u{E0FFF}]/u;
 const HIDDEN_CHARACTERS =
   /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u{E0000}-\u{E0FFF}]/gu;
 const MAX_PROMPT_LINK_LENGTH = 8000;
+const TAG_LETTER_MIN = 0xe0061;
+const TAG_LETTER_MAX = 0xe007a;
+const TAG_CANCEL = 0xe007f;
 
 export interface ParsedPromptLink {
   readonly sessionId?: string;
@@ -35,13 +40,88 @@ function isAllowedEmojiJoiner(offset: number, source: string): boolean {
   );
 }
 
+function isScriptNeighbor(char: string | undefined): boolean {
+  return Boolean(
+    char && /^[\p{L}\p{M}]$/u.test(char) && !HIDDEN_CHARACTER.test(char),
+  );
+}
+
+function isAllowedScriptJoiner(
+  char: string,
+  offset: number,
+  source: string,
+): boolean {
+  if (char !== '\u200C' && char !== '\u200D') return false;
+  const before = Array.from(source.slice(Math.max(0, offset - 8), offset));
+  const after = Array.from(source.slice(offset + 1, offset + 9));
+  return (
+    isScriptNeighbor(before[before.length - 1]) && isScriptNeighbor(after[0])
+  );
+}
+
+function isTagCode(code: number): boolean {
+  return code >= 0xe0020 && code <= TAG_CANCEL;
+}
+
+function codePointAtWidth(code: number): number {
+  return code > 0xffff ? 2 : 1;
+}
+
+function codePointBefore(
+  source: string,
+  index: number,
+): { code: number; start: number } | undefined {
+  if (index <= 0) return undefined;
+  const low = source.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = source.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) {
+      return {
+        code: (high - 0xd800) * 0x400 + (low - 0xdc00) + 0x10000,
+        start: index - 2,
+      };
+    }
+  }
+  return { code: low, start: index - 1 };
+}
+
+function isAllowedTagSequenceOffset(offset: number, source: string): boolean {
+  let start = offset;
+  for (;;) {
+    const previous = codePointBefore(source, start);
+    if (!previous || !isTagCode(previous.code)) break;
+    start = previous.start;
+  }
+  if (codePointBefore(source, start)?.code !== 0x1f3f4) return false;
+  let cursor = start;
+  let letters = 0;
+  while (cursor < source.length) {
+    const code = source.codePointAt(cursor);
+    if (code === undefined || code < TAG_LETTER_MIN || code > TAG_LETTER_MAX) {
+      break;
+    }
+    letters += 1;
+    cursor += codePointAtWidth(code);
+  }
+  return (
+    letters > 0 &&
+    source.codePointAt(cursor) === TAG_CANCEL &&
+    offset >= start &&
+    offset <= cursor
+  );
+}
+
 export function parsePromptLink(url: URL): ParsedPromptLink | undefined {
   const values = new URLSearchParams(url.hash.slice(1)).getAll('prompt');
   if (!values.length) return undefined;
   const basePath = inferStandaloneBasePath(url.pathname);
   const route = readNavigationUrl(url, basePath);
   if (route?.page !== 'chat' || route.context) return undefined;
-  if (!route.sessionId && /(?:^|\/)session(?:\/|$)/.test(url.pathname)) {
+  if (
+    !route.sessionId &&
+    (/(?:^|\/)session(?:\/|$)/.test(url.pathname.slice(basePath.length)) ||
+      /^\/session(?:\/|$)/.test(url.pathname))
+  ) {
     return undefined;
   }
   const raw = values[0];
@@ -55,6 +135,14 @@ export function parsePromptLink(url: URL): ParsedPromptLink | undefined {
             HIDDEN_CHARACTERS,
             (char, offset: number, source: string) => {
               if (char === '\n' || char === '\t') return char;
+              const code = char.codePointAt(0) ?? 0;
+              if (
+                code >= 0xe0020 &&
+                code <= TAG_CANCEL &&
+                isAllowedTagSequenceOffset(offset, source)
+              ) {
+                return char;
+              }
               if (
                 (char === '\uFE0F' || char === '\uFE0E') &&
                 isAllowedEmojiPresentation(char, offset, source)
@@ -64,6 +152,7 @@ export function parsePromptLink(url: URL): ParsedPromptLink | undefined {
               if (char === '\u200D' && isAllowedEmojiJoiner(offset, source)) {
                 return char;
               }
+              if (isAllowedScriptJoiner(char, offset, source)) return char;
               removed += 1;
               return '';
             },
@@ -86,4 +175,16 @@ export function takePromptLink(): ParsedPromptLink | undefined {
   url.hash = params.toString();
   window.history.replaceState(window.history.state, '', url);
   return link;
+}
+
+export function listenForPromptLinks(
+  onLink: (link: ParsedPromptLink) => void,
+  isEnabled: () => boolean = () => true,
+): () => void {
+  const onHashChange = () => {
+    const link = takePromptLink();
+    if (link && isEnabled()) onLink(link);
+  };
+  window.addEventListener('hashchange', onHashChange);
+  return () => window.removeEventListener('hashchange', onHashChange);
 }
