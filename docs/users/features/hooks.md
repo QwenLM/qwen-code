@@ -783,7 +783,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
   "permission_mode": "default | plan | auto_edit | auto | yolo",
   "tool_name": "name of the tool that was executed",
   "tool_input": "object containing the tool's input parameters",
-  "tool_response": "object with the tool's llmContent (the output the model receives) and returnDisplay (what the user sees)",
+  "tool_response": "object with llmContent (output for the model) and returnDisplay (separate display data, which can be empty)",
   "tool_use_id": "unique identifier for this tool use instance (internal format, e.g., toolu_xxx)",
   "tool_call_id": "original API call ID from the LLM provider (e.g., call_xxx for OpenAI/Qwen) (optional)",
   "duration_ms": "tool execution time in milliseconds, excluding approval (optional)"
@@ -825,8 +825,10 @@ A failed hook with `"onFailure": "block"` supplies a deny decision and a reason.
 }
 ```
 
-- The tool has already run, and its effects stay. Only what the model receives changes: the tool's own display still reaches the terminal and ACP clients, and is saved with the session.
-- The replacement is subject to the same output limits as the tool's own output, and the hook's `additionalContext` is added after it.
+- The tool has already run. Its effects and `returnDisplay` stay unchanged. The terminal, ACP `rawOutput` and the session record can still contain sensitive data from that field.
+- Some views use the tool response sent to the model. For example, when `read_file` reads a short text file, the terminal's Ctrl+O details and ACP `content` show the replacement or the withheld message.
+- Keep replacements small. The scheduler ignores the tool's `outputBudgetApplied` flag for a replacement, but still skips the large-output check for tools exempt by name. For example, `read_file` pages text before the hook runs. Its replacement can exceed the page size, though the batch limit still applies.
+- The hook's `additionalContext` follows the replacement.
 - When the tool saved its full output to a file, that file is not attached to the replacement. The model learns of the file only if the replacement mentions it, so a hook that redacts the output should also leave out the file's path.
 - An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel, they all receive the same `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks that run sequentially each receive the previous replacement as `tool_response.llmContent`.
 - `updatedToolOutput` is ignored when it comes from an async hook, or from a command hook that exits with a code other than 0 or 2. A hook that fails or times out replaces nothing, so the model receives the tool's own output.
