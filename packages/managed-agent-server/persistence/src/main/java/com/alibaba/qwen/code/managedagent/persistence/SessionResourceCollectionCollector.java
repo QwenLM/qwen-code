@@ -29,8 +29,8 @@ import java.util.function.LongSupplier;
 
 /**
  * Collects unreferenced immutable SQL resources and deliverable objects of permanently retired
- * Sessions; SQL pages commit atomically and deliverable objects are deleted outside any database
- * transaction before removing their metadata rows.
+ * Sessions; every deletion checks claim, blocker, and in-flight recovery guards under lock before
+ * removing uncopied bytes or metadata rows.
  */
 public final class SessionResourceCollectionCollector {
     private static final Logger LOG = LoggerFactory.getLogger(SessionResourceCollectionCollector.class);
@@ -167,10 +167,9 @@ public final class SessionResourceCollectionCollector {
             }
             if (!outcome.deliverableObjects().isEmpty()) {
                 for (DeliverableObject item : outcome.deliverableObjects()) {
-                    objects.deleteIfPresent(item.objectKey());
-                    boolean continued = Boolean.TRUE.equals(transactions.execute(
-                            status -> finalizeDeliverableObjectDelete(claim, item)));
-                    if (!continued) {
+                    boolean deleted = Boolean.TRUE.equals(transactions.execute(
+                            status -> deleteDeliverableRowWithObject(claim, item)));
+                    if (!deleted) {
                         defer(claim);
                         return false;
                     }
@@ -595,7 +594,7 @@ public final class SessionResourceCollectionCollector {
                 false, List.copyOf(withObjects));
     }
 
-    private Boolean finalizeDeliverableObjectDelete(Claim claim, DeliverableObject item) {
+    private Boolean deleteDeliverableRowWithObject(Claim claim, DeliverableObject item) {
         var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
                 jdbc, claim.tenant(), claim.session());
         var rows = jdbc.query(
@@ -604,12 +603,6 @@ public final class SessionResourceCollectionCollector {
                         + " WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC' FOR UPDATE",
                 (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 operationKey(claim.tenant(), claim.scope()));
-        // The object bytes were already deleted outside the transaction; remove the matching row
-        // unconditionally so a concurrent recovery never observes a dangling pointer to deleted bytes.
-        jdbc.update(
-                "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
-                        + " AND session_id = ? AND deliverable_id = ? AND object_key = ?",
-                claim.tenant(), claim.session(), item.deliverableId(), item.objectKey());
         if (rows.isEmpty()) {
             return false;
         }
@@ -624,6 +617,21 @@ public final class SessionResourceCollectionCollector {
                 || blocker(claim.tenant(), claim.session(), now, head) != null
                 || recoveryInFlight(claim.tenant(), claim.session(), true)) {
             return false;
+        }
+        // Delete uncopied object bytes only inside the guarded transaction after
+        // blocker and recoveryInFlight(FOR UPDATE) pass, right before deleting the row.
+        List<String> present = jdbc.queryForList(
+                "SELECT object_key FROM ma_session_deliverable WHERE tenant_id = ?"
+                        + " AND session_id = ? AND deliverable_id = ? AND object_key = ?"
+                        + " FOR UPDATE",
+                String.class, claim.tenant(), claim.session(),
+                item.deliverableId(), item.objectKey());
+        if (!present.isEmpty()) {
+            objects.deleteIfPresent(item.objectKey());
+            jdbc.update(
+                    "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
+                            + " AND session_id = ? AND deliverable_id = ? AND object_key = ?",
+                    claim.tenant(), claim.session(), item.deliverableId(), item.objectKey());
         }
         jdbc.update(
                 "UPDATE ma_operation SET claim_until = ?, gmt_modified = ?"
