@@ -1269,7 +1269,7 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 
 **Output Options**:
 
-- `hookSpecificOutput.additionalContext`: initial context for the subagent
+- `hookSpecificOutput.additionalContext`: context for the subagent, added after its task in the first message it receives. A custom agent whose system prompt contains `${hook_context}` receives it there instead, without a second copy. The hook runs again when a background agent that has finished or been paused is continued with a new message, and that turn receives the new context.
 - Standard hook output fields
 
 **Example Output**:

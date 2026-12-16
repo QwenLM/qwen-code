@@ -133,7 +133,7 @@ it('isolates edits in the configured root and rolls back a rejected relocation b
       worktreeBase: git('rev-parse', 'HEAD'),
     });
   } finally {
-    launcher.stop();
+    await launcher.stop();
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
@@ -193,7 +193,7 @@ it('removes the worktree when prompt admission rejects synchronously', async () 
       expect(git('worktree', 'list', '--porcelain')).toBe(before),
     );
   } finally {
-    launcher.stop();
+    await launcher.stop();
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
@@ -254,7 +254,7 @@ it('removes a worktree after the marker post-commit callback fails', async () =>
     expect(fake.closes).toContain('sub-1');
   } finally {
     markerFault.postCommit = false;
-    launcher.stop();
+    await launcher.stop();
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
@@ -301,7 +301,7 @@ it('rejects isolation for standalone callers without spawning or relocating', as
       }),
     ).toBe(before);
   } finally {
-    launcher.stop();
+    await launcher.stop();
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
@@ -382,7 +382,7 @@ it('rejects dispatch after the child moves out of its worktree', async () => {
       await readFile(path.join(worktreePath!, '.qwen-session'), 'utf8'),
     ).toBe('sub-1');
   } finally {
-    launcher.stop();
+    await launcher.stop();
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
@@ -443,7 +443,7 @@ it('returns the workspace and clean checkout on a successful sent launch', async
     expect(git('-C', result.worktreePath!, 'status', '--short')).toBe('');
     expect(git('status', '--short')).toBe('M tracked');
   } finally {
-    launcher.stop();
+    await launcher.stop();
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);

@@ -675,6 +675,7 @@ export interface DaemonGitHubPullRequestsQuery {
   search?: string;
   limit?: number;
   refresh?: boolean;
+  signal?: AbortSignal;
 }
 
 /** Response from `GET /workspaces/:workspace/github/prs`. */
@@ -684,6 +685,8 @@ export interface DaemonGitHubPullRequestList {
   /** `false` when the workspace is not a git repository. */
   available: boolean;
   pullRequests: DaemonGitHubPullRequest[];
+  /** Epoch milliseconds when the list was fetched from GitHub. */
+  fetchedAt?: number;
   truncated?: boolean;
   limit?: number;
 }

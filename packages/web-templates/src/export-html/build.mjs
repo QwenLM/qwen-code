@@ -394,6 +394,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // merged-tree measurement. The four dismissal keys remain this PR's only delta
 // in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code stays outside the
 // document entry and FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main d987c59ed4c3 on top of that row with the
+// session-external-records branch measures 2,153,436 injected JS bytes
+// (component CSS 1,988,057, byte identical to main's own build of the same
+// base), +1,750 over main's 2,151,686. The growth is this branch's extension
+// of parseQwenAgentMessageMeta in @qwen-code/sdk-protocol/session-agents: the
+// three bounded validators for the new _meta.qwenAgentMessage fields
+// (parseFiniteTimestamp, parseAgentMessageUsage, parseRemoteTarget) and their
+// allowlist spreads are called from the parser the document entry already uses
+// to render agent turns, so they are reachable and cannot be shaken out. Only
+// first-party input grows (2,149,722 -> 2,153,724); the third-party mix is
+// unchanged (lucide-react 1,574,512, katex 601,340, react-dom 545,403) and no
+// FORBIDDEN_DOCUMENT_INPUTS violation is reported. Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
 // Merging main 8bc317c6b625 on top of the table readability slice (which adds
 // the 5-locale markdownTable.readability.cellDialogTitle key and the
 // table-value-format module) measures 2,153,787 injected JS bytes on Node
@@ -422,7 +435,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,156,563 injected JS bytes on both Node 22.23.4 and 26.12.1
 // (component CSS 1,989,262), +726 over the 2,155,837 row above. Re-track with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_156_563;
+// Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
+// validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
+// the same 713 / 1,713 margins.
+// Merging main 304ac586d181 (#20809 external-records, #20810 sub-sessions,
+// #20623 web-shell PR entries, #20033 session tree, #20865 embedder APIs,
+// #20896/#20907/#20884/#20890/#20838/#20888) on top of the 6ec4a58d9188 row
+// plus this PR's restart-recovery dismissal keys measures 2,159,098 injected
+// JS bytes on both Node 22.23.4 and 26.12.1 (component CSS 1,989,262), +2,535
+// over the 2,156,563 row above. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_098;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
