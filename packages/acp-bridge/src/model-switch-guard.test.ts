@@ -8,7 +8,11 @@ import type { SetSessionModelRequest } from '@agentclientprotocol/sdk';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SessionBusyError, SessionNotFoundError } from './bridgeErrors.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
-import { guardedContext, queueModelChange } from './model-switch-guard.js';
+import {
+  guardedContext,
+  modelSwitchTimeoutLabel,
+  queueModelChange,
+} from './model-switch-guard.js';
 import {
   BridgeTimeoutError,
   SERVE_STATUS_EXT_METHODS,
@@ -121,6 +125,21 @@ async function setup(initializeTimeoutMs = 10_000) {
 }
 
 describe('overview model switch guard', () => {
+  it('labels guarded switch timeouts separately from legacy calls', () => {
+    const request = (meta?: Record<string, unknown>) => ({
+      sessionId: 's',
+      modelId: 'b',
+      ...(meta ? { _meta: meta } : {}),
+    });
+    expect(
+      modelSwitchTimeoutLabel(
+        request({ [MODEL_SWITCH_GUARD_META_KEY]: 'token' }),
+      ),
+    ).toBe('guardedSetSessionModel');
+    expect(modelSwitchTimeoutLabel(request())).toBe('setSessionModel');
+    expect(modelSwitchTimeoutLabel(request({}))).toBe('setSessionModel');
+  });
+
   it('omits guards for qwen-live and realtime voice sessions', () => {
     const status = {
       v: 1,

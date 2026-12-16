@@ -297,6 +297,15 @@ describe('overview model switch', () => {
           modelSwitchGuard: { workspaceCwd: '/other', token: 'guard-s' },
         }),
       ],
+      [
+        'unsupported',
+        () => {
+          const withoutGuard = { ...value };
+          delete (withoutGuard as { modelSwitchGuard?: unknown })
+            .modelSwitchGuard;
+          return withoutGuard as ContextValue;
+        },
+      ],
     ];
     for (const [expected, readback] of readbacks) {
       let calls = 0;

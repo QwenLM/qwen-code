@@ -575,11 +575,11 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     const dupRow = rowByTitle('Primary Dup');
     expect(dupRow.textContent).toContain('alpha');
     expect(dupRow.textContent).toContain('openai · https://models.example/v1');
-    expect(
-      dupRow.querySelector(
-        '[title="alpha · openai · https://models.example/v1"]',
-      ),
-    ).not.toBeNull();
+    const modelCell = dupRow.querySelector<HTMLElement>(
+      '[title="alpha · openai · https://models.example/v1"]',
+    );
+    expect(modelCell).not.toBeNull();
+    expect(modelCell?.firstElementChild?.textContent).toBe('alpha');
     const mobileModel = (tr: HTMLElement) =>
       Array.from(tr.querySelectorAll<HTMLElement>('div'))
         .filter((el) => el.className.includes('md:hidden'))
