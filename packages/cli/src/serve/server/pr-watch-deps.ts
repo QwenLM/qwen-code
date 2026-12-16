@@ -41,6 +41,7 @@ import type { PrTransitionType } from './pr-watch-store.js';
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
 import {
   AutofixCentralDriver,
+  type CentralDriverPromptDeliveryResult,
   resolveStrictWorkspaceRuntime,
 } from './autofix-central-driver.js';
 import {
@@ -477,8 +478,9 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     sessionId: string,
     promptText: string,
     idempotencyKey: string,
+    assertCurrent?: () => void,
     guard?: () => Promise<void>,
-  ): Promise<{ deduplicated: boolean; settled?: Promise<void> }> => {
+  ): Promise<CentralDriverPromptDeliveryResult> => {
     const deps = admissionDeps();
     if (!deps) throw new Error('PR watch: no archive coordinator');
     // The caller obligations admitSessionPrompt documents, in the route's
@@ -494,7 +496,18 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
         );
         if (guard) await guard();
         runtime.generationGuard?.assertOpen();
+        if (assertCurrent) {
+          assertCurrent();
+          const summary = runtime.bridge.getSessionSummary(sessionId);
+          if (
+            summary.hasActivePrompt ||
+            (summary.pendingPromptCount ?? 0) > 0
+          ) {
+            throw new Error('Autofix deferred: session busy');
+          }
+        }
         // Synchronous, so no await separates the assert from the call.
+        let failed = false;
         const admission = withPrimedTranscriptTailUuid(
           runtime.bridge,
           sessionId,
@@ -512,10 +525,16 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
                 requestedChannelPrompt: true,
               },
               idempotencyKey,
+              onTurnFailed: assertCurrent
+                ? () => {
+                    failed = true;
+                  }
+                : undefined,
             }),
         );
         return {
           deduplicated: admission.deduplicated,
+          failed: () => failed,
           ...(!admission.deduplicated ? { settled: admission.settled } : {}),
         };
       }),
@@ -538,12 +557,19 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
           wakeDormant: sources.wakeDormant,
           wakeSession: (runtime, sessionId) =>
             wakeSessionForRuntime(runtime, sessionId),
-          deliverPrompt: ({ runtime, sessionId, promptText, idempotencyKey }) =>
+          deliverPrompt: ({
+            runtime,
+            sessionId,
+            promptText,
+            idempotencyKey,
+            assertCurrent,
+          }) =>
             admitPromptWithSettlement(
               runtime,
               sessionId,
               promptText,
               idempotencyKey,
+              assertCurrent,
             ),
           archiveCoordinator: sources.archiveCoordinator,
           ghCwd: watchDir,
@@ -567,7 +593,15 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
           registry: sources.workspaceRegistry,
           gate,
           wake: sources.wakeDormant ? wakeSessionForRuntime : undefined,
-          admit: admitPromptWithSettlement,
+          admit: (target, id, prompt, key, guard) =>
+            admitPromptWithSettlement(
+              target,
+              id,
+              prompt,
+              key,
+              undefined,
+              guard,
+            ),
         },
         runtime,
         url,

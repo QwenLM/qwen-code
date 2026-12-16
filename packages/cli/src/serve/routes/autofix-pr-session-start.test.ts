@@ -12,6 +12,8 @@ import {
   SessionNotFoundError,
   type AcpSessionBridge,
 } from '../acp-session-bridge.js';
+import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
+import { AutofixCentralDriver } from '../server/autofix-central-driver.js';
 import { sendBridgeError } from '../server/error-response.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
@@ -82,6 +84,7 @@ function makeApp(
     dedupeWindowMs?: number;
     now?: () => number;
     dedupeStore?: SlidingStartDedupeStore;
+    gate?: AutofixConcurrencyGate;
   } = {},
 ) {
   const app = express();
@@ -251,6 +254,175 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(sentPromptTexts(rt.sendPrompt)).toEqual([
       '/autofix-pr https://github.com/o/r/pull/77 --auto-workspace --watch',
     ]);
+  });
+
+  it('fences a long start across routes and drains changes once against the latest head', async () => {
+    let now = Date.now();
+    let task: string | undefined;
+    const gate = new AutofixConcurrencyGate({
+      leaseTimeoutMs: 10,
+      registeredOwner: () =>
+        task
+          ? {
+              task,
+              scheduler: 'central',
+              workspaceId: 'ws-a',
+              sessionId: SESSION_A,
+            }
+          : undefined,
+    });
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A, SESSION_B],
+    });
+    let finish!: () => void;
+    rt.sendPrompt.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { app } = makeApp([rt.runtime], { gate, now: () => now });
+    const prUrl = 'https://github.com/O/R/pull/55';
+    const recipient = {
+      sessionId: SESSION_A,
+      workspaceCwd: '/repo/a',
+      url: prUrl,
+    };
+    let settleBatch!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settleBatch = resolve;
+    });
+    const deliverPrompt = vi.fn(async (_input: { promptText: string }) => ({
+      deduplicated: false,
+      settled,
+    }));
+    const driver = new AutofixCentralDriver({
+      gate,
+      config: {
+        centralDriver: true,
+        maxConcurrentRounds: 2,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime: rt.runtime }),
+      isSessionLive: () => true,
+      wakeSession: async () => ({ kind: 'gone' }),
+      deliverPrompt,
+    });
+    const state = {
+      pr: { host: 'github.com', repo: 'o/r', number: 55 },
+      state: 'open' as const,
+      headSha: 'a',
+      unresolvedReviewThreads: 1,
+      observedAt: new Date(now).toISOString(),
+    };
+    await driver.handlePrWatchState({ state, recipient, pending: [] });
+    const route = `/sessions/${SESSION_A}/autofix-pr/start`;
+    const first = await request(app).post(route).send({ prUrl }).expect(200);
+    expect(first.body).not.toHaveProperty('registered');
+    now += 3 * 60 * 60 * 1000;
+    await vi.waitFor(() => expect(gate.getSnapshot().running).toHaveLength(0));
+    const repeat = await request(app)
+      .post(`/workspaces/ws-a${route}`)
+      .set('Idempotency-Key', 'another')
+      .send({ prUrl })
+      .expect(200);
+    expect(repeat.body).toMatchObject({
+      deduplicated: true,
+      promptId: first.body.promptId,
+    });
+    await request(app)
+      .post(route)
+      .send({ prUrl, autonomous: true })
+      .expect(409);
+    await request(app)
+      .post(`/sessions/${SESSION_B}/autofix-pr/start`)
+      .send({ prUrl: 'https://www.github.com/o/r/pull/55' })
+      .expect(409);
+    expect(rt.sendPrompt).toHaveBeenCalledTimes(1);
+    const pending = ['b', 'c'].map((headSha) => ({
+      type: 'head_change' as const,
+      key: `head:${headSha}`,
+      summary: `new ${headSha}`,
+      headSha,
+      detectedAt: state.observedAt,
+    }));
+    const observe = () =>
+      driver.handlePrWatchState({
+        recipient,
+        state: { ...state, headSha: 'c', unresolvedReviewThreads: 3 },
+        pending,
+      });
+    task = 'aaaaaaaaaaaa';
+    expect((await observe()).deferredPendingKeys.size).toBe(2);
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    finish();
+    await new Promise((resolve) => setImmediate(resolve));
+    gate.pause();
+    await observe();
+    expect(gate.getSnapshot().queued).toHaveLength(1);
+    task = 'bbbbbbbbbbbb';
+    gate.resume();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    await observe();
+    await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(1));
+    const text = deliverPrompt.mock.calls[0]![0].promptText;
+    expect(text).toContain('Head SHA: c');
+    expect(text).toContain('new b');
+    expect(text).toContain('new c');
+    expect(text).toContain('unresolvedReviewThreads=1->3');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect((await observe()).deferredPendingKeys.size).toBe(2);
+    settleBatch();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect((await observe()).handledPendingKeys).toEqual(
+      new Set(['head:b', 'head:c']),
+    );
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+    driver.dispose();
+  });
+
+  it('honors registration ownership and releases failed and cancelled starts for immediate retry', async () => {
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const owner = {
+      workspaceId: 'ws-b',
+      sessionId: SESSION_A,
+      task: 'aaaaaaaaaaaa',
+      scheduler: 'cron' as const,
+    };
+    let expired = false;
+    const { app } = makeApp([rt.runtime], {
+      gate: new AutofixConcurrencyGate({
+        registeredOwner: (key) =>
+          !expired && key === 'github.com/o/r#55' ? owner : undefined,
+      }),
+    });
+    const start = () =>
+      request(app)
+        .post(`/sessions/${SESSION_A}/autofix-pr/start`)
+        .set('Idempotency-Key', 'same-retry')
+        .send({ prUrl: 'https://github.com/o/r/pull/55' });
+    await start().expect(409);
+    owner.workspaceId = 'ws-a';
+    await start().expect(409);
+    expect(rt.sendPrompt).not.toHaveBeenCalled();
+    expired = true;
+    rt.sendPrompt
+      .mockRejectedValueOnce(new Error('failed'))
+      .mockResolvedValueOnce({ stopReason: 'cancelled' });
+    for (let i = 0; i < 3; i++)
+      expect((await start().expect(200)).body.deduplicated).toBeUndefined();
+    expect(rt.sendPrompt).toHaveBeenCalledTimes(3);
   });
 
   it('deduplicates rapid duplicate clicks within sliding window and re-admits after window expires', async () => {

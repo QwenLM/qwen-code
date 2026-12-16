@@ -2839,7 +2839,7 @@ function runGate(args: SnapshotArgs): void {
       version: 1,
       ...target,
       prNumber: args.pr,
-      headSha: null,
+      headSha: args.task ? (ownState?.lastKnownHeadSha ?? null) : null,
       reportedCommentIds: [],
       reportedChecks: [],
       conflictSha: null,

@@ -107,6 +107,21 @@ describe('bundled autofix-pr skill listing gate', () => {
     return config;
   }
 
+  it('registers a standing watch before the first repair on start and resume', async () => {
+    const { body } = bundledAutofix(await setupSession());
+    const start = body.slice(
+      body.indexOf('## Start'),
+      body.indexOf('## Round'),
+    );
+    expect(start).toMatch(
+      /autofix-pr schedule <n>[\s\S]*schedule the watch[\s\S]*create the task with `cron_create`[\s\S]*Run one round now/,
+    );
+    expect(start).toContain('run without `--task`');
+    expect(body.slice(body.indexOf('## Resume'))).toMatch(
+      /schedule <pr> --again[\s\S]*Register each before any round[\s\S]*run one round for each successfully registered watch/,
+    );
+  });
+
   /** A transcript that invoked the bundled skill and got its body back. */
   function resumedHistory(config: Config): Content[] {
     const skill = bundledAutofix(config);

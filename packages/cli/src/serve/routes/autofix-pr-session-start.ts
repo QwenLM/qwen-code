@@ -22,6 +22,8 @@ import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hos
 import { z } from 'zod';
 import { MAX_INSTRUCTIONS_CHARS } from '../../commands/autofix-pr/state.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
+import { canonicalPrKey } from '../server/autofix-central-driver.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
@@ -237,6 +239,7 @@ export interface RegisterAutofixPrSessionStartRoutesDeps {
   dedupeWindowMs?: number;
   now?: () => number;
   dedupeStore?: StartDedupeStore;
+  gate?: AutofixConcurrencyGate;
 }
 
 function parseSessionIdParam(req: Request, res: Response): string | null {
@@ -337,6 +340,11 @@ export function registerAutofixPrSessionStartRoutes(
     daemonLog,
     promptDeadlineMs,
   } = deps;
+  const gate = deps.gate ?? new AutofixConcurrencyGate();
+  const starts = new Map<
+    string,
+    { fingerprint: string; promptId: string; runtime: WorkspaceRuntime }
+  >();
   const dedupeStore =
     deps.dedupeStore ??
     new SlidingStartDedupeStore(
@@ -391,13 +399,37 @@ export function registerAutofixPrSessionStartRoutes(
           // Synchronous guard + admission with no await between them so a
           // closing generation or concurrent duplicate click cannot slip in.
           assertCurrent?.();
+          const prKey = canonicalPrKey({
+            host: new URL(urlInfo.prUrl).hostname.replace(/^www\./, ''),
+            repo: `${urlInfo.owner}/${urlInfo.repo}`,
+            number: urlInfo.prNumber,
+          });
+          const owner = gate.registeredOwner?.(prKey);
+          if (
+            owner &&
+            (owner.workspaceId !== runtime.workspaceId ||
+              owner.sessionId !== sessionId)
+          )
+            return null;
+          const active = starts.get(prKey);
+          if (active) {
+            return active.runtime === runtime &&
+              active.fingerprint === fingerprint
+              ? { deduplicated: true, promptId: active.promptId }
+              : null;
+          }
+          if (owner?.task || !gate.canStartImmediately(prKey)) return null;
           const windowKey =
             headerIdempotencyKey === undefined
               ? dedupeStore.acquire(fingerprint)
               : undefined;
           const idempotencyKey = headerIdempotencyKey ?? windowKey!.key;
+          const rollback = () => {
+            if (windowKey?.created)
+              dedupeStore.releaseIfMatches(fingerprint, windowKey.key);
+          };
           try {
-            return admitSessionPrompt(
+            const receipt = admitSessionPrompt(
               {
                 archiveCoordinator,
                 daemonLog,
@@ -414,18 +446,41 @@ export function registerAutofixPrSessionStartRoutes(
                   requestedChannelPrompt: false,
                 },
                 idempotencyKey,
+                onTurnFailed: rollback,
                 ...(clientId !== undefined ? { clientId } : {}),
               },
             );
-          } catch (err) {
-            if (windowKey?.created) {
-              dedupeStore.releaseIfMatches(fingerprint, windowKey.key);
+            if (!receipt.deduplicated) {
+              starts.set(prKey, {
+                fingerprint,
+                promptId: receipt.promptId,
+                runtime,
+              });
+              gate.enqueue(
+                {
+                  prKey,
+                  sessionId,
+                  workspaceCwd: runtime.workspaceCwd,
+                  reason: 'start',
+                },
+                () => receipt.settled.finally(() => starts.delete(prKey)),
+              );
             }
+            return receipt;
+          } catch (err) {
+            rollback();
             throw err;
           }
         },
       );
 
+      if (!admission) {
+        res.status(409).json({
+          code: 'autofix_pr_busy',
+          error: 'Watch already active or repair gate unavailable.',
+        });
+        return;
+      }
       res.status(200).json({
         ok: true,
         sessionId,
