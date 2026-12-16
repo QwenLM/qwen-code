@@ -23,6 +23,7 @@ import type { ReasoningEffort } from '../../reasoning-effort.js';
 import { getEffectiveReasoning } from '../../reasoning-overrides.js';
 import { clampReasoningEffort } from '../../reasoning-effort.js';
 import { DefaultOpenAICompatibleProvider } from './default.js';
+import { wrapFetchForRequestDispatch } from '../../loggingContentGenerator/request-dispatch.js';
 import { buildSessionAwareFetch } from '../../outbound-session-id.js';
 import { filterIsolatedModelOverrides } from './utils.js';
 import {
@@ -269,10 +270,14 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       maxRetries,
       defaultHeaders,
       ...(runtimeOptions || {}),
-      fetch: buildSessionAwareFetch(
-        runtimeOptions?.fetch,
-        this.cliConfig,
-        withoutDashScopeSourceConfig(this.contentGeneratorConfig.customHeaders),
+      fetch: wrapFetchForRequestDispatch(
+        buildSessionAwareFetch(
+          runtimeOptions?.fetch,
+          this.cliConfig,
+          withoutDashScopeSourceConfig(
+            this.contentGeneratorConfig.customHeaders,
+          ),
+        ),
       ),
     });
   }

@@ -19,6 +19,7 @@ import {
 import { resolveReasoningForModel } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import { getResponseText } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { GENERATION_PROMPT_PREFIX } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
 import { retryContext } from '@qwen-code/qwen-code-core/utils/retryContext.js';
 import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import {
@@ -250,7 +251,7 @@ async function streamGeneration(
         temperature: 0.2,
       },
     },
-    `generation:${requestId}`,
+    `${GENERATION_PROMPT_PREFIX}${requestId}`,
   );
 
   let seq = 0;
