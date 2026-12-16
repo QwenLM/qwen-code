@@ -9,7 +9,7 @@ import {
   GENERATION_MAX_PROMPT_BYTES,
   GENERATION_PREFLIGHT_ERRORS,
   parseWorkspaceGenerationOptions,
-} from '../acp-integration/generation.js';
+} from '@qwen-code/serve/support/acp-integration/generation.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { SseAdmissionCaps } from './daemon-status.js';

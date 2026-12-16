@@ -13,7 +13,7 @@ import {
   readPermissionRuleSet,
   type PermissionSettingsScope,
   type QwenPermissionSettings,
-} from '../../config/permission-settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';

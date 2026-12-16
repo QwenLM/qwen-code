@@ -35,6 +35,7 @@ import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
 import { projectShellHistory, ShellHistory } from './ShellHistory';
 import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
@@ -2325,6 +2326,15 @@ export const ToolGroup = memo(function ToolGroup({
   const showGroupContent = documentMode ? documentExpanded : chatExpanded;
   const monitorDetailsRequestRef = useRef<object | null>(null);
   const hasRunningTool = hasActiveAgents(tools);
+  const { renderToolHeaderExtra } = useWebShellCustomization();
+  const commands =
+    import.meta.env.MODE !== 'transcript' &&
+    transcriptRenderMode === 'interactive' &&
+    hasRunningTool &&
+    !showGroupContent &&
+    !renderToolHeaderExtra
+      ? liveCommands(tools)
+      : undefined;
   const activeTool =
     tools.find(
       (tool) =>
@@ -2555,6 +2565,8 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               t('thinking.running')
+            ) : commands ? (
+              <LiveCommandSummary tools={commands} />
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}
