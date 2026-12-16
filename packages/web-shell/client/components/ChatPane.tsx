@@ -2553,6 +2553,7 @@ export function ChatPane({
       tabIndex={-1}
       className={`${styles.pane} ${embedded ? styles.paneEmbedded : ''}`.trim()}
       data-testid="chat-pane"
+      data-web-shell-chat-pane
       data-pane-active={isActive ? '' : undefined}
       aria-current={isActive ? 'location' : undefined}
       aria-label={headerLabel}

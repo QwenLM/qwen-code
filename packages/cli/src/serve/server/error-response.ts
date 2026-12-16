@@ -32,7 +32,7 @@ import {
   SessionStorageEntryError,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   AcpChildCapacityExceededError,
   BranchWhilePromptActiveError,

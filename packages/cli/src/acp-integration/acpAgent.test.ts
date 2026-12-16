@@ -35,7 +35,7 @@ import {
   SessionExecutionEngineError,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { ACP_EVENT_LOOP_STALL_RESTART_MS } from '@qwen-code/channel-base';
-import { getDefaultReasoningConfig } from './model-configuration.js';
+import { getDefaultReasoningConfig } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
@@ -142,10 +142,15 @@ const { mockRunManagedAutoMemoryDream, mockRunManagedRememberByAgent } =
 const { mockExecuteGeneration } = vi.hoisted(() => ({
   mockExecuteGeneration: vi.fn(),
 }));
-vi.mock('./generation.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./generation.js')>()),
-  executeGeneration: mockExecuteGeneration,
-}));
+vi.mock(
+  '@qwen-code/serve/support/acp-integration/generation.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/acp-integration/generation.js')
+    >()),
+    executeGeneration: mockExecuteGeneration,
+  }),
+);
 
 const { mockDebugLogger } = vi.hoisted(() => ({
   mockDebugLogger: {
@@ -1148,7 +1153,7 @@ vi.mock('../config/settings-cache.js', async () => {
     },
   };
 });
-vi.mock('../config/loadedSettingsAdapter.js', () => ({
+vi.mock('@qwen-code/serve/support/config/loadedSettingsAdapter.js', () => ({
   createLoadedSettingsAdapter: vi.fn((settings: unknown) => {
     (settings as Record<string, unknown>)['getValue'] = vi.fn();
     return settings;
@@ -1382,9 +1387,9 @@ import { resetTrustedFoldersForTesting } from '@qwen-code/settings/config/truste
 import {
   MAX_PERMISSION_RULE_LENGTH,
   MAX_PERMISSION_RULES_COUNT,
-} from '../config/permission-settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
 import { loadCliConfig, SessionIdConflictError } from '../config/config.js';
-import { createLoadedSettingsAdapter } from '../config/loadedSettingsAdapter.js';
+import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { AcpFileSystemService } from './service/filesystem.js';
 import {
   Session,
