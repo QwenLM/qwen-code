@@ -468,6 +468,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,159,119 row above, with this PR's discussion feature and CommonMark parser
 // fixes included; main alone was not re-measured. Both sides' ledger rows are
 // kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 5352cf29c1a9 (#20944 SessionStart hooks, #20940 suggestion
+// forks reuse the main prompt cache, #20932 integration ENOENT tolerance) on
+// top of the 23a95c196bad row measures the same 2,159,699 injected JS bytes on
+// Node 22.23.4 x64 (component CSS 1,995,829, separate; transcript lib rebuilt
+// on this merged tree): +0 JS. Both sides' ledger rows are kept.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_699;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
