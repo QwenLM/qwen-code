@@ -2367,7 +2367,11 @@ describe('DaemonSessionClient', () => {
       },
     });
     const ctrl = new AbortController();
-    const result = await session.recap({ signal: ctrl.signal });
+    const result = await session.recap({
+      signal: ctrl.signal,
+      trigger: 'automatic',
+    });
+    expect(calls[0]?.body).toBe('{"trigger":"automatic"}');
     expect(result).toEqual({
       sessionId: 's-1',
       recap: 'Refactoring the auth flow. Next: run the integration tests.',
@@ -2376,6 +2380,8 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.method).toBe('POST');
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     expect(calls[0]?.signal).toBe(ctrl.signal);
+    await session.recap();
+    expect(calls[1]?.body).toBe('{}');
   });
 
   it('forwards generation through DaemonClient with the bound clientId', async () => {

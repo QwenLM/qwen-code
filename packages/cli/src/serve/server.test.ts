@@ -1051,8 +1051,9 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_input_history_metadata',
   'workspace_mcp_restart',
   // #4175 follow-up. Daemon hosts `POST /session/:id/recap` (wraps
-  // core's `generateSessionRecap` for one-sentence session summaries).
+  // core's `SessionRecapGenerator` for one-sentence session summaries).
   'session_recap',
+  'session_recap_cached',
   'session_title_suggestion',
   // `POST /session/:id/mod-row` asks the session's Mods for a row.
   'session_mod_rows',
@@ -1204,6 +1205,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_trust' &&
       f !== 'workspace_mcp_restart' &&
       f !== 'session_recap' &&
+      f !== 'session_recap_cached' &&
       f !== 'session_title_suggestion' &&
       f !== 'session_mod_rows' &&
       f !== 'session_generation' &&
@@ -1278,6 +1280,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_input_history_metadata',
   'workspace_mcp_restart',
   'session_recap',
+  'session_recap_cached',
   'session_title_suggestion',
   'session_mod_rows',
   'session_generation',
@@ -32847,6 +32850,7 @@ describe('createServeApp', () => {
       });
       expect(bridge.generateSessionRecapCalls).toHaveLength(1);
       expect(bridge.generateSessionRecapCalls[0]?.sessionId).toBe('session-A');
+      expect(bridge.generateSessionRecapCalls[0]?.context).toBeUndefined();
     });
 
     it('200 with recap:null is a valid best-effort response', async () => {
@@ -32876,8 +32880,17 @@ describe('createServeApp', () => {
         .post('/session/session-A/recap')
         .set('Host', `127.0.0.1:${baseOpts.port}`)
         .set('X-Qwen-Client-Id', 'client-1')
-        .send();
+        .send({ trigger: 'automatic' });
       expect(bridge.generateSessionRecapCalls[0]?.context).toEqual({
+        clientId: 'client-1',
+        trigger: 'automatic',
+      });
+      await request(app)
+        .post('/session/session-A/recap')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ trigger: 'manual' });
+      expect(bridge.generateSessionRecapCalls[1]?.context).toEqual({
         clientId: 'client-1',
       });
     });

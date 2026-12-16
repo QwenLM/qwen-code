@@ -103,6 +103,8 @@ export interface SidebarRailProps {
   healthStrips?: ReactNode;
   overloadInRail: boolean;
   diskInRail: boolean;
+  /** Exact health-strip count rendered above Home (0–3); falls back to the two legacy booleans. */
+  healthStripCount?: number;
   hasBaseMoreContent: boolean;
   moreOpen: boolean;
   onMoreOpenChange: (open: boolean) => void;
@@ -166,6 +168,7 @@ export function SidebarNavigationSheet({
   daemonStatus,
   versionLabel,
   themeControl,
+  promoteLive = false,
   entries,
   home,
   settingsActive,
@@ -178,14 +181,18 @@ export function SidebarNavigationSheet({
   moreExtras,
   overloadInRail,
   diskInRail,
+  healthStripCount,
   healthStrips,
   collapseControl,
 }: SidebarRailProps & {
   daemonStatus?: ReactNode;
   versionLabel?: string;
   themeControl?: SidebarFooterThemeControl | null;
+  promoteLive?: boolean;
 }) {
   const { t } = useI18n();
+  const railStripCount =
+    healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const brand = useBrandName();
   const remaining = new Map(entries.map((entry) => [entry.key, entry]));
   remaining.set('home', {
@@ -201,17 +208,27 @@ export function SidebarNavigationSheet({
       remaining.delete(key);
       return entry ? [entry] : [];
     });
-  const work = [
-    take('home', 'sessions'),
-    take('event-inbox', 'monitor'),
-    take('goals', 'artifacts'),
-  ];
+  const livePromoted = Boolean(promoteLive && remaining.has('live'));
+  const work = livePromoted
+    ? [
+        take('home', 'sessions'),
+        take('live', 'event-inbox'),
+        take('monitor', 'goals'),
+        take('artifacts'),
+      ]
+    : [
+        take('home', 'sessions'),
+        take('event-inbox', 'monitor'),
+        take('goals', 'artifacts'),
+      ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
-  const tools = [
-    take('channels', 'channel-events'),
-    take('live', 'plugins'),
-    take('agents'),
-  ];
+  const tools = livePromoted
+    ? [take('channels', 'channel-events'), take('plugins', 'agents')]
+    : [
+        take('channels', 'channel-events'),
+        take('live', 'plugins'),
+        take('agents'),
+      ];
   for (const entry of remaining.values()) work.push([entry]);
   return (
     <>
@@ -256,7 +273,7 @@ export function SidebarNavigationSheet({
             className={`${styles.moreMenu} ${styles.navigationSheet}`}
             aria-label={t('sidebar.navigation')}
           >
-            {(overloadInRail || diskInRail) && healthStrips}
+            {railStripCount > 0 && healthStrips}
             <NavigationGroup rows={work} />
             <NavigationGroup rows={automation} />
             <NavigationGroup rows={tools} />
@@ -318,6 +335,7 @@ export function SidebarRail({
   healthStrips,
   overloadInRail,
   diskInRail,
+  healthStripCount,
   hasBaseMoreContent,
   moreOpen,
   onMoreOpenChange,
@@ -328,6 +346,8 @@ export function SidebarRail({
   collapseControl,
 }: SidebarRailProps) {
   const { t, isRtl } = useI18n();
+  const railStripCount =
+    healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const railNavRef = useRef<HTMLElement>(null);
   const [railHeight, setRailHeight] = useState(0);
   useLayoutEffect(() => {
@@ -375,8 +395,7 @@ export function SidebarRail({
   const railNavAvailableWithoutExtraMore =
     railHeight -
     RAIL_ITEM_HEIGHT -
-    (overloadInRail ? 38 : 0) -
-    (diskInRail ? 38 : 0) -
+    railStripCount * 38 -
     (railBaseFooterHeight > 0 ? railBaseFooterHeight + RAIL_SECTION_GAP : 0) -
     RAIL_ITEM_GAP;
   const railNavTotalHeight =
@@ -431,6 +450,10 @@ export function SidebarRail({
             moreOpen ||
             Boolean(button?.hasAttribute('data-web-shell-overload-strip')) ||
             Boolean(button?.hasAttribute('data-web-shell-disk-strip')) ||
+            Boolean(button?.hasAttribute('data-web-shell-host-memory-strip')) ||
+            Boolean(
+              button?.hasAttribute('data-web-shell-resource-headroom-strip'),
+            ) ||
             Boolean(
               home.previewAvailable &&
                 button?.hasAttribute('data-web-shell-home-trigger'),
@@ -484,7 +507,7 @@ export function SidebarRail({
         data-web-shell-navigation-rail
       >
         <div className={styles.railPrimary}>
-          {(overloadInRail || diskInRail) && healthStrips}
+          {railStripCount > 0 && healthStrips}
           <button
             type="button"
             className={styles.pluginButton}

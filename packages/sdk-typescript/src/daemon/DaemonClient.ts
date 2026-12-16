@@ -17,7 +17,10 @@ import {
   MCP_RESTART_CLIENT_HEADROOM_MS,
 } from '@qwen-code/acp-bridge/mcpTimeouts';
 import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  MODEL_SWITCH_GUARD_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
@@ -5211,7 +5214,7 @@ export class DaemonClient {
 
   /**
    * Generate a one-sentence "where did I leave off"
-   * recap of the session. Wraps `generateSessionRecap` (core/services/
+   * recap of the session. Wraps `SessionRecapGenerator` (core/services/
    * sessionRecap.ts) via an ACP control-channel ext-method, so the
    * summary is computed against the active LlmClient chat history
    * inside the daemon's ACP child.
@@ -5226,10 +5229,9 @@ export class DaemonClient {
    * Cancellation: the optional `signal` aborts only the LOCAL HTTP
    * fetch. It does NOT propagate to the daemon — the bridge-side wait
    * continues until the 60s `SESSION_RECAP_TIMEOUT_MS` backstop, and
-   * the side-query inside the ACP child always runs to completion (no
-   * cross-process abort plumbing in v1). A future request-id-based
-   * cancel ext-method will plumb a real signal end-to-end if/when the
-   * bandwidth cost justifies it.
+   * shared work in the ACP child has its own deadline. Only pass
+   * `trigger: 'automatic'` with `session_recap_cached` to reuse completed
+   * results. Omitting it requests a refresh.
    *
    * `recap` may be `null` on too-short histories or transient model
    * failures (a 200 response with `recap: null`), per the best-effort
@@ -5237,7 +5239,7 @@ export class DaemonClient {
    */
   async recapSession(
     sessionId: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: { signal?: AbortSignal; clientId?: string; trigger?: 'automatic' },
   ): Promise<DaemonSessionRecapResult> {
     const res = await this.transport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/recap`,
@@ -5247,7 +5249,7 @@ export class DaemonClient {
           { 'Content-Type': 'application/json' },
           opts?.clientId,
         ),
-        body: '{}',
+        body: JSON.stringify({ trigger: opts?.trigger }),
         signal: opts?.signal,
       },
     );
@@ -7465,7 +7467,7 @@ export class DaemonClient {
     sessionId: string,
     modelId: string,
     clientId?: string,
-    options?: { persistDefault: false },
+    options?: { persistDefault: false; modelSwitchGuard?: string },
   ): Promise<SetModelResult> {
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/model`,
@@ -7475,7 +7477,12 @@ export class DaemonClient {
         body: JSON.stringify({
           modelId,
           ...(options?.persistDefault === false
-            ? { _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false } }
+            ? {
+                _meta: {
+                  [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+                  [MODEL_SWITCH_GUARD_META_KEY]: options.modelSwitchGuard,
+                },
+              }
             : {}),
         }),
       },

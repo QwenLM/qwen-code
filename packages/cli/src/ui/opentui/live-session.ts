@@ -1006,17 +1006,17 @@ async function* runLivePromptEvents(
   // loop here so tools actually run under OpenTUI (drain -> schedule ->
   // submit results -> drain again).
   let nextPrompt: PartListUnion = options?.retry?.content ?? prompt;
-  // Provenance marks user-typed text: the composer submit and the follow-on
-  // turn built from the mid-turn queue both carry it. A slash command's
-  // generated `submit_prompt` payload does not, and ink never expands that
-  // one (processQuery returns it before its own isAtCommand check).
+  // Composer submissions (fresh or recalled) expand `@path` mentions, while a
+  // slash command's generated `submit_prompt` payload does not, matching ink's
+  // `processQuery` order.
   const typedText =
     typeof prompt === 'string' ? prompt : collectText(normalizeParts(prompt));
   if (
     !options?.toolCall &&
     !options?.retry &&
     !options?.modPrompt &&
-    options?.submittedPrompt !== undefined &&
+    (options?.submittedPrompt !== undefined ||
+      options?.workflowModeEligible === true) &&
     isAtCommand(typedText)
   ) {
     const expanded = await expandAtMentions(config, typedText, abort);

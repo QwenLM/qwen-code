@@ -230,7 +230,11 @@ describe('ChatContextHeader', () => {
   });
 
   it('keeps a lone panel action inline on phones', () => {
-    const view = mount({ compactActions: true, onOpenContextUsage: vi.fn() });
+    const view = mount({
+      compactActions: true,
+      environmentAvailable: false,
+      onOpenContextUsage: vi.fn(),
+    });
     expect(view.querySelector('[aria-label="More actions"]')).toBeNull();
     expect(view.querySelector('[aria-label="Context Usage"]')).not.toBeNull();
   });
@@ -259,6 +263,7 @@ describe('ChatContextHeader', () => {
     expect(Array.from(items, (item) => item.textContent)).toEqual([
       'Context Usage',
       'Toggle right panel',
+      'Toggle environment information',
     ]);
     await act(async () => items[1]!.click());
     expect(onToggleRightPanel).toHaveBeenCalledOnce();
@@ -385,6 +390,75 @@ describe('ChatContextHeader', () => {
     expect(entry!.textContent).toContain('3');
     act(() => entry!.click());
     expect(onOpenArtifacts).toHaveBeenCalledOnce();
+  });
+
+  it('announces an open artifacts panel in the compact menu', async () => {
+    const view = mount({
+      compactActions: true,
+      rightPanelOpen: true,
+      artifactsTabActive: true,
+      artifactCount: 0,
+      onOpenArtifacts: vi.fn(),
+    });
+    await act(async () => {
+      view
+        .querySelector('[aria-label="More actions"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+    });
+    expect(
+      document
+        .querySelector('[data-web-shell-artifacts-entry]')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+  });
+
+  it('returns focus to More before opening folded artifacts and restores their shortcut on resize', async () => {
+    let resize: (width: number) => void;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(
+          callback: (entries: { contentRect: { width: number } }[]) => void,
+        ) {
+          resize = (width) => callback([{ contentRect: { width } }]);
+        }
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    try {
+      const open = vi.fn(() => document.activeElement);
+      const view = mount({
+        compactActions: true,
+        artifactCount: 3,
+        onOpenArtifacts: open,
+      });
+      const more = view.querySelector<HTMLButtonElement>(
+        '[aria-label="More actions"]',
+      )!;
+      const entry = '[data-web-shell-artifacts-entry]';
+      act(() => resize(350));
+      expect(view.querySelector(entry)?.textContent).toBe('3');
+      act(() => resize(280));
+      expect(view.querySelector(entry)).toBeNull();
+      await act(async () => {
+        more.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      const item = document.querySelector<HTMLElement>(
+        `[role="menuitemcheckbox"]${entry}`,
+      )!;
+      expect(item.getAttribute('aria-checked')).toBe('false');
+      expect(item.textContent).toBe('Artifacts (3)');
+      await act(async () => item.click());
+      await vi.waitFor(() => expect(open).toHaveReturnedWith(more));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reflects the right panel open state on the artifacts entry', () => {

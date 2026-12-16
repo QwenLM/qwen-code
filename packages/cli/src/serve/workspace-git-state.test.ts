@@ -14,7 +14,7 @@ import {
   watchRepoBranch,
 } from '@qwen-code/qwen-code-core/utils/gitDirect.js';
 import type { WorkspaceEventPublisher } from './acp-session-bridge.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
 
 vi.mock('@qwen-code/qwen-code-core/utils/gitDiff.js', () => ({
@@ -25,7 +25,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/gitDirect.js', () => ({
   watchRepoBranch: vi.fn(),
 }));
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),
 }));
