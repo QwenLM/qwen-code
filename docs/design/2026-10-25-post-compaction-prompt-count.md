@@ -128,7 +128,7 @@ The window clamp has no design document of its own under `docs/design/`. This se
   - the padded room is unchanged where it reaches the floor;
   - the #13252 cap holds against the unpadded estimate;
   - an explicit ceiling below the floor is respected.
-- Unit tests in `llm-chat.test.ts` (`#15486`):
+- Unit tests in `llm-chat.post-compaction-count.test.ts`:
   - **Baseline:**
     - it leaves out the pending message and keeps the previous output;
     - it also leaves out a memory snapshot sent with the message;
@@ -148,7 +148,7 @@ The window clamp has no design document of its own under `docs/design/`. This se
     - without a covering count the padded cap stays, including a positive count below the walk;
     - a count-based estimate equal to the walk caps the floor: the check is inclusive;
     - a fresh session whose first grant the pad squeezed to about 500 tokens gets 4,000 on recovery once usage shows room, and a caller's ceiling of 2,000 still bounds it.
-- Existing tests updated: two expected original counts now leave out the pending message, and one expected record count includes it.
+- Existing tests in `llm-chat.test.ts` updated: two expected original counts now leave out the pending message, one expected record count includes it, and two expected counts after a reply with no usage add the message the send carried.
 - Mutation check: 14 hand-written mutants, each undoing one decision above (the record add-back, the adopted count, the gate input, the floor's scope on the first send and on recovery sends, either cold-path branch, the baseline itself), each make at least one of these tests fail. Five more for the round-one fixes do too: each record path adding the raw message, the auto record adding the pre-compaction effective count minus the baseline (which misses a snapshot compaction drops), and the recovery check written as `>` or as `> 0`. Three more for the recovery ceiling (back to the first grant, always the request's ceiling, always the escalation ceiling) each fail a test as well, and so do three for round two: the effective-count-only fallback subtracting the bare message, the same fallback without its zero clamp, and the send-path baseline keeping the pending content.
 - End-to-end runs against a mock provider and a real provider are reported on the PR.
 
