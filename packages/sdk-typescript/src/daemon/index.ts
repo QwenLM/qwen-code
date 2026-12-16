@@ -645,6 +645,7 @@ export type {
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
+  DaemonGitHubPullRequestTemplate,
   DaemonGitHubPullRequestResolution,
   DaemonWorkspaceRemovalActivity,
   DaemonWorkspaceRemovalResult,

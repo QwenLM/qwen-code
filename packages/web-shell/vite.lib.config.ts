@@ -481,6 +481,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/workspace-prs-s2-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/workspace-prs-s3-messages.ts',
+      './client/components/dialogs/workspace-prs-s3-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/autofixPr/watch-fleet-messages.ts',
       './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
     ],
