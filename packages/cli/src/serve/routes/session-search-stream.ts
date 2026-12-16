@@ -521,7 +521,10 @@ export function registerSessionSearchStreamRoutes(
                     });
                   },
                 },
-                readOptionsFor(runtime),
+                {
+                  ...readOptionsFor(runtime),
+                  liveRows: runtime.bridge.listWorkspaceSessions(cwd),
+                },
               ),
             );
             // Currency first: a generation that changed mid-scan must still

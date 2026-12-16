@@ -308,6 +308,25 @@ export class SessionCatalogStore {
     return this.getOrCreateEntry(query).snapshot;
   }
 
+  hasSubscribedDetachedWorkCandidates(workspaceCwd: string): boolean {
+    const liveSessions = this.liveSessionsByWorkspace.get(workspaceCwd);
+    for (const entry of this.entries.values()) {
+      if (
+        entry.query.workspaceCwd === workspaceCwd &&
+        entry.subscribers.size > 0 &&
+        entry.snapshot.page?.sessions.some(
+          (session) =>
+            (!session.workspaceCwd || session.workspaceCwd === workspaceCwd) &&
+            (session.detachedBackgroundWork !== undefined ||
+              !liveSessions?.has(session.sessionId)),
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private rememberBounded(
     map: Map<string, string>,
     key: string,
@@ -420,10 +439,12 @@ export class SessionCatalogStore {
    * neither an in-flight `stale` mark nor a retained `error` may demote a
    * fresher commit. Health and `updatedAt` only break ties within the same
    * commit sequence.
+   * Destructive actions set `workspaceOnly` to require an exact workspace.
    */
   peekSessionSummary(
     sessionId: string,
     preferredWorkspaceCwd?: string,
+    options?: { workspaceOnly?: boolean },
   ): DaemonSessionSummary | undefined {
     interface Ranked {
       summary: DaemonSessionSummary;
@@ -442,6 +463,8 @@ export class SessionCatalogStore {
           : candidate.updatedAt >= best.updatedAt));
     for (const entry of this.entries.values()) {
       const entryCwd = entry.query.workspaceCwd;
+      if (options?.workspaceOnly && entryCwd !== preferredWorkspaceCwd)
+        continue;
       const candidate = entry.snapshot.page?.sessions.find(
         (session) =>
           session.sessionId === sessionId &&

@@ -40,6 +40,7 @@ import {
   hashLiveSessions,
 } from './session-list-live-fingerprint.js';
 import { matchesIfNoneMatch } from './if-none-match.js';
+import { DETACHED_WORK_CACHE_TTL_MS } from './detached-work-liveness.js';
 import {
   getPersistedSessionListCacheVersions,
   getSessionListCacheClearEpoch,
@@ -483,6 +484,10 @@ export async function checkFastSessionListNotModified(
   );
   const record = fastEtagEntries.get(cacheKey);
   if (!record || !matchesIfNoneMatch(ifNoneMatch, record.etag)) {
+    return {};
+  }
+  // A detached process can exit without changing any watched catalog file.
+  if (Date.now() - record.recordedAt >= DETACHED_WORK_CACHE_TTL_MS) {
     return {};
   }
 

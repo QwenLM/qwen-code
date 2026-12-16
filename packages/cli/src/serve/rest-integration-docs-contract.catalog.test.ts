@@ -47,6 +47,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   activeWorkState: true,
   backgroundTurn: true,
   hasRunningBackgroundTasks: true,
+  detachedBackgroundWork: true,
   isWaitingForPermission: true,
   isWaitingForUserQuestion: true,
   pendingInteractionCount: true,

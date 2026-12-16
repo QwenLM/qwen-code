@@ -20,6 +20,10 @@ export const RU_PART3: Record<
   'daemon.usage.dailySessionsSub': 'активные сессии по дням',
   'delete.cannotCurrent':
     'Нельзя удалить текущую сессию, пока она выполняется.',
+  'delete.mayStillBeRunning':
+    'В этой сессии всё ещё могут выполняться фоновые задачи — статус неизвестен.',
+  'sidebar.detachedRunningDisabled':
+    'Фоновая задача этой сессии всё ещё выполняется отдельно. Дождитесь её завершения.',
   'delete.action': 'Удалить',
   'delete.deleted': 'Сессия удалена.',
   'delete.deletedCount': (v) =>

@@ -29,6 +29,7 @@ export function SelectableSessionRow({
       | 'hasActivePrompt'
       | 'activeWorkState'
       | 'hasRunningBackgroundTasks'
+      | 'detachedBackgroundWork'
     >,
   ) => void;
 }) {
@@ -38,6 +39,7 @@ export function SelectableSessionRow({
     hasActivePrompt,
     activeWorkState,
     hasRunningBackgroundTasks,
+    detachedBackgroundWork,
   } = session;
   useEffect(() => {
     onRefresh(identity, {
@@ -45,6 +47,7 @@ export function SelectableSessionRow({
       hasActivePrompt,
       activeWorkState,
       hasRunningBackgroundTasks,
+      detachedBackgroundWork,
     });
   }, [
     identity,
@@ -52,6 +55,7 @@ export function SelectableSessionRow({
     hasActivePrompt,
     activeWorkState,
     hasRunningBackgroundTasks,
+    detachedBackgroundWork,
     onRefresh,
   ]);
   // Matches getSessionLabel(session) with no untitled label: selection rows

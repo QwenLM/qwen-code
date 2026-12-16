@@ -1516,6 +1516,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.usage.dailySessionsTitle': 'الجلسات',
   'daemon.usage.dailySessionsSub': 'عدد الجلسات النشطة يوميًا',
   'delete.cannotCurrent': 'لا يمكن حذف الجلسة الحالية أثناء تشغيلها.',
+  'delete.mayStillBeRunning':
+    'قد لا تزال في هذه الجلسة مهام تعمل في الخلفية — الحالة غير معروفة.',
+  'sidebar.detachedRunningDisabled':
+    'لا يزال هناك عمل خلفي منفصل قيد التشغيل لهذه الجلسة. انتظر حتى ينتهي.',
   'delete.action': 'حذف',
   'delete.deleted': 'تم حذف الجلسة.',
   'delete.deletedCount': (v) =>
@@ -2862,6 +2866,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'help.shortcut.retry': 'إعادة محاولة الطلب الأخير',
   'retry.none': 'لا يوجد طلب فاشل لإعادة محاولته.',
   'background.running': 'تعمل مهام في الخلفية',
+  'background.detachedUnknown': 'قد لا تزال قيد التشغيل — الحالة غير معروفة',
   'background.processing': (v) => `جارٍ معالجة نتائج ${v?.['label'] ?? ''}`,
   'background.peerFrom': (v) => `من جلسة أخرى (${v?.['who'] ?? ''})`,
   'background.peerController': (v) => `وحدة تحكم (${v?.['who'] ?? ''})`,
@@ -4988,6 +4993,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'سيتوقف العمل الجاري في هذه المحادثات. يستعيد التراجع المحادثات لكنه لا يعيد تشغيل العمل.',
   'activity.confirmArchive': 'أرشفة',
   'activity.confirmStopArchive': 'إيقاف وأرشفة',
+  'activity.archiveSkippedDetached': (v) =>
+    `تم التخطي — لا يزال هناك عمل خلفي منفصل قيد التشغيل: ${v?.['names'] ?? ''}.`,
+  'activity.archiveAllGone':
+    'المحادثات المحددة لم تعد في القائمة؛ قد تكون مؤرشفة أو محذوفة في مكان آخر.',
   'activity.cancel': 'إلغاء',
   'activity.undo': 'تراجع',
   'activity.result': (v) =>

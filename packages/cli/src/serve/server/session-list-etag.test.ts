@@ -1017,7 +1017,7 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     ).toBeUndefined();
   });
 
-  it('expires memoized fast 304 entries after UNWATCHED_ETAG_MAX_AGE_MS only when no healthy watcher is active (R3-21)', async () => {
+  it('revalidates a fast 304 after the detached-probe window even with a healthy watcher', async () => {
     await writeTranscript(sessionA, 'unwatched ttl test');
     await new Promise((r) => setTimeout(r, 80));
 
@@ -1073,6 +1073,17 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
 
       // 3. Unwatched slot once >= 2,000 ms elapsed -> expires and falls back to lookup.
       nowSpy.mockReturnValue(baseNow + 2_500);
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag).expect(304);
+      expect(lookupSpy).toHaveBeenCalledTimes(1);
+
+      peekSpy.mockResolvedValue({
+        contentVersion: versions!.contentVersion,
+        sidecarVersion: versions!.sidecarVersion,
+        hasHealthyWatcher: true,
+        recordedAt: versions!.recordedAt,
+      });
+      nowSpy.mockReturnValue(baseNow + 50_000);
       lookupSpy.mockClear();
       await get(url).set('If-None-Match', etag).expect(304);
       expect(lookupSpy).toHaveBeenCalledTimes(1);

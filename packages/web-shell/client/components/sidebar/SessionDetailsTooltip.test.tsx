@@ -25,6 +25,7 @@ import {
   type AutofixPrContextValue,
 } from '../autofixPr/AutofixPrContext';
 import styles from '../SessionPrStateIcon.module.css';
+import { openDetails } from './session-details-tooltip-test-utils';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
 
 const openerState = vi.hoisted(() => ({ handle: false, callOnOpened: false }));
@@ -71,16 +72,6 @@ function deferred<T>(): {
     reject = rejectPromise;
   });
   return { promise, resolve, reject };
-}
-
-async function openDetails(container: HTMLElement) {
-  const trigger = container.querySelector('button');
-  if (!trigger) throw new Error('trigger was not rendered');
-  await act(async () => {
-    trigger.dispatchEvent(new Event('pointerover', { bubbles: true }));
-    vi.advanceTimersByTime(300);
-    await Promise.resolve();
-  });
 }
 
 afterEach(() => {

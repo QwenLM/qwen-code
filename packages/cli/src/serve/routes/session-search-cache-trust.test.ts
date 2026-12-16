@@ -36,6 +36,7 @@ import { registerSessionRoutes } from './session.js';
 function makeBridge(): AcpSessionBridge {
   return {
     listSessions: vi.fn(() => []),
+    listWorkspaceSessions: vi.fn(() => []),
     getSessionSummary: vi.fn((sessionId: string) => {
       throw new SessionNotFoundError(sessionId);
     }),

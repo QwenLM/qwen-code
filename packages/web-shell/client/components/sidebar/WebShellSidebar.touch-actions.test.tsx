@@ -396,6 +396,61 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(sheet?.textContent).toContain('Delete');
   });
 
+  it.each([
+    {
+      work: 'detached',
+      state: { detachedBackgroundWork: 'running' as const },
+      deleteReason:
+        'Detached background work is still running for this session. Wait for it to exit.',
+      archiveReason:
+        'Detached background work is still running for this session. Wait for it to exit.',
+    },
+    {
+      work: 'attached',
+      state: { hasRunningBackgroundTasks: true },
+      deleteReason:
+        'A session with background work cannot be deleted; deleting would stop it',
+      archiveReason:
+        'A running session cannot be archived; archiving would stop its work',
+    },
+  ])(
+    'explains blocked actions for $work background work',
+    async ({ state, deleteReason, archiveReason }) => {
+      setTouchMedia(true);
+      active.sessions = [{ ...sessionAlpha, ...state }];
+      active.data = active.sessions;
+      renderSidebar();
+      await flushSidebar();
+
+      const moreButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="More actions"]',
+      )!;
+      act(() => click(moreButton));
+      const sheet = portalRoot.querySelector(
+        '[data-web-shell-session-action-sheet]',
+      )!;
+      const button = (label: string) =>
+        Array.from(sheet.querySelectorAll('button')).find(
+          (element) =>
+            element.querySelector('span.block.truncate')?.textContent === label,
+        );
+      const deleteButton = button('Delete');
+      const archiveButton = button('Archive');
+      expect(deleteButton?.disabled).toBe(true);
+      expect(deleteButton?.title).toBe(deleteReason);
+      expect(
+        deleteButton?.querySelector('[data-web-shell-action-disabled-reason]')
+          ?.textContent,
+      ).toBe(deleteReason);
+      expect(archiveButton?.disabled).toBe(true);
+      expect(archiveButton?.title).toBe(archiveReason);
+      expect(
+        archiveButton?.querySelector('[data-web-shell-action-disabled-reason]')
+          ?.textContent,
+      ).toBe(archiveReason);
+    },
+  );
+
   it('uses the host action list for branching on touch', async () => {
     setTouchMedia(true);
     workspace.capabilities = {

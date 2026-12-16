@@ -58,6 +58,7 @@ const sessionCatalogController = {
   refreshWorkspace: vi.fn(),
   renamed: vi.fn(),
   toggleSessionPinned: vi.fn(),
+  peekSessionSummary: vi.fn(),
 };
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -735,32 +736,43 @@ describe('sidebar session selection', () => {
     expect(active.deleteSession).not.toHaveBeenCalled();
   });
 
-  it('tracks background work starting and finishing in a selected idle session', async () => {
-    // The toolbar reads the selection's own copy, so the refresh contract has
-    // to carry the background flag in both directions — a monitor grades idle
-    // and would otherwise be archived with its work still running.
-    await enterSelection();
-    act(() => click(selection('First session')));
-    expect(action('Archive').disabled).toBe(false);
-    const setBackground = async (running: boolean) => {
-      active.sessions = active.sessions.map((session) =>
-        session.sessionId === 'first'
-          ? {
-              ...session,
-              hasRunningBackgroundTasks: running,
-              activeWorkState: 'idle' as const,
-            }
-          : session,
-      );
-      active.data = active.sessions;
-      renderSidebar();
-      await flushSidebar();
-    };
-    await setBackground(true);
-    expect(action('Archive').disabled).toBe(true);
-    await setBackground(false);
-    expect(action('Archive').disabled).toBe(false);
-  });
+  it.each(['live', 'detached'])(
+    'tracks %s background work changes in a selected idle session',
+    async (kind) => {
+      // The toolbar reads the selection's own copy, so the refresh contract has
+      // to carry the background flag in both directions — a monitor grades idle
+      // and would otherwise be archived with its work still running.
+      await enterSelection();
+      act(() => click(selection('First session')));
+      expect(action('Archive').disabled).toBe(false);
+      const setBackground = async (running: boolean) => {
+        active.sessions = active.sessions.map((session) =>
+          session.sessionId === 'first'
+            ? {
+                ...session,
+                ...(kind === 'live'
+                  ? { hasRunningBackgroundTasks: running }
+                  : {
+                      detachedBackgroundWork: running
+                        ? ('running' as const)
+                        : ('unknown' as const),
+                    }),
+                activeWorkState: 'idle' as const,
+              }
+            : session,
+        );
+        active.data = active.sessions;
+        renderSidebar();
+        await flushSidebar();
+      };
+      await setBackground(true);
+      expect(action('Delete').disabled).toBe(true);
+      expect(action('Archive').disabled).toBe(true);
+      await setBackground(false);
+      expect(action('Delete').disabled).toBe(false);
+      expect(action('Archive').disabled).toBe(false);
+    },
+  );
 
   it('does not restore failed selections after changing session content during archiving', async () => {
     let rejectArchive!: (reason: Error) => void;
@@ -2121,6 +2133,50 @@ describe('WebShellSidebar current-session delete (issue #12619)', () => {
     expect(onSessionsDeleted).toHaveBeenCalledWith(['session-current'], {
       attachedSessionId: 'session-current',
     });
+  });
+
+  it('re-checks a stale main-list row against the catalog cache on confirm', async () => {
+    active.sessions = [
+      makeSession('session-current', { displayName: 'Current session' }),
+      makeSession('session-other', { displayName: 'Other session' }),
+    ];
+    active.data = active.sessions;
+    connection.sessionId = 'session-current';
+    const onSessionsDeleted = vi.fn();
+
+    const onError = vi.fn();
+    renderSidebar({ onSessionsDeleted, onError });
+    await flushSidebar();
+
+    const deleteButton = findSessionDeleteButton('Other session');
+    act(() => click(deleteButton));
+    await flushSidebar();
+    const confirm = confirmDeleteButton();
+    expect(confirm).toBeDefined();
+
+    // A later catalog refresh settled detached background work for this row
+    // while the main list still holds the stale copy. The cache read at
+    // confirm time must win over the stale pool hit (#17819).
+    sessionCatalogController.peekSessionSummary.mockReturnValue(
+      makeSession('session-other', {
+        displayName: 'Other session',
+        detachedBackgroundWork: 'running',
+      }),
+    );
+
+    await act(async () => {
+      confirm!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    expect(active.deleteSession).not.toHaveBeenCalled();
+    expect(onSessionsDeleted).not.toHaveBeenCalled();
+    // The refusal must surface through the error channel instead of closing
+    // the dialog silently, or the retry loop repeats invisibly (R1-7).
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe(
+      'Detached background work is still running for this session. Wait for it to exit.',
+    );
+    sessionCatalogController.peekSessionSummary.mockReset();
   });
 
   it('disables delete for the current session while it is running', async () => {

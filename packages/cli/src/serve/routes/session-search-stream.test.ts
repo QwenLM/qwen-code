@@ -76,7 +76,9 @@ function makeRuntime(
     sessionRuntimeBaseDir: `/base${cwd}`,
     primary: false,
     trusted: true,
-    bridge: {} as WorkspaceRuntime['bridge'],
+    bridge: {
+      listWorkspaceSessions: () => [],
+    } as unknown as WorkspaceRuntime['bridge'],
     ...overrides,
   } as WorkspaceRuntime;
 }
@@ -582,6 +584,41 @@ describe('POST /sessions/search/stream', () => {
     ).toBe(1);
     expect(frames.filter((f) => f.event === 'workspace_done')).toHaveLength(1);
     expect(searchWorkspaceSessionsForResponse).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the selected runtime live sessions to content search', async () => {
+    const entries = [makeEntry('/a'), makeEntry('/b')];
+    for (const entry of entries) {
+      const cwd = entry.workspaceCwd;
+      vi.spyOn(
+        entry.current!.runtime.bridge,
+        'listWorkspaceSessions',
+      ).mockReturnValue([
+        {
+          sessionId: `live-${cwd}`,
+          workspaceCwd: cwd,
+          createdAt: '2026-12-15T00:00:00.000Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+        },
+      ]);
+    }
+
+    const res = await request(makeApp(entries))
+      .post('/sessions/search/stream')
+      .send({ q: 'needle' });
+
+    expect(res.status).toBe(200);
+    for (const { workspaceCwd } of entries) {
+      expect(searchWorkspaceSessionsForResponse).toHaveBeenCalledWith(
+        workspaceCwd,
+        'needle',
+        expect.anything(),
+        expect.objectContaining({
+          liveRows: [expect.objectContaining({ workspaceCwd })],
+        }),
+      );
+    }
   });
 
   it('validates and forwards sourceType to Phase A metadata listing', async () => {

@@ -309,6 +309,29 @@ describe('session catalog hooks', () => {
     expect(result).toBeUndefined();
   });
 
+  it('only peeks at sessions in the requested workspace', async () => {
+    const client = mocks.workspace.client as DaemonClient;
+    const session = { sessionId: 'shared', workspaceCwd: '/ws-b' };
+    legacy.mockResolvedValue({ sessions: [session] });
+    await getSessionCatalogStore(client).loadOnce({
+      routeKind: 'legacy',
+      workspaceCwd: '/ws-b',
+      options: { pageSize: 25, archiveState: 'active' },
+    });
+
+    let controller!: ReturnType<typeof useSessionCatalogController>;
+    function Probe() {
+      controller = useSessionCatalogController(client);
+      return null;
+    }
+
+    act(() => root.render(<Probe />));
+    expect(controller.peekSessionSummary('shared', '/ws-a')).toBeUndefined();
+    expect(controller.peekSessionSummary('shared', '/ws-b')).toMatchObject(
+      session,
+    );
+  });
+
   it('routes turn completions by live-state ownership', () => {
     const client = mocks.workspace.client as DaemonClient;
     const store = getSessionCatalogStore(client);
