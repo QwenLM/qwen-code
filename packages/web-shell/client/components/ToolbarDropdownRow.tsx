@@ -184,6 +184,7 @@ export function ToolbarDropdownRow({
             <span
               className={styles.dropdownItemEffort}
               data-web-shell-model-row-effort=""
+              aria-hidden="true"
             >
               {reasoningLabel}
             </span>

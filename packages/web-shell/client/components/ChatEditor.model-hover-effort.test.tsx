@@ -625,6 +625,11 @@ describe('ChatEditor model hover card and mobile slider', () => {
       )?.textContent,
     ).toBe('Medium');
     expect(
+      row('non-active-effort')
+        .querySelector('[data-web-shell-model-row-effort]')
+        ?.getAttribute('aria-hidden'),
+    ).toBe('true');
+    expect(
       row('toggle-only-model').querySelector(
         '[data-web-shell-model-row-effort]',
       )?.textContent,
