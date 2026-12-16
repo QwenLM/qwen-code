@@ -245,6 +245,7 @@ import {
   setToolCallPreparations,
 } from './tool-call-preparation.js';
 import { InvalidStreamError } from './invalid-stream-error.js';
+import { TaskNotificationPartFilter } from './task-notification-leak-filter.js';
 import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
   markApiHistoryPrompt,
@@ -7407,6 +7408,7 @@ export class LlmChat {
     // complete below rather than retried.
     let closedFinishReason: string | undefined;
     const protocolTagDetector = new LeadingProtocolTagLeakDetector();
+    const taskNotificationFilter = new TaskNotificationPartFilter();
     let pendingProtocolParts: Part[] = [];
     const takePendingProtocolParts = (): Part[] => {
       const parts = pendingProtocolParts;
@@ -7475,6 +7477,7 @@ export class LlmChat {
         // blind to a close on exactly that path.
         this.lastObservedClosedFinishReason ??= closedFinishReason;
 
+        let taskNotificationSuppressedChunk = false;
         if (isValidResponse(chunk)) {
           const candidate = chunk.candidates?.[0];
           let content = candidate?.content;
@@ -7536,6 +7539,13 @@ export class LlmChat {
                 content.parts.push(...takePendingProtocolParts());
               }
             }
+            taskNotificationSuppressedChunk =
+              taskNotificationFilter.applyToContentParts(
+                chunk,
+                content,
+                candidate,
+                preparations.length,
+              );
             content.parts = normalizeModelToolCallIds(
               content.parts,
               usedToolCallIds,
@@ -7550,6 +7560,10 @@ export class LlmChat {
 
             // Collect all parts for recording
             allModelParts.push(...content.parts);
+          } else if (candidate?.finishReason) {
+            allModelParts.push(
+              ...taskNotificationFilter.flushFinishOnlyCandidate(candidate),
+            );
           }
         }
 
@@ -7663,10 +7677,11 @@ export class LlmChat {
         }
 
         if (
-          !chunk.candidates?.length ||
-          preparations.length > 0 ||
-          !protocolTextWasSuppressed ||
-          !protocolTagDetector.blockingOutput
+          !taskNotificationSuppressedChunk &&
+          (!chunk.candidates?.length ||
+            preparations.length > 0 ||
+            !protocolTextWasSuppressed ||
+            !protocolTagDetector.blockingOutput)
         ) {
           yield chunk;
         }
@@ -7729,19 +7744,25 @@ export class LlmChat {
         pendingProtocolParts = [];
       } else {
         const parts = normalizeModelToolCallIds(
-          takePendingProtocolParts(),
+          taskNotificationFilter.filterParts(takePendingProtocolParts(), true)
+            .parts,
           usedToolCallIds,
           rawToolCallIdsInCurrentTurn,
           reservedToolCallIds,
         );
-        const chunk = {
-          candidates: [{ content: { role: 'model', parts } }],
-        } as GenerateContentResponse;
-        syncFunctionCallsField(chunk, parts);
-        hasToolCall ||= parts.some((part) => part.functionCall);
-        allModelParts.push(...parts);
-        pendingProtocolChunk = chunk;
+        if (parts.length > 0) {
+          const chunk = {
+            candidates: [{ content: { role: 'model', parts } }],
+          } as GenerateContentResponse;
+          syncFunctionCallsField(chunk, parts);
+          hasToolCall ||= parts.some((part) => part.functionCall);
+          allModelParts.push(...parts);
+          pendingProtocolChunk = chunk;
+        }
       }
+    } else if (streamError === null) {
+      pendingProtocolChunk =
+        taskNotificationFilter.flushTrailingChunk(allModelParts);
     }
 
     const consolidatedHistoryParts =
@@ -8011,11 +8032,15 @@ export class LlmChat {
       }
     }
 
-    if (streamError === null && protocolTagDetector.leaked && !hasToolCall) {
-      throw new InvalidStreamError(
-        'Model response started with leaked protocol tags.',
-        'PROTOCOL_TAG_LEAK',
-      );
+    const leakError = taskNotificationFilter.getLeakError(
+      protocolTagDetector.leaked,
+      Boolean(
+        hasAnyContent ||
+          getPlainTextFromParts(transportContinuationPrefix).trim(),
+      ),
+    );
+    if (streamError === null && !hasToolCall && leakError) {
+      throw new InvalidStreamError(leakError, 'PROTOCOL_TAG_LEAK');
     }
 
     // Stream validation logic: A stream is considered successful if:
