@@ -41,6 +41,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markd
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_ZH } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
@@ -2655,6 +2656,17 @@ export const ZH: Messages = {
       : '本地文件需要重新连接。打开「本地文件」即可重新授权。',
   ...FILES_MESSAGES_ZH,
   ...ACTIVITY_MESSAGES_ZH,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
+        'runningCommands.history.failed': (v) => `失败 ${v?.count}`,
+        'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
+        'runningCommands.history.unknown': (v) => `未知 ${v?.count}`,
+        'runningCommands.history.first': '定位首个失败的命令',
+        'runningCommands.history.poll': (v) =>
+          `等待 ${v?.waits} 次 · 检查 ${v?.checks} 次`,
+      } satisfies Messages)),
   'rightPanel.add': '添加页签',
   'attachment.showPreview': '预览',
   'attachment.showSource': '源码',
@@ -3493,6 +3505,20 @@ export const ZH: Messages = {
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'recap.unavailable': '暂无可用摘要。',
+        'recap.goal': '目标（请求摘录）',
+        'recap.done': '已完成',
+        'recap.blocked': '阻塞',
+        'recap.next': '下一步',
+        'recap.request': '定位请求',
+        'recap.answer': '定位回复',
+        'recap.draft': '将下一步填入草稿',
+        'recap.sourceMissing': '来源已不可用，请重新运行 /recap。',
+        'recap.draftBlocked': '草稿未改动。请核对来源，并使用空白消息输入框。',
+      }),
   'rewind.action': '回退',
   'rewind.confirm': '确认回退',
   'rewind.empty': '当前会话没有可回退的快照。',
@@ -5630,6 +5656,7 @@ export const ZH: Messages = {
   ...OVERVIEW_MESSAGES_ZH,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S1_MESSAGES_ZH,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,

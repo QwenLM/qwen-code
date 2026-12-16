@@ -26,6 +26,7 @@ import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
@@ -3586,6 +3587,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
+  'recap.unavailable': '暫無可用摘要。',
+  'recap.goal': '目標（請求摘錄）',
+  'recap.done': '已完成',
+  'recap.blocked': '阻礙',
+  'recap.next': '下一步',
+  'recap.request': '定位請求',
+  'recap.answer': '定位回覆',
+  'recap.draft': '將下一步填入草稿',
+  'recap.sourceMissing': '來源已無法使用，請重新執行 /recap。',
+  'recap.draftBlocked': '草稿未變更。請核對來源，並使用空白訊息輸入框。',
   'rewind.action': '回退',
   'rewind.confirm': '確認回退',
   'rewind.empty': '當前會話沒有可回退的快照。',
@@ -7430,6 +7441,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...OAUTH_SESSION_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
@@ -7437,4 +7449,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+  'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
+  'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
+  'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
+  'runningCommands.history.unknown': (v) => `未知 ${v?.count}`,
+  'runningCommands.history.first': '前往第一個失敗的指令',
+  'runningCommands.history.poll': (v) =>
+    `等待 ${v?.waits} 次 · 檢查 ${v?.checks} 次`,
 };
