@@ -10,6 +10,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CallableTool,
+  Content,
   GenerateContentParameters,
   GenerateContentResponse,
 } from '@google/genai';
@@ -20,6 +21,8 @@ import type { SendMessageOptions } from './client.js';
 import { LlmChat } from './llm-chat.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
+import { ToolSearchTool } from '../tools/tool-search.js';
+import { ToolCallTool } from '../tools/tool-call.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 
 // MCP tools can reach a session's registry without anyone refreshing the chat
@@ -28,12 +31,14 @@ import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 describe('LlmClient catches up on MCP tool changes', () => {
   let tempDir: string;
   let requestTools: string[][];
+  let requestTexts: string[][];
 
   beforeEach(() => {
     tempDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-tools-sync-')),
     );
     requestTools = [];
+    requestTexts = [];
   });
 
   afterEach(() => {
@@ -42,7 +47,7 @@ describe('LlmClient catches up on MCP tool changes', () => {
   });
 
   /** A real registry and chat behind a client whose model just says "ok". */
-  async function setup() {
+  async function setup({ bridge = false } = {}) {
     const config = new Config({
       sessionId: 'session-mcp-sync',
       cwd: tempDir,
@@ -62,8 +67,17 @@ describe('LlmClient catches up on MCP tool changes', () => {
     });
     const registry = new ToolRegistry(config);
     vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    if (bridge) {
+      registry.registerTool(new ToolSearchTool(config));
+      registry.registerTool(new ToolCallTool(registry));
+    }
     vi.spyOn(config, 'getContentGenerator').mockReturnValue({
       generateContentStream: vi.fn(async (req: GenerateContentParameters) => {
+        requestTexts.push(
+          (req.contents as Content[]).flatMap((content) =>
+            (content.parts ?? []).map((part) => part.text ?? ''),
+          ),
+        );
         requestTools.push(
           (req.config?.tools ?? []).flatMap((tool) =>
             'functionDeclarations' in tool
@@ -106,7 +120,7 @@ describe('LlmClient catches up on MCP tool changes', () => {
         // Drain the turn.
       }
     };
-    return { registry, setTools, run };
+    return { client, registry, setTools, run };
   }
 
   const ping = new DiscoveredMCPTool(
@@ -137,6 +151,69 @@ describe('LlmClient catches up on MCP tool changes', () => {
     await run();
     expect(setTools).toHaveBeenCalledTimes(2);
     expect(requestTools.at(-1)).not.toContain(ping.name);
+  });
+
+  it('refreshes added and removed tools on retry', async () => {
+    const { client, registry, setTools, run } = await setup();
+    await client.addHistory({ role: 'user', parts: [{ text: 'hello' }] });
+    registry.registerTool(ping);
+    await run(SendMessageType.Retry);
+    expect(setTools).toHaveBeenCalledTimes(1);
+    expect(requestTools.at(-1)).toContain(ping.name);
+
+    registry.removeMcpToolsByServer('late');
+    await run(SendMessageType.Retry);
+    expect(setTools).toHaveBeenCalledTimes(2);
+    expect(requestTools.at(-1)).not.toContain(ping.name);
+  });
+
+  it.each([SendMessageType.UserQuery, SendMessageType.Cron])(
+    'refreshes declarations on %s even with a pending tool call',
+    async (type) => {
+      const { client, registry, setTools, run } = await setup();
+      await client.addHistory({
+        role: 'model',
+        parts: [
+          { functionCall: { id: 'call-1', name: 'read_file', args: {} } },
+        ],
+      });
+      registry.registerTool(ping);
+
+      await run(type);
+      expect(setTools).toHaveBeenCalledTimes(1);
+      expect(requestTools.at(-1)).toContain(ping.name);
+    },
+  );
+
+  it('announces a deferred MCP tool on the catch-up turn without declaring it', async () => {
+    const { registry, run } = await setup({ bridge: true });
+    registry.registerTool(ping);
+
+    await run();
+    expect(requestTools.at(-1)).not.toContain(ping.name);
+    expect(
+      requestTexts
+        .at(-1)
+        ?.some(
+          (text) =>
+            text.includes('became available') && text.includes(ping.name),
+        ),
+    ).toBe(true);
+  });
+
+  it('sends with the previous tools after a failed refresh and retries next turn', async () => {
+    const { registry, setTools, run } = await setup();
+    registry.registerTool(ping);
+    setTools.mockRejectedValueOnce(new Error('refresh failed'));
+
+    await run();
+    expect(setTools).toHaveBeenCalledTimes(1);
+    expect(requestTools).toHaveLength(1);
+    expect(requestTools[0]).not.toContain(ping.name);
+
+    await run();
+    expect(setTools).toHaveBeenCalledTimes(2);
+    expect(requestTools[1]).toContain(ping.name);
   });
 
   it('leaves side queries alone and catches up on a cron turn', async () => {

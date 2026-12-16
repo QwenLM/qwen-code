@@ -827,7 +827,7 @@ export class LlmClient {
   private pendingRemovedMcpToolNames = new Set<string>();
   // The registry's MCP tool version the chat's tools and reminders reflect.
   // Callers that add or remove MCP tools after startup do not all refresh the
-  // chat (#17832), so each turn compares this against the registry instead.
+  // chat (#17832), so foreground user, cron and retry turns check it here.
   private syncedMcpToolsVersion: number | undefined;
   private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
@@ -5240,23 +5240,20 @@ export class LlmClient {
           );
       }
 
+      const isUserOrCron =
+        messageType === SendMessageType.UserQuery ||
+        messageType === SendMessageType.Cron;
+      // Refresh declarations before draining reminders. Even a retry or a
+      // turn with a pending tool call can update the schema: setTools queues
+      // reminders without inserting anything between a call and its response.
       if (
-        !hasPendingToolCall &&
-        (messageType === SendMessageType.UserQuery ||
-          messageType === SendMessageType.Cron)
+        !options?.isConcurrentSideQuery &&
+        (isUserOrCron || messageType === SendMessageType.Retry)
       ) {
-        // MCP tools may have reached the registry since the last refresh from
-        // a path that does not refresh the chat itself (a runtime add, a pool
-        // replay, a disconnect). Catch up before the reminders are drained so
-        // this turn's request already declares and announces them. A side
-        // query runs beside an active turn, so it leaves the chat's tools to
-        // the next foreground turn. The optional calls are for partial Config
-        // and registry stubs in tests.
         const mcpToolsVersion = this.config
           .getToolRegistry?.()
           ?.getMcpToolsVersion?.();
         if (
-          !options?.isConcurrentSideQuery &&
           mcpToolsVersion !== undefined &&
           mcpToolsVersion !== this.syncedMcpToolsVersion
         ) {
@@ -5266,6 +5263,9 @@ export class LlmClient {
             debugLogger.warn('setTools before the turn failed', error);
           }
         }
+      }
+
+      if (isUserOrCron && !hasPendingToolCall) {
         try {
           this.drainPendingMcpServerInstructionsReminder();
         } catch (error) {
