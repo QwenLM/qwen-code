@@ -667,9 +667,7 @@ export function resolveCliGenerationConfig(
         }
       : {}),
     sources: resolved.sources,
-    ...(Object.keys(baseUrlOverrideLayers).length > 0
-      ? { baseUrlOverrideLayers }
-      : {}),
+    baseUrlOverrideLayers,
     warnings: [
       ...resolved.warnings,
       ...(invalidReasoningEffortWarning ? [invalidReasoningEffortWarning] : []),

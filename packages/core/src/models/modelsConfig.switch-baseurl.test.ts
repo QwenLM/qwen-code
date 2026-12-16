@@ -131,6 +131,26 @@ describe('ModelsConfig.switchModel baseUrl overrides', () => {
     expect(models.getGenerationConfig().baseUrl).toBe(gateway);
   });
 
+  it('drops removed ambient overrides instead of keeping a stale value', async () => {
+    const models = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      modelProvidersConfig: {
+        openai: [{ id: 'alpha' }, { id: 'beta' }],
+      },
+      generationConfig: { model: 'alpha', baseUrl: gateway },
+      generationConfigSources: {
+        model: { kind: 'settings', detail: 'model.name' },
+        baseUrl: { kind: 'settings', settingsPath: 'security.auth.baseUrl' },
+      },
+      baseUrlOverrideLayers: {
+        settings: { selectedType: 'openai', baseUrl: gateway },
+      },
+    });
+    models.updateBaseUrlOverrideLayers({});
+    await models.switchModel(AuthType.USE_OPENAI, 'beta');
+    expect(models.getGenerationConfig().baseUrl).not.toBe(gateway);
+  });
+
   it('restores CLI and settings layers after an explicit provider baseUrl', async () => {
     const cliBaseUrl = 'https://cli.example/v1';
     const layers: ModelBaseUrlOverrideLayers = {

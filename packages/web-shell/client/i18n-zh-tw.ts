@@ -6496,7 +6496,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.advisorModel': '顧問模型',
   'settings.label.serve.newSessionModel': '新主工作階段模型',
   'settings.description.serve.newSessionModel':
-    '僅用於未指定模型的新工作階段，不影響已有工作階段。',
+    '僅用於未指定模型的新 Web Shell 主工作階段，不影響已有工作階段。',
   'settings.label.serve.subSessionModel': '子工作階段模型',
   'settings.description.serve.subSessionModel':
     '可固定管道或繼承父工作階段已生效的模型。明確指定的模型優先。',

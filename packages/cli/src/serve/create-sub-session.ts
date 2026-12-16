@@ -78,6 +78,7 @@ import {
   DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import {
+  readsInheritedSubSessionPolicy,
   resolveConfirmedModelChannel,
   resolveSessionModelPolicy,
 } from './session-model-policy.js';
@@ -2129,6 +2130,19 @@ export function createSubSessionLauncher(
             };
           };
           assertCurrent();
+        }
+        if (
+          remote &&
+          !remote.resolveParentModelChannel &&
+          !isScheduledTaskRunSource(info) &&
+          !info.model?.trim() &&
+          !opts.modelPolicyEnv &&
+          readsInheritedSubSessionPolicy(boundWorkspace)
+        ) {
+          throw new SubSessionLaunchRefusal(
+            'model_policy_rejected',
+            'Cannot confirm the parent model. Specify a model explicitly.',
+          );
         }
         let startupConfig;
         if (

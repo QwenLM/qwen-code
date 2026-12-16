@@ -788,7 +788,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.advisorModel': 'Модель Advisor',
   'settings.label.serve.newSessionModel': 'Модель нового сеанса',
   'settings.description.serve.newSessionModel':
-    'Для новых сеансов без явно выбранной модели. Текущие сеансы не изменятся.',
+    'Для новых сеансов Web Shell без явно выбранной модели. Текущие сеансы не изменятся.',
   'settings.label.serve.subSessionModel': 'Модель дочернего сеанса',
   'settings.description.serve.subSessionModel':
     'Фиксированный канал или действующая модель родителя. Явный выбор имеет приоритет.',
@@ -1297,7 +1297,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.advisorModel': 'نموذج المستشار',
   'settings.label.serve.newSessionModel': 'نموذج الجلسة الجديدة',
   'settings.description.serve.newSessionModel':
-    'للجلسات الجديدة دون اختيار صريح. لا تتغير الجلسات الحالية.',
+    'لجلسات Web Shell الجديدة دون اختيار صريح. لا تتغير الجلسات الحالية.',
   'settings.label.serve.subSessionModel': 'نموذج الجلسة الفرعية',
   'settings.description.serve.subSessionModel':
     'اختر قناة ثابتة أو نموذج الجلسة الأم الفعلي. للاختيار الصريح الأولوية.',

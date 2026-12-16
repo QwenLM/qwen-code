@@ -122,9 +122,12 @@ function preservedSwitchBaseUrl(
   previousAuthType: AuthType | undefined,
   authType: AuthType,
   hasRegistryBaseUrl: boolean,
-  override?: { value: string; source: ConfigSource },
+  override: { value: string; source: ConfigSource } | undefined,
+  ambientLayersTracked: boolean,
 ): { value: string; source: ConfigSource } | undefined {
   if (hasRegistryBaseUrl) return undefined;
+  if (ambientLayersTracked)
+    return override?.value.trim() ? override : undefined;
   const previous =
     value?.trim() &&
     source &&
@@ -872,6 +875,7 @@ export class ModelsConfig {
           authType,
           process.env,
         ),
+        this.baseUrlOverrideLayers !== undefined,
       );
 
       // Apply model defaults

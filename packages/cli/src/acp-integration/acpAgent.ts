@@ -16424,6 +16424,10 @@ class QwenAgent implements Agent {
         }
         const reloadRevision = ++this.modelProviderReloadRevision;
         const merged = this.settings.merged;
+        const reloadedBaseUrlOverrideLayers = buildModelBaseUrlOverrideLayers(
+          merged,
+          this.argv.openaiBaseUrl,
+        );
         if (params['subscriptionSignedOut'] === true) {
           let configsRefreshed = 0;
           let configsFailed = 0;
@@ -16522,6 +16526,7 @@ class QwenAgent implements Agent {
               merged.modelProviders,
               providerProtocol,
             );
+            config.setBaseUrlOverrideLayers(reloadedBaseUrlOverrideLayers);
             if (config !== this.config) updateSubscriptionCatalog(config);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
@@ -16561,6 +16566,9 @@ class QwenAgent implements Agent {
         for (const [id, session] of this.sessions) {
           try {
             await session.reloadModelProvidersFromDisk();
+            session
+              .getConfig()
+              .setBaseUrlOverrideLayers(reloadedBaseUrlOverrideLayers);
             updateSubscriptionCatalog(session.getConfig());
             configsRefreshed += 1;
           } catch {
@@ -16622,8 +16630,11 @@ class QwenAgent implements Agent {
           (merged as { experimental?: { sessionWorkflow?: unknown } })
             .experimental?.sessionWorkflow === true;
         const reloadedSessionWorkflow = readSessionWorkflow(newMerged);
-        const reloadedBaseUrlOverrideLayers =
-          buildModelBaseUrlOverrideLayers(newMerged);
+        const reloadedBaseUrlOverrideLayers = buildModelBaseUrlOverrideLayers(
+          newMerged,
+          this.argv.openaiBaseUrl,
+        );
+        this.config.setBaseUrlOverrideLayers(reloadedBaseUrlOverrideLayers);
         // Apply the reloaded gate to live sessions unconditionally. A
         // merged↔merged diff against `oldMerged` is unreliable here:
         // `this.settings` is a replaceable "latest loaded" cache that many
@@ -16759,6 +16770,7 @@ class QwenAgent implements Agent {
               try {
                 await applyHotReloadModelSwitch(config, reloadSwitch);
                 session.reloadReasoningSelection();
+                session.notifyModelUpdated();
               } catch (err) {
                 debugLogger.warn(
                   `reload: switchModel failed for session ${id}: ${err}`,

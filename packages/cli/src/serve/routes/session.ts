@@ -3133,6 +3133,7 @@ export function registerSessionRoutes(
         !startupConfig &&
         !explicitModelServiceId &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
+        (!source.sourceType || source.sourceType === 'default') &&
         runtime.trusted &&
         !runtime.routeFileSystemFactory.sshWorkspace &&
         modelPolicyEnv

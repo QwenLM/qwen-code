@@ -237,6 +237,20 @@ export function validPolicyWrite(
   }
 }
 
+export function readsInheritedSubSessionPolicy(cwd: string): boolean {
+  try {
+    return (
+      readSettingsSnapshot(cwd, {
+        environment: {},
+        workspaceTrusted: true,
+        tolerateUnsupportedVersion: true,
+      }).workspace.settings.serve?.subSessionModel === 'inherit'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveSessionModelPolicy(
   cwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
@@ -257,11 +271,23 @@ export async function resolveSessionModelPolicy(
   let value = parent ? serve?.subSessionModel : serve?.newSessionModel;
   if (value === undefined || value === 'default') return undefined;
   if (parent && value === 'inherit') {
-    value = await parent();
-    if (!value)
+    const parentChannel = await parent();
+    if (!parentChannel)
       throw new Error(
         'Cannot confirm the parent model. Specify a model explicitly.',
       );
+    try {
+      loaded = readSettingsSnapshot(cwd, {
+        environment,
+        workspaceTrusted: true,
+        tolerateUnsupportedVersion: true,
+      });
+    } catch {
+      return undefined;
+    }
+    const freshValue = loaded.workspace.settings.serve?.subSessionModel;
+    if (freshValue === undefined || freshValue === 'default') return undefined;
+    value = freshValue === 'inherit' ? parentChannel : freshValue;
   }
   try {
     const matches = catalog(loaded, environment).filter(
