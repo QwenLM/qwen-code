@@ -1496,11 +1496,13 @@ Chart/Data 控件、无数据提示和错误提示默认跟随 WebShell 语言�
 | `/fork`          | 本地实现 + ACP 透传 | 启动共享当前上下文的后台智能体。                                                                                        |
 | `/insight`       | ACP 透传            | 查看 insight 相关信息。                                                                                                 |
 
-## 当前会话内容搜索
+## 当前会话内容搜索与目录
 
-`conversationSearchThreshold` 控制搜索入口的消息数阈值，默认 `10`。
-当前会话的用户和助手消息数严格超过阈值时显示入口（默认第 11 条起），
-搜索图标位于左侧会话时间轴下方，采用适配窄栏的小尺寸；时间轴刻度隐藏时同步隐藏搜索入口。
+`conversationSearchThreshold` 控制纯搜索入口的消息数阈值，默认 `10`。
+当 daemon 支持会话轮次索引且当前会话至少包含 4 轮时，入口合并为统一的「搜索与目录」按钮：
+桌面宽屏下位于左侧会话时间轴下方并与刻度对齐，窄屏下放入标准聊天顶栏（无顶栏插槽的宿主在左上角提供单一入口）；
+点开后空态直接展示按本地日期分组、每页 25 轮的会话目录，输入关键词即时切换为消息搜索，清空后返回目录。
+不支持轮次索引或不足 4 轮的会话在用户和助手消息数严格超过 `conversationSearchThreshold` 时（默认第 11 条起）显示搜索入口，并在时间轴隐藏时同步隐藏。
 `WebShell` 和 `WebShellWithProviders` 均支持此 prop，例如
 `<WebShellWithProviders conversationSearchThreshold={20} {...connectionProps} />`。
 
