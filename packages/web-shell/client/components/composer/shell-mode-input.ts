@@ -104,7 +104,7 @@ export function resolveShellPaste({
   return { text: stripLeadingShellBang(normalized), enter: true };
 }
 
-export function shouldResetShellModeOnIdentityChange(
+export function resetShellModeForIdentity(
   previous: {
     sessionId?: string;
     workspaceCwd?: string;
@@ -161,4 +161,39 @@ export function resolveShellComposition({
     return { consume: true, enter: false, replacement: before };
   }
   return { consume: false, enter: false };
+}
+export function removeLastMobileShellDraftItem({
+  pendingBatches,
+  tags,
+  removeTag,
+  files,
+  removeFile,
+  images,
+  removeImage,
+}: {
+  pendingBatches: number;
+  tags: ReadonlyArray<{ id: string; removable?: boolean }>;
+  removeTag: (id: string) => void;
+  files: ReadonlyArray<unknown>;
+  removeFile: (index: number) => void;
+  images: ReadonlyArray<unknown>;
+  removeImage: (index: number) => void;
+}): boolean {
+  if (pendingBatches > 0) return true;
+  for (let i = tags.length - 1; i >= 0; i -= 1) {
+    const tag = tags[i];
+    if (tag?.removable !== false) {
+      removeTag(tag!.id);
+      return true;
+    }
+  }
+  if (files.length > 0) {
+    removeFile(files.length - 1);
+    return true;
+  }
+  if (images.length > 0) {
+    removeImage(images.length - 1);
+    return true;
+  }
+  return false;
 }

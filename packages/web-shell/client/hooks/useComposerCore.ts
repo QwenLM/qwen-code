@@ -185,7 +185,7 @@ import {
 } from '../utils/largePaste';
 import { ensureTooltipStyles } from './composer-tooltip-styles';
 import { useComposerShellModeInput } from './useComposerShellModeInput';
-import { shouldResetShellModeOnIdentityChange } from '../components/composer/shell-mode-input';
+import * as shellModeInput from '../components/composer/shell-mode-input';
 
 const EMPTY_ATTACHMENTS: ComposerDraftAttachments = { images: [], files: [] };
 // Acceptance callbacks can outlive the composer instance that submitted them.
@@ -2139,7 +2139,6 @@ export function useComposerCore(
     setShellMode(true);
     viewRef.current?.focus();
   }, [setShellMode]);
-  const removeLastMobileDraftItemRef = useRef<() => boolean>(() => false);
   const shellInput = useComposerShellModeInput({
     viewRef,
     mobileTextRef,
@@ -2154,7 +2153,16 @@ export function useComposerCore(
     setShellMode,
     setMobileText,
     enterShellModeFromBang,
-    removeLastMobileDraftItem: () => removeLastMobileDraftItemRef.current(),
+    removeLastMobileDraftItem: () =>
+      shellModeInput.removeLastMobileShellDraftItem({
+        pendingBatches: imageIngestionLaneRef.current.pendingBatches,
+        tags: composerTagsRef.current,
+        removeTag: removeTopTag,
+        files: pastedFilesRef.current,
+        removeFile,
+        images: pastedImagesRef.current,
+        removeImage,
+      }),
   });
   const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -4575,12 +4583,11 @@ export function useComposerCore(
               break;
             }
           }
-          if (removableIndex < 0) {
+          if (removableIndex < 0)
             return (
               removeLastAttachment(view) ||
               shellInput.handleEditorBackspace(view)
             );
-          }
           setComposerTags((current) =>
             current.filter((_, index) => index !== removableIndex),
           );
@@ -5279,7 +5286,7 @@ export function useComposerCore(
     if (!sessionChanged && !workspaceChanged) return;
     if (
       shellModeRef.current &&
-      shouldResetShellModeOnIdentityChange(previousDraftIdentity, {
+      shellModeInput.resetShellModeForIdentity(previousDraftIdentity, {
         sessionId,
         workspaceCwd: storageScopeKey,
         assignment: draftSessionAssignmentRef.current,
@@ -7009,25 +7016,6 @@ export function useComposerCore(
     },
     [syncDraftAttachments],
   );
-
-  removeLastMobileDraftItemRef.current = () => {
-    if (imageIngestionLaneRef.current.pendingBatches > 0) return true;
-    for (let i = composerTagsRef.current.length - 1; i >= 0; i -= 1) {
-      if (composerTagsRef.current[i]?.removable !== false) {
-        setComposerTags((current) => current.filter((_, index) => index !== i));
-        return true;
-      }
-    }
-    if (pastedFilesRef.current.length > 0) {
-      removeFile(pastedFilesRef.current.length - 1);
-      return true;
-    }
-    if (pastedImagesRef.current.length > 0) {
-      removeImage(pastedImagesRef.current.length - 1);
-      return true;
-    }
-    return false;
-  };
 
   /**
    * Moves a folded paste into the editor: the card disappears and the text
