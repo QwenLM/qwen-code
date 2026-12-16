@@ -7,10 +7,10 @@ Status: in progress, tracked in #19476. Done: the boundary check
 the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
 `runtime/` (#19537); the settings layer's references to the terminal UI cut
-(#19774). In progress: block L, moving leaf modules in batches, and block T,
-whose package (#19822) holds thirty modules of the settings layer, moved
-leaves first, with the layer's defaults and file bytes pinned by tests
-(#19932). The rest is proposed.
+(#19774); block T, which moved the whole settings layer into its own package
+(#19822), leaves first, with the layer's defaults and file bytes pinned by
+tests (#19932). In progress: block L, moving leaf modules in batches, and
+block U. The rest is proposed.
 
 ## Problem
 
@@ -134,7 +134,11 @@ it moves piece by piece. The modules moved first import nothing but Node's
 built-ins. Since the migration scheduler, the first that imports core, the
 package depends on core: its `tsconfig.json` copies the core entries as
 serve's does, its tests read core from source, and the checks of core
-subpaths cover it.
+subpaths cover it. Block U's modules import the layer, so serve depends on
+settings from the first of them on: serve's `tsconfig.json` copies the CLI's
+settings entry, its tests read the layer from source, and
+`scripts/tests/core-subpath-exports-resolution.test.js` checks that the layer
+bundles from its source, not its build output, from either package.
 
 `acp-integration` keeps importing moved modules through the re-exports at their
 old paths. Its lint rule from #8084 rejects every specifier with a `serve`
@@ -286,7 +290,7 @@ When the last block is done:
 
 - The date of the move, set in #19476 seven days ahead once the allowlist is
   close to empty.
-- Owners of blocks U, H and M.
+- The owner of block M.
 - Which process hosts the Managed engine's ACP child when a host other than
   `packages/cli` runs the daemon. Today it is the CLI running the daemon,
   started with `--acp-execution-engine managed`; this work keeps that.

@@ -5141,17 +5141,18 @@ describe('transcriptBlocksToDaemonMessages', () => {
     ]);
   });
 
-  it('preserves cancellation duration for rendering', () => {
+  it('preserves cancellation duration and reason for rendering', () => {
     const messages = transcriptBlocksToDaemonMessages([
       {
         ...promptCancelledBlock('cancel-1', 20),
         elapsedMs: 10999,
+        reason: 'permission_timeout',
         promptId: 'p1',
       },
     ]);
     expect(messages[0]).toMatchObject({
       source: 'prompt_cancelled',
-      data: { elapsedMs: 10999 },
+      data: { elapsedMs: 10999, reason: 'permission_timeout' },
     });
   });
 

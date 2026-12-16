@@ -19,6 +19,19 @@
   overflow: hidden;
 }
 
+.tableViewport:has(.emptyMessage) {
+  container-type: inline-size;
+}
+
+.emptyMessage {
+  position: sticky;
+  inset-inline-start: 8px;
+  display: block;
+  max-inline-size: calc(100cqi - 16px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .notice {
   padding: 8px 12px;
   border-radius: 8px;
@@ -197,4 +210,30 @@
 }
 .colorPurple {
   background: var(--agent-purple-600);
+}
+
+.compactQueue .desktopGroupBadges {
+  display: none;
+}
+
+.compactQueue .mobileProgressStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  white-space: normal;
+}
+
+.activeRow,
+.activeRow > td {
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+}
+
+.activeRow > td:first-child {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+:global([dir='rtl']) .activeRow > td:first-child {
+  box-shadow: inset -3px 0 0 var(--primary);
 }

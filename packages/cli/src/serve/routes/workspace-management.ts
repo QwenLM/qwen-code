@@ -91,6 +91,19 @@ const REMOTE_DAEMON_PROXY_TIMEOUT_MS = 30_000;
 const REMOTE_DAEMON_PROXY_MAX_BYTES = 1024 * 1024;
 
 /**
+ * Whether forgetting a registration leaves a runtime that only a restart
+ * retires. A startup runtime is replayed by `qwen daemon restart`, so it
+ * survives: scheduling retention claims for it would strand bookkeeping that
+ * no restart ever clears. The forget response's `restartRequired` and both
+ * retention-bookkeeping gates must agree on this one predicate.
+ */
+function retiresAtRestart(
+  runtime: WorkspaceRuntime | undefined,
+): runtime is WorkspaceRuntime {
+  return runtime?.removable === true && runtime.startup !== true;
+}
+
+/**
  * Dials a caller-named remote daemon on behalf of a proxy route.
  *
  * Two deliberate departures from a bare `fetch`:
@@ -249,7 +262,9 @@ export interface WorkspaceRuntimeRemovalController {
   runtimeAdded?(runtime: WorkspaceRuntime): Promise<void>;
   beginDrain(runtime: WorkspaceRuntime): void;
   cancelDrain(runtime: WorkspaceRuntime): void;
-  completeDrain(runtime: WorkspaceRuntime): void;
+  completeDrain(
+    runtime: WorkspaceRuntime,
+  ): void | { discoveryRecordUpdated?: boolean };
   getActivity(runtime: WorkspaceRuntime): {
     pendingSessionStarts: number;
     channelWorkers: number;
@@ -423,6 +438,10 @@ export function registerWorkspaceManagementRoutes(
     }
   >();
   const completedCommittedRemovals = new WeakSet<object>();
+  // A committed removal whose discovery-record write failed still owes its
+  // callers `discoveryRecordWarning`; remember it so a retried convergence
+  // that skips the completed drain mutation reports the same warning.
+  const discoveryRecordWarningRemovals = new WeakSet<object>();
   const committedRemovalRuntimes = new Map<string, WorkspaceRuntime>();
   // Owned Conversations publications ride the same in-flight serialization
   // map (they must keep colliding on cwd and nesting), but they are daemon
@@ -2232,7 +2251,8 @@ export function registerWorkspaceManagementRoutes(
       }
       if (runtime.removable !== true) {
         res.status(409).json({
-          error: 'Startup workspaces cannot be removed at runtime',
+          error:
+            'This workspace runtime is pinned and cannot be removed at runtime',
           code: 'static_workspace_removal_forbidden',
         });
         return;
@@ -2343,6 +2363,10 @@ export function registerWorkspaceManagementRoutes(
           // Cleanup must continue after the persistence commit point.
         }
       };
+      // Set when the discovery record could not be rewritten after the commit
+      // point: the removal succeeded, but `qwen daemon restart` may still replay
+      // the removed --workspace flag, so the caller must be told.
+      let discoveryRecordWarning = false;
       const convergeCommittedRemoval = async (
         removal: NonNullable<typeof committedRemoval>,
       ): Promise<void> => {
@@ -2374,9 +2398,20 @@ export function registerWorkspaceManagementRoutes(
             runtime,
             undefined,
             () => {
-              if (completedCommittedRemovals.has(removal)) return;
+              if (completedCommittedRemovals.has(removal)) {
+                if (discoveryRecordWarningRemovals.has(removal)) {
+                  discoveryRecordWarning = true;
+                }
+                return;
+              }
               try {
-                runtimeRemoval.completeDrain(runtime);
+                if (
+                  runtimeRemoval.completeDrain(runtime)
+                    ?.discoveryRecordUpdated === false
+                ) {
+                  discoveryRecordWarning = true;
+                  discoveryRecordWarningRemovals.add(removal);
+                }
               } catch (err) {
                 logCleanupFailure(
                   `qwen serve: failed to complete workspace admission drain: ${
@@ -2409,6 +2444,8 @@ export function registerWorkspaceManagementRoutes(
           removed: true,
           workspaceId: runtime.workspaceId,
           workspaceCwd: runtime.workspaceCwd,
+          ...(runtime.startup ? { startup: true } : {}),
+          ...(discoveryRecordWarning ? { discoveryRecordWarning: true } : {}),
           ...removal,
         });
       };
@@ -2773,11 +2810,7 @@ export function registerWorkspaceManagementRoutes(
         const anotherActiveRegistration = runtime?.registrationIds?.some(
           (id) => id !== registrationId && registrationIsActive(id),
         );
-        if (
-          active &&
-          runtime?.removable === true &&
-          !anotherActiveRegistration
-        ) {
+        if (active && retiresAtRestart(runtime) && !anotherActiveRegistration) {
           // Forget does not stop the active runtime. After bridge shutdown, a
           // final snapshot also covers work recorded after this attempt.
           claims = await persistRemovedWorkspaceRetentionClaims(runtime);
@@ -2808,7 +2841,7 @@ export function registerWorkspaceManagementRoutes(
         if (
           claimsCommitted &&
           active &&
-          runtime?.removable === true &&
+          retiresAtRestart(runtime) &&
           !anotherActiveRegistration
         ) {
           persistedForgetAwaitingRestart.add(runtime);
@@ -2822,7 +2855,7 @@ export function registerWorkspaceManagementRoutes(
         res.json({
           removed: true,
           active,
-          restartRequired: active && runtime?.removable === true,
+          restartRequired: active && retiresAtRestart(runtime),
         });
       } catch (err) {
         if (!claimsCommitted) {

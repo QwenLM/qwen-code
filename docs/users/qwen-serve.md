@@ -4,7 +4,7 @@ Run Qwen Code as an HTTP daemon so multiple clients (IDE plugins, web UIs, CI sc
 
 > The daemon supports local and remote Web Shell/API deployments. Before exposing it beyond loopback, review [Authentication](#authentication) and the [deployment threat model](#default-deployment-threat-model).
 
-To connect over Wi-Fi and install the Web Shell on your home screen, see [Use Qwen Code on a phone or tablet](./qwen-serve-mobile.md).
+To connect over Wi-Fi and install the Web Shell on your home screen, see [Use Qwen Code on a phone or tablet](./qwen-serve-mobile.md). Away from home, [connect over a private VPN](./qwen-serve-remote.md).
 
 ## What it gives you
 

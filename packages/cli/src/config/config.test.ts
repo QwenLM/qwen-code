@@ -32,13 +32,13 @@ import {
   resetOutputStyleWarningsForTesting,
 } from './config.js';
 import { parseArguments } from './parse-arguments.js';
-import type { Settings } from './settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import * as ServerConfig from '@qwen-code/qwen-code-core';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
-} from './trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
 import {
   applyProjectHooksApproval,
@@ -171,7 +171,7 @@ const createNativeLspServiceInstance = () => ({
   }),
 });
 
-vi.mock('./trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(() => ({ isTrusted: true, source: 'file' })), // Default to trusted
   getTrustFileDecisionBelowIdeRoot: vi.fn(() => undefined),
 }));
@@ -6413,9 +6413,9 @@ describe('loadCliConfig folderTrust', () => {
     const argv = await parseArguments();
     const sessionCwd = path.dirname(process.cwd());
     const { isWorkspaceTrusted: actualIsWorkspaceTrusted } =
-      await vi.importActual<typeof import('./trustedFolders.js')>(
-        './trustedFolders.js',
-      );
+      await vi.importActual<
+        typeof import('@qwen-code/settings/config/trustedFolders.js')
+      >('@qwen-code/settings/config/trustedFolders.js');
     vi.mocked(isWorkspaceTrusted).mockImplementation(actualIsWorkspaceTrusted);
     ServerConfig.ideContextStore.set({ workspaceState: { isTrusted: true } }, [
       sessionCwd,
