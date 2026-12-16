@@ -40,6 +40,7 @@ import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
+import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
 // modules (see vite.lib.config.ts). Exported HTML would otherwise ship a
@@ -98,4 +99,5 @@ export const RU: Messages = {
   ...WORKTREE_LOCK_MESSAGES_RU,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
+  ...WORKSPACE_REMOVAL_MESSAGES_RU,
 };
