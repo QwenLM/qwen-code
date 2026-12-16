@@ -31,6 +31,8 @@ import type { Application } from 'express';
 import {
   buildUsageDashboard,
   loadUsageDashboardSources,
+  loadUsageHourly,
+  type UsageHourly,
   localDateKey,
   type UsageDashboard,
   type UsageDashboardSources,
@@ -134,6 +136,7 @@ export function registerUsageStatsRoutes(
     settledAt: number;
     rootsKey: string | null;
     dashboards: Map<string, UsageDashboard>;
+    hourly: Map<string, Promise<UsageHourly>>;
   }
   interface InFlightRefresh {
     promise: Promise<SettledSources>;
@@ -161,6 +164,7 @@ export function registerUsageStatsRoutes(
         settledAt: Date.now(),
         rootsKey,
         dashboards: new Map(),
+        hourly: new Map(),
       };
       if (seq >= settledSeq) {
         settled = entry;
@@ -254,7 +258,13 @@ export function registerUsageStatsRoutes(
         requested === 'yesterday'
           ? localDateKey(yesterday.setDate(now.getDate() - 1))
           : requested;
-      const cacheKey = `${localDateKey(now.getTime())}\0${range}\0${date ?? ''}\0${heatmapDays}`;
+      const today = localDateKey(now.getTime());
+      const day = date ?? today;
+      const snapshot =
+        range === 'today' && day === today
+          ? `${today}:${now.getHours()}`
+          : today;
+      const cacheKey = `${snapshot}\0${range}\0${date ?? ''}\0${heatmapDays}`;
       let dashboard = entry.dashboards.get(cacheKey);
       if (!dashboard) {
         dashboard = buildUsageDashboard(
@@ -268,6 +278,17 @@ export function registerUsageStatsRoutes(
           entry.dashboards.clear();
         }
         entry.dashboards.set(cacheKey, dashboard);
+      }
+      if (range === 'today') {
+        const key = `${snapshot}:${day}`;
+        let hourly = entry.hourly.get(key);
+        if (!hourly) {
+          hourly = loadUsageHourly(entry.sources, dashboard);
+          if (entry.hourly.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT)
+            entry.hourly.clear();
+          entry.hourly.set(key, hourly);
+        }
+        dashboard.hourly = await hourly;
       }
       res.status(200).json(dashboard);
     } catch (err) {
