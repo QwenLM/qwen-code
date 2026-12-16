@@ -19,6 +19,7 @@ function editor(
     getText: vi.fn(() => draft),
     isShellMode: vi.fn(() => overrides.shell ?? false),
     hasInput: vi.fn(() => overrides.hasInput ?? draft.trim().length > 0),
+    focus: vi.fn(),
     insertText: vi.fn((text: string) => {
       draft = text;
     }),
@@ -54,10 +55,40 @@ describe('fillComposerSuggestion', () => {
     );
     expect(
       fillComposerSuggestion(editor({ text: '', hasInput: true }), 'A', {
+        apply: 'set',
         expand,
       }),
     ).toBe('draft');
     expect(expand).not.toHaveBeenCalled();
+    const attachmentOnly = editor({ text: '', hasInput: true });
+    expect(fillComposerSuggestion(attachmentOnly, 'A')).toBe('filled');
+    expect(attachmentOnly.insertText).toHaveBeenCalledWith('A');
+  });
+
+  it('focuses the editor on the next frame after expanding', () => {
+    const scheduled: Array<(time: number) => void> = [];
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      (callback: (time: number) => void) => {
+        scheduled.push(callback);
+        return 1;
+      },
+    );
+    try {
+      const target = editor();
+      expect(fillComposerSuggestion(target, 'A', { expand: vi.fn() })).toBe(
+        'filled',
+      );
+      expect(target.focus).not.toHaveBeenCalled();
+      scheduled.forEach((callback) => callback(0));
+      expect(target.focus).toHaveBeenCalledOnce();
+
+      const withoutExpand = editor();
+      expect(fillComposerSuggestion(withoutExpand, 'B')).toBe('filled');
+      expect(scheduled).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reports unavailable and failed inserts without committing', () => {

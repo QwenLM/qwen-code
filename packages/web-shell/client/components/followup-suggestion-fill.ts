@@ -17,6 +17,7 @@ interface SuggestionComposer {
   getText(): string;
   isShellMode(): boolean;
   hasInput?(): boolean;
+  focus?(): void;
   insertText?(text: string): void;
   setText?(text: string): void;
 }
@@ -42,19 +43,30 @@ export function fillComposerSuggestion(
   if (editor.isShellMode()) return 'shell';
   if (
     !options.replaceDraft &&
-    (editor.getText() !== '' || Boolean(editor.hasInput?.()))
+    (editor.getText() !== '' ||
+      (options.apply === 'set' && Boolean(editor.hasInput?.())))
   ) {
     return 'draft';
   }
+  const expand = () => {
+    if (!options.expand) return;
+    options.expand();
+    const focus = () => editor.focus?.();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(focus);
+    } else if (typeof window !== 'undefined') {
+      window.setTimeout(focus, 0);
+    }
+  };
   if (options.apply === 'set') {
     if (!editor.setText) return 'unavailable';
-    options.expand?.();
+    expand();
     if (options.replaceDraft) options.onBeforeReplace?.();
     editor.setText(text);
     return 'filled';
   }
   if (!editor.insertText) return 'unavailable';
-  options.expand?.();
+  expand();
   editor.insertText(text);
   return followupKey(editor.getText()) === followupKey(text)
     ? 'filled'
