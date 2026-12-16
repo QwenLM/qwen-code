@@ -503,14 +503,22 @@ describe('useBackgroundTasks', () => {
   });
 
   it('does not rearm polling when the snapshot receipt callback identity changes', async () => {
+    onSnapshotReceived.mockClear();
     sdkMock.actions.getTasks.mockResolvedValue(
       snapshot('session-a', [monitor('m1', 'running')]),
     );
     await renderHarness();
     expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
-    snapshotCallback = () => {};
+    expect(onSnapshotReceived).toHaveBeenCalledTimes(1);
+    const nextCallback = vi.fn();
+    snapshotCallback = nextCallback;
     await rerenderHarness();
     expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(nextCallback).toHaveBeenCalledTimes(1);
+    expect(onSnapshotReceived).toHaveBeenCalledTimes(1);
   });
 
   it('keeps same-session polling paused across an attachment change', async () => {
@@ -648,6 +656,24 @@ describe('useBackgroundTasks', () => {
     expect(sdkMock.actions.getTasks).toHaveBeenLastCalledWith({
       silent: true,
     });
+  });
+
+  it('hides previous owner tasks on the switch render', async () => {
+    sdkMock.actions.getTasks.mockResolvedValue(
+      snapshot('session-a', [monitor('monitor-a', 'running')]),
+    );
+    await renderHarness();
+    expect(latestTasks.map((task) => task.id)).toEqual(['monitor-a']);
+    sdkMock.actions.getTasks.mockReturnValueOnce(new Promise(() => {}));
+    renderedSessions.length = 0;
+    sdkMock.ownerVersion += 1;
+    await rerenderHarness();
+    expect(renderedSessions.length).toBeGreaterThan(0);
+    expect(
+      renderedSessions.every(
+        (rendered) => !rendered.taskIds.includes('monitor-a'),
+      ),
+    ).toBe(true);
   });
 
   it('ignores an old attachment response when the session id is unchanged', async () => {

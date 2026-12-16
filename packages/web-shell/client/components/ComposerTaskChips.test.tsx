@@ -169,6 +169,56 @@ describe('ComposerTaskChips', () => {
     }
   });
 
+  it('keeps the elapsed anchor across a disconnect fallback and cached resume', () => {
+    vi.useFakeTimers();
+    try {
+      const task = shell('s');
+      render([task], { taskSnapshotAt: Date.now() });
+      const button = chips()[0];
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      render([task], { taskSnapshotAt: Date.now() });
+      expect(button.textContent).toBe('1 shell: npm run dev · 4s');
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      render([task], { taskSnapshotAt: 0 });
+      expect(chips()[0]).toBe(button);
+      expect(button.textContent).toBe('1 shell');
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      render([task], { taskSnapshotAt: Date.now() });
+      expect(button.textContent).toBe('1 shell: npm run dev · 7s');
+    } finally {
+      render([]);
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a long single shell title at 120 characters with an ellipsis', () => {
+    const long = 'x'.repeat(140);
+    render([{ ...shell('s'), description: long, command: long }], {
+      taskSnapshotAt: Date.now(),
+    });
+    expect(chips()[0].textContent).toBe(`1 shell: ${'x'.repeat(120)}… · 1s`);
+  });
+
+  it('falls back to the shell id when description and command are blank', () => {
+    render([{ ...shell('bg_fallback'), description: '', command: '' }], {
+      taskSnapshotAt: Date.now(),
+    });
+    expect(chips()[0].textContent).toBe('1 shell: bg_fallback · 1s');
+  });
+
+  it('keeps the count for a pausing shell', () => {
+    render([{ ...shell('s'), status: 'pausing' }], {
+      taskSnapshotAt: Date.now(),
+    });
+    expect(chips()[0].textContent).toBe('1 shell');
+  });
+
   it('shows one chip per kind of unfinished work', () => {
     render([
       shell('shell-1'),

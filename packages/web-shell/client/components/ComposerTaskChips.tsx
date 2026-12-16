@@ -141,7 +141,7 @@ function ShellChipLabel({
   count,
 }: {
   task: Extract<ComposerChipTask, { kind: 'shell' }>;
-  receivedAt: number;
+  receivedAt?: number;
   count: string;
 }) {
   const { liveRuntimeMs, now } = useLiveRuntimeMs(
@@ -149,7 +149,7 @@ function ShellChipLabel({
     true,
     task.runtimeMs,
   );
-  if (now - receivedAt >= 10_000)
+  if (!receivedAt || now - receivedAt >= 10_000)
     return <span className={styles.chipLabel}>{count}</span>;
   const name = sanitizeControlChars(
     explainDisplayLabel(
@@ -604,9 +604,7 @@ export const ComposerTaskChips = forwardRef<
                   <CirclePauseIcon />
                 )}
               </span>
-              {single?.kind === 'shell' &&
-              single.status === 'running' &&
-              taskSnapshotAt ? (
+              {single?.kind === 'shell' && single.status === 'running' ? (
                 <ShellChipLabel
                   task={single}
                   receivedAt={taskSnapshotAt}
