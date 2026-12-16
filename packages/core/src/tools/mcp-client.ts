@@ -490,7 +490,8 @@ export function createMcpClient(
         // Opt-in per caller (#17316 / review R1-2): declaring the
         // capability in the shared factory advertised it for every client
         // this module builds, not just the one that answers
-        // elicitation/create.
+        // elicitation/create. No caller opts in yet; see
+        // registerMcpClientHandlers.
         ...(options?.declareElicitation ? { elicitation: {} } : {}),
         extensions: {
           [MCP_APPS_EXTENSION_ID]: {
@@ -503,12 +504,15 @@ export function createMcpClient(
 }
 
 /**
- * Client-side request handlers the CLI's MCP client answers (#17316).
- * `elicitation/create` is declined until the confirmation-bus wiring lands:
- * a decline is protocol-correct (the server sees an explicit refusal rather
- * than a timeout) and leaves the tool call free to surface its own error
- * path. Exported so tests drive the real registration against a scripted
- * transport instead of re-deriving it.
+ * Declines `elicitation/create` on an MCP client (#17316).
+ *
+ * Not wired into `McpClient`. A decline is the protocol's word for an answer
+ * the user gave, and a capability-gated server asks only a client that
+ * declared the capability, so until the interactive handling lands the
+ * shipped client neither declares it nor answers (#17316 R8-1): a tool that
+ * worked keeps working instead of ending in a refusal nobody gave. A caller
+ * that opts in must both declare the capability (`createMcpClient`) and
+ * register this handler.
  */
 export function registerMcpClientHandlers(
   client: Client,
@@ -615,10 +619,6 @@ export class McpClient {
     this.client = createMcpClient(
       `qwen-cli-mcp-client-${this.serverName}`,
       this.serverConfig,
-      // This is the client whose connect() registers the elicitation
-      // decline handler (#17316) — it must be the one to declare the
-      // capability.
-      { declareElicitation: true },
     );
   }
 
@@ -680,12 +680,6 @@ export class McpClient {
           roots,
         };
       });
-
-      // MCP elicitation (#17316): the capability is declared in the
-      // handshake (createMcpClient); answer `elicitation/create` requests
-      // through the same string-method registration `roots/list` above
-      // already uses.
-      registerMcpClientHandlers(this.client, this.serverName);
 
       await this.client.connect(this.transport, {
         timeout: this.serverConfig.timeout,

@@ -171,17 +171,75 @@ describe('MCP elicitation (#17316)', () => {
     }
   });
 
-  it('connect() registers the decline handler, so the declared capability is never unbacked (#17316)', async () => {
-    // The capability declaration is only safe when the connect path
-    // installs the handler. Driving the real McpClient.connect() with the
-    // SDK client and stdio transport stubbed and spying on the registration
-    // proves that link: removing the call inside connect() now fails here
-    // instead of leaving the client advertising elicitation with no handler.
+  it('declares the capability only when the caller opts in', async () => {
+    // A declaration that crept in for every client would have servers ask
+    // a client that never answers (#17316 review: default-off).
+    for (const options of [undefined, { declareElicitation: false }]) {
+      const client = createMcpClient(
+        'elicitation-test',
+        { url: 'http://localhost:3000/mcp' },
+        options,
+      );
+      const transport = new ScriptedElicitationTransport();
+      await client.connect(transport as unknown as Transport);
+      try {
+        const capabilities = (
+          transport.initializeRequest?.params as {
+            capabilities?: { elicitation?: unknown };
+          }
+        )?.capabilities;
+        expect(capabilities?.elicitation).toBeUndefined();
+      } finally {
+        await client.close();
+      }
+    }
+  });
+
+  it('answers an unrequested elicitation/create as before this PR: an error, not a decline', async () => {
+    // What a server that asks without checking the capability got before
+    // the capability existed, kept until the interactive handling lands: no
+    // handler, so no refusal is attributed to the user.
+    const client = createMcpClient('elicitation-test', {
+      url: 'http://localhost:3000/mcp',
+    });
+    const transport = new ScriptedElicitationTransport();
+    await client.connect(transport as unknown as Transport);
+    try {
+      const deadline = Date.now() + 5_000;
+      while (transport.replies.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const reply = transport.replies[0] as {
+        id?: number | string;
+        error?: { code?: number };
+        result?: { action?: string };
+      };
+      expect(reply?.id).toBe(77);
+      expect(reply?.result).toBeUndefined();
+      expect(reply?.error?.code).toBe(-32601);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('connect() neither declares nor answers elicitation until the interactive handling lands (#17316 R8-1)', async () => {
+    // A capability-gated server asks only a client that declared
+    // elicitation, and a decline is the protocol's word for an answer the
+    // user gave. Until the prompt is wired, the shipped client must do
+    // neither, or a tool that worked before would end in a refusal nobody
+    // gave. Driving the real McpClient.connect() with the SDK client and
+    // stdio transport stubbed pins both halves: re-adding the opt-in in the
+    // constructor or the registration in connect() fails here.
     const setRequestHandler = vi.fn();
+    let declared: { capabilities?: { elicitation?: unknown } } | undefined;
     stdioStub = function () {
       return { start: vi.fn(), close: vi.fn() };
     } as unknown as StdioClientTransport;
-    clientStub = function () {
+    clientStub = function (
+      _info: unknown,
+      options?: { capabilities?: { elicitation?: unknown } },
+    ) {
+      declared = { capabilities: options?.capabilities };
       return {
         connect: vi.fn(),
         registerCapabilities: vi.fn(),
@@ -200,15 +258,12 @@ describe('MCP elicitation (#17316)', () => {
     );
     try {
       await client.connect();
-      // McpClient.connect() is the only caller of the registration in the
-      // module, so these two calls prove the link end to end: the connect
-      // path installed the decline handler (alongside roots/list) on the
-      // same client whose handshake declares the capability.
+      expect(declared?.capabilities?.elicitation).toBeUndefined();
       expect(setRequestHandler).toHaveBeenCalledWith(
         'roots/list',
         expect.any(Function),
       );
-      expect(setRequestHandler).toHaveBeenCalledWith(
+      expect(setRequestHandler).not.toHaveBeenCalledWith(
         'elicitation/create',
         expect.any(Function),
       );
