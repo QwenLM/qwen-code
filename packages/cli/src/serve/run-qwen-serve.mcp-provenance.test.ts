@@ -237,6 +237,16 @@ describe('runQwenServe per-workspace MCP env provenance', () => {
         'repo-value',
       );
       expect(marks()).toContain('MCP_RELOAD_PROBE');
+
+      // A second reload must keep carrying the mark for the surviving value.
+      await workspaceApi!.reload({
+        route: 'POST /workspace/reload',
+        workspaceCwd: primary,
+      });
+      expect(runtime!.env.effectiveEnv?.['MCP_RELOAD_PROBE']).toBe(
+        'repo-value',
+      );
+      expect(marks()).toContain('MCP_RELOAD_PROBE');
     } finally {
       if (originalProbe === undefined) delete process.env['MCP_RELOAD_PROBE'];
       else process.env['MCP_RELOAD_PROBE'] = originalProbe;

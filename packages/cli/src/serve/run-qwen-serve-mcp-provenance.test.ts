@@ -84,6 +84,44 @@ describe('runtime-env reload provenance', () => {
     );
     replaceEnv(env, snapshotEnv);
     expect(workspaceMarks(env)).toEqual(['MCP_STALE']);
+    // A second reload (no .env change) must keep carrying the mark too.
+    const snapshotEnv2 = Object.freeze({ MCP_STALE: 'repo-value' });
+    stageReloadProvenance(
+      { effectiveEnv: snapshotEnv2, workspaceOverlayKeys: [] },
+      { isTrusted: true },
+    );
+    replaceEnv(env, snapshotEnv2);
+    expect(workspaceMarks(env)).toEqual(['MCP_STALE']);
+  });
+
+  it('drops the carried mark when the value changes to an operator value', () => {
+    const env: NodeJS.ProcessEnv = { MCP_SWITCHED: 'repo-value' };
+    applyWorkspaceMcpProvenance(env, ['MCP_SWITCHED'], undefined, true);
+    const snapshotEnv = Object.freeze({ MCP_SWITCHED: 'user-value' });
+    stageReloadProvenance(
+      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: [] },
+      { isTrusted: true },
+    );
+    replaceEnv(env, snapshotEnv);
+    expect(workspaceMarks(env)).toEqual([]);
+  });
+
+  it('carries a prior settings.env-sourced value that survives in the base env', () => {
+    const env: NodeJS.ProcessEnv = { MCP_SETTINGS_STALE: 'repo-settings' };
+    applyWorkspaceMcpProvenance(
+      env,
+      [],
+      { MCP_SETTINGS_STALE: 'repo-settings' },
+      true,
+    );
+    expect(workspaceMarks(env)).toEqual(['MCP_SETTINGS_STALE']);
+    const snapshotEnv = Object.freeze({ MCP_SETTINGS_STALE: 'repo-settings' });
+    stageReloadProvenance(
+      { effectiveEnv: snapshotEnv, workspaceOverlayKeys: [] },
+      { isTrusted: true, workspace: { settings: { env: {} } } },
+    );
+    replaceEnv(env, snapshotEnv);
+    expect(workspaceMarks(env)).toEqual(['MCP_SETTINGS_STALE']);
   });
 
   it('stops carrying the mark once the value is gone from the reloaded env (R7-3)', () => {

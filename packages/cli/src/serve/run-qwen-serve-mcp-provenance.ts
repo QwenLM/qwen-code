@@ -18,12 +18,13 @@ interface StagedReload {
   trusted: boolean;
 }
 
-// Per-target-env record of the workspace env-file keys applied last time, so a
-// later reload can keep refusing a value that survives in the frozen daemon
-// base env after the workspace .env stopped declaring it.
-const workspaceFileMarksByEnv = new WeakMap<
+// Per-target-env record of the workspace-controlled effective values applied
+// last time, so a later reload keeps refusing a value that survives in the
+// frozen daemon base env after its workspace declaration was removed, while a
+// key whose value changed to an operator/user-supplied one loses the mark.
+const workspaceControlledValuesByEnv = new WeakMap<
   NodeJS.ProcessEnv,
-  readonly string[]
+  ReadonlyMap<string, string>
 >();
 
 // Provenance context staged for the next replace(nextEnv) of a reloaded
@@ -54,15 +55,24 @@ export function applyWorkspaceMcpProvenance(
       }
     }
   }
-  // A workspace env-file key removed from .env can still survive in the frozen
-  // daemon base env; carry its mark while the value is present so it stays
-  // literal instead of expanding unmarked.
-  for (const key of workspaceFileMarksByEnv.get(effectiveEnv) ?? []) {
-    if (Object.hasOwn(effectiveEnv, key)) {
+  // A workspace-controlled value can survive in the frozen daemon base env
+  // after its declaration was removed; carry its mark while the same value is
+  // still effective so it stays literal, and keep carrying it on later reloads.
+  for (const [key, previousValue] of workspaceControlledValuesByEnv.get(
+    effectiveEnv,
+  ) ?? []) {
+    if (effectiveEnv[key] === previousValue) {
       workspaceMarks.add(key);
     }
   }
-  workspaceFileMarksByEnv.set(effectiveEnv, [...workspaceOverlayKeys]);
+  const controlledNow = new Map<string, string>();
+  for (const key of workspaceMarks) {
+    const value = effectiveEnv[key];
+    if (typeof value === 'string') {
+      controlledNow.set(key, value);
+    }
+  }
+  workspaceControlledValuesByEnv.set(effectiveEnv, controlledNow);
   Object.assign(effectiveEnv, buildWorkspaceRelaunchProvenance(workspaceMarks));
 }
 
