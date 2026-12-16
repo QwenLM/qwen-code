@@ -2215,17 +2215,18 @@ export function ChatPane({
     [modelPickerScope],
   );
   const handleSelectModel = useCallback(
-    (modelId: string) => {
+    async (modelId: string) => {
+      if (!connectionRef.current.sessionId) return false;
       const owner = sessionOwnerGuard.capture();
-      actions
-        .setModel(modelId)
-        .then(() => {
-          if (owner.isCurrent())
-            recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
-        })
-        .catch((error: unknown) =>
-          reportError(error, 'Failed to switch model'),
-        );
+      try {
+        await actions.setModel(modelId);
+        if (!owner.isCurrent()) return false;
+        recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+        return true;
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, 'Failed to switch model');
+        return false;
+      }
     },
     [actions, reportError, modelShortcutsKey, modelRoutes, sessionOwnerGuard],
   );
@@ -2248,15 +2249,24 @@ export function ChatPane({
     ],
   );
   const handleSelectReasoningEffort = useCallback(
-    (value: ReasoningSelection) =>
-      actions
-        .setReasoningEffort(value, {
-          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
-        })
-        .catch((error: unknown) =>
-          reportError(error, t('reasoning.updateFailed')),
-        ),
-    [actions, connection.sessionContext?.kind, reportError, t],
+    async (value: ReasoningSelection) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      const model = connectionRef.current.currentModel;
+      try {
+        await actions.setReasoningEffort(value, {
+          persistIfUnset:
+            connectionRef.current.sessionContext?.kind !== 'standalone',
+        });
+        return (
+          owner.isCurrent() && connectionRef.current.currentModel === model
+        );
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
+        return false;
+      }
+    },
+    [actions, reportError, sessionOwnerGuard, t],
   );
 
   const matchedDisplayNameHint =

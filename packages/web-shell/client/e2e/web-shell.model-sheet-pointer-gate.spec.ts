@@ -105,32 +105,22 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
     sheet.getByRole('button', { name: 'Refresh models' }),
   ).toHaveCount(0);
 
-  const trigger = sheet.locator('[data-web-shell-model-submenu-trigger]');
-  await trigger.press('ArrowRight');
-  const submenu = sheet.locator('[data-web-shell-model-submenu]');
-  const effort = submenu.locator('[data-web-shell-effort]').first();
+  const controls = sheet.locator('[data-web-shell-model-reasoning]');
+  const effort = controls.locator('[data-web-shell-effort]').first();
   await expect(effort).toBeVisible();
   expect((await effort.boundingBox())!.height).toBeLessThan(44);
 
-  const thinkingRow = submenu.locator('[data-web-shell-thinking-row]');
+  const thinkingRow = controls.locator('[data-web-shell-thinking-row]');
   await expect(thinkingRow).toBeVisible();
   expect((await thinkingRow.boundingBox())!.height).toBeLessThan(44);
 
-  const pad = await submenu
-    .locator('[data-web-shell-thinking-toggle]')
-    .evaluate((node) =>
-      parseFloat(getComputedStyle(node, '::after').insetBlockStart),
-    );
+  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
+  const pad = await thinking.evaluate((node) =>
+    parseFloat(getComputedStyle(node, '::after').insetBlockStart),
+  );
   // The primitive's own pad, not a threshold: a threshold would also pass a
   // mutation that zeroes it.
   expect(Math.abs(pad)).toBe(8);
-  await page.keyboard.press('ArrowLeft');
-  await expect(submenu).toBeHidden();
-  await expect(trigger).toBeFocused();
-  await trigger.click();
-  await expect(submenu).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(trigger).toBeFocused();
 
   const selectedModel = list.locator('[data-model-id="qwen-8"]');
   await selectedModel.press('Enter');
@@ -138,12 +128,13 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await expect(
     sheet.locator('[data-web-shell-model-sheet-footer]'),
   ).toBeFocused();
-  await expect(trigger).toBeVisible();
+  await expect(controls).toBeVisible();
   await page.keyboard.press('Tab');
-  await expect(trigger).toBeFocused();
-  await trigger.press('ArrowRight');
-  await expect(submenu).toBeFocused();
+  await expect(thinking).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(effort).toBeFocused();
   await page.keyboard.press('Shift+Tab');
+  await expect(thinking).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   const lastModel = list.locator('[data-model-id]:visible').last();
   const lastModelStar = lastModel
@@ -154,5 +145,11 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await expect(lastModelStar).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(lastModel).toBeFocused();
-  await expect(submenu).toBeHidden();
+  await effort.press('Enter');
+  await expect(sheet).toBeHidden();
+  expect(daemon.configOptionRequests()[0]?.body).toEqual({
+    configId: 'reasoning_effort',
+    value: 'low',
+    persistIfUnset: true,
+  });
 });
