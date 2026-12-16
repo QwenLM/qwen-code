@@ -27,7 +27,7 @@ import {
   maskApiKey,
 } from './useAuth.js';
 import { AuthState } from '../types.js';
-import { setNestedPropertySafe } from '../../config/settingsUtils.js';
+import { setNestedPropertySafe } from '@qwen-code/settings/config/settingsUtils.js';
 
 const activate = vi.hoisted(() => vi.fn());
 vi.mock('./activate-subscription.js', () => ({
@@ -41,18 +41,23 @@ vi.mock('../hooks/useQwenAuth.js', () => ({
   })),
 }));
 
-vi.mock('../../config/settingsUtils.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../config/settingsUtils.js')>();
-  return {
-    ...actual,
-    backupSettingsFile: vi.fn(),
-    restoreSettingsFromBackup: vi.fn(),
-    cleanupSettingsBackup: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsUtils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsUtils.js')
+      >();
+    return {
+      ...actual,
+      backupSettingsFile: vi.fn(),
+      restoreSettingsFromBackup: vi.fn(),
+      cleanupSettingsBackup: vi.fn(),
+    };
+  },
+);
 
-vi.mock('../../config/modelProvidersScope.js', () => ({
+vi.mock('@qwen-code/settings/config/modelProvidersScope.js', () => ({
   getPersistScopeForModelSelection: vi.fn(() => 'user'),
 }));
 

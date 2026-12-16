@@ -38,6 +38,7 @@ export interface ServeCapabilityDescriptor {
 
 export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
 export const SESSION_PR_ACTIONS_CAPABILITY = 'session_pr_actions' as const;
+export const SESSION_PR_MERGE_CAPABILITY = 'session_pr_merge' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -105,6 +106,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // started a tool call, or whose tools run, ends and the queued messages
   // follow the prompt FIFO.
   session_mid_turn_send_now: { since: 'v1' },
+  session_mid_turn_reorder: { since: 'v1' },
   // An attached client can opt in to non-blocking question cards per prompt.
   session_async_user_questions: { since: 'v1' },
   session_cancel: { since: 'v1' },
@@ -678,6 +680,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // reviews (`GET .../prs/:number/blocking-reviews`), and dismiss a specific
   // review (`POST .../prs/:number/reviews/:reviewId/dismiss`).
   session_pr_actions: { since: 'v1' },
+  // Workspace-qualified GitHub PR merge & auto-merge actions on a session's
+  // bound pull request: inspect mergeability/allowed methods
+  // (`GET .../prs/:number/merge-info`), merge (`POST .../prs/:number/merge`),
+  // enable auto-merge (`POST .../prs/:number/auto-merge`), and disable
+  // auto-merge (`POST .../prs/:number/auto-merge/disable`).
+  session_pr_merge: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },

@@ -1032,7 +1032,7 @@ let maxAllReplayBytesForTest: number | undefined;
 let expandedPageBytesForTest: number | undefined;
 let cooperativeReadByteBudgetForTest: number | undefined;
 let cooperativeReadTimeBudgetMsForTest: number | undefined;
-let cooperativeYieldHookForTest: (() => void) | undefined;
+let cooperativeYieldHookForTest: (() => void | Promise<void>) | undefined;
 let selectedLineReadHookForTest:
   | ((offset: number, length: number) => void | Promise<void>)
   | undefined;
@@ -1069,7 +1069,8 @@ class CooperativeReadScheduler {
       return;
     }
 
-    cooperativeYieldHookForTest?.();
+    const yieldResult = cooperativeYieldHookForTest?.();
+    if (yieldResult) await yieldResult;
     await new Promise<void>((resolve) => setImmediate(resolve));
     signal?.throwIfAborted();
     this.processedBytes = 0;
@@ -7305,7 +7306,7 @@ export function clearSessionTranscriptIndexCacheEntriesForTest(): void {
 export function setSessionTranscriptCooperativeReadBudgetForTest(
   byteBudget: number,
   timeBudgetMs: number,
-  onYield?: () => void,
+  onYield?: () => void | Promise<void>,
 ): void {
   cooperativeReadByteBudgetForTest = byteBudget;
   cooperativeReadTimeBudgetMsForTest = timeBudgetMs;

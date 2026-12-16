@@ -20,7 +20,10 @@ import { renderWithProviders } from '../../../test-utils/render.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
 import { useConfig } from '../../contexts/ConfigContext.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
-import { loadSettings, SettingScope } from '../../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import type { Key } from '../../contexts/KeypressContext.js';
 import { DISPLAY_HOOK_EVENTS } from './constants.js';
 
@@ -106,9 +109,11 @@ vi.mock('../../contexts/ConfigContext.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(() => ({

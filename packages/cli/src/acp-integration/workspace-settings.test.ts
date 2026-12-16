@@ -28,7 +28,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
 const loadSettings = vi.fn();
 const loadSettingsCached = vi.fn();
 const reloadEnvironment = vi.fn();
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: (...args: unknown[]) => loadSettings(...args),
   reloadEnvironment: (...args: unknown[]) => reloadEnvironment(...args),
 }));

@@ -425,6 +425,7 @@ let mockFileHistoryService: {
   restoreFromSnapshots: ReturnType<typeof vi.fn>;
   rewind: ReturnType<typeof vi.fn>;
 };
+let currentLlmClient: core.LlmClient | undefined;
 let mockLlmClient: {
   getChat: ReturnType<typeof vi.fn>;
   getHistoryTail: ReturnType<typeof vi.fn>;
@@ -608,9 +609,14 @@ function firstSentMessage(): Part[] {
   );
 }
 
-function textParts(parts: Part[]): string[] {
+/** Reads a request's text as the chat does: a bare string is a text part. */
+function textParts(parts: ReadonlyArray<Part | string>): string[] {
   return parts.flatMap((part) =>
-    typeof part.text === 'string' ? [part.text] : [],
+    typeof part === 'string'
+      ? [part]
+      : typeof part.text === 'string'
+        ? [part.text]
+        : [],
   );
 }
 
@@ -782,6 +788,32 @@ function reportLastPromptTokens(tokens: number, afterSends = 0): void {
   );
 }
 
+/**
+ * The case's real client, through which the shared loop runs each round: a
+ * case spies on it for what the client does itself.
+ */
+function sharedLlmClient(): core.LlmClient {
+  return currentLlmClient!;
+}
+
+/**
+ * Has the case's real client make its managed-memory recall and delivery
+ * calls on the mocked client, where a case scripts the recall and checks the
+ * delivery: on the shared loop the client makes these calls itself.
+ */
+function routeClientMemoryToMocks(): void {
+  for (const name of [
+    'activatePreparedMemoryRecallTransition',
+    'beginManagedAutoMemoryRecall',
+    'consumeManagedAutoMemoryRecall',
+    'commitManagedAutoMemoryRecallDelivery',
+    'discardManagedAutoMemoryRecallDelivery',
+    'resetManagedAutoMemoryAfterCompression',
+  ] as const) {
+    vi.spyOn(currentLlmClient!, name).mockImplementation(mockLlmClient[name]);
+  }
+}
+
 export {
   debugLoggerWarnSpy,
   readActualSettingsSnapshot,
@@ -850,6 +882,8 @@ export {
   pinLegacyLoop,
   countChatPushes,
   reportLastPromptTokens,
+  sharedLlmClient,
+  routeClientMemoryToMocks,
 };
 
 // Module state is isolated per test file; each case still creates a fresh Session.
@@ -1360,6 +1394,7 @@ export function setupSessionTests() {
     } as unknown as Config;
     llmClient.current = new core.LlmClient(mockConfig);
     llmClient.current['chat'] = mockChat;
+    currentLlmClient = llmClient.current;
     runAcpToolBatchSpy.mockReset().mockImplementation(actualToolBatch.run!);
 
     mockClient = {
@@ -1424,6 +1459,7 @@ export function setupSessionTests() {
     mockClient = undefined as unknown as AgentSideConnection;
     mockSettings = undefined as unknown as LoadedSettings;
     mockLlmClient = undefined as unknown as typeof mockLlmClient;
+    currentLlmClient = undefined;
     mockMemoryManager = undefined as unknown as typeof mockMemoryManager;
     mockToolRegistry = undefined as unknown as typeof mockToolRegistry;
     vi.restoreAllMocks();

@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { promises as fsp } from 'node:fs';
-import { SessionNotFoundError } from './bridgeErrors.js';
+import { InvalidClientIdError, SessionNotFoundError } from './bridgeErrors.js';
 import type { BridgeEvent } from './eventBus.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import {
@@ -457,6 +457,87 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
     release();
     await promptPromise;
     await bridge.shutdown();
+  });
+
+  it('moves visible messages across multiple rows with their media before the child drains them', async () => {
+    const done = deferred<void>();
+    const handle = makeChannel({
+      promptImpl: async () => {
+        await done.promise;
+        return { stopReason: 'end_turn' };
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const { sessionId, clientId } = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+    });
+    const turn = bridge.sendPrompt(sessionId, {
+      sessionId,
+      prompt: [{ type: 'text', text: 'go' }],
+    });
+    try {
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
+      const client = { clientId };
+      const image = {
+        type: 'image' as const,
+        data: 'AQID',
+        mimeType: 'image/png',
+      };
+      bridge.enqueueMidTurnMessage(sessionId, 'first', client, 'a');
+      bridge.enqueueMidTurnMessage(sessionId, 'same', client, 'b', {
+        content: [image],
+      });
+      bridge.enqueueMidTurnMessage(sessionId, 'internal', undefined, 'hidden', {
+        queueOnly: true,
+      });
+      bridge.enqueueMidTurnMessage(sessionId, 'same', client, 'c');
+      bridge.enqueueMidTurnMessage(sessionId, 'last', client, 'd');
+      const move = (id: string, target: string, position: 'before' | 'after') =>
+        bridge.reorderMidTurnMessages(sessionId, id, target, position, client);
+      expect(() =>
+        bridge.reorderMidTurnMessages(sessionId, 'b', 'd', 'after', {
+          clientId: 'unbound',
+        }),
+      ).toThrow(InvalidClientIdError);
+      expect(move('a', 'c', 'before')).toEqual({ reordered: false });
+      expect(move('b', 'hidden', 'after')).toEqual({ reordered: false });
+      expect(move('hidden', 'a', 'before')).toEqual({ reordered: false });
+      expect(move('b', 'd', 'after')).toEqual({ reordered: true });
+      expect(move('b', 'd', 'after')).toEqual({ reordered: false });
+      expect(move('d', 'a', 'before')).toEqual({ reordered: true });
+      expect(move('d', 'a', 'before')).toEqual({ reordered: false });
+      expect(bridge.getMidTurnMessages(sessionId, client).messages).toEqual([
+        { messageId: 'd', text: 'last' },
+        { messageId: 'a', text: 'first' },
+        { messageId: 'c', text: 'same' },
+        { messageId: 'b', text: 'same', content: [image] },
+      ]);
+      expect(
+        bridge
+          .getSessionReplaySnapshot(sessionId)
+          ?.liveJournal.filter(
+            (event) => event.type === 'mid_turn_messages_reordered',
+          ),
+      ).toMatchObject([{ data: { sessionId } }, { data: { sessionId } }]);
+      await expect(
+        handle.agentConnection.extMethod('craft/drainMidTurnQueue', {
+          sessionId,
+        }),
+      ).resolves.toMatchObject({
+        items: [
+          { messageId: 'd' },
+          { messageId: 'a' },
+          { messageId: 'hidden', queueOnly: true },
+          { messageId: 'c' },
+          { messageId: 'b', content: [{ type: 'text', text: 'same' }, image] },
+        ],
+      });
+      expect(move('c', 'b', 'after')).toEqual({ reordered: false });
+    } finally {
+      done.resolve();
+      await turn;
+      await bridge.shutdown();
+    }
   });
 
   it('drains the queue through the child connection; a second drain is empty', async () => {

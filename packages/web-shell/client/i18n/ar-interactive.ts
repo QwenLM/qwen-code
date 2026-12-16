@@ -2,6 +2,7 @@ import { WORKSPACE_HOOKS_MESSAGES_AR } from '../components/dialogs/workspace-hoo
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
+import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.js';
 
 /**
  * Arabic translations for interactive Web Shell surfaces (composers, panels,
@@ -11,6 +12,7 @@ import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
  * `--mode transcript` builds so read-only `/export html` bundles stay lean.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
+  ...OAUTH_SESSION_MESSAGES_AR,
   'subscription.entryTitle': 'حساب Qwen مع اشتراك',
   'subscription.entryDescription':
     'افتح Qwen Code + Agent مع باقة Plus/Pro عبر chat.qwen.ai',
@@ -112,20 +114,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'remoteAccess.apply': 'تطبيق المصادر',
   'remoteAccess.copied': 'تم النسخ.',
   'remoteAccess.copyFailed': 'تعذر النسخ. أظهر القيمة وحددها لنسخها يدويًا.',
-  'oauthSession.title': 'جلسات تسجيل الدخول عبر OAuth',
-  'oauthSession.description':
-    'جلسات المتصفح المصادق عليها عبر مزوّد OAuth خارجي.',
-  'oauthSession.signedInAs': 'مسجّل الدخول باسم',
-  'oauthSession.viaBearer':
-    'تستخدم علامة التبويب هذه bearer token. فيما يلي جلسات متصفح OAuth النشطة.',
-  'oauthSession.currentDevice': 'الجلسة الحالية',
-  'oauthSession.signOut': 'تسجيل الخروج',
-  'oauthSession.signOutOthers': 'إنهاء الجلسات الأخرى',
-  'oauthSession.revoke': 'إلغاء',
-  'oauthSession.noSessions': 'لا توجد جلسات متصفح OAuth نشطة.',
-  'oauthSession.actionFailed': 'تعذر تحديث جلسات OAuth.',
-  'oauthSession.provider': 'المزوّد',
-  'oauthSession.expiresAt': 'تنتهي في',
   'capacityChoice.persistenceUnconfirmed':
     'تعذر تأكيد حفظ الدور المتقطع الأخير.',
   'capacityChoice.title': 'اختر مساحة عمل لإيقافها',
@@ -1118,6 +1106,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'session.recovery.degraded_history':
     'سجل المحادثة غير مكتمل. لا يمكن متابعة المهمة المتقطعة.',
   'session.recovery.continue': 'متابعة التنفيذ',
+  'session.recovery.switchRetry': 'تبديل النموذج وإعادة المحاولة',
+  'session.recovery.switchContinue': 'تبديل النموذج والمتابعة',
+  'session.recovery.switchConfirm': (v) =>
+    `التبديل إلى ${v?.['model']} لهذه الجلسة فقط؟ قد تتكرر الإجراءات.`,
   'session.recovery.confirmContinue': 'تأكيد ومتابعة',
   'session.recovery.continuing': 'جارٍ المتابعة…',
   'session.recovery.failed': 'تعذرت متابعة المحادثة.',
@@ -2658,6 +2650,53 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تم رفض ${v?.['dismissed'] ?? 0} وفشل ${v?.['failed'] ?? 0}.`,
   'sidebar.sessionPrDismissReviewFailed': 'فشل رفض المراجعة.',
   'sidebar.sessionPrActionCancel': 'إلغاء',
+  'sidebar.sessionPrMerge': 'دمج…',
+  'sidebar.sessionPrMergeMenu': 'دمج / دمج تلقائي…',
+  'sidebar.sessionPrMergeFor': (v) => `دمج PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeTitle': (v) => `دمج PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeDesc':
+    'اختر طريقة دمج مسموح بها في المستودع لدمج طلب السحب أو إدارة الدمج التلقائي في GitHub.',
+  'sidebar.sessionPrMergeLoading': 'جارٍ تحميل حالة دمج طلب السحب…',
+  'sidebar.sessionPrMergeLoadFailed': 'تعذر تحميل حالة الدمج.',
+  'sidebar.sessionPrMergeRetry': 'إعادة المحاولة',
+  'sidebar.sessionPrMergeTerminal': 'تم دمج طلب السحب هذا أو إغلاقه بالفعل.',
+  'sidebar.sessionPrMergeMethodLabel': 'طريقة الدمج',
+  'sidebar.sessionPrMergeMethodSquash': 'ضغط ودمج (Squash)',
+  'sidebar.sessionPrMergeMethodMerge': 'إنشاء التزام دمج (Merge)',
+  'sidebar.sessionPrMergeMethodRebase': 'إعادة أساس ودمج (Rebase)',
+  'sidebar.sessionPrMergeNoMethodsAllowed':
+    'لا توجد طرق دمج مفعّلة في إعدادات هذا المستودع.',
+  'sidebar.sessionPrMergeDraftHint':
+    'لا يمكن دمج مسودات طلبات السحب أو تفعيل الدمج التلقائي لها قبل تجهيزها للمراجعة.',
+  'sidebar.sessionPrMergeConflictHint':
+    'يحتوي طلب السحب هذا على تعارضات دمج يجب حلها قبل الدمج.',
+  'sidebar.sessionPrMergeBlockedHint':
+    'لم تكتمل قواعد الدمج أو الفحوصات بعد. قد يرفض GitHub الدمج المباشر؛ يمكنك تفعيل الدمج التلقائي بدلاً من ذلك.',
+  'sidebar.sessionPrMergeHeadLabel': (v) => `الالتزام ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrMergeCommitTitleLabel': 'عنوان الالتزام (اختياري)',
+  'sidebar.sessionPrMergeCommitTitlePlaceholder':
+    'اتركه فارغاً لاستخدام الافتراضي في GitHub',
+  'sidebar.sessionPrMergeCommitMessageLabel': 'وصف الالتزام (اختياري)',
+  'sidebar.sessionPrMergeCommitMessagePlaceholder':
+    'رسالة التزام إضافية اختيارية…',
+  'sidebar.sessionPrMergeNow': 'دمج الآن',
+  'sidebar.sessionPrMerging': 'جارٍ الدمج…',
+  'sidebar.sessionPrMergeSucceeded': 'تم دمج طلب السحب.',
+  'sidebar.sessionPrMergeFailed': 'فشل دمج طلب السحب.',
+  'sidebar.sessionPrAutoMergeEnabledBadge': (v) =>
+    v?.['method']
+      ? `الدمج التلقائي مفعّل (${v?.['method']})`
+      : 'الدمج التلقائي مفعّل',
+  'sidebar.sessionPrAutoMergeEnable': 'تفعيل الدمج التلقائي',
+  'sidebar.sessionPrAutoMergeEnabling': 'جارٍ تفعيل الدمج التلقائي…',
+  'sidebar.sessionPrAutoMergeEnabledSucceeded': 'تم تفعيل الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeEnableFailed': 'فشل تفعيل الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeDisable': 'إيقاف الدمج التلقائي',
+  'sidebar.sessionPrAutoMergeDisabling': 'جارٍ الإيقاف…',
+  'sidebar.sessionPrAutoMergeDisabledSucceeded': 'تم إيقاف الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeDisableFailed': 'فشل إيقاف الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeUnavailableHint':
+    'الدمج التلقائي غير مفعّل في إعدادات هذا المستودع.',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `الفحوصات معلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -2797,6 +2836,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.sendNowTip':
     'أرسِل الرسائل المنتظرة الآن مع إيقاف رد النموذج الحالي ما لم يبدأ استدعاء أداة؛ تنتهي الأدوات الجارية أولًا',
   'queue.sendNowFailed': 'فشل إرسال الرسائل المنتظرة الآن',
+  'queue.dragToReorder': 'اسحب لتغيير الترتيب',
+  'queue.reorderFailed': 'تعذّر تغيير ترتيب الرسائل في قائمة الانتظار',
   'queue.footer': 'اضغط ↑ لتعديل أحدث رسالة منتظرة · Esc لمسح قائمة الانتظار',
   'queue.imageCount': (v) => `(+${v?.['count'] ?? 0} صور)`,
   'queue.fileCount': (v) => `(+${v?.['count'] ?? 0} ملفات)`,
@@ -3086,6 +3127,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'recap.title': 'ملخص الجولة السابقة',
   'recap.lastTurn': 'بداية الجولة الأخيرة',
   'recap.dismiss': 'إغلاق ملخص الجلسة',
+  'recap.regenerate': 'إعادة توليد ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
   'recap.failed': 'فشل توليد الملخص',
@@ -3577,6 +3619,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.unavailable': 'النماذج غير متاحة؛ سيُستخدم افتراضي الخدمة الخلفية.',
   'model.none': 'لا توجد نماذج متاحة',
   'model.select': 'اختيار النموذج',
+  'model.favorites': 'المفضلة',
+  'model.recent': 'المستخدمة مؤخرًا',
+  'model.pin': 'إضافة إلى المفضلة',
+  'model.unpin': 'إزالة من المفضلة',
+  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',

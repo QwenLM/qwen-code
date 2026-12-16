@@ -8,7 +8,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import type { OpenTuiAppHost } from './opentui-host.js';
 import {
   catalogKey,
@@ -79,7 +79,7 @@ vi.mock('node:child_process', () => ({
   spawnSync: state.spawnSync,
   default: { spawn: state.spawn, spawnSync: state.spawnSync },
 }));
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   SettingScope: { Workspace: 'Workspace' },
 }));
 vi.mock('../utils/formatters.js', () => ({
