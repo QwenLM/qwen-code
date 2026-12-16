@@ -25,6 +25,15 @@ describe('resolveGithubWebOrigin', () => {
     // A self-hosted GHE Server may serve web and API from an api.-prefixed
     // host; only single-label .ghe.com tenants are remapped.
     ['https://api.ghe.example.com/api/v3', 'https://api.ghe.example.com'],
+    // A look-alike host that merely starts with the real API host is a
+    // different host: the prefix rewrite must not turn it into a
+    // github.com-prefixed look-alike of its own.
+    ['https://api.github.com.evil.com', 'https://api.github.com.evil.com'],
+    [
+      'https://api.tenant.ghe.com.evil.com',
+      'https://api.tenant.ghe.com.evil.com',
+    ],
+    ['https://api.github.com:443', 'https://github.com:443'],
   ])('maps %j to %s', (baseUrl, expected) => {
     expect(resolveGithubWebOrigin(baseUrl)).toBe(expected);
   });
