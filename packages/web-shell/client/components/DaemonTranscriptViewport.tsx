@@ -15,6 +15,7 @@ import {
   useState,
 } from 'react';
 import { MessageList, type MessageListHandle } from './MessageList';
+import type { Message } from '../adapters/types';
 import { Button } from './ui/button';
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { MessageDeletionToolbar } from './MessageDeletionToolbar';
@@ -51,6 +52,24 @@ import {
 // Marks rows of a turn the index does not know when the overlay reads the
 // follow range. Real ordinals are never negative.
 const UNKNOWN_TURN = -1;
+
+/**
+ * Whether a user row the turn index does not know yet would be a turn head
+ * there. A local command echo never reaches the index. An agent's @-mention
+ * or message and a goal row are user-role rows inside a turn. A prompt with
+ * no text and no attachment is not a turn either. These rows keep the turn
+ * before them. A `!command` echo has the `user_shell` role, so it does too.
+ */
+function isUnindexedTurnHead(message: Message): boolean {
+  if (message.role !== 'user') return false;
+  if (message.agentMessage || message.localCommandId) return false;
+  if (!isTurnCallsPrompt(message.source, message.content)) return false;
+  return (
+    message.content.trim().length > 0 ||
+    (message.images?.length ?? 0) > 0 ||
+    (message.files?.length ?? 0) > 0
+  );
+}
 
 interface ReadingAnchor {
   source: string;
@@ -249,16 +268,9 @@ const DaemonSessionTranscriptViewport = forwardRef<
       let mapped: number | undefined;
       for (const id of ids) mapped = blockOrdinal.get(id) ?? mapped;
       if (mapped !== undefined) ordinal = mapped;
-      // A `!command` row is not a turn in the index, so it stays in the
-      // turn before it, as on the rail. An agent's @-mention or message and a
-      // goal row are user-role rows inside a turn, never turn heads in the
-      // index, so they keep the turn too.
-      else if (
-        message.role === 'user' &&
-        !message.agentMessage &&
-        isTurnCallsPrompt(message.source, message.content)
-      )
-        ordinal = null;
+      // Only a row the index would count as a turn head starts an unknown
+      // turn. Other rows stay in the turn before them, as on the rail.
+      else if (isUnindexedTurnHead(message)) ordinal = null;
       if (ordinal !== undefined) for (const id of ids) map.set(id, ordinal);
     }
     return map;

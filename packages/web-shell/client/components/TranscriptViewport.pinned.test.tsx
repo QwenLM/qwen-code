@@ -244,6 +244,29 @@ describe('TranscriptViewport pinned prompt', () => {
     },
   );
 
+  it.each([
+    ['a local command echo', { localCommandId: 'local-command:echo:1' }],
+    ['a blank prompt', { content: '   ' }],
+    ['a shell echo', { role: 'user_shell', command: 'ls' }],
+  ])('keeps the label across %s inside a known turn', (_label, overrides) => {
+    const row = {
+      ...message('extra-0'),
+      role: 'user',
+      ...overrides,
+    } as Message;
+    observed.rows = [{ id: 'output-0b', top: -10, bottom: 300 }];
+    renderViewport({
+      messages: [
+        message('prompt-0'),
+        message('output-0a'),
+        row,
+        message('output-0b'),
+        message('prompt-1'),
+      ],
+    });
+    expect(pinnedText()).toBe('First prompt');
+  });
+
   it('renders nothing for a scheduled turn the index does not know yet', () => {
     const cron = {
       ...message('cron-0'),
