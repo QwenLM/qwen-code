@@ -54,7 +54,7 @@ import {
 import { evaluateRemovedWorkspaceRetentionClaim } from './worktree-retention-claims.js';
 import { hasRegisteredWorkspaceInsideCheckout } from './worktree-retention-shared-root.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 
 /**
