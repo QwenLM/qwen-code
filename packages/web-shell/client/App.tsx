@@ -15667,6 +15667,7 @@ export function App({
     removeQueuedPrompt,
     insertQueuedPrompt,
     sendQueuedPromptNow,
+    reorderQueuedPrompts,
     editQueuedPrompt,
     editLastQueuedPrompt,
     clearQueuedPrompts,
@@ -15687,6 +15688,9 @@ export function App({
     workspaceCwd: connection.workspaceCwd,
     clientId: connection.clientId,
     canMutateMidTurn,
+    canReorderMidTurn: connection.capabilities?.features.includes(
+      'session_mid_turn_reorder',
+    ),
     canQueryMidTurn,
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
@@ -30892,6 +30896,7 @@ export function App({
                               canSendMidTurnNow,
                               onInsert: insertQueuedPrompt,
                               onSendNow: sendQueuedPromptNow,
+                              onReorder: reorderQueuedPrompts,
                               onEdit: handleEditQueuedPrompt,
                               onImagePreview: openImagePanel,
                               onAttachmentPreview: openAttachmentPanel,

@@ -26,6 +26,7 @@ import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack
 import { ENVIRONMENT_TASK_MESSAGES_ZH_TW } from './components/panels/environment-task-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
+import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
@@ -155,20 +156,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'remoteAccess.apply': '應用來源',
   'remoteAccess.copied': '已複製。',
   'remoteAccess.copyFailed': '複製失敗，請顯示並選中內容後手動複製。',
-
-  'oauthSession.title': 'OAuth 登入會話',
-  'oauthSession.description': '透過第三方 OAuth 簽發的瀏覽器登入會話。',
-  'oauthSession.signedInAs': '目前登入身分',
-  'oauthSession.viaBearer':
-    '目前分頁透過 Bearer Token 認證，下方列出活躍的 OAuth 瀏覽器會話。',
-  'oauthSession.currentDevice': '目前會話',
-  'oauthSession.signOut': '登出',
-  'oauthSession.signOutOthers': '登出其他會話',
-  'oauthSession.revoke': '撤銷',
-  'oauthSession.noSessions': '目前沒有活躍的 OAuth 瀏覽器會話。',
-  'oauthSession.actionFailed': '無法更新 OAuth 會話。',
-  'oauthSession.provider': '身分提供者',
-  'oauthSession.expiresAt': '過期時間',
 
   'capacityChoice.persistenceUnconfirmed':
     '無法確認最後一輪被中斷內容是否已儲存。',
@@ -3210,6 +3197,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.sendNowTip':
     '立即傳送排隊的訊息。可能中斷目前的回覆或工具呼叫。可轉到背景的 shell 命令會繼續執行。',
   'queue.sendNowFailed': '立即傳送排隊訊息失敗',
+  'queue.dragToReorder': '拖曳調整順序',
+  'queue.reorderFailed': '調整排隊訊息順序失敗',
   'queue.footer': '按 ↑ 編輯最後一條排隊訊息 · Esc 清空佇列',
   'queue.imageCount': (v) => `（+${v?.count ?? 0} 張圖片）`,
   'queue.fileCount': (v) => `（+${v?.count ?? 0} 個檔案）`,
@@ -7412,6 +7401,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
+  ...OAUTH_SESSION_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
