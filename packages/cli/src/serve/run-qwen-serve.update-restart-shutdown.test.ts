@@ -60,7 +60,7 @@ import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import './server.js';
 import './core-runtime.js';
 import './channel-worker-manager.js';
-import '../config/settings.js';
+import '@qwen-code/settings/config/settings.js';
 
 const SNAPSHOT: BridgeDaemonStatusSnapshot = {
   limits: {

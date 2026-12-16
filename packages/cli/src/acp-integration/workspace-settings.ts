@@ -168,6 +168,7 @@ export function loadRequestSettings(settingsCwd: string): LoadedSettings {
   return loadSettings(settingsCwd, {
     consumeCorruptionEnvVars: true,
     skipLoadEnvironment: true,
+    preserveInvalidWorkspaceSettings: true,
   });
 }
 
@@ -177,7 +178,9 @@ export function loadFreshSettingsForWorkspace(
   loadDir: string,
 ): LoadedSettings {
   if (isDaemonOwnWorkspace(daemonRoot, loadDir)) {
-    return loadSettings(loadDir);
+    return loadSettings(loadDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
   }
   logSkippedEnv('load', daemonRoot, loadDir);
   return loadRequestSettings(loadDir);

@@ -1483,8 +1483,15 @@ export function transcriptBlocksToDaemonMessages(
         break;
       }
 
-      case 'prompt_cancelled':
+      case 'prompt_cancelled': {
         pendingQuestions.clear();
+        const cancelledData: Record<string, unknown> = {};
+        if (block.elapsedMs !== undefined) {
+          cancelledData['elapsedMs'] = block.elapsedMs;
+        }
+        if (block.reason) {
+          cancelledData['reason'] = block.reason;
+        }
         messages.push({
           id: block.id,
           role: 'system',
@@ -1492,14 +1499,15 @@ export function transcriptBlocksToDaemonMessages(
           variant: 'info',
           source: 'prompt_cancelled',
           ...(backgroundTurn ? { backgroundTurn } : {}),
-          ...(block.elapsedMs !== undefined
-            ? { data: { elapsedMs: block.elapsedMs } }
+          ...(Object.keys(cancelledData).length > 0
+            ? { data: cancelledData }
             : {}),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
         });
         needsNewContentMessage = true;
         break;
+      }
 
       default:
         break;

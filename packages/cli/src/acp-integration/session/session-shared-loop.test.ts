@@ -2844,7 +2844,7 @@ describe('Session', () => {
         ).toMatchObject({ taskId: 'task-1' });
         expect(
           mockChatRecordingService.recordBackgroundNotificationDelivery,
-        ).toHaveBeenCalledExactlyOnceWith('task-1');
+        ).toHaveBeenCalledExactlyOnceWith('task-1', true);
         expect(
           mockChatRecordingService.recordNotification,
         ).not.toHaveBeenCalled();

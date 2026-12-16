@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { buildWorkspaceRelaunchProvenance } from '../config/environment.js';
+import { buildWorkspaceRelaunchProvenance } from '@qwen-code/settings/config/environment.js';
 
 /**
  * Carries a workspace's MCP env provenance on the env handed to the channel

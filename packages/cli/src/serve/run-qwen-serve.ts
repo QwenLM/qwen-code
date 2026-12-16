@@ -10,11 +10,13 @@ import {
   InvalidExecutionSandboxConfigError,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { stopSubSessionLaunchers } from './runtime-app-shutdown.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
@@ -31,12 +33,8 @@ import express, {
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
-import { trace as otelTrace } from '@opentelemetry/api';
-import {
-  setStderrLineDecorator,
-  writeStderrLine,
-  writeStdoutLine,
-} from '../utils/stdioHelpers.js';
+import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -105,7 +103,7 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
-import { recordWorkspaceSourcedEnvKeys } from '../config/environment.js';
+import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
 import { applyWorkspaceMcpProvenance } from './run-qwen-serve-mcp-provenance.js';
 import {
   resolveMaxRegisteredWorkspaces,
@@ -278,8 +276,8 @@ import type { ChannelManagementService } from './channel-management-service.js';
 import {
   hasPendingForgetClaimsForApp,
   isWorktreeRetentionFlushError,
+  isWorktreeRetentionUncertainTeardownError,
   shutdownWorkspaceBridgesAndDrainRetention,
-  WorktreeRetentionUncertainTeardownError,
 } from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
@@ -380,11 +378,10 @@ import {
 } from './server/request-helpers.js';
 import {
   DAEMON_DISCOVERY_VERSION,
+  createDaemonDiscoveryTracker,
   currentPidNamespace,
   daemonDiscoveryUrl,
-  removeDaemonDiscovery,
-  removeDaemonToken,
-  writeDaemonDiscovery,
+  discoveryWorkspaceCwds,
 } from './daemon-discovery.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
@@ -628,8 +625,7 @@ const DEFAULT_MAX_SESSIONS = 128;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 90_000;
-const WORKSPACE_SETTING_SCOPE =
-  'Workspace' as import('../config/settings.js').SettingScope;
+const WORKSPACE_SETTING_SCOPE = 'Workspace' as SettingScope;
 
 type RunQwenServeOptions = Omit<ServeOptions, 'token' | 'workspace'> & {
   token?: string;
@@ -1681,11 +1677,13 @@ function hasRetryableChannelWorkerShutdownError(error: unknown): boolean {
 
 type CoreRuntime = typeof import('./core-runtime.js');
 type LiveDiscoveryRuntime = typeof import('./live/discovery.js');
-type SettingsRuntime = typeof import('../config/settings.js');
-type EnvironmentRuntime = typeof import('../config/environment.js');
+type SettingsRuntime = typeof import('@qwen-code/settings/config/settings.js');
+type EnvironmentRuntime =
+  typeof import('@qwen-code/settings/config/environment.js');
 type LoadedSettingsAdapterRuntime =
   typeof import('../config/loadedSettingsAdapter.js');
-type TrustedFoldersRuntime = typeof import('../config/trustedFolders.js');
+type TrustedFoldersRuntime =
+  typeof import('@qwen-code/settings/config/trustedFolders.js');
 type ChannelServicePidfile = {
   readServiceInfo(): ServiceInfo | null;
   writeServeServiceInfo(opts: {
@@ -1945,10 +1943,10 @@ function loadSettingsRuntimeModules(): Promise<{
   trustedFolders: TrustedFoldersRuntime;
 }> {
   settingsRuntimePromise ??= Promise.all([
-    import('../config/settings.js'),
-    import('../config/environment.js'),
+    import('@qwen-code/settings/config/settings.js'),
+    import('@qwen-code/settings/config/environment.js'),
     import('../config/loadedSettingsAdapter.js'),
-    import('../config/trustedFolders.js'),
+    import('@qwen-code/settings/config/trustedFolders.js'),
   ]).then(([settings, environment, loadedSettingsAdapter, trustedFolders]) => ({
     settings,
     environment,
@@ -3635,11 +3633,12 @@ async function runQwenServeImpl(
       )} is reserved for Conversations.`,
     );
   }
-  const workspaceInputs = rawWorkspaces.map((workspace) => ({
+  const workspaceInputs = rawWorkspaces.map((workspace, index) => ({
     raw: workspace,
     cwd: validateAndCanonicalizeWorkspace(workspace),
     displayName: undefined as string | undefined,
-    removable: false,
+    removable: index > 0,
+    startup: true,
     registrationIds: [] as string[],
   }));
   const boundWorkspace = workspaceInputs[0]!.cwd;
@@ -3833,6 +3832,7 @@ async function runQwenServeImpl(
           cwd,
           displayName,
           removable: true,
+          startup: false,
           registrationIds: [registrationId],
         });
       }
@@ -4464,17 +4464,14 @@ async function runQwenServeImpl(
     daemonLog.raw(line, level);
 
   let actualPort = opts.port;
-  let discoveryRecordPath: string | undefined;
-  const removeDiscoveryRecord = (): void => {
-    if (!discoveryRecordPath) return;
-    discoveryRecordPath = undefined;
-    try {
-      removeDaemonDiscovery(actualPort, { expectedPid: process.pid });
-      removeDaemonToken(actualPort, process.pid);
-    } catch {
-      // Best-effort: a stale record is pruned by `qwen daemon status`.
-    }
-  };
+  const discoveryTracker = createDaemonDiscoveryTracker({
+    getPort: () => actualPort,
+    onSyncError: (err) =>
+      daemonLog.warn('failed to update daemon discovery record workspaces', {
+        error: err instanceof Error ? err.message : String(err),
+      }),
+  });
+  const removeDiscoveryRecord = discoveryTracker.remove;
 
   // Resolve the built Web Shell SPA so createServeApp can mount the UI at the
   // daemon root. --no-web (serveWebShell=false) skips it. Absent assets (e.g.
@@ -4910,8 +4907,7 @@ async function runQwenServeImpl(
       () => runtimeStartupError,
     );
   const shutdownBridges = new WeakSet<AcpSessionBridge>();
-  const disposedRuntimeApps = new WeakSet<Application>();
-  const stoppedRuntimeAppProducers = new WeakSet<Application>();
+  const disposedRuntimeApps = new WeakMap<Application, Promise<void>>();
   const stoppedExtensionReconcilers = new WeakSet<Application>();
   const stoppedTrustPolicyMonitors = new WeakSet<Application>();
   const stopTrustPolicyMonitor = (app: Application | undefined): void => {
@@ -4946,9 +4942,10 @@ async function runQwenServeImpl(
       );
     }
   };
-  const stopRuntimeAppProducers = (app: Application | undefined): void => {
-    if (!app || stoppedRuntimeAppProducers.has(app)) return;
-    stoppedRuntimeAppProducers.add(app);
+  const stopRuntimeAppProducers = async (
+    app: Application | undefined,
+  ): Promise<void> => {
+    if (!app) return;
     const locals = app.locals as {
       stopMcpAppSandbox?: () => void;
       stopScheduledTaskKeepalive?: () => void;
@@ -4962,7 +4959,7 @@ async function runQwenServeImpl(
       stopSubscriptionAuth?: () => void;
       stopWeixinAuth?: () => void;
       stopDaemonHousekeeping?: () => void;
-      subSessionStoppers?: Array<() => void>;
+      subSessionStoppers?: Array<() => void | Promise<void>>;
     };
     const stopSafely = (name: string, stop: (() => void) | undefined) => {
       try {
@@ -4988,15 +4985,25 @@ async function runQwenServeImpl(
     stopSafely('WeChat authorization', locals.stopWeixinAuth);
     stopSafely('daemon housekeeping', locals.stopDaemonHousekeeping);
     stopTrustPolicyMonitor(app);
-    for (const stop of locals.subSessionStoppers ?? []) {
-      stopSafely('sub-session launcher', stop);
-    }
     stopExtensionReconciler(app);
+    await stopSubSessionLaunchers(locals.subSessionStoppers, (message) =>
+      daemonLog.warn(message),
+    );
   };
-  const disposeRuntimeAppResources = (app: Application | undefined): void => {
-    if (!app || disposedRuntimeApps.has(app)) return;
-    disposedRuntimeApps.add(app);
-    stopRuntimeAppProducers(app);
+  const disposeRuntimeAppResources = (
+    app: Application | undefined,
+  ): Promise<void> => {
+    if (!app) return Promise.resolve();
+    const existing = disposedRuntimeApps.get(app);
+    if (existing) return existing;
+    const pending = disposeRuntimeAppResourcesImpl(app);
+    disposedRuntimeApps.set(app, pending);
+    return pending;
+  };
+  const disposeRuntimeAppResourcesImpl = async (
+    app: Application,
+  ): Promise<void> => {
+    await stopRuntimeAppProducers(app);
 
     // Cancel IdP polling before disposing transports that may share its HTTP
     // agents.
@@ -5184,6 +5191,7 @@ async function runQwenServeImpl(
           skipLoadEnvironment: true,
           skipWorkspaceSettings: !trustedWorkspace,
           workspaceTrusted: trustedWorkspace,
+          preserveInvalidWorkspaceSettings: true,
         },
       );
     } catch (err) {
@@ -5387,18 +5395,7 @@ async function runQwenServeImpl(
         },
       ),
     );
-    setStderrLineDecorator((line) => {
-      if (line.includes('trace_id=')) return line;
-      const spanContext = otelTrace.getActiveSpan()?.spanContext();
-      if (
-        !spanContext ||
-        !spanContext.traceId ||
-        spanContext.traceId === '00000000000000000000000000000000'
-      ) {
-        return line;
-      }
-      return `[trace_id=${spanContext.traceId} span_id=${spanContext.spanId}] ${line}`;
-    });
+    installStderrTraceDecorator();
     core.initializeDaemonMetrics();
     const inFlightTracker = new DaemonInFlightTracker();
     daemonEventLoopMonitor?.dispose();
@@ -5934,7 +5931,7 @@ async function runQwenServeImpl(
             skillSettingStrings,
             skillToggleBlockForName,
             updateWorkspaceSkillSettingLists,
-          } = await import('../config/skill-settings.js');
+          } = await import('@qwen-code/serve/support/config/skill-settings.js');
           const fresh = loadSettingsForPersistence(workspace);
           const workspaceDisabled = skillSettingStrings(
             fresh,
@@ -6018,7 +6015,7 @@ async function runQwenServeImpl(
             skillSettingStrings,
             skillToggleBlockForName,
             updateWorkspaceSkillSettingLists,
-          } = await import('../config/skill-settings.js');
+          } = await import('@qwen-code/serve/support/config/skill-settings.js');
           const fresh = loadSettingsForPersistence(workspace);
           const initialDisabled = skillSettingStrings(
             fresh,
@@ -6110,13 +6107,13 @@ async function runQwenServeImpl(
     const persistUserSkillsActivationFn = (
       workspace: string,
       skillNames: readonly string[],
-      activation: import('../config/skill-settings.js').UserSkillActivation,
+      activation: import('@qwen-code/serve/support/config/skill-settings.js').UserSkillActivation,
       assertGenerationOpen?: () => void,
     ): Promise<PersistUserSkillsActivationResult> =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
         const { updateUserSkillSettingLists } = await import(
-          '../config/skill-settings.js'
+          '@qwen-code/serve/support/config/skill-settings.js'
         );
         const { SettingScope } = settingsRuntime.settings;
         const fresh = loadSettingsForPersistence(workspace);
@@ -6172,7 +6169,7 @@ async function runQwenServeImpl(
       daemonVoiceCacheVersion + getServerVoiceCacheVersion();
     const persistSettingFn = (
       workspace: string,
-      scope: import('../config/settings.js').SettingScope,
+      scope: SettingScope,
       key: string,
       value: unknown,
       assertGenerationOpen?: () => void,
@@ -6218,19 +6215,14 @@ async function runQwenServeImpl(
           typeof requestedWrites === 'function'
             ? requestedWrites(fresh)
             : requestedWrites;
-        const writesByScope = new Map<
-          import('../config/settings.js').SettingScope,
-          number
-        >();
+        const writesByScope = new Map<SettingScope, number>();
         for (const write of writes) {
           writesByScope.set(
             write.scope,
             (writesByScope.get(write.scope) ?? 0) + 1,
           );
         }
-        const committedScopes = new Set<
-          import('../config/settings.js').SettingScope
-        >();
+        const committedScopes = new Set<SettingScope>();
         let committed = 0;
         try {
           assertGenerationOpen?.();
@@ -6340,6 +6332,7 @@ async function runQwenServeImpl(
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
       boundWorkspace,
+      workspaceId: daemonWorkspaceHash,
       runtimeBaseDir: primarySessionRuntimeBaseDir,
       ...subSessionConcurrencyCapsFromSettings(
         runtimeBootSettings?.merged.serve ?? {},
@@ -6696,6 +6689,7 @@ async function runQwenServeImpl(
         primary: true,
         trusted: trustedWorkspace,
         removable: false,
+        startup: true,
         registrationIds: workspaceInputs[0]?.registrationIds ?? [],
         env: primaryRuntimeEnv,
         bridge,
@@ -6928,7 +6922,7 @@ async function runQwenServeImpl(
     // Collects stop() callbacks from every per-workspace sub-session launcher
     // (primary + secondaries). Called during shutdown so no new sub-sessions
     // are admitted while bridges are being torn down.
-    const subSessionStoppers: Array<() => void> = [];
+    const subSessionStoppers: Array<() => void | Promise<void>> = [];
     const runtimeCleanupPromises = new WeakMap<
       WorkspaceRuntime,
       Promise<void>
@@ -7025,6 +7019,7 @@ async function runQwenServeImpl(
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         boundWorkspace: workspaceInput.cwd,
+        workspaceId: secondaryWorkspaceHash,
         runtimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
         ...subSessionConcurrencyCapsFromSettings(
           secondarySettings?.merged.serve ?? {},
@@ -7359,6 +7354,7 @@ async function runQwenServeImpl(
         primary: false,
         trusted: secondaryTrusted,
         removable: workspaceInput.removable,
+        startup: workspaceInput.startup,
         registrationIds: workspaceInput.registrationIds,
         env: secondaryEnv.metadata,
         bridge: secondaryBridge,
@@ -7644,6 +7640,7 @@ async function runQwenServeImpl(
       readonly generationGuard?: WorkspaceGenerationGuard;
       readonly primary?: boolean;
       readonly removable?: boolean;
+      readonly startup?: boolean;
       readonly displayName?: string;
       readonly registrationIds?: readonly string[];
       readonly boundWorkspaces?: readonly string[];
@@ -7762,6 +7759,7 @@ async function runQwenServeImpl(
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
         boundWorkspace: cwd,
+        workspaceId: wsHash,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
         ...(provenance === 'live-conversation'
           ? {
@@ -7958,7 +7956,7 @@ async function runQwenServeImpl(
           ),
         });
       } catch (err) {
-        wsSubSessionLauncher.stop();
+        await wsSubSessionLauncher.stop();
         throw err;
       }
       runtime.bindBridgePromptLedger(wsBridge, wsPromptLedger);
@@ -8131,7 +8129,7 @@ async function runQwenServeImpl(
           },
         });
       } catch (err) {
-        wsSubSessionLauncher.stop();
+        await wsSubSessionLauncher.stop();
         await wsBridge.shutdown().catch(() => {
           try {
             wsBridge.killAllSync();
@@ -8161,6 +8159,7 @@ async function runQwenServeImpl(
         provenance,
         removable:
           buildOptions?.removable ?? provenance !== 'live-conversation',
+        ...(buildOptions?.startup ? { startup: true } : {}),
         registrationIds: [...(buildOptions?.registrationIds ?? [])],
         env: wsEnv.metadata,
         bridge: wsBridge,
@@ -8180,7 +8179,7 @@ async function runQwenServeImpl(
         const latest = await trustPolicy.readDaemonTrustPolicySnapshot();
         if (latest.revision !== snapshot.revision) {
           generationGuard.close();
-          wsSubSessionLauncher.stop();
+          await wsSubSessionLauncher.stop();
           await wsBridge
             .shutdown({ reason: 'trust_reconfigured' })
             .catch(() => {
@@ -8253,6 +8252,9 @@ async function runQwenServeImpl(
         ] as ((runtime: WorkspaceRuntime) => void) | undefined;
         startScheduledTaskKeepaliveForWorkspace?.(runtimeAdded);
         if (runtimeAdded.provenance === 'live-conversation') return;
+        discoveryTracker.syncWorkspaces(
+          discoveryWorkspaceCwds(workspaceRegistry),
+        );
         channelWebhookEnvByWorkspace.set(
           runtimeAdded.workspaceCwd,
           workspaceRuntimeEffectiveEnv(runtimeAdded, daemonRuntimeBaseEnv),
@@ -8444,11 +8446,25 @@ async function runQwenServeImpl(
           );
         }
       },
-      completeDrain(runtimeToDrain: WorkspaceRuntime): void {
+      completeDrain(runtimeToDrain: WorkspaceRuntime): {
+        discoveryRecordUpdated: boolean;
+      } {
         totalSessionAdmission.completeWorkspaceDrain(
           runtimeToDrain.workspaceCwd,
         );
         workspaceVoiceCoordinator.completeWorkspaceDrain(runtimeToDrain);
+        if (runtimeToDrain.provenance === 'live-conversation') {
+          return { discoveryRecordUpdated: true };
+        }
+        return {
+          discoveryRecordUpdated: discoveryTracker.syncWorkspaces(
+            discoveryWorkspaceCwds(
+              workspaceRegistry,
+              runtimeToDrain.workspaceCwd,
+            ),
+            runtimeToDrain.workspaceCwd,
+          ),
+        };
       },
       getActivity(runtimeToDrain: WorkspaceRuntime) {
         return {
@@ -8501,7 +8517,7 @@ async function runQwenServeImpl(
           const stopSubSessions =
             subSessionWorkspaces.getLauncher(runtimeToDrain)?.stop;
           try {
-            stopSubSessions?.(
+            await stopSubSessions?.(
               reason === 'daemon_shutdown' ? undefined : 'workspace_stopped',
             );
           } catch {
@@ -8743,6 +8759,7 @@ async function runQwenServeImpl(
           {
             primary: runtimeForPublication.primary,
             removable: runtimeForPublication.removable,
+            startup: runtimeForPublication.startup,
             displayName: runtimeForPublication.displayName,
             registrationIds: runtimeForPublication.registrationIds,
           },
@@ -9286,7 +9303,7 @@ async function runQwenServeImpl(
     // with stopScheduledTaskKeepalive). Defensive: a launch during drain would
     // otherwise just fail its spawnOrAttach against the shutting-down bridge.
     (
-      app.locals as { subSessionStoppers?: Array<() => void> }
+      app.locals as { subSessionStoppers?: Array<() => void | Promise<void>> }
     ).subSessionStoppers = subSessionStoppers;
     // `POST /session/:id/sub-sessions` runs a person's send on the launcher of
     // the caller's workspace.
@@ -9391,6 +9408,7 @@ async function runQwenServeImpl(
             generationGuard,
             primary: entry.primary,
             removable: entry.removable,
+            startup: entry.startup,
             displayName: entry.displayName,
             registrationIds: entry.registrationIds,
             boundWorkspaces: materialized.boundWorkspaces,
@@ -10302,12 +10320,12 @@ async function runQwenServeImpl(
         // warmup timer so a daemon that will never serve parks no child.
         managedStandbyPool?.killAllSync();
         if (runtimeStartupSettled) {
-          disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
+          await disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
           await shutdownBridgeAfterFailedStartup(bridgeForCleanup);
           return;
         }
         runtimeStartupSettled = true;
-        disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
+        await disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
         runtimeApp = undefined;
         clearRuntimeStartupTimer();
         const message = error.message;
@@ -10747,7 +10765,7 @@ async function runQwenServeImpl(
         runtimeStarting = buildRuntime()
           .then(async (runtime) => {
             if (runtimeStartupSettled) {
-              disposeRuntimeAppResources(runtime.app);
+              await disposeRuntimeAppResources(runtime.app);
               await shutdownBridgeAfterFailedStartup(runtime.bridge);
               return;
             }
@@ -11165,7 +11183,7 @@ async function runQwenServeImpl(
                   await mountedHostedHarnessDrain?.();
                 }
                 startProcessRegistryShutdown();
-                disposeRuntimeAppResources(appForCleanup);
+                await disposeRuntimeAppResources(appForCleanup);
                 disposeRateLimiters([bootstrapApp], (err) => {
                   daemonLog.warn(
                     `rate limiter dispose error: ${
@@ -11212,9 +11230,7 @@ async function runQwenServeImpl(
                   const err =
                     error instanceof Error ? error : new Error(String(error));
                   if (!isWorktreeRetentionFlushError(error)) return finish(err);
-                  if (
-                    error instanceof WorktreeRetentionUncertainTeardownError
-                  ) {
+                  if (isWorktreeRetentionUncertainTeardownError(error)) {
                     retentionTeardownAborted = true;
                   }
                   closePromise = undefined;
@@ -11356,7 +11372,7 @@ async function runQwenServeImpl(
                   : {}),
               }
             : undefined;
-          discoveryRecordPath = writeDaemonDiscovery({
+          discoveryTracker.publish({
             v: DAEMON_DISCOVERY_VERSION,
             pid: process.pid,
             port: actualPort,
@@ -11364,7 +11380,7 @@ async function runQwenServeImpl(
             url: daemonDiscoveryUrl(url),
             workspaces: workspaceInputs.map((workspace) => workspace.cwd),
             startupWorkspaces: workspaceInputs
-              .filter((workspace) => !workspace.removable)
+              .filter((workspace) => workspace.startup)
               .map((workspace) => workspace.cwd),
             primaryWorkspace: boundWorkspace,
             conversationsDir: liveConversationWorkspace.rootPath,

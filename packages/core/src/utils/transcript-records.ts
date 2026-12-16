@@ -162,6 +162,7 @@ export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   GENERATED_UI_STATE_SUBTYPE,
   'session_approval_mode',
   'session_workflow_mode',
+  'session_automatic_memory',
   'branch_checkpoint',
   'goal_state',
   'goal_runtime',

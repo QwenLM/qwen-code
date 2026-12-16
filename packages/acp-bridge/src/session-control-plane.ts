@@ -13,7 +13,10 @@ import {
 import {
   applySessionStartupConfig,
   assertStartupPlanModeApplied,
+  confirmStartupAutomaticMemory,
+  extractAutomaticMemoryMeta,
   parseStartupOptions,
+  stripInternalAutomaticMemoryMeta,
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import {
@@ -111,6 +114,7 @@ import {
   type EventBus,
   type LiveReplayMode,
 } from './eventBus.js';
+import { MID_TURN_MESSAGES_REORDERED_EVENT } from './daemonEventTypes.js';
 import {
   JOURNAL_GROWTH_HARD_CAP_BYTES,
   normalizeCompactedReplayMaxBytes,
@@ -1123,6 +1127,8 @@ interface SessionEntry {
   generatedUi?: BridgeSession['generatedUi'];
   generatedUiReceiptKnown?: true;
   generatedUiRefreshGeneration?: number;
+  automaticMemory?: 'on' | 'off';
+  automaticMemoryOptOut?: boolean;
   /** Response-mode `session/load` can return a partial replay prefix. */
   restoreReplayPartial?: true;
   restoreReplayError?: string;
@@ -1500,7 +1506,7 @@ function broadcastPromptCancelled(
   sessionId: string,
   promptId: string | undefined,
   originatorClientId: string | undefined,
-  reason?: 'forward_failed',
+  reason?: 'forward_failed' | 'user',
 ): void {
   try {
     entry.events.publish({
@@ -1525,7 +1531,7 @@ function broadcastPromptCancelledOnce(
   sessionId: string,
   promptId: string | undefined,
   originatorClientId: string | undefined,
-  reason?: 'forward_failed',
+  reason?: 'forward_failed' | 'user',
 ): void {
   if (
     (promptId !== undefined && entry.cancelBroadcastPromptId === promptId) ||
@@ -1593,6 +1599,9 @@ function broadcastTurnComplete(
         ? {
             cancelledAt: rawPromptCancelled['cancelledAt'],
             elapsedMs: rawPromptCancelled['elapsedMs'],
+            ...(rawPromptCancelled['reason'] === 'user'
+              ? { reason: 'user' }
+              : {}),
           }
         : undefined;
     const published = entry.events.publish({
@@ -1729,6 +1738,7 @@ export function extractErrorCode(err: unknown): string | undefined {
  * `session_info_update`), plus Hook lifecycle diagnostics.
  */
 const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   'pending_prompt_added',
   'pending_prompt_completed',
   'prompt_cancelled',
@@ -5702,7 +5712,8 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown, planMode } = worktreeInit ?? {};
+    const { initialCwd, onFailedSpawnTeardown, planMode, automaticMemory } =
+      worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -5819,6 +5830,7 @@ export function createSessionControlPlane(
                         startupSubscriptionModel,
                     }
                   : {}),
+                ...(automaticMemory ? { automaticMemory } : {}),
               },
             });
             const newSessionRequest = harness.withWorktreeInitialization(
@@ -6024,6 +6036,17 @@ export function createSessionControlPlane(
       sessionRegistered = true;
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
+      await confirmStartupAutomaticMemory(
+        automaticMemory,
+        entry,
+        async () => {
+          await closeSessionImpl(entry.sessionId, undefined, {
+            reason: 'automatic_memory_not_honored',
+          });
+          sessionRemovedDuringInitialization = true;
+        },
+        () => onFailedSpawnTeardown?.(Promise.resolve(false)),
+      );
       const clientId = registerClient(entry, requestedClientId);
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
@@ -6210,6 +6233,9 @@ export function createSessionControlPlane(
         clientId,
         createdAt: entry.createdAt,
         ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+        ...(entry.automaticMemory
+          ? { automaticMemory: entry.automaticMemory }
+          : {}),
         ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
         ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
         ...(entry.sourceType
@@ -7886,6 +7912,7 @@ export function createSessionControlPlane(
       entry.generatedUiReceiptKnown = true;
       entry.generatedUi = generatedUi;
     }
+    Object.assign(entry, extractAutomaticMemoryMeta(resp._meta));
     const model = resp.models?.currentModelId;
     if (typeof model === 'string' && model.length > 0) {
       entry.currentModelId = model;
@@ -8074,7 +8101,7 @@ export function createSessionControlPlane(
       artifactSnapshotUnavailable: _artifactSnapshotUnavailable,
       ...publicState
     } = state;
-    return publicState;
+    return stripInternalAutomaticMemoryMeta(publicState);
   };
 
   async function withSessionReadControl<T>(
@@ -8149,6 +8176,9 @@ export function createSessionControlPlane(
   function entryMetadataFields(entry: SessionEntry) {
     return {
       ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+      ...(entry.automaticMemory
+        ? { automaticMemory: entry.automaticMemory }
+        : {}),
       ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
       ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
       ...(entry.displayName !== undefined
@@ -9659,6 +9689,7 @@ export function createSessionControlPlane(
         entry.hasRunningBackgroundTasks =
           state._meta['hasRunningBackgroundTasks'];
       }
+      Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -11148,6 +11179,9 @@ export function createSessionControlPlane(
         ...(req.approvalMode !== undefined
           ? { approvalMode: req.approvalMode }
           : {}),
+        ...(req.automaticMemory
+          ? { automaticMemory: req.automaticMemory }
+          : {}),
       };
       const state = { dispatched: false };
       trustedStandaloneSpawnRequests.set(spawnRequest, state);
@@ -12481,11 +12515,15 @@ export function createSessionControlPlane(
                 // trigger the cancel path on running prompts too.
                 const abortSignal = pendingAbort.signal;
                 const onAbort = () => {
+                  const isUserCancel =
+                    abortSignal.reason === USER_CANCEL_ABORT_REASON ||
+                    pendingEntry.userCancelRequested;
                   broadcastPromptCancelledOnce(
                     entry,
                     sessionId,
                     pendingEntry.promptId,
                     originatorClientId,
+                    isUserCancel ? 'user' : undefined,
                   );
                   cancelDispatchedTurnApprovals();
                   if (
@@ -12495,11 +12533,9 @@ export function createSessionControlPlane(
                     void forwardRunningPromptCancel(entry, pendingEntry, {
                       sessionId,
                       _meta: {
-                        [PROMPT_CANCEL_REASON_META_KEY]:
-                          abortSignal.reason === USER_CANCEL_ABORT_REASON ||
-                          pendingEntry.userCancelRequested
-                            ? 'user'
-                            : 'interrupted',
+                        [PROMPT_CANCEL_REASON_META_KEY]: isUserCancel
+                          ? 'user'
+                          : 'interrupted',
                       },
                     }).catch((err) => {
                       writeStderrLine(
@@ -12708,6 +12744,9 @@ export function createSessionControlPlane(
           entry.backgroundTurn?.turnId ??
           runningPrompt?.promptId,
         cancelOriginatorClientId,
+        req?._meta?.[PROMPT_CANCEL_REASON_META_KEY] === 'user'
+          ? 'user'
+          : undefined,
       );
       // ACP spec: cancelling a prompt MUST resolve outstanding
       // requestPermission calls with outcome.cancelled. Do this *before*
@@ -14434,6 +14473,7 @@ export function createSessionControlPlane(
         workspaceCwd: entry.workspaceCwd,
         effectiveCwd: entry.effectiveCwd,
         ...(entry.worktree ? { worktree: { ...entry.worktree } } : {}),
+        ...(entry.automaticMemoryOptOut ? { automaticMemoryOptOut: true } : {}),
       };
     },
 
@@ -16531,6 +16571,33 @@ export function createSessionControlPlane(
         request();
       }
       return { requested: true };
+    },
+
+    reorderMidTurnMessages(sessionId, messageId, targetId, position, context) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      resolveTrustedClientId(entry, context?.clientId);
+      const queue = entry.midTurnMessageQueue;
+      const visible = (message: MidTurnQueueEntry) =>
+        message.originatorClientId !== undefined && !message.queueOnly;
+      const messages = queue.filter(visible);
+      const from = messages.findIndex((item) => item.messageId === messageId);
+      const to = messages.findIndex((item) => item.messageId === targetId);
+      if (from < 0 || to < 0) return { reordered: false };
+      if (position === 'before' ? from <= to : from >= to) {
+        return { reordered: false };
+      }
+      const [moved] = messages.splice(from, 1);
+      messages.splice(to, 0, moved);
+      let next = 0;
+      for (const [index, message] of queue.entries()) {
+        if (visible(message)) queue[index] = messages[next++];
+      }
+      entry.events.publish({
+        type: MID_TURN_MESSAGES_REORDERED_EVENT,
+        data: { sessionId },
+      });
+      return { reordered: true };
     },
 
     removeMidTurnMessage(sessionId, messageId, context) {

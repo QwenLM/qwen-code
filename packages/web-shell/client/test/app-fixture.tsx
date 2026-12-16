@@ -1197,6 +1197,7 @@ const {
       latestChannelsManagerProps: null as React.ComponentProps<
         typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
       > | null,
+      onOpenGitPrs: undefined as ((workspaceCwd: string) => void) | undefined,
       onOpenWorkspaceManagement: undefined as
         | ((
             target:
@@ -2433,7 +2434,15 @@ vi.mock('../components/dialogs/GitDiffDialog', async () => {
   return {
     GitDiffDialog: () =>
       React.createElement(DialogShell, null, 'changes dialog'),
-    GitDiffContent: () => React.createElement('div', null, 'changes dialog'),
+    GitDiffContent: (props: { gitCwd?: string }) =>
+      React.createElement(
+        'div',
+        {
+          'data-testid': 'git-diff-content',
+          'data-git-cwd': props.gitCwd ?? '',
+        },
+        'changes dialog',
+      ),
   };
 });
 
@@ -2535,6 +2544,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenAddWorkspace?: () => void;
       onOpenGitDiff?: (workspaceCwd: string) => void;
       onOpenCommit?: (workspaceCwd: string) => void;
+      onOpenGitPrs?: (workspaceCwd: string) => void;
       onThemeChange?: (theme: 'light' | 'dark') => void;
       showSessionSourceSwitch?: boolean;
       showLive?: boolean;
@@ -2550,6 +2560,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       currentSessionActive?: boolean;
     }) => {
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
+      testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
       // to let tests drive the production in-session dispatch and its catch.
       testState.autofixCtx = autofixContext.useAutofixPrOptional();
@@ -4226,6 +4237,11 @@ function mockRecapAwayCycle() {
     hidden = true;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
     now += 3 * 60 * 1000;
+    testState.blocks.push({
+      kind: 'assistant',
+      id: `reply-${now}`,
+      text: `Progress ${now}`,
+    });
     hidden = false;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
   };
@@ -4653,6 +4669,7 @@ beforeEach(() => {
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
+  testState.onOpenGitPrs = undefined;
   testState.onOpenWorkspaceManagement = undefined;
   testState.latestToolApprovalKeyboardActive = null;
   testState.toolApprovalKeyboardActiveHistory = [];

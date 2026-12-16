@@ -207,6 +207,7 @@ interface WorkspaceSectionProps {
     },
   ) => ReactNode;
   creations?: SidebarCreations;
+  detailed?: boolean;
   pendingSession?: {
     key: string;
     sessionId?: string;
@@ -230,7 +231,8 @@ interface WorkspaceSectionProps {
    * Show a details popover on hover with the full path, git branch, session
    * counts and facet counts (MCP, skills, …). Off by default so embedders
    * that render their own header keep today's layout. Facets are fetched
-   * only while the details or header menu is open and the workspace is trusted.
+   * only while the details or header menu is open. Other than hooks, they
+   * require trust.
    */
   overviewEnabled?: boolean;
   overviewItems?: readonly WorkspaceOverviewItem[];
@@ -294,6 +296,8 @@ interface WorkspaceSectionProps {
   onOpenGitDiff?: (workspaceCwd: string) => void;
   /** Commit entry for the same picker; the row still opens without it. */
   onOpenCommit?: (workspaceCwd: string) => void;
+  /** Pull requests entry for the same picker; omitted when unsupported. */
+  onOpenGitPrs?: (workspaceCwd: string) => void;
   /** Opens the management view for a clicked overview facet in this workspace. */
   onOpenOverviewItem?: (
     item: WorkspaceOverviewItem,
@@ -359,6 +363,7 @@ export function WorkspaceSection({
   renderSessions = true,
   renderSession,
   creations,
+  detailed,
   pendingSession,
   mapSession,
   showSessionDetails = true,
@@ -383,6 +388,7 @@ export function WorkspaceSection({
   onOpenTerminalLocally,
   onOpenGitDiff,
   onOpenCommit,
+  onOpenGitPrs,
   onOpenOverviewItem,
   manageableOverviewItems,
   isTouchActions = false,
@@ -582,6 +588,8 @@ export function WorkspaceSection({
     workspace.cwd,
     sourceType,
     pagedWorkspaceSessions.sessions,
+    detailed,
+    isTouchActions,
   );
   const loadError =
     Boolean(sessionsResult.error) || (!available && !sessionsPage);
@@ -838,9 +846,12 @@ export function WorkspaceSection({
     !disabled &&
     ((!renderHeader && detailsOpen) ||
       (Boolean(headerActions) && overviewMenuOpen));
+  const readableOverviewItems = workspace.trusted
+    ? overviewItems
+    : overviewItems.filter((item) => item === 'hooks');
   const { overview } = useWorkspaceOverview(client, gitPollCwd, {
-    enabled: overviewConsumed && workspace.trusted,
-    items: overviewItems,
+    enabled: overviewConsumed,
+    items: readableOverviewItems,
     reloadToken,
   });
   // Keep the last snapshot while consumers are closed so reopening can show
@@ -850,6 +861,13 @@ export function WorkspaceSection({
   useEffect(() => {
     if (overview) setRetainedOverview(overview);
   }, [overview]);
+  const snapshot = overview ?? retainedOverview;
+  const visibleOverview =
+    !workspace.trusted && snapshot
+      ? snapshot.hooks
+        ? { hooks: snapshot.hooks, fetchedAt: snapshot.fetchedAt }
+        : undefined
+      : snapshot;
   const liveStats = useMemo<WorkspaceSessionStats | undefined>(() => {
     if (!overviewEnabled) return undefined;
     if (sessionStats) return sessionStats;
@@ -1390,7 +1408,7 @@ export function WorkspaceSection({
     ) : null
   ) : (
     headerActions?.(actionsVisible, {
-      overview: overview ?? retainedOverview,
+      overview: visibleOverview,
       gitBranch: gitStatus?.branch,
       gitStatus,
     })
@@ -1406,7 +1424,7 @@ export function WorkspaceSection({
             branch={gitStatus?.branch}
             gitStatus={gitStatus}
             sessions={stats}
-            overview={overview ?? retainedOverview}
+            overview={visibleOverview}
             items={overviewItems}
             gitActions={
               // Untrusted workspaces have no git runtime, and a synthetic
@@ -1417,6 +1435,9 @@ export function WorkspaceSection({
                     onOpenDiff: () => onOpenGitDiff(workspace.cwd),
                     onOpenCommit: onOpenCommit
                       ? () => onOpenCommit(workspace.cwd)
+                      : undefined,
+                    onOpenPrs: onOpenGitPrs
+                      ? () => onOpenGitPrs(workspace.cwd)
                       : undefined,
                     onStatusRefreshed: setGitStatus,
                     onBranchChanged: () => void loadGitStatus(),
@@ -1443,8 +1464,8 @@ export function WorkspaceSection({
             onOpenOverviewItem={
               onOpenOverviewItem &&
               gitPollCwd &&
-              workspace.trusted &&
-              !workspace.ssh
+              !workspace.ssh &&
+              (workspace.trusted || manageableOverviewItems?.has('hooks'))
                 ? (item) => onOpenOverviewItem(item, workspace.cwd)
                 : undefined
             }

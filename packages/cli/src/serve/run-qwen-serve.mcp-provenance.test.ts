@@ -20,7 +20,7 @@ import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
 import * as coreTel from '@qwen-code/qwen-code-core/telemetry/config.js';
 import * as serverModule from './server.js';
 import * as sharedEnvKeysModule from '@qwen-code/settings/config/shared-env-keys.js';
-import * as settingsRuntime from '../config/settings.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import * as trustPolicyRuntime from '../config/daemon-trust-policy.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 

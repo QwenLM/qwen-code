@@ -18,9 +18,9 @@ import {
   reloadEnvironment,
   resetEnvironmentTrackingForTesting,
   resetHomeEnvBootstrapForTesting,
-} from './environment.js';
-import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from './shared-env-keys.js';
-import { loadSettings } from './settings.js';
+} from '@qwen-code/settings/config/environment.js';
+import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/config/shared-env-keys.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   expandMcpEnvString,
   setMcpEnvSourceFilter,

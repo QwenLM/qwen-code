@@ -22,7 +22,7 @@ import {
 import {
   isWorkspaceSourcedEnvKey,
   resetEnvironmentTrackingForTesting,
-} from '../config/environment.js';
+} from '@qwen-code/settings/config/environment.js';
 
 const PROBE_KEYS = [
   'FAST_PATH_WS_SETTINGS_PROBE',
