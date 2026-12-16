@@ -12,7 +12,6 @@ import {
   getTokenUsageFilePath,
   type TokenUsageRecord,
 } from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
-import { _resetDashboardCompletedMonthCacheForTest } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import {
   _flushPendingUsageSummaryCacheWritesForTest,
   _resetReplayCacheForTest,
@@ -20,6 +19,7 @@ import {
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as usage from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import { registerUsageStatsRoutes } from './usage-stats.js';
 
 describe('GET /usage/dashboard by local date', () => {
@@ -30,6 +30,35 @@ describe('GET /usage/dashboard by local date', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('recomputes yesterday when hourly aggregation crosses midnight', async ({
+    onTestFinished,
+  }) => {
+    const app = express();
+    const loadSources = vi.fn(async () => ({
+      records: [],
+      ledgerDaily: new Map(),
+    }));
+    registerUsageStatsRoutes(app, { loadSources });
+    const load = usage.loadUsageHourly;
+    const spy = vi
+      .spyOn(usage, 'loadUsageHourly')
+      .mockImplementationOnce(async (...args) => {
+        const result = await load(...args);
+        vi.setSystemTime(new Date(2025, 2, 1));
+        return result;
+      });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const { body } = await request(app)
+      .get('/usage/dashboard?date=yesterday')
+      .expect(200);
+    expect(body.date).toBe('2025-02-28');
+    expect(body.hourly.date).toBe(body.date);
+    expect(body.recentDaily.at(-1).date).toBe('2025-03-01');
+    expect(loadSources).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a date that falls outside the window during a cold load', async () => {
@@ -141,7 +170,7 @@ describe('GET /usage/dashboard by local date', () => {
     onTestFinished(async () => {
       await _flushPendingUsageSummaryCacheWritesForTest();
       _resetReplayCacheForTest();
-      _resetDashboardCompletedMonthCacheForTest();
+      usage._resetDashboardCompletedMonthCacheForTest();
       vi.unstubAllEnvs();
       fs.rmSync(home, { recursive: true, force: true });
     });
