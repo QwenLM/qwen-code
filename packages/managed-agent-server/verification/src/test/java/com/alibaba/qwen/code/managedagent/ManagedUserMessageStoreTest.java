@@ -33,6 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -138,7 +139,11 @@ class ManagedUserMessageStoreTest {
     }
 
     @Test
-    void queueQueriesOpenATransactionOnlyToReconcile() {
+    void queueQueriesOpenATransactionOnlyToReconcile() throws Exception {
+        // The store under test is not proxied, so pin that the bean's query method starts no transaction either.
+        assertThat(new AnnotationTransactionAttributeSource().getTransactionAttribute(JdbcManagedUserMessageStore.class
+                .getMethod("queryMessages", String.class, String.class, String.class), JdbcManagedUserMessageStore.class))
+                .isNull();
         var trace = traceSession();
         var traced = tracedStore(trace);
         traced.command(TENANT, ACTOR, session, "trace", submit("trace"));
