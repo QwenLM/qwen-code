@@ -48,6 +48,7 @@ import {
 import {
   getInvocationContext,
   INVOCATION_CONTEXT_META_KEY,
+  TOOL_CALL_ID_META_KEY,
 } from '../utils/invocation-context.js';
 import {
   generateLegacyMcpToolName,
@@ -387,6 +388,17 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     super(params);
   }
 
+  private callId?: string;
+
+  /**
+   * Receives the scheduler's call id for this invocation, the same id the
+   * ACP client sees on `session/request_permission`, so external clients can
+   * match an approved tool call to the MCP `tools/call` request it produces.
+   */
+  setCallId(callId: string): void {
+    this.callId = callId;
+  }
+
   /**
    * The producer-carried identity permission matchers read the server
    * boundary from; see {@link ToolInvocation.mcpIdentity}.
@@ -693,27 +705,28 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       const invocationContext = this.allowInvocationContext
         ? getInvocationContext()
         : undefined;
+      const meta: Record<string, unknown> = {
+        ...(invocationContext
+          ? {
+              [INVOCATION_CONTEXT_META_KEY]: {
+                version: invocationContext.version,
+                sessionId: invocationContext.sessionId,
+                promptId: invocationContext.promptId,
+                ...(invocationContext.originatorClientId
+                  ? {
+                      originatorClientId: invocationContext.originatorClientId,
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(this.callId ? { [TOOL_CALL_ID_META_KEY]: this.callId } : {}),
+      };
       const callPromise = this.mcpClient!.callTool(
         {
           name: this.serverToolName,
           arguments: this.params as Record<string, unknown>,
-          ...(invocationContext
-            ? {
-                _meta: {
-                  [INVOCATION_CONTEXT_META_KEY]: {
-                    version: invocationContext.version,
-                    sessionId: invocationContext.sessionId,
-                    promptId: invocationContext.promptId,
-                    ...(invocationContext.originatorClientId
-                      ? {
-                          originatorClientId:
-                            invocationContext.originatorClientId,
-                        }
-                      : {}),
-                  },
-                },
-              }
-            : {}),
+          ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
         },
         {
           onprogress: (progress) => {
