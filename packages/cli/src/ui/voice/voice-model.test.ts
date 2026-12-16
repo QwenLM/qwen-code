@@ -5,7 +5,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { AuthType, type AvailableModel } from '@qwen-code/qwen-code-core';
+import type { AvailableModel } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import {
   isSelectableVoiceModel,
   isTranscribableVoiceModel,

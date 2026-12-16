@@ -12,6 +12,7 @@ import type { Config } from '../config/config.js';
 import { SkillManager } from '../skills/skill-manager.js';
 import type { SkillConfig } from '../skills/types.js';
 import { partToString } from '../utils/partUtils.js';
+import { runWithTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
 import {
   clearCollectedSkillEntriesCache,
   MAX_SKILL_QUERY_RESULTS,
@@ -258,6 +259,362 @@ describe('SkillTool query mode', () => {
     );
     expect(mixed).not.toContain('Secret hidden description');
     expect(mixed).not.toContain('React TSX helper');
+  });
+
+  // The real SkillManager serves listSkills() and getCachedSkills() from one
+  // cache, so every fixture here keeps the two views consistent.
+  const caches = (skills: SkillConfig[]) => {
+    lists(skills);
+    vi.mocked(mockSkillManager.getCachedSkills).mockReturnValue(skills);
+  };
+
+  it('does not expose a disableModelInvocation skill that is also in skills.disabled', async () => {
+    caches([
+      ...mockSkills,
+      hiddenPromptSkill('Secret hidden description', 'secret body'),
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+      new Set(['mcp-prompt-a']),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    const validationErr = skillTool.validateToolParams({
+      skill: 'mcp-prompt-a',
+    });
+    expect(validationErr).toContain('not found');
+    expect(validationErr).not.toContain('is disabled');
+
+    const queryOut = await execText({ query: 'select:mcp-prompt-a' });
+    expect(queryOut).toBe('No skills matched the query "select:mcp-prompt-a".');
+    expect(queryOut).not.toContain('Disabled');
+    expect(queryOut).not.toContain('Secret hidden description');
+  });
+
+  it('suppresses a hidden+disabled skill inside a turn snapshot that never admitted it', async () => {
+    // ACP admits only `level !== 'bundled' && isSkillEnabled`, so a hidden skill
+    // the user also disabled is absent from the pinned snapshot. Only the live
+    // discovery cache can still tell us it is author-hidden.
+    const hidden = hiddenPromptSkill(
+      'Secret hidden description',
+      'secret body',
+    );
+    const discovered = [...mockSkills, hidden];
+    caches(discovered);
+    // Honour the level filter the snapshot path uses, so the hidden project
+    // skill really is absent from the pinned turn's collection.
+    vi.mocked(mockSkillManager.listSkills).mockImplementation(
+      async (options?: { level?: SkillConfig['level'] }) =>
+        options?.level
+          ? discovered.filter((skill) => skill.level === options.level)
+          : discovered,
+    );
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+      new Set(['mcp-prompt-a']),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    const snapshot = {
+      version: 1 as const,
+      id: 'turn-1',
+      digest: 'digest-1',
+      skills: mockSkills.map((skill) => ({
+        ...skill,
+        sourceFilePath: skill.filePath,
+      })),
+    };
+    const queryOut = await runWithTurnSkillSnapshot(snapshot, () =>
+      execText({ query: 'select:mcp-prompt-a' }),
+    );
+    expect(queryOut).toBe('No skills matched the query "select:mcp-prompt-a".');
+  });
+
+  it('suppresses an author-hidden extension skill disabled under its authored spelling', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    const validationErr = skillTool.validateToolParams({ skill: 'pdf' });
+    expect(validationErr).toContain('not found');
+    expect(validationErr).not.toContain('is disabled');
+
+    const queryOut = await execText({ query: 'select:pdf' });
+    expect(queryOut).toBe('No skills matched the query "select:pdf".');
+  });
+
+  it('keeps the disabled hint for a visible skill whose name a hidden alias shares', async () => {
+    // The hidden extension owns `rust:pdf`; the visible project skill owns
+    // `pdf`. Suppression must follow the skill the name resolves to.
+    caches([
+      ...mockSkills,
+      {
+        name: 'pdf',
+        description: 'Visible PDF description',
+        level: 'project' as const,
+        filePath: '/p/pdf/SKILL.md',
+        body: 'visible body',
+      },
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    expect(skillTool.validateToolParams({ skill: 'pdf' })).toContain(
+      'is disabled',
+    );
+    const queryOut = await execText({ query: 'select:pdf' });
+    expect(queryOut).toContain('Disabled (re-enable via /skills');
+    expect(queryOut).not.toContain('Secret extension description');
+
+    // The hidden skill's own registry name still answers not found.
+    expect(skillTool.validateToolParams({ skill: 'rust:pdf' })).toContain(
+      'not found',
+    );
+    expect(await execText({ query: 'select:rust:pdf' })).toBe(
+      'No skills matched the query "select:rust:pdf".',
+    );
+  });
+
+  it('keeps the disabled hint when two qualified skills share an authored alias', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'go:pdf',
+        authoredName: 'pdf',
+        description: 'Visible Go description',
+        level: 'extension' as const,
+        filePath: '/ext/go/skills/pdf/SKILL.md',
+        body: 'visible body',
+      },
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    expect(skillTool.validateToolParams({ skill: 'pdf' })).toContain(
+      'is disabled',
+    );
+    const queryOut = await execText({ query: 'select:pdf' });
+    expect(queryOut).toContain('Disabled (re-enable via /skills');
+    expect(queryOut).not.toContain('Secret extension description');
+  });
+
+  it('keeps the disabled hint when a hidden name differs only by case', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'deploy',
+        description: 'Visible deploy description',
+        level: 'project' as const,
+        filePath: '/p/deploy/SKILL.md',
+        body: 'visible body',
+      },
+      {
+        name: 'Deploy',
+        description: 'Secret Deploy description',
+        level: 'user' as const,
+        filePath: '/u/Deploy/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+      new Set(['deploy']),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    expect(skillTool.validateToolParams({ skill: 'deploy' })).toContain(
+      'is disabled',
+    );
+    expect(await execText({ query: 'select:deploy' })).toContain(
+      'Disabled (re-enable via /skills',
+    );
+    expect(skillTool.validateToolParams({ skill: 'Deploy' })).toContain(
+      'not found',
+    );
+    expect(await execText({ query: 'select:Deploy' })).toBe(
+      'No skills matched the query "select:Deploy".',
+    );
+    // A casing that matches neither registry spelling exactly must still
+    // attribute the name to the visible owner rather than the hidden one.
+    expect(skillTool.validateToolParams({ skill: 'DEPLOY' })).toContain(
+      'is disabled',
+    );
+    expect(await execText({ query: 'select:DEPLOY' })).toContain(
+      'Disabled (re-enable via /skills',
+    );
+  });
+
+  it('attributes an authored alias from the collected spellings after the skill left the cache', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    // The skill leaves the live cache while the collected spellings still name
+    // it — the memo outlives the cache, so only the collected set can attribute
+    // the authored alias `pdf`, which `hiddenSkillNames` never carries.
+    caches(mockSkills);
+
+    const validationErr = skillTool.validateToolParams({ skill: 'pdf' });
+    expect(validationErr).toContain('not found');
+    expect(validationErr).not.toContain('is disabled');
+    const queryOut = await execText({ query: 'select:pdf' });
+    // Pin that the name really reached the miss triage; without this the two
+    // absence assertions would also pass on an accidental match.
+    expect(queryOut).toContain('No skills matched the query');
+    expect(queryOut).not.toContain('Disabled (re-enable via /skills');
+    expect(queryOut).not.toContain('Secret extension description');
+  });
+
+  it('clears the collected alias spellings on a failed refresh, so a name no live skill owns keeps its hint', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    // A failed refresh must empty the alias spellings alongside the canonical
+    // ones. Once the skill is also gone from the live cache there is no evidence
+    // left that the name is author-hidden, so the ordinary disabled answer wins.
+    vi.mocked(mockSkillManager.listSkills).mockRejectedValue(
+      new Error('discovery failed'),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+    caches(mockSkills);
+
+    expect(skillTool.validateToolParams({ skill: 'pdf' })).toContain(
+      'is disabled',
+    );
+  });
+
+  it('still answers not found when a failed refresh emptied hiddenSkillNames', async () => {
+    const hidden = hiddenPromptSkill(
+      'Secret hidden description',
+      'secret body',
+    );
+    vi.mocked(mockSkillManager.getCachedSkills).mockReturnValue([
+      ...mockSkills,
+      hidden,
+    ]);
+    vi.mocked(mockSkillManager.listSkills).mockRejectedValue(
+      new Error('discovery failed'),
+    );
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+      new Set(['mcp-prompt-a']),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    const validationErr = skillTool.validateToolParams({
+      skill: 'mcp-prompt-a',
+    });
+    expect(validationErr).toContain('not found');
+    expect(validationErr).not.toContain('is disabled');
+  });
+
+  it('folds case on both the requested name and the hidden spellings', async () => {
+    const mixedCase = {
+      ...hiddenPromptSkill('Secret hidden description', 'secret body'),
+      name: 'MCP-Prompt-A',
+    };
+    caches([...mockSkills, mixedCase]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+      new Set(['mcp-prompt-a']),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    // Query path: the live cache carries the verbatim name, so both sides must
+    // fold case for the suppression to bite.
+    expect(await execText({ query: 'select:MCP-PROMPT-A' })).toBe(
+      'No skills matched the query "select:MCP-PROMPT-A".',
+    );
+
+    // Validation path against a stale refresh-time set: the skill was removed
+    // from disk after the refresh, so only `hiddenSkillSpellings` still knows
+    // it. What this pins is folding of the requested name before the fallback
+    // lookup — the collected spellings arrive already normalized by
+    // `skillRestrictionNames`, whose contract `skills/types.test.ts` pins.
+    caches(mockSkills);
+    const validationErr = skillTool.validateToolParams({
+      skill: 'MCP-PROMPT-A',
+    });
+    expect(validationErr).toContain('not found');
+    expect(validationErr).not.toContain('is disabled');
+  });
+
+  it('always admits at least one intact entry when a single match exceeds MAX_SKILL_QUERY_CHARS', async () => {
+    const oversized = {
+      name: 'oversized-single',
+      description: `mega ${'x'.repeat(MAX_SKILL_QUERY_CHARS + 5_000)}`,
+      body: 'body',
+      level: 'project' as const,
+      filePath: '/p/oversized/SKILL.md',
+    };
+    lists([oversized]);
+    clearCollectedSkillEntriesCache();
+
+    const res = await inv({ query: 'select:oversized-single' }).execute();
+    const text = partToString(res.llmContent);
+    expect(res.returnDisplay).toBe('Queried 1 skill(s)');
+    expect(text).toContain('<name>\noversized-single\n</name>');
+    expect(text).toContain('x'.repeat(MAX_SKILL_QUERY_CHARS + 5_000));
+    expect(text).not.toContain('Truncated');
   });
 
   it('caps rendered query descriptions by MAX_SKILL_QUERY_CHARS at entry boundaries', async () => {

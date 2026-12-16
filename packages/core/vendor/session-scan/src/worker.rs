@@ -16,6 +16,7 @@ use crate::artifacts::{
     cmd_scan_artifacts_with_io, ArtifactScanError, DEFAULT_MAX_RETAINED_BYTES,
 };
 use crate::catalog::{cmd_scan_catalog_to, cmd_scan_project_ids_to, DEFAULT_MAX_FILES};
+use crate::dir_fingerprint::{cmd_dir_fingerprint_with_io, DEFAULT_DIR_FINGERPRINT_MAX_FILES};
 use crate::json::{write_json_str, JsonParser};
 use crate::ledger::cmd_aggregate_token_ledger_to;
 use crate::platform::default_threads;
@@ -23,8 +24,22 @@ use crate::pr_commands::cmd_scan_pr_commands_with_io;
 use crate::prompt_time::{
     cmd_scan_prompt_time_with_io, PromptTimeScanError, DEFAULT_MAX_INDEX_BYTES,
 };
-use crate::prune::DEFAULT_MAX_LINE_BYTES;
+use crate::prune::{
+    cmd_prune_transcript_with_io, PruneError, PruneTranscriptOptions, DEFAULT_MAX_LINE_BYTES,
+    EXIT_CODE_LINE_TOO_LARGE,
+};
+use crate::search::cmd_search_sessions_with_io;
+use crate::search_text::{cmd_search_sessions_text_with_io, TextCacheOptions};
 use crate::sha256::{hex_decode, is_valid_prefix_chunk_size, DEFAULT_PREFIX_CHUNK_SIZE};
+use crate::thread_pool::acquire_global_pool;
+use crate::transcript_select::{
+    cmd_select_page_to_writer_with_cancel, cmd_select_restore_to_writer_with_cancel,
+    parse_select_restore_args, parse_select_transcript_page_args,
+};
+use crate::turn_projection::{
+    cmd_collapse_turn_projection_with_io, CollapseTurnProjectionOptions,
+};
+use crate::usage::{cmd_summarize_usage_with_io, UsageScanError};
 use crate::verify_prefix::cmd_verify_prefix_to;
 
 pub(crate) const WORKER_PROTOCOL_VERSION: u32 = 1;
@@ -32,6 +47,13 @@ pub(crate) const WORKER_PROTOCOL_VERSION: u32 = 1;
 pub(crate) const WORKER_CAPABILITIES: &[&str] = &[
     "scan-catalog",
     "scan-project-ids",
+    "dir-fingerprint",
+    "prune-transcript",
+    "select-restore",
+    "select-transcript-page",
+    "summarize-usage",
+    "search-sessions",
+    "search-sessions-text",
     "verify-prefix",
     "scan-prompt-time",
     "scan-pr-commands",
@@ -84,6 +106,17 @@ impl WorkerError {
             code: "usage",
             exit_code: 2,
             message: msg.into(),
+        }
+    }
+
+    fn line_too_large(measured_bytes: usize) -> Self {
+        Self {
+            code: "line_too_large",
+            exit_code: EXIT_CODE_LINE_TOO_LARGE,
+            message: format!(
+                "{{\"code\":\"line_too_large\",\"measuredBytes\":{}}}",
+                measured_bytes
+            ),
         }
     }
 
@@ -487,6 +520,8 @@ pub(crate) fn run_worker_loop_with_budget<R: BufRead, W: Write + Send + 'static>
         shutting_down: AtomicBool::new(false),
     });
 
+    let _compute_pool_guard = acquire_global_pool(total_budget.saturating_sub(1));
+
     let mut handles = Vec::with_capacity(pool_threads);
     for _ in 0..pool_threads {
         let rt = Arc::clone(&runtime);
@@ -640,6 +675,7 @@ pub(crate) fn run_worker_loop_with_budget<R: BufRead, W: Write + Send + 'static>
     for handle in handles {
         let _ = handle.join();
     }
+    drop(_compute_pool_guard);
     if let Some(ack_id) = shutdown_ack_id {
         if !runtime.sink.is_broken() {
             let _ = runtime.sink.write_shutdown_ack(ack_id);
@@ -837,6 +873,183 @@ fn execute_worker_task<W: Write + Send>(
                 &mut output_sink,
             )
             .map_err(WorkerError::io)?;
+        }
+        "dir-fingerprint" => {
+            let parsed = parse_dir_fingerprint_args(&req.args)?;
+            let permit = runtime.acquire_task_threads(parsed.threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            cmd_dir_fingerprint_with_io(
+                &parsed.dir,
+                permit.total_threads(),
+                parsed.max_files,
+                &mut output_sink,
+                &cancel,
+            )
+            .map_err(WorkerError::io)?;
+        }
+        "prune-transcript" => {
+            let parsed = parse_prune_transcript_args(&req.args)?;
+            let permit = runtime.acquire_task_threads(parsed.threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            let res = if parsed.collapse_turn_projection {
+                cmd_collapse_turn_projection_with_io(
+                    &parsed.file_path,
+                    CollapseTurnProjectionOptions {
+                        start_offset: parsed.start_offset,
+                        end_offset: parsed.end_offset,
+                        max_line_bytes: parsed.max_line_bytes,
+                        threads: permit.total_threads(),
+                        emit_hash: parsed.emit_hash,
+                        chunk_only: parsed.chunk_only,
+                        chunk_size: parsed.chunk_size,
+                        initial_linear_midstate: parsed.initial_linear_midstate.as_deref(),
+                        initial_tail_midstate: parsed.initial_tail_midstate.as_deref(),
+                        expected_session_id: parsed.expected_session_id.as_deref().unwrap_or(""),
+                        initial_state_stdin: parsed.initial_state_stdin,
+                    },
+                    req.stdin.as_bytes(),
+                    &mut output_sink,
+                    &cancel,
+                )
+            } else {
+                cmd_prune_transcript_with_io(
+                    &parsed.file_path,
+                    PruneTranscriptOptions {
+                        start_offset: parsed.start_offset,
+                        end_offset: parsed.end_offset,
+                        max_line_bytes: parsed.max_line_bytes,
+                        threads: permit.total_threads(),
+                        emit_hash: parsed.emit_hash,
+                        chunk_only: parsed.chunk_only,
+                        compact_turn: parsed.compact_turn_projection,
+                        chunk_size: parsed.chunk_size,
+                        initial_linear_midstate: parsed.initial_linear_midstate.as_deref(),
+                        initial_tail_midstate: parsed.initial_tail_midstate.as_deref(),
+                    },
+                    &mut output_sink,
+                    &cancel,
+                )
+            };
+            res.map_err(|e| match e {
+                PruneError::LineTooLarge(measured) => WorkerError::line_too_large(measured),
+                PruneError::Io(ioe) => WorkerError::io(ioe),
+            })?;
+        }
+        "select-restore" => {
+            let (path, mut opts, explicit_threads) =
+                parse_select_restore_args(&req.args).map_err(WorkerError::usage)?;
+            let permit = runtime.acquire_task_threads(explicit_threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            opts.threads = permit.total_threads().min(16);
+            cmd_select_restore_to_writer_with_cancel(
+                std::path::Path::new(&path),
+                &opts,
+                &mut output_sink,
+                &cancel,
+            )
+            .map_err(WorkerError::io)?;
+        }
+        "select-transcript-page" => {
+            let (path, mut opts, explicit_threads) =
+                parse_select_transcript_page_args(&req.args).map_err(WorkerError::usage)?;
+            let permit = runtime.acquire_task_threads(explicit_threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            opts.threads = permit.total_threads().min(16);
+            cmd_select_page_to_writer_with_cancel(
+                std::path::Path::new(&path),
+                &opts,
+                &mut output_sink,
+                &cancel,
+            )
+            .map_err(WorkerError::io)?;
+        }
+        "summarize-usage" => {
+            let parsed = parse_summarize_usage_args(&req.args)?;
+            let permit = runtime.acquire_task_threads(parsed.threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            cmd_summarize_usage_with_io(
+                permit.total_threads(),
+                parsed.files_stdin,
+                parsed.projects_dir.as_deref(),
+                parsed.since_ms,
+                parsed.omit_execution_ids,
+                parsed.manifest_stdin,
+                parsed.readline_unicode_separators,
+                &req.stdin,
+                &mut output_sink,
+                &cancel,
+            )
+            .map_err(|e| match e {
+                UsageScanError::Usage(m) => WorkerError::usage(m),
+                UsageScanError::Io(ioe) => WorkerError::io(ioe),
+            })?;
+        }
+        "search-sessions" => {
+            let parsed = parse_search_sessions_args(&req.args)?;
+            let permit = runtime.acquire_task_threads(parsed.threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            cmd_search_sessions_with_io(
+                &parsed.dir,
+                permit.total_threads(),
+                parsed.max_files,
+                parsed.query_stdin,
+                &req.stdin,
+                &mut output_sink,
+                &cancel,
+            )
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidInput {
+                    WorkerError::usage(e.to_string())
+                } else {
+                    WorkerError::io(e)
+                }
+            })?;
+        }
+        "search-sessions-text" => {
+            let parsed = parse_search_sessions_text_args(&req.args)?;
+            let permit = runtime.acquire_task_threads(parsed.threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            cmd_search_sessions_text_with_io(
+                &parsed.dir,
+                permit.total_threads(),
+                parsed.max_files,
+                parsed.query_stdin,
+                TextCacheOptions {
+                    dir: std::path::PathBuf::from(parsed.text_cache_dir),
+                    max_raw_files: parsed.max_raw_files.unwrap_or(parsed.max_files),
+                },
+                &req.stdin,
+                &mut output_sink,
+                &cancel,
+            )
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidInput {
+                    WorkerError::usage(e.to_string())
+                } else {
+                    WorkerError::io(e)
+                }
+            })?;
         }
         other => return Err(WorkerError::unsupported(other)),
     }
@@ -1209,6 +1422,406 @@ fn parse_aggregate_token_ledger_args(
         file_path: file_path.clone(),
         since_date,
         threads,
+    })
+}
+
+struct DirFingerprintArgs {
+    dir: String,
+    threads: Option<usize>,
+    max_files: usize,
+}
+
+fn parse_dir_fingerprint_args(args: &[String]) -> Result<DirFingerprintArgs, WorkerError> {
+    let Some(dir) = args.first() else {
+        return Err(WorkerError::usage("dir-fingerprint requires a target path"));
+    };
+    let mut threads = None;
+    let mut max_files = DEFAULT_DIR_FINGERPRINT_MAX_FILES;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--threads" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    threads = Some(v.clamp(1, 32));
+                }
+            }
+            "--max-files" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    max_files = v;
+                }
+            }
+            other => return Err(WorkerError::usage(format!("unknown option: {}", other))),
+        }
+        i += 1;
+    }
+    Ok(DirFingerprintArgs {
+        dir: dir.clone(),
+        threads,
+        max_files,
+    })
+}
+
+struct PruneTranscriptArgs {
+    file_path: String,
+    start_offset: u64,
+    end_offset: u64,
+    max_line_bytes: usize,
+    threads: Option<usize>,
+    emit_hash: bool,
+    chunk_only: bool,
+    compact_turn_projection: bool,
+    collapse_turn_projection: bool,
+    chunk_size: u64,
+    initial_linear_midstate: Option<String>,
+    initial_tail_midstate: Option<String>,
+    expected_session_id: Option<String>,
+    initial_state_stdin: bool,
+}
+
+fn parse_prune_transcript_args(args: &[String]) -> Result<PruneTranscriptArgs, WorkerError> {
+    let Some(file_path) = args.first() else {
+        return Err(WorkerError::usage(
+            "prune-transcript requires a target path",
+        ));
+    };
+    let mut start_offset: u64 = 0;
+    let mut end_offset: u64 = u64::MAX;
+    let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
+    let mut threads = None;
+    let mut emit_hash = false;
+    let mut chunk_only = false;
+    let mut compact_turn_projection = false;
+    let mut collapse_turn_projection = false;
+    let mut chunk_size: u64 = DEFAULT_PREFIX_CHUNK_SIZE;
+    let mut has_chunk_size = false;
+    let mut initial_linear_midstate: Option<String> = None;
+    let mut initial_tail_midstate: Option<String> = None;
+    let mut expected_session_id: Option<String> = None;
+    let mut initial_state_stdin = false;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--start-offset" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    start_offset = v;
+                }
+            }
+            "--end-offset" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    end_offset = v;
+                }
+            }
+            "--max-line-bytes" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    max_line_bytes = v;
+                }
+            }
+            "--threads" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    threads = Some(v.clamp(1, 32));
+                }
+            }
+            "--emit-hash" => {
+                emit_hash = true;
+            }
+            "--chunk-only" => {
+                chunk_only = true;
+            }
+            "--compact-turn-projection" => {
+                compact_turn_projection = true;
+            }
+            "--collapse-turn-projection" => {
+                collapse_turn_projection = true;
+            }
+            "--initial-state-stdin" => {
+                initial_state_stdin = true;
+            }
+            "--chunk-size" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => {
+                        chunk_size = v;
+                        has_chunk_size = true;
+                    }
+                    None => return Err(WorkerError::usage("invalid --chunk-size")),
+                }
+            }
+            "--initial-linear-midstate" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => initial_linear_midstate = Some(v.clone()),
+                    None => {
+                        return Err(WorkerError::usage(
+                            "missing value for --initial-linear-midstate",
+                        ))
+                    }
+                }
+            }
+            "--initial-tail-midstate" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => initial_tail_midstate = Some(v.clone()),
+                    None => {
+                        return Err(WorkerError::usage(
+                            "missing value for --initial-tail-midstate",
+                        ))
+                    }
+                }
+            }
+            "--expected-session-id" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) if !v.is_empty() && !v.starts_with("--") => {
+                        expected_session_id = Some(v.clone());
+                    }
+                    _ => {
+                        return Err(WorkerError::usage(
+                            "missing value for --expected-session-id",
+                        ))
+                    }
+                }
+            }
+            other => return Err(WorkerError::usage(format!("unknown option: {}", other))),
+        }
+        i += 1;
+    }
+
+    if collapse_turn_projection && (!compact_turn_projection || expected_session_id.is_none()) {
+        return Err(WorkerError::usage(
+            "--collapse-turn-projection requires prune-transcript --compact-turn-projection --expected-session-id",
+        ));
+    }
+    if !collapse_turn_projection && expected_session_id.is_some() {
+        return Err(WorkerError::usage(
+            "--expected-session-id requires --collapse-turn-projection",
+        ));
+    }
+    if initial_state_stdin && !collapse_turn_projection {
+        return Err(WorkerError::usage(
+            "--initial-state-stdin requires --collapse-turn-projection",
+        ));
+    }
+    if chunk_only && (!emit_hash || initial_linear_midstate.is_some()) {
+        return Err(WorkerError::usage(
+            "--chunk-only requires prune-transcript --emit-hash without --initial-linear-midstate",
+        ));
+    }
+    if (has_chunk_size || emit_hash || initial_tail_midstate.is_some())
+        && !is_valid_prefix_chunk_size(chunk_size)
+    {
+        return Err(WorkerError::usage("invalid --chunk-size"));
+    }
+
+    Ok(PruneTranscriptArgs {
+        file_path: file_path.clone(),
+        start_offset,
+        end_offset,
+        max_line_bytes,
+        threads,
+        emit_hash,
+        chunk_only,
+        compact_turn_projection,
+        collapse_turn_projection,
+        chunk_size,
+        initial_linear_midstate,
+        initial_tail_midstate,
+        expected_session_id,
+        initial_state_stdin,
+    })
+}
+
+struct SummarizeUsageArgs {
+    threads: Option<usize>,
+    files_stdin: bool,
+    projects_dir: Option<String>,
+    since_ms: Option<f64>,
+    omit_execution_ids: bool,
+    manifest_stdin: bool,
+    readline_unicode_separators: bool,
+}
+
+fn parse_summarize_usage_args(args: &[String]) -> Result<SummarizeUsageArgs, WorkerError> {
+    let mut threads = None;
+    let mut files_stdin = false;
+    let mut projects_dir: Option<String> = None;
+    let mut since_ms: Option<f64> = None;
+    let mut omit_execution_ids = false;
+    let mut manifest_stdin = false;
+    let mut readline_unicode_separators = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--files-stdin" => {
+                files_stdin = true;
+            }
+            "--projects-dir" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return Err(WorkerError::usage("--projects-dir requires a value"));
+                };
+                projects_dir = Some(v.clone());
+            }
+            "--since-ms" => {
+                i += 1;
+                let Some(v) = args.get(i).and_then(|s| s.parse::<f64>().ok()) else {
+                    return Err(WorkerError::usage("--since-ms requires a finite number"));
+                };
+                if !v.is_finite() {
+                    return Err(WorkerError::usage("--since-ms requires a finite number"));
+                }
+                since_ms = Some(v);
+            }
+            "--omit-execution-ids" => {
+                omit_execution_ids = true;
+            }
+            "--manifest-stdin" => {
+                manifest_stdin = true;
+            }
+            "--readline-unicode-separators" => {
+                readline_unicode_separators = true;
+            }
+            "--threads" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    threads = Some(v.clamp(1, 32));
+                }
+            }
+            other => return Err(WorkerError::usage(format!("unknown option: {}", other))),
+        }
+        i += 1;
+    }
+    Ok(SummarizeUsageArgs {
+        threads,
+        files_stdin,
+        projects_dir,
+        since_ms,
+        omit_execution_ids,
+        manifest_stdin,
+        readline_unicode_separators,
+    })
+}
+
+struct SearchSessionsArgs {
+    dir: String,
+    threads: Option<usize>,
+    max_files: usize,
+    query_stdin: bool,
+}
+
+fn parse_search_sessions_args(args: &[String]) -> Result<SearchSessionsArgs, WorkerError> {
+    let Some(dir) = args.first() else {
+        return Err(WorkerError::usage("search-sessions requires a target path"));
+    };
+    let mut threads = None;
+    let mut max_files = DEFAULT_MAX_FILES;
+    let mut query_stdin = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--threads" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    threads = Some(v.clamp(1, 32));
+                }
+            }
+            "--max-files" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    max_files = v;
+                }
+            }
+            "--query-stdin" => {
+                query_stdin = true;
+            }
+            other => return Err(WorkerError::usage(format!("unknown option: {}", other))),
+        }
+        i += 1;
+    }
+    Ok(SearchSessionsArgs {
+        dir: dir.clone(),
+        threads,
+        max_files,
+        query_stdin,
+    })
+}
+
+struct SearchSessionsTextArgs {
+    dir: String,
+    threads: Option<usize>,
+    max_files: usize,
+    query_stdin: bool,
+    text_cache_dir: String,
+    max_raw_files: Option<usize>,
+}
+
+fn parse_search_sessions_text_args(args: &[String]) -> Result<SearchSessionsTextArgs, WorkerError> {
+    let Some(dir) = args.first() else {
+        return Err(WorkerError::usage(
+            "search-sessions-text requires a target path",
+        ));
+    };
+    let mut threads = None;
+    let mut max_files = DEFAULT_MAX_FILES;
+    let mut query_stdin = false;
+    let mut text_cache_dir: Option<String> = None;
+    let mut max_raw_files: Option<usize> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--threads" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    threads = Some(v.clamp(1, 32));
+                }
+            }
+            "--max-files" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    max_files = v;
+                }
+            }
+            "--query-stdin" => {
+                query_stdin = true;
+            }
+            "--text-cache-dir" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) if !v.is_empty() && !v.starts_with("--") => {
+                        text_cache_dir = Some(v.clone());
+                    }
+                    _ => return Err(WorkerError::usage("--text-cache-dir requires a directory")),
+                }
+            }
+            "--max-raw-files" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(v) => max_raw_files = Some(v),
+                    None => return Err(WorkerError::usage("invalid --max-raw-files")),
+                }
+            }
+            other => return Err(WorkerError::usage(format!("unknown option: {}", other))),
+        }
+        i += 1;
+    }
+    let Some(cache_dir) = text_cache_dir else {
+        return Err(WorkerError::usage(
+            "search-sessions-text requires --text-cache-dir",
+        ));
+    };
+    Ok(SearchSessionsTextArgs {
+        dir: dir.clone(),
+        threads,
+        max_files,
+        query_stdin,
+        text_cache_dir: cache_dir,
+        max_raw_files,
     })
 }
 
@@ -2063,6 +2676,329 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("{\"id\":1,\"type\":\"ok\"")),
             "a force-cancelled task must not report success:\n{raw}"
+        );
+    }
+
+    #[test]
+    fn worker_new_high_frequency_ops_match_oneshot_byte_for_byte() {
+        let tmp = TempDir::new("new-ops-parity");
+        let projects_root = tmp.0.join("projects");
+        let chats_dir = projects_root.join("proj-a").join("chats");
+        let cache_dir = tmp.0.join("text-cache");
+        fs::create_dir_all(&chats_dir).unwrap();
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let sid = "33333333-3333-4333-8333-333333333301";
+        let transcript = chats_dir.join(format!("{sid}.jsonl"));
+        let line1 = format!(
+            "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"cwd\":\"/w\",\"version\":\"0.30.0\",\"timestamp\":\"2026-12-14T00:00:00.000Z\",\"type\":\"user\",\"message\":{{\"role\":\"user\",\"parts\":[{{\"text\":\"alpha needle query\"}}]}}}}\n"
+        );
+        let line2 = format!(
+            "{{\"uuid\":\"a1\",\"parentUuid\":\"u1\",\"sessionId\":\"{sid}\",\"cwd\":\"/w\",\"version\":\"0.30.0\",\"timestamp\":\"2026-12-14T00:00:01.000Z\",\"type\":\"assistant\",\"message\":{{\"role\":\"model\",\"parts\":[{{\"text\":\"reply for alpha needle\"}}]}}}}\n"
+        );
+        let line3 = format!(
+            "{{\"uuid\":\"t1\",\"parentUuid\":\"a1\",\"sessionId\":\"{sid}\",\"cwd\":\"/w\",\"version\":\"0.30.0\",\"timestamp\":\"2026-12-14T00:00:02.000Z\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"model\":\"qwen3\",\"input_token_count\":12,\"output_token_count\":8,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":20,\"duration_ms\":50}}}}}}\n"
+        );
+        let body = format!("{line1}{line2}{line3}");
+        fs::write(&transcript, &body).unwrap();
+        let size = fs::metadata(&transcript).unwrap().len();
+
+        let chats_str = chats_dir.to_str().unwrap();
+        let proj_str = projects_root.to_str().unwrap();
+        let cache_str = cache_dir.to_str().unwrap();
+        let t_str = transcript.to_str().unwrap();
+
+        let mut exp_fp = Vec::new();
+        cmd_dir_fingerprint_with_io(
+            chats_str,
+            2,
+            DEFAULT_DIR_FINGERPRINT_MAX_FILES,
+            &mut exp_fp,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let exp_fp = String::from_utf8(exp_fp).unwrap();
+
+        let mut exp_prune = Vec::new();
+        cmd_prune_transcript_with_io(
+            t_str,
+            PruneTranscriptOptions {
+                start_offset: 0,
+                end_offset: size,
+                max_line_bytes: DEFAULT_MAX_LINE_BYTES,
+                threads: 2,
+                emit_hash: true,
+                chunk_only: false,
+                compact_turn: true,
+                chunk_size: DEFAULT_PREFIX_CHUNK_SIZE,
+                initial_linear_midstate: None,
+                initial_tail_midstate: None,
+            },
+            &mut exp_prune,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let exp_prune = String::from_utf8(exp_prune).unwrap();
+
+        let mut exp_collapse = Vec::new();
+        cmd_collapse_turn_projection_with_io(
+            t_str,
+            CollapseTurnProjectionOptions {
+                start_offset: 0,
+                end_offset: size,
+                max_line_bytes: DEFAULT_MAX_LINE_BYTES,
+                threads: 2,
+                emit_hash: true,
+                chunk_only: true,
+                chunk_size: DEFAULT_PREFIX_CHUNK_SIZE,
+                initial_linear_midstate: None,
+                initial_tail_midstate: None,
+                expected_session_id: sid,
+                initial_state_stdin: false,
+            },
+            b"",
+            &mut exp_collapse,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let exp_collapse = String::from_utf8(exp_collapse).unwrap();
+
+        let (_, restore_opts, _) = parse_select_restore_args(&[
+            t_str.to_string(),
+            "--session-id".to_string(),
+            sid.to_string(),
+            "--snapshot-size".to_string(),
+            size.to_string(),
+            "--replay-kind".to_string(),
+            "recent".to_string(),
+            "--threads".to_string(),
+            "2".to_string(),
+        ])
+        .unwrap();
+        let mut exp_restore = Vec::new();
+        cmd_select_restore_to_writer_with_cancel(
+            &transcript,
+            &restore_opts,
+            &mut exp_restore,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let exp_restore = String::from_utf8(exp_restore).unwrap();
+
+        let (_, page_opts, _) = parse_select_transcript_page_args(&[
+            t_str.to_string(),
+            "--session-id".to_string(),
+            sid.to_string(),
+            "--snapshot-size".to_string(),
+            size.to_string(),
+            "--limit".to_string(),
+            "10".to_string(),
+            "--threads".to_string(),
+            "2".to_string(),
+        ])
+        .unwrap();
+        let mut exp_page = Vec::new();
+        cmd_select_page_to_writer_with_cancel(
+            &transcript,
+            &page_opts,
+            &mut exp_page,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let exp_page = String::from_utf8(exp_page).unwrap();
+
+        let files_stdin = format!("{t_str}\n");
+        let mut exp_usage_files = Vec::new();
+        assert!(cmd_summarize_usage_with_io(
+            2,
+            true,
+            None,
+            None,
+            false,
+            false,
+            false,
+            &files_stdin,
+            &mut exp_usage_files,
+            &AtomicBool::new(false),
+        )
+        .is_ok());
+        let exp_usage_files = String::from_utf8(exp_usage_files).unwrap();
+
+        let manifest_stdin = format!("S\t{sid}\n");
+        let mut exp_usage_dir = Vec::new();
+        assert!(cmd_summarize_usage_with_io(
+            2,
+            false,
+            Some(proj_str),
+            None,
+            false,
+            true,
+            false,
+            &manifest_stdin,
+            &mut exp_usage_dir,
+            &AtomicBool::new(false),
+        )
+        .is_ok());
+        let exp_usage_dir = String::from_utf8(exp_usage_dir).unwrap();
+
+        let mut exp_search = Vec::new();
+        cmd_search_sessions_with_io(
+            chats_str,
+            2,
+            DEFAULT_MAX_FILES,
+            true,
+            "alpha needle",
+            &mut exp_search,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let exp_search = String::from_utf8(exp_search).unwrap();
+
+        let mut exp_search_text = Vec::new();
+        cmd_search_sessions_text_with_io(
+            chats_str,
+            2,
+            DEFAULT_MAX_FILES,
+            true,
+            TextCacheOptions {
+                dir: cache_dir.clone(),
+                max_raw_files: DEFAULT_MAX_FILES,
+            },
+            "alpha needle",
+            &mut exp_search_text,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let exp_search_text = String::from_utf8(exp_search_text).unwrap();
+
+        let input = format!(
+            "{{\"id\":1,\"op\":\"dir-fingerprint\",\"args\":[{},\"--threads\",\"2\"]}}\n\
+             {{\"id\":2,\"op\":\"prune-transcript\",\"args\":[{},\"--start-offset\",\"0\",\"--end-offset\",\"{size}\",\"--compact-turn-projection\",\"--emit-hash\",\"--threads\",\"2\"],\"stream\":true}}\n\
+             {{\"id\":3,\"op\":\"prune-transcript\",\"args\":[{},\"--start-offset\",\"0\",\"--end-offset\",\"{size}\",\"--compact-turn-projection\",\"--collapse-turn-projection\",\"--expected-session-id\",\"{sid}\",\"--emit-hash\",\"--chunk-only\",\"--threads\",\"2\"],\"stream\":true}}\n\
+             {{\"id\":4,\"op\":\"select-restore\",\"args\":[{},\"--session-id\",\"{sid}\",\"--snapshot-size\",\"{size}\",\"--replay-kind\",\"recent\",\"--threads\",\"2\"]}}\n\
+             {{\"id\":5,\"op\":\"select-transcript-page\",\"args\":[{},\"--session-id\",\"{sid}\",\"--snapshot-size\",\"{size}\",\"--limit\",\"10\",\"--threads\",\"2\"]}}\n\
+             {{\"id\":6,\"op\":\"summarize-usage\",\"args\":[\"--files-stdin\",\"--threads\",\"2\"],\"stdin\":{},\"stream\":true}}\n\
+             {{\"id\":7,\"op\":\"summarize-usage\",\"args\":[\"--projects-dir\",{},\"--manifest-stdin\",\"--threads\",\"2\"],\"stdin\":{},\"stream\":true}}\n\
+             {{\"id\":8,\"op\":\"search-sessions\",\"args\":[{},\"--query-stdin\",\"--threads\",\"2\"],\"stdin\":\"alpha needle\",\"stream\":true}}\n\
+             {{\"id\":9,\"op\":\"search-sessions-text\",\"args\":[{},\"--query-stdin\",\"--text-cache-dir\",{},\"--threads\",\"2\"],\"stdin\":\"alpha needle\",\"stream\":true}}\n\
+             {{\"id\":0,\"op\":\"shutdown\"}}\n",
+            json_escape_str(chats_str),
+            json_escape_str(t_str),
+            json_escape_str(t_str),
+            json_escape_str(t_str),
+            json_escape_str(t_str),
+            json_escape_str(&files_stdin),
+            json_escape_str(proj_str),
+            json_escape_str(&manifest_stdin),
+            json_escape_str(chats_str),
+            json_escape_str(chats_str),
+            json_escape_str(cache_str),
+        );
+
+        let lines = run_session(&input, 4);
+        assert!(
+            lines[0].contains("\"dir-fingerprint\"")
+                && lines[0].contains("\"prune-transcript\"")
+                && lines[0].contains("\"select-restore\"")
+                && lines[0].contains("\"select-transcript-page\"")
+                && lines[0].contains("\"summarize-usage\"")
+                && lines[0].contains("\"search-sessions\"")
+                && lines[0].contains("\"search-sessions-text\""),
+            "ready frame must advertise all new capabilities: {}",
+            lines[0]
+        );
+
+        let extract_field = |line: &str, key: &str| -> String {
+            let needle = format!("\"{key}\":");
+            let idx = line.find(&needle).unwrap() + needle.len();
+            let mut p = JsonParser::new(&line.as_bytes()[idx..line.len() - 1]);
+            p.parse_string().unwrap()
+        };
+
+        let mut collected: HashMap<u64, String> = HashMap::new();
+        let mut completed: HashMap<u64, bool> = HashMap::new();
+        for line in &lines {
+            for id in 1u64..=9 {
+                let prefix_ok = format!("{{\"id\":{id},\"type\":\"ok\"");
+                let prefix_chunk = format!("{{\"id\":{id},\"type\":\"chunk\"");
+                let exact_done = format!("{{\"id\":{id},\"type\":\"done\"}}");
+                if line.starts_with(&prefix_ok) {
+                    collected.insert(id, extract_field(line, "stdout"));
+                    completed.insert(id, true);
+                } else if line.starts_with(&prefix_chunk) {
+                    collected
+                        .entry(id)
+                        .or_default()
+                        .push_str(&extract_field(line, "data"));
+                } else if *line == exact_done {
+                    completed.insert(id, true);
+                }
+            }
+        }
+
+        for id in 1u64..=9 {
+            assert_eq!(completed.get(&id), Some(&true), "request {id} did not complete: {lines:?}");
+        }
+        assert_eq!(collected[&1], exp_fp);
+        assert_eq!(collected[&2], exp_prune);
+        assert_eq!(collected[&3], exp_collapse);
+        assert_eq!(collected[&4], exp_restore);
+        assert_eq!(collected[&5], exp_page);
+        assert_eq!(collected[&6], exp_usage_files);
+        assert_eq!(collected[&7], exp_usage_dir);
+        assert_eq!(collected[&8], exp_search);
+        assert_eq!(collected[&9], exp_search_text);
+    }
+
+    #[test]
+    fn worker_prune_transcript_reports_exit_code_3_on_line_too_large() {
+        let tmp = TempDir::new("prune-line-too-large");
+        let file = tmp.0.join("big.jsonl");
+        let big_line = format!("{{\"text\":\"{}\"}}\n", "x".repeat(4096));
+        fs::write(&file, &big_line).unwrap();
+        let path_json = json_escape_str(file.to_str().unwrap());
+        let size = big_line.len();
+        let input = format!(
+            "{{\"id\":1,\"op\":\"prune-transcript\",\"args\":[{path_json},\"--start-offset\",\"0\",\"--end-offset\",\"{size}\",\"--max-line-bytes\",\"128\"],\"stream\":true}}\n\
+             {{\"id\":2,\"op\":\"ping\"}}\n\
+             {{\"id\":0,\"op\":\"shutdown\"}}\n"
+        );
+        let lines = run_session(&input, 2);
+        let err_line = lines
+            .iter()
+            .find(|l| l.starts_with("{\"id\":1,\"type\":\"error\""))
+            .unwrap_or_else(|| panic!("expected line_too_large error frame, got:\n{}", lines.join("\n")));
+        assert!(err_line.contains("\"code\":\"line_too_large\""), "{err_line}");
+        assert!(err_line.contains("\"exitCode\":3"), "{err_line}");
+        assert!(err_line.contains("measuredBytes"), "{err_line}");
+        assert!(lines.iter().any(|l| l == "{\"id\":2,\"type\":\"pong\"}"));
+    }
+
+    #[test]
+    fn worker_summarize_usage_invalid_stdin_returns_usage_error_without_exiting_worker() {
+        let tmp = TempDir::new("usage-bad-stdin");
+        let proj_json = json_escape_str(tmp.0.to_str().unwrap());
+        let input = format!(
+            "{{\"id\":1,\"op\":\"summarize-usage\",\"args\":[\"--files-stdin\"],\"stdin\":\"/tmp/a.jsonl\\tnot-a-number\\n\",\"stream\":true}}\n\
+             {{\"id\":2,\"op\":\"summarize-usage\",\"args\":[\"--projects-dir\",{proj_json},\"--manifest-stdin\"],\"stdin\":\"Z\\tbad-tag\\n\",\"stream\":true}}\n\
+             {{\"id\":3,\"op\":\"ping\"}}\n\
+             {{\"id\":0,\"op\":\"shutdown\"}}\n"
+        );
+        let lines = run_session(&input, 2);
+        let raw = lines.join("\n");
+        let err1 = lines
+            .iter()
+            .find(|l| l.starts_with("{\"id\":1,\"type\":\"error\""))
+            .unwrap_or_else(|| panic!("missing usage error for id=1:\n{raw}"));
+        let err2 = lines
+            .iter()
+            .find(|l| l.starts_with("{\"id\":2,\"type\":\"error\""))
+            .unwrap_or_else(|| panic!("missing usage error for id=2:\n{raw}"));
+        assert!(err1.contains("\"exitCode\":2"), "{err1}");
+        assert!(err2.contains("\"exitCode\":2"), "{err2}");
+        assert!(
+            lines.iter().any(|l| l == "{\"id\":3,\"type\":\"pong\"}"),
+            "worker must stay alive after summarize-usage usage errors:\n{raw}"
         );
     }
 }

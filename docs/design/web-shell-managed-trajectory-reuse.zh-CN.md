@@ -2,12 +2,10 @@
 
 [English](web-shell-managed-trajectory-reuse.md) | [简体中文](web-shell-managed-trajectory-reuse.zh-CN.md)
 
-状态：已在 `feat/panel-s3` 实现（Managed/Daemon 右栏统一工程 S1–S8 中的 S3），
-堆叠在 `feat/panel-s2`（S2 Managed 轨迹数据层，
-`docs/design/2026-12-12-managed-trajectory-data-layer.md`）与
-`feat/panel-s1`（S1 共享右栏容器，`docs/design/shared-right-panel-shell.md`）
-之上。本切片在 S1 的新组合模块中只增自己一个贡献项，不修改 `App.tsx`、
-`ArtifactPanel.tsx`、`ManagedSessionsPage.tsx`。
+状态：已通过 PR #20220 合入 `main`（合入提交 `270bb760acf6`，Managed/Daemon
+右栏统一工程 S1–S8 中的 S3；S1 #20197 与 S2 #20192 亦已落地 `main`）。本切片
+在 S1 的新组合模块中只增自己一个贡献项，不修改 `App.tsx`、`ArtifactPanel.tsx`、
+`ManagedSessionsPage.tsx`。
 
 ## 问题
 
@@ -263,22 +261,29 @@ managed-host 的 zero-daemon 棘轮（`chat-core/boundary.test.ts`）把任何�
 - 类型单源留 SDK；中性模块以 type-only 反引（运行时擦除、棘轮之外），经 tsconfig
   `paths` 解析——中性包在依赖序中先于 SDK 构建。
 - 两个面向 client 的 session-PR fetcher 留 SDK；只迁纯 guard。
-- workspace 链接以 `link:` 声明在 `devDependencies`（不进运行时
-  `dependencies`，因 `@qwen-code/sdk-protocol` 为 `private: true` 且构建期内联）
-  ——`node-linker=hoisted` 下 `file:` 依赖按 `files` 字段拷贝，会把新包的 dist
-  快照成陈旧副本。
+- workspace 依赖以 `file:` 声明在 `devDependencies`（由 `.pnpmfile.mjs` 统一
+  重写为 `workspace:*`；不进运行时 `dependencies`，因 `@qwen-code/sdk-protocol`
+  为 `private: true` 且构建期内联），既避免 `node-linker=hoisted` 下裸 `file:`
+  拷贝陈旧快照，又在递归构建（根构建与 `--cli-only`）中严格先编一次
+  `@qwen-code/sdk-protocol` 再编 `@qwen-code/sdk` 与 `@qwen-code/web-shell`。
+  单包/过滤式构建（`pnpm --filter <pkg> build`、`npm run build --workspace <pkg>`）
+  不遍历工作区依赖边，因此独立工作流显式前置构建 `@qwen-code/sdk-protocol`，同
+  时 SDK 保留条件式 `prebuild` 在缺少已发射声明或声明旧于协议源码时自愈（递归
+  构建期零重复编译）。
 - SDK 各薄重导出仅按模块子路径重导出 `@qwen-code/sdk-protocol/<module>`（避免
-  barrel 污染）。SDK 构建用 `--external-inlines @qwen-code/sdk-protocol` 分别打包
-  `dist/index.d.ts`（打包期把 `@qwen-code/sdk/daemon/types` 映射回源码以消除重名
-  碰撞）与 `dist/daemon/transcript.d.ts`，将协议 `.d.ts` 正文原地内联覆盖各
-  SDK shim `.d.ts`（保持 `src/` ↔ `dist/` 1:1 映射以满足 composite 项目引用），
-  把 `acp-bridge/daemonEventTypes` 的四个字面量声明内联进 `dist/daemon/events.d.ts`
-  并清理纯编译期对齐文件 `dist/daemon/types-sync.d.ts` 与临时自检配置，发射后用
-  `skipLibCheck: false` 校验全部公开声明，并以零私有包断言阻断任何指向
-  `@qwen-code/sdk-protocol`、`@qwen-code/acp-bridge` 或 `@qwen-code/qwen-code-core`
-  的导入。
-  `projectHistoricalLifecycle` 显式标注来自 `@qwen-code/sdk/daemon` 的纯类型返回
-  值，使 `packages/web-shell/scripts/verify-publish-artifacts.mjs` 零泄漏通过。
+  barrel 污染）。`tsconfig.build.json` 将 `@qwen-code/sdk/daemon/types` 映射回
+  `./src/daemon/types.ts`（使 `sdk-protocol` 的纯类型反引既不碰撞重名，也不在
+  缓存恢复后的非空 `dist/` 上触发 `TS5055`），并排除纯编译期对齐文件
+  `src/daemon/types-sync.ts`（仍由 `npm run typecheck` 校验）。SDK 构建用
+  `--external-inlines @qwen-code/sdk-protocol` 分别打包 `dist/index.d.ts` 与
+  `dist/daemon/transcript.d.ts`，将协议 `.d.ts` 正文原地内联覆盖各 SDK shim
+  `.d.ts`（保持 `src/` ↔ `dist/` 1:1 映射以满足 composite 项目引用），把
+  `acp-bridge/daemonEventTypes` 的四个字面量声明内联进 `dist/daemon/events.d.ts`
+  并清理临时自检配置，发射后用 `skipLibCheck: false` 校验全部公开声明，并以零私
+  有包断言阻断任何指向 `@qwen-code/sdk-protocol`、`@qwen-code/acp-bridge` 或
+  `@qwen-code/qwen-code-core` 的导入。`projectHistoricalLifecycle` 显式标注来自
+  `@qwen-code/sdk/daemon` 的纯类型返回值，使
+  `packages/web-shell/scripts/verify-publish-artifacts.mjs` 零泄漏通过。
 - 合入 `8c305194997d` 后，文档运行时实测 2,197,561 字节（低于 main 基线
   2,197,844 达 283 字节，零警告、forbidden-input 守卫通过），因此
   `packages/web-templates/src/export-html/build.mjs` 无需修改预算基线。

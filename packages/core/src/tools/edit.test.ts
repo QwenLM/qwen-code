@@ -2416,8 +2416,14 @@ describe('EditTool', () => {
         vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
         const memoryFile = path.join(getAutoMemoryRoot(rootDir), 'notes.md');
         fs.mkdirSync(path.dirname(memoryFile), { recursive: true });
-        seedFile(memoryFile, 'v1\ntarget\n');
-        modifyExternally(memoryFile, 'v2\ntarget\n');
+        seedFile(
+          memoryFile,
+          '---\nname: Notes\ntype: project\n---\nv1\ntarget\n',
+        );
+        modifyExternally(
+          memoryFile,
+          '---\nname: Notes\ntype: project\n---\nv2\ntarget\n',
+        );
         const allowed = await run(edit(memoryFile, 'target', 'updated'));
         expect(allowed.error).toBeUndefined();
         const privateFile = path.join(tempDir, 'memory-base', 'settings.json');

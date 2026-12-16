@@ -68,6 +68,8 @@ export function artifactKindLabel(
       return 'PowerPoint';
     case '.csv':
       return 'CSV';
+    case '.tsv':
+      return 'TSV';
     default:
       break;
   }
@@ -138,6 +140,48 @@ export function isDocxFile(workspacePath?: string, mimeType?: string): boolean {
     : normalizeArtifactMimeType(mimeType) === DOCX_MIME_TYPE;
 }
 
+export function isDelimitedTableFile(
+  workspacePath?: string,
+  mimeType?: string,
+): boolean {
+  const extension = workspaceFileExtension(workspacePath);
+  if (extension) {
+    return extension === '.csv' || extension === '.tsv';
+  }
+  const normalized = normalizeArtifactMimeType(mimeType);
+  return (
+    normalized === 'text/csv' || normalized === 'text/tab-separated-values'
+  );
+}
+
+export function delimitedPreviewKind(
+  workspacePath?: string,
+  mimeType?: string,
+): 'delimited' | 'source' {
+  return isDelimitedTableFile(workspacePath, mimeType) ? 'delimited' : 'source';
+}
+
+export function isHtmlArtifact(artifact: DaemonSessionArtifact) {
+  const path = artifact.workspacePath?.toLowerCase() ?? '';
+  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
+  return (
+    artifact.kind === 'html' ||
+    path.endsWith('.html') ||
+    path.endsWith('.htm') ||
+    mimeType === 'text/html'
+  );
+}
+
+export function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
+  const path = artifact.workspacePath?.toLowerCase() ?? '';
+  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
+  return (
+    path.endsWith('.md') ||
+    path.endsWith('.markdown') ||
+    mimeType === 'text/markdown'
+  );
+}
+
 export function isPdfArtifact(artifact: {
   kind?: string;
   workspacePath?: string;
@@ -162,6 +206,9 @@ export function isDownloadOnlyWorkspaceArtifact(artifact: {
     return true;
   }
   if (isDocxFile(artifact.workspacePath, artifact.mimeType)) return false;
+  if (isDelimitedTableFile(artifact.workspacePath, artifact.mimeType)) {
+    return false;
+  }
   if (DOWNLOAD_ONLY_EXTENSIONS.has(extension)) return true;
   if (
     isPdfArtifact(artifact) ||

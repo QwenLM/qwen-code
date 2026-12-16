@@ -16,12 +16,15 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   BlocksIcon,
+  CloudUploadIcon,
   CopyIcon,
   EllipsisVerticalIcon,
+  ExternalLinkIcon,
   FolderClosedIcon,
   FolderOpenIcon,
   GitBranchIcon,
   GitForkIcon,
+  GitPullRequestIcon,
   PencilIcon,
   PlusIcon,
   PlugIcon,
@@ -64,6 +67,9 @@ export interface WorkspaceMenuActions {
   openTerminal?: () => void;
   newSession?: () => void;
   newWorktreeSession?: () => void;
+  openInManaged?: () => void;
+  openInManagedState?: 'open' | 'import' | 'importing';
+  openPullRequests?: () => void;
   createGroup?: () => void;
   moveUp?: () => void;
   moveDown?: () => void;
@@ -75,6 +81,7 @@ export interface WorkspaceMenuActions {
   managementTargets?: readonly WorkspaceMenuManagementTarget[];
   reload?: () => void;
   remove?: () => void;
+  removeDisabledReason?: string;
 }
 
 type ContentProps = ComponentProps<typeof DropdownMenuContent>;
@@ -131,12 +138,15 @@ export function hasWorkspaceMenuActions(
       actions.openTerminal ||
       actions.newSession ||
       actions.newWorktreeSession ||
+      actions.openInManaged ||
+      actions.openPullRequests ||
       actions.createGroup ||
       actions.moveUp ||
       actions.moveDown ||
       visibleManagementEntries(actions).length > 0 ||
       actions.reload ||
-      actions.remove,
+      actions.remove ||
+      actions.removeDisabledReason,
   );
 }
 
@@ -258,6 +268,39 @@ export function WorkspaceMenu({
       </DropdownMenuItem>,
     );
   }
+  if (actions.openInManaged) {
+    const managedState = actions.openInManagedState ?? 'import';
+    primary.push(
+      <DropdownMenuItem
+        key="open-in-managed"
+        className={itemClass}
+        disabled={managedState === 'importing'}
+        data-testid="workspace-menu-managed-import"
+        data-managed-import-state={managedState}
+        onSelect={actions.openInManaged}
+      >
+        {managedState === 'open' ? <ExternalLinkIcon /> : <CloudUploadIcon />}
+        {managedState === 'open'
+          ? t('managedImport.menu.open')
+          : managedState === 'importing'
+            ? t('managedImport.menu.importing')
+            : t('managedImport.menu.import')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.openPullRequests) {
+    primary.push(
+      <DropdownMenuItem
+        key="pull-requests"
+        className={itemClass}
+        data-web-shell-workspace-menu-prs
+        onSelect={actions.openPullRequests}
+      >
+        <GitPullRequestIcon />
+        {t('githubPrs.title')}
+      </DropdownMenuItem>,
+    );
+  }
   if (actions.createGroup) {
     primary.push(
       <DropdownMenuItem
@@ -355,6 +398,24 @@ export function WorkspaceMenu({
       >
         <Trash2Icon />
         {t('sidebar.removeWorkspace')}
+      </DropdownMenuItem>,
+    ]);
+  } else if (actions.removeDisabledReason) {
+    sections.push([
+      <DropdownMenuItem
+        key="remove"
+        disabled
+        className={`${itemClass ?? ''} items-start`.trim()}
+        title={actions.removeDisabledReason}
+        aria-label={`${t('sidebar.removeWorkspace')}: ${workspace.cwd} (${actions.removeDisabledReason})`}
+      >
+        <Trash2Icon className="mt-0.5 shrink-0" />
+        <span className="flex min-w-0 flex-col">
+          <span>{t('sidebar.removeWorkspace')}</span>
+          <span className="text-[11px] font-normal text-muted-foreground">
+            {actions.removeDisabledReason}
+          </span>
+        </span>
       </DropdownMenuItem>,
     ]);
   }

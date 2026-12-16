@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
+  ManagedDiagnosticStats,
 } from '../components/managed/managed-agent-provider';
 import {
   createManagedTrajectoryLiveFeed,
@@ -15,6 +16,7 @@ import {
   managedTrajectoryCapabilities,
   readManagedTrajectoryBootstrap,
 } from '../components/managed/managed-trajectory';
+import { managedStatsSummarySupplement } from '../components/managed/managed-trajectory-stats';
 import { failureRetryDelayMs } from '../components/managed/use-managed-session';
 import { TrajectoryPanel } from '../components/artifacts/TrajectoryPanel';
 import { createTrajectoryPageLoader } from './transcriptPageLoader';
@@ -32,31 +34,19 @@ export interface ManagedTrajectoryViewProps {
    * and every read stays server-authorized.
    */
   session?: Pick<ManagedAgentSessionSummary, 'capabilities'>;
+  /**
+   * False while hidden inside a keep-alive tab or after switching away from
+   * Managed mode; disconnects the live SSE feed and pauses auto-refreshes.
+   */
+  active?: boolean;
 }
 
-/**
- * The daemon trajectory panel, fed by the Managed data layer (S2 contract).
- * Self-contained after the established Managed panel pattern: the host mounts
- * it with the provider, session, and client id; the page loader, live store,
- * bootstrap read, and event feed are owned here. The rendered panel is the
- * same component the daemon entry uses — nothing is forked, and no daemon
- * client or fallback exists on this path.
- *
- * Isolation: loader identity and the live snapshot are scoped to
- * `(provider.storageKey, sessionId)`; every read carries the caller's
- * clientId through the provider's authenticated transport; the feed only
- * ingests frames for the selected session.
- *
- * Data boundaries follow the S2 contract: tool timing comes from executor
- * measurements, never derived; per-request history timing and per-round
- * tokens are not exposed by Managed and stay absent (the panel's existing
- * "not recorded" surfaces), never zero or fabricated.
- */
 export function ManagedTrajectoryView({
   provider,
   sessionId,
   clientId,
   session,
+  active = true,
 }: ManagedTrajectoryViewProps) {
   const capabilities = useMemo(
     () =>
@@ -73,14 +63,39 @@ export function ManagedTrajectoryView({
     [provider, session],
   );
   const store = useMemo(() => createTrajectoryLiveStore(), []);
+  const [statsSummary, setStatsSummary] = useState(() =>
+    managedStatsSummarySupplement(undefined),
+  );
+  const currentSessionIdRef = useRef(sessionId);
+  currentSessionIdRef.current = sessionId;
+  useEffect(() => {
+    setStatsSummary(managedStatsSummarySupplement(undefined));
+  }, [provider, sessionId]);
+  const handleStatsRead = useCallback(
+    (stats: ManagedDiagnosticStats | undefined) => {
+      if (stats && stats.sessionId !== currentSessionIdRef.current) return;
+      setStatsSummary(managedStatsSummarySupplement(stats));
+    },
+    [],
+  );
   const client = useMemo(
     () =>
       createManagedTrajectoryTranscriptClient(
         provider,
         { clientId },
-        { toolTiming: capabilities.toolTiming },
+        {
+          toolTiming: capabilities.toolTiming,
+          modelStats: capabilities.modelStats,
+          onStatsRead: handleStatsRead,
+        },
       ),
-    [provider, clientId, capabilities.toolTiming],
+    [
+      provider,
+      clientId,
+      capabilities.toolTiming,
+      capabilities.modelStats,
+      handleStatsRead,
+    ],
   );
   const loadPage = useMemo(
     () => createTrajectoryPageLoader(client, sessionId, provider.storageKey),
@@ -91,9 +106,20 @@ export function ManagedTrajectoryView({
   // feed (R1-6); timing reads consult the latest declaration instead.
   const toolTimingRef = useRef(capabilities.toolTiming);
   toolTimingRef.current = capabilities.toolTiming;
+  const modelStatsRef = useRef(capabilities.modelStats);
+  modelStatsRef.current = capabilities.modelStats;
+  const wasActiveRef = useRef(active);
 
   useEffect(() => {
-    if (!capabilities.history || !capabilities.live) return;
+    const previouslyActive = wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (!previouslyActive && active) {
+      setRefreshRevision((revision) => revision + 1);
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!active || !capabilities.history || !capabilities.live) return;
     const controller = new AbortController();
     let disposed = false;
     let owner: object = {};
@@ -118,7 +144,11 @@ export function ManagedTrajectoryView({
           provider,
           sessionId,
           { clientId, signal: controller.signal },
-          { toolTiming: toolTimingRef.current },
+          {
+            toolTiming: toolTimingRef.current,
+            modelStats: modelStatsRef.current,
+            onStatsRead: handleStatsRead,
+          },
         );
         if (disposed) return;
         owner = {};
@@ -135,9 +165,23 @@ export function ManagedTrajectoryView({
           request: { clientId, signal: controller.signal },
           lastEventId: bootstrap.lastEventId,
           toolTiming: () => toolTimingRef.current,
-          onTurnSettled: () => {
+          onTurnSettled: (info) => {
             // An in-flight settlement can land after unmount/session switch.
-            if (!disposed) setRefreshRevision((revision) => revision + 1);
+            if (disposed) return;
+            if (info?.resetLiveOverlays) {
+              // Reset running overlays that settled without an immediate
+              // activity measurement so the row does not stay stuck as running.
+              store.begin(owner, {
+                sessionId,
+                scope,
+                epoch,
+                lastEventId: bootstrap.lastEventId,
+                events: [],
+                incomplete: false,
+              });
+              store.ingest(owner, { v: 1, type: 'replay_complete', data: {} });
+            }
+            setRefreshRevision((revision) => revision + 1);
           },
         });
         for await (const frame of feed) {
@@ -184,12 +228,14 @@ export function ManagedTrajectoryView({
       store.clear();
     };
   }, [
+    active,
     provider,
     sessionId,
     clientId,
     store,
     capabilities.history,
     capabilities.live,
+    handleStatsRead,
   ]);
 
   if (!capabilities.history) return null;
@@ -199,8 +245,11 @@ export function ManagedTrajectoryView({
       <TrajectoryLiveContext.Provider value={store}>
         <TrajectoryPanel
           loadPage={loadPage}
-          refreshRevision={capabilities.live ? refreshRevision : undefined}
-          requestRecordsAvailable={false}
+          refreshRevision={
+            active && capabilities.live ? refreshRevision : undefined
+          }
+          requestRecordsAvailable={statsSummary.requestRecordsAvailable}
+          summarySupplement={statsSummary.supplement}
         />
       </TrajectoryLiveContext.Provider>
     </div>

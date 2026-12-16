@@ -36,7 +36,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-// Keep in sync with SETTINGS_VERSION in packages/cli/src/config/settings.ts.
+// Keep in sync with SETTINGS_VERSION in packages/settings/src/config/settings.ts.
 const CURRENT_SETTINGS_VERSION = 4;
 
 // The fake server is reached over loopback, so a runner-level proxy must not

@@ -2545,6 +2545,7 @@ export default {
   'toolDisplayName.RecordSource': 'Записать источник',
   'toolDisplayName.ReportFindings': 'Сообщить о находках',
   'toolDisplayName.DisplayImage': 'Показать изображение',
+  'toolDisplayName.PruneToolResult': 'Сократить результат инструмента',
   'toolDisplayName.Skill': 'Навык',
   'toolDisplayName.EnterPlanMode': 'Войти в режим планирования',
   'toolDisplayName.ExitPlanMode': 'Выйти из режима планирования',
@@ -2553,6 +2554,8 @@ export default {
   'toolDisplayName.ListFiles': 'Список файлов',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': 'Вопрос пользователю',
+  'toolDisplayName.AskUserQuestionAsync': 'Асинхронный вопрос пользователю',
+  'toolDisplayName.WaitForUserInput': 'Дождаться ответа пользователя',
   'toolDisplayName.CronCreate': 'Создать расписание',
   'toolDisplayName.CronList': 'Список расписаний',
   'toolDisplayName.CronDelete': 'Удалить расписание',
@@ -3213,4 +3216,8 @@ export default {
     'Пробел или d — переключить · Esc — назад',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
+  'advisory context only; use /permissions for enforced rules':
+    'только рекомендательный контекст; для обязательных правил используйте /permissions',
 };

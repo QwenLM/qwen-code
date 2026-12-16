@@ -21,6 +21,7 @@ import {
   type WorktreeResetSessionRequest,
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
+import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
 import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
@@ -38,12 +39,14 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionGenerationEvent,
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -1096,9 +1099,16 @@ export class DaemonSessionClient {
     });
   }
 
-  async cancel(): Promise<void> {
+  async cancel(options?: { cancelReason?: 'user' }): Promise<void> {
+    // Preserve the empty request body for zero-argument callers while allowing
+    // UI surfaces to pass an explicit user cancellation origin.
     const cancelling =
-      this.cancelling ?? this.client.cancel(this.sessionId, this.clientId);
+      this.cancelling ??
+      (options?.cancelReason
+        ? this.client.cancel(this.sessionId, this.clientId, {
+            cancelReason: options.cancelReason,
+          })
+        : this.client.cancel(this.sessionId, this.clientId));
     this.cancelling = cancelling;
     try {
       await cancelling;
@@ -1276,12 +1286,14 @@ export class DaemonSessionClient {
    * One-sentence "where did I leave off" recap of this session. See
    * `DaemonClient.recapSession` for the full contract: best-effort
    * (may return `recap: null`); the optional `signal` aborts only the
-   * local HTTP fetch — the daemon-side wait + the LLM call in the ACP
-   * child both run to completion regardless (no cross-process abort
-   * plumbing in v1).
+   * local HTTP fetch, not shared generation in the ACP child.
    */
-  recap(opts?: { signal?: AbortSignal }): Promise<DaemonSessionRecapResult> {
+  recap(opts?: {
+    signal?: AbortSignal;
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult> {
     return this.client.recapSession(this.sessionId, {
+      trigger: opts?.trigger,
       ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
@@ -1366,6 +1378,20 @@ export class DaemonSessionClient {
     });
   }
 
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return this.client.reorderMidTurnMessages(
+      this.sessionId,
+      messageId,
+      targetId,
+      position,
+      this.clientId ? { clientId: this.clientId } : {},
+    );
+  }
+
   removeMidTurnMessage(
     messageId: string,
   ): Promise<DaemonRemoveMidTurnMessageResult> {
@@ -1424,6 +1450,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+    return this.hydrateTranscriptPage(page);
+  }
+
+  /** Resolve image references only when a prefetched page is needed. */
+  async hydrateTranscriptPage(
+    page: DaemonSessionTranscriptPage,
+  ): Promise<DaemonSessionTranscriptPage> {
+    if (page.sessionId !== this.sessionId) {
+      throw new Error('Cannot hydrate a transcript page from another session');
+    }
     return {
       ...page,
       events: await Promise.all(
@@ -1439,6 +1475,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+  }
+
+  getTurnChapterTitle(
+    chapter: DaemonSessionTurnChapterTitleRequest,
+  ): Promise<{ title: string | null }> {
+    return this.client.getSessionTurnChapterTitle(
+      this.sessionId,
+      chapter,
+      this.clientId,
+    );
   }
 
   removePendingPrompt(
@@ -1533,17 +1579,24 @@ export class DaemonSessionClient {
     opts: {
       includeSubSessions?: boolean;
       includeRemoteSubSessions?: boolean;
+      includeMonitorEvents?: boolean;
     } = {},
   ): Promise<DaemonSessionTasksStatus> {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
   }
 
-  taskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus> {
-    return this.client.sessionTaskRuntime(
-      this.sessionId,
-      taskId,
-      this.clientId,
-    );
+  taskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus> {
+    return options !== undefined
+      ? this.client.sessionTaskRuntime(
+          this.sessionId,
+          taskId,
+          this.clientId,
+          options,
+        )
+      : this.client.sessionTaskRuntime(this.sessionId, taskId, this.clientId);
   }
 
   agents(signal?: AbortSignal): Promise<DaemonSessionAgentsStatus> {

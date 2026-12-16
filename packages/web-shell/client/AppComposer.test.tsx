@@ -984,7 +984,7 @@ describe('App live transcript boundary', () => {
     expect(testState.latestMessageListProps?.sessionViewportComponent).toBe(
       DaemonTranscriptViewport,
     );
-    expect(testState.snapshotCallOptions).toContainEqual({
+    expect(testState.snapshotCallOptions).not.toContainEqual({
       structuralOnly: true,
     });
     expect(testState.snapshotCallOptions).toContainEqual(undefined);

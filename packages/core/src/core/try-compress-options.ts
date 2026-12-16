@@ -6,9 +6,10 @@
 
 import type { Content, GenerateContentConfig } from '@google/genai';
 import type { CompactTrigger } from '../services/chatCompressionService.js';
+import type { RepetitiveCompactionOptions } from './llm-chat-repetitive-recovery.js';
 
 /** Options for `LlmChat.tryCompress`. */
-export interface TryCompressOptions {
+export interface TryCompressOptions extends RepetitiveCompactionOptions {
   /**
    * Explicit original token count for this attempt, with its provenance.
    * Only a provider-reported count (e.g. `actualTokens` parsed from a

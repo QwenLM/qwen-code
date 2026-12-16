@@ -1078,7 +1078,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 span.setAttribute("managed_agent.replayed", admitted.replayed());
                 return admitted;
             } catch (RuntimeException error) {
-                span.recordError(error);
+                span.recordSafeError(error);
                 throw error;
             }
         }

@@ -91,7 +91,7 @@
     -->
     <!-- prettier-ignore -->
     <script>
-      !function(){try{var k='qwen-code-web-shell-theme',p=new URLSearchParams(location.search),t=p.get('theme');if(t!=='dark'&&t!=='light'){try{t=localStorage.getItem(k)}catch(_){t=null}}if(t!=='dark'&&t!=='light')t='dark';document.documentElement.classList.add('theme-'+t);var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='light'?'#ffffff':'#0d0d0d')}catch(e){console.warn('theme-init:',e)}}();
+      !function(){try{var k='qwen-code-web-shell-theme',p=new URLSearchParams(location.search),t=p.get('theme');if(t!=='dark'&&t!=='light'){try{t=localStorage.getItem(k)}catch(_){t=null}}if(t!=='dark'&&t!=='light')t='dark';document.documentElement.classList.add('theme-'+t);var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='light'?'#f8f9fb':'#0d0d0d')}catch(e){console.warn('theme-init:',e)}}();
     </script>
     <!--
       Favicon is inlined as a data: URI rather than a /favicon.svg file because
@@ -249,9 +249,9 @@
           box.setAttribute('data-boot-fallback', '');
           box.style.cssText =
             'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;box-sizing:border-box;font-family:system-ui,sans-serif;text-align:center;background:' +
-            (dark ? '#0d0d0d' : '#ffffff') +
+            (dark ? '#0d0d0d' : '#f8f9fb') +
             ';color:' +
-            (dark ? '#e5e5e5' : '#1a1a1a');
+            (dark ? '#e5e5e5' : '#24272e');
           var h = document.createElement('h1');
           h.style.cssText = 'font-size:18px;margin:0';
           h.textContent = document.documentElement.hasAttribute(
@@ -275,9 +275,9 @@
           btn.textContent = '重新加载 / Reload';
           btn.style.cssText =
             'padding:8px 20px;border-radius:8px;border:1px solid ' +
-            (dark ? '#444' : '#ccc') +
+            (dark ? '#444' : '#b9c3d0') +
             ';background:' +
-            (dark ? '#222' : '#f5f5f5') +
+            (dark ? '#222' : '#eef1f5') +
             ';color:inherit;font-size:14px;cursor:pointer';
           btn.addEventListener('click', function () {
             location.reload();

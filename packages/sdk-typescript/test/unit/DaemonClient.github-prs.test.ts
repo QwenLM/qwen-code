@@ -1,0 +1,138 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+
+describe('workspaceGitHubPullRequests query serialization', () => {
+  it('omits the query string when called with no arguments', async () => {
+    const fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            v: 1,
+            workspaceCwd: '/repo',
+            available: true,
+            pullRequests: [],
+            fetchedAt: 1_800_000_123_456,
+            truncated: false,
+            limit: 30,
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const result = await client
+      .workspaceByCwd('/repo')
+      .workspaceGitHubPullRequests();
+
+    expect(result.fetchedAt).toBe(1_800_000_123_456);
+    expect(result.truncated).toBe(false);
+    expect(result.limit).toBe(30);
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('http://daemon/workspaces/%2Frepo/github/prs');
+    expect(init?.method ?? 'GET').toBe('GET');
+  });
+
+  it('serializes state, author, search, limit, and refresh query parameters', async () => {
+    const fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            v: 1,
+            workspaceCwd: '/repo',
+            available: true,
+            pullRequests: [],
+            truncated: true,
+            limit: 60,
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const result = await client
+      .workspaceByCwd('/repo')
+      .workspaceGitHubPullRequests({
+        state: 'merged',
+        author: '@me',
+        search: 'fix auth',
+        limit: 60,
+        refresh: true,
+      });
+
+    expect(result.truncated).toBe(true);
+    expect(result.limit).toBe(60);
+    const [url] = fetch.mock.calls[0] as unknown as [string];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/workspaces/%2Frepo/github/prs');
+    expect(parsed.searchParams.get('state')).toBe('merged');
+    expect(parsed.searchParams.get('author')).toBe('@me');
+    expect(parsed.searchParams.get('search')).toBe('fix auth');
+    expect(parsed.searchParams.get('limit')).toBe('60');
+    expect(parsed.searchParams.get('refresh')).toBe('1');
+  });
+
+  it('appends ?refresh=1 when only refresh is requested and omits it when false', async () => {
+    const urls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      urls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          v: 1,
+          workspaceCwd: '/work/repo',
+          available: true,
+          pullRequests: [],
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    const ws = client.workspaceByCwd('/work/repo');
+
+    await ws.workspaceGitHubPullRequests({ refresh: true });
+    await ws.workspaceGitHubPullRequests({ refresh: false });
+
+    expect(urls).toEqual([
+      'http://daemon/workspaces/%2Fwork%2Frepo/github/prs?refresh=1',
+      'http://daemon/workspaces/%2Fwork%2Frepo/github/prs',
+    ]);
+  });
+
+  it('forwards an AbortSignal to the underlying fetch call', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const controller = new AbortController();
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      observedSignal = init?.signal ?? undefined;
+      return new Response(
+        JSON.stringify({
+          v: 1,
+          workspaceCwd: '/work/repo',
+          available: true,
+          pullRequests: [],
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    await client.workspaceByCwd('/work/repo').workspaceGitHubPullRequests({
+      refresh: true,
+      signal: controller.signal,
+    });
+
+    expect(observedSignal).toBeDefined();
+    expect(observedSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(observedSignal?.aborted).toBe(true);
+  });
+});

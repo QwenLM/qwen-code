@@ -62,6 +62,13 @@ delete process.env[EXTRACT_NOOP_SKIP_TURNS_ENV];
 // one explicitly.
 delete process.env['QWEN_SERVE_MAX_WORKSPACES'];
 
+// QWEN_SERVER_TOKEN is the OPERATOR's front-door bearer token, and
+// runManagedLocalServe resolves it ahead of the persisted publicToken. An
+// ambient export would override the `token: state.publicToken` assertions in
+// managed-local-serve.test.ts. Deleting rather than pinning: tests that want
+// the variable set it in-body.
+delete process.env['QWEN_SERVER_TOKEN'];
+
 // QWEN_HOME is the OPERATOR's settings home, and this suite must not read it:
 // the verification gate runs with the host's real HOME on a machine shared
 // with other jobs, and a malformed $HOME/.qwen/settings.json there fails

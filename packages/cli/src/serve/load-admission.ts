@@ -240,8 +240,14 @@ export function createLoadAdmissionMonitor(
           : lag.overloaded
             ? 'event_loop_lag'
             : null,
-      loadRatio: latest.loadRatio,
-      eventLoopLagP99Ms: latest.eventLoopLagP99Ms,
+      // Bound serialized precision so floating-point sampling noise does not
+      // inflate the lightweight health envelope's byte budget.
+      loadRatio: Number.isFinite(latest.loadRatio)
+        ? Number(latest.loadRatio.toFixed(3))
+        : latest.loadRatio,
+      eventLoopLagP99Ms: Number.isFinite(latest.eventLoopLagP99Ms)
+        ? Number(latest.eventLoopLagP99Ms.toFixed(1))
+        : latest.eventLoopLagP99Ms,
       sampledAtMs,
       thresholds,
     };
