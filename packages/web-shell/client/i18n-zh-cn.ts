@@ -1968,12 +1968,6 @@ export const ZH: Messages = {
   'daemon.charts.tokens.help':
     '每个窗口内计入模型轮次的输入(prompt)与输出(completion)token——随时间的模型消耗。',
   'daemon.usage.today': '今日',
-  'daemon.usage.yesterday': '昨日',
-  'daemon.usage.date': '日期',
-  'daemon.usage.previousDay': '前一天',
-  'daemon.usage.nextDay': '后一天',
-  'daemon.usage.history': '每日用量',
-  'daemon.usage.cache': '缓存率',
   'daemon.usage.period7d': '7天',
   'daemon.usage.period30d': '30天',
   'daemon.usage.rangeWeek': '近 7 天',

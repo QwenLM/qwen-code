@@ -119,6 +119,29 @@ describe('usage dashboard local day selection', () => {
     }
   });
 
+  it.each(['today', 'week', 'all'] as const)(
+    'counts early sessions on the first calendar day of the %s series',
+    (range) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(2026, 3, 2, 17));
+      const records = [
+        record(new Date(2026, 0, 1, 0, 30).getTime(), 'chart-boundary'),
+        record(new Date(2026, 2, 4, 0, 30).getTime(), 'recent-boundary'),
+      ];
+      const result = buildUsageDashboard(records, { range });
+      expect(result.recentDaily?.[0]).toMatchObject({
+        date: '2026-03-04',
+        sessions: 1,
+      });
+      if (range === 'all') {
+        expect(result.daily[0]).toMatchObject({
+          date: '2026-01-01',
+          sessions: 1,
+        });
+      }
+    },
+  );
+
   it('keeps an empty day outside the daily chart cap as a single point', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 10, 2, 12));

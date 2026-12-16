@@ -687,7 +687,12 @@ export function createDaemonWorkspaceActions({
 
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
-      const key = `${opts?.range ?? 'today'}:${opts?.date ?? ''}:${opts?.heatmapDays ?? ''}:${opts?.refresh ? '1' : '0'}`;
+      const key = JSON.stringify([
+        opts?.range ?? 'today',
+        opts?.date,
+        opts?.heatmapDays,
+        !!opts?.refresh,
+      ]);
       let byKey = inFlightUsageDashboardByClient.get(client);
       if (!byKey) {
         byKey = new Map();

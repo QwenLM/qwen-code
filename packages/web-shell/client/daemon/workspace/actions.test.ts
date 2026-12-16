@@ -1111,12 +1111,12 @@ describe('workspace actions', () => {
       getWorkspaceCwd: () => '/ws',
       baseUrl: '',
     });
-    const dates = ['2026-03-01', '2026-03-02', '2026-03-01'];
+    const dates = ['2026-03-01', '2026-03-02', '2026-03-01', '', undefined];
     const results = await Promise.all(
       dates.map((date) => actions.loadUsageDashboard({ date })),
     );
     expect(results.map((result) => result.date)).toEqual(dates);
-    expect(usageDashboard).toHaveBeenCalledTimes(2);
+    expect(usageDashboard).toHaveBeenCalledTimes(4);
   });
 
   it('separates coalescing by range and heatmapDays and clears rejected in-flight entries', async () => {

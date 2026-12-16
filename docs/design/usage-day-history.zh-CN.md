@@ -8,7 +8,7 @@
 
 ## 设计
 
-给 `/usage/dashboard` 与 TypeScript SDK 增加可选 `date`（daemon 本地 `YYYY-MM-DD`，今天至 365 天前，与账本范围一致）。拒绝非法日期。`usage-dashboard-service.ts` 同步过滤总量、模型、技能与每日点；热力图及新增的 `recentDaily`（30 天）始终截至今天。复用数据源缓存，分隔结果键，避免第二次历史请求。
+给 `/usage/dashboard` 与 TypeScript SDK 增加可选 `date`（daemon 本地 `YYYY-MM-DD`，今天至 365 天前，与账本范围一致）。按 daemon 时钟解析 `date=yesterday`，回显实际日期并拒绝非法日期。若 daemon 忽略日期，SDK 会拒绝该历史查询结果。`usage-dashboard-service.ts` 同步过滤总量、模型、技能与每日点；热力图及新增的 `recentDaily`（30 天）始终截至今天。复用数据源缓存，分隔结果键，避免第二次历史请求。
 
 `UsageDashboardTab` 以近期序列末日为今天。每日行、昨天、日期框和前后日箭头切换同一份概览与模型明细。保留零用量日，区分缺值，避免错标过期响应。旧 daemon 无近期序列时保留周期视图。
 

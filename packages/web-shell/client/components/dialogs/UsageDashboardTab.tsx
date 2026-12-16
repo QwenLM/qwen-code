@@ -14,6 +14,7 @@ import { useI18n } from '../../i18n';
 import { formatMegaTokens } from '../../utils/formatTokenCount';
 import { TokenHeatmap } from './TokenHeatmap';
 import { SvgLineChart } from './SvgLineChart';
+import { usageDashboardMessages } from './usage-dashboard-messages';
 import styles from './UsageDashboardTab.module.css';
 
 // The heatmap window as one semantic constant: the sub-label uses the month
@@ -204,6 +205,7 @@ function MiniBars({
  */
 export function UsageDashboardTab() {
   const { t, language } = useI18n();
+  const labels = usageDashboardMessages[language];
   const [range, setRange] = useState<DaemonUsageRange>('today');
   const [date, setDate] = useState<string>();
   const [expanded, setExpanded] = useState(false);
@@ -219,8 +221,8 @@ export function UsageDashboardTab() {
   // Keep the daemon's calendar available while the next query loads or fails.
   const today = dashboard ? dashboard.recentDaily?.at(-1)?.date : lastToday;
   if (today !== lastToday) setLastToday(today);
-  const current = date ?? today;
   const yesterday = today && shiftDay(today, -1);
+  const current = date === 'yesterday' ? yesterday : (date ?? today);
   const earliest = today && shiftDay(today, -365);
 
   function selectDay(day: string) {
@@ -235,15 +237,19 @@ export function UsageDashboardTab() {
           <button
             type="button"
             className={styles.refresh}
-            aria-pressed={date === yesterday}
-            onClick={() => selectDay(yesterday)}
+            aria-pressed={current === yesterday}
+            onClick={() =>
+              date === 'yesterday'
+                ? void reload({ refresh: false })
+                : selectDay('yesterday')
+            }
           >
-            {t('daemon.usage.yesterday')}
+            {labels.yesterday}
           </button>
           <button
             type="button"
             className={styles.refresh}
-            aria-label={t('daemon.usage.previousDay')}
+            aria-label={labels.previousDay}
             disabled={current === earliest}
             onClick={() => selectDay(shiftDay(current, -1))}
           >
@@ -251,8 +257,8 @@ export function UsageDashboardTab() {
           </button>
           <input
             type="date"
-            aria-label={t('daemon.usage.date')}
-            value={current}
+            aria-label={labels.date}
+            value={range === 'today' ? current : ''}
             min={earliest}
             max={today}
             onChange={({ currentTarget }) => {
@@ -264,7 +270,7 @@ export function UsageDashboardTab() {
           <button
             type="button"
             className={styles.refresh}
-            aria-label={t('daemon.usage.nextDay')}
+            aria-label={labels.nextDay}
             disabled={current === today}
             onClick={() => selectDay(shiftDay(current, 1))}
           >
@@ -295,7 +301,7 @@ export function UsageDashboardTab() {
     </div>
   );
 
-  if (!dashboard || (error && dashboard.date !== date)) {
+  if (!dashboard || error) {
     return (
       <div className={styles.usage}>
         {periodToggle}
@@ -329,9 +335,9 @@ export function UsageDashboardTab() {
   const rows = dashboard.recentDaily?.slice(expanded ? -30 : -7).reverse();
   const peak = Math.max(1, ...(rows ?? []).map((row) => row.tokens));
   const history = rows && rows.length > 0 && (
-    <section className={styles.section} aria-label={t('daemon.usage.history')}>
+    <section className={styles.section} aria-label={labels.history}>
       <div className={styles.historyHeading}>
-        <h4 className={styles.sectionTitle}>{t('daemon.usage.history')}</h4>
+        <h4 className={styles.sectionTitle}>{labels.history}</h4>
         <button
           type="button"
           className={styles.refresh}
@@ -342,10 +348,10 @@ export function UsageDashboardTab() {
         </button>
       </div>
       <div className={styles.dayRow}>
-        <span>{t('daemon.usage.date')}</span>
+        <span>{labels.date}</span>
         <span>{t('daemon.usage.dailyTokensTitle')}</span>
         <span>{t('daemon.usage.sessions')}</span>
-        <span>{t('daemon.usage.cache')}</span>
+        <span>{labels.cache}</span>
       </div>
       {rows.map((row) => {
         const cache = heatmap[row.date]?.cacheReadRate;

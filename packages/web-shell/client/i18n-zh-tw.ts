@@ -1835,12 +1835,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.charts.tokens.help':
     '每個視窗內計入模型輪次的輸入(prompt)與輸出(completion)token——隨時間的模型消耗。',
   'daemon.usage.today': '今日',
-  'daemon.usage.yesterday': '昨日',
-  'daemon.usage.date': '日期',
-  'daemon.usage.previousDay': '前一天',
-  'daemon.usage.nextDay': '後一天',
-  'daemon.usage.history': '每日用量',
-  'daemon.usage.cache': '快取率',
   'daemon.usage.period7d': '7天',
   'daemon.usage.period30d': '30天',
   'daemon.usage.rangeWeek': '近 7 天',

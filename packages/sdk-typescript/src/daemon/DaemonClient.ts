@@ -1681,7 +1681,7 @@ export class DaemonClient {
   async usageDashboard(
     opts: {
       range?: DaemonUsageRange;
-      /** Daemon-local YYYY-MM-DD in the last 366 days. Omit range or use today. */
+      /** Daemon-local YYYY-MM-DD in the last 366 days or 'yesterday'. Omit range or use today. */
       date?: string;
       heatmapDays?: number;
       refresh?: boolean;
@@ -1702,11 +1702,22 @@ export class DaemonClient {
         : this.hasExplicitFetchTimeout
           ? {}
           : { timeoutMs: 60_000 };
-    return await this.jsonRequest<DaemonUsageDashboard>(
+    const result = await this.jsonRequest<DaemonUsageDashboard>(
       `/usage/dashboard${query ? `?${query}` : ''}`,
       'GET /usage/dashboard',
       timeoutOpt,
     );
+    if (
+      opts.date !== undefined &&
+      (!result.date ||
+        result.date !==
+          (opts.date === 'yesterday'
+            ? result.recentDaily?.at(-2)?.date
+            : opts.date))
+    ) {
+      throw new Error('Daemon did not return the requested usage date');
+    }
+    return result;
   }
 
   async workspaceMcp(): Promise<DaemonWorkspaceMcpStatus> {

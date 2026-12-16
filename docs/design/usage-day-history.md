@@ -8,7 +8,7 @@ Period charts and hover hints make consecutive days hard to compare on touch scr
 
 ## Design
 
-Extend `/usage/dashboard` and the TypeScript SDK with optional `date` (daemon-local `YYYY-MM-DD`, today through 365 days ago, matching ledger coverage). Reject invalid dates. In `usage-dashboard-service.ts` filter totals, models, skills and daily points together; keep the heatmap and new `recentDaily` (30 days) anchored to today. Reuse cached sources and separate result keys. This avoids a second history request.
+Extend `/usage/dashboard` and the TypeScript SDK with optional `date` (daemon-local `YYYY-MM-DD`, today through 365 days ago, matching ledger coverage). Accept `date=yesterday` relative to the daemon clock, echo the resolved date and reject invalid dates. The SDK rejects historical requests when the daemon ignores the day. In `usage-dashboard-service.ts` filter totals, models, skills and daily points together; keep the heatmap and new `recentDaily` (30 days) anchored to today. Reuse cached sources and separate result keys. This avoids a second history request.
 
 In `UsageDashboardTab` use the last recent day as today. Rows, yesterday, date input and day arrows select the same summary and model breakdown. Keep zero days, distinguish missing values and avoid mislabeling stale responses. Older daemons without recent rows retain period views.
 

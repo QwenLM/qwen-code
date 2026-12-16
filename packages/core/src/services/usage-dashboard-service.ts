@@ -1365,7 +1365,6 @@ function buildDaily(
   for (const r of records) {
     if (
       !Number.isFinite(r.timestamp) ||
-      r.timestamp < startMs ||
       r.timestamp > endMs ||
       r.transcriptSupplement === true
     ) {
@@ -1424,6 +1423,7 @@ export function buildUsageDashboard(
   options: LoadUsageDashboardOptions = {},
   ledgerDaily?: TokenUsageDailyByModel,
   runtimeScopes?: readonly UsageDashboardSources[],
+  nowDate = new Date(),
 ): UsageDashboard {
   const range: TimeRange = options.range ?? 'today';
   const heatmapDays =
@@ -1431,7 +1431,6 @@ export function buildUsageDashboard(
       ? Math.floor(options.heatmapDays)
       : DEFAULT_HEATMAP_DAYS;
 
-  const nowDate = new Date();
   const now = nowDate.getTime();
   const endedRecords = records.filter(
     (record) => record.transcriptSupplement === true || record.timestamp <= now,

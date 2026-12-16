@@ -212,15 +212,15 @@ export function registerUsageStatsRoutes(
 
   app.get('/usage/dashboard', async (req, res) => {
     const rawRange = req.query['range'];
-    const date = req.query['date'];
+    const requested = req.query['date'];
     if (
-      date !== undefined &&
+      requested !== undefined &&
       ((rawRange !== undefined && rawRange !== 'today') ||
-        !isUsageDate(date, Date.now()))
+        (requested !== 'yesterday' && !isUsageDate(requested, Date.now())))
     ) {
       res.status(400).json({
         error:
-          'Expected a local YYYY-MM-DD in the last 366 days with range=today or no range',
+          'Expected yesterday or a local YYYY-MM-DD in the last 366 days with range=today or no range',
         code: 'invalid_usage_date',
       });
       return;
@@ -230,7 +230,24 @@ export function registerUsageStatsRoutes(
     const forceRefresh = parseRefresh(req.query['refresh']);
     try {
       const entry = await getSourcesEntry(forceRefresh);
-      const cacheKey = `${localDateKey(Date.now())}\0${range}\0${date ?? ''}\0${heatmapDays}`;
+      const now = new Date();
+      if (
+        requested &&
+        requested !== 'yesterday' &&
+        !isUsageDate(requested, now.getTime())
+      ) {
+        res.status(400).json({
+          code: 'invalid_usage_date',
+          error: 'Usage date expired during load',
+        });
+        return;
+      }
+      const yesterday = new Date(now);
+      const date =
+        requested === 'yesterday'
+          ? localDateKey(yesterday.setDate(now.getDate() - 1))
+          : requested;
+      const cacheKey = `${localDateKey(now.getTime())}\0${range}\0${date ?? ''}\0${heatmapDays}`;
       let dashboard = entry.dashboards.get(cacheKey);
       if (!dashboard) {
         dashboard = buildUsageDashboard(
@@ -238,6 +255,7 @@ export function registerUsageStatsRoutes(
           { range, heatmapDays, date },
           entry.sources.ledgerDaily,
           entry.sources.runtimeScopes,
+          now,
         );
         if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
           entry.dashboards.clear();

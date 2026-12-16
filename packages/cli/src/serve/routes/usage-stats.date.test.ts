@@ -4,6 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  getTokenUsageFilePath,
+  type TokenUsageRecord,
+} from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import { _resetDashboardCompletedMonthCacheForTest } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
+import {
+  _flushPendingUsageSummaryCacheWritesForTest,
+  _resetReplayCacheForTest,
+} from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +30,17 @@ describe('GET /usage/dashboard by local date', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('rejects a date that falls outside the window during a cold load', async () => {
+    const app = express();
+    registerUsageStatsRoutes(app, {
+      loadSources: async () => {
+        vi.setSystemTime(new Date(2025, 2, 1));
+        return { records: [], ledgerDaily: new Map() };
+      },
+    });
+    await request(app).get('/usage/dashboard?date=2024-02-29').expect(400);
   });
 
   it('isolates selected days and rolls recent history over at local midnight', async () => {
@@ -40,11 +64,88 @@ describe('GET /usage/dashboard by local date', () => {
     expect(selected.body.date).toBe('2025-02-28');
     expect((await get('range=today')).body).not.toHaveProperty('date');
 
+    expect((await get('date=yesterday')).body.date).toBe('2025-02-27');
     vi.setSystemTime(new Date(2025, 2, 1));
+    expect((await get('date=yesterday')).body.date).toBe('2025-02-28');
     const next = await get('range=today&date=2025-02-28');
     expect(next.body.date).toBe('2025-02-28');
     expect(next.body.recentDaily.at(-1).date).toBe('2025-03-01');
     expect(loadSources).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps ledger day details separate across the 30-day window', async ({
+    onTestFinished,
+  }) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-usage-date-'));
+    const runtime = path.join(home, 'owner');
+    vi.stubEnv('QWEN_HOME', home);
+    vi.stubEnv('QWEN_RUNTIME_DIR', path.join(home, 'ambient'));
+    onTestFinished(async () => {
+      await _flushPendingUsageSummaryCacheWritesForTest();
+      _resetReplayCacheForTest();
+      _resetDashboardCompletedMonthCacheForTest();
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+
+    const days = [
+      { date: '2025-01-30', model: 'first', tokens: 110, sessions: 1 },
+      { date: '2025-02-27', model: 'yesterday', tokens: 420, sessions: 2 },
+      { date: '2025-02-28', model: 'today', tokens: 310, sessions: 1 },
+    ];
+    Storage.runWithResolvedRuntimeBaseDir(runtime, () => {
+      for (const { date, model, tokens, sessions } of days) {
+        const localMonth = date.slice(0, 7);
+        const file = getTokenUsageFilePath(localMonth);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        for (let i = 0; i < sessions; i++) {
+          const row: TokenUsageRecord = {
+            schemaVersion: 1,
+            id: `${model}-${i}`,
+            sessionId: `${model}-${i}`,
+            timestamp: new Date(`${date}T12:00:00`).toISOString(),
+            localDate: date,
+            localMonth,
+            model,
+            authType: 'openai',
+            source: 'main',
+            inputTokens: tokens / sessions - 10,
+            outputTokens: 10,
+            totalTokens: tokens / sessions,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            apiDurationMs: 50,
+          };
+          fs.appendFileSync(file, JSON.stringify(row) + '\n');
+        }
+      }
+    });
+
+    const app = express();
+    registerUsageStatsRoutes(app, {
+      getLedgerRuntimeBaseDirs: () => [runtime],
+    });
+    const get = (query: string) =>
+      request(app).get(`/usage/dashboard?${query}`).expect(200);
+    const { body } = await get('range=today');
+    expect(body.summary).toMatchObject({ totalTokens: 310, sessions: 1 });
+    expect(body.models).toMatchObject([{ model: 'today', totalTokens: 310 }]);
+    expect(body.recentDaily).toHaveLength(30);
+    const recent = body.recentDaily;
+    expect([recent[0], recent[28], recent[29]]).toEqual(
+      days.map(({ date, tokens, sessions }) => ({ date, tokens, sessions })),
+    );
+    for (const { date, model, tokens, sessions } of days) {
+      const point = { date, tokens, sessions };
+      const detail = await get(`date=${date}`);
+      expect(detail.body).toMatchObject({
+        date,
+        summary: { totalTokens: tokens, sessions, requests: sessions },
+        models: [{ model, totalTokens: tokens, share: 1 }],
+        daily: [point],
+        recentDaily: body.recentDaily,
+      });
+    }
   });
 
   it.each([

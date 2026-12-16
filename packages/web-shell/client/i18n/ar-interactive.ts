@@ -1476,12 +1476,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.charts.tokens.help':
     'رموز الإدخال (الموجه) والإخراج (الإكمال) المنسوبة إلى أدوار النموذج لكل نافذة — إنفاق النموذج عبر الزمن.',
   'daemon.usage.today': 'اليوم',
-  'daemon.usage.yesterday': 'أمس',
-  'daemon.usage.date': 'التاريخ',
-  'daemon.usage.previousDay': 'اليوم السابق',
-  'daemon.usage.nextDay': 'اليوم التالي',
-  'daemon.usage.history': 'الاستخدام اليومي',
-  'daemon.usage.cache': 'التخزين المؤقت',
   'daemon.usage.period7d': '7أ',
   'daemon.usage.period30d': '30ي',
   'daemon.usage.rangeWeek': 'آخر 7 أيام',

@@ -193,6 +193,65 @@ describe('UsageDashboardTab', () => {
   });
 
   it.each([
+    [
+      'en',
+      'Yesterday',
+      'Date',
+      'Previous day',
+      'Next day',
+      'Daily usage',
+      'Cache',
+    ],
+    ['zh-CN', '昨日', '日期', '前一天', '后一天', '每日用量', '缓存率'],
+    ['zh-TW', '昨日', '日期', '前一天', '後一天', '每日用量', '快取率'],
+    [
+      'ru',
+      'Вчера',
+      'Дата',
+      'Предыдущий день',
+      'Следующий день',
+      'Расход по дням',
+      'Кэш',
+    ],
+    [
+      'ar',
+      'أمس',
+      'التاريخ',
+      'اليوم السابق',
+      'اليوم التالي',
+      'الاستخدام اليومي',
+      'التخزين المؤقت',
+    ],
+  ] as const)(
+    'labels day controls and daily history in %s',
+    (language, yesterday, date, previous, next, history, cache) => {
+      mockState = {
+        dashboard: makeDashboard({ recentDaily: makeDashboard().daily }),
+        loading: false,
+        error: null,
+        reload,
+      };
+      renderTab(language);
+      const input = container!.querySelector('input[type="date"]')!;
+      expect(input.getAttribute('aria-label')).toBe(date);
+      expect(input.previousElementSibling?.getAttribute('aria-label')).toBe(
+        previous,
+      );
+      expect(input.nextElementSibling?.getAttribute('aria-label')).toBe(next);
+      expect(input.parentElement?.querySelector('button')?.textContent).toBe(
+        yesterday,
+      );
+      const section = container!.querySelector(
+        `section[aria-label="${history}"]`,
+      )!;
+      expect(section.querySelector('h4')?.textContent).toBe(history);
+      expect(
+        Array.from(section.querySelectorAll('span'), (s) => s.textContent),
+      ).toEqual(expect.arrayContaining([date, cache]));
+    },
+  );
+
+  it.each([
     ['en', 'active sessions per day'],
     ['zh-CN', '每日活跃会话数'],
     ['zh-TW', '每日活躍會話數'],
@@ -282,6 +341,7 @@ describe('UsageDashboardTab', () => {
     act(() => segments()[1]!.click());
     expect(lastUsageOpts?.date).toBeUndefined();
     expect(lastUsageOpts?.range).toBe('week');
+    expect(container!.querySelector('input')?.value).toBe('');
   });
 
   it('preserves daemon-local navigation across loading and failure', () => {
@@ -306,7 +366,7 @@ describe('UsageDashboardTab', () => {
         .find((b) => b.textContent === 'Yesterday')!
         .click(),
     );
-    expect(lastUsageOpts?.date).toBe('2024-02-29');
+    expect(lastUsageOpts?.date).toBe('yesterday');
     for (const loading of [true, false]) {
       mockState = {
         dashboard: undefined,
@@ -328,6 +388,23 @@ describe('UsageDashboardTab', () => {
     act(() => segments()[0]!.click());
     expect(lastUsageOpts?.date).toBeUndefined();
     expect(lastUsageOpts?.range).toBe('today');
+  });
+
+  it('offers retry instead of showing a stale dashboard after a failed switch', () => {
+    mockState = {
+      dashboard: makeDashboard({ range: 'week' }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    act(() => segments()[1]!.click());
+    expect(container!.querySelector('header')).not.toBeNull();
+    mockState.error = new Error('query failed');
+    act(() => segments()[2]!.click());
+    expect(container!.querySelector('header')).toBeNull();
+    expect(container!.textContent).toContain('query failed');
+    expect(container!.textContent).toContain('Try again');
   });
 
   it('labels the hero with the range the server echoed', () => {

@@ -39,6 +39,20 @@ describe('DaemonClient.usageDashboard', () => {
     );
   });
 
+  it.each(['yesterday', '2024-02-29'])(
+    'rejects a daemon ignoring date=%s',
+    async (date) => {
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        token: 'secret',
+        fetch: async () => Response.json({ range: 'today' }),
+      });
+      await expect(client.usageDashboard({ date })).rejects.toThrow(
+        'requested usage date',
+      );
+    },
+  );
+
   it('passes a local date without adding a range and returns recent usage', async () => {
     const date = '2024-02-29';
     const recentDaily = [{ date, tokens: 42, sessions: 1 }];
