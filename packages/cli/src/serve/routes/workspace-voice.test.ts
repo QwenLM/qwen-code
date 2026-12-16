@@ -26,12 +26,12 @@ import {
   loadSettings,
   SettingScope,
   resetHomeEnvBootstrapForTesting,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
   TrustLevel,
-} from '../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import { createServeApp } from '../server.js';
 import type { ServeOptions } from '../types.js';
 import { registerWorkspaceVoiceRoutes } from './workspace-voice.js';

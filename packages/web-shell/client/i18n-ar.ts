@@ -19,10 +19,12 @@ import { WORKSPACE_REGISTRATION_MESSAGES_AR } from './components/managed/managed
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
+import { FONT_SCALE_MESSAGES_AR } from './typography/font-scale-messages.js';
 import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_AR } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_AR } from './components/transcript-too-large-messages.js';
 import { EVENT_INBOX_MESSAGES_AR } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
@@ -61,7 +63,9 @@ export const AR: Messages = {
   ...OVERVIEW_MESSAGES_AR,
   ...EVENT_INBOX_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
+  ...FONT_SCALE_MESSAGES_AR,
   ...WORKSPACE_PAGINATION_MESSAGES_AR,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
   ...WORKSPACE_PRS_S2_MESSAGES_AR,
