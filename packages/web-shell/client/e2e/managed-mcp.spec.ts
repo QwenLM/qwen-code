@@ -129,6 +129,10 @@ for (const width of [1280, 390]) {
           },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       unexpected.push(path);
       return route.fulfill({ status: 500, json: { error: path } });
     });

@@ -482,6 +482,8 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
       return respond({ data: [], hasMore: false });
     if (path === '/artifacts/query')
       return respond({ data: [], hasMore: false });
+    if (path === '/deliverables/query')
+      return respond({ data: [], nextCursor: null, hasMore: false });
     if (path === '/session-stats/query') {
       return respond({
         schemaVersion: 1,

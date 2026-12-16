@@ -100,6 +100,10 @@ for (const width of [1280, 390]) {
           json: { error: { code: 'session_context_busy' } },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       return route.fulfill({
         status: 500,
         json: { error: `Unexpected request: ${path}` },

@@ -124,6 +124,10 @@ export async function mockManagedRightPanelRoutes(page: Page) {
       return route.fulfill({ json: { data: [], hasMore: false } });
     if (path.endsWith('/tasks/get'))
       return route.fulfill({ status: 404, json: { error: 'task not found' } });
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     return route.fulfill({
       status: 500,
       json: { error: `Unexpected request: ${path}` },

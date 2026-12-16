@@ -132,6 +132,10 @@ for (const width of [1280, 390]) {
           },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       return route.fulfill({
         status: 500,
         json: { error: `Unexpected request: ${path}` },
@@ -324,6 +328,10 @@ test('abandoning an unconfirmed first input warns about execution and refreshes 
       await held;
       return route.abort('failed');
     }
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     unexpected.push(path);
     return route.fulfill({
       status: 500,

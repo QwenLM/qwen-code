@@ -414,13 +414,19 @@ class ManagedLoopSkillTest {
     }
 
     @Test
-    void externalCreationCarriesTheCallerCatalogExactlyOnceThroughAdmission() {
+    void externalCreationPinCarriesTheCallerCatalogExactlyOnceThroughAdmission() {
+        // The external creationPin is the only carrier of the caller catalog, so
+        // the admission appends nothing and classifies the whole merged list as
+        // caller content (count 0). Reverting the pin to List.of() reddens the
+        // first assertion; appending the catalog again reddens the exact-once
+        // assertion with a duplicate name.
         var review = Map.<String, Object>of("name", "review", "description", "d", "body", "b");
         var docs = Map.<String, Object>of("name", "docs", "description", "d", "body", "b");
         var caller = List.of(review, docs);
         var pin = externalCreationPin(caller);
+        assertThat(pin.skills()).containsExactly(review, docs);
         var merged = new ArrayList<>(pin.skills());
-        var injected = ManagedLoopSkill.mergeInto(merged, caller, merged.size(), pin.toolProfile(), true, List.of());
+        var injected = ManagedLoopSkill.mergeInto(merged, List.of(), 0, pin.toolProfile(), true, List.of());
         assertThat(injected).isNull();
         assertThat(merged).containsExactly(review, docs);
         assertThat(AgentDefinitionExtensions.sessionSkills(merged)).hasSize(2);
@@ -433,7 +439,7 @@ class ManagedLoopSkillTest {
         var caller = List.of(review, bundledCallerLoop());
         var pin = externalCreationPin(caller);
         var merged = new ArrayList<>(pin.skills());
-        var injected = ManagedLoopSkill.mergeInto(merged, caller, merged.size(), pin.toolProfile(), true, List.of());
+        var injected = ManagedLoopSkill.mergeInto(merged, List.of(), 0, pin.toolProfile(), true, List.of());
         assertThat(injected).isNull();
         assertThat(merged).containsExactly(review);
     }

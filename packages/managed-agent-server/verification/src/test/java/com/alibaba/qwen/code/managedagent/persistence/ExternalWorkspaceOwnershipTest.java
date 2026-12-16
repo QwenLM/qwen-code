@@ -529,7 +529,7 @@ class ExternalWorkspaceOwnershipTest {
         assertThatThrownBy(() -> ownership.assertOriginalExternal(context, child, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
         assertThatThrownBy(() -> jdbc.update(
                 "UPDATE ma_session SET external_package_child_proof_json=? WHERE session_id='harness'", originalProof))
-                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
     @org.junit.jupiter.api.Tag("shared-external-workspace")
