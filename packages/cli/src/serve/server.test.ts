@@ -25,7 +25,7 @@ import * as os from 'node:os';
 import {
   loadSettings as loadModelSettings,
   resetHomeEnvBootstrapForTesting,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { updateModelContextWindow } from './model-configuration.js';
 import { preclassifyWorktreeCleanup } from './server/worktree-orphan-cleanup.js';
 import * as path from 'node:path';
@@ -250,7 +250,7 @@ import {
 import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
-} from '../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import {
   createVirtualSubagentSessionId,
   VirtualSubagentSessions,
@@ -925,6 +925,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_last_user_prompt_sort',
   'session_recency_sort',
   'session_created_at_sort',
+  'session_archived_at_sort',
   'session_catalog_batch',
   'session_info',
   'session_source_metadata',
@@ -941,6 +942,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_mid_turn_message_mutation',
   'session_mid_turn_message_query',
   'session_mid_turn_send_now',
+  'session_mid_turn_reorder',
   'session_async_user_questions',
   'session_cancel',
   'session_events',
@@ -1039,6 +1041,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_init',
   'workspace_github_setup',
   'workspace_github_prs',
+  'workspace_github_prs_refresh',
   'workspace_github_pr_files',
   'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
@@ -1108,6 +1111,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'voice_transcribe',
   'session_search_stream',
   'session_automatic_memory_opt_out',
+  'session_external_records',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -1188,6 +1192,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_init' &&
       f !== 'workspace_github_setup' &&
       f !== 'workspace_github_prs' &&
+      f !== 'workspace_github_prs_refresh' &&
       f !== 'workspace_github_pr_files' &&
       f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_git_log_exclude_refs' &&
@@ -1249,7 +1254,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web' &&
       f !== 'session_search_stream' &&
-      f !== 'session_automatic_memory_opt_out',
+      f !== 'session_automatic_memory_opt_out' &&
+      f !== 'session_external_records',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1262,6 +1268,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_init',
   'workspace_github_setup',
   'workspace_github_prs',
+  'workspace_github_prs_refresh',
   'workspace_github_pr_files',
   'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
@@ -1359,6 +1366,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'web_terminal',
   'session_search_stream',
   'session_automatic_memory_opt_out',
+  'session_external_records',
 ] as const;
 
 interface FakeBridgeOpts {
@@ -3413,6 +3421,7 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       });
       return removeMidTurnImpl(sessionId, messageId, context);
     },
+    reorderMidTurnMessages: vi.fn(() => ({ reordered: true })),
     sendMidTurnMessagesNow(sessionId, context) {
       sendMidTurnNowCalls.push({
         sessionId,
@@ -14564,6 +14573,32 @@ describe('createServeApp', () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ requested: false });
+    });
+  });
+
+  describe('POST /session/:id/mid-turn-messages/reorder', () => {
+    it.each([
+      {},
+      { messageId: 'a', targetId: '', position: 'after' },
+      { messageId: 'a', targetId: 'a', position: 'before' },
+      { messageId: 'a'.repeat(129), targetId: 'b', position: 'after' },
+      { messageId: 'a', targetId: 2, position: 'after' },
+      { messageId: 'a', targetId: 'b' },
+      { messageId: 'a', targetId: 'b', position: 'above' },
+    ])('rejects an invalid move %j before mutation', async (body) => {
+      const bridge = fakeBridge();
+      const app = createServeApp(
+        { ...baseOpts, token: 'secret', workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      await request(app)
+        .post('/session/s-1/mid-turn-messages/reorder')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .send(body)
+        .expect(400);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
     });
   });
 
@@ -39099,7 +39134,9 @@ describe('createServeApp', () => {
     });
 
     it('loads fallback workspace settings fail-closed during trust hot reload', async () => {
-      const settingsRuntime = await import('../config/settings.js');
+      const settingsRuntime = await import(
+        '@qwen-code/settings/config/settings.js'
+      );
       const loadSettings = vi.spyOn(settingsRuntime, 'loadSettings');
       const bridge = fakeBridge();
       const app = createServeApp(tokenOpts, undefined, {
@@ -55799,7 +55836,9 @@ describe('Live Appshot server integration', () => {
     const previousQwenHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = qwenHome;
     resetHomeEnvBootstrapForTesting();
-    const settingsRuntime = await import('../config/settings.js');
+    const settingsRuntime = await import(
+      '@qwen-code/settings/config/settings.js'
+    );
     const loadSettings = vi.spyOn(settingsRuntime, 'loadSettings');
     let app: ReturnType<typeof createServeApp> | undefined;
     try {

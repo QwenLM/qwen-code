@@ -355,6 +355,8 @@ interface ChatEditorProps {
   onOpenWorktrees?: () => void;
   /** Opens the commit history graph. */
   onOpenLog?: () => void;
+  /** Opens the workspace pull requests dialog. */
+  onOpenPrs?: () => void;
   /** "Create branch here" for the session's detached managed worktree. */
   onCreateWorktreeBranch?: (name: string) => Promise<void>;
   /** "Hand off" between the session's worktree and the local checkout. */
@@ -486,7 +488,7 @@ interface ChatEditorProps {
 
 const CHAT_EDITOR_THEME = {
   '&': {
-    fontSize: '14px',
+    fontSize: 'var(--web-shell-text-base, 14px)',
     background: 'transparent',
     border: 'none',
   },
@@ -503,8 +505,8 @@ const CHAT_EDITOR_THEME = {
     fontFamily: 'var(--font-sans, system-ui, sans-serif)',
     color: 'var(--chat-editor-text-primary, #e0e0e0)',
     caretColor: 'var(--chat-editor-accent-color, #4a9eff)',
-    fontSize: '14px',
-    lineHeight: '1.6',
+    fontSize: 'var(--web-shell-text-base, 14px)',
+    lineHeight: 'var(--web-shell-leading-body, 1.6)',
   },
   '.cm-line': {
     padding: '0',
@@ -2061,6 +2063,7 @@ export const ChatEditor = memo(
       onOpenCommit,
       onOpenWorktrees,
       onOpenLog,
+      onOpenPrs,
       onCreateWorktreeBranch,
       onHandoff,
       workspaceName,
@@ -3564,6 +3567,7 @@ export const ChatEditor = memo(
             onOpenCommit={onOpenCommit}
             onOpenWorktrees={onOpenWorktrees}
             onOpenLog={onOpenLog}
+            onOpenPrs={onOpenPrs}
             onCreateWorktreeBranch={onCreateWorktreeBranch}
             onHandoff={onHandoff}
           >

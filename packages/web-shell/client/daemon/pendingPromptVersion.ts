@@ -5,6 +5,7 @@
  */
 
 import {
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -104,6 +105,10 @@ export function consumePendingPromptEvents(
 export function publishPendingPromptEvent(event: unknown): boolean {
   const parsed = parsePendingPromptEvent(event);
   if (!parsed) return false;
+  if (parsed.type === MID_TURN_MESSAGES_REORDERED_EVENT) {
+    bumpPendingPromptVersion();
+    return true;
+  }
   events = [...events, parsed].slice(-MAX_PENDING_PROMPT_EVENTS);
   notifyPendingPromptEvents();
   if (
@@ -126,7 +131,10 @@ export function isPendingPromptEvent(event: unknown): boolean {
 
 function parsePendingPromptEvent(
   event: unknown,
-): PendingPromptSidechannelEvent | undefined {
+):
+  | PendingPromptSidechannelEvent
+  | { type: typeof MID_TURN_MESSAGES_REORDERED_EVENT }
+  | undefined {
   if (!event || typeof event !== 'object') return undefined;
   const record = event as Record<string, unknown>;
   const type = record['type'];
@@ -134,6 +142,7 @@ function parsePendingPromptEvent(
   if (!data || typeof data !== 'object') return undefined;
   const dataRecord = data as Record<string, unknown>;
   if (typeof dataRecord['sessionId'] !== 'string') return undefined;
+  if (type === MID_TURN_MESSAGES_REORDERED_EVENT) return { type };
   if (
     (type === PENDING_PROMPT_ADDED_EVENT ||
       type === PENDING_PROMPT_STARTED_EVENT ||

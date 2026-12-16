@@ -86,6 +86,7 @@ import {
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import * as wtInit from './worktree-initial-cwd.js';
 import { sendTypedWorktreeCreateError } from './session-worktree-create-error.js';
+import { registerSessionExternalRecordsRoute } from './session-external-records.js';
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
@@ -454,7 +455,8 @@ interface RegisterSessionRoutesDeps {
   standaloneSessionService?: Pick<
     StandaloneSessionService,
     'restoreLegacyForCompatibility' | 'dispatchPrompt' | 'continueSession'
-  >;
+  > &
+    Partial<Pick<StandaloneSessionService, 'resume'>>;
 }
 
 const ARTIFACT_LIBRARY_CONCURRENCY = 4;
@@ -8515,11 +8517,13 @@ export function registerSessionRoutes(
           sortBy !== 'updatedAt' &&
           sortBy !== 'createdAt' &&
           sortBy !== 'lastUserPromptAt' &&
-          sortBy !== 'recencyAt'
+          sortBy !== 'recencyAt' &&
+          sortBy !== 'archivedAt' &&
+          sortBy !== 'alphabetical'
         ) {
           res.status(400).json({
             error:
-              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", or "recencyAt"',
+              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", "recencyAt", "archivedAt", or "alphabetical"',
             code: 'invalid_session_sort',
           });
           return;
@@ -8561,6 +8565,13 @@ export function registerSessionRoutes(
             return;
           }
           archiveState = rawArchiveState;
+        }
+        if (sortBy === 'archivedAt' && archiveState !== 'archived') {
+          res.status(400).json({
+            error: '`sortBy="archivedAt"` requires `archiveState="archived"`',
+            code: 'invalid_session_sort',
+          });
+          return;
         }
         const rawParentSessionId = req.query['parentSessionId'];
         let parentSessionId: string | undefined;
@@ -8611,11 +8622,13 @@ export function registerSessionRoutes(
             parentSessionId !== undefined ||
             parsedSource.sourceType !== undefined ||
             sortBy === 'lastUserPromptAt' ||
-            sortBy === 'recencyAt'
+            sortBy === 'recencyAt' ||
+            sortBy === 'archivedAt' ||
+            sortBy === 'alphabetical'
           ) {
             res.status(400).json({
               error:
-                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency sorting',
+                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency/archived/alphabetical sorting',
               code: 'invalid_session_live_only_filter',
             });
             return;
@@ -10169,6 +10182,8 @@ export function registerSessionRoutes(
   // mid-turn push can pin in memory; queue depth is bounded separately in
   // `enqueueMidTurnMessage`.
   const MID_TURN_MESSAGE_MAX_LENGTH = 16 * 1024;
+  const isMidTurnMessageId = (value: unknown): value is string =>
+    typeof value === 'string' && value.length > 0 && value.length <= 128;
   app.post(
     '/session/:id/mid-turn-message',
     mutate(),
@@ -10229,12 +10244,7 @@ export function registerSessionRoutes(
           });
           return;
         }
-        if (
-          messageId !== undefined &&
-          (typeof messageId !== 'string' ||
-            messageId.length === 0 ||
-            messageId.length > 128)
-        ) {
+        if (messageId !== undefined && !isMidTurnMessageId(messageId)) {
           res.status(400).json({
             error:
               '`messageId` must be a non-empty string of at most 128 characters',
@@ -10304,6 +10314,38 @@ export function registerSessionRoutes(
         if (clientId === null) return;
         const result = runtime.bridge.sendMidTurnMessagesNow(
           sessionId,
+          clientId !== undefined ? { clientId } : undefined,
+        );
+        res.status(200).json(result);
+      },
+    ),
+  );
+
+  app.post(
+    '/session/:id/mid-turn-messages/reorder',
+    mutate(),
+    withOwnerMutableSession(
+      'POST /session/:id/mid-turn-messages/reorder',
+      (req, res, sessionId, runtime) => {
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        const { messageId, targetId, position } = safeBody(req);
+        if (
+          !isMidTurnMessageId(messageId) ||
+          !isMidTurnMessageId(targetId) ||
+          messageId === targetId ||
+          (position !== 'before' && position !== 'after')
+        ) {
+          res.status(400).json({
+            error: 'Invalid `messageId`, `targetId` or `position`',
+          });
+          return;
+        }
+        const result = runtime.bridge.reorderMidTurnMessages(
+          sessionId,
+          messageId,
+          targetId,
+          position,
           clientId !== undefined ? { clientId } : undefined,
         );
         res.status(200).json(result);
@@ -10760,5 +10802,14 @@ export function registerSessionRoutes(
       { cwdBound: 'sync-output-language' },
     ),
   );
+  registerSessionExternalRecordsRoute(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+    conversationRuntimeActivity: deps.conversationRuntimeActivity,
+    standaloneSessionService: deps.standaloneSessionService,
+  });
   return { resolveSubagentSessionRuntime };
 }
