@@ -134,6 +134,7 @@ import {
   parseManagedLocalJavaUrl,
   type ManagedLocalWebOptions,
 } from './managed-local-web.js';
+import { mountManagedLocalForkRoutes } from './managed-local-fork.js';
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
 import {
   mountWorkspaceMemoryRoutes,
@@ -1178,6 +1179,9 @@ export function createServeApp(
     webTerminalRegistry.releaseWorkspace(workspaceCwd);
   const acpHttpEnabledAtBoot =
     opts.profile !== 'hosted-harness' && resolveAcpHttpEnabled(daemonEnvAtBoot);
+  if (deps.managedLocalWeb && opts.profile === 'hosted-harness') {
+    throw new Error('Managed local WebShell requires an authenticated daemon.');
+  }
   if (deps.managedLocalWeb && !acpHttpEnabledAtBoot) {
     throw new Error(
       'Managed local Web Terminal requires the ACP WebSocket dispatcher; unset QWEN_SERVE_ACP_HTTP=0.',
@@ -1472,14 +1476,12 @@ export function createServeApp(
     );
   }
   if (deps.managedLocalWeb) {
-    if (
-      opts.hostname !== '127.0.0.1' ||
-      !opts.requireAuth ||
-      !opts.token ||
-      opts.profile === 'hosted-harness'
-    ) {
+    if (deps.remoteOAuth !== undefined) {
+      throw new Error('Managed local WebShell does not support remote OAuth.');
+    }
+    if (!opts.requireAuth || !opts.token) {
       throw new Error(
-        'Managed local WebShell requires an authenticated loopback daemon.',
+        'Managed local WebShell requires an authenticated daemon.',
       );
     }
   }
@@ -2778,6 +2780,7 @@ export function createServeApp(
       [
         '/managed/boot',
         '/managed/acp',
+        '/managed/local',
         '/managed/local/ops',
         '/api/agent',
         '/v1/agents',
@@ -2803,6 +2806,14 @@ export function createServeApp(
   // transcript JSON — the wrapper compresses those while leaving SSE, static
   // assets, and attachment downloads untouched (see gzip-response.ts).
   app.use(gzipJsonResponses());
+
+  if (deps.managedLocalWeb) {
+    mountManagedLocalForkRoutes(app, {
+      managedLocalWeb: deps.managedLocalWeb,
+      workspaceRegistry,
+      isPrimaryWorkspaceTrusted,
+    });
+  }
 
   const hostedHarness =
     opts.profile === 'hosted-harness'

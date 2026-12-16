@@ -2743,6 +2743,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       : 'Local files need to be reconnected. Open Local files to grant access again.',
   ...FILES_MESSAGES_EN,
   ...ACTIVITY_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'runningCommands.history.succeeded': (v) => `${v?.count} succeeded`,
+        'runningCommands.history.failed': (v) => `${v?.count} failed`,
+        'runningCommands.history.cancelled': (v) => `${v?.count} cancelled`,
+        'runningCommands.history.unknown': (v) => `${v?.count} unknown`,
+        'runningCommands.history.first': 'Go to first failed command',
+        'runningCommands.history.poll': (v) =>
+          `${v?.waits} ${v?.waits === 1 ? 'wait' : 'waits'} · ${v?.checks} ${v?.checks === 1 ? 'check' : 'checks'}`,
+      } satisfies Messages)),
   'rightPanel.add': 'Add panel',
   'attachment.showPreview': 'Preview',
   'attachment.showSource': 'Source',
@@ -3667,6 +3678,21 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'recap.unavailable': 'No recap available.',
+        'recap.goal': 'Goal (request)',
+        'recap.done': 'Completed',
+        'recap.blocked': 'Blockers',
+        'recap.next': 'Next step',
+        'recap.request': 'Show request',
+        'recap.answer': 'Show answer',
+        'recap.draft': 'Draft next step',
+        'recap.sourceMissing': 'Source no longer available. Run /recap again.',
+        'recap.draftBlocked':
+          'Draft unchanged. Check the source and use an empty message box.',
+      }),
   'rewind.action': 'Rewind',
   'rewind.confirm': 'Confirm rewind',
   'rewind.empty': 'No rewind snapshots are available for this session.',
