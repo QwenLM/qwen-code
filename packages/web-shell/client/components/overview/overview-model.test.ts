@@ -127,6 +127,34 @@ describe('overview-model status & priority derivation', () => {
     expect(isCancellableCard(errorCard)).toBe(false);
   });
 
+  it('lets a fresh status report upgrade a stale persisted hasActivePrompt:false', () => {
+    // The persisted catalog projection pins an explicit `false`, so a nullish
+    // fallback would strand the card at idle and disable Stop mid-turn.
+    const stale = makeSession('stale-running', {
+      displayName: 'Stale running',
+      hasActivePrompt: false,
+      clientCount: 0,
+    });
+    const [card] = deriveSessionCards([stale], undefined, [
+      makeStatus('stale-running', { hasActivePrompt: true }),
+    ]);
+    expect(card!.hasActivePrompt).toBe(true);
+    expect(card!.status).toBe('running');
+    expect(isCancellableCard(card!)).toBe(true);
+
+    // Both sources false stays idle; a catalog-only true still runs.
+    const [quiet] = deriveSessionCards([stale], undefined, [
+      makeStatus('stale-running', { hasActivePrompt: false }),
+    ]);
+    expect(quiet!.status).toBe('idle');
+    const [catalogRunning] = deriveSessionCards(
+      [{ ...stale, hasActivePrompt: true }],
+      undefined,
+      [makeStatus('stale-running', { hasActivePrompt: false })],
+    );
+    expect(catalogRunning!.status).toBe('running');
+  });
+
   it('falls back to statusSession pendingPromptCount and detects live detached sessions', () => {
     const detachedLive = makeSession('detached', {
       clientCount: 0,

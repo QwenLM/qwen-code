@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.adapters.event;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.java.exception.BadRequestException;
@@ -55,7 +56,8 @@ final class ProducerRetryBuffer {
     private record PendingEnvelope(
             String liteTopic,
             ManagedEventEnvelope envelope,
-            ManagedTracer tracer) {
+            ManagedTracer tracer,
+            TraceContext traceContext) {
     }
 
     private record Batch(List<PendingEnvelope> items, boolean probe) {
@@ -129,21 +131,22 @@ final class ProducerRetryBuffer {
 
     void publish(String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer) {
         ManagedTracer activeTracer = tracer == null ? ManagedTracer.NOOP : tracer;
+        TraceContext captured = activeTracer.currentContext().orElse(null);
         if (capacity == 0) {
             Producer current = producerSupplier.get();
             if (current == null) {
                 recordDroppedWithoutBuffer(liteTopic, envelope, "event-transport degraded; broker not connected", null);
                 return;
             }
-            sendDirectNoBuffer(current, liteTopic, envelope, activeTracer);
+            sendDirectNoBuffer(current, liteTopic, envelope, activeTracer, captured);
             return;
         }
         Producer current = producerSupplier.get();
         if (current != null && !buffering) {
-            sendDirect(current, liteTopic, envelope, activeTracer);
+            sendDirect(current, liteTopic, envelope, activeTracer, captured);
             return;
         }
-        enqueueIncoming(new PendingEnvelope(liteTopic, envelope, activeTracer));
+        enqueueIncoming(new PendingEnvelope(liteTopic, envelope, activeTracer, captured));
     }
 
     void onProducerConnected() {
@@ -286,17 +289,19 @@ final class ProducerRetryBuffer {
     }
 
     private void sendDirectNoBuffer(
-            Producer current, String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer) {
-        RocketMqMessages.publishAsync(current, provider, topic, liteTopic, envelope, tracer,
+            Producer current, String liteTopic, ManagedEventEnvelope envelope,
+            ManagedTracer tracer, TraceContext traceContext) {
+        RocketMqMessages.publishAsync(current, provider, topic, liteTopic, envelope, tracer, traceContext, false,
                 this::onDirectSuccess,
                 failure -> recordDroppedWithoutBuffer(liteTopic, envelope, "message build failed", failure),
                 failure -> recordDroppedWithoutBuffer(liteTopic, envelope, "send failed", failure));
     }
 
     private void sendDirect(
-            Producer current, String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer) {
-        PendingEnvelope pending = new PendingEnvelope(liteTopic, envelope, tracer);
-        RocketMqMessages.publishAsync(current, provider, topic, liteTopic, envelope, tracer,
+            Producer current, String liteTopic, ManagedEventEnvelope envelope,
+            ManagedTracer tracer, TraceContext traceContext) {
+        PendingEnvelope pending = new PendingEnvelope(liteTopic, envelope, tracer, traceContext);
+        RocketMqMessages.publishAsync(current, provider, topic, liteTopic, envelope, tracer, traceContext, false,
                 this::onDirectSuccess,
                 failure -> recordPermanentDrop(pending, "message build failed", failure),
                 failure -> onDirectSendFailure(pending, failure));
@@ -387,7 +392,7 @@ final class ProducerRetryBuffer {
             }
         }
         if (sendNow != null) {
-            sendDirect(sendNow, item.liteTopic(), item.envelope(), item.tracer());
+            sendDirect(sendNow, item.liteTopic(), item.envelope(), item.tracer(), item.traceContext());
         } else if (accepted) {
             logBuffered(item, buffered, countInEpisode,
                     degraded ? "event-transport degraded; broker not connected" : "retry buffer draining", null);
@@ -438,7 +443,8 @@ final class ProducerRetryBuffer {
     }
 
     private void sendRetry(Producer current, PendingEnvelope item, boolean probe) {
-        RocketMqMessages.publishAsync(current, provider, topic, item.liteTopic(), item.envelope(), item.tracer(),
+        RocketMqMessages.publishAsync(current, provider, topic, item.liteTopic(), item.envelope(),
+                item.tracer(), item.traceContext(), true,
                 () -> onRetrySuccess(probe),
                 failure -> onRetryPermanentFailure(item, probe, "message build failed", failure),
                 failure -> onRetrySendFailure(item, probe, failure));

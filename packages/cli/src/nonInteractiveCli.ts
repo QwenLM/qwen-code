@@ -96,24 +96,18 @@ import {
   getActiveInteractionSpan,
   buildGoalContinuationParts,
 } from '@qwen-code/qwen-code-core';
-import {
-  FinishReason,
-  type Content,
-  type Part,
-  type PartListUnion,
-} from '@google/genai';
+import type { Content, Part, PartListUnion } from '@google/genai';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
 
-import { handleSlashCommand } from './nonInteractiveCliCommands.js';
 import { ModSession, type ModTurn } from './services/mod-session.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-import { handleAtCommand } from './ui/hooks/atCommandProcessor.js';
 import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
@@ -1433,6 +1427,9 @@ export async function runNonInteractive(
           modSession?.notePersonPrompt();
         let slashHandled = false;
         if (isSlashCommand(input)) {
+          const { handleSlashCommand } = await import(
+            './nonInteractiveCliCommands.js'
+          );
           const slashCommandResult = await handleSlashCommand(
             input,
             abortController,
@@ -1654,27 +1651,34 @@ export async function runNonInteractive(
             }
             promptContext = submitted.context;
           }
-          const { processedQuery, shouldProceed } = await handleAtCommand({
-            query: prompt,
-            config,
-            onDebugMessage: () => {},
-            messageId: Date.now(),
-            signal: abortController.signal,
-            ...(options.fromTool ||
-            (options.sendMessageType !== undefined &&
-              options.sendMessageType !== SendMessageType.UserQuery)
-              ? { skipSessionReferences: true }
-              : {}),
-          });
-
-          if (!shouldProceed || !processedQuery) {
-            // An error occurred during @include processing (e.g., file not found).
-            // The error message is already logged by handleAtCommand.
-            throw new FatalInputError(
-              'Exiting due to an error processing the @ command.',
+          if (prompt.includes('@')) {
+            const { handleAtCommand } = await import(
+              './ui/hooks/atCommandProcessor.js'
             );
+            const { processedQuery, shouldProceed } = await handleAtCommand({
+              query: prompt,
+              config,
+              onDebugMessage: () => {},
+              messageId: Date.now(),
+              signal: abortController.signal,
+              ...(options.fromTool ||
+              (options.sendMessageType !== undefined &&
+                options.sendMessageType !== SendMessageType.UserQuery)
+                ? { skipSessionReferences: true }
+                : {}),
+            });
+
+            if (!shouldProceed || !processedQuery) {
+              // An error occurred during @include processing (e.g., file not found).
+              // The error message is already logged by handleAtCommand.
+              throw new FatalInputError(
+                'Exiting due to an error processing the @ command.',
+              );
+            }
+            initialPartList = processedQuery as PartListUnion;
+          } else {
+            initialPartList = [{ text: prompt }];
           }
-          initialPartList = processedQuery as PartListUnion;
         }
       }
 
@@ -2403,6 +2407,26 @@ export async function runNonInteractive(
               );
               adapter.processEvent(event);
               scope.onEvent?.(event);
+              if (event.type === LlmEventType.UserPromptSubmitBlocked) {
+                process.stderr.write(
+                  `${sanitizeTerminalText(event.value.reason)}\n`,
+                );
+              }
+              if (
+                event.type === LlmEventType.ChatCompressed &&
+                event.value?.triggerReason === 'repetitive_tool_calls' &&
+                outputFormat === OutputFormat.TEXT
+              ) {
+                const orig = event.value.originalTokenCountIsEstimated
+                  ? `~${event.value.originalTokenCount}`
+                  : String(event.value.originalTokenCount);
+                const next = event.value.newTokenCountIsEstimated
+                  ? `~${event.value.newTokenCount}`
+                  : String(event.value.newTokenCount);
+                process.stderr.write(
+                  `Session was rejected for repetitive tool calls and was automatically compacted to recover (${orig} to ${next} tokens).\n`,
+                );
+              }
               if (
                 event.type === LlmEventType.HookSystemMessage &&
                 outputFormat === OutputFormat.TEXT

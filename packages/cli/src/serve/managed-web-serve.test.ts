@@ -886,4 +886,23 @@ describe('dedicated Managed Web gateway', () => {
     await start({ token: undefined });
     expect((await get('/health')).ok).toBe(true);
   });
+
+  it('mounts the authenticated image-proxy route between bearerAuth and the 404 catch-all', async () => {
+    await start();
+    const probe = `/image-proxy?url=${encodeURIComponent('http://127.0.0.1/x.png')}`;
+    // Unauthenticated and wrong-bearer probes must die at bearerAuth, not at
+    // the route (400) or the catch-all (404).
+    expect((await fetch(`${gateway!.url}${probe}`)).status).toBe(401);
+    expect(
+      (await get(probe, { headers: { Authorization: 'Bearer wrong' } })).status,
+    ).toBe(401);
+    // With the browser token the route validates and refuses the private
+    // target without touching the control plane.
+    expect((await get(probe)).status).toBe(400);
+    expect(
+      (await get(probe, { headers: { 'Sec-Fetch-Site': 'cross-site' } }))
+        .status,
+    ).toBe(403);
+    expect(calls).toHaveLength(0);
+  });
 });

@@ -1,4 +1,5 @@
 import { ruPlural } from './utils/plural.js';
+import { WORKSPACE_HOOKS_MESSAGES_RU } from './components/dialogs/workspace-hooks-messages.js';
 
 export const RU_PART3: Record<
   string,
@@ -137,6 +138,10 @@ export const RU_PART3: Record<
   'editor.historyUnpin': 'Открепить',
   'editor.historySend': 'Отправить',
   'editor.historyDelete': 'Удалить из истории',
+  'editor.historyMore': 'Ещё действия',
+  'editor.historyCancel': 'Отмена',
+  'editor.historyDeletePrompt': 'Удалить эту запись из истории?',
+  'editor.historyDeleteConfirm': 'Удалить',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
@@ -522,7 +527,7 @@ export const RU_PART3: Record<
   'autofixPr.action.needsHuman': (v) => `Ждёт вас (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `Открыть наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
-  'autofixPr.sessionTitle': (v) => `Автоисправление PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Наблюдение за PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': 'Отслеживать пулл-реквест',
   'autofixPr.dialog.workspace': 'Рабочая область',
   'autofixPr.dialog.prLabel': 'Пулл-реквест',
@@ -543,7 +548,7 @@ export const RU_PART3: Record<
   'autofixPr.dialog.instructionsPlaceholder':
     'например: Не менять публичный API',
   'autofixPr.dialog.cancel': 'Отмена',
-  'autofixPr.dialog.submit': 'Запустить автоисправление',
+  'autofixPr.dialog.submit': 'Начать наблюдение',
   'autofixPr.dialog.openWatch': 'Открыть наблюдение',
   'autofixPr.dialog.alreadyWatched':
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
@@ -681,6 +686,10 @@ export const RU_PART3: Record<
     'Доступ к локальным файлам заблокирован во фрейме с другого источника. Откройте Web Shell в отдельной вкладке браузера, чтобы подключить каталог.',
   'localFiles.blocker.unsupportedBrowser':
     'В этом браузере нет File System Access API. Чтобы подключить локальный каталог, используйте Chrome или Edge.',
+  'localFiles.blocker.mobileUnsupported':
+    'Этот мобильный браузер не может подключить локальный каталог. Откройте Web Shell на настольном компьютере в Chrome или Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'Эта страница не в безопасном контексте, браузер не даст доступ к локальным файлам. Откройте Web Shell по https в Chrome 132+ на Android или используйте Chrome или Edge на компьютере (браузеры iOS не поддерживают доступ к каталогам).',
   'localFiles.blocker.workspaceIneligible':
     'Рабочая область этого диалога не может принять локальный каталог (нет доверия или live-область). Используйте сессию в доверенной обычной рабочей области.',
   'localFiles.blocker.workspaceResolving':
@@ -974,13 +983,10 @@ export const RU_PART3: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} (отключено)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.untrusted ?? 0} не загружено (папка без доверия). Включите security.folderTrust.enabled и доверьтесь папке или запустите qwen интерактивно для проверки.`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.broken ?? 0} сломано. Откройте управление Hooks, чтобы отключить или исправить.`,
   'sidebar.overview.openFacet': (v) =>
     `Управление «${v?.facet ?? ''}» для ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': 'Загрузка хуков…',
-  'workspaceHooks.empty': 'Для этой рабочей области хуки не настроены.',
-  'workspaceHooks.enabled': 'Включено',
-  'workspaceHooks.disabled': 'Отключено',
   'sidebar.forceRemoveWorkspace': 'Принудительно удалить',
   'sidebar.removeWorkspaceTitle': 'Удалить рабочую область',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -1073,4 +1079,5 @@ export const RU_PART3: Record<
   'sidebar.exportFailed': 'Не удалось экспортировать сессию',
   'sidebar.delete': 'Удалить',
   'sidebar.archive': 'Архивировать',
+  ...WORKSPACE_HOOKS_MESSAGES_RU,
 };

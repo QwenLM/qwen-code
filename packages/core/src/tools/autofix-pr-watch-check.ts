@@ -159,15 +159,6 @@ function readRegularFileUtf8(
   }
 }
 
-function isRegularFileNoFollow(filePath: string): boolean {
-  try {
-    const st = lstatSync(filePath);
-    return !st.isSymbolicLink() && st.isFile();
-  } catch {
-    return false;
-  }
-}
-
 function isWithinOrEqual(candidate: string, root: string): boolean {
   const rel = path.relative(root, candidate);
   return (
@@ -605,6 +596,253 @@ interface ParsedWatchState {
   preparedAt: string | null;
   ended: unknown;
   inPlace: boolean;
+  autonomous: boolean;
+  watchTask: string | null;
+}
+
+/** A task id as `schedule` mints it, and as the CLI's state reader requires
+ * it (`packages/cli/src/commands/autofix-pr/state.ts`). */
+const WATCH_TASK_RE = /^[0-9a-f]{12}$/;
+
+const STATE_SHA_RE = /^[0-9a-f]{40,64}$/;
+/** `@qwen-code/serve/support/commands/review/lib/gh-hostname.js`. */
+const STATE_HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/;
+const STATE_OWNER_RE = /^(?!-)[A-Za-z0-9._-]+$/;
+const STATE_REPO_RE = /^[A-Za-z0-9._-]+$/;
+const STATE_SHELL_SPECIAL = /[;&|$`<>()'"{}!#]/;
+const STATE_WATCH_INTERVALS: readonly number[] = [1, 2, 5, 10, 15, 30, 60];
+const STATE_MAX_INSTRUCTIONS = 2000;
+
+const stateWord = (v: unknown): v is string =>
+  typeof v === 'string' && v !== '' && !v.startsWith('-');
+const stateObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+const stateSha = (v: unknown): boolean =>
+  typeof v === 'string' && STATE_SHA_RE.test(v);
+const stateStringList = (v: unknown): boolean =>
+  Array.isArray(v) && v.every((item) => typeof item === 'string');
+
+/** `isBranchName` in the CLI's state reader: `git check-ref-format --branch`
+ * without running git. */
+function stateBranchName(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  return !(
+    v === '' ||
+    v === '@' ||
+    v.startsWith('-') ||
+    v.endsWith('/') ||
+    v.endsWith('.') ||
+    [...v].some((char) => char.charCodeAt(0) <= 0x20 || char === '\x7f') ||
+    /[~^:?*[\\]/.test(v) ||
+    v.includes('..') ||
+    v.includes('@{') ||
+    v.includes('//') ||
+    v.split('/').some((part) => part.startsWith('.') || part.endsWith('.lock'))
+  );
+}
+
+function stateWatchOptions(v: unknown, saved: boolean): boolean {
+  if (!stateObject(v)) return false;
+  const instructions = v['instructions'];
+  return (
+    STATE_WATCH_INTERVALS.includes(v['every'] as number) &&
+    typeof v['reply'] === 'boolean' &&
+    (v['resolve'] === undefined || typeof v['resolve'] === 'boolean') &&
+    typeof instructions === 'string' &&
+    instructions.length <= STATE_MAX_INSTRUCTIONS &&
+    !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(instructions) &&
+    // `test` coerces, as it does there: a 12-digit number passes the reader
+    // and is refused later by `assertWatching`, not by the state's shape.
+    (v['task'] === undefined || WATCH_TASK_RE.test(String(v['task']))) &&
+    (!saved || v['task'] === undefined)
+  );
+}
+
+/**
+ * Whether the CLI's own reader would refuse this state: the rules of
+ * `stateDefect` (`packages/cli/src/commands/autofix-pr/state.ts`), mirrored
+ * because core cannot import the CLI package. Both readers of a state file
+ * decide on it — the preflight picks a skip reason that has the round delete
+ * a task, and `inspectConfirmedWatch` lets helpers run without a prompt — so
+ * a state the CLI refuses must be refused here too, in every field, not only
+ * the ones these decisions read.
+ */
+function cliRefusesState(r: Record<string, unknown>): boolean {
+  const commandSafe = (v: unknown) =>
+    typeof v === 'string' && !STATE_SHELL_SPECIAL.test(v);
+  if (
+    !stateWord(r['remote']) ||
+    !stateBranchName(r['remote']) ||
+    !commandSafe(r['remote'])
+  ) {
+    return true;
+  }
+  if (!stateWord(r['pushTarget'])) return true;
+  if (!stateWord(r['headRefName']) || !stateBranchName(r['headRefName'])) {
+    return true;
+  }
+  if (
+    !stateWord(r['baseRefName']) ||
+    !stateBranchName(r['baseRefName']) ||
+    !commandSafe(r['baseRefName'])
+  ) {
+    return true;
+  }
+  const owner = r['owner'];
+  const repo = r['repo'];
+  if (
+    typeof owner !== 'string' ||
+    typeof repo !== 'string' ||
+    !STATE_OWNER_RE.test(owner) ||
+    !STATE_REPO_RE.test(repo) ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..'
+  ) {
+    return true;
+  }
+  if (
+    typeof r['host'] !== 'string' ||
+    !STATE_HOSTNAME_RE.test(r['host']) ||
+    !stateSha(r['lastKnownHeadSha']) ||
+    !Array.isArray(r['pushedShas']) ||
+    !r['pushedShas'].every(stateSha) ||
+    !stateStringList(r['handledCommentIds']) ||
+    !stateStringList(r['postedCommentIds'])
+  ) {
+    return true;
+  }
+  for (const key of ['handledChecks', 'rerunChecks', 'heldChecks']) {
+    if (r[key] !== undefined && !stateStringList(r[key])) return true;
+  }
+  if (
+    r['deferredRuns'] !== undefined &&
+    !(
+      Array.isArray(r['deferredRuns']) &&
+      r['deferredRuns'].every((n) => Number.isInteger(n))
+    )
+  ) {
+    return true;
+  }
+  if (r['pendingPosts'] !== undefined) {
+    const posts = r['pendingPosts'];
+    if (
+      !Array.isArray(posts) ||
+      !posts.every(
+        (post) =>
+          stateObject(post) &&
+          (post['where'] === 'summary' || Number.isInteger(post['where'])) &&
+          stateStringList(post['handled']) &&
+          typeof post['bodyHash'] === 'string' &&
+          typeof post['sha'] === 'string' &&
+          (post['needsHuman'] === undefined ||
+            stateStringList(post['needsHuman'])),
+      )
+    ) {
+      return true;
+    }
+  }
+  if (
+    r['pushCount'] !== undefined &&
+    !(Number.isInteger(r['pushCount']) && (r['pushCount'] as number) >= 0)
+  ) {
+    return true;
+  }
+  const lastPush = r['lastPush'];
+  if (
+    lastPush !== undefined &&
+    !(
+      stateObject(lastPush) &&
+      stateSha(lastPush['sha']) &&
+      typeof lastPush['snapshotRoundId'] === 'string' &&
+      lastPush['snapshotRoundId'].length > 0
+    )
+  ) {
+    return true;
+  }
+  if (r['watch'] !== undefined && !stateWatchOptions(r['watch'], false)) {
+    return true;
+  }
+  if (
+    r['lastWatch'] !== undefined &&
+    !stateWatchOptions(r['lastWatch'], true)
+  ) {
+    return true;
+  }
+  if (
+    r['needsHuman'] !== undefined &&
+    !(
+      Array.isArray(r['needsHuman']) &&
+      r['needsHuman'].every(
+        (item) =>
+          stateObject(item) &&
+          typeof item['sha'] === 'string' &&
+          typeof item['at'] === 'string' &&
+          typeof item['text'] === 'string',
+      )
+    )
+  ) {
+    return true;
+  }
+  const reported = r['reportedNeedsHuman'];
+  if (
+    reported !== undefined &&
+    !(
+      stateObject(reported) &&
+      stateSha(reported['sha']) &&
+      stateStringList(reported['texts'])
+    )
+  ) {
+    return true;
+  }
+  if (
+    r['failingChecks'] !== undefined &&
+    !(
+      Array.isArray(r['failingChecks']) &&
+      r['failingChecks'].every(
+        (check) =>
+          stateObject(check) &&
+          typeof check['identity'] === 'string' &&
+          typeof check['check'] === 'string' &&
+          stateSha(check['head']) &&
+          Number.isInteger(check['pushes']) &&
+          (check['pushes'] as number) >= 0 &&
+          (check['lastPush'] === undefined || stateSha(check['lastPush'])) &&
+          (check['unanswered'] === undefined ||
+            (Array.isArray(check['unanswered']) &&
+              check['unanswered'].every(
+                (entry) =>
+                  stateObject(entry) &&
+                  stateSha(entry['sha']) &&
+                  Number.isInteger(entry['pushes']) &&
+                  (entry['pushes'] as number) >= 0,
+              ))),
+      )
+    )
+  ) {
+    return true;
+  }
+  if (r['preparedAt'] !== undefined && typeof r['preparedAt'] !== 'string') {
+    return true;
+  }
+  const ended = r['ended'];
+  if (
+    ended !== undefined &&
+    !(
+      stateObject(ended) &&
+      typeof ended['at'] === 'string' &&
+      typeof ended['reason'] === 'string'
+    )
+  ) {
+    return true;
+  }
+  // `false` is a defect there, not a worktree watch: only `true` is written.
+  if (r['inPlace'] !== undefined && r['inPlace'] !== true) return true;
+  if (r['inPlaceWatch'] !== undefined && r['inPlaceWatch'] !== true)
+    return true;
+  if (r['autonomous'] !== undefined && r['autonomous'] !== true) return true;
+  return false;
 }
 
 function parseWatchState(raw: string): ParsedWatchState | null {
@@ -635,14 +873,14 @@ function parseWatchState(raw: string): ParsedWatchState | null {
   ) {
     return null;
   }
+  // The CLI's reader is the authority on the whole state, not only the fields
+  // these decisions read: a value it would refuse must not select a skip
+  // reason that has the round delete a live watch's task, nor be confirmed.
+  if (cliRefusesState(r)) return null;
   const preparedAt = r['preparedAt'];
-  if (
-    preparedAt !== undefined &&
-    preparedAt !== null &&
-    typeof preparedAt !== 'string'
-  ) {
-    return null;
-  }
+  const watchObj = r['watch'];
+  const rawTask = stateObject(watchObj) ? watchObj['task'] : undefined;
+  const watchTask = typeof rawTask === 'string' ? rawTask : null;
   return {
     version: 1,
     prNumber: r['prNumber'],
@@ -654,7 +892,188 @@ function parseWatchState(raw: string): ParsedWatchState | null {
     preparedAt: typeof preparedAt === 'string' ? preparedAt : null,
     ended: r['ended'] ?? null,
     inPlace: r['inPlace'] === true,
+    autonomous: r['autonomous'] === true,
+    watchTask,
   };
+}
+
+const FIX_FRESH_MS = 90_000;
+const FIX_MAX_AGE_MS = 255 * 60_000;
+const FIX_CLOCK_SKEW_MS = 60_000;
+const FIX_ATTEMPT_RE = /^[0-9a-f]{12}$/;
+
+/**
+ * Whether a fix of this watch is live in the worktree. Only the answer is
+ * relayed: the marker's own strings are workspace-derived free text, and the
+ * skill selects its `fix_in_flight` answer by that reason alone.
+ */
+function hasFreshFixMarker(
+  root: string,
+  pr: number,
+  now = Date.now(),
+): boolean {
+  const fixPath = path.join(root, '.qwen', 'tmp', `autofix-pr-${pr}-fix.json`);
+  if (redirectedAncestor(fixPath, root) !== null) return false;
+  let st;
+  try {
+    st = lstatSync(fixPath);
+  } catch {
+    return false;
+  }
+  if (!st.isFile() || st.isSymbolicLink()) return false;
+  // Same bounds as the CLI's `freshAttempt`: a marker whose mtime lies ahead
+  // of this clock is not a live fix. Without the upper bound `now - mtime`
+  // goes negative, the probe would answer `fix_in_flight` on every tick, and
+  // no helper would ever get to clear the marker.
+  if (st.mtimeMs > now + FIX_CLOCK_SKEW_MS) return false;
+  if (now - st.mtimeMs > FIX_FRESH_MS) return false;
+  const read = readRegularFileUtf8(fixPath, MAX_STATE_BYTES);
+  if (read.kind !== 'ok') return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read.content);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return false;
+  const v = parsed as Record<string, unknown>;
+  // The same shapes the CLI's `isFixAttempt` requires of the marker it wrote.
+  if (
+    v['version'] !== 1 ||
+    typeof v['attempt'] !== 'string' ||
+    !FIX_ATTEMPT_RE.test(v['attempt']) ||
+    typeof v['task'] !== 'string' ||
+    typeof v['head'] !== 'string' ||
+    typeof v['startedAt'] !== 'string'
+  ) {
+    return false;
+  }
+  const started = Date.parse(v['startedAt']);
+  if (
+    !Number.isFinite(started) ||
+    started > now + FIX_CLOCK_SKEW_MS ||
+    now - started >= FIX_MAX_AGE_MS
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** A watch-state file one of the clone's roots holds for the PR. */
+interface WatchStateCandidate {
+  root: string;
+  state: ParsedWatchState;
+  worktreeExists: boolean;
+}
+
+/**
+ * The clone's watch-state files for `pr`, classified once for both readers of
+ * them. `sawUnusablePath` is a path that is there but is no plain file, or
+ * reaches it through a redirected ancestor — not absence, so the preflight
+ * must not read it as "no watch"; `sawInvalidState` is a file that could not
+ * be read or parsed, or belongs to another PR.
+ */
+function scanWatchStates(
+  scanRoots: readonly string[],
+  pr: number,
+): {
+  selected: WatchStateCandidate | null;
+  sawInvalidState: boolean;
+  sawUnusablePath: boolean;
+} {
+  let selected: WatchStateCandidate | null = null;
+  let sawInvalidState = false;
+  let sawUnusablePath = false;
+  for (const root of scanRoots) {
+    const statePath = path.join(
+      root,
+      '.qwen',
+      'tmp',
+      `autofix-pr-${pr}-state.json`,
+    );
+    let st;
+    try {
+      st = lstatSync(statePath);
+    } catch (err) {
+      // Absent in this root is normal: a watch lives in one clone only, and
+      // a cleaned-up watch leaves nothing behind.
+      if ((err as { code?: unknown }).code !== 'ENOENT') sawUnusablePath = true;
+      continue;
+    }
+    if (
+      !st.isFile() ||
+      st.isSymbolicLink() ||
+      redirectedAncestor(statePath, root) !== null
+    ) {
+      sawUnusablePath = true;
+      continue;
+    }
+    const read = readRegularFileUtf8(statePath, MAX_STATE_BYTES);
+    if (read.kind !== 'ok') {
+      sawInvalidState = true;
+      continue;
+    }
+    const parsed = parseWatchState(read.content);
+    if (!parsed || parsed.prNumber !== pr) {
+      sawInvalidState = true;
+      continue;
+    }
+    const candidateWt = parsed.inPlace
+      ? parsed.worktreePath
+      : path.join(root, '.qwen', 'tmp', `autofix-pr-${pr}`);
+    const wtExists = existsSync(candidateWt);
+    if (selected === null || (!selected.worktreeExists && wtExists)) {
+      selected = { root, state: parsed, worktreeExists: wtExists };
+    }
+  }
+  return { selected, sawInvalidState, sawUnusablePath };
+}
+
+/**
+ * In-process read-only preflight for `round-begin`: short-circuits stale,
+ * ended, superseded-task, or fix-in-flight rounds without spawning a CLI
+ * subprocess or prompting the user. Returns `null` when the watch is active
+ * for this session (or on any ambiguity/error) so `stillPrepared()` runs its
+ * full fail-closed trust checks.
+ */
+export async function probeRoundBeginSkip(
+  config: Config,
+  pr: number,
+  task: string | undefined,
+  signal: AbortSignal,
+): Promise<Record<string, unknown> | null> {
+  if (signal.aborted) return null;
+  const roots = await listCloneWorktreeRoots(config.getTargetDir(), signal);
+  if (!roots || roots.length === 0) return null;
+  const scanRoots = vouchedScanRoots(roots);
+
+  const scan = scanWatchStates(scanRoots, pr);
+  // A path it could not read is not "no watch": that would have the task
+  // deleted. Fall through to the full fail-closed check instead.
+  if (scan.sawInvalidState || scan.sawUnusablePath) return null;
+  const selected = scan.selected;
+  if (selected === null) {
+    return { action: 'skip', reason: 'not_prepared', pr };
+  }
+  const { root, state } = selected;
+  // Every payload is the coded reason and the PR number, never the state's
+  // own strings: `ended.reason` is free text the CLI writes (a branch held by
+  // another checkout, uncommitted changes), and relaying it verbatim would
+  // hand a process that can write the clone's `.qwen/tmp` a prompt-free line
+  // into the model's context. The skill selects each answer by `reason`.
+  if (state.ended !== null) {
+    return { action: 'skip', reason: 'watch_stopped', pr };
+  }
+  if (state.sessionId !== config.getSessionId()) {
+    return { action: 'skip', reason: 'watched_elsewhere', pr };
+  }
+  if (task !== undefined && state.watchTask !== task) {
+    return { action: 'skip', reason: 'task_replaced', pr };
+  }
+  if (hasFreshFixMarker(root, pr)) {
+    return { action: 'skip', reason: 'fix_in_flight', pr };
+  }
+  return null;
 }
 
 export type WatchInspectionResult =
@@ -697,39 +1116,9 @@ export async function inspectConfirmedWatch(
   const cloneRoot = roots[0]!;
   const scanRoots = vouchedScanRoots(roots);
 
-  let selected: {
-    root: string;
-    state: ParsedWatchState;
-    worktreeExists: boolean;
-  } | null = null;
-  let sawInvalidState = false;
-  for (const root of scanRoots) {
-    const statePath = path.join(
-      root,
-      '.qwen',
-      'tmp',
-      `autofix-pr-${pr}-state.json`,
-    );
-    if (redirectedAncestor(statePath, root) !== null) continue;
-    if (!isRegularFileNoFollow(statePath)) continue;
-    const read = readRegularFileUtf8(statePath, MAX_STATE_BYTES);
-    if (read.kind !== 'ok') {
-      sawInvalidState = true;
-      continue;
-    }
-    const parsed = parseWatchState(read.content);
-    if (!parsed || parsed.prNumber !== pr) {
-      sawInvalidState = true;
-      continue;
-    }
-    const candidateWt = parsed.inPlace
-      ? parsed.worktreePath
-      : path.join(root, '.qwen', 'tmp', `autofix-pr-${pr}`);
-    const wtExists = existsSync(candidateWt);
-    if (selected === null || (!selected.worktreeExists && wtExists)) {
-      selected = { root, state: parsed, worktreeExists: wtExists };
-    }
-  }
+  // A path that is there but is no plain file is not a watch this can
+  // confirm; the checks below still decide on whichever state was selected.
+  const { selected, sawInvalidState } = scanWatchStates(scanRoots, pr);
   if (selected === null) {
     return {
       ok: false,
@@ -774,7 +1163,20 @@ export async function inspectConfirmedWatch(
       reason: `the watch of PR #${pr} was ended`,
     };
   }
-  if (options?.forUnattended && state.inPlace) {
+  if (
+    options?.forUnattended &&
+    state.autonomous !== Boolean(prepared.autonomous)
+  ) {
+    return {
+      ok: false,
+      reason: `the watch of PR #${pr} does not match the prepared autonomous mode`,
+    };
+  }
+  if (
+    options?.forUnattended &&
+    state.inPlace &&
+    !(state.autonomous && prepared.autonomous && prepared.authorCanPush)
+  ) {
     return {
       ok: false,
       reason: `PR #${pr} is an in-place watch: its fixes run in the user's own checkout, always attended`,

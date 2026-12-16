@@ -39,6 +39,7 @@ type SchedulerOptions = {
     durationMs: number,
   ) => void;
   onManagedToolExecutionSettled?: (callId: string) => void;
+  shouldEmitPermissionPromptTerminalSequence?: () => boolean;
   beforeHookContexts?: () => Promise<void>;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
@@ -221,7 +222,6 @@ beforeEach(() => {
     isTodoPlanApprovalStale: () => false,
     onTodoWriteSettled: vi.fn(),
     continueRelatedAgent: () => undefined,
-    sendTerminalSequence: vi.fn(),
     refuseToolCall: () => undefined,
   } as unknown as AcpToolBatchHost;
 });

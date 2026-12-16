@@ -32,7 +32,6 @@ import {
   currentSessionId,
   isRegularFile,
   isRegularFileAsync,
-  MAX_PUSHES,
   readGateCursor,
   readGateCursorAsync,
   readState,
@@ -48,6 +47,11 @@ import {
   type AutofixPrWatchOptions,
   type NeedsHumanItem,
 } from './state.js';
+import {
+  loadWatchProfile,
+  resolveEffectiveMaxPushes,
+  userWatchProfileSettingsPath,
+} from './watch-profile.js';
 import {
   fixInFlight,
   fixSnapshotPath,
@@ -96,6 +100,8 @@ export interface WatchStatus {
   /** `prepare --in-place`: the watch fixes in the user's own checkout
    * (`worktreePath`), so `worktreeWork` is what that checkout holds. */
   inPlace: boolean;
+  /** `prepare --autonomous`: set when autonomous execution is active. */
+  autonomous?: true;
   /** Every git directory a command in the worktree reads — its own and
    * each checked-out submodule's — is one the clone keeps, outside the
    * worktree; read from the files (Section 6.12 of the design). */
@@ -348,6 +354,7 @@ export function runStatus(args: {
     now: new Date(now).toISOString(),
     watches: [],
   };
+  const profile = loadWatchProfile();
   for (const pr of numbers) {
     const root = rootByPr.get(pr)!;
     const paths = autofixPrPaths(root, pr);
@@ -378,7 +385,7 @@ export function runStatus(args: {
         pushTarget: state.pushTarget,
         headSha: state.lastKnownHeadSha,
         pushes: state.pushCount ?? 0,
-        maxPushes: MAX_PUSHES,
+        maxPushes: resolveEffectiveMaxPushes(state, profile),
         session: state.sessionId,
         preparedAt: state.preparedAt ?? null,
         thisSession: state.sessionId === session,
@@ -403,6 +410,7 @@ export function runStatus(args: {
         worktreePath: watchPaths.worktreePath,
         worktreeExists: existsSync(watchPaths.worktreePath),
         inPlace: state.inPlace === true,
+        ...(state.autonomous === true ? { autonomous: true as const } : {}),
         // Trust is anchored to the genuine clone recorded for the watch, never
         // to a discovered worktree whose `.git` a round's code could rewrite.
         // Only asked when git checks run — the daemon's `git: false` listing
@@ -564,6 +572,8 @@ export async function runStatusAsync(args: {
     watches: [],
   };
   const watchTimeInputs: WatchTimeInputs[] = [];
+  const profile = loadWatchProfile();
+  await recordSig(userWatchProfileSettingsPath(), true);
 
   for (const pr of numbers) {
     const root = rootByPr.get(pr)!;
@@ -623,7 +633,7 @@ export async function runStatusAsync(args: {
         pushTarget: state.pushTarget,
         headSha: state.lastKnownHeadSha,
         pushes: state.pushCount ?? 0,
-        maxPushes: MAX_PUSHES,
+        maxPushes: resolveEffectiveMaxPushes(state, profile),
         session: state.sessionId,
         preparedAt: state.preparedAt ?? null,
         thisSession: state.sessionId === session,
@@ -641,6 +651,7 @@ export async function runStatusAsync(args: {
         worktreePath: watchPaths.worktreePath,
         worktreeExists,
         inPlace: state.inPlace === true,
+        ...(state.autonomous === true ? { autonomous: true as const } : {}),
         gitTrusted: false,
         worktreeWork: null,
         fix: fixMarker

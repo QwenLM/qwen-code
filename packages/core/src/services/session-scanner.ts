@@ -32,6 +32,7 @@ import {
   runSessionScannerWorker,
   type SessionScannerWorkerOp,
 } from './session-scanner-worker.js';
+import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
 import {
   firstPromptLabelText,
   type SessionTitleSidecarSource,
@@ -67,7 +68,7 @@ export const CATALOG_SIDECAR_MASK_ALL =
 
 export function createSessionScanInactivityWatchdog(
   label: string,
-  child: ReturnType<SessionScannerSpawn>,
+  child: Pick<ReturnType<SessionScannerSpawn>, 'kill'>,
   onTimeout: () => void,
   logger: Pick<ReturnType<typeof createDebugLogger>, 'warn'> = debugLogger,
 ): { reset: () => void; clear: () => void } {
@@ -730,7 +731,9 @@ async function runSessionScanner(
     !attempt.background &&
     execFileImpl === execFile &&
     isSessionScannerWorkerEnabled() &&
-    (subcommand === 'scan-catalog' || subcommand === 'scan-project-ids')
+    (subcommand === 'scan-catalog' ||
+      subcommand === 'scan-project-ids' ||
+      subcommand === 'dir-fingerprint')
   ) {
     const workerResult = await runSessionScannerWorker({
       binaryPath: binary,
@@ -1712,32 +1715,49 @@ export async function forEachPrunedTranscriptLine(
     }
   }
 
-  let child: ReturnType<SessionScannerSpawn>;
-  try {
-    child = spawnImpl(binary, args, {
-      stdio: [hasStdinState ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-    });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code as
-      | string
-      | number
-      | undefined;
-    if (isPermanentSpawnErrorCode(code)) {
-      retireSessionScannerBinary(
-        binary,
-        `permanent spawn error (${String(code)})`,
-      );
-    } else {
-      consecutiveSigkillCounts.delete(binary);
-    }
-    return undefined;
-  }
+  const idleTimeoutMs = options.idleTimeoutMs ?? PRUNE_IDLE_TIMEOUT_MS;
+  const workerChild =
+    spawnImpl === spawn && isSessionScannerWorkerEnabled()
+      ? await tryOpenWorkerBackedChild({
+          binaryPath: binary,
+          op: 'prune-transcript',
+          args: args.slice(1),
+          ...(hasStdinState ? { stdin: `${options.initialStateJson}\n` } : {}),
+          timeoutMs: idleTimeoutMs,
+          signal: options.signal,
+        })
+      : undefined;
 
-  if (hasStdinState && child.stdin) {
-    child.stdin.on('error', () => {
-      // Ignore EPIPE when the helper exits early on fail-closed or error.
-    });
-    child.stdin.end(`${options.initialStateJson}\n`);
+  let child: ReturnType<SessionScannerSpawn> | NonNullable<typeof workerChild>;
+  if (workerChild) {
+    child = workerChild;
+  } else {
+    try {
+      child = spawnImpl(binary, args, {
+        stdio: [hasStdinState ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code as
+        | string
+        | number
+        | undefined;
+      if (isPermanentSpawnErrorCode(code)) {
+        retireSessionScannerBinary(
+          binary,
+          `permanent spawn error (${String(code)})`,
+        );
+      } else {
+        consecutiveSigkillCounts.delete(binary);
+      }
+      return undefined;
+    }
+
+    if (hasStdinState && child.stdin) {
+      child.stdin.on('error', () => {
+        // Ignore EPIPE when the helper exits early on fail-closed or error.
+      });
+      child.stdin.end(`${options.initialStateJson}\n`);
+    }
   }
 
   const stdout = child.stdout;
@@ -1805,7 +1825,6 @@ export async function forEachPrunedTranscriptLine(
     });
   });
 
-  const idleTimeoutMs = options.idleTimeoutMs ?? PRUNE_IDLE_TIMEOUT_MS;
   const rangeMiB = Math.ceil(
     Math.max(0, options.endOffset - options.startOffset) / (1024 * 1024),
   );

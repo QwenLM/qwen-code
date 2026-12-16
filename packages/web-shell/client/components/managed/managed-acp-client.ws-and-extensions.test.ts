@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   ManagedAcpClient,
+  parseManagedAcpConfigState,
   type ManagedAcpNotify,
   type ManagedAcpPermission,
   type ManagedAcpWebSocketLike,
@@ -193,6 +194,10 @@ describe('ManagedAcpClient WebSocket ticket auth, Client-MCP, _qwen/notify, and 
         ],
         currentModelId: 'qwen-max',
         modes: ['default', 'plan'],
+        modeOptions: [
+          { modeId: 'default', label: 'Default' },
+          { modeId: 'plan', label: 'Plan' },
+        ],
         currentModeId: 'default',
       });
 
@@ -689,5 +694,268 @@ describe('ManagedAcpClient WebSocket ticket auth, Client-MCP, _qwen/notify, and 
     } finally {
       client.close();
     }
+  });
+
+  it('preserves approval mode display labels in parseManagedAcpConfigState', () => {
+    const parsed = parseManagedAcpConfigState({
+      configOptions: [
+        {
+          category: 'mode',
+          currentValue: 'auto-edit',
+          options: [
+            { value: 'plan', name: 'Plan' },
+            { value: 'auto-edit', name: 'Auto Edit' },
+            { value: 'yolo' },
+          ],
+        },
+      ],
+      modes: {
+        currentModeId: 'auto-edit',
+        availableModes: [
+          { id: 'yolo', name: 'YOLO' },
+          { id: 'default', label: 'Default' },
+        ],
+      },
+    });
+    expect(parsed.modes).toEqual(['plan', 'auto-edit', 'yolo', 'default']);
+    expect(parsed.modeOptions).toEqual([
+      { modeId: 'plan', label: 'Plan' },
+      { modeId: 'auto-edit', label: 'Auto Edit' },
+      { modeId: 'yolo', label: 'YOLO' },
+      { modeId: 'default', label: 'Default' },
+    ]);
+    expect(parsed.currentModeId).toBe('auto-edit');
+  });
+
+  it('probes capabilities cleanly over HTTP/auto (with DELETE cleanup) and over explicit WS', async () => {
+    const httpCalls: Array<{ method?: string; connId: string | null }> = [];
+    const httpClient = new ManagedAcpClient({
+      baseUrl: 'https://example.test/managed',
+      transport: 'auto',
+      fetch: vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        httpCalls.push({
+          method: init?.method,
+          connId: headers.get('Acp-Connection-Id'),
+        });
+        if (init?.method === 'DELETE') {
+          return new Response(null, { status: 202 });
+        }
+        const frame = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id: frame['id'],
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: {
+                loadSession: true,
+                promptCapabilities: { image: true, embeddedContext: true },
+                _meta: {
+                  qwen: {
+                    clientMcpOverWs: true,
+                    methods: ['_qwen/health'],
+                  },
+                },
+              },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': 'probe-conn-1' } },
+        );
+      }),
+      onUpdate: vi.fn(),
+      onPermission: vi.fn(),
+      onDisconnect: vi.fn(),
+    });
+
+    const httpCaps = await httpClient.probeCapabilities();
+    expect(httpCaps).toEqual({
+      loadSession: true,
+      imagePrompt: true,
+      embeddedContextPrompt: true,
+      clientMcpOverWs: true,
+      qwenMethods: ['_qwen/health'],
+    });
+    expect(httpClient.getActiveTransport()).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(httpCalls).toEqual([
+        { method: 'POST', connId: null },
+        { method: 'DELETE', connId: 'probe-conn-1' },
+      ]),
+    );
+
+    // Explicit WS probe mints a ticket, initializes, and closes with 1000 without triggering onDisconnect.
+    const wsCloseCalls: Array<{ code?: number; reason?: string }> = [];
+    const onDisconnect = vi.fn();
+    const wsClient = new ManagedAcpClient({
+      baseUrl: 'https://example.test/managed',
+      transport: 'ws',
+      fetch: vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ ticket: 'probe-ticket', expiresInSeconds: 30 }),
+      ),
+      webSocketFactory: vi.fn((): ManagedAcpWebSocketLike => {
+        const ws: ManagedAcpWebSocketLike = {
+          readyState: 1,
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+          onclose: null,
+          send(raw) {
+            const frame = JSON.parse(raw) as Record<string, unknown>;
+            if (frame['method'] === 'initialize') {
+              queueMicrotask(() =>
+                ws.onmessage?.({
+                  data: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: frame['id'],
+                    result: {
+                      protocolVersion: 1,
+                      agentCapabilities: {
+                        loadSession: true,
+                        promptCapabilities: { image: true },
+                        _meta: { qwen: { clientMcpOverWs: true } },
+                      },
+                    },
+                  }),
+                }),
+              );
+            }
+          },
+          close(code, reason) {
+            wsCloseCalls.push({ code, reason });
+          },
+        };
+        queueMicrotask(() => ws.onopen?.({}));
+        return ws;
+      }),
+      onUpdate: vi.fn(),
+      onPermission: vi.fn(),
+      onDisconnect,
+    });
+
+    const wsCaps = await wsClient.probeCapabilities();
+    expect(wsCaps.imagePrompt).toBe(true);
+    expect(wsCaps.clientMcpOverWs).toBe(true);
+    expect(wsCloseCalls).toEqual([
+      { code: 1000, reason: 'ACP capability probe finished.' },
+    ]);
+    expect(onDisconnect).not.toHaveBeenCalled();
+
+    // If a WS capability probe socket drops before initialize replies, reject immediately without firing onDisconnect.
+    const dropWsClient = new ManagedAcpClient({
+      baseUrl: 'https://example.test/managed',
+      transport: 'ws',
+      fetch: vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ ticket: 'probe-drop', expiresInSeconds: 30 }),
+      ),
+      webSocketFactory: vi.fn((): ManagedAcpWebSocketLike => {
+        const ws: ManagedAcpWebSocketLike = {
+          readyState: 1,
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+          onclose: null,
+          send() {
+            queueMicrotask(() =>
+              ws.onclose?.({ code: 1011, reason: 'server reset' }),
+            );
+          },
+          close() {},
+        };
+        queueMicrotask(() => ws.onopen?.({}));
+        return ws;
+      }),
+      onUpdate: vi.fn(),
+      onPermission: vi.fn(),
+      onDisconnect,
+    });
+    await expect(dropWsClient.probeCapabilities()).rejects.toThrow(
+      /server reset/,
+    );
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it('tracks activeTransport and dispatches mcp_* frames to subscribeMcpFrames listeners', async () => {
+    let activeWs!: ManagedAcpWebSocketLike;
+    const client = new ManagedAcpClient({
+      baseUrl: 'https://example.test/managed',
+      transport: 'ws',
+      fetch: vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ ticket: 't-sub', expiresInSeconds: 30 }),
+      ),
+      webSocketFactory: vi.fn((): ManagedAcpWebSocketLike => {
+        const ws: ManagedAcpWebSocketLike = {
+          readyState: 1,
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+          onclose: null,
+          send(raw) {
+            const frame = JSON.parse(raw) as Record<string, unknown>;
+            if (frame['method'] === 'initialize') {
+              queueMicrotask(() =>
+                ws.onmessage?.({
+                  data: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: frame['id'],
+                    result: {
+                      protocolVersion: 1,
+                      agentCapabilities: {
+                        loadSession: true,
+                        _meta: { qwen: { clientMcpOverWs: true } },
+                      },
+                    },
+                  }),
+                }),
+              );
+            } else if (frame['method'] === 'session/new') {
+              queueMicrotask(() =>
+                ws.onmessage?.({
+                  data: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: frame['id'],
+                    result: { sessionId: 's-sub' },
+                  }),
+                }),
+              );
+            }
+          },
+          close() {},
+        };
+        activeWs = ws;
+        queueMicrotask(() => ws.onopen?.({}));
+        return ws;
+      }),
+      onUpdate: vi.fn(),
+      onPermission: vi.fn(),
+      onDisconnect: vi.fn(),
+    });
+
+    const received: Record<string, unknown>[] = [];
+    const unsubscribe = client.subscribeMcpFrames((frame) =>
+      received.push(frame),
+    );
+    expect(client.getActiveTransport()).toBeUndefined();
+    await client.open('/workspaces/ws');
+    expect(client.getActiveTransport()).toBe('ws');
+
+    activeWs.onmessage?.({
+      data: JSON.stringify({
+        type: 'mcp_registered',
+        server: 'local-files',
+        toolCount: 4,
+      }),
+    });
+    expect(received).toEqual([
+      { type: 'mcp_registered', server: 'local-files', toolCount: 4 },
+    ]);
+
+    unsubscribe();
+    activeWs.onmessage?.({
+      data: JSON.stringify({ type: 'mcp_unregistered', server: 'local-files' }),
+    });
+    expect(received).toHaveLength(1);
+    client.close();
+    expect(client.getActiveTransport()).toBeUndefined();
   });
 });

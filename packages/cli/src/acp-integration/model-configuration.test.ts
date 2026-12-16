@@ -768,27 +768,29 @@ describe('model configuration manifest', () => {
     });
   });
 
-  it.each(['qwen4-max', 'Qwen4-Max-2026-10-01'])(
-    'registers the qwen4 native controls for %s',
-    (modelId) => {
-      expect(getModelConfiguration(modelId)).toEqual(
-        getModelConfiguration('qwen4-max'),
-      );
-      expect(buildModelReasoningConfigOption(modelId)).toMatchObject({
-        id: 'reasoning_effort',
-        currentValue: 'high',
-        options: [
-          { value: 'none' },
-          { value: 'low' },
-          { value: 'high' },
-          { value: 'xhigh' },
-        ],
-        _meta: {
-          'qwenCode/reasoning': { defaultEffort: 'high' },
-        },
-      });
-    },
-  );
+  it.each([
+    'qwen4-max',
+    'Qwen4-Max-2026-10-01',
+    'qwen4-35b-a3b',
+    'Qwen4-35B-A3B-Q4_K_M',
+  ])('registers the qwen4 native controls for %s', (modelId) => {
+    expect(getModelConfiguration(modelId)).toEqual(
+      getModelConfiguration('qwen4-max'),
+    );
+    expect(buildModelReasoningConfigOption(modelId)).toMatchObject({
+      id: 'reasoning_effort',
+      currentValue: 'high',
+      options: [
+        { value: 'none' },
+        { value: 'low' },
+        { value: 'high' },
+        { value: 'xhigh' },
+      ],
+      _meta: {
+        'qwenCode/reasoning': { defaultEffort: 'high' },
+      },
+    });
+  });
 
   it.each(['qwen-latest-series-other', 'company-qwen4', 'qwen3.9-max'])(
     'does not register tiered controls for %s',
@@ -805,6 +807,7 @@ describe('model configuration manifest', () => {
     ],
     ['qwen4-plus', 'xhigh', ['none', 'low', 'medium', 'xhigh']],
     ['qwen4-max', 'high', ['none', 'low', 'high', 'xhigh']],
+    ['qwen4-35b-a3b', 'high', ['none', 'low', 'high', 'xhigh']],
   ] as const)(
     'projects tiered controls for %s on opaque duplicate-endpoint routes',
     (model, currentValue, tiers) => {
@@ -1451,6 +1454,7 @@ describe('getReasoningEffortsForConfig', () => {
     { modelId: 'gpt-5.1', tiers: ['low', 'medium', 'high'] },
     { modelId: 'qwen3.8-max', tiers: ['low', 'medium', 'xhigh'] },
     { modelId: 'qwen4-max', tiers: ['low', 'high', 'xhigh'] },
+    { modelId: 'qwen4-35b-a3b', tiers: ['low', 'high', 'xhigh'] },
   ])(
     'offers the built-in tiers for $modelId with no declaration',
     ({ modelId, tiers }) => {

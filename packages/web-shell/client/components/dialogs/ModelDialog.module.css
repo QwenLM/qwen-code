@@ -3,7 +3,11 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .toolbar {
@@ -48,6 +52,7 @@
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
+  line-height: 1.45;
   text-align: start;
 }
 
@@ -102,7 +107,10 @@
 .badge {
   flex: 0 0 auto;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .detail {

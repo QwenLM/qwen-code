@@ -109,7 +109,10 @@ function transcriptLines(workspace: string): string {
 }
 
 async function startArm(native: boolean): Promise<Arm> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'w9-native-select-'));
+  // `--workspace` canonicalizes with realpath; macOS maps /var to /private/var.
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'w9-native-select-')),
+  );
   const workspace = path.join(root, 'ws');
   const home = path.join(root, 'home');
   await fs.mkdir(workspace, { recursive: true });
@@ -144,6 +147,9 @@ async function startArm(native: boolean): Promise<Arm> {
     QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(home, 'system.json'),
     QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(home, 'defaults.json'),
     QWEN_SESSION_SCAN_BIN: wrapper,
+    // The counting wrapper only sees top-level argv; persistent worker mode
+    // multiplexes every subcommand behind a single `worker` invocation.
+    QWEN_DISABLE_RUST_SESSION_SCAN_WORKER: '1',
     QWEN_SERVE_RATE_LIMIT: '0',
     NO_PROXY: '127.0.0.1,localhost',
     no_proxy: '127.0.0.1,localhost',

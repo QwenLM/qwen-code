@@ -23,6 +23,7 @@ mod prune;
 mod search;
 mod search_text;
 mod sha256;
+mod thread_pool;
 mod transcript_select;
 mod turn_projection;
 mod usage;

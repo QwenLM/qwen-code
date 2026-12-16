@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-public class SessionResourceCollectionCollectorTest extends ToolPublicationRetentionStoreTest {
+public class SessionResourceCollectionCollectorTest extends ToolPublicationRetentionFixture {
     private static final String CONTENT = "managed-tool-result-content";
     private static final String PAGE = "managed-tool-result-page";
     private static final String MANIFEST = "managed-tool-result-manifest";

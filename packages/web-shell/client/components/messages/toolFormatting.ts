@@ -41,6 +41,8 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   list_directory: 'ListFiles',
   lsp: 'Lsp',
   ask_user_question: 'AskUserQuestion',
+  ask_user_question_async: 'AskUserQuestionAsync',
+  wait_for_user_input: 'WaitForUserInput',
   cron_create: 'CronCreate',
   cron_list: 'CronList',
   cron_delete: 'CronDelete',

@@ -5,11 +5,8 @@
  */
 
 import type OpenAI from 'openai';
-import {
-  FinishReason,
-  type GenerateContentParameters,
-  GenerateContentResponse,
-} from '@google/genai';
+import type { GenerateContentParameters } from '@google/genai';
+import { FinishReason, GenerateContentResponse } from '../genai-compat.js';
 import type {
   ContentGeneratorConfig,
   PromptCacheSharingParameters,
@@ -1661,6 +1658,7 @@ export class ContentGenerationPipeline {
       baseRequest,
       userPromptId,
       trailingReattachPartCount(request.contents),
+      request.promptCacheSystemOnly === true,
     );
     if (
       reasoningCapabilities?.profile === 'openai-reasoning' &&

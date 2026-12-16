@@ -161,15 +161,23 @@ import type {
   DaemonLogIssue,
   DaemonLogMode,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
   DaemonStatusReportSession,
+  DaemonDiskHeadroomSummary,
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
+  DaemonHostMemoryLevel,
+  DaemonHostMemoryScope,
+  DaemonHostMemorySnapshot,
+  DaemonHostMemorySource,
+  DaemonCleanupSnapshot,
+  DaemonCleanupLastRunSummary,
   DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
@@ -373,6 +381,8 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       'standalone_session_options_v1',
     );
     expect(Public.SESSION_PR_REFRESH_CAPABILITY).toBe('session_pr_refresh');
+    expect(Public.SESSION_PR_ACTIONS_CAPABILITY).toBe('session_pr_actions');
+    expect(Public.SESSION_PR_MERGE_CAPABILITY).toBe('session_pr_merge');
     expect(typeof Public.isStandaloneSessionNotFoundError).toBe('function');
     expect(typeof Public.isStandaloneCreationOutcomeUnknown).toBe('function');
     expect(typeof Public.DaemonStandaloneProtocolError).toBe('function');
@@ -645,9 +655,24 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // `GET /daemon/status` report surface (PR 5174 client coverage): the
     // envelope plus the sub-shapes UI dashboards need to type against.
     expectTypeOf<DaemonStatusReport>().not.toBeNever();
+    expectTypeOf<DaemonStatusHealthReport>().not.toBeNever();
+    expectTypeOf<DaemonStatusReport['detail']>().toEqualTypeOf<
+      'summary' | 'full'
+    >();
     expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
       includeMetrics?: boolean;
+      metricsSince?: number;
     }>();
+    const detailVar = 'summary' as DaemonStatusReportDetail;
+    const typedClient = {
+      daemonStatus: async () => ({}) as DaemonStatusReport,
+    } as unknown as DaemonClient;
+    expectTypeOf(typedClient.daemonStatus(detailVar)).toEqualTypeOf<
+      Promise<DaemonStatusReport>
+    >();
+    expectTypeOf(typedClient.daemonStatus('health')).toEqualTypeOf<
+      Promise<DaemonStatusHealthReport>
+    >();
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
@@ -753,7 +778,13 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       etag?: string;
     }>();
     expectTypeOf<Public.DaemonSessionListPageOptions['sortBy']>().toEqualTypeOf<
-      'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt' | undefined
+      | 'updatedAt'
+      | 'lastUserPromptAt'
+      | 'recencyAt'
+      | 'createdAt'
+      | 'archivedAt'
+      | 'alphabetical'
+      | undefined
     >();
     expectTypeOf<DaemonStandaloneSessionListOptions['sortBy']>().toEqualTypeOf<
       Public.DaemonSessionListPageOptions['sortBy']
@@ -1212,6 +1243,36 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   expectTypeOf<DaemonDiskSpaceSnapshot['tickSampledAtMs']>().toEqualTypeOf<
     number | undefined
   >();
+  expectTypeOf<DaemonDiskSpaceSnapshot['headroom']>().toEqualTypeOf<
+    DaemonDiskHeadroomSummary | undefined
+  >();
+});
+
+it('mirrors runtime.hostMemory as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['hostMemory']>().toEqualTypeOf<
+    DaemonHostMemorySnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonStatusHealthReport['runtime']['hostMemory']
+  >().toEqualTypeOf<DaemonHostMemorySnapshot | undefined>();
+  expectTypeOf<
+    DaemonHostMemorySnapshot['level']
+  >().toEqualTypeOf<DaemonHostMemoryLevel>();
+  expectTypeOf<
+    DaemonHostMemorySnapshot['source']
+  >().toEqualTypeOf<DaemonHostMemorySource>();
+  expectTypeOf<
+    DaemonHostMemorySnapshot['scope']
+  >().toEqualTypeOf<DaemonHostMemoryScope>();
+});
+
+it('exports runtime.cleanup from the main SDK entry', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['cleanup']>().toEqualTypeOf<
+    DaemonCleanupSnapshot | undefined
+  >();
+  expectTypeOf<
+    NonNullable<DaemonCleanupSnapshot['lastRun']>
+  >().toEqualTypeOf<DaemonCleanupLastRunSummary>();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {

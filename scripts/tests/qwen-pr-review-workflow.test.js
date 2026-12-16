@@ -175,6 +175,15 @@ describe('qwen pr review runner routing', () => {
       "startsWith(github.event.review.body, '@qwen-code /review')",
     );
     expect(trustIf).not.toContain("github.event_name != 'issue_comment'");
+    const reviewTrust = parse(workflow).jobs['review-trust'];
+    expect(reviewTrust.needs).toContain('authorize');
+    expect(trustIf).toContain('always()');
+    expect(trustIf).toContain("needs.authorize.result == 'success'");
+    expect(trustIf).toContain("needs.authorize.result == 'skipped'");
+    const trustStep = reviewTrust.steps.find((step) => step.id === 'trust');
+    expect(trustStep.env.VERIFIED_WRITE_PERMISSION).toBe(
+      '${{ needs.authorize.outputs.verified_write_permission }}',
+    );
   });
 
   it('isolates the long-running review job on the schedule-sized review pool', () => {
@@ -2681,11 +2690,16 @@ describe('docs-only medium gate', () => {
     expect(forkDraftPrompt).toContain('set side and start_side to RIGHT');
     expect(forkDraftPrompt).toContain('/tmp/review-scratch/review.json');
     expect(forkDraftPrompt).toContain('save a JSON draft at');
+    expect(forkDraftPrompt).toContain('qwen review resolve-anchors');
+    expect(forkDraftPrompt).toContain('state.bodyCriticals');
+    expect(forkDraftPrompt).toContain('state.suggestionsDiscarded');
+    expect(forkDraftPrompt).toContain('do not pre-stamp new current-round IDs');
     // And it must reach the agent: the branch's variable is appended to the
     // system prompt, not merely assigned.
     const appended = appendedDraftPrompt(forkDraftPrompt);
     expect(appended).toContain('Omit the event and body fields.');
     expect(appended).toContain('/tmp/review-scratch/review.json');
+    expect(appended).toContain('qwen review resolve-anchors');
   });
 
   function floorSource() {

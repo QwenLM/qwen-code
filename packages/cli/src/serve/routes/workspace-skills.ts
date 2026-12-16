@@ -43,7 +43,7 @@ import {
   WorkspaceSkillNotFoundError,
   type PersistUserSkillsActivationResult,
 } from '../workspace-service/types.js';
-import type { UserSkillActivation } from '../../config/skill-settings.js';
+import type { UserSkillActivation } from '@qwen-code/serve/support/config/skill-settings.js';
 import {
   MAX_WORKSPACE_SKILL_NAME_LENGTH,
   WorkspaceSkillManagementError,

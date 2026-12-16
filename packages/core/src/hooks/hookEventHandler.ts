@@ -5,6 +5,10 @@
  */
 
 import { startHookLifecycle } from '../telemetry/hook-lifecycle.js';
+import {
+  isPortableHook,
+  portableHookApplies,
+} from '../extension/agent-plugins-v1/hooks.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import type { Config } from '../config/config.js';
 import type { HookPlanner, HookEventContext } from './hookPlanner.js';
@@ -19,6 +23,7 @@ import type {
 } from './sessionHooksManager.js';
 import { getSkillHookConfigKey } from './registerSkillHooks.js';
 import { hookRunsForIf } from './hook-if-condition.js';
+import { emitHookTerminalSequences } from './hook-terminal-sequence.js';
 import { formatCommandHook, HookEventName, HookType } from './types.js';
 import type {
   HookConfig,
@@ -223,6 +228,7 @@ function normalizeHookDisplayResponse(
  * Hook event bus that coordinates hook execution across the system
  */
 export class HookEventHandler {
+  private portableStartedSession?: string;
   private readonly config: Config;
   private readonly hookPlanner: HookPlanner;
   private readonly hookRunner: HookRunner;
@@ -351,6 +357,24 @@ export class HookEventHandler {
       undefined,
       signal,
     );
+  }
+
+  async firePortableSubagentPrompt(prompt: string, signal: AbortSignal) {
+    if (this.managedDispatcher) return undefined;
+    const event = HookEventName.UserPromptSubmit;
+    const input: UserPromptSubmitInput = {
+      ...this.createBaseInput(event),
+      prompt,
+    };
+    const result = await this.executeHooks(
+      event,
+      input,
+      { portableOnly: true },
+      signal,
+    );
+    return result.finalOutput
+      ? createHookOutput(event, result.finalOutput)
+      : undefined;
   }
 
   /**
@@ -980,7 +1004,7 @@ export class HookEventHandler {
   private async executeHooks(
     eventName: HookEventName,
     input: HookInput,
-    context?: HookEventContext,
+    context?: HookEventContext & { portableOnly?: boolean },
     signal?: AbortSignal,
     registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<AggregatedHookResult> {
@@ -1110,12 +1134,14 @@ export class HookEventHandler {
         sessionHooks.some((entry) => entry.sequential === true);
       const candidates = [...registryHookConfigs, ...sessionHookConfigs];
       const breaker = this.hookRunner.getCircuitBreaker?.();
-      const isAutoMuted = (config: HookConfig): boolean =>
-        breaker?.isMuted(
+      const shouldSkip = (config: HookConfig): boolean =>
+        (context?.portableOnly && !isPortableHook(config)) ||
+        (breaker?.isMuted(
           getCircuitBreakerKey(config, eventName),
           config,
           eventName,
-        ) ?? false;
+        ) ??
+          false);
       const hasIf = candidates.some((config) => 'if' in config && config.if);
       const checkBeforeStart =
         hasIf && sequential && eventName === HookEventName.PreToolUse;
@@ -1137,7 +1163,7 @@ export class HookEventHandler {
       if (hasIf) {
         await Promise.all(
           candidates.map(async (config, index) => {
-            if (isAutoMuted(config)) {
+            if (shouldSkip(config)) {
               initialMatches[index] = false;
               return;
             }
@@ -1150,12 +1176,31 @@ export class HookEventHandler {
           }),
         );
       }
-      const selected = candidates.flatMap((config, index) =>
-        !isAutoMuted(config) &&
-        (checkBeforeStart || initialMatches[index] !== false)
-          ? [{ config, index }]
-          : [],
-      );
+      const selected: Array<{ config: HookConfig; index: number }> = [];
+      const portable: typeof selected = [];
+      for (const [index, config] of candidates.entries()) {
+        if (
+          shouldSkip(config) ||
+          (!checkBeforeStart && initialMatches[index] === false)
+        )
+          continue;
+        if (isPortableHook(config)) {
+          if (!portableHookApplies(input)) continue;
+          if (
+            eventName === HookEventName.SessionStart &&
+            this.portableStartedSession === sessionId
+          )
+            continue;
+          portable.push({ config, index });
+        } else {
+          selected.push({ config, index });
+        }
+      }
+      const nativeCount = selected.length;
+      selected.push(...portable);
+      if (portable.length && eventName === HookEventName.SessionStart) {
+        this.portableStartedSession = sessionId;
+      }
       const allHookConfigs = selected.map(({ config }) => config);
 
       if (allHookConfigs.length === 0 || (hasIf && signal?.aborted)) {
@@ -1286,27 +1331,62 @@ export class HookEventHandler {
         });
       };
 
-      // Execute hooks according to the merged strategy
-      const results = sequential
-        ? await this.hookRunner.executeHooksSequential(
-            allHookConfigs,
+      // Native hooks may replace tool input or chain prompt context. Portable
+      // handlers must all see the final tool input and the original prompt.
+      const native = portable.length
+        ? allHookConfigs.slice(0, nativeCount)
+        : allHookConfigs;
+      const results = !nativeCount
+        ? []
+        : sequential
+          ? await this.hookRunner.executeHooksSequential(
+              native,
+              eventName,
+              input,
+              onHookStart,
+              onHookEnd,
+              signal,
+              functionContext,
+              checkBeforeStart ? runsForIf : undefined,
+            )
+          : await this.hookRunner.executeHooksParallel(
+              native,
+              eventName,
+              input,
+              onHookStart,
+              onHookEnd,
+              signal,
+              functionContext,
+            );
+      if (portable.length && !signal?.aborted) {
+        const replacement =
+          eventName === HookEventName.PreToolUse && results.length
+            ? new PreToolUseHookOutput(
+                this.hookAggregator.aggregateResults(
+                  results,
+                  eventName,
+                ).finalOutput,
+              ).getUpdatedInput()
+            : undefined;
+        results.push(
+          ...(await this.hookRunner.executeHooksParallel(
+            portable.map(({ config }) => config),
             eventName,
-            input,
-            onHookStart,
-            onHookEnd,
+            replacement
+              ? ({ ...input, tool_input: replacement } as PreToolUseInput)
+              : input,
+            (config, index) => onHookStart(config, nativeCount + index),
+            (config, result, index) =>
+              onHookEnd(config, result, nativeCount + index),
             signal,
             functionContext,
-            checkBeforeStart ? runsForIf : undefined,
-          )
-        : await this.hookRunner.executeHooksParallel(
-            allHookConfigs,
-            eventName,
-            input,
-            onHookStart,
-            onHookEnd,
-            signal,
-            functionContext,
-          );
+          )),
+        );
+      }
+
+      // Before aggregation: events such as StopFailure discard every other
+      // output field, but a hook's terminalSequence still reaches the user.
+      emitHookTerminalSequences(this.config, results);
 
       // Aggregate results
       const aggregated = this.hookAggregator.aggregateResults(

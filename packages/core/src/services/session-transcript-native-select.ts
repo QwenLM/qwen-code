@@ -22,6 +22,10 @@ import {
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
 import { addDaemonRequestAttribute } from '../telemetry/daemon-tracing.js';
+import {
+  RestoredPageBudgetTracker,
+  restoredPageByteBudget,
+} from './transcript-page-restored-budget.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
@@ -61,10 +65,12 @@ import { ResumeTokenCountsAccumulator } from './session-resume-token-counts.js';
 import { restoreSessionSources } from './session-sources.js';
 import { getLatestSessionPromptTurn } from './session-turn-state.js';
 import {
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustTranscriptIndexDisabled,
   resolveSessionScanner,
 } from './session-scanner.js';
+import { tryRunNativeSelectViaWorker } from './session-scanner-worker-ops.js';
 import { openRegularTranscriptFile } from './session-transcript-prefix-hash.js';
 import {
   readSegmentRecords,
@@ -823,6 +829,17 @@ async function spawnSelector<TOk>(
   if (!binaryPath || failedBinaryPaths.has(binaryPath)) {
     return { kind: 'fallback', reason: 'no_binary' };
   }
+  if (spawnImpl === spawn) {
+    const w = await tryRunNativeSelectViaWorker<RawSelectResponse<TOk>>({
+      binaryPath,
+      args,
+      maxOutputBytes: MAX_NATIVE_SELECT_STDOUT_BYTES,
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      onUnsupportedBinary: (b) => failedBinaryPaths.add(b),
+      signal,
+    });
+    if (w) return w;
+  }
 
   return new Promise((resolve, reject) => {
     const child = spawnImpl(binaryPath, args, {
@@ -1072,7 +1089,9 @@ async function forEachSelectedRecordBatched(params: {
     length: number,
   ) => void | Promise<void>;
   readonly signal?: AbortSignal;
-  readonly onRecord: (record: ChatRecord) => void | Promise<void>;
+  readonly onRecord: (
+    record: ChatRecord,
+  ) => boolean | void | Promise<boolean | void>;
 }): Promise<void> {
   const {
     handle,
@@ -1111,7 +1130,7 @@ async function forEachSelectedRecordBatched(params: {
       const preloaded = preloadedRecords?.get(uuid);
       if (preloaded) {
         preloadedRecords?.delete(uuid);
-        await onRecord(preloaded);
+        if ((await onRecord(preloaded)) === false) return;
         continue;
       }
       const segments = segmentsByUuid.get(uuid);
@@ -1126,7 +1145,7 @@ async function forEachSelectedRecordBatched(params: {
         createSnapshotUnavailableError,
         onSelectedLineRead,
       );
-      if (record) await onRecord(record);
+      if (record && (await onRecord(record)) === false) return;
       const totalBytes = segments.reduce((sum, [, len]) => sum + len, 0);
       await maybeYield(totalBytes);
     }
@@ -1181,7 +1200,7 @@ async function forEachSelectedRecordBatched(params: {
     }
     const batchRecords = await Promise.all(batchPromises);
     for (const record of batchRecords) {
-      if (record) await onRecord(record);
+      if (record && (await onRecord(record)) === false) return;
     }
     await maybeYield(batchBytes);
   }
@@ -2112,20 +2131,40 @@ export async function tryReadPageWithRustSelect(
       ]);
     }
 
+    const budgetTracker = new RestoredPageBudgetTracker(
+      restoredPageByteBudget(maxBytes, expandedPageBytes),
+      atRecordId,
+    );
+    const readUuids =
+      direction === 'backward' ? [...raw.pageUuids].reverse() : raw.pageUuids;
     await forEachSelectedRecordBatched({
       handle,
       filePath,
       expectedSessionId,
-      uuids: raw.pageUuids,
+      uuids: readUuids,
       segmentsByUuid,
       preloadedRecords: preloadedAtRecord,
       createSnapshotUnavailableError,
       onSelectedLineRead,
       signal,
       onRecord: (record) => {
+        if (!budgetTracker.accept(record)) return false;
         records.push(record);
+        return undefined;
       },
     });
+    budgetTracker.finish();
+    if (budgetTracker.wasTrimmed) {
+      modeHookForTest?.({
+        op: 'page',
+        filePath,
+        mode: 'fallback',
+        reason: 'restored_page_budget',
+        stdoutBytes: cmdResult.stdoutBytes,
+      });
+      return { kind: 'fallback' };
+    }
+    if (direction === 'backward') records.reverse();
 
     if (raw.goalStateBeforeUuid !== null) {
       const goalSegs = segmentsByUuid.get(raw.goalStateBeforeUuid);

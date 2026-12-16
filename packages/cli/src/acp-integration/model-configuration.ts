@@ -39,7 +39,10 @@ import {
   getDeepSeekReasoningState,
 } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
-import { isTieredEffortQwenPrefix } from '@qwen-code/qwen-code-core/core/modalityDefaults.js';
+import {
+  isQwen4NativeEffortModel,
+  isTieredEffortQwenPrefix,
+} from '@qwen-code/qwen-code-core/core/modalityDefaults.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { SubscriptionThinkingStrength } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { formatReasoningEffortBudget } from '../utils/reasoning-display.js';
@@ -417,15 +420,16 @@ export function getModelConfiguration(
 
 /**
  * Prefix fallback for tiered Qwen ids without an exact manifest row (dated
- * snapshots, `-latest` aliases). Only qwen4-max takes the qwen4-max ladder
- * (low/high/xhigh, default high); other qwen4* routes and the invitation-only
- * latest-series previews keep the stable qwen3.8-max ladder, so existing models
- * retain their shipped effort controls.
+ * snapshots, `-latest` aliases, quantized local weights). Models on the Qwen4
+ * native ladder (`qwen4-max*`, `qwen4-35b*`) take `low/high/xhigh` (default
+ * `high`); other `qwen4*` routes and the invitation-only latest-series previews
+ * keep the stable `qwen3.8-max` ladder, so existing models retain their shipped
+ * effort controls.
  */
 function tieredQwenManifest(
   modelId: string,
 ): { readonly reasoning?: ModelReasoningConfiguration } | undefined {
-  return modelId.toLowerCase().startsWith('qwen4-max')
+  return isQwen4NativeEffortModel(modelId)
     ? MODEL_CONFIGURATIONS['qwen4-max']
     : MODEL_CONFIGURATIONS['qwen3.8-max'];
 }

@@ -8,6 +8,7 @@ import { stripAnsiAndControl as coreStripAnsiAndControl } from '@qwen-code/qwen-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   sanitizeDaemonLogLine,
+  setStderrLineDecorator,
   stripAnsiAndControl,
   writeStderrLine,
   writeStderrLineSafe,
@@ -89,6 +90,23 @@ describe('writeStderrLineSafe', () => {
     });
 
     expect(() => writeStderrLineSafe('boom')).not.toThrow();
+  });
+
+  it('applies setStderrLineDecorator and degrades gracefully if the decorator throws', () => {
+    const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      setStderrLineDecorator((line) => `[trace_id=abc] ${line}`);
+      writeStderrLineSafe('hello');
+      expect(write).toHaveBeenLastCalledWith('[trace_id=abc] hello\n');
+
+      setStderrLineDecorator(() => {
+        throw new Error('decorator failed');
+      });
+      writeStderrLineSafe('fallback');
+      expect(write).toHaveBeenLastCalledWith('fallback\n');
+    } finally {
+      setStderrLineDecorator(undefined);
+    }
   });
 });
 

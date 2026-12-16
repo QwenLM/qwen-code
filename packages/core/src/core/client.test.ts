@@ -276,6 +276,29 @@ vi.mock('../utils/gitUtils.js', async (importOriginal) => {
     getRecentGitStatus: vi.fn().mockReturnValue(null),
   };
 });
+vi.mock('../utils/git-status-cache.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/git-status-cache.js')>();
+  const gitUtils = await import('../utils/gitUtils.js');
+  class MockClientGitStatusState extends actual.ClientGitStatusState {
+    override async getAsync(
+      config: Parameters<
+        InstanceType<typeof actual.ClientGitStatusState>['getAsync']
+      >[0],
+      bypassCache = false,
+    ): Promise<string | null> {
+      if (bypassCache) this.invalidate();
+      return this.getSync(config, gitUtils.getRecentGitStatus);
+    }
+  }
+  return {
+    ...actual,
+    getRecentGitStatusAsync: vi.fn(async (cwd: string) =>
+      gitUtils.getRecentGitStatus(cwd),
+    ),
+    ClientGitStatusState: MockClientGitStatusState,
+  };
+});
 vi.mock('../utils/nextSpeakerChecker', () => ({
   checkNextSpeaker: vi.fn().mockResolvedValue(null),
 }));
@@ -12949,6 +12972,21 @@ Other open files:
         expect(mockTurnConstructorFn.mock.calls.at(-1)?.[11]).toBe(
           'session########7/goal/goal-runtime:t1',
         );
+      });
+
+      it('marks only a Notification or Teammate send as a delivered notification turn', async () => {
+        retryChat({
+          stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('response'));
+        for (const [type, expected] of [
+          [SendMessageType.Notification, true],
+          [SendMessageType.Teammate, true],
+          [SendMessageType.UserQuery, false],
+        ] as const) {
+          await run([{ text: 'my prompt' }], 'session########8', { type });
+          expect(mockTurnConstructorFn.mock.calls.at(-1)?.[13]).toBe(expected);
+        }
       });
 
       it('passes retractToolCallsOnRetry to the Turn constructor and preserves it across stop-policy continuations', async () => {
