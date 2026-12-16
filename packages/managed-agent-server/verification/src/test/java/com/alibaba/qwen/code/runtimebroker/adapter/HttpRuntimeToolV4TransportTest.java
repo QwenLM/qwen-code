@@ -452,12 +452,41 @@ class HttpRuntimeToolV4TransportTest {
 
         Map<String, Object> blankInputDigest = new LinkedHashMap<>(reference);
         blankInputDigest.put("inputDigest", "");
+        Map<String, Object> nullInputDigest = new LinkedHashMap<>(reference);
+        nullInputDigest.put("inputDigest", null);
+        Map<String, Object> nonStringInputDigest = new LinkedHashMap<>(reference);
+        nonStringInputDigest.put("inputDigest", 123);
+        Map<String, Object> unpairedSurrogateInputDigest = new LinkedHashMap<>(reference);
+        unpairedSurrogateInputDigest.put("inputDigest", "\uD800");
         int before = requests.get();
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        transport.executeV4(
-                                lease, measuredSession(), blankInputDigest, Map.of(), capture));
+        for (Map<String, Object> invalid :
+                List.of(
+                        blankInputDigest,
+                        nullInputDigest,
+                        nonStringInputDigest,
+                        unpairedSurrogateInputDigest)) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            transport.executeV4(
+                                    lease, measuredSession(), invalid, Map.of(), capture));
+        }
         assertEquals(before, requests.get());
+
+        // Deferred v3 publication references carry payloadDigest/publicationId and keep argsDigest.
+        Map<String, Object> deferredV3 = new LinkedHashMap<>(reference(2));
+        deferredV3.put("dispatchMode", "deferred_v3");
+        deferredV3.put("payloadDigest", outerDigest);
+        deferredV3.put("publicationId", "publication-01");
+        deferredV3.put("argsDigest", "sha256:" + inputDigest);
+        response.set(wire);
+        transport
+                .executeV4(lease, measuredSession(), deferredV3, Map.of(), capture)
+                .toCompletableFuture()
+                .get(2, TimeUnit.SECONDS);
+        assertWire("execute", 3);
+        assertEquals(
+                "sha256:" + inputDigest,
+                captured.get().path("reference").path("argsDigest").asText());
     }
 }
