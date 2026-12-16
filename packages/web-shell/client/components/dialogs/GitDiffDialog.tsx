@@ -17,6 +17,7 @@ import { useTheme, WebShellThemeId } from '../../themeContext';
 import {
   getCodeHighlighter,
   isTooLargeToHighlight,
+  SYNTAX_COLOR_REPLACEMENTS,
 } from '../messages/codeHighlighter';
 import { resolveFenceLanguage } from '../messages/Markdown';
 import { languageForPath } from '../messages/ToolGroup';
@@ -93,14 +94,22 @@ async function buildRows(
       // when the other side exceeds the size cap.
       if (!isTooLargeToHighlight(newCode)) {
         try {
-          newTokens = highlighter.codeToTokens(newCode, { lang, theme }).tokens;
+          newTokens = highlighter.codeToTokens(newCode, {
+            lang,
+            theme,
+            colorReplacements: SYNTAX_COLOR_REPLACEMENTS,
+          }).tokens;
         } catch {
           newTokens = null;
         }
       }
       if (!isTooLargeToHighlight(oldCode)) {
         try {
-          oldTokens = highlighter.codeToTokens(oldCode, { lang, theme }).tokens;
+          oldTokens = highlighter.codeToTokens(oldCode, {
+            lang,
+            theme,
+            colorReplacements: SYNTAX_COLOR_REPLACEMENTS,
+          }).tokens;
         } catch {
           oldTokens = null;
         }

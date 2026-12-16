@@ -1456,7 +1456,7 @@ for (const width of [1280, 375]) {
       content: '[data-web-shell-portal-root] { font-family: serif; }',
     });
     await expect(reject).toHaveCSS('border-top-width', '1px');
-    await expect(reject).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(reject).toHaveCSS('background-color', 'rgb(248, 249, 251)');
     await expect(reject).toHaveCSS('padding', '6px 12px');
     for (const button of [allow, trigger]) {
       await expect(button).toHaveCSS('background-color', 'rgb(21, 21, 23)');

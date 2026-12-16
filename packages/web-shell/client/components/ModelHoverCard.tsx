@@ -29,6 +29,7 @@ import { ComposerReasoningControls } from './ComposerReasoningControls';
 import { ModelPickerContent } from './ModelPickerContent';
 import styles from './ModelHoverCard.module.css';
 import type { SelectionResult } from './use-composer-effort';
+import type { ComposerHoverContent } from './use-composer-hover';
 
 export interface Point {
   x: number;
@@ -112,6 +113,8 @@ export function ModelHoverCard({
   onDismiss,
   onPointerEnter,
   onPointerLeave,
+  onPointerDownCapture,
+  onFocusCapture,
   cardRef,
   onSideChange,
 }: {
@@ -140,6 +143,8 @@ export function ModelHoverCard({
   onDismiss: () => void;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
+  onPointerDownCapture?: () => void;
+  onFocusCapture?: () => void;
   cardRef?: (node: HTMLDivElement | null) => void;
   onSideChange?: (side: 'left' | 'right') => void;
 }) {
@@ -339,6 +344,8 @@ export function ModelHoverCard({
       hidden={!hasContent}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
+      onPointerDownCapture={onPointerDownCapture}
+      onFocusCapture={onFocusCapture}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={handleKeyDown}
     >
@@ -406,6 +413,7 @@ export function useModelHoverCard<T extends HoverCardModelItem>({
   collisionBoundary,
   isRtl,
   onSelectEffort,
+  popoverHoverContent,
 }: {
   hoverEnabled: boolean;
   visibleItems: readonly T[];
@@ -423,6 +431,7 @@ export function useModelHoverCard<T extends HoverCardModelItem>({
     modelId: string,
     value: ReasoningSelection,
   ) => SelectionResult;
+  popoverHoverContent?: ComposerHoverContent;
 }) {
   const [hovered, setHovered] = useState<{
     id: string;
@@ -642,8 +651,16 @@ export function useModelHoverCard<T extends HoverCardModelItem>({
         scopeKey={scopeKey}
         onSelectEffort={onSelectEffort}
         onDismiss={dismissHoverCard}
-        onPointerEnter={handleCardPointerEnter}
-        onPointerLeave={scheduleHoverClose}
+        onPointerEnter={() => {
+          popoverHoverContent?.onPointerEnter?.();
+          handleCardPointerEnter();
+        }}
+        onPointerLeave={() => {
+          popoverHoverContent?.onPointerLeave?.();
+          scheduleHoverClose();
+        }}
+        onPointerDownCapture={popoverHoverContent?.onPointerDownCapture}
+        onFocusCapture={popoverHoverContent?.onFocusCapture}
         cardRef={handleHoverCardRef}
         onSideChange={handleHoverCardSideChange}
       />
