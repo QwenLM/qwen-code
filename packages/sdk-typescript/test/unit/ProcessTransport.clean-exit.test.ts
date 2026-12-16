@@ -16,14 +16,16 @@ vi.mock('node:child_process', () => ({ spawn, fork: vi.fn() }));
 const transports: ProcessTransport[] = [];
 
 function setup(
-  options: Pick<TransportOptions, 'logLevel'> = { logLevel: 'debug' },
+  options: Pick<TransportOptions, 'logLevel' | 'abortController'> = {
+    logLevel: 'debug',
+  },
 ) {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     exitCode: null as number | null,
-    signalCode: null,
+    signalCode: null as NodeJS.Signals | null,
     killed: false,
     kill: vi.fn(() => true),
   });
@@ -49,6 +51,23 @@ afterEach(async () => {
 });
 
 describe('ProcessTransport clean child exit', () => {
+  it.each(['waitForExit', 'close'])(
+    'preserves abort after a pipe error before close delivery via %s',
+    async (consumer) => {
+      const abortController = new AbortController();
+      const { child, transport } = setup({ abortController });
+      child.stdin.emit('error', new Error('write EPIPE'));
+      abortController.abort();
+      child.signalCode = 'SIGTERM';
+      if (consumer === 'close') await transport.close();
+      await expect(transport.waitForExit()).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+      child.emit('close', null, 'SIGTERM');
+      expect(transport.exitError?.name).toBe('AbortError');
+    },
+  );
+
   it.each(['waitForExit', 'readMessages', 'close'])(
     'accepts an already-exited clean child before close through %s',
     async (consumer) => {

@@ -339,7 +339,12 @@ export class ProcessTransport implements Transport {
     this.recoverableStdinError = null;
     if (stdinError === null || this._exitError !== stdinError) return;
 
-    if (code === 0 && signal === null && !this.abortController.signal.aborted) {
+    if (this.abortController.signal.aborted) {
+      this._exitError = new AbortError('CLI process aborted by user');
+      return;
+    }
+
+    if (code === 0 && signal === null) {
       // A successful child may close its pipe before buffered input drains.
       this._exitError = null;
       logger.debug(
