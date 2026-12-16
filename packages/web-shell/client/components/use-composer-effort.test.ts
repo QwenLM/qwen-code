@@ -21,6 +21,7 @@ function setup() {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   localStorage.clear();
 });
 
@@ -57,6 +58,7 @@ describe('composer model and effort choices', () => {
   it.each(['owner changed', 'failed', 'unsupported', 'not current'])(
     'does not write effort when %s',
     async (reason) => {
+      if (reason === 'not current') vi.useFakeTimers();
       const { result, rerender, write, initialProps } = setup();
       act(() => {
         void result.current.selectModel('b', 'high');
@@ -77,6 +79,12 @@ describe('composer model and effort choices', () => {
       await act(async () => {
         write.resolve(reason !== 'failed');
       });
+      if (reason === 'not current') {
+        expect(result.current.busy).toBe(true);
+        await act(async () => {
+          vi.advanceTimersByTime(1000);
+        });
+      }
       expect(initialProps.onEffort).not.toHaveBeenCalled();
       if (reason === 'unsupported') {
         expect(initialProps.close).toHaveBeenCalledOnce();
@@ -87,6 +95,61 @@ describe('composer model and effort choices', () => {
       expect(localStorage.length).toBe(0);
     },
   );
+
+  it('applies the pending effort once the confirmed model prop catches up', async () => {
+    const { result, rerender, write, initialProps } = setup();
+    const onEffort = vi.fn(() => true);
+    act(() => {
+      void result.current.selectModel('b', 'high');
+    });
+    // The switch resolves before the App's layout sync passes the new
+    // currentModel down: the hook must keep waiting instead of dropping the
+    // pending effort against the stale prop.
+    await act(async () => {
+      write.resolve(true);
+    });
+    expect(result.current.busy).toBe(true);
+    expect(initialProps.onEffort).not.toHaveBeenCalled();
+    expect(initialProps.close).not.toHaveBeenCalled();
+    await act(async () => {
+      rerender({
+        ...initialProps,
+        currentModel: 'b',
+        reasoning: { enabled: true, effort: 'low', efforts: ['low', 'high'] },
+        onEffort,
+      });
+    });
+    expect(initialProps.onEffort).not.toHaveBeenCalled();
+    expect(onEffort).toHaveBeenCalledExactlyOnceWith('high');
+    expect(initialProps.close).toHaveBeenCalledOnce();
+    expect(result.current.busy).toBe(false);
+  });
+
+  it('clears pending effort busy state when the model never changes', async () => {
+    vi.useFakeTimers();
+    const { result, rerender, write, initialProps } = setup();
+    act(() => {
+      void result.current.selectModel('b', 'high');
+    });
+    await act(async () => {
+      write.resolve(true);
+    });
+    expect(result.current.busy).toBe(true);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(result.current.busy).toBe(false);
+    expect(initialProps.onEffort).not.toHaveBeenCalled();
+    expect(initialProps.close).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+    rerender({
+      ...initialProps,
+      currentModel: 'b',
+      reasoning: { enabled: true, effort: 'low', efforts: ['low', 'high'] },
+    });
+    expect(initialProps.onEffort).not.toHaveBeenCalled();
+    expect(initialProps.close).not.toHaveBeenCalled();
+  });
 
   it('drops empty ids and duplicate stored combinations', () => {
     localStorage.setItem(

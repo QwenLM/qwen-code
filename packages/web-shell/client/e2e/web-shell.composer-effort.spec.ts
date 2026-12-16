@@ -194,8 +194,20 @@ test('restores a recent model and effort in two clicks @smoke', async ({
   await expect(picker).toBeHidden();
   await expect(model).toHaveAccessibleName(/Medium/);
   expect(daemon.modelRequests().map(requestBodyRecord)).toEqual([
-    { modelId: 'qwen-test-alt' },
-    { modelId: 'qwen3.8-max' },
+    {
+      modelId: 'qwen-test-alt',
+      _meta: {
+        'qwen.session.modelPersistDefault': false,
+        modelAtTurnBoundary: true,
+      },
+    },
+    {
+      modelId: 'qwen3.8-max',
+      _meta: {
+        'qwen.session.modelPersistDefault': false,
+        modelAtTurnBoundary: true,
+      },
+    },
   ]);
   expect(
     daemon
