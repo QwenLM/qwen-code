@@ -93,7 +93,7 @@
     - 结构化元信息（`id`、优先取实时快照的 `pid` 及回退 `pid`、带完整 title 的输出文件路径）及仅在存在剩余有效输出时展示去噪输出。
     - 点击直达 `ShellTaskDetail` 面板的按钮（调用 `shellDetails.onOpen({ taskId })`，带防重入保护，详情不可用时优雅降级提示）。
   - 轻量徽标 `BackgroundShellSummaryBadge` 对每个后台 Shell 仅渲染一次（行头隐藏时在 `SingleToolSummary` 内，否则在行头）并展示实时状态，不嵌套交互按钮。
-  - 文档导出模式（`documentMode` 与 `BackgroundShellCard.transcript-stub.tsx`）降级为轻量纯文本任务 ID 摘要（`Shell · <id>`），摘要徽标与卡片正文均不带交互依赖且不包含 CLI 样板输出，从而在不修改 `packages/web-templates` 的前提下保持文档导出渲染器在体积预算内。
+  - 文档导出模式通过 `import.meta.env.MODE !== 'transcript'` 编译期移除交互式徽标/卡片分支，由 `ShellToolOutput` 在 document 模式为后台 Shell 工具渲染轻量纯文本任务 ID 摘要（`Shell · <id>`），零交互依赖且不包含 CLI 样板输出；`BackgroundShellCard.transcript-stub.tsx` 作为零依赖 transcript 回退保留，在不修改 `packages/web-templates` 的前提下保持文档导出渲染器在体积预算内。
 - **`ToolGroup.tsx`（净增 `<= 35` 行）、`ChatPane.tsx`、`App.tsx`（净增 `<= 18` 行）**：
   - `ToolGroup.tsx` 对带 `backgroundShellTaskId` 的 Shell 工具在 `SingleToolSummary` / 行头接入一次 `BackgroundShellSummaryBadge`，并在 `ToolLine` 中接入 `BackgroundShellCard`。
   - `ChatPane.tsx` 基于自身 `sessionTasks` + `actions` + 继承自 `useShellDetailsOpener()` 的 opener 挂载 `OptionalShellDetailsProvider`。
@@ -120,7 +120,7 @@
 
 - 新增交互文案全部放在 `packages/web-shell/client/components/background-status-messages.ts`（同步覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar`），接入 5 份 `i18n*.ts`。
 - 新建 `packages/web-shell/client/components/background-status-messages.transcript-stub.ts` 并在 `packages/web-shell/vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 注册，与 `BackgroundShellCard.transcript-stub.tsx` 一同保障 `--mode transcript` 导出包体不膨胀。
-- 文档导出态仅复用既有 transcript-safe `tasks.kind.shell` 词条与 `backgroundShellTaskId` 辅助函数，零交互依赖，确保 `@qwen-code/web-templates` 导出文档 JS 字节体积低于硬上限且不改动 `packages/web-templates`。
+- 文档导出态在 `ShellToolOutput` 中仅复用既有 transcript-safe `tasks.kind.shell` 词条与 `backgroundShellTaskId` 辅助函数（`--mode transcript` 下交互式 `ToolGroup` 徽标/卡片分支被编译期移除），确保 `@qwen-code/web-templates` 导出文档 JS 字节体积低于硬上限且不改动 `packages/web-templates`。
 
 ## 验证计划与验收标准
 

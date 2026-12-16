@@ -1041,7 +1041,9 @@ function SingleToolSummary({
           <span className={styles.lineName}>{info.displayName}</span>
         )}
         <ToolHeaderExtra info={info} />
-        <BackgroundShellSummaryBadge tool={tool} />
+        {import.meta.env.MODE !== 'transcript' && (
+          <BackgroundShellSummaryBadge tool={tool} />
+        )}
       </span>
     </>
   );
@@ -1376,7 +1378,9 @@ function areToolLinePropsEqual(
   if (prev.forceExpanded !== next.forceExpanded) return false;
   if (prev.detailsVisible !== next.detailsVisible) return false;
   if (prev.hideHeader !== next.hideHeader) return false;
-  if (prev.noBg !== next.noBg) return false;
+  if (import.meta.env.MODE !== 'transcript' && prev.noBg !== next.noBg) {
+    return false;
+  }
   if (prev.hideCollapsedOutput !== next.hideCollapsedOutput) return false;
   if (prev.revealSeq !== next.revealSeq) return false;
   const a = prev.tool;
@@ -1809,7 +1813,10 @@ export const ToolLine = memo(function ToolLine({
     ? todoItems.filter((td) => td.status === 'completed').length
     : 0;
   const isShell = isShellToolName(name);
-  const bgShell = isShell && backgroundShellTaskId(tool);
+  const bgShell =
+    import.meta.env.MODE !== 'transcript' &&
+    isShell &&
+    backgroundShellTaskId(tool);
   const isSearch =
     name === 'grep' ||
     name === 'grep_search' ||
@@ -1963,7 +1970,9 @@ export const ToolLine = memo(function ToolLine({
               workspaceCwd,
             }}
           />
-          {bgShell && !noBg && <BackgroundShellSummaryBadge tool={tool} />}
+          {import.meta.env.MODE !== 'transcript' && bgShell && !noBg && (
+            <BackgroundShellSummaryBadge tool={tool} />
+          )}
           {interactive && (
             <span
               className={
@@ -2096,7 +2105,7 @@ export const ToolLine = memo(function ToolLine({
                   </>
                 ) : isShell ? (
                   <>
-                    {bgShell ? (
+                    {import.meta.env.MODE !== 'transcript' && bgShell ? (
                       <BackgroundShellCard tool={tool} />
                     ) : (
                       <ShellToolOutput tool={tool} />

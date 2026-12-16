@@ -8,6 +8,7 @@ import {
   LoaderCircleIcon,
 } from 'lucide-react';
 import type { ACPToolCall } from '../../../adapters/types';
+import { backgroundShellTaskId } from '../../../adapters/toolClassification';
 import { useSharedNow } from '../../../hooks/useSharedNow';
 import { parseShellLiveOutput } from './shellLiveOutput';
 import { formatElapsed } from './toolDisplay';
@@ -147,6 +148,11 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   ? 'shell.result.success'
                   : 'shell.result.completed',
               );
+
+  const documentTaskId = documentMode ? backgroundShellTaskId(tool) : undefined;
+  if (documentTaskId) {
+    return `${t('tasks.kind.shell')} · ${documentTaskId}`;
+  }
 
   if (documentMode && !result) {
     return (
