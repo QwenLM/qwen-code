@@ -7,7 +7,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { loadSettings, SettingScope } from '../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import {
   makeApp,
   makeQualifiedApp,
