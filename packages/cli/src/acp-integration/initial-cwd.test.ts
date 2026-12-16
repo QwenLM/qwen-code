@@ -14,13 +14,13 @@ import {
   WORKTREE_MCP_DEFER_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../runtime/agent-session-source.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 const hoisted = vi.hoisted(() => ({
   isPathTrusted: vi.fn<(p: string) => boolean | undefined>(() => true),
 }));
 
-vi.mock('../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   loadTrustedFolders: () => ({
     isPathTrusted: hoisted.isPathTrusted,
   }),

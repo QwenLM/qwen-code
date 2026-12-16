@@ -35,7 +35,7 @@ import { worktreeSnapshotAnchorKey } from '@qwen-code/qwen-code-core/services/wo
 import { releaseDetachedSnapshotAnchorIfUnused } from './worktree-snapshot-anchor-cleanup.js';
 import { createWorkspaceTrustReconciler } from '../workspace-trust-reconciler.js';
 import type { DaemonTrustPolicySnapshot } from '../../config/daemon-trust-policy.js';
-import { TrustLevel } from '../../config/trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
 import {
   SessionArchiveCoordinator,
