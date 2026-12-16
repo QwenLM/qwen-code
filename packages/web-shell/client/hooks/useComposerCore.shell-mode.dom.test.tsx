@@ -627,6 +627,12 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().mobileComposer!.value).toBe('git status');
     expect(textarea.value).toBe('git status');
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
+    for (const bangOnly of ['!!', '！!\n', '！！']) {
+      act(() => changeTextarea(textarea, bangOnly));
+      expect(core().shellMode).toBe(true);
+      expect(core().mobileComposer!.value).toBe('git status');
+      expect(textarea.value).toBe('git status');
+    }
   });
 
   it('preserves the draft when a mobile shell-mode replacement is a bang plus newline', async () => {

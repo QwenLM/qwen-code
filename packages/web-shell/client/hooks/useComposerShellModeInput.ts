@@ -14,6 +14,7 @@ import {
   resolveMobileShellChange,
   resolveShellComposition,
   resolveShellPaste,
+  stripLeadingShellBang,
 } from '../components/composer/shell-mode-input';
 
 export interface ComposerShellModeInputOptions {
@@ -82,10 +83,12 @@ export function useComposerShellModeInput(
         composing: current.composingRef.current,
       });
       if (!change) {
+        const normalizedNext = nextValue.replace(/\r?\n$/, '');
         if (
           current.shellModeRef.current &&
           current.mobileTextRef.current !== '' &&
-          isShellBang(nextValue.replace(/\r?\n$/, ''))
+          normalizedNext !== '' &&
+          stripLeadingShellBang(normalizedNext) === ''
         ) {
           const previous = current.mobileTextRef.current;
           const selectionStart =

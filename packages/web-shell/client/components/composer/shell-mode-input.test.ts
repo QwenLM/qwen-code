@@ -120,6 +120,22 @@ describe('shell-mode-input', () => {
         ...base,
         shellMode: true,
         previousValue: 'git status',
+        nextValue: '!!',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellMode: true,
+        previousValue: 'git status',
+        nextValue: '！!\n',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellMode: true,
+        previousValue: 'git status',
         nextValue: '!pwd',
       }),
     ).toEqual({ text: 'pwd', enter: false });
