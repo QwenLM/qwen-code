@@ -88,6 +88,16 @@ describe('extractLastUserPrompt', () => {
     expect(extractLastUserPrompt(messages)).toBe('second message');
   });
 
+  it('does not infer permission from an asynchronous option or an older prompt', () => {
+    const prompt = extractLastUserPrompt([
+      userText('Discard changes'),
+      userText(
+        '\n[User message received during tool execution]: <ask_user_reply>{"toolUseId":"q1","answers":[{"questionIndex":0,"answer":"Discard changes"}]}</ask_user_reply>',
+      ),
+    ]);
+    expectBlocked('git reset --hard', prompt ?? '');
+  });
+
   it('skips model and function messages', () => {
     const messages = [
       modelText('model only'),

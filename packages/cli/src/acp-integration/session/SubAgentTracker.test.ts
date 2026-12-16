@@ -21,12 +21,12 @@ import type {
   ToolInfoConfirmationDetails,
   AnyDeclarativeTool,
 } from '@qwen-code/qwen-code-core';
+import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
-  AgentEventType,
   Kind,
   ToolConfirmationOutcome,
-  ToolNames,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { EventEmitter } from 'node:events';
 

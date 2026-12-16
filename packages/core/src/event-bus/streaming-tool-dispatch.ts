@@ -590,12 +590,13 @@ export class StreamingToolDispatchController {
       flowResult.requiresUserInteraction ||
       flowResult.pmForcedAsk ||
       (this.config.getApprovalMode() === ApprovalMode.AUTO &&
-        shouldRequireAutoModeReviewForAllow(
+        (await shouldRequireAutoModeReviewForAllow(
           invocation,
           flowResult.pmCtx,
           canonicalName,
           this.config,
-        ))
+          flowResult.pmExplicitAllow,
+        )))
     ) {
       attemptState.prefixClosed = true;
       return;

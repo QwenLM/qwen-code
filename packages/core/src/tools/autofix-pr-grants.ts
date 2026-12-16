@@ -49,6 +49,9 @@ export interface ConfirmedWatch {
   /** `prepare --in-place`: `worktree` is the user's own checkout, so the
    * watch's files sit in its `.qwen/tmp`, not beside the worktree. */
   inPlace?: boolean;
+  /** `prepare --autonomous`: authorized autonomous rounds (only valid with
+   * `authorCanPush === true`). */
+  autonomous?: boolean;
   /** What GitHub said when `prepare` asked, just now. */
   authorCanPush: boolean;
 }
@@ -78,6 +81,7 @@ export interface WatchTask {
 const confirmed = new Map<string, Map<number, ConfirmedWatch>>();
 const grants = new Map<string, Map<string, UnattendedFixGrant>>();
 const tasks = new Map<string, Map<number, WatchTask>>();
+const initialSchedules = new Map<string, Set<number>>();
 
 /** A worktree as grants are keyed: its real path, in the file system's case. */
 export function canonicalWorktreePath(p: string): string {
@@ -86,6 +90,27 @@ export function canonicalWorktreePath(p: string): string {
   } catch {
     return path.resolve(p);
   }
+}
+
+/**
+ * Whether another watch this session confirmed shares `worktree` (two PRs'
+ * in-place watches in one checkout). An unattended grant carries one PR's
+ * authority, so a checkout shared with another watch falls back to asking.
+ */
+export function worktreeSharedWithOtherWatch(
+  sessionId: string,
+  pr: number,
+  worktree: string,
+): boolean {
+  const bySession = confirmed.get(sessionId);
+  if (!bySession) return false;
+  const own = canonicalWorktreePath(worktree);
+  for (const [otherPr, watch] of bySession) {
+    if (otherPr !== pr && canonicalWorktreePath(watch.worktree) === own) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function recordConfirmedWatch(
@@ -105,6 +130,29 @@ export function confirmedWatch(
   pr: number,
 ): ConfirmedWatch | undefined {
   return confirmed.get(sessionId)?.get(pr);
+}
+
+/**
+ * Grants a one-shot initial `schedule` right after `prepare` confirms a watch,
+ * before any untrusted PR content is read by a round helper.
+ */
+export function grantInitialSchedule(sessionId: string, pr: number): void {
+  let bySession = initialSchedules.get(sessionId);
+  if (!bySession) {
+    bySession = new Set();
+    initialSchedules.set(sessionId, bySession);
+  }
+  bySession.add(pr);
+}
+
+export function hasInitialSchedule(sessionId: string, pr: number): boolean {
+  return initialSchedules.get(sessionId)?.has(pr) === true;
+}
+
+export function consumeInitialSchedule(sessionId: string, pr: number): void {
+  const bySession = initialSchedules.get(sessionId);
+  bySession?.delete(pr);
+  if (bySession?.size === 0) initialSchedules.delete(sessionId);
 }
 
 /** Whether `skill` is the bundled `/autofix-pr` skill. */
@@ -256,6 +304,7 @@ export function forgetConfirmedWatch(sessionId: string, pr: number): void {
   const byTask = tasks.get(sessionId);
   byTask?.delete(pr);
   if (byTask?.size === 0) tasks.delete(sessionId);
+  consumeInitialSchedule(sessionId, pr);
   revokeUnattendedFixes(sessionId, pr);
 }
 
@@ -323,6 +372,9 @@ export async function hasUnattendedFixGrant(
 ): Promise<boolean> {
   const grant = grants.get(sessionId)?.get(canonicalWorktreePath(workingDir));
   if (!grant) return false;
+  if (worktreeSharedWithOtherWatch(sessionId, grant.pr, grant.worktree)) {
+    return false;
+  }
   let allowed = false;
   try {
     allowed = await grant.check(signal);
@@ -338,7 +390,11 @@ export function unattendedFixGranted(
   sessionId: string,
   worktree: string,
 ): boolean {
-  return grants.get(sessionId)?.has(canonicalWorktreePath(worktree)) === true;
+  const grant = grants.get(sessionId)?.get(canonicalWorktreePath(worktree));
+  return (
+    grant !== undefined &&
+    !worktreeSharedWithOtherWatch(sessionId, grant.pr, grant.worktree)
+  );
 }
 
 // The Configs of agents a grant runs in YOLO mode: an agent one of them
@@ -366,6 +422,7 @@ export function forgetAutofixPrSession(sessionId: string): void {
   confirmed.delete(sessionId);
   grants.delete(sessionId);
   tasks.delete(sessionId);
+  initialSchedules.delete(sessionId);
 }
 
 /** Test-only: forgets every session. */
@@ -375,6 +432,7 @@ export function resetUnattendedFixGrantsForTests(): void {
   confirmed.clear();
   grants.clear();
   tasks.clear();
+  initialSchedules.clear();
 }
 
 // ── Background fixes (Section 6.14 of the design) ─────────────────────

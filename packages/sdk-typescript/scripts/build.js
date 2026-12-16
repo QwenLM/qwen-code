@@ -32,8 +32,10 @@ const DAEMON_BROWSER_BUNDLE_WARNING_BYTES = 216 * 1024;
 // The opt-in `daemon/transports` browser bundle legitimately ships the concrete
 // ACP transports (AcpHttpTransport/AcpWsTransport/AutoReconnect + negotiate), so
 // it's larger than the default barrel — but still budgeted so a future PR can't
-// silently bloat what browser consumers (agent-web) pull in. Current size ~29KB.
-const MAX_TRANSPORTS_BROWSER_BUNDLE_BYTES = 48 * 1024;
+// silently bloat what browser consumers (agent-web) pull in. Bumped from 48 KiB
+// to 56 KiB after organic growth (~47.8 KiB / 48.9 kB baseline) plus P2-c-web
+// `AcpWsTransport` subprotocol auth & Client-MCP hooks (~48.8 KiB / 50.0 kB).
+const MAX_TRANSPORTS_BROWSER_BUNDLE_BYTES = 56 * 1024;
 // Measured with `npm run build && wc -c dist/daemon/transcript.js`.
 // Baseline for the initial projection implementation is ~66 KiB.
 const MAX_TRANSCRIPT_BROWSER_BUNDLE_BYTES = 192 * 1024;
@@ -51,24 +53,9 @@ execSync('tsc --build tsconfig.reference.json', {
 const bundleRootTypes = process.env['QWEN_CI_TEST_TREE'] !== '1';
 let bundledRootTypes = false;
 if (bundleRootTypes) {
-  // Map `@qwen-code/sdk/daemon/types` back to `src/` while bundling so
-  // inlined protocol declarations share the same type nodes as `src/index.ts`
-  // instead of colliding against `dist/daemon/types.d.ts`.
-  const dtsBundleConfig = join(rootDir, 'tsconfig.dts-bundle.json');
-  writeFileSync(
-    dtsBundleConfig,
-    JSON.stringify({
-      extends: './tsconfig.build.json',
-      compilerOptions: {
-        paths: {
-          '@qwen-code/sdk/daemon/types': ['./src/daemon/types.ts'],
-        },
-      },
-    }),
-  );
   try {
     execSync(
-      'npx dts-bundle-generator --project tsconfig.dts-bundle.json --external-inlines @qwen-code/sdk-protocol --no-check -o dist/index.d.ts src/index.ts',
+      'npx dts-bundle-generator --project tsconfig.build.json --external-inlines @qwen-code/sdk-protocol --no-check -o dist/index.d.ts src/index.ts',
       {
         stdio: 'inherit',
         cwd: rootDir,
@@ -82,14 +69,12 @@ if (bundleRootTypes) {
     );
     // The bundler writes its output before self-checking, so a failed check
     // leaves a partial declaration behind. Re-emit the tsc declarations from
-    // a clean dist so self-imports do not trip TS5055.
+    // a clean dist.
     rmSync(join(rootDir, 'dist'), { recursive: true, force: true });
     execSync('tsc --build tsconfig.reference.json --force', {
       stdio: 'inherit',
       cwd: rootDir,
     });
-  } finally {
-    rmSync(dtsBundleConfig, { force: true });
   }
 }
 
@@ -552,12 +537,6 @@ function inlineProtocolDeclarations(pkgRoot) {
     }
     writeFileSync(join(daemonDir, relPath), `${body}\n`);
   }
-
-  // `types-sync.ts` is a compile-time parity check against repo-only workspace
-  // packages (already verified by `tsc --build` above) and is not a public
-  // export; drop its declaration so the tarball never ships repo-only imports.
-  rmSync(join(daemonDir, 'types-sync.d.ts'), { force: true });
-  rmSync(join(daemonDir, 'types-sync.d.ts.map'), { force: true });
 
   // `session-pr.d.ts` already imports `DaemonSessionPrInfo` from `./types.js`
   // and keeps the two client-facing fetchers below the protocol guards.

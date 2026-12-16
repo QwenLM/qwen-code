@@ -25,6 +25,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -40,6 +41,7 @@ import type {
   DaemonSessionSummary,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionCancelableTaskKind,
+  DaemonSessionTaskRuntimeOptions,
   DaemonSessionTaskRuntimeStatus,
   DaemonSessionTasksStatus,
   DaemonSessionWorkflowTaskStatus,
@@ -73,6 +75,7 @@ import type {
   SessionMetadataResult,
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
+import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -117,6 +120,9 @@ export type DaemonWorkflowModeStatus =
 
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
+  followupScope?: string;
+  /** Typed restore-integrity failure waiting for user intervention. */
+  worktreeRestoreCode?: string;
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {
@@ -231,6 +237,13 @@ export interface DaemonConnectionState {
    * `session_archived` answer for the session it tried to load.
    */
   sessionArchived?: boolean;
+  /**
+   * Structured metadata for a terminal `413 transcript_too_large` answer, so
+   * the view can render a localized recovery card instead of the raw daemon
+   * string. Survives a reload of the same session so a failed reopen keeps its
+   * card; retired by a fulfilled load, a session clear, or a different session.
+   */
+  transcriptTooLarge?: TranscriptTooLargeInfo;
 }
 
 export interface DaemonReasoningControls {
@@ -444,6 +457,11 @@ export interface DaemonSessionNotice {
   message: string;
   debugMessage?: string;
   recoverable?: boolean;
+  gitLock?: {
+    stale: boolean;
+    lockPath: string;
+    ageMs?: number;
+  };
   sourceRetry?: () => Promise<void>;
   createdAt: number;
 }
@@ -464,6 +482,7 @@ export interface DaemonModelInfo {
   id: string;
   baseModelId?: string;
   label: string;
+  description?: string;
   authType?: string;
   contextWindow?: number;
   modalities?: {
@@ -506,6 +525,7 @@ export interface SendPromptOptions {
   bindBlockId?: string;
   images?: DaemonPromptImage[];
   files?: DaemonPromptFile[];
+  extraBlocks?: readonly PromptContentBlock[];
   inputAnnotations?: DaemonInputAnnotation[];
   /**
    * When true, the daemon strips orphaned user entries from the chat
@@ -546,6 +566,8 @@ export interface GetTasksActionOptions {
   includeSubSessions?: boolean;
   /** Include the ones on linked daemons. */
   includeRemoteSubSessions?: boolean;
+  /** Include bounded recent event buffers for monitor tasks. */
+  includeMonitorEvents?: boolean;
 }
 
 export interface DaemonPromptImage {
@@ -645,6 +667,7 @@ export interface DaemonSessionActions {
       | 'suppressInputHistory'
       | 'images'
       | 'files'
+      | 'extraBlocks'
       | 'inputAnnotations'
       | 'retry'
       | 'idempotencyKey'
@@ -743,7 +766,10 @@ export interface DaemonSessionActions {
    * `options.approvalMode` seeds the session's approval mode in the create
    * request itself, so the daemon applies it atomically at spawn instead of
    * requiring a follow-up `setApprovalMode` call.
-   * `options.modelServiceId` is a standalone-only atomic create override.
+   * `options.modelServiceId` is an atomic create override for standalone
+   * and workspace sessions. Workspace create applies it in the same
+   * `POST /session` request so the workspace default can persist and the
+   * response can report `modelApplied`.
    *
    * `options.sourceType` records immutable creator attribution.
    *
@@ -805,7 +831,9 @@ export interface DaemonSessionActions {
   bindSessionPr(
     pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
-  recapSession(): Promise<DaemonSessionRecapResult>;
+  recapSession(options?: {
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult>;
   /**
    * Report a per-turn satisfied/not-satisfied mark to telemetry.
    * Best-effort: with no live session this is a no-op, and failures are
@@ -895,6 +923,12 @@ export interface DaemonSessionActions {
   sendMidTurnMessagesNow(
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonSendMidTurnMessagesNowResult>;
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    opts?: PendingPromptActionOptions,
+  ): Promise<DaemonReorderMidTurnMessagesResult>;
   /**
    * Best-effort reconciliation snapshot (queue + delivery-state rings) from the
    * daemon. Resolves `undefined` (never throws/raises a notice) when there
@@ -915,7 +949,10 @@ export interface DaemonSessionActions {
   ): Promise<DaemonRemovePendingPromptResult>;
   sendShellCommand(command: string): Promise<DaemonShellCommandResult>;
   getTasks(opts?: GetTasksActionOptions): Promise<DaemonSessionTasksStatus>;
-  getTaskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus>;
+  getTaskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(
     opts?: GetTasksActionOptions,
   ): Promise<DaemonSessionWorkflowTasksStatus>;

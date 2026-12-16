@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { GenerateContentResponse } from '@google/genai';
+import { GenerateContentResponse } from '../genai-compat.js';
 import type { GenerateContentParameters } from '@google/genai';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
 import type { Config } from '../../config/config.js';

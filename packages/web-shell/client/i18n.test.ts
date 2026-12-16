@@ -32,6 +32,15 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-
 import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
 import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
+import {
+  READ_ALOUD_MESSAGES_AR,
+  READ_ALOUD_MESSAGES_EN,
+  READ_ALOUD_MESSAGES_RU,
+  READ_ALOUD_MESSAGES_ZH,
+  READ_ALOUD_MESSAGES_ZH_TW,
+} from './read-aloud/messages';
+import * as workspaceRemovalStub from './components/workspaces/workspace-removal-messages.transcript-stub';
+import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 import { RU_PART3 } from './i18n-ru-part3';
@@ -450,6 +459,29 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
+  it.each(WEB_SHELL_LANGUAGES)(
+    'localizes empty panel states in %s',
+    async (language) => {
+      const { lazyCatalogs } =
+        await vi.importActual<typeof import('./i18n-catalogs.js')>(
+          './i18n-catalogs.js',
+        );
+      const catalog = await lazyCatalogs.get(language)?.();
+      for (const key of [
+        'sessionsOverview.empty',
+        'sessionsOverview.noData',
+        'changeOverview.emptyUncommitted',
+      ]) {
+        const text = getTranslator(language)(key);
+        expect(text).not.toBe(key);
+        if (language !== 'en') {
+          expect(catalog?.[key]).toBe(text);
+          expect(text).not.toBe(getTranslator('en')(key));
+        }
+      }
+    },
+  );
+
   it('keeps every change-overview translation in both locales', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
@@ -600,6 +632,29 @@ describe('web-shell i18n catalog', () => {
     expect(zh('browserNotifications.reply', { text: 'Task' })).toBe(
       '回复：Task',
     );
+  });
+
+  it('keeps every read-aloud translation across all five locales', () => {
+    const keys = Object.keys(READ_ALOUD_MESSAGES_EN);
+    expect(keys.length).toBeGreaterThan(10);
+    for (const catalog of [
+      READ_ALOUD_MESSAGES_ZH,
+      READ_ALOUD_MESSAGES_ZH_TW,
+      READ_ALOUD_MESSAGES_RU,
+      READ_ALOUD_MESSAGES_AR,
+    ]) {
+      expect(Object.keys(catalog).sort()).toEqual([...keys].sort());
+    }
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    for (const key of keys) {
+      const english = en(key, { count: 3 });
+      const chinese = zh(key, { count: 3 });
+      expect(english).not.toBe(key);
+      expect(chinese).not.toBe(key);
+      expect(chinese).not.toBe(english);
+    }
+    expect(READ_ALOUD_MESSAGES_RU['readAloud.play']).toBe('Прочитать вслух');
   });
 
   it('keeps every local files translation in both locales (R1-11)', () => {
@@ -1379,6 +1434,18 @@ describe('web-shell zh-TW locale', () => {
     }
   });
 
+  it.each(['zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
+    'localizes the chapter name and turn count in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      expect(t('timeline.chapter')).not.toBe(en('timeline.chapter'));
+      expect(t('timeline.chapterTurns', { count: 12 })).not.toBe(
+        en('timeline.chapterTurns', { count: 12 }),
+      );
+    },
+  );
+
   it('carries no Simplified-only vocabulary in any entry', () => {
     for (const [key, value] of Object.entries(ZH_TW)) {
       const text = typeof value === 'function' ? value({}) : value;
@@ -1542,6 +1609,31 @@ const SETTINGS_NAV_KEYS = [
   'settings.localControl.openInSettings',
 ] as const;
 
+const MODEL_SHORTCUT_KEYS = [
+  'model.favorites',
+  'model.recent',
+  'model.pin',
+  'model.unpin',
+  'model.shortcuts',
+] as const;
+
+describe('model shortcut catalog parity', () => {
+  it('carries the favorite and shortcut labels in every shipped catalog', () => {
+    for (const key of MODEL_SHORTCUT_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 describe('settings navigation catalog parity', () => {
   it('carries the Review category and Daemon cross-link labels in every shipped catalog', () => {
     for (const key of SETTINGS_NAV_KEYS) {
@@ -1611,9 +1703,14 @@ const ARCHIVED_PANEL_KEYS = [
   'sidebar.archiveTypeAll',
   'sidebar.archiveTypeLocal',
   'sidebar.archiveTypeCloud',
+  'sidebar.sortArchived',
   'sidebar.sortUpdated',
   'sidebar.sortCreated',
   'sidebar.sortAlphabetical',
+  'sidebar.archivedAtLabel',
+  'sidebar.updatedAtLabel',
+  'sidebar.createdAtLabel',
+  'sidebar.lastQuestionAtLabel',
   'sidebar.allWorkspaces',
   'sidebar.archivedCount',
   'sidebar.archivedCountMore',
@@ -1630,19 +1727,48 @@ describe('archived conversations catalog parity', () => {
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_EN).toEqual({});
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_ZH).toEqual({});
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_RU).toEqual({});
+    expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_AR).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_EN).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_ZH).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_RU).toEqual({});
+    for (const key of Object.keys(WORKSPACE_REMOVAL_MESSAGES_EN) as Array<
+      keyof typeof WORKSPACE_REMOVAL_MESSAGES_EN
+    >) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
     for (const key of ARCHIVED_PANEL_KEYS) {
       const en = getTranslator('en')(key, { count: 2 });
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, { count: 2 });
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
+      }
+    }
+    for (const key of [
+      'sidebar.archivedAtLabel',
+      'sidebar.updatedAtLabel',
+      'sidebar.createdAtLabel',
+      'sidebar.lastQuestionAtLabel',
+    ] as const) {
+      for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const rendered = getTranslator(language)(key, { time: '2026-11-25' });
+        expect(rendered).toContain('2026-11-25');
       }
     }
   });
@@ -1664,6 +1790,10 @@ describe('PR attention catalog parity', () => {
       author: 'octocat',
       sha: 'abc1234',
       time: '5m ago',
+      login: 'octocat',
+      dismissed: 2,
+      failed: 1,
+      method: 'Squash',
     };
     const varsB = {
       count: 99,
@@ -1671,8 +1801,22 @@ describe('PR attention catalog parity', () => {
       author: 'hubot',
       sha: 'def5678',
       time: '9m ago',
+      login: 'hubot',
+      dismissed: 3,
+      failed: 4,
+      method: 'Rebase',
     };
-    const paramNames = ['count', 'number', 'author', 'sha', 'time'] as const;
+    const paramNames = [
+      'count',
+      'number',
+      'author',
+      'sha',
+      'time',
+      'login',
+      'dismissed',
+      'failed',
+      'method',
+    ] as const;
     let interpolatedKeyCount = 0;
 
     for (const key of PR_ATTENTION_KEYS) {
@@ -1706,8 +1850,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 20 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(20);
+    // Non-vacuity floor: all 34 parameterized PR attention & action keys were exercised.
+    expect(interpolatedKeyCount).toBe(34);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );
@@ -1869,6 +2013,28 @@ describe('autofix-pr entry points catalog parity', () => {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
+    }
+  });
+
+  it('pins the unified watch sessionTitle, menu.resume, and dialog.submit labels across locales', () => {
+    const expected = {
+      en: ['Watch PR #42', 'Resume watch on PR #42', 'Start watching'],
+      'zh-CN': ['监视 PR #42', '恢复监视 PR #42', '开始监视'],
+      'zh-TW': ['監視 PR #42', '恢復監視 PR #42', '開始監視'],
+      ru: [
+        'Наблюдение за PR #42',
+        'Возобновить наблюдение PR #42',
+        'Начать наблюдение',
+      ],
+      ar: ['Watch PR #42', 'Resume watch on PR #42', 'Start watching'],
+    } as const;
+    for (const [language, [title, resume, submit]] of Object.entries(
+      expected,
+    )) {
+      const t = getTranslator(language as keyof typeof expected);
+      expect(t('autofixPr.sessionTitle', { number: 42 })).toBe(title);
+      expect(t('autofixPr.menu.resume', { number: 42 })).toBe(resume);
+      expect(t('autofixPr.dialog.submit')).toBe(submit);
     }
   });
 });
@@ -2516,5 +2682,27 @@ describe('Russian timeout and vision-bridge terminology consistency', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+describe('deliverable artifact detail field catalog parity', () => {
+  it('carries Turn, Revision, and Content field labels in every shipped catalog', () => {
+    const keys = [
+      'artifact.field.turn',
+      'artifact.field.revision',
+      'artifact.field.content',
+    ] as const;
+    for (const key of keys) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
   });
 });

@@ -12,7 +12,7 @@ import {
   parseWorktreeRoot,
   type ParsedWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { readSettingsSnapshot } from '../../config/settings.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
 function foldsPathCase(): boolean {

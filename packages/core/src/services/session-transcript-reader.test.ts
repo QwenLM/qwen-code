@@ -260,6 +260,7 @@ import {
   type TranscriptIndexBuildModeEvent,
   type TranscriptReadStreamBytesEvent,
 } from './session-transcript-reader.js';
+import { setSessionTranscriptMaxIndexBytesForTest } from './session-transcript-compactor.js';
 import {
   decodePromptUuidBloom,
   promptUuidBloomMayContain,
@@ -1021,6 +1022,34 @@ describe('SessionTranscriptReader', () => {
     const first = await reader.readPage(sessionId, { limit: 1 });
     return { filePath, reader, first, state: first.nextCursorState! };
   }
+
+  it('heals an over-cap transcript on readPage and indexes the replaced file', async () => {
+    const cap = 64 * 1024;
+    setSessionTranscriptMaxIndexBytesForTest(cap);
+    try {
+      const snap = { type: 'attribution-snapshot', pad: 'x'.repeat(cap) };
+      const filePath = await writeRecords([
+        record('u1', null, 'prompt'),
+        sys('att-1', 'u1', 'attribution_snapshot', { snapshot: snap }),
+        record('a1', 'att-1', 'answer'),
+      ]);
+      expect((await fs.stat(filePath)).size).toBeGreaterThan(cap);
+      const page = await newReader().readPage(sessionId, {
+        limit: 20,
+        includeCurrentCursor: true,
+      });
+      expect(uuids(page.records)).toEqual(['u1', 'a1']);
+      const after = await fs.stat(filePath);
+      expect(after.size).toBeLessThan(cap);
+      expect(page.currentCursorState).toMatchObject({
+        fileIdentity: { dev: after.dev, ino: after.ino },
+        snapshotSize: after.size,
+        lastUpdated: new Date(after.mtimeMs).toISOString(),
+      });
+    } finally {
+      setSessionTranscriptMaxIndexBytesForTest(undefined);
+    }
+  });
 
   /**
    * Follows `beforeRecordId` anchors (the client's pagination shape) from
@@ -7357,27 +7386,44 @@ describe('SessionTranscriptReader', () => {
     );
     let diskPromise: ReturnType<typeof reader.readTurnIndexPage> | undefined;
     let sawDiskQueuedBehindActiveBuild = false;
+    let waitingForQueue = false;
     let bodyDecodesWhileQueued = -1;
-    setSessionTranscriptCooperativeReadBudgetForTest(1, 0, () => {
+    setSessionTranscriptCooperativeReadBudgetForTest(1, 0, async () => {
       if (!diskPromise) {
         // Launch the disk-cached read while otherPromise is actively holding
         // the single build semaphore slot inside buildIndex.
         diskPromise = reader.readTurnIndexPage(sessionId);
         return;
       }
-      const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
-      if (
-        !sawDiskQueuedBehindActiveBuild &&
-        stats.active === 1 &&
-        stats.queued === 1
-      ) {
-        sawDiskQueuedBehindActiveBuild = true;
-        bodyDecodesWhileQueued = bodyDecodes;
+      if (sawDiskQueuedBehindActiveBuild || waitingForQueue) return;
+      waitingForQueue = true;
+      try {
+        await vi.waitFor(
+          () => {
+            const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
+            if (stats.active === 1 && stats.queued === 1) {
+              sawDiskQueuedBehindActiveBuild = true;
+              bodyDecodesWhileQueued = bodyDecodes;
+            }
+            expect(sawDiskQueuedBehindActiveBuild).toBe(true);
+          },
+          { interval: 1, timeout: 5000 },
+        );
+      } finally {
+        waitingForQueue = false;
       }
     });
 
-    await reader.readTurnIndexPage(otherSessionId);
+    const otherPromise = reader.readTurnIndexPage(otherSessionId);
+    await vi.waitFor(
+      () => {
+        expect(diskPromise).toBeDefined();
+        expect(sawDiskQueuedBehindActiveBuild).toBe(true);
+      },
+      { interval: 1, timeout: 5000 },
+    );
     expect(diskPromise).toBeDefined();
+    await otherPromise;
     await diskPromise;
     expect(sawDiskQueuedBehindActiveBuild).toBe(true);
     expect(bodyDecodesWhileQueued).toBe(0);

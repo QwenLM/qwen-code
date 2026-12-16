@@ -8,25 +8,6 @@ import {
   getCurrentAgentChat,
   isTopLevelSession,
 } from '../agents/runtime/agent-context.js';
-import type { Config } from '../config/config.js';
-import type { EvaluateAutoModeInput } from './autoMode.js';
-import { MAX_TRANSCRIPT_MESSAGES } from './classifier-transcript.js';
-
-/**
- * What the AUTO-mode classifier reads from the session chat: the tail of its
- * history that `buildClassifierContents` keeps, and the user's trusted
- * answers. Asking the chat client for exactly that tail avoids a
- * `structuredClone` of the whole session on every non-fast-path AUTO call.
- */
-export function readClassifierHistory(
-  config: Pick<Config, 'getLlmClient'>,
-): Pick<EvaluateAutoModeInput, 'messages' | 'trustedUserAnswers'> {
-  const llmClient = config.getLlmClient?.();
-  return {
-    messages: llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [],
-    trustedUserAnswers: llmClient?.getTrustedUserAnswers?.() ?? [],
-  };
-}
 
 /**
  * The pending call's ID when the classifier history can hold that call, else

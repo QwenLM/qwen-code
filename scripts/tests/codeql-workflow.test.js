@@ -9,6 +9,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -17,6 +18,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import {
+  CI_PROFILES,
+  classifyChangedFiles,
+} from '../../.github/scripts/ci/classify-profile.mjs';
 
 const yml = parse(readFileSync('.github/workflows/codeql.yml', 'utf8'));
 
@@ -35,32 +40,45 @@ describe('CodeQL workflow failure reporting', () => {
       String(step.uses ?? '').startsWith('github/codeql-action/analyze@'),
     );
     expect(java[0].category).toBeUndefined();
+    expect(Object.keys(java[0]).sort()).toEqual([
+      'language',
+      'sourceroot',
+      'timeout',
+    ]);
+    expect(typeof java[0].timeout).toBe('number');
     expect(java[1].category).toBe('managed-agent-server');
     expect(analysis.with.category).toBe('${{ matrix.category }}');
   });
 
-  it('partitions JavaScript between the primary tree and the Harness tree without breaking category continuity or TRAP caching', () => {
+  it('partitions JavaScript between the primary tree, Harness, and Web Shell without breaking category continuity or TRAP caching', () => {
     const entries = yml.jobs.codeql.strategy.matrix.include;
     const legNames = entries.map((entry) => entry.name ?? entry.language);
     expect(new Set(legNames).size).toBe(entries.length);
 
     const js = entries.filter((entry) => entry.language === 'javascript');
-    expect(js).toHaveLength(2);
+    expect(js).toHaveLength(3);
 
-    const [primary, harness] = js;
+    const [primary, ...splitLegs] = js;
     // Pin the exact matrix keys on the primary JS leg: `analyze` folds every
     // matrix key into the default category when `category` is unset, so adding
     // any key here would fork the primary Security tab category.
     expect(Object.keys(primary).sort()).toEqual(['language', 'timeout']);
     expect(typeof primary.timeout).toBe('number');
-    expect(Object.keys(harness).sort()).toEqual([
-      'category',
-      'language',
-      'name',
-      'timeout',
+
+    expect(splitLegs.map((entry) => entry.name)).toEqual([
+      'harness',
+      'web-shell',
     ]);
-    expect(harness.name).toBe('harness');
-    expect(harness.category).toBe('harness');
+    for (const leg of splitLegs) {
+      expect(Object.keys(leg).sort()).toEqual([
+        'category',
+        'language',
+        'name',
+        'timeout',
+      ]);
+      expect(leg.category).toBe(leg.name);
+      expect(typeof leg.timeout).toBe('number');
+    }
 
     const init = yml.jobs.codeql.steps.find((step) =>
       String(step.uses ?? '').startsWith('github/codeql-action/init@'),
@@ -70,16 +88,58 @@ describe('CodeQL workflow failure reporting', () => {
     );
 
     // Evaluate the inline config expression for every matrix entry and verify
-    // the emitted YAML partitions the exact same paths symmetrically.
+    // the emitted YAML partitions the exact same existing paths with no overlap.
     const configExpr = init.with.config;
-    const match = configExpr.match(
-      /^\$\{\{ matrix\.language == 'javascript' && \(matrix\.name == 'harness' && '([^']+)' \|\| '([^']+)'\) \|\| '' \}\}$/,
+    const outerMatch = configExpr.match(
+      /^\$\{\{ matrix\.language == 'javascript' && \((.+)\) \|\| '' \}\}$/,
     );
-    expect(match).not.toBeNull();
-    const [, harnessConfigYaml, primaryConfigYaml] = match;
-    const splitPaths = ['packages/harness', 'packages/qwen'];
-    expect(parse(primaryConfigYaml)).toEqual({ 'paths-ignore': splitPaths });
-    expect(parse(harnessConfigYaml)).toEqual({ paths: splitPaths });
+    expect(outerMatch).not.toBeNull();
+
+    const branches = outerMatch[1].split(' || ');
+    expect(branches).toHaveLength(splitLegs.length + 1);
+
+    const splitPathsByLeg = new Map();
+    for (const branch of branches.slice(0, -1)) {
+      const branchMatch = branch.match(
+        /^\(matrix\.name == '([^']+)' && '([^']+)'\)$/,
+      );
+      expect(branchMatch).not.toBeNull();
+      const [, legName, configYaml] = branchMatch;
+      const parsed = parse(configYaml);
+      expect(Object.keys(parsed)).toEqual(['paths']);
+      expect(Array.isArray(parsed.paths)).toBe(true);
+      splitPathsByLeg.set(legName, parsed.paths);
+    }
+
+    const fallbackMatch = branches.at(-1).match(/^'([^']+)'$/);
+    expect(fallbackMatch).not.toBeNull();
+    const primaryConfig = parse(fallbackMatch[1]);
+    expect(Object.keys(primaryConfig)).toEqual(['paths-ignore']);
+
+    expect([...splitPathsByLeg.keys()]).toEqual(
+      splitLegs.map((leg) => leg.name),
+    );
+    const allSplitPaths = [...splitPathsByLeg.values()].flat();
+    expect(new Set(allSplitPaths).size).toBe(allSplitPaths.length);
+    expect(primaryConfig['paths-ignore']).toEqual(allSplitPaths);
+
+    for (const splitPath of allSplitPaths) {
+      expect(existsSync(splitPath), `${splitPath} must exist`).toBe(true);
+    }
+
+    const harnessOnlyPackages = readdirSync('packages', { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          classifyChangedFiles([`packages/${entry.name}/src/index.ts`]) ===
+            CI_PROFILES.HARNESS_ONLY,
+      )
+      .map((entry) => `packages/${entry.name}`)
+      .sort();
+    expect([...splitPathsByLeg.get('harness')].sort()).toEqual(
+      harnessOnlyPackages,
+    );
+    expect(splitPathsByLeg.get('web-shell')).toEqual(['packages/web-shell']);
 
     expect(init.with['trap-caching']).toBe(false);
     expect(analysis.with.category).toBe('${{ matrix.category }}');

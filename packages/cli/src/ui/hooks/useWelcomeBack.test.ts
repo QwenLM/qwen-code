@@ -16,18 +16,12 @@ const coreMocks = vi.hoisted(() => ({
   clearWelcomeBackState: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-
-  return {
-    ...actual,
-    getProjectSummaryInfo: coreMocks.getProjectSummaryInfo,
-    getWelcomeBackState: coreMocks.getWelcomeBackState,
-    saveWelcomeBackRestartChoice: coreMocks.saveWelcomeBackRestartChoice,
-    clearWelcomeBackState: coreMocks.clearWelcomeBackState,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/projectSummary.js', () => ({
+  getProjectSummaryInfo: coreMocks.getProjectSummaryInfo,
+  getWelcomeBackState: coreMocks.getWelcomeBackState,
+  saveWelcomeBackRestartChoice: coreMocks.saveWelcomeBackRestartChoice,
+  clearWelcomeBackState: coreMocks.clearWelcomeBackState,
+}));
 
 describe('useWelcomeBack', () => {
   const buffer = {

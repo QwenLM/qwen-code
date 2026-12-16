@@ -600,8 +600,8 @@ describe('SessionStatusReadCache', () => {
     expect(
       isWorkspaceContextInvalidatingMethod('qwen/permissions/setRules'),
     ).toBe(true);
-    // Exhaustive against an inline list, so adding a member to the production
-    // set without asserting it here fails the count check below.
+    // Pins removal and misrouting of every current member. The inline list is
+    // test-local, so it does not detect a member added to the production set.
     const workspaceContextMethods = [
       SERVE_CONTROL_EXT_METHODS.workspaceReload,
       SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
@@ -647,8 +647,8 @@ describe('SessionStatusReadCache', () => {
       connection: { extMethod: vi.fn(async () => ({})) },
       closing: false,
       activeWorkCloseInFlight: false,
-      promptActive: false,
     };
+    let busy = false;
     const makeChannelInfo = (channel: object) => ({
       channel,
       sessionIds: new Set([entry.sessionId]),
@@ -661,6 +661,7 @@ describe('SessionStatusReadCache', () => {
     let shuttingDown = false;
     const coordinator = createSessionStatusReadCoordinator({
       isTrustedOwner: () => trusted,
+      hasDaemonOwnedWork: () => busy,
       getEntry: (id) => (id === entry.sessionId ? entry : undefined),
       allEntries: () => [entry],
       getChannelInfo: () => channelInfo as SessionStatusReadChannelLike,
@@ -688,7 +689,7 @@ describe('SessionStatusReadCache', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
 
     trusted = false;
-    entry.promptActive = true;
+    busy = true;
     const timeout = new BridgeTimeoutError('sources', 1000);
     await expect(
       coordinator.read(entry.sessionId, 'sources', async () => {
@@ -808,7 +809,6 @@ describe('SessionStatusReadCache', () => {
       connection: { extMethod: async () => ({}) },
       closing: false,
       activeWorkCloseInFlight: false,
-      promptActive: true,
     };
     const info: SessionStatusReadChannelLike = {
       channel: channelToken,
@@ -816,6 +816,7 @@ describe('SessionStatusReadCache', () => {
       harness: { isDying: false, transportFailed: false },
     };
     const coordinator = createSessionStatusReadCoordinator({
+      hasDaemonOwnedWork: () => true,
       getEntry: () => entry,
       allEntries: () => [entry],
       getChannelInfo: () => info,
@@ -853,5 +854,42 @@ describe('SessionStatusReadCache', () => {
         throw timeout;
       }),
     ).resolves.toEqual({ model: 'warm' });
+  });
+
+  it('revokes the snapshot on a definitive child error so a later busy timeout cannot serve pre-error data', async () => {
+    let clock = 1_000;
+    const cache = new SessionStatusReadCache({ now: () => clock });
+    const key = {};
+    const timeout = new BridgeTimeoutError('context', 10_000);
+    const definitive = new RequestError(-32000, 'partially applied');
+    const opts = {
+      canServeStaleOnError: (error: unknown) =>
+        isTransientBusyStatusError(error),
+    };
+    const warm = () =>
+      cache.get(key, 'context', async () => ({ model: 'clean' }), opts);
+    const failWith = (error: unknown) =>
+      cache.get(
+        key,
+        'context',
+        async () => {
+          throw error;
+        },
+        opts,
+      );
+
+    // Positive control: with a transient first failure the same fixture does
+    // fall back, so the stale arming itself is proven.
+    await warm();
+    clock += SESSION_CONTEXT_CACHE_TTL_MS;
+    await expect(failWith(timeout)).resolves.toEqual({ model: 'clean' });
+
+    // A definitive failure must revoke the snapshot, not merely surface.
+    await warm();
+    clock += SESSION_CONTEXT_CACHE_TTL_MS;
+    await expect(failWith(definitive)).rejects.toBe(definitive);
+    // Still inside the 30 s window: a later busy timeout must propagate
+    // rather than serve data captured before the definitive error.
+    await expect(failWith(timeout)).rejects.toBe(timeout);
   });
 });

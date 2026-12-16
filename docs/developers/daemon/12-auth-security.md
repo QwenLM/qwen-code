@@ -368,5 +368,5 @@ sequenceDiagram
 - `packages/cli/src/serve/loopback-binds.ts`
 - `packages/cli/src/serve/auth/device-flow.ts`
 - `packages/cli/src/serve/auth/qwen-device-flow-provider.ts`
-- User-facing threat model: [`../../users/qwen-serve.md`](../../users/qwen-serve.md).
+- User-facing threat model: [`../../users/qwen-serve-security.md`](../../users/qwen-serve-security.md#default-deployment-threat-model).
 - Wire reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md).

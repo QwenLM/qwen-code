@@ -2265,6 +2265,7 @@ describe('SessionDetailsTooltip', () => {
       startInNewSession,
       startInSession,
       openWatch,
+      openPrLinks: vi.fn(),
     };
 
     const container = document.createElement('div');
@@ -2309,6 +2310,17 @@ describe('SessionDetailsTooltip', () => {
       );
     });
 
+    await openDetails(container);
+    const links = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-session-pr-group="9501"] button',
+      ),
+    ).find((button) => button.textContent === 'PR watches');
+    act(() => links!.click());
+    expect(ctx.openPrLinks).toHaveBeenCalledWith(
+      'https://github.com/o/r/pull/9501',
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     await openDetails(container);
     const actions = Array.from(
       document.querySelectorAll<HTMLButtonElement>(

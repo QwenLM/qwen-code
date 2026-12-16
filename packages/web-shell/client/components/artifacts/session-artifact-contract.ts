@@ -133,21 +133,48 @@ export function isArtifactContentReadBlocked(
   return false;
 }
 
+export interface DeliverableDetailField {
+  key: 'turn' | 'revision' | 'content';
+  label: string;
+  value: string;
+}
+
 export function getDeliverableDetailFields(
   artifact: WebShellSessionArtifact,
-): ReadonlyArray<{ label: string; value: string }> {
-  const fields: Array<{ label: string; value: string }> = [];
+  t?: (key: string) => string,
+): ReadonlyArray<DeliverableDetailField> {
+  const translate = (key: string, fallback: string): string => {
+    if (!t) return fallback;
+    const localized = t(key);
+    return localized === key ? fallback : localized;
+  };
+  const fields: DeliverableDetailField[] = [];
   if (typeof artifact.turnId === 'string' && artifact.turnId) {
-    fields.push({ label: 'Turn', value: artifact.turnId });
+    fields.push({
+      key: 'turn',
+      label: translate('artifact.field.turn', 'Turn'),
+      value: artifact.turnId,
+    });
   }
   if (typeof artifact.revision === 'number') {
-    fields.push({ label: 'Revision', value: `v${artifact.revision}` });
+    fields.push({
+      key: 'revision',
+      label: translate('artifact.field.revision', 'Revision'),
+      value: `v${artifact.revision}`,
+    });
   }
-  if (
-    artifact.contentStatus === 'oversized' ||
-    artifact.contentStatus === 'unavailable'
-  ) {
-    fields.push({ label: 'Content', value: artifact.contentStatus });
+  if (artifact.contentStatus === 'oversized') {
+    fields.push({
+      key: 'content',
+      label: translate('artifact.field.content', 'Content'),
+      value: translate('turnOutputs.artifactOversized', 'Oversized'),
+    });
+  } else if (artifact.contentStatus === 'unavailable') {
+    fields.push({
+      key: 'content',
+      label: translate('artifact.field.content', 'Content'),
+      value: translate('turnOutputs.artifactContentUnavailable', 'Unavailable'),
+    });
   }
   return fields;
 }

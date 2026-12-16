@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type { ChildProcess } from 'child_process';
+import type { Part, PartListUnion } from '@google/genai';
 import type { ToolArtifact } from '../tools/tools.js';
 import type { TaskStatus } from '../agents/tasks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -120,6 +121,8 @@ export interface CommandHookConfig {
   statusMessage?: string;
   onFailure?: HookOnFailure;
   if?: string;
+  /** Skill frontmatter only: remove the hook after its first successful run. */
+  once?: boolean;
 }
 
 /**
@@ -750,6 +753,36 @@ export function toUpdatedToolInput(
   }
 }
 
+function toReplacementPart(value: unknown): Part | null {
+  if (typeof value === 'string') return { text: value };
+  if (!isPlainObject(value)) return null;
+  if (typeof value['text'] === 'string') return { text: value['text'] };
+  const media = value['inlineData'];
+  return isPlainObject(media) &&
+    typeof media['mimeType'] === 'string' &&
+    typeof media['data'] === 'string'
+    ? { inlineData: { mimeType: media['mimeType'], data: media['data'] } }
+    : null;
+}
+
+/**
+ * A hook's replacement for the output the model sees, in the shape of
+ * `tool_response.llmContent`: `undefined` when absent, `null` when present but
+ * not an object whose `llmContent` is a string or text and inline-data parts.
+ */
+export function toUpdatedToolOutput(
+  value: unknown,
+): PartListUnion | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) return null;
+  const content = value['llmContent'];
+  if (typeof content === 'string') return content;
+  const parts = (Array.isArray(content) ? content : [content]).map(
+    toReplacementPart,
+  );
+  return parts.includes(null) ? null : (parts as Part[]);
+}
+
 /**
  * Specific hook output class for PostToolUse events.
  * Default behavior is to allow tool usage if the hook does not explicitly set a decision.
@@ -777,6 +810,11 @@ export class PostToolUseHookOutput extends DefaultHookOutput {
         'PostToolUseHookOutput: No explicit reason set, defaulting to "No reason provided"',
       );
     }
+  }
+
+  /** See {@link toUpdatedToolOutput}. */
+  getUpdatedToolOutput(): PartListUnion | null | undefined {
+    return toUpdatedToolOutput(this.hookSpecificOutput?.['updatedToolOutput']);
   }
 }
 
@@ -1008,6 +1046,7 @@ export interface PostToolUseOutput extends HookOutput {
     hookEventName: 'PostToolUse';
     additionalContext?: string;
     artifacts?: ToolArtifact[];
+    updatedToolOutput?: { llmContent: PartListUnion };
   };
 }
 
@@ -1260,6 +1299,7 @@ export interface SessionStartInput extends HookInput {
   source: SessionStartSource;
   model: string;
   agent_type?: AgentType;
+  session_title?: string;
 }
 
 /**
@@ -1270,6 +1310,8 @@ export interface SessionStartOutput extends HookOutput {
     hookEventName: 'SessionStart';
     additionalContext?: string;
     watchPaths?: string[];
+    sessionTitle?: string;
+    reloadSkills?: boolean;
   };
 }
 

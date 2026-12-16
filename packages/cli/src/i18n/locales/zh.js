@@ -264,6 +264,7 @@ export default {
   'toolDisplayName.RecordSource': '记录来源',
   'toolDisplayName.ReportFindings': '上报评审发现',
   'toolDisplayName.DisplayImage': '显示图片',
+  'toolDisplayName.PruneToolResult': '精简工具结果',
   'toolDisplayName.Skill': '技能',
   'toolDisplayName.EnterPlanMode': '进入计划模式',
   'toolDisplayName.ExitPlanMode': '退出计划模式',
@@ -272,6 +273,8 @@ export default {
   'toolDisplayName.ListFiles': '列出文件',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': '询问用户',
+  'toolDisplayName.AskUserQuestionAsync': '异步询问用户',
+  'toolDisplayName.WaitForUserInput': '等待用户回复',
   'toolDisplayName.CronCreate': '创建定时任务',
   'toolDisplayName.CronList': '定时任务列表',
   'toolDisplayName.CronDelete': '删除定时任务',
@@ -3033,4 +3036,8 @@ export default {
   'Space or d to toggle · Esc to go back': '空格或 d 切换 · Esc 返回',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     '要添加或修改 Hook，请直接编辑 settings.json 或询问 Qwen Code。',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    '记忆仅为建议性上下文，并非强制规则。必须强制执行的规则请使用 /permissions。',
+  'advisory context only; use /permissions for enforced rules':
+    '仅为建议性上下文；强制规则请使用 /permissions',
 };

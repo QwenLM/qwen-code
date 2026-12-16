@@ -21,51 +21,47 @@ const mockLoadSettings = vi.hoisted(() => vi.fn());
 const extensionId = vi.hoisted(() => '23456789abcdef00'.repeat(4));
 const primaryId = vi.hoisted(() => '1111111111111111'.repeat(4));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    ExtensionManager: vi.fn(() => ({
-      refreshCache: mockRefreshCache,
-      uninstallExtension: mockUninstallExtension,
-      getAllLoadedExtensions: () => [
-        {
-          id: primaryId,
-          name: 'demo',
-          version: '1.0.0',
-          installMetadata: { source: 'https://example.com/demo-v1.zip' },
-        },
-        {
-          id: extensionId,
-          name: 'demo',
-          version: '2.0.0',
-          versionSlot: '2.0.0',
-          installMetadata: { source: 'https://example.com/demo.zip' },
-        },
-        {
-          id: 'a'.repeat(64),
-          name: 'demo',
-          version: '2.0.0',
-          versionSlot: '2.0.0-aaaaaaaa',
-          installMetadata: { source: 'https://example.com/demo.zip' },
-        },
-      ],
-      uninstallExtensionById: mockUninstallExtensionById,
-    })),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core', async () => ({
+  ...(await import('@qwen-code/qwen-code-core/telemetry/config.js')),
+  ExtensionManager: vi.fn(() => ({
+    refreshCache: mockRefreshCache,
+    uninstallExtension: mockUninstallExtension,
+    getAllLoadedExtensions: () => [
+      {
+        id: primaryId,
+        name: 'demo',
+        version: '1.0.0',
+        installMetadata: { source: 'https://example.com/demo-v1.zip' },
+      },
+      {
+        id: extensionId,
+        name: 'demo',
+        version: '2.0.0',
+        versionSlot: '2.0.0',
+        installMetadata: { source: 'https://example.com/demo.zip' },
+      },
+      {
+        id: 'a'.repeat(64),
+        name: 'demo',
+        version: '2.0.0',
+        versionSlot: '2.0.0-aaaaaaaa',
+        installMetadata: { source: 'https://example.com/demo.zip' },
+      },
+    ],
+    uninstallExtensionById: mockUninstallExtensionById,
+  })),
+}));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(() => ({ isTrusted: true })),
 }));
 
