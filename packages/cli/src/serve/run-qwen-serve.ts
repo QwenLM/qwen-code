@@ -32,12 +32,8 @@ import express, {
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
-import { trace as otelTrace } from '@opentelemetry/api';
-import {
-  setStderrLineDecorator,
-  writeStderrLine,
-  writeStdoutLine,
-} from '../utils/stdioHelpers.js';
+import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -5374,18 +5370,7 @@ async function runQwenServeImpl(
         },
       ),
     );
-    setStderrLineDecorator((line) => {
-      if (line.includes('trace_id=')) return line;
-      const spanContext = otelTrace.getActiveSpan()?.spanContext();
-      if (
-        !spanContext ||
-        !spanContext.traceId ||
-        spanContext.traceId === '00000000000000000000000000000000'
-      ) {
-        return line;
-      }
-      return `[trace_id=${spanContext.traceId} span_id=${spanContext.spanId}] ${line}`;
-    });
+    installStderrTraceDecorator();
     core.initializeDaemonMetrics();
     const inFlightTracker = new DaemonInFlightTracker();
     daemonEventLoopMonitor?.dispose();
@@ -5921,7 +5906,7 @@ async function runQwenServeImpl(
             skillSettingStrings,
             skillToggleBlockForName,
             updateWorkspaceSkillSettingLists,
-          } = await import('../config/skill-settings.js');
+          } = await import('@qwen-code/serve/support/config/skill-settings.js');
           const fresh = loadSettingsForPersistence(workspace);
           const workspaceDisabled = skillSettingStrings(
             fresh,
@@ -6005,7 +5990,7 @@ async function runQwenServeImpl(
             skillSettingStrings,
             skillToggleBlockForName,
             updateWorkspaceSkillSettingLists,
-          } = await import('../config/skill-settings.js');
+          } = await import('@qwen-code/serve/support/config/skill-settings.js');
           const fresh = loadSettingsForPersistence(workspace);
           const initialDisabled = skillSettingStrings(
             fresh,
@@ -6097,13 +6082,13 @@ async function runQwenServeImpl(
     const persistUserSkillsActivationFn = (
       workspace: string,
       skillNames: readonly string[],
-      activation: import('../config/skill-settings.js').UserSkillActivation,
+      activation: import('@qwen-code/serve/support/config/skill-settings.js').UserSkillActivation,
       assertGenerationOpen?: () => void,
     ): Promise<PersistUserSkillsActivationResult> =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
         const { updateUserSkillSettingLists } = await import(
-          '../config/skill-settings.js'
+          '@qwen-code/serve/support/config/skill-settings.js'
         );
         const { SettingScope } = settingsRuntime.settings;
         const fresh = loadSettingsForPersistence(workspace);
