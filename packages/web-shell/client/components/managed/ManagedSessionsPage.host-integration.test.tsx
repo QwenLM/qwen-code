@@ -515,29 +515,15 @@ describe('ManagedSessionsPage host integration', () => {
 
   it('keeps the empty-state marker when a pending restore fails while a retry is busy', async () => {
     const command = vi.fn(() => new Promise<void>(() => {}));
-    const subscribe = vi.fn(async function* (
-      _id: string,
-      opts: { signal: AbortSignal },
-    ) {
-      await new Promise<void>((resolve) => {
-        if (opts.signal.aborted) resolve();
-        else
-          opts.signal.addEventListener('abort', () => resolve(), {
-            once: true,
-          });
-      });
-      yield* [];
-    });
     provider = {
       ...provider,
       userMessages: {
-        get: vi.fn().mockResolvedValue({
+        query: vi.fn().mockResolvedValue({
           sessionId: 's1',
           revision: 0,
           paused: false,
           messages: [],
         }),
-        subscribe,
         command,
       },
     };
@@ -601,7 +587,11 @@ describe('ManagedSessionsPage host integration', () => {
     provider.workspaceBinding = {
       agentId: 'agent-a',
       modelPresets: [{ agentId: 'agent-a', label: 'agent-a' }],
-      list: vi.fn(async () => []),
+      list: vi.fn(async () => ({
+        data: [],
+        defaultWorkspace: null,
+        supported: true,
+      })),
       get: vi.fn(),
       createEmpty: vi.fn(),
       createSession: vi.fn(async () => ({ sessionId: 's-created' }) as never),
@@ -617,6 +607,7 @@ describe('ManagedSessionsPage host integration', () => {
         composerPlaceholders: { idle: 'Host idle hint' },
       },
     );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(
       container.querySelector('textarea')?.getAttribute('aria-label'),
     ).toBe('Message the managed agent');
