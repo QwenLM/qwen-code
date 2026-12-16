@@ -387,7 +387,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
 // inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_505;
+// Merging main ad44566a9327 onto this PR measures 2,160,149 injected JS bytes
+// (component CSS 1,993,022). The +644 over 2,159,505 is the merged-tree
+// result of main and this branch's renderer entries; re-track to the actual
+// measurement with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_149;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
