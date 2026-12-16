@@ -133,7 +133,7 @@ import {
 import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
-} from '../../../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   WorkspacePermissionRulesSessionRequiredError,
   WorkspaceTrustGrantIneffectiveError,
