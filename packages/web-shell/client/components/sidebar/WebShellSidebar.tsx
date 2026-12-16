@@ -307,6 +307,7 @@ import {
   useWebShellSessions,
 } from '../../session-catalog/session-catalog-hooks';
 import {
+  getSessionCatalogStore,
   mergeWorkspacePageSessions,
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
@@ -4064,6 +4065,9 @@ export function WebShellSidebar({
   }
   if (!statusSurfaceHidden && previousStatusSurfaceHiddenRef.current) {
     attentionVisibleSinceRef.current = Date.now();
+    getSessionCatalogStore(workspace.client).noteStatusSurfaceVisible(
+      attentionVisibleSinceRef.current,
+    );
   }
   previousStatusSurfaceHiddenRef.current = statusSurfaceHidden;
 

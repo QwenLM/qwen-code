@@ -171,6 +171,12 @@ describe('WorkspaceSection + sidebar catalogs share one catalog page', () => {
     for (const cwd of CWDS) {
       expect(perCwd.get(cwd)).toBe(1);
     }
+    // The shared page must actually reach the rendered rows: a subscription
+    // drifting to an unfilled key would still show a request count of one
+    // while the section renders its empty state.
+    expect(container.textContent).toContain('/work/alpha chat');
+    expect(container.textContent).toContain('/work/beta chat');
+    expect(container.textContent).not.toContain('No sessions');
   });
 
   it('falls back to a second request when the sort key drifts apart (drift witness)', async () => {

@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   createSidebarMocks,
   DAEMON_APPROVAL_MODES,
@@ -19,6 +19,7 @@ import {
   sidebarSessionPage,
   useSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { WebShellPortalRootContext } from '../../portalRoot';
 
 const mocks = createSidebarMocks({
@@ -187,6 +188,24 @@ describe('WebShellSidebar closed-Activity freshness boundary at a hidden mount',
     // The retained page predates the visible window and the compatibility root
     // is empty, so the stale waiting row must not light the bell.
     expect(dotPresent()).toBe(false);
+  });
+
+  it('publishes the hidden→visible boundary to the catalog store so the first fresh pass wakes the bell', async () => {
+    const store = getSessionCatalogStore(
+      mocks.workspace.client as unknown as DaemonClient,
+    );
+    const noteVisible = vi.spyOn(store, 'noteStatusSurfaceVisible');
+    try {
+      renderSidebar(true);
+      await flushSidebar();
+      expect(noteVisible).not.toHaveBeenCalled();
+      renderSidebar(false);
+      await flushSidebar();
+      expect(noteVisible).toHaveBeenCalledTimes(1);
+      expect(noteVisible.mock.calls[0]?.[0]).toBeGreaterThan(0);
+    } finally {
+      noteVisible.mockRestore();
+    }
   });
 
   it('R7-2: a live-state patch since the visible window re-certifies the retained page', async () => {

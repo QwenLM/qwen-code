@@ -205,7 +205,18 @@ describe('WebShellSidebar primary pagination with pinned dedup and closed activi
     });
 
     expect(container.textContent).toContain('Primary p2-1');
+    // Page 2 returned no cursor, so the paged chain is exhausted; the pinned
+    // fallback still stays enabled because it follows the committed first
+    // page's cursor, not the local pagination cursor.
     expect(pinnedHookCalls.at(-1)?.enabled).toBe(true);
+
+    // Exhausting the first-page cursor itself does flip the fallback off: a
+    // non-truncated first page carries every pin, and this proves the flag is
+    // still driven by the hook-level cursor rather than the fixture keeping it
+    // truthy for the whole test.
+    mocks.active.nextCursor = undefined;
+    renderSidebar();
+    expect(pinnedHookCalls.at(-1)?.enabled).toBe(false);
   });
 
   it('does not light the closed Activity bell from unpatched extra-page session state', async () => {

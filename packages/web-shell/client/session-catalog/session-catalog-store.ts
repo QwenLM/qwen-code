@@ -310,8 +310,21 @@ export class SessionCatalogStore {
   private queueSequence = 0;
   private visibilityListening = false;
   private paused = false;
+  private statusSurfaceVisibleSince = 0;
 
   constructor(private readonly client: DaemonClient) {}
+
+  /**
+   * Records when the closed-Activity surface last became visible. Retained
+   * pages are fresh from `max(updatedAt, liveStateAppliedAt) >= visibleSince`,
+   * so an agreeing live-state pass only needs to wake subscribers when it
+   * flips a page from stale to fresh across this boundary.
+   */
+  noteStatusSurfaceVisible(visibleSince: number): void {
+    if (visibleSince > this.statusSurfaceVisibleSince) {
+      this.statusSurfaceVisibleSince = visibleSince;
+    }
+  }
 
   setPaused(paused: boolean): void {
     if (this.paused === paused) return;
@@ -1382,11 +1395,24 @@ export class SessionCatalogStore {
         // Stamp every applied pass, not only mutations: an agreeing retained
         // page must stay fresh across a hide->show cycle, otherwise the
         // visible-window boundary drops it and the bell goes dark for a
-        // session that has been waiting the whole time.
-        this.setSnapshot(entry, {
-          ...entry.snapshot,
-          liveStateAppliedAt: Date.now(),
-        });
+        // session that has been waiting the whole time. Advance the stamp in
+        // place unless this pass flips the page from stale to fresh relative
+        // to the visible window; minting a new snapshot on every poll would
+        // wake every subscriber.
+        const appliedAt = Date.now();
+        const boundary = this.statusSurfaceVisibleSince;
+        if (
+          boundary > (entry.snapshot.updatedAt ?? 0) &&
+          boundary > (entry.snapshot.liveStateAppliedAt ?? 0) &&
+          appliedAt >= boundary
+        ) {
+          this.setSnapshot(entry, {
+            ...entry.snapshot,
+            liveStateAppliedAt: appliedAt,
+          });
+        } else {
+          entry.snapshot.liveStateAppliedAt = appliedAt;
+        }
         continue;
       }
       if (
@@ -1668,6 +1694,7 @@ export class SessionCatalogStore {
     this.knownDisplayNamesBySessionId.clear();
     this.entries.clear();
     this.queue.length = 0;
+    this.statusSurfaceVisibleSince = 0;
     this.removeVisibilityListener();
     if (hadLiveStateUsers) this.notifyWorkspaceLiveStateListeners();
     this.liveStateWorkspaceListeners.clear();

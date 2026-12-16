@@ -495,6 +495,83 @@ describe('useSessionActivePromptState (#9487)', () => {
     expect(container.textContent).toBe('true');
   });
 
+  it('re-renders a subscribed page only when an agreeing live-state pass flips freshness', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = mocks.workspace.client as DaemonClient;
+      const store = getSessionCatalogStore(client);
+      const query: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/work',
+        options: { pageSize: 25, archiveState: 'active' },
+      };
+      const row = {
+        sessionId: 'row',
+        workspaceCwd: '/work',
+        clientCount: 0,
+        hasActivePrompt: false,
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: false,
+      };
+      vi.setSystemTime(1_000_000);
+      legacy.mockResolvedValue({ sessions: [row] });
+      await store.loadOnce(query);
+
+      let renders = 0;
+      function RenderProbe() {
+        renders += 1;
+        const result = useSessionCatalogQuery(client, query, {});
+        return <span>{result.liveStateAppliedAt ?? 'none'}</span>;
+      }
+      await act(async () => {
+        root.render(<RenderProbe />);
+      });
+      const rendersAfterMount = renders;
+      expect(container.textContent).toBe('none');
+
+      // Agreeing pass: the stamp advances in place and the subscriber is not
+      // woken, so the DOM does not churn on every poll.
+      vi.setSystemTime(2_000_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount);
+      expect(container.textContent).toBe('none');
+      expect(store.getSnapshot(query).liveStateAppliedAt).toBe(2_000_000);
+
+      // Crossing the visible window flips the page stale->fresh and wakes
+      // the subscriber exactly once.
+      store.noteStatusSurfaceVisible(2_000_500);
+      vi.setSystemTime(2_001_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount + 1);
+      expect(container.textContent).toBe('2001000');
+
+      // Once fresh across the boundary, later agreeing passes stay silent.
+      vi.setSystemTime(2_002_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount + 1);
+      expect(container.textContent).toBe('2001000');
+      expect(store.getSnapshot(query).liveStateAppliedAt).toBe(2_002_000);
+
+      // A real row change still publishes a new snapshot and re-renders.
+      vi.setSystemTime(2_003_000);
+      await act(async () => {
+        store.applyLiveState('/work', [
+          { ...row, isWaitingForPermission: true },
+        ]);
+      });
+      expect(renders).toBe(rendersAfterMount + 2);
+      expect(container.textContent).toBe('2003000');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('publishes only authoritative live prompt state to the provider', async () => {
     setQualifiedPage([]);
     const client = mocks.workspace.client as DaemonClient;
