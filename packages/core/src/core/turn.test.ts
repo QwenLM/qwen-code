@@ -28,7 +28,7 @@ import type {
 } from '@google/genai';
 import { reportError } from '../utils/errorReporting.js';
 import type { LlmChat } from './llm-chat.js';
-import { StreamEventType } from './llm-chat.js';
+import { StreamEventType, type LlmPreparedRequest } from './llm-chat.js';
 import { normalizeModelToolCallIds } from './toolCallIdUtils.js';
 import { markToolCallArgumentsIncomplete } from './incomplete-tool-call-args.js';
 import { setToolCallPreparations } from './tool-call-preparation.js';
@@ -340,6 +340,48 @@ describe('Turn', () => {
         expect(event).toBeDefined();
       }
       expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({});
+    });
+    it('forwards onChannelSample through prepared resume in session turns', async () => {
+      const onChannelSample = vi.fn();
+      const sendPreparedMessageStream = vi
+        .fn()
+        .mockResolvedValue((async function* () {})());
+      const isolated = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          sendPreparedMessageStream,
+        } as unknown as LlmChat,
+        'prepared-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        onChannelSample,
+      );
+      const prepared = {} as unknown as LlmPreparedRequest;
+      for await (const event of isolated.run(
+        'test-model',
+        [],
+        new AbortController().signal,
+        prepared,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(sendPreparedMessageStream).toHaveBeenCalledWith(
+        prepared,
+        'prepared-prompt',
+        expect.any(AbortSignal),
+        undefined,
+        onChannelSample,
+      );
     });
     it('forwards deliveredNotificationTurn to the chat send options (#12042)', async () => {
       const isolated = new Turn(

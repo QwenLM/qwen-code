@@ -32,7 +32,7 @@ function Picker({
   routes,
 }: {
   scope?: string;
-  available?: typeof models;
+  available?: Array<{ id: string; label: string; channelKey?: string }>;
   disabled?: boolean;
   routes?: ReadonlyMap<string, string>;
 }) {
@@ -421,6 +421,33 @@ describe('model shortcuts', () => {
     }
     act(() => root.render(<Probe />));
     expect(retained?.channelKey).toBe('a'.repeat(64));
+  });
+  it('shows channel alias or short key on compact shortcut pills', () => {
+    const first = 'e'.repeat(64);
+    const second = 'f'.repeat(64);
+    localStorage.setItem(`qwen.modelAlias.v1.${first}`, 'Studio');
+    const routed = [
+      { id: 'first', label: 'Same', channelKey: first },
+      { id: 'second', label: 'Same', channelKey: second },
+    ];
+    render(key, routed);
+    act(() => stars()[0].click());
+    expect(shortcuts()).toHaveLength(1);
+    expect(shortcuts()[0].textContent).toContain(
+      `Studio #${first.slice(0, 8)}`,
+    );
+    expect(shortcuts()[0].getAttribute('aria-label')).toContain(
+      `Studio #${first.slice(0, 8)}`,
+    );
+    localStorage.setItem(`qwen.modelAlias.v1.${first}`, 'Other');
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: `qwen.modelAlias.v1.${first}`,
+        }),
+      );
+    });
+    expect(shortcuts()[0].textContent).toContain(`Other #${first.slice(0, 8)}`);
   });
   it('keeps selection available when storage is malformed or blocked', () => {
     localStorage.setItem(key, '{');

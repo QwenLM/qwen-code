@@ -123,6 +123,7 @@ import {
   useChannelAliasRevision,
   withAliasSearchItems,
 } from './model-picker-alias';
+import { validChannelKey } from '../utils/model-channel';
 import { useModelShortcuts, type ModelShortcutItem } from './model-shortcuts';
 import {
   ModelShortcutRow,
@@ -3203,11 +3204,14 @@ export const ChatEditor = memo(
           (model) => model.id === id && !model.disabled,
         );
         if (!item) return [];
-        const label = modelItems.some(
-          (other) => other.id !== id && other.label === item.label,
-        )
-          ? id
-          : item.label;
+        const channelKey = validChannelKey(item.channelKey);
+        const label = channelKey
+          ? item.label
+          : modelItems.some(
+                (other) => other.id !== id && other.label === item.label,
+              )
+            ? id
+            : item.label;
         return [
           <button
             type="button"
@@ -3218,7 +3222,11 @@ export const ChatEditor = memo(
             onClick={() => void choices.selectModel(id, effort)}
           >
             <span className={styles.dropdownItemContent}>
-              <span className={styles.dropdownItemLabel}>{label}</span>
+              {channelKey ? (
+                <ModelChannel channelKey={channelKey} label={label} />
+              ) : (
+                <span className={styles.dropdownItemLabel}>{label}</span>
+              )}
             </span>
             <span className="text-muted-foreground">
               {effort === 'none'

@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The main and split composers discard route metadata. Identical names hide different services. Preserve the selector and configured name, adding a local alias and recent evidence to native rows only. No grouping, favorites, default changes, probes or failover.
+The main and split composers discard route metadata. Identical names hide different services. Preserve the selector and configured name, adding a local alias and short key to selector rows and compact shortcut pills, and recent evidence to picker rows; grouping and favorites stay S1-owned. No default changes, probes or failover.
 
 ## Design
 
@@ -14,4 +14,4 @@ The main and split composers discard route metadata. Identical names hide differ
 
 ## Risks and acceptance
 
-Exact configuration differences may split history; prefer this over mixing services. The digest is deterministic and unsalted: it never transmits raw addresses or credentials, but a low-entropy endpoint can be guessed and verified offline, so treat it as an opaque local comparison key rather than a secrecy boundary. Statistics are page-local and may be lost on reload; saved aliases persist. Browser profiles sharing an origin share aliases. Verify same-name routing, replay, expiration, cancellation, privacy, mobile and desktop, with loopback providers and component tests. No open protocol decisions.
+Exact configuration differences may split history; prefer this over mixing services. The digest is deterministic and unsalted: it never transmits raw addresses or credentials, but a low-entropy endpoint can be guessed and verified offline, so treat it as an opaque local comparison key rather than a secrecy boundary. Statistics are page-local and may be lost on reload; saved aliases persist and open views refresh them on storage updates. Browser profiles sharing an origin share aliases. Verify same-name routing, replay, expiration, cancellation, privacy, mobile and desktop, with loopback providers and component tests. No open protocol decisions.

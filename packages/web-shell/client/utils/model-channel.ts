@@ -12,11 +12,37 @@ const maxSeenIdsPerKey = 100;
 const listeners = new Set<() => void>();
 const aliasListeners = new Set<() => void>();
 const aliasPrefix = 'qwen.modelAlias.v1.';
+let aliasStorageBound = false;
+
+function notifyAliases() {
+  for (const listener of aliasListeners) listener();
+  for (const listener of listeners) listener();
+}
+
+function aliasStorageHandler(event: StorageEvent) {
+  if (event.key === null || event.key.startsWith(aliasPrefix)) {
+    notifyAliases();
+  }
+}
+
+function syncAliasStorage() {
+  if (typeof window === 'undefined') return;
+  const needed = aliasListeners.size > 0 || listeners.size > 0;
+  if (needed && !aliasStorageBound) {
+    window.addEventListener('storage', aliasStorageHandler);
+    aliasStorageBound = true;
+  } else if (!needed && aliasStorageBound) {
+    window.removeEventListener('storage', aliasStorageHandler);
+    aliasStorageBound = false;
+  }
+}
 
 export function subscribeChannels(listener: () => void) {
   listeners.add(listener);
+  syncAliasStorage();
   return () => {
     listeners.delete(listener);
+    syncAliasStorage();
   };
 }
 export function notifyChannels() {
@@ -24,8 +50,10 @@ export function notifyChannels() {
 }
 export function subscribeChannelAliases(listener: () => void) {
   aliasListeners.add(listener);
+  syncAliasStorage();
   return () => {
     aliasListeners.delete(listener);
+    syncAliasStorage();
   };
 }
 
@@ -65,8 +93,7 @@ export function writeChannelAlias(
   } catch {
     return false;
   }
-  for (const listener of aliasListeners) listener();
-  for (const listener of listeners) listener();
+  notifyAliases();
   return true;
 }
 

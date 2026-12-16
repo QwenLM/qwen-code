@@ -175,6 +175,38 @@ it('downgrades a pending success when the processed stream fails, and drops abor
   expect(emit).not.toHaveBeenCalled();
 });
 
+it('drops a pending success completed after abort', async () => {
+  const emit = vi.fn();
+  const controller = new AbortController();
+  const attempt = createChatChannelAttempt(
+    configWith(() => null),
+    'shared',
+    actualConfig,
+    emit,
+    undefined,
+    controller.signal,
+  )!;
+  const observation = observeModelChannel('s', attempt, () =>
+    startModelInvocationObservation({
+      sessionId: 's',
+      executionId: 'completed-after-abort',
+      model: 'shared',
+      startedAt: Date.now(),
+      retryAttempt: 1,
+    }),
+  );
+  observation?.finish('success');
+  controller.abort();
+  const completed = trackProcessedStreamChannel(
+    (async function* () {
+      yield 'done';
+    })(),
+    attempt,
+  );
+  for await (const value of completed) void value;
+  expect(emit).not.toHaveBeenCalled();
+});
+
 it('drops a non-abort error reported after the send was aborted', () => {
   const emit = vi.fn();
   const controller = new AbortController();

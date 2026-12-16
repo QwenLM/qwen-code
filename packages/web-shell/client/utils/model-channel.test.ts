@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { it, expect, vi, afterEach } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import {
@@ -5,7 +6,12 @@ import {
   mapProviderStatus,
   mapSessionContextModels,
 } from '../daemon/session/mappers';
-import { channelHealth, recordChannelSample } from './model-channel';
+import {
+  channelHealth,
+  recordChannelSample,
+  subscribeChannelAliases,
+  subscribeChannels,
+} from './model-channel';
 
 const key = 'a'.repeat(64);
 const sample = (id: number) => ({
@@ -85,6 +91,48 @@ it('dedupes replay of an attempt evicted from the 20-sample window', () => {
     success: true,
   });
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 95 });
+});
+it('refreshes alias subscribers on cross-tab storage events', () => {
+  const aliases = vi.fn();
+  const channels = vi.fn();
+  const stopAliases = subscribeChannelAliases(aliases);
+  const stopChannels = subscribeChannels(channels);
+  try {
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: `qwen.modelAlias.v1.${key}`,
+      }),
+    );
+    expect(aliases).toHaveBeenCalledTimes(1);
+    expect(channels).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated' }));
+    expect(aliases).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    expect(aliases).toHaveBeenCalledTimes(2);
+  } finally {
+    stopAliases();
+    stopChannels();
+  }
+});
+it('bounds the recent attempt-ID set per key', () => {
+  const channelKey = 'd'.repeat(64);
+  const executionId = (i: number) => i.toString(16).padStart(36, '0');
+  for (let i = 0; i < 101; i++) {
+    recordChannelSample({
+      channelKey,
+      executionId: executionId(i),
+      at: i + 1,
+      success: false,
+    });
+  }
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 0 });
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(0),
+    at: 1000,
+    success: true,
+  });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
 });
 it('caps both dimensions and rejects raw channel metadata', () => {
   const channelKey = 'c'.repeat(64);

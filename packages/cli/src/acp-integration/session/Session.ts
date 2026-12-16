@@ -5,6 +5,7 @@
  */
 
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
+import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -9203,12 +9204,8 @@ export class Session implements SessionContext {
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
-            onChannelSample: (sample) => {
-              void this.sendUpdate({
-                sessionUpdate: 'session_info_update',
-                _meta: { modelChannel: sample },
-              }).catch(() => undefined);
-            },
+            onChannelSample: (sample) =>
+              this.#publishModelChannelSample(sample),
             ...round.options,
           },
         },
@@ -11396,6 +11393,13 @@ export class Session implements SessionContext {
     return this.config.getLlmClient()!.getChat();
   }
 
+  #publishModelChannelSample(sample: ChannelSample): void {
+    void this.sendUpdate({
+      sessionUpdate: 'session_info_update',
+      _meta: { modelChannel: sample },
+    }).catch(() => undefined);
+  }
+
   async #runWithFullTurnModel<T>(
     modelOverride: string | undefined,
     fn: () => Promise<T>,
@@ -11705,6 +11709,12 @@ export class Session implements SessionContext {
           // model-availability ledger like the LlmClient/Turn path. The
           // background-notification executor opts out (isSessionTurn: false).
           isSessionTurn: options.isSessionTurn ?? true,
+          ...((options.isSessionTurn ?? true)
+            ? {
+                onChannelSample: (sample: ChannelSample) =>
+                  this.#publishModelChannelSample(sample),
+              }
+            : {}),
           retractToolCallsOnRetry: true,
           ...(ledgerTurnKey !== promptId ? { ledgerTurnKey } : {}),
           ...(historyPromptId !== undefined

@@ -1,6 +1,11 @@
 import { Clock3, Star } from 'lucide-react';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useEffect, useReducer, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
+import {
+  channelAliasFor,
+  subscribeChannelAliases,
+  validChannelKey,
+} from '../utils/model-channel';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { Button } from './ui/button';
 import styles from './ChatEditor.module.css';
@@ -114,7 +119,15 @@ export function ModelShortcuts({
   onSelect: (id: string) => void;
 }) {
   const { t } = useI18n();
+  const [, refresh] = useReducer((n) => n + 1, 0);
+  useEffect(() => subscribeChannelAliases(refresh), []);
   if (!items.length) return null;
+  const channelTag = (channelKey: string | undefined) => {
+    const key = validChannelKey(channelKey);
+    if (!key) return '';
+    const alias = channelAliasFor(key);
+    return alias ? `${alias} #${key.slice(0, 8)}` : `#${key.slice(0, 8)}`;
+  };
   return (
     <div
       className="flex min-w-0 gap-1 px-2 py-1"
@@ -125,14 +138,15 @@ export function ModelShortcuts({
       {items.map((item) => {
         const pinned = item.section === 'model.favorites';
         const active = item.id === activeId;
-        const name = item.accessibleName ?? item.label;
+        const tag = channelTag(item.channelKey);
+        const name = `${item.accessibleName ?? item.label}${tag ? ` ${tag}` : ''}`;
         return (
           <Button
             key={item.id}
             type="button"
             variant={active ? 'secondary' : 'ghost'}
             size="sm"
-            className="min-w-0 shrink max-w-[25%]"
+            className="min-w-0 shrink max-w-[25%] overflow-hidden"
             aria-label={name}
             aria-pressed={active}
             disabled={disabled}
@@ -145,7 +159,15 @@ export function ModelShortcuts({
             ) : (
               <Clock3 aria-hidden="true" />
             )}
-            <span className="truncate">{item.label}</span>
+            <span className="min-w-0 truncate">{item.label}</span>
+            {tag && (
+              <bdi
+                className="min-w-0 max-w-[45%] shrink truncate font-mono text-[10px] text-muted-foreground"
+                data-model-channel-tag=""
+              >
+                {tag}
+              </bdi>
+            )}
           </Button>
         );
       })}

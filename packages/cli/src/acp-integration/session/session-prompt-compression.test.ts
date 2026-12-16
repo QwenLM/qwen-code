@@ -122,6 +122,7 @@ describe('Session', () => {
           undefined,
           {
             isSessionTurn: true,
+            onChannelSample: expect.any(Function),
             retractToolCallsOnRetry: true,
             promptId: 'test-session-id########1',
           },
@@ -238,6 +239,7 @@ describe('Session', () => {
           undefined,
           {
             isSessionTurn: true,
+            onChannelSample: expect.any(Function),
             retractToolCallsOnRetry: true,
             promptId: 'test-session-id########1',
           },
@@ -585,6 +587,7 @@ describe('Session', () => {
           undefined,
           {
             isSessionTurn: true,
+            onChannelSample: expect.any(Function),
             retractToolCallsOnRetry: true,
             promptId: 'test-session-id########1',
           },

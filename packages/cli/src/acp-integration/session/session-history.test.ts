@@ -451,7 +451,12 @@ describe('Session', () => {
           expect.any(Object),
           expect.any(String),
           undefined,
-          { isSessionTurn: true, retractToolCallsOnRetry: true, promptId },
+          {
+            isSessionTurn: true,
+            onChannelSample: expect.any(Function),
+            retractToolCallsOnRetry: true,
+            promptId,
+          },
         );
         expect(
           mockChatRecordingService.recordUserMessage,
@@ -691,6 +696,7 @@ describe('Session', () => {
         .calls[0][4];
       expect(sendOptions).toEqual({
         isSessionTurn: true,
+        onChannelSample: expect.any(Function),
         retractToolCallsOnRetry: true,
       });
     });
@@ -735,6 +741,7 @@ describe('Session', () => {
         .calls[0][4];
       expect(sendOptions).toEqual({
         isSessionTurn: true,
+        onChannelSample: expect.any(Function),
         retractToolCallsOnRetry: true,
       });
     });
@@ -773,6 +780,7 @@ describe('Session', () => {
         .calls[0][4];
       expect(sendOptions).toEqual({
         isSessionTurn: true,
+        onChannelSample: expect.any(Function),
         retractToolCallsOnRetry: true,
         promptId: 'test-session-id########7',
       });
