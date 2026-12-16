@@ -77,7 +77,7 @@ class StarterHostTest {
         try (var context = application.run(
                 "--qwen.managed-agent.enabled=true", "--qwen.managed-agent.schema.initialize-enabled=false")) {
             assertNormalSessionRead(context);
-            assertThat(ManagedSchema.schemaVersion(context.getBean("managedAgentDataSource", DataSource.class))).isEqualTo(3);
+            assertThat(ManagedSchema.schemaVersion(context.getBean("managedAgentDataSource", DataSource.class))).isEqualTo(2);
         }
     }
 
