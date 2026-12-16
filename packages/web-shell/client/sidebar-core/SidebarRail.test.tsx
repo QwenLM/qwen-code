@@ -189,6 +189,51 @@ describe('SidebarRail', () => {
     ).toBe(false);
   });
 
+  it('reserves one 38px strip slot per rendered health strip', () => {
+    stubRailHeight(430);
+    // 6 entries fit with one strip (available 270 == total 270) but overflow
+    // with two (available 232 < total 270, showing 5 entries).
+    mount({
+      entries: makeEntries(6),
+      healthStripCount: 1,
+      healthStrips: <button data-testid="health-strip" />,
+      hasBaseMoreContent: true,
+    });
+    expect(host!.querySelector('[data-testid="health-strip"]')).not.toBeNull();
+    expect(
+      host!.querySelectorAll(
+        `.${styles.railPrimary} .${styles.primaryNav} button`,
+      ).length,
+    ).toBe(6);
+    expect(
+      host!
+        .querySelector('[data-web-shell-rail-more-trigger]')!
+        .hasAttribute('data-has-overflow'),
+    ).toBe(false);
+
+    act(() => root!.unmount());
+    host!.remove();
+    mount({
+      entries: makeEntries(6),
+      healthStripCount: 2,
+      overloadInRail: false,
+      diskInRail: false,
+      healthStrips: <button data-testid="health-strip" />,
+      hasBaseMoreContent: true,
+    });
+    expect(host!.querySelector('[data-testid="health-strip"]')).not.toBeNull();
+    expect(
+      host!.querySelectorAll(
+        `.${styles.railPrimary} .${styles.primaryNav} button`,
+      ).length,
+    ).toBe(5);
+    expect(
+      host!
+        .querySelector('[data-web-shell-rail-more-trigger]')!
+        .hasAttribute('data-has-overflow'),
+    ).toBe(true);
+  });
+
   it('shows a navigation hint on mouse pointerover but not in the mobile drawer', () => {
     mount();
     const button = host!

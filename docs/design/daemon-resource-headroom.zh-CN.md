@@ -50,7 +50,7 @@
    - 可选 `warnEnterRatio` / `critEnterRatio`（仅 `'cgroup'` / `'host'` 提供）。
 2. **`DaemonDiskHeadroomSummary`**（`packages/sdk-typescript/src/daemon/disk-space-types.ts`）：
    - 作为 `diskSpace.headroom?: DaemonDiskHeadroomSummary` 附着在磁盘快照上。
-   - 最紧字节挂载点按严重级别优先（`critical > warning > ok`）、同级别按距 `warnEnterBytes` 告警门槛的倍数（`freeBytes / warnEnterBytes`）最小排序，避免小型空闲 `tmpfs` 遮蔽已逼近红线的根盘。
+   - 最紧字节挂载点按字节自身严重级别优先（`critical > warning > ok`，不受仅 inode 告警影响）、同级别按距 `warnEnterBytes` 告警门槛的倍数（`freeBytes / warnEnterBytes`）最小排序，避免小型空闲 `tmpfs` 或仅 inode 告警遮蔽已逼近红线的字节余量。
    - `compactDiskSpaceForHealth` 保持 `diskSpace.mounts` 只留非 `ok` 挂载点，同时只要存在已采样挂载点，便从完整列表推导并保留 `diskSpace.headroom`。
 3. **`GET /daemon/status?detail=health`**：
    - 在 `runtime` 下新增 `hostMemory?: DaemonHostMemorySnapshot`，与 `loadAdmission`、`diskSpace` 并列。

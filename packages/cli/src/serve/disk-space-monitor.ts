@@ -104,12 +104,26 @@ function diskLevelRank(level: DiskSpaceLevel): number {
   return 0;
 }
 
+function mountByteSeverityRank(
+  mount: DiskSpaceMountSnapshot,
+  byteLevel?: DiskSpaceLevel,
+): number {
+  if (byteLevel !== undefined) return diskLevelRank(byteLevel);
+  if (mount.reason === 'bytes') return diskLevelRank(mount.level);
+  if (mount.reason === 'both') {
+    return mount.freeBytes < mount.critExitBytes ? 2 : 1;
+  }
+  return 0;
+}
+
 function isTighterByteMount(
   candidate: DiskSpaceMountSnapshot,
   current: DiskSpaceMountSnapshot,
+  byteLevels?: ReadonlyMap<string, DiskSpaceLevel>,
 ): boolean {
   const rankDiff =
-    diskLevelRank(candidate.level) - diskLevelRank(current.level);
+    mountByteSeverityRank(candidate, byteLevels?.get(candidate.deviceKey)) -
+    mountByteSeverityRank(current, byteLevels?.get(current.deviceKey));
   if (rankDiff !== 0) return rankDiff > 0;
   const candidateMargin =
     candidate.warnEnterBytes > 0
@@ -127,12 +141,13 @@ function isTighterByteMount(
 
 export function summarizeDiskHeadroom(
   mounts: readonly DiskSpaceMountSnapshot[],
+  byteLevels?: ReadonlyMap<string, DiskSpaceLevel>,
 ): DiskHeadroomSummary | undefined {
   if (mounts.length === 0) return undefined;
   let worstBytesMount = mounts[0]!;
   let worstInodeMount: DiskSpaceMountSnapshot | undefined;
   for (const mount of mounts) {
-    if (isTighterByteMount(mount, worstBytesMount)) {
+    if (isTighterByteMount(mount, worstBytesMount, byteLevels)) {
       worstBytesMount = mount;
     }
     if (mount.freeInodeRatio !== null && mount.freeInodes !== null) {
@@ -676,7 +691,11 @@ export function createDiskSpaceMonitor(
       aggregateLevel = highestLevel(aggregateLevel, mount.level);
     }
 
-    const headroom = summarizeDiskHeadroom(mounts);
+    const byteLevels = new Map<string, DiskSpaceLevel>();
+    for (const [key, state] of deviceStates) {
+      byteLevels.set(key, state.bytes);
+    }
+    const headroom = summarizeDiskHeadroom(mounts, byteLevels);
     latest = {
       enabled: true,
       level: aggregateLevel,

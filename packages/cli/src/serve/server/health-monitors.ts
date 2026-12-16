@@ -5,6 +5,10 @@
  */
 
 import {
+  resolveDaemonMemoryBudget,
+  type DaemonMemoryBudget,
+} from '@qwen-code/acp-bridge/daemonMemoryBudget';
+import {
   createLoadAdmissionMonitor,
   DISABLED_LOAD_ADMISSION_SNAPSHOT,
   type LoadAdmissionMonitor,
@@ -48,6 +52,7 @@ export function createServeHealthMonitors(
   deps: ServeHealthMonitorDeps,
   appLocals: Record<string, unknown>,
   boundWorkspace: string,
+  daemonMemoryBudget?: DaemonMemoryBudget,
 ): ServeHealthMonitors {
   const loadAdmission =
     shouldCreateDefaultMonitors && loadAdmissionEnabled
@@ -70,15 +75,18 @@ export function createServeHealthMonitors(
     shouldCreateDefaultMonitors && !deps.getHostMemorySnapshot
       ? (
           deps.createHostMemoryMonitor ??
-          (() =>
-            createHostMemoryMonitor({
+          (() => {
+            const budget = daemonMemoryBudget ?? resolveDaemonMemoryBudget();
+            return createHostMemoryMonitor({
               getDaemonTreeRssBytes: () =>
                 readDaemonTreeRssBytes(() =>
                   (
                     appLocals as { workspaceRegistry?: WorkspaceRegistry }
                   ).workspaceRegistry?.listAll(),
                 ),
-            }))
+              getBudgetTotalBytes: () => budget.availableMemoryMb * 1024 * 1024,
+            });
+          })
         )()
       : undefined;
 

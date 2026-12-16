@@ -612,6 +612,9 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
         ...loadAdmission,
         overloaded: false,
         reason: null,
+        // Rounded monitor wire values (see load-admission.ts) with realistic widths.
+        loadRatio: 0.288,
+        eventLoopLagP99Ms: 123.5,
       }),
       getHostMemorySnapshot: () => hostMemory,
       getDiskSpaceSnapshot: () => ({

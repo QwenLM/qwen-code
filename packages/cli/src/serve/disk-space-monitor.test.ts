@@ -13,6 +13,7 @@ import {
   computeInodeThresholds,
   createDiskSpaceMonitor,
   DISABLED_DISK_SPACE_SNAPSHOT,
+  summarizeDiskHeadroom,
   type DiskSpaceStatFsReading,
 } from './disk-space-monitor.js';
 
@@ -1062,6 +1063,61 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
       minFreeInodeRatio: 0.5,
       minFreeInodes: 500_000,
     });
+    monitor.dispose();
+  });
+
+  it('keeps an inode-only critical mount from masking a byte-tight mount in headroom', async () => {
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/inode-only', role: 'qwen_home' },
+        { path: '/bytes-tight', role: 'workspace' },
+      ],
+      stat: async (p) => ({ dev: p === '/inode-only' ? 31 : 32 }),
+      statfs: async (p) =>
+        p === '/inode-only'
+          ? statFsBytes(500 * GIB, 1000 * GIB, { free: 500, total: 100_000 })
+          : statFsBytes(4 * GIB, 100 * GIB, { free: 90_000, total: 100_000 }),
+    });
+    const snap = await monitor.refresh();
+    // Aggregate stays critical from the inode-only mount, while the byte
+    // headroom must come from the byte-tight mount.
+    expect(snap.level).toBe('critical');
+    expect(snap.headroom).toEqual({
+      minFreeBytes: 4 * GIB,
+      minFreeTotalBytes: 100 * GIB,
+      minFreeRatio: 0.04,
+      minFreeInodeRatio: 0.005,
+      minFreeInodes: 500,
+    });
+    // Serialized fallback (no per-device byte level map) must agree.
+    expect(summarizeDiskHeadroom(snap.mounts)).toEqual(snap.headroom);
+    monitor.dispose();
+  });
+
+  it('keeps an inode-only warning mount from masking the tightest byte mount when bytes are healthy', async () => {
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/inode-warning', role: 'qwen_home' },
+        { path: '/bytes-ok', role: 'workspace' },
+      ],
+      stat: async (p) => ({ dev: p === '/inode-warning' ? 41 : 42 }),
+      statfs: async (p) =>
+        p === '/inode-warning'
+          ? statFsBytes(400 * GIB, 500 * GIB, { free: 400, total: 10_000 })
+          : statFsBytes(18 * GIB, 80 * GIB, { free: 900, total: 1_000 }),
+    });
+    const snap = await monitor.refresh();
+    expect(snap.level).toBe('warning');
+    expect(snap.headroom).toEqual({
+      minFreeBytes: 18 * GIB,
+      minFreeTotalBytes: 80 * GIB,
+      minFreeRatio: 0.225,
+      minFreeInodeRatio: 0.04,
+      minFreeInodes: 400,
+    });
+    expect(summarizeDiskHeadroom(snap.mounts)).toEqual(snap.headroom);
     monitor.dispose();
   });
 });

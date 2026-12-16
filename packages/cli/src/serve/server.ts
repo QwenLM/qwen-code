@@ -1493,6 +1493,7 @@ export function createServeApp(
     deps,
     app.locals,
     boundWorkspace,
+    opts.daemonMemoryBudget,
   );
   const totalSessionAdmission =
     !deps.bridge && !injectedWorkspaceRegistry

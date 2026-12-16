@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type { DaemonDiskSpaceMountSnapshot } from '../../daemon/index.js';
 import {
   buildDaemonResourceHeadroom,
   formatCompactBytes,
@@ -165,6 +166,120 @@ describe('daemon-resource-headroom', () => {
     expect(result.memory?.level).toBe('normal');
     expect(result.memory?.scope).toBe('daemon_tree');
     expect(hasActiveHostMemoryAlert(snap)).toBe(false);
+  });
+
+  it('derives disk headroom from older-daemon mounts without letting inode alerts mask byte-tight mounts', () => {
+    const mount = (
+      overrides: Partial<DaemonDiskSpaceMountSnapshot> &
+        Pick<
+          DaemonDiskSpaceMountSnapshot,
+          | 'deviceKey'
+          | 'level'
+          | 'reason'
+          | 'freeBytes'
+          | 'totalBytes'
+          | 'freeRatio'
+          | 'freeInodes'
+          | 'totalInodes'
+          | 'freeInodeRatio'
+          | 'warnEnterBytes'
+        >,
+    ): DaemonDiskSpaceMountSnapshot => ({
+      probePath: `/${overrides.deviceKey}`,
+      paths: [`/${overrides.deviceKey}`],
+      roles: ['workspace'],
+      warnExitBytes: overrides.warnEnterBytes * 1.2,
+      critEnterBytes: overrides.warnEnterBytes / 5,
+      critExitBytes: overrides.warnEnterBytes * 0.3,
+      warnEnterInodes: null,
+      warnExitInodes: null,
+      critEnterInodes: null,
+      critExitInodes: null,
+      ...overrides,
+    });
+    const inodeTight = mount({
+      deviceKey: 'dev:1',
+      level: 'critical',
+      reason: 'inodes',
+      freeBytes: 500 * GiB,
+      totalBytes: 1000 * GiB,
+      freeRatio: 0.5,
+      freeInodes: 500,
+      totalInodes: 100_000,
+      freeInodeRatio: 0.005,
+      warnEnterBytes: 5 * GiB,
+    });
+    const bytesTight = mount({
+      deviceKey: 'dev:2',
+      level: 'warning',
+      reason: 'bytes',
+      freeBytes: 4 * GiB,
+      totalBytes: 100 * GiB,
+      freeRatio: 0.04,
+      freeInodes: 90_000,
+      totalInodes: 100_000,
+      freeInodeRatio: 0.9,
+      warnEnterBytes: 5 * GiB,
+    });
+    const result = buildDaemonResourceHeadroom({
+      diskSpace: {
+        enabled: true,
+        level: 'critical',
+        sampledAtMs: 5_000,
+        mounts: [inodeTight, bytesTight],
+      },
+    });
+    expect(result.disk?.level).toBe('critical');
+    expect(result.disk?.minFreeBytes).toBe(4 * GiB);
+    expect(result.disk?.minFreeTotalBytes).toBe(100 * GiB);
+    expect(result.disk?.minFreeInodeRatio).toBe(0.005);
+    expect(result.disk?.displayValue).toBe('4.0G');
+  });
+
+  it('ranks older-daemon byte mounts by headroom margin before raw free bytes', () => {
+    const mount = (
+      deviceKey: string,
+      freeBytes: number,
+      totalBytes: number,
+      warnEnterBytes: number,
+    ): DaemonDiskSpaceMountSnapshot => ({
+      deviceKey,
+      probePath: `/${deviceKey}`,
+      paths: [`/${deviceKey}`],
+      roles: ['workspace'],
+      level: 'ok',
+      reason: null,
+      freeBytes,
+      totalBytes,
+      freeRatio: freeBytes / totalBytes,
+      freeInodes: 50_000,
+      totalInodes: 100_000,
+      freeInodeRatio: 0.5,
+      warnEnterBytes,
+      warnExitBytes: warnEnterBytes * 1.2,
+      critEnterBytes: warnEnterBytes / 5,
+      critExitBytes: warnEnterBytes * 0.3,
+      warnEnterInodes: null,
+      warnExitInodes: null,
+      critEnterInodes: null,
+      critExitInodes: null,
+    });
+    // Small tmpfs: 18G free (smaller raw bytes) but 6x margin above its 3G floor.
+    // Big disk: 20G free (larger raw bytes) but tighter 4x margin above its 5G floor.
+    const result = buildDaemonResourceHeadroom({
+      diskSpace: {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: 5_000,
+        mounts: [
+          mount('dev:tmp', 18 * GiB, 30 * GiB, 3 * GiB),
+          mount('dev:big', 20 * GiB, 1000 * GiB, 5 * GiB),
+        ],
+      },
+    });
+    expect(result.disk?.minFreeBytes).toBe(20 * GiB);
+    expect(result.disk?.minFreeTotalBytes).toBe(1000 * GiB);
+    expect(result.disk?.displayValue).toBe('20G');
   });
 
   it('formats compact byte sizes cleanly across magnitudes', () => {

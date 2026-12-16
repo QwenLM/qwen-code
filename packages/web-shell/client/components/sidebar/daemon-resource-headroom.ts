@@ -112,6 +112,16 @@ function diskMountSeverityRank(level: string): number {
   return 0;
 }
 
+function diskMountByteSeverityRank(
+  mount: DaemonDiskSpaceSnapshot['mounts'][number],
+): number {
+  if (mount.reason === 'bytes') return diskMountSeverityRank(mount.level);
+  if (mount.reason === 'both') {
+    return mount.freeBytes < mount.critExitBytes ? 2 : 1;
+  }
+  return 0;
+}
+
 function deriveDiskHeadroomSummary(
   diskSpace: DaemonDiskSpaceSnapshot,
 ): DaemonDiskHeadroomSummary | undefined {
@@ -121,8 +131,7 @@ function deriveDiskHeadroomSummary(
   let worstInodes: (typeof diskSpace.mounts)[number] | undefined;
   for (const mount of diskSpace.mounts) {
     const rankDiff =
-      diskMountSeverityRank(mount.level) -
-      diskMountSeverityRank(worstBytes.level);
+      diskMountByteSeverityRank(mount) - diskMountByteSeverityRank(worstBytes);
     const mountMargin =
       mount.warnEnterBytes > 0
         ? mount.freeBytes / mount.warnEnterBytes

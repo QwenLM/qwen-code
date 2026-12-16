@@ -51,6 +51,8 @@ export function resolveSidebarResourceSummary(input: {
   readonly hasStrips: boolean;
   /** True when a non-overload health strip needs the extra rail slot. */
   readonly hasRailAlert: boolean;
+  /** Exact number of strips rendered in compact rail mode (0–3). */
+  readonly railStripCount: number;
   readonly summaryText: string | undefined;
 } {
   const headroom = buildDaemonResourceHeadroom({
@@ -66,6 +68,11 @@ export function resolveSidebarResourceSummary(input: {
     !memoryAlert &&
     headroom.hasAttention;
   const hasRailAlert = diskAlert || memoryAlert || elevatedOnly;
+  const railStripCount =
+    (input.overloadPaused ? 1 : 0) +
+    (diskAlert ? 1 : 0) +
+    (memoryAlert ? 1 : 0) +
+    (elevatedOnly ? 1 : 0);
   const hasStrips =
     input.overloadPaused ||
     hasRailAlert ||
@@ -73,6 +80,7 @@ export function resolveSidebarResourceSummary(input: {
   return {
     hasStrips,
     hasRailAlert,
+    railStripCount,
     summaryText: formatResourceSummaryLine(headroom, input.language),
   };
 }
@@ -150,7 +158,6 @@ export interface SidebarHealthStripsProps {
   readonly onInspectOverload: () => void;
   readonly loadAdmission?: DaemonLoadAdmissionSnapshot;
   readonly hostMemory?: DaemonHostMemorySnapshot;
-  readonly onInspectMemory?: () => void;
   readonly diskSpace?: DaemonDiskSpaceSnapshot;
   readonly onInspectDiskSpace: () => void;
   readonly showResourceStrip?: boolean;
@@ -172,7 +179,6 @@ export function SidebarHealthStrips({
   onInspectOverload,
   loadAdmission,
   hostMemory,
-  onInspectMemory,
   diskSpace,
   onInspectDiskSpace,
   showResourceStrip = false,
@@ -244,8 +250,6 @@ export function SidebarHealthStrips({
   const elevatedTarget: 'metrics' | 'overview' =
     headroom.load && headroom.load.level !== 'normal' ? 'metrics' : 'overview';
 
-  const inspectOverview = onInspectMemory ?? onInspectDiskSpace;
-
   return (
     <>
       {showPinnedStrip && (
@@ -254,7 +258,7 @@ export function SidebarHealthStrips({
           language={language}
           variant="sidebar"
           onInspect={(target) =>
-            target === 'metrics' ? onInspectOverload() : inspectOverview()
+            target === 'metrics' ? onInspectOverload() : onInspectDiskSpace()
           }
         />
       )}
@@ -293,7 +297,7 @@ export function SidebarHealthStrips({
           data-level={hostMemory!.level}
           title={!showLabel ? memoryAriaLabel : memoryAlertDetail}
           aria-label={memoryAriaLabel}
-          onClick={inspectOverview}
+          onClick={onInspectDiskSpace}
         >
           <MemoryStickIcon size={14} strokeWidth={1.5} aria-hidden="true" />
           {showLabel && (
@@ -351,7 +355,7 @@ export function SidebarHealthStrips({
           onClick={() =>
             elevatedTarget === 'metrics'
               ? onInspectOverload()
-              : inspectOverview()
+              : onInspectDiskSpace()
           }
         >
           <GaugeIcon size={14} strokeWidth={1.5} aria-hidden="true" />

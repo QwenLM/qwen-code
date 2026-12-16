@@ -97,10 +97,11 @@ memory heuristics.
    - Optional `warnEnterRatio` / `critEnterRatio` (present for `'cgroup'` / `'host'`).
 2. **`DaemonDiskHeadroomSummary`** (`packages/sdk-typescript/src/daemon/disk-space-types.ts`):
    - Attached as `diskSpace.headroom?: DaemonDiskHeadroomSummary`.
-   - Tightest byte mount is ranked by severity first (`critical > warning > ok`),
-     then smallest headroom margin relative to its `warnEnterBytes` floor
+   - Tightest byte mount is ranked by byte-level severity first
+     (`critical > warning > ok`, independent of any inode-only alert), then
+     smallest headroom margin relative to its `warnEnterBytes` floor
      (`freeBytes / warnEnterBytes`), preventing small nearly-empty `tmpfs`
-     mounts from masking a tight root volume.
+     mounts or inode-only alerts from masking a tight byte volume.
    - `compactDiskSpaceForHealth` continues to strip healthy entries from
      `diskSpace.mounts`, while deriving and retaining `diskSpace.headroom` from
      the full mount list whenever at least one mount was sampled.
