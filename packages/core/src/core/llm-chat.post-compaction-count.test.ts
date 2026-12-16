@@ -883,6 +883,37 @@ describe('LlmChat post-compaction prompt count (#15486)', async () => {
         expect(payload.info.newTokenCount).toBe(30_000);
         expect(payload.compressedHistory).toEqual(summaryAck());
       });
+
+      it('keeps the count when the record ends with a repetitive-call continuation instead of the pending message', async () => {
+        // The record counts the pending message only when its snapshot ends
+        // with it; a repetitive-tool-call compaction appends its own turn.
+        const { target, recordChatCompression } = chatRecordingCompressions();
+        target.setHistory([userText('history'), modelText('ok')]);
+        target.setLastPromptTokenCount(150_000);
+        mockCompressOnce(compressed(150_000, 30_000));
+
+        await target.tryCompress(
+          'prompt-15486-repetitive-record',
+          true,
+          undefined,
+          {
+            pendingUserMessage: userText('next'),
+            repetitiveToolCalls: true,
+            trailingNonToolPartsAfterRepetitiveCompaction: [
+              { text: 'continue' },
+            ],
+          },
+        );
+
+        expect(recordChatCompression).toHaveBeenCalledTimes(1);
+        const payload = recordChatCompression.mock.calls[0][0];
+        expect(payload.compressedHistory).toHaveLength(3);
+        expect(payload.compressedHistory.at(-1)).toMatchObject({
+          role: 'user',
+          parts: [{ text: 'continue' }],
+        });
+        expect(payload.info.newTokenCount).toBe(30_000);
+      });
     });
   });
 
