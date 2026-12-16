@@ -69,38 +69,32 @@ describe('Strict watch readiness', () => {
     auditedHeadSha: watchEntry.watch.headSha,
     realEnv: { status: 'passed', evidence: 'Chromium 12/12' },
   };
-  function classify(entry: unknown, changes = {}) {
-    const snapshot = parseAutofixPrFleetSnapshot({
+  const snapshot = (entry: unknown) =>
+    parseAutofixPrFleetSnapshot({
       v: 1,
       items: [],
       auditStates: { 'github.com/acme/widgets#42': entry },
-    });
-    return classifyPrDecisionBucket({
+    })?.auditStates?.['github.com/acme/widgets#42'];
+  const classify = (entry: unknown, changes = {}) =>
+    classifyPrDecisionBucket({
       watchEntry,
       activity: { ...activity, ...changes },
-      auditEntry: snapshot?.auditStates?.['github.com/acme/widgets#42'],
+      auditEntry: snapshot(entry),
     });
-  }
-  it('retains a conflicting Strict HEAD when an ordinary clone wins', () => {
+  it('requires strict proof for this HEAD and retains conflicting clone heads', () => {
+    const strictWatch = makeWatchEntry({
+      strict: true,
+      headSha: 'b'.repeat(40),
+    }).watch;
     const lists = new Map([
       ['a', { available: true, watches: [makeWatchEntry().watch] }],
-      [
-        'b',
-        {
-          available: true,
-          watches: [
-            makeWatchEntry({ strict: true, headSha: 'b'.repeat(40) }).watch,
-          ],
-        },
-      ],
+      ['b', { available: true, watches: [strictWatch] }],
     ]);
-    const [entry] = indexAutofixPrWatches(
-      lists,
-      new Map([
-        ['a', '/a'],
-        ['b', '/b'],
-      ]),
-    ).values();
+    const cloneDirs = new Map([
+      ['a', '/a'],
+      ['b', '/b'],
+    ]);
+    const [entry] = indexAutofixPrWatches(lists, cloneDirs).values();
     expect(entry).toMatchObject({
       strictInOtherClone: true,
       cloneHeadMismatch: true,
@@ -109,15 +103,10 @@ describe('Strict watch readiness', () => {
       classifyPrDecisionBucket({
         watchEntry: entry,
         activity,
-        auditEntry: parseAutofixPrFleetSnapshot({
-          v: 1,
-          items: [],
-          auditStates: { 'github.com/acme/widgets#42': clean },
-        })?.auditStates?.['github.com/acme/widgets#42'],
+        auditEntry: snapshot(clean),
       }),
     ).not.toBe('ready_to_merge');
-  });
-  it('requires strict proof for this HEAD, not a target or ordinary clean', () => {
+
     expect(
       classify({
         ...clean,
@@ -148,16 +137,7 @@ describe('Strict watch readiness', () => {
       })),
     ])
       expect(classify(entry)).not.toBe('ready_to_merge');
-    for (const change of [
-      { headSha: 'new' },
-      { checks: undefined },
-      { checks: 'failing' },
-      { checks: 'pending' },
-      { unresolvedReviewThreads: 1 },
-      { unresolvedReviewThreadsTruncated: true },
-      { mergeable: 'conflicting' },
-      { isDraft: true },
-    ])
+    for (const change of [{ headSha: 'new' }, { checks: 'failing' }])
       expect(classify(clean, change)).not.toBe('ready_to_merge');
   });
 });

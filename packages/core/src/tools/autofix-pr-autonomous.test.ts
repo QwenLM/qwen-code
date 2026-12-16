@@ -100,22 +100,15 @@ describe('autofix_pr tool auto_workspace & autonomous support', () => {
   });
 
   it('forwards strict only for prepare without requesting autonomy', () => {
-    const params = {
-      command: 'prepare',
-      pr: 12,
-      repo: 'o/r',
-      strict: true,
-    } as const;
-    expect(validateAutofixPrParams(params)).toBeNull();
-    expect(autofixPrArgs(params)).toEqual([
+    const base = { command: 'prepare', pr: 12, repo: 'o/r' } as const;
+    expect(validateAutofixPrParams({ ...base, strict: true })).toBeNull();
+    expect(autofixPrArgs({ ...base, strict: true })).toEqual([
       'prepare',
       '12',
       '--repo=o/r',
       '--strict',
     ]);
-    expect(autofixPrArgs({ ...params, strict: false })).not.toContain(
-      '--strict',
-    );
+    expect(autofixPrArgs({ ...base, strict: false })).not.toContain('--strict');
     expect(
       validateAutofixPrParams({ command: 'status', pr: 12, strict: true }),
     ).toContain('strict');

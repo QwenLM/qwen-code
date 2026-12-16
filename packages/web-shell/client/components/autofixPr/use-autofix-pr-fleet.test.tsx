@@ -82,10 +82,11 @@ describe('useAutofixPrFleet', () => {
   it('keeps a saved Strict choice fail-closed without capability or session', async () => {
     window.localStorage.setItem(
       WATCH_FLEET_PREFS_STORAGE_KEY,
-      JSON.stringify({ strict: true }),
+      '{"strict":true}',
     );
     const fallback = vi.fn();
     const startWatch = vi.fn();
+    const noop = vi.fn();
     const getFleet = vi
       .fn()
       .mockResolvedValueOnce({ supported: true, snapshot: { items: [] } })
@@ -99,10 +100,10 @@ describe('useAutofixPrFleet', () => {
       startClient: {
         startWatch,
         getFleet,
-        pauseFleet: vi.fn(),
-        resumeFleet: vi.fn(),
+        pauseFleet: noop,
+        resumeFleet: noop,
       },
-      reloadWatches: vi.fn(),
+      reloadWatches: noop,
       fallbackStartInSession: fallback,
       fallbackStartInNewSession: fallback,
     });
@@ -110,22 +111,17 @@ describe('useAutofixPrFleet', () => {
     const target = {
       prNumber: 42,
       prUrl: 'https://github.com/acme/widgets/pull/42',
-      workspaceId: 'ws',
       fallbackPrompt: 'legacy',
     };
     await act(async () => {
-      expect(
-        (
-          await hook.current.startWatchNonPreemptive({
-            ...target,
-            sessionId: 's',
-          })
-        ).ok,
-      ).toBe(false);
+      const noCap = await hook.current.startWatchNonPreemptive({
+        ...target,
+        sessionId: 's',
+      });
+      expect(noCap.ok).toBe(false);
       await hook.current.reloadFleet();
-      expect((await hook.current.startWatchNonPreemptive(target)).ok).toBe(
-        false,
-      );
+      const noSession = await hook.current.startWatchNonPreemptive(target);
+      expect(noSession.ok).toBe(false);
     });
     expect(startWatch).not.toHaveBeenCalled();
     expect(fallback).not.toHaveBeenCalled();

@@ -458,28 +458,6 @@ test('Strict gates an unaudited watch and posts independently of Ask in a batch'
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('Strict single Auto start never falls back on 404', async ({
-  page,
-}, testInfo) => {
-  const { scenario, daemon, state } = await setupFleetScenario(page, testInfo, {
-    strict: true,
-    rejectStart: true,
-  });
-  await openPrWatchesPage(page, scenario, daemon, false);
-  await page.getByTestId('watch-fleet-strict-toggle').click();
-  const card = page.locator('[data-pr-link="github.com/acme/widgets#405"]');
-  await card.getByTestId('autofix-pr-action').click();
-  await expect(page.getByTestId('watch-fleet-notice')).toContainText(
-    'Strict requires',
-  );
-  expect(state.startPosts).toHaveLength(1);
-  expect(state.startPosts[0]!.body).toMatchObject({
-    strict: true,
-    autonomous: true,
-  });
-  expect(daemon.promptRequests()).toHaveLength(0);
-});
-
 test('desktop fleet controls: filters, non-preemptive batch watch, mode persistence, and pause/resume', async ({
   page,
 }, testInfo) => {

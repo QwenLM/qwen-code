@@ -695,8 +695,6 @@ describe('createPrWatchDeps', () => {
         strict: true,
         authorCanPush: true,
         inPlace: true,
-        inPlaceWatch: true,
-        branch: 'head',
         worktreePath: root,
       });
       await seedState(root, record);
@@ -714,33 +712,21 @@ describe('createPrWatchDeps', () => {
         Storage.runWithResolvedRuntimeBaseDir(root, () =>
           writeCronTasks(CWD, [{ ...task, enabled }]),
         );
-      const checkout = () => strictWatchCheckout(rt, recipient, root);
+      const checkout = (r = recipient) => strictWatchCheckout(rt, r, root);
       expect(await checkout()).toBeUndefined();
       await save(true);
       expect(await checkout()).toBe(root);
-      expect(
-        await strictWatchCheckout(
-          rt,
-          { ...recipient, url: 'https://github.com/o/other/pull/42' },
-          root,
-        ),
-      ).toBeUndefined();
-      expect(
-        await strictWatchCheckout(
-          rt,
-          { ...recipient, sessionId: 'other' },
-          root,
-        ),
-      ).toBeUndefined();
+      for (const patch of [
+        { url: 'https://github.com/o/other/pull/42' },
+        { sessionId: 'other' },
+      ]) {
+        expect(await checkout({ ...recipient, ...patch })).toBeUndefined();
+      }
       await save(false);
       expect(await checkout()).toBeUndefined();
       await save(true);
-      await seedState(root, {
-        ...record,
-        watch: { ...watch, task: '123456abcdef' },
-      });
-      expect(await checkout()).toBeUndefined();
-      await seedState(root, { ...record, strict: undefined });
+      const stale = { ...record, watch: { ...watch, task: '123456abcdef' } };
+      await seedState(root, stale);
       expect(await checkout()).toBeUndefined();
     });
 

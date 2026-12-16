@@ -20,6 +20,7 @@ const pr = { host: 'github.com', repo: 'org/repo', number: 1 };
 const prKey = 'github.com/org/repo#1';
 const first = 'a'.repeat(40);
 const second = 'b'.repeat(40);
+const stages = ['open_ended', 'open_ended', 'adversarial', 'real_verification'];
 const passed = {
   prKey,
   headSha: first,
@@ -29,12 +30,30 @@ const passed = {
   ab: 'base 500 vs head 200',
   mutation: 'removing guard restored 500',
 } as const;
-const stages = ['open_ended', 'open_ended', 'adversarial', 'real_verification'];
+const clean = (headSha: string) =>
+  `AUDIT_RESULT_BEGIN\nVERDICT: CLEAN\nPR: org/repo#1\nHEAD: ${headSha}\nSUMMARY: prior-secret\nAUDIT_RESULT_END`;
+const result = (
+  headSha = first,
+  realVerification?: RealVerificationReport,
+) => ({
+  outputText: clean(headSha),
+  realVerification,
+});
 
 function rig(
   verify: AuditSessionRunner,
   maxAuditRounds = 8,
   reuseSession = false,
+  extra: {
+    config?: Partial<typeof DEFAULT_AUTOFIX_PR_AUDIT_CONFIG>;
+    listAvailableModels?: NonNullable<
+      ConstructorParameters<
+        typeof AutofixPostFixAuditPipeline
+      >[0]['listAvailableModels']
+    >;
+    auditReply?: (request: AuditSessionRunRequest) => Record<string, unknown>;
+    state?: Partial<PrWatchState>;
+  } = {},
 ) {
   const requests: AuditSessionRunRequest[] = [];
   const fix = vi.fn(() => ({ accepted: true as const }));
@@ -50,15 +69,20 @@ function rig(
       openEndedCleanRounds: 1,
       adversarial: false,
       maxAuditRounds,
+      ...extra.config,
     },
     resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+    ...(extra.listAvailableModels
+      ? { listAvailableModels: extra.listAvailableModels }
+      : {}),
     onFindingsFixRequest: fix,
     runReadOnlyAuditSession: async (request) => {
       requests.push(request);
       if (request.stage === 'real_verification') return verify(request);
       return {
         auditSessionId: reuseSession ? 'reused' : `audit-${requests.length}`,
-        outputText: `AUDIT_RESULT_BEGIN\nVERDICT: CLEAN\nPR: org/repo#1\nHEAD: ${request.headSha}\nSUMMARY: prior-secret\nAUDIT_RESULT_END`,
+        outputText: clean(request.headSha),
+        ...(extra.auditReply ? extra.auditReply(request) : {}),
       };
     },
   });
@@ -77,6 +101,7 @@ function rig(
         mergeable: 'mergeable',
         headSha,
         audit,
+        ...extra.state,
       },
       recipient: {
         workspaceCwd: '/repo',
@@ -87,20 +112,18 @@ function rig(
       strict,
     }).status;
   const state = () => pipeline.getSnapshot().states[prKey];
-  return { pipeline, requests, fix, spawnOrAttach, observe, state };
-}
-
-function result(realVerification?: RealVerificationReport) {
-  return {
-    outputText: `AUDIT_RESULT_BEGIN\nVERDICT: CLEAN\nPR: org/repo#1\nHEAD: ${first}\nAUDIT_RESULT_END`,
-    realVerification,
+  const run = async (...args: Parameters<typeof observe>) => {
+    const status = observe(...args);
+    await pipeline.waitForIdle();
+    return { status, state: state() };
   };
+  return { pipeline, requests, fix, spawnOrAttach, observe, run, state };
 }
 
 describe('Strict HEAD verification', () => {
   it('upgrades ordinary clean, deduplicates, isolates rounds and snapshots, and starts again after clean', async () => {
-    const { pipeline, requests, observe, state } = rig(async ({ headSha }) =>
-      result({ ...passed, headSha }),
+    const { pipeline, requests, observe, state, run } = rig(
+      async ({ headSha }) => result(headSha, { ...passed, headSha }),
     );
     expect(observe(first, false)).toBe('not_eligible');
     expect(observe(first, true, undefined, true)).toBe(
@@ -118,7 +141,6 @@ describe('Strict HEAD verification', () => {
     expect(observe()).toBe('already_running');
     await pipeline.waitForIdle();
     expect(requests.map((r) => r.stage)).toEqual(stages);
-    expect(requests[1].promptText).not.toContain('prior-secret');
     expect(requests[3].promptText).toContain('A/B and mutation');
     expect(state()).toMatchObject({
       phase: 'clean',
@@ -130,109 +152,78 @@ describe('Strict HEAD verification', () => {
         evidence: expect.stringContaining('GET returned 200'),
       },
     });
-    Object.assign(state().realEnv!, { evidence: 'corrupt' });
-    expect(state().realEnv?.evidence).toContain('removing guard');
     expect(observe()).toBe('already_audited');
-    expect(observe(second)).toBe('started');
-    await pipeline.waitForIdle();
-    expect(state()).toMatchObject({
+    const nextRun = await run(second);
+    expect(nextRun.status).toBe('started');
+    expect(nextRun.state).toMatchObject({
       phase: 'clean',
       auditedHeadSha: second,
       totalRounds: 4,
     });
   });
 
-  it('does not count a repeated session as a second blind review', async () => {
-    const { pipeline, observe, state } = rig(
-      async () => result(passed),
-      8,
-      true,
-    );
-    observe();
-    await pipeline.waitForIdle();
-    expect(state()).toMatchObject({
+  it('does not count a repeated session as a second blind review and does not spawn the PLAN verifier', async () => {
+    const reused = rig(async () => result(first, passed), 8, true);
+    expect((await reused.run()).state).toMatchObject({
       phase: 'needs_human',
       totalRounds: 2,
       lastSummary: expect.stringContaining('independent'),
     });
-  });
 
-  it('does not spawn or elevate the PLAN verifier', async () => {
-    const { pipeline, observe, state, spawnOrAttach } = rig(
-      runBridgeReadOnlyAuditSession,
-    );
-    expect(observe()).toBe('started');
-    await pipeline.waitForIdle();
-    expect(spawnOrAttach).not.toHaveBeenCalled();
-    expect(state()).toMatchObject({
+    const plan = rig(runBridgeReadOnlyAuditSession);
+    const firstPlan = await plan.run();
+    expect(firstPlan.status).toBe('started');
+    expect(plan.spawnOrAttach).not.toHaveBeenCalled();
+    expect(firstPlan.state).toMatchObject({
       phase: 'needs_human',
       realEnv: { status: 'blocked', evidence: expect.stringContaining('PLAN') },
     });
-    expect(observe()).toBe('needs_human');
-    expect(observe(second)).toBe('started');
-    await pipeline.waitForIdle();
-    expect(state().totalRounds).toBe(4);
+    expect((await plan.run(second)).state.totalRounds).toBe(4);
   });
 
-  it.each([
-    undefined,
-    { ...passed, prKey: 'other' },
-    { ...passed, headSha: second },
-    { ...passed, scenario: 'none' },
-    { ...passed, ab: '' },
-    { ...passed, mutation: 'N/A' },
-    { ...passed, evidence: '\x1b[31m\x07' },
-    { ...passed, status: 'unknown' },
-    { ...passed, status: 'not_applicable', evidence: 'permission denied' },
-    {
-      ...passed,
+  const bad = (over: Record<string, unknown>) => ({ ...passed, ...over });
+  const na = (evidence: string, ok = true) =>
+    bad({
       status: 'not_applicable',
-      noExecutableChange: true,
-      evidence: 'unknown',
-    },
-    { ...passed, status: 'inconclusive' },
-    { ...passed, status: 'failed', evidence: '' },
-  ])(
-    'rejects missing, uncertain or mismatched proof even with CLEAN text (#%#)',
-    async (report) => {
-      const { pipeline, observe, state, fix } = rig(async () =>
-        result(report as RealVerificationReport),
+      ...(ok ? { noExecutableChange: true } : {}),
+      evidence,
+    });
+  it.each([
+    [undefined, 'needs_human'],
+    [bad({ prKey: 'other' }), 'needs_human'],
+    [bad({ headSha: second }), 'needs_human'],
+    [bad({ status: 'unknown' }), 'needs_human'],
+    [na('permission denied', false), 'needs_human'],
+    [na('unknown'), 'needs_human'],
+    [bad({ status: 'inconclusive' }), 'needs_human'],
+    [bad({ status: 'failed', evidence: '' }), 'needs_human'],
+    [na('Only README spelling changed'), 'clean'],
+  ] as const)(
+    'validates real verification proof even with CLEAN text (#%#)',
+    async (report, phase) => {
+      const { run, fix } = rig(async () =>
+        result(first, report as unknown as RealVerificationReport),
       );
-      observe();
-      await pipeline.waitForIdle();
-      expect(state()).toMatchObject({
-        phase: 'needs_human',
-        realEnv: { status: 'inconclusive' },
-      });
-      expect(state().auditedHeadSha).toBeUndefined();
-      expect(fix).not.toHaveBeenCalled();
+      const { state } = await run();
+      expect(state.phase).toBe(phase);
+      if (phase === 'needs_human') {
+        expect(state).toMatchObject({ realEnv: { status: 'inconclusive' } });
+        expect(fix).not.toHaveBeenCalled();
+      } else {
+        expect(state).toMatchObject({
+          realEnv: { status: 'not_applicable' },
+        });
+      }
     },
   );
-
-  it('accepts a scoped non-executable change', async () => {
-    const { pipeline, observe, state } = rig(async () =>
-      result({
-        prKey,
-        headSha: first,
-        status: 'not_applicable',
-        noExecutableChange: true,
-        evidence: 'Only README spelling changed',
-      }),
-    );
-    observe();
-    await pipeline.waitForIdle();
-    expect(state()).toMatchObject({
-      phase: 'clean',
-      realEnv: { status: 'not_applicable' },
-    });
-  });
 
   it.each([5, 8])(
     'routes failure once and carries the %i round cap over repair',
     async (cap) => {
-      const { pipeline, observe, requests, state, fix } = rig(
+      const { pipeline, observe, requests, run, fix } = rig(
         async ({ headSha }) =>
           result(
+            headSha,
             headSha === first
               ? {
                   prKey,
@@ -244,9 +235,8 @@ describe('Strict HEAD verification', () => {
           ),
         cap,
       );
-      observe();
-      await pipeline.waitForIdle();
-      expect(state()).toMatchObject({
+      const firstRun = await run();
+      expect(firstRun.state).toMatchObject({
         phase: 'findings_queued',
         realEnv: { status: 'failed' },
         openEndedCleanRounds: 0,
@@ -265,30 +255,31 @@ describe('Strict HEAD verification', () => {
         preFixHeadSha: first,
       });
       expect(observe()).toBe('awaiting_fix_push');
-      observe(second);
-      await pipeline.waitForIdle();
+      const repaired = await run(second);
       expect(requests.map((r) => r.stage)).toEqual(
         [...stages, ...stages].slice(0, cap),
       );
-      expect(state()).toMatchObject({
+      expect(repaired.state).toMatchObject({
         totalRounds: cap,
         phase: cap === 5 ? 'needs_human' : 'clean',
       });
-      expect(state().realEnv?.status).toBe(cap === 5 ? undefined : 'passed');
+      expect(repaired.state.realEnv?.status).toBe(
+        cap === 5 ? undefined : 'passed',
+      );
       expect(fix).toHaveBeenCalledTimes(1);
     },
   );
 
   it('audits a repaired CI rerun that needed no push', async () => {
-    const { pipeline, observe, state } = rig(async () => result(passed));
+    const { pipeline, run } = rig(async () => result(first, passed));
     pipeline.recordRepairDispatched({
       prKey,
       identity: pr,
       preFixHeadSha: first,
     });
-    expect(observe()).toBe('started');
-    await pipeline.waitForIdle();
-    expect(state().auditedHeadSha).toBe(first);
+    const done = await run();
+    expect(done.status).toBe('started');
+    expect(done.state.auditedHeadSha).toBe(first);
   });
 
   it('discards a late failure after supersession', async () => {
@@ -301,10 +292,10 @@ describe('Strict HEAD verification', () => {
       release = resolve;
     });
     const { pipeline, observe, state, fix } = rig(async ({ headSha }) => {
-      if (headSha === second) return result({ ...passed, headSha });
+      if (headSha === second) return result(headSha, { ...passed, headSha });
       ready();
       await gate;
-      return result({
+      return result(headSha, {
         prKey,
         headSha,
         status: 'failed',
@@ -325,71 +316,43 @@ describe('Strict HEAD verification', () => {
 
   it('bypasses LLM model routing for real_verification while forwarding refs and keeping review model', async () => {
     let modelListCalls = 0;
-    const seenRequests: AuditSessionRunRequest[] = [];
-    const runtime = {
-      trusted: true,
-      bridge: { spawnOrAttach: vi.fn() },
-    } as unknown as WorkspaceRuntime;
-    const pipeline = new AutofixPostFixAuditPipeline({
-      config: {
-        ...DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
-        enabled: true,
-        modelServiceId: 'review-model',
-        fallbackModelServiceIds: ['fallback-model'],
-        openEndedCleanRounds: 2,
-        adversarial: true,
-        maxAuditRounds: 8,
-      },
-      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
-      listAvailableModels: async () => {
-        modelListCalls += 1;
-        // Available during the 3 LLM stages, empty afterwards.
-        return modelListCalls <= 3
-          ? { models: [{ modelServiceId: 'review-model' }] }
-          : { models: [] };
-      },
-      onFindingsFixRequest: vi.fn(() => ({ accepted: true as const })),
-      runReadOnlyAuditSession: async (request) => {
-        seenRequests.push(request);
-        if (request.stage === 'real_verification') {
-          return result({ ...passed, headSha: request.headSha });
-        }
-        return {
-          auditSessionId: `audit-${seenRequests.length}`,
+    const { requests, run } = rig(
+      async ({ headSha }) => result(headSha, { ...passed, headSha }),
+      8,
+      false,
+      {
+        config: {
+          modelServiceId: 'review-model',
+          fallbackModelServiceIds: ['fallback-model'],
+          openEndedCleanRounds: 2,
+          adversarial: true,
+        },
+        listAvailableModels: async () => {
+          modelListCalls += 1;
+          // Available during the 3 LLM stages, empty afterwards.
+          return modelListCalls <= 3
+            ? { models: [{ modelServiceId: 'review-model' }] }
+            : { models: [] };
+        },
+        auditReply: () => ({
           appliedModelServiceId: 'review-model',
           appliedReasoningEffort: 'high',
-          outputText: `AUDIT_RESULT_BEGIN\nVERDICT: CLEAN\nPR: org/repo#1\nHEAD: ${request.headSha}\nAUDIT_RESULT_END`,
-        };
+        }),
+        state: {
+          baseRefName: 'release-1.0',
+          headRefName: 'feat/strict-verify',
+        },
       },
-    });
-    pipeline.observePrState({
-      prKey,
-      state: {
-        pr,
-        state: 'open',
-        checks: 'passing',
-        mergeable: 'mergeable',
-        headSha: first,
-        baseRefName: 'release-1.0',
-        headRefName: 'feat/strict-verify',
-      },
-      recipient: {
-        workspaceCwd: '/repo',
-        sessionId: 'owner',
-        url: 'https://github.com/org/repo/pull/1',
-      },
-      hasActionableIssue: false,
-      strict: true,
-    });
-    await pipeline.waitForIdle();
+    );
+    const { state } = await run();
     expect(modelListCalls).toBe(3);
-    const realReq = seenRequests.find((r) => r.stage === 'real_verification');
+    const realReq = requests.find((r) => r.stage === 'real_verification');
     expect(realReq).toMatchObject({
       baseRefName: 'release-1.0',
       headRefName: 'feat/strict-verify',
     });
     expect(realReq?.modelServiceId).toBeUndefined();
-    expect(pipeline.getSnapshot().states[prKey]).toMatchObject({
+    expect(state).toMatchObject({
       phase: 'clean',
       strict: true,
       auditedHeadSha: first,

@@ -443,8 +443,8 @@ describe('runPrWatchDrainTick', () => {
         pending: [
           {
             type: 'state_change',
-            key: 'pr-state:owner/repo#42:state_change:merged-mention',
-            summary: 'Base merged upstream',
+            key: 'state-change:k',
+            summary: 'Merged base',
             detectedAt: T0,
           },
         ],
