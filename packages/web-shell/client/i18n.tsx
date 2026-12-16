@@ -26,6 +26,7 @@ import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-li
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
@@ -38,7 +39,7 @@ import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
-import { TRIAGE_MESSAGES_EN } from './components/triage/triage-messages.js';
+import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -1720,6 +1721,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Hide details for row ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Row details',
   'markdownTable.cellDialogTitle': 'Current field value',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `Current field value · ${v.column}` : 'Current field value',
   'markdownTable.copyCell': 'Copy',
   'markdownTable.close': 'Close',
   'markdownTable.actions': 'Actions',
@@ -3016,13 +3019,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'} (disabled)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'}, ${v?.untrusted ?? 0} not loaded (folder not trusted). Enable security.folderTrust.enabled and trust the folder, or run qwen interactively to review.`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'}, ${v?.broken ?? 0} broken. Open Hooks management to disable or fix them.`,
   'sidebar.overview.openFacet': (v) =>
     `Manage ${v?.facet ?? ''} for ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': 'Loading hooks…',
-  'workspaceHooks.empty': 'No hooks configured for this workspace.',
-  'workspaceHooks.enabled': 'Enabled',
-  'workspaceHooks.disabled': 'Disabled',
   'sidebar.forceRemoveWorkspace': 'Force remove',
   'sidebar.removeWorkspaceTitle': 'Remove workspace',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -3588,6 +3588,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'Model IDs',
   'auth.step.advanced': 'Advanced Config',
+  'auth.format': 'API format',
+  'auth.optionalAdvanced': 'Advanced Config (optional)',
+  'auth.reviewConfig': 'Review configuration',
   'auth.protocol.openai': 'OpenAI-compatible',
   'auth.protocol.openaiDesc': 'Standard OpenAI API format (most common)',
   'auth.protocol.anthropic': 'Anthropic-compatible',
@@ -3597,7 +3600,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key cannot be empty.',
-  'auth.baseUrlInvalid': 'Base URL must start with http:// or https://.',
+  'auth.baseUrlInvalid': 'Enter a valid HTTP or HTTPS URL without credentials.',
   'auth.baseUrlPrompt': 'Enter the API endpoint for this protocol.',
   'auth.baseUrlRequired': 'Base URL cannot be empty.',
   'auth.documentation': 'Documentation',
@@ -3665,6 +3668,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
   'recap.title': 'Last turn recap',
+  'recap.lastTurn': 'Latest turn started',
   'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
@@ -5142,10 +5146,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'thinking.inputTokens': (v) => `Input tokens: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Output tokens: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Current',
-  'sessionsOverview.empty': 'No sessions yet',
+  'sessionsOverview.empty':
+    'Send a message to start a session and track its status here.',
+  'changeOverview.emptyUncommitted':
+    'After editing a workspace file, refresh to see uncommitted changes.',
   'sessionsOverview.loadFailed': 'Failed to load sessions',
   'sessionsOverview.loading': 'Loading sessions…',
-  'sessionsOverview.noData': 'No data',
+  'sessionsOverview.noData': 'No matching sessions',
   'sessionsOverview.openInSplit': 'Open in split',
   'sessionsOverview.openInSplitHint':
     'Show the selected sessions side by side in this window',
@@ -5885,6 +5892,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.disabledHint':
     'Local Control is off. Turn it on in Settings to pair a phone on the same network.',
   'localControl.openSettings': 'Open Settings',
+  'localControl.guide': 'HTTPS and home screen setup',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
   'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
@@ -5892,6 +5900,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
+  'welcome.explore': 'Explore project',
+  'welcome.explorePrompt':
+    'Explain what this project does and point out its main files. Do not change any files.',
+  'welcome.run': 'How to run',
+  'welcome.runPrompt':
+    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
@@ -5917,6 +5931,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...WORKSPACE_HOOKS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
   ...SPREADSHEET_MESSAGES_EN,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
@@ -5929,7 +5944,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
-  ...TRIAGE_MESSAGES_EN,
+  ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
 
 /**

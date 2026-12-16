@@ -439,7 +439,10 @@ export function registerWorkspaceQualifiedStatusRoutes(
 
 export function registerWorkspaceDiagnosticStatusRoutes(
   app: Application,
-  deps: RegisterWorkspaceStatusRoutesDeps,
+  deps: RegisterWorkspaceStatusRoutesDeps & {
+    workspaceRegistry: WorkspaceRegistry;
+    hooksWriteAvailable?: boolean;
+  },
 ): void {
   const { boundWorkspace, workspace, mutate, sendBridgeError } = deps;
   const buildWorkspaceCtx = createBuildWorkspaceCtx(boundWorkspace);
@@ -486,13 +489,21 @@ export function registerWorkspaceDiagnosticStatusRoutes(
   app.get('/workspace/hooks', async (req, res) => {
     try {
       const ctx = buildWorkspaceCtx('GET /workspace/hooks');
-      res.status(200).json(
-        await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
+      const environment =
+        deps.workspaceRegistry.primary.env.mode === 'runtime-overlay'
+          ? (deps.workspaceRegistry.primary.env.effectiveEnv ?? {})
+          : deps.workspaceRegistry.primary.env.effectiveEnv;
+      const status = await runInCapturedGeneration(
+        deps.captureGenerationAssertion,
+        () =>
           workspace.getWorkspaceHooksStatus(ctx, {
             includeHealth: req.query['includeHealth'] === 'true',
+            ...(environment !== undefined ? { environment } : {}),
           }),
-        ),
       );
+      res
+        .status(200)
+        .json({ ...status, writable: deps.hooksWriteAvailable !== false });
     } catch (err) {
       sendBridgeError(res, err, { route: 'GET /workspace/hooks' });
     }
@@ -556,6 +567,7 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
   app: Application,
   deps: Pick<RegisterWorkspaceStatusRoutesDeps, 'sendBridgeError'> & {
     workspaceRegistry: WorkspaceRegistry;
+    hooksWriteAvailable?: boolean;
   },
 ): void {
   const { workspaceRegistry, sendBridgeError } = deps;
@@ -589,13 +601,23 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
               runtime.workspaceService.getWorkspacePreflightStatus(ctx),
             );
             break;
-          case 'getWorkspaceHooksStatus':
-            result = await runInRuntimeGeneration(runtime, () =>
+          case 'getWorkspaceHooksStatus': {
+            const environment =
+              runtime.env.mode === 'runtime-overlay'
+                ? (runtime.env.effectiveEnv ?? {})
+                : runtime.env.effectiveEnv;
+            const hooksStatus = await runInRuntimeGeneration(runtime, () =>
               runtime.workspaceService.getWorkspaceHooksStatus(ctx, {
                 includeHealth: req.query['includeHealth'] === 'true',
+                ...(environment !== undefined ? { environment } : {}),
               }),
             );
+            result = {
+              ...hooksStatus,
+              writable: deps.hooksWriteAvailable !== false,
+            };
             break;
+          }
           default:
             throw new Error(
               `Unsupported workspace status method: ${methodName}`,

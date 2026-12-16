@@ -12,6 +12,17 @@ import request from 'supertest';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { createServeApp } from './server.js';
 import {
+  HOOK_PUBLIC_PROJECTION,
+  type ServeSessionHooksStatus,
+  type ServeWorkspaceHooksStatus,
+} from '@qwen-code/acp-bridge/status';
+import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
+import {
+  enrichWorkspaceHooksStatus,
+  sanitizeChildHooksStatus,
+} from './workspace-hooks-status.js';
+import { loadSettings } from '../config/settings.js';
+import {
   SessionNotFoundError,
   type AcpSessionBridge,
 } from './acp-session-bridge.js';
@@ -211,6 +222,334 @@ describe('Daemon hooks routes includeHealth opt-in forwarding', () => {
       expect(primarySessionHooks).toHaveBeenLastCalledWith('sess-1', {
         includeHealth: true,
       });
+    } finally {
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Daemon session hooks privacy projection', () => {
+  it('returns the projected workspace status with healthy literal fields and projected errors', async () => {
+    const secret = 'expanded-workspace-error-secret';
+    const scratch = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'hooks-workspace-projection-'),
+    );
+    const primaryCwd = canonicalizeWorkspace(scratch);
+    await fsp.mkdir(primaryCwd, { recursive: true });
+    const hookKey = computeHookKey('PreToolUse', 'Bash', {
+      type: 'command',
+      command: 'echo hi',
+    });
+    await fsp.mkdir(path.join(primaryCwd, '.qwen'), { recursive: true });
+    await fsp.writeFile(
+      path.join(primaryCwd, '.qwen', 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [{ type: 'command', command: 'echo hi' }],
+            },
+          ],
+        },
+      }),
+    );
+    vi.stubEnv('QWEN_HOME', path.join(primaryCwd, '.qwen'));
+    const settings = loadSettings(primaryCwd);
+    const hooks: ServeWorkspaceHooksStatus = {
+      v: 1,
+      workspaceCwd: primaryCwd,
+      initialized: true,
+      disabled: false,
+      hooks: [
+        {
+          kind: 'hook',
+          eventName: 'PreToolUse',
+          source: 'project',
+          publicProjection: HOOK_PUBLIC_PROJECTION,
+          matcher: 'Bash',
+          enabled: true,
+          hookKey,
+          config: { type: 'command', command: 'echo hi' },
+        },
+      ],
+      events: {
+        PreToolUse: {
+          description: 'Before tool execution',
+          matcherKind: 'toolName',
+        },
+      },
+      errors: [
+        {
+          kind: 'hooks',
+          status: 'error',
+          error: `spawn /expanded/${secret} ENOENT`,
+          hint: `diagnostic: ${secret}`,
+        },
+      ],
+    };
+    const workspaceHooks = vi.fn(
+      async (_ctx, options: { includeHealth?: boolean } = {}) => {
+        expect(options).toEqual({ includeHealth: true });
+        return enrichWorkspaceHooksStatus(
+          sanitizeChildHooksStatus(hooks),
+          settings,
+        );
+      },
+    );
+    const primaryRuntime: WorkspaceRuntime = {
+      workspaceId: hashDaemonWorkspace(primaryCwd),
+      workspaceCwd: primaryCwd,
+      sessionRuntimeBaseDir: path.join(primaryCwd, '.runtime'),
+      primary: true,
+      trusted: true,
+      env: { mode: 'parent-process', overlayKeys: [] },
+      bridge: {
+        permissionPolicy: 'first-responder',
+        knownClientIds: () => new Set<string>(['client-1']),
+        publishWorkspaceEvent: vi.fn(),
+        invokeWorkspaceCommand: vi.fn(async () => ({})),
+        getWorkspaceHooksStatus: workspaceHooks,
+        getSessionHooksStatus: vi.fn(),
+        getSessionSummary: (id: string) => {
+          if (id === 's-1') return { id, cwd: primaryCwd };
+          throw new SessionNotFoundError(id);
+        },
+        hasSession: (id: string) => id === 's-1',
+        listSessions: () => [{ id: 's-1', cwd: primaryCwd }],
+        getSession: (id: string) =>
+          id === 's-1' ? { id, cwd: primaryCwd } : undefined,
+      } as unknown as AcpSessionBridge,
+      workspaceService: {
+        getWorkspaceHooksStatus: workspaceHooks,
+      } as unknown as DaemonWorkspaceService,
+      routeFileSystemFactory: createWorkspaceFileSystemFactory({
+        boundWorkspaces: [primaryCwd],
+        trusted: true,
+        emit: () => {},
+      }),
+      clientMcpSenderRegistry: new ClientMcpSenderRegistry(),
+      generationGuard: createWorkspaceGenerationGuard(),
+    };
+    const app = createServeApp(
+      { ...baseOpts, workspace: primaryCwd },
+      undefined,
+      { workspaceRegistry: createWorkspaceRegistry([primaryRuntime]) },
+    );
+
+    try {
+      const res = await request(app)
+        .get('/workspace/hooks?includeHealth=true')
+        .set('Host', HOST);
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain(secret);
+      expect(res.body).toEqual({
+        ...hooks,
+        errors: [
+          {
+            kind: 'hooks',
+            status: 'error',
+            error: 'Hook execution status unavailable.',
+          },
+        ],
+        hooks: [
+          {
+            kind: 'hook',
+            eventName: 'PreToolUse',
+            config: { type: 'command', command: 'echo hi' },
+            source: 'project',
+            matcher: 'Bash',
+            enabled: true,
+            hookKey,
+            health: { status: 'ok' },
+          },
+        ],
+        allHooksDisabled: false,
+        disabledHookKeys: undefined,
+        brokenCount: 0,
+        writable: false,
+      });
+      expect(workspaceHooks).toHaveBeenCalledTimes(1);
+      expect(workspaceHooks).toHaveBeenCalledWith(expect.anything(), {
+        includeHealth: true,
+      });
+
+      hooks.errors = {
+        kind: 'hooks',
+        status: 'error',
+        error: secret,
+        hint: secret,
+      } as unknown as ServeWorkspaceHooksStatus['errors'];
+      const malformed = await request(app)
+        .get('/workspace/hooks?includeHealth=true')
+        .set('Host', HOST);
+      expect(malformed.status).toBe(200);
+      expect(JSON.stringify(malformed.body)).not.toContain(secret);
+      expect(malformed.body.errors).toBeUndefined();
+      expect(malformed.body.hooks).toEqual(res.body.hooks);
+      expect(workspaceHooks).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('strips the internal projection and legacy secrets from session hooks', async () => {
+    const secret = 'legacy-session-secret';
+    const scratch = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'hooks-session-secret-'),
+    );
+    const primaryCwd = canonicalizeWorkspace(scratch);
+    await fsp.mkdir(primaryCwd, { recursive: true });
+    const payload: ServeSessionHooksStatus = {
+      v: 1,
+      sessionId: 's-1',
+      workspaceCwd: primaryCwd,
+      disabled: false,
+      errors: [
+        {
+          kind: 'session_hooks',
+          status: 'error',
+          error: `spawn /expanded/${secret} ENOENT`,
+          errorKind: secret,
+          hint: `diagnostic: ${secret}`,
+        },
+      ] as unknown as ServeSessionHooksStatus['errors'],
+      hooks: [
+        {
+          kind: 'hook',
+          eventName: 'Notification',
+          source: 'session',
+          enabled: true,
+          publicProjection: HOOK_PUBLIC_PROJECTION,
+          config: {
+            type: 'command',
+            command: 'echo safe',
+            name: 'literal-session',
+          },
+        },
+        {
+          kind: 'hook',
+          eventName: 'Notification',
+          source: 'session',
+          enabled: true,
+          matcher: secret,
+          hookKey: `v1:Notification:${secret}:aaaaaaaaaaaaaaaa`,
+          disabledReason: secret,
+          hookId: secret,
+          config: {
+            type: 'command',
+            command: `/resolved/${secret}/hook`,
+            commandText: `/resolved/${secret}/hook ${secret}`,
+            env: { TOKEN: secret },
+            name: secret,
+            timeout: { nested: secret },
+          },
+          health: {
+            status: 'broken',
+            code: 'missing_executable',
+            message: secret,
+          },
+          muteMessage: `spawn ${secret} ENOENT`,
+        },
+      ] as unknown as ServeSessionHooksStatus['hooks'],
+    };
+    const sessionHooks = vi.fn(async () => payload);
+    const bridge = {
+      permissionPolicy: 'first-responder',
+      knownClientIds: () => new Set<string>(['client-1']),
+      publishWorkspaceEvent: vi.fn(),
+      invokeWorkspaceCommand: vi.fn(async () => ({})),
+      getSessionHooksStatus: sessionHooks,
+      getSessionSummary: (id: string) => {
+        if (id === 's-1') return { id, cwd: primaryCwd };
+        throw new SessionNotFoundError(id);
+      },
+      hasSession: (id: string) => id === 's-1',
+      listSessions: () => [{ id: 's-1', cwd: primaryCwd }],
+      getSession: (id: string) =>
+        id === 's-1' ? { id, cwd: primaryCwd } : undefined,
+    } as unknown as AcpSessionBridge;
+    const primaryRuntime: WorkspaceRuntime = {
+      workspaceId: hashDaemonWorkspace(primaryCwd),
+      workspaceCwd: primaryCwd,
+      sessionRuntimeBaseDir: path.join(primaryCwd, '.runtime'),
+      primary: true,
+      trusted: true,
+      env: { mode: 'parent-process', overlayKeys: [] },
+      bridge,
+      workspaceService: {} as DaemonWorkspaceService,
+      routeFileSystemFactory: createWorkspaceFileSystemFactory({
+        boundWorkspaces: [primaryCwd],
+        trusted: true,
+        emit: () => {},
+      }),
+      clientMcpSenderRegistry: new ClientMcpSenderRegistry(),
+      generationGuard: createWorkspaceGenerationGuard(),
+    };
+    const app = createServeApp(
+      { ...baseOpts, workspace: primaryCwd },
+      undefined,
+      { workspaceRegistry: createWorkspaceRegistry([primaryRuntime]) },
+    );
+
+    try {
+      const res = await request(app)
+        .get('/session/s-1/hooks')
+        .set('Host', HOST);
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain(secret);
+      expect(res.body).toEqual({
+        ...payload,
+        errors: [
+          {
+            kind: 'session_hooks',
+            status: 'error',
+            error: 'Hook execution status unavailable.',
+          },
+        ],
+        hooks: [
+          {
+            kind: 'hook',
+            eventName: 'Notification',
+            source: 'session',
+            enabled: true,
+            config: {
+              type: 'command',
+              command: 'echo safe',
+              name: 'literal-session',
+            },
+          },
+          {
+            kind: 'hook',
+            eventName: 'Notification',
+            source: 'session',
+            enabled: true,
+            hookKey: undefined,
+            matcher: undefined,
+            config: { type: 'command', command: '' },
+            health: { status: 'broken', code: 'missing_executable' },
+            muteMessage: undefined,
+          },
+        ],
+      });
+      payload.errors = {
+        kind: 'session_hooks',
+        status: 'error',
+        error: secret,
+        hint: secret,
+      } as unknown as ServeSessionHooksStatus['errors'];
+      const malformed = await request(app)
+        .get('/session/s-1/hooks')
+        .set('Host', HOST);
+      expect(malformed.status).toBe(200);
+      expect(JSON.stringify(malformed.body)).not.toContain(secret);
+      expect(malformed.body.errors).toBeUndefined();
+      expect(malformed.body.hooks).toEqual(res.body.hooks);
+      expect(sessionHooks).toHaveBeenCalledWith('s-1', {
+        includeHealth: false,
+      });
+      expect(sessionHooks).toHaveBeenCalledTimes(2);
     } finally {
       await fsp.rm(scratch, { recursive: true, force: true });
     }
