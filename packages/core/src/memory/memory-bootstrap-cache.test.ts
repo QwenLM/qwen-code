@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -251,6 +252,107 @@ describe('memory-bootstrap-cache', () => {
       'Secret workspace A instructions',
     );
   });
+
+  it('shares repository context across linked worktrees while isolating repos, trust, and edits', async () => {
+    const { root, qwenHome } = createWorkspaceFixture();
+    fs.writeFileSync(path.join(qwenHome, 'QWEN.md'), 'Global shared\n', 'utf8');
+    const repoA = path.join(root, 'repo-a-real');
+    const repoB = path.join(root, 'repo-b-real');
+    const initRepo = (dir: string, instructions: string): void => {
+      fs.mkdirSync(path.join(dir, '.qwen', 'rules'), { recursive: true });
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+      execFileSync('git', ['config', 'user.email', 't@e.com'], { cwd: dir });
+      execFileSync('git', ['config', 'user.name', 't'], { cwd: dir });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir });
+      fs.writeFileSync(path.join(dir, 'QWEN.md'), instructions, 'utf8');
+      fs.writeFileSync(
+        path.join(dir, '.qwen', 'rules', 'conditional.md'),
+        '---\npaths: ["src/**/*.ts"]\n---\nConditional rule body\n',
+        'utf8',
+      );
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'init', '--no-verify'], {
+        cwd: dir,
+      });
+    };
+    fs.mkdirSync(repoA);
+    fs.mkdirSync(repoB);
+    initRepo(repoA, 'REPO_A_INSTRUCTIONS\n');
+    initRepo(repoB, 'REPO_B_INSTRUCTIONS\n');
+    const wt1 = path.join(root, 'wt-1');
+    const wt2 = path.join(root, 'wt-2');
+    execFileSync('git', ['worktree', 'add', '--detach', wt1, 'HEAD'], {
+      cwd: repoA,
+    });
+    execFileSync('git', ['worktree', 'add', '--detach', wt2, 'HEAD'], {
+      cwd: repoA,
+    });
+    await ageTreeBackAndSettle(root);
+
+    const load = (dir: string, trusted = true) =>
+      loadServerHierarchicalMemory(
+        dir,
+        [],
+        new FileDiscoveryService(dir),
+        [],
+        trusted,
+        'tree',
+      );
+
+    const mainResult = await load(repoA);
+    expect(mainResult.memoryContent).toContain('REPO_A_INSTRUCTIONS');
+    expect(mainResult.projectRoot).toBe(repoA);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
+
+    const hitsBeforeWorktrees = getMemoryBootstrapCacheStats().hierarchicalHits;
+    const wt1Result = await load(wt1);
+    const wt2Result = await load(wt2);
+    expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(
+      hitsBeforeWorktrees + 2,
+    );
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
+    expect(wt1Result.memoryContent).toContain('REPO_A_INSTRUCTIONS');
+    expect(wt1Result.projectRoot).toBe(wt1);
+    expect(wt2Result.projectRoot).toBe(wt2);
+    expect(wt1Result.conditionalRules[0]?.filePath.startsWith(wt1)).toBe(true);
+    expect(wt2Result.conditionalRules[0]?.filePath.startsWith(wt2)).toBe(true);
+
+    const repoBResult = await load(repoB);
+    expect(repoBResult.memoryContent).toContain('REPO_B_INSTRUCTIONS');
+    expect(repoBResult.memoryContent).not.toContain('REPO_A_INSTRUCTIONS');
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(2);
+
+    const untrusted = await load(wt1, false);
+    expect(untrusted.memoryContent).not.toContain('REPO_A_INSTRUCTIONS');
+    expect(untrusted.memoryContent).toContain('Global shared');
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(3);
+
+    // Editing a linked worktree's context file invalidates the shared snapshot
+    // and reloads the edited content.
+    fs.writeFileSync(
+      path.join(wt1, 'QWEN.md'),
+      'REPO_A_INSTRUCTIONS_EDITED\n',
+      'utf8',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const hitsBeforeEdit = getMemoryBootstrapCacheStats().hierarchicalHits;
+    const editedResult = await load(wt1);
+    expect(editedResult.memoryContent).toContain('REPO_A_INSTRUCTIONS_EDITED');
+    expect(editedResult.memoryContent).not.toContain('REPO_A_INSTRUCTIONS\n');
+    expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(
+      hitsBeforeEdit,
+    );
+
+    // Adding a rules file in another worktree also invalidates the shared
+    // entry through the rules directory signature.
+    fs.writeFileSync(
+      path.join(wt1, '.qwen', 'rules', 'added.md'),
+      'ADDED_RULE_BODY\n',
+      'utf8',
+    );
+    const addedRuleResult = await load(wt1);
+    expect(addedRuleResult.memoryContent).toContain('ADDED_RULE_BODY');
+  }, 30000);
 
   it('protects against same-tick same-length racy edits (MIN_RACY_FILE_AGE_MS)', async () => {
     const { projectA } = createWorkspaceFixture();
