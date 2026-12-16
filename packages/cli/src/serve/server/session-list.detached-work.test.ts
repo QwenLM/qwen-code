@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getProjectHash } from '@qwen-code/qwen-code-core/utils/paths.js';
 import type {
   AcpSessionBridge,
@@ -138,6 +139,41 @@ describe('detached background-shell enrichment (#17819)', () => {
 
     const row = result.sessions.find((s) => s.sessionId === sessionId);
     expect(row?.detachedBackgroundWork).toBe('running');
+  });
+
+  it('keeps detached work on the truncated catalog fallback page', async () => {
+    const sessionId = sessionIdFor(1);
+    await persistSession(sessionId);
+    await writeShellSidecar(sessionId, runningSidecar());
+    detachedHarness.inspector = () => 'alive-verified';
+    const filler = {
+      sessionId: sessionIdFor(2),
+      cwd: workspaceCwd,
+      startTime: '2026-01-01T00:00:00Z',
+      mtime: Date.UTC(2026, 0, 1),
+      prompt: 'filler',
+      filePath: path.join(directory, 'filler.jsonl'),
+    };
+    const list = vi
+      .spyOn(SessionService.prototype, 'listSessions')
+      .mockResolvedValueOnce({
+        items: Array.from({ length: 50_001 }, () => filler),
+        hasMore: true,
+      });
+    try {
+      const page = await listWorkspaceSessionsForResponse(
+        { listWorkspaceSessions: () => [] } as unknown as AcpSessionBridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(page.sessions).toMatchObject([
+        { sessionId, detachedBackgroundWork: 'running' },
+      ]);
+    } finally {
+      list.mockRestore();
+    }
   });
 
   it('does not report a shell started by the live session as detached', async () => {

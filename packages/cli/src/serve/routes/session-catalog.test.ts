@@ -270,6 +270,35 @@ describe('POST /sessions/catalog', () => {
     expect(mocks.groups).not.toHaveBeenCalled();
   });
 
+  it('includes detached work in the catalog member and its ETag', async () => {
+    const { app } = setup(1);
+    const read = async (detachedBackgroundWork: 'running' | 'unknown') => {
+      list.mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 'stored-session',
+            workspaceCwd: '/workspace',
+            createdAt: '2026-01-01T00:00:00Z',
+            clientCount: 0,
+            hasActivePrompt: false,
+            detachedBackgroundWork,
+          },
+        ],
+      });
+      const res = await request(app)
+        .post('/sessions/catalog')
+        .send({ workspaces: 'all' })
+        .expect(200);
+      const member = res.body.workspaces[0];
+      expect(member.sessions[0].detachedBackgroundWork).toBe(
+        detachedBackgroundWork,
+      );
+      expect(member.etag).toEqual(expect.any(String));
+      return member.etag;
+    };
+    expect(await read('running')).not.toBe(await read('unknown'));
+  });
+
   it('qualifies stored session rows with their canonical owning workspace', async () => {
     const h = setup();
     list.mockResolvedValueOnce({
@@ -526,7 +555,10 @@ describe('POST /sessions/catalog', () => {
     [new Error('private storage path'), 'session_catalog_failed', 500],
   ])('isolates member failure %s', async (error, code, status) => {
     const h = setup();
-    list.mockRejectedValueOnce(error);
+    list.mockImplementation(async (_bridge, cwd) => {
+      if (cwd === h.runtimes[0]!.workspaceCwd) throw error;
+      return { sessions: [] };
+    });
     const res = await request(h.app)
       .post('/sessions/catalog')
       .send({ workspaces: 'all' });

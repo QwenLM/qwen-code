@@ -19,6 +19,7 @@ const dotClasses = [
 const cases: Array<{
   session: Partial<DaemonSessionSummary>;
   unread?: boolean;
+  suppressStatusDot?: boolean;
   label: string;
   dot: (typeof dotClasses)[number] | null;
 }> = [
@@ -31,6 +32,12 @@ const cases: Array<{
     session: { detachedBackgroundWork: 'unknown' },
     label: 'May still be running — status unknown',
     dot: 'sessionBackgroundUnknown',
+  },
+  {
+    session: { detachedBackgroundWork: 'unknown' },
+    suppressStatusDot: true,
+    label: 'May still be running — status unknown',
+    dot: null,
   },
   {
     session: { detachedBackgroundWork: 'unknown' },
@@ -72,7 +79,7 @@ afterEach(() => {
 describe('SessionDetailsTooltip detached work', () => {
   it.each(cases)(
     'renders $label with the expected status marker',
-    async ({ session, unread = false, label, dot }) => {
+    async ({ session, unread = false, suppressStatusDot, label, dot }) => {
       vi.useFakeTimers();
       const container = document.createElement('div');
       document.body.appendChild(container);
@@ -90,6 +97,7 @@ describe('SessionDetailsTooltip detached work', () => {
                 label="Session"
                 time=""
                 completedUnread={unread}
+                suppressStatusDot={suppressStatusDot}
               >
                 <button type="button">Session</button>
               </SessionDetailsTooltip>

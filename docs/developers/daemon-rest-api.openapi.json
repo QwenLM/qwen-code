@@ -3255,6 +3255,11 @@
           "hasRunningBackgroundTasks": {
             "type": "boolean"
           },
+          "detachedBackgroundWork": {
+            "type": "string",
+            "enum": ["running", "unknown"],
+            "description": "A running detached shell has a verified live process identity. Unknown means the check was inconclusive. Omitted when no detached work was observed or on older daemons."
+          },
           "isWaitingForPermission": {
             "type": "boolean"
           },

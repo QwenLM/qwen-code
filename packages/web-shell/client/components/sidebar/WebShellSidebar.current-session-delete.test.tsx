@@ -736,32 +736,43 @@ describe('sidebar session selection', () => {
     expect(active.deleteSession).not.toHaveBeenCalled();
   });
 
-  it('tracks background work starting and finishing in a selected idle session', async () => {
-    // The toolbar reads the selection's own copy, so the refresh contract has
-    // to carry the background flag in both directions — a monitor grades idle
-    // and would otherwise be archived with its work still running.
-    await enterSelection();
-    act(() => click(selection('First session')));
-    expect(action('Archive').disabled).toBe(false);
-    const setBackground = async (running: boolean) => {
-      active.sessions = active.sessions.map((session) =>
-        session.sessionId === 'first'
-          ? {
-              ...session,
-              hasRunningBackgroundTasks: running,
-              activeWorkState: 'idle' as const,
-            }
-          : session,
-      );
-      active.data = active.sessions;
-      renderSidebar();
-      await flushSidebar();
-    };
-    await setBackground(true);
-    expect(action('Archive').disabled).toBe(true);
-    await setBackground(false);
-    expect(action('Archive').disabled).toBe(false);
-  });
+  it.each(['live', 'detached'])(
+    'tracks %s background work changes in a selected idle session',
+    async (kind) => {
+      // The toolbar reads the selection's own copy, so the refresh contract has
+      // to carry the background flag in both directions — a monitor grades idle
+      // and would otherwise be archived with its work still running.
+      await enterSelection();
+      act(() => click(selection('First session')));
+      expect(action('Archive').disabled).toBe(false);
+      const setBackground = async (running: boolean) => {
+        active.sessions = active.sessions.map((session) =>
+          session.sessionId === 'first'
+            ? {
+                ...session,
+                ...(kind === 'live'
+                  ? { hasRunningBackgroundTasks: running }
+                  : {
+                      detachedBackgroundWork: running
+                        ? ('running' as const)
+                        : ('unknown' as const),
+                    }),
+                activeWorkState: 'idle' as const,
+              }
+            : session,
+        );
+        active.data = active.sessions;
+        renderSidebar();
+        await flushSidebar();
+      };
+      await setBackground(true);
+      expect(action('Delete').disabled).toBe(true);
+      expect(action('Archive').disabled).toBe(true);
+      await setBackground(false);
+      expect(action('Delete').disabled).toBe(false);
+      expect(action('Archive').disabled).toBe(false);
+    },
+  );
 
   it('does not restore failed selections after changing session content during archiving', async () => {
     let rejectArchive!: (reason: Error) => void;

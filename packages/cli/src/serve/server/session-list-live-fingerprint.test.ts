@@ -67,6 +67,13 @@ describe('session list live fingerprint', () => {
     );
   });
 
+  it('preserves detached work in list rows and their fingerprints', () => {
+    const running = summary('session-a', { detachedBackgroundWork: 'running' });
+    const unknown = summary('session-a', { detachedBackgroundWork: 'unknown' });
+    expect(projectListSummary(running).detachedBackgroundWork).toBe('running');
+    expect(fingerprint([running])).not.toBe(fingerprint([unknown]));
+  });
+
   it('changes fingerprint when displayName changes', () => {
     const before = summary('session-a', { displayName: 'title-one' });
     const after = summary('session-a', { displayName: 'title-two' });

@@ -76,7 +76,7 @@ Upgrade path: `.status` files written by a CLI built before this change carry no
 ### Budget and caching
 
 - Results are cached for 45 s per project temp directory and session, including "no signal" verdicts. Cache reuse requires the same live-entry cutoff.
-- Conditional list requests can use a cached ETag for up to 45 s. A detached process can exit without changing a watched catalog file.
+- Conditional list requests can use a cached `ETag` for up to 45 s. A detached process can exit without changing a watched catalog file.
 - At most 100 uncached sessions are probed per call; the rest roll over to later refreshes. Probing happens after pagination, never across the whole catalog.
 - The scan is read-only. The shell tool directs models to `.status` sidecars for terminal status and exit codes, and some list/search runtimes only allow reads. Each cold scan can open up to 256 status files and probe up to 128 processes per session. Every opened file consumes the read budget. Completed records, failed records without an identity token, and current-lifetime shells are classified before the process check. Cancelled records and failed records with a token can require a process check even when the process has already exited.
 - A long history can exhaust either budget before the scan reaches a running shell. At that point the result is the advisory `unknown`, and deletion stays available. Keeping only the process claims that still need verification in a registry-owned candidate set is follow-up work. Unrecognized or unreadable records also contribute `unknown`.
@@ -95,7 +95,7 @@ The list/UI layer can be bypassed by a direct `POST /sessions/delete` call. The 
 ## Testing
 
 - `detached-work-liveness.test.ts`: verdict matrix, caching, budget rollover, PID reuse, ESRCH degradation, malformed sidecars.
-- `session-list.test.ts`: the catalog reports old shells for reopened sessions, including when the live runtime holds other work.
+- `session-list.detached-work.test.ts`: the catalog reports old shells for reopened sessions, including when the live runtime holds other work.
 - `backgroundShellRegistry.test.ts`: identity tokens persisted with sidecars.
 - Client tests: live updates preserve old-shell evidence when a new task starts and ends. A slow refresh clears the delete guard after the old shell exits without a catalog version change.
 - Manual: daemon restart with a live detached shell (Linux) leaves the row cued and deletion blocked; after the shell exits the row clears and deletion succeeds. On Windows, a hard-killed daemon kills the whole tree; stale `running` claims settle to "no signal" via `ESRCH`. On macOS, surviving detached shells read `unknown` and dead claims settle the same way.
