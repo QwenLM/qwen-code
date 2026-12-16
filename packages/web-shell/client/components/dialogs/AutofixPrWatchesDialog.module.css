@@ -38,23 +38,27 @@
 .list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.card {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--background);
+  min-width: 0;
 }
 
-.workspace {
-  overflow-wrap: anywhere;
-  font-size: 11px;
-  color: var(--muted-foreground);
+@media (max-width: 639px) {
+  .page {
+    gap: 6px;
+  }
+
+  .description {
+    display: none;
+  }
+
+  .headerRow button {
+    min-height: 44px;
+  }
+
+  .list > input[type='search'] + div:has(> button[aria-pressed]) {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
 }
 
 .hint {

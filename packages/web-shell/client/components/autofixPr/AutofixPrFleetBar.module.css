@@ -341,6 +341,28 @@
 }
 
 @media (max-width: 639px) {
+  .fleetBar {
+    padding: 6px;
+    gap: 4px;
+  }
+
+  .topRow {
+    gap: 4px;
+  }
+
+  .filterGroup {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .selectionRow {
+    gap: 4px;
+  }
+
+  .selectionRow .touchControl {
+    padding-inline: 6px;
+  }
+
   .controlsRow {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

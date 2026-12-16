@@ -21162,12 +21162,17 @@ export function App({
   );
   const isAutofixWatchStateReadyForWorkspace = useCallback(
     (workspaceCwd?: string): boolean => {
-      if (!sharedAutofixPrWatches.loaded) return false;
+      if (
+        !sharedAutofixPrWatches.loaded ||
+        sharedAutofixPrWatches.error !== null
+      )
+        return false;
       const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
       return key !== undefined && sharedAutofixPrWatches.lists.has(key);
     },
     [
       resolveAutofixWatchListKeyForWorkspace,
+      sharedAutofixPrWatches.error,
       sharedAutofixPrWatches.lists,
       sharedAutofixPrWatches.loaded,
     ],
@@ -21414,6 +21419,9 @@ export function App({
             error: sharedAutofixPrWatches.error,
             loaded: sharedAutofixPrWatches.loaded,
             reload: sharedAutofixPrWatches.reload,
+            refresh: sharedAutofixPrWatches.refresh,
+            refreshing: sharedAutofixPrWatches.refreshing,
+            lastSyncedAt: sharedAutofixPrWatches.lastSyncedAt,
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
@@ -21437,6 +21445,9 @@ export function App({
       sharedAutofixPrWatches.lists,
       sharedAutofixPrWatches.loaded,
       sharedAutofixPrWatches.reload,
+      sharedAutofixPrWatches.refresh,
+      sharedAutofixPrWatches.refreshing,
+      sharedAutofixPrWatches.lastSyncedAt,
       startAutofixPrFromAction,
       startAutofixPrInSession,
     ],

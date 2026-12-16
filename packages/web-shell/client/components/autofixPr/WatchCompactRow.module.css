@@ -16,26 +16,17 @@
   min-width: 0;
 }
 
-.selection {
-  display: inline-flex;
-  align-items: center;
+.main .selection {
   justify-content: center;
   flex: 0 0 auto;
   min-width: 28px;
   min-height: 28px;
-  cursor: pointer;
+  padding: 0;
 }
 
 .selection input {
   width: 16px;
   height: 16px;
-  margin: 0;
-  accent-color: var(--primary);
-  cursor: pointer;
-}
-
-.selection input:disabled {
-  cursor: default;
 }
 
 .content {
@@ -64,13 +55,17 @@
 
 .prLink,
 .prLinkText {
-  min-width: 0;
-  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   font-size: 13px;
   font-weight: 600;
   line-height: 18px;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.repo {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .prLink {
@@ -217,12 +212,12 @@
   justify-content: flex-end;
 }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 639px) {
   .row {
-    padding-block: 8px;
+    padding-block: 3px;
   }
 
-  .selection {
+  .main .selection {
     min-width: 44px;
     min-height: 44px;
   }

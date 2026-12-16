@@ -117,7 +117,7 @@ function makeFleet(
 }
 
 describe('AutofixPrWatchesDialog fleet UX integration', () => {
-  it('filters PR cards by Ready to Merge / Needs Human and launches Watch all open PRs non-preemptively', async () => {
+  it('filters PR cards by Ready to Merge / Needs Human and starts the selected PRs non-preemptively', async () => {
     const lists = new Map([
       [
         '',
@@ -220,6 +220,17 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
         ?.textContent,
     ).toContain('1');
 
+    const click = (testId: string) =>
+      act(() =>
+        container!
+          .querySelector<HTMLElement>(`[data-testid="${testId}"]`)!
+          .click(),
+      );
+    expect(
+      Array.from(container.querySelectorAll('[data-pr-link]'), (row) =>
+        row.getAttribute('data-pr-link'),
+      ),
+    ).toEqual(['github.com/acme/widgets#302', 'github.com/acme/widgets#301']);
     // Filter to Ready to Merge shows only PR #301.
     act(() => {
       container!
@@ -233,6 +244,7 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     expect(readyCards[0]!.getAttribute('data-pr-link')).toBe(
       'github.com/acme/widgets#301',
     );
+    click('watch-compact-toggle');
     expect(
       readyCards[0]!.querySelector('[data-fleet-badge="ready-to-merge"]')
         ?.textContent,
@@ -251,20 +263,28 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     expect(humanCards[0]!.getAttribute('data-pr-link')).toBe(
       'github.com/acme/widgets#302',
     );
+    click('watch-compact-toggle');
     expect(
       humanCards[0]!.querySelector('[data-fleet-badge="conflict"]')
         ?.textContent,
     ).toBe('Merge conflict');
 
-    // Click Watch all open PRs dispatches both unwatched PRs (#302, #301) via startBatchWatch.
-    await act(async () => {
+    const count = container.querySelector(
+      '[data-testid="watch-fleet-selection-count"]',
+    );
+    click('watch-fleet-select-all-input');
+    expect(count?.textContent).toBe('1/1 selected');
+    click('watch-fleet-filter-all');
+    expect(count?.textContent).toBe('1/2 selected');
+    click('watch-fleet-select-all-input');
+    expect(count?.textContent).toBe('2/2 selected');
+    await act(async () =>
       container!
         .querySelector<HTMLButtonElement>(
-          '[data-testid="watch-fleet-watch-all"]',
+          '[data-testid="watch-fleet-start-selected"]',
         )!
-        .click();
-      await Promise.resolve();
-    });
+        .click(),
+    );
     expect(fleet.startBatchWatch).toHaveBeenCalledWith(
       expect.arrayContaining([
         expect.objectContaining({

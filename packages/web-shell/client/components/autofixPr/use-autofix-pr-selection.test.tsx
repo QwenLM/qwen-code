@@ -318,6 +318,122 @@ describe('useAutofixPrSelection', () => {
     expect(hook.current.retryTargets).toEqual([widgets]);
   });
 
+  it('preserves only visible selection intent through pending admission and retries only eligible failures', async () => {
+    const failed = target('widgets', 1);
+    const started = target('widgets', 2);
+    const hidden = target('widgets', 3);
+    const removed = target('widgets', 4);
+    const unchecked = target('widgets', 5);
+    const batchTargets = [failed, started, hidden, removed, unchecked];
+    const visiblePrKeys = batchTargets.map((item) => item.prKey);
+    let resolve!: (summary: AutofixPrBatchStartSummary) => void;
+    const startBatch = vi
+      .fn(async (targets: ReadonlyArray<Target>) => makeSummary(targets))
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolve = res;
+          }),
+      );
+    const opts = { visiblePrKeys, batchTargets, startBatch };
+    const hook = mountHook(opts);
+    act(() => hook.current.toggleAll());
+    let pending!: Promise<AutofixPrBatchStartSummary | null>;
+    act(() => {
+      pending = hook.current.startSelected();
+    });
+    hook.rerender({ ...opts, batchTargets: [] });
+    expect(hook.current.selectedTargets).toEqual([]);
+    expect(hook.current.isSelectable(failed)).toBe(false);
+    hook.rerender({
+      ...opts,
+      visiblePrKeys: visiblePrKeys.filter((key) => key !== hidden.prKey),
+      batchTargets: [unchecked],
+    });
+    expect(hook.current.isSelected(unchecked)).toBe(true);
+    act(() => hook.current.toggle(unchecked));
+    hook.rerender({
+      ...opts,
+      batchTargets: [failed, started, hidden, unchecked],
+    });
+    await act(async () => {
+      const failures = new Map(
+        [failed, hidden, removed, unchecked].map((item) => [
+          item.prUrl,
+          'failed',
+        ]),
+      );
+      resolve(makeSummary(batchTargets, failures));
+      await pending;
+    });
+    hook.rerender(opts);
+    expect(hook.current.retryTargets).toEqual([failed]);
+    await act(async () => {
+      await hook.current.retryFailed();
+    });
+    expect(startBatch.mock.calls).toEqual([[batchTargets], [[failed]]]);
+    expect(hook.current.retryTargets).toEqual([]);
+  });
+
+  it.each(['unchanged', 'filtered', 'cleared', 'still hidden'])(
+    'handles queued rows leaving the unwatched filter while submitting (%s)',
+    async (scenario) => {
+      const failed = target('widgets', 1);
+      const started = target('widgets', 2);
+      const batchTargets = [failed, started];
+      let resolve!: (summary: AutofixPrBatchStartSummary) => void;
+      const startBatch = vi
+        .fn(async (targets: ReadonlyArray<Target>) => makeSummary(targets))
+        .mockImplementationOnce(
+          () =>
+            new Promise((res) => {
+              resolve = res;
+            }),
+        );
+      const opts = {
+        filterKey: 'unwatched',
+        visiblePrKeys: batchTargets.map((item) => item.prKey),
+        batchTargets,
+        startBatch,
+      };
+      const hook = mountHook(opts);
+      act(() => hook.current.toggleAll());
+      let pending!: Promise<AutofixPrBatchStartSummary | null>;
+      act(() => {
+        pending = hook.current.startSelected();
+      });
+      const queued = { ...opts, visiblePrKeys: [], batchTargets: [] };
+      hook.rerender(queued);
+      expect(hook.current.selectedTargets).toEqual([]);
+      if (scenario === 'filtered') {
+        hook.rerender({ ...queued, filterKey: 'unwatched:other' });
+        hook.rerender(queued);
+      }
+      if (scenario === 'cleared') act(() => hook.current.clearSelection());
+      hook.rerender({
+        ...opts,
+        visiblePrKeys: scenario === 'still hidden' ? [] : [failed.prKey],
+        batchTargets: [failed],
+      });
+      await act(async () => {
+        resolve(makeSummary(batchTargets, new Map([[failed.prUrl, 'failed']])));
+        await pending;
+      });
+      hook.rerender(opts);
+      const expected = scenario === 'unchanged' ? [failed] : [];
+      expect(hook.current.selectedTargets).toEqual(expected);
+      expect(hook.current.retryTargets).toEqual(expected);
+      await act(async () => {
+        await hook.current.retryFailed();
+      });
+      expect(startBatch.mock.calls).toEqual(
+        scenario === 'unchanged'
+          ? [[batchTargets], [[failed]]]
+          : [[batchTargets]],
+      );
+    },
+  );
+
   it('matches failures by canonical URL not PR number across repositories', async () => {
     const widgets = target('widgets', 1);
     const other = target('other', 1);

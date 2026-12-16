@@ -88,6 +88,24 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
     }
   });
 
+  it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
+    'renders PR selection labels and counts in %s',
+    (language) => {
+      const t = getTranslator(language);
+      for (const key of ['actionsLabel', 'clear']) {
+        const label = `watchFleet.selection.${key}`;
+        expect(t(label)).not.toBe(label);
+      }
+      expect(t('watchFleet.selection.selectPr', { pr: 42 })).toContain('#42');
+      expect(
+        t('watchFleet.selection.selectedCount', { selected: 2, total: 7 }),
+      ).toContain('2/7');
+      for (const key of ['selectAll', 'startSelected', 'retryFailed']) {
+        expect(t(`watchFleet.selection.${key}`, { count: 3 })).toContain('3');
+      }
+    },
+  );
+
   it('uses CLDR Arabic and Russian plural forms for batch started notice', () => {
     const ar = getTranslator('ar');
     expect(ar('watchFleet.notice.batchStarted', { started: 1 })).toContain(

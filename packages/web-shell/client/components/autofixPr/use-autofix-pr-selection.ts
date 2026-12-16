@@ -22,6 +22,8 @@ export interface UseAutofixPrSelectionOptions<
 > {
   /** Canonical PR keys visible under the current filter/query. */
   visiblePrKeys: Iterable<string>;
+  /** Stable filter controls when queue admission itself can hide rows. */
+  filterKey?: string;
   /**
    * Eligible batch-start targets. Selection is always intersected with
    * `visiblePrKeys`, so hidden or ineligible targets cannot be selected or
@@ -123,6 +125,7 @@ export function useAutofixPrSelection<
   T extends AutofixPrSelectionTarget = AutofixPrSelectionTarget,
 >({
   visiblePrKeys,
+  filterKey,
   batchTargets,
   startBatch,
 }: UseAutofixPrSelectionOptions<T>): AutofixPrSelectionState<T> {
@@ -160,23 +163,30 @@ export function useAutofixPrSelection<
     () => new Set(),
   );
 
+  const [submission, setSubmission] = useState<{
+    keys: ReadonlySet<string>;
+    filterKey: string | undefined;
+  } | null>(null);
+  const submitting = submission !== null;
+
   useEffect(() => {
+    // Admission moves unwatched rows to queued. Preserve intent across that
+    // filter mismatch, never across a user filter change that hides the row.
+    const sameFilter =
+      filterKey !== undefined && filterKey === submission?.filterKey;
     setSelectedState((prev) => {
-      let changed = false;
-      for (const key of prev) {
-        if (!selectableKeySet.has(key)) {
-          changed = true;
-          break;
-        }
-      }
-      if (!changed) return prev;
       const next = new Set<string>();
       for (const key of prev) {
-        if (selectableKeySet.has(key)) next.add(key);
+        if (
+          selectableKeySet.has(key) ||
+          (submission?.keys.has(key) && (visibleKeys.has(key) || sameFilter))
+        ) {
+          next.add(key);
+        }
       }
-      return next;
+      return next.size === prev.size ? prev : next;
     });
-  }, [selectableKeySet]);
+  }, [filterKey, selectableKeySet, submission, visibleKeys]);
 
   const selectedKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -216,10 +226,7 @@ export function useAutofixPrSelection<
       const key = autofixPrSelectionTargetKey(target);
       if (!key || !selectableKeySet.has(key)) return;
       setSelectedState((prev) => {
-        const next = new Set<string>();
-        for (const existing of prev) {
-          if (selectableKeySet.has(existing)) next.add(existing);
-        }
+        const next = new Set(prev);
         if (next.has(key)) next.delete(key);
         else next.add(key);
         return next;
@@ -250,7 +257,6 @@ export function useAutofixPrSelection<
 
   const [lastBatch, setLastBatch] =
     useState<AutofixPrSelectionBatchState | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const aliveRef = useRef(true);
 
@@ -276,7 +282,7 @@ export function useAutofixPrSelection<
       }
       if (attemptedKeys.size === 0) return null;
       submittingRef.current = true;
-      if (aliveRef.current) setSubmitting(true);
+      if (aliveRef.current) setSubmission({ keys: attemptedKeys, filterKey });
       try {
         const summary = await startBatch(targets);
         const newFailed = collectFailedKeys(summary, attemptedKeys);
@@ -300,10 +306,10 @@ export function useAutofixPrSelection<
         return summary;
       } finally {
         submittingRef.current = false;
-        if (aliveRef.current) setSubmitting(false);
+        if (aliveRef.current) setSubmission(null);
       }
     },
-    [startBatch],
+    [filterKey, startBatch],
   );
 
   const startSelected = useCallback(async () => {

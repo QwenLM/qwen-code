@@ -227,6 +227,26 @@ describe('WatchCompactRow', () => {
     expect(details()).toBeNull();
   });
 
+  it('keeps the PR number outside the truncating repository name', async () => {
+    const repo = `owner/${'long-repository-'.repeat(5)}`;
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow({
+          watch: makeWatch({
+            repo,
+            pr: 12345,
+            url: `https://github.com/${repo}/pull/12345`,
+          }),
+        })}
+      />,
+    );
+    const link = row()!.querySelector('a')!;
+    expect(link.getAttribute('aria-label')).toBe(`${repo}#12345`);
+    expect(link.firstElementChild?.textContent).toBe(repo);
+    expect(link.lastElementChild?.textContent).toBe('#12345');
+  });
+
   it('supports controlled and default expansion', async () => {
     const onExpandedChange = vi.fn();
     await render(
@@ -274,8 +294,8 @@ describe('WatchCompactRow', () => {
     expect(row()?.dataset['selected']).toBe('false');
     expect(details()).toBeNull();
 
-    await click(checkbox);
-    expect(onCheckedChange).toHaveBeenCalledWith(true);
+    await click(checkbox!.closest('label'));
+    expect(onCheckedChange).toHaveBeenCalledExactlyOnceWith(true);
     expect(details()).toBeNull();
     expect(row()?.dataset['expanded']).toBe('false');
 

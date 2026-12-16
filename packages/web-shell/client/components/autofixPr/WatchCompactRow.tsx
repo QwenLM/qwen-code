@@ -22,6 +22,7 @@ import {
   type AutofixPrWatchAction,
 } from './AutofixPrWatchSummary';
 import { WatchFleetPrBadges } from './AutofixPrFleetBar';
+import { AutofixPrSelectionCheckbox } from './AutofixPrSelectionCheckbox';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 import styles from './WatchCompactRow.module.css';
 
@@ -426,6 +427,19 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
     }
   }
 
+  const prLabel =
+    props.kind === 'watch'
+      ? `${props.row.watch.repo}#${props.row.watch.pr}`
+      : prKey;
+  const separator = prLabel.lastIndexOf('#');
+  const prText = (
+    <>
+      <span className={styles.repo}>
+        {separator < 0 ? prLabel : prLabel.slice(0, separator)}
+      </span>
+      {separator >= 0 && <span>{prLabel.slice(separator)}</span>}
+    </>
+  );
   const selection = props.selection;
   const badges =
     props.badges ??
@@ -457,17 +471,13 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
     >
       <div className={styles.main}>
         {selection && (
-          <label className={styles.selection} title={selection.label}>
-            <input
-              type="checkbox"
-              checked={selection.checked}
-              disabled={selection.disabled}
-              aria-label={selection.label}
-              onChange={(event) =>
-                selection.onCheckedChange(event.target.checked)
-              }
-            />
-          </label>
+          <AutofixPrSelectionCheckbox
+            className={styles.selection}
+            checked={selection.checked}
+            disabled={selection.disabled}
+            ariaLabel={selection.label}
+            onToggle={() => selection.onCheckedChange(!selection.checked)}
+          />
         )}
         <div className={styles.content}>
           <div className={styles.lineOne}>
@@ -475,24 +485,15 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
               <a
                 className={styles.prLink}
                 href={prHref}
+                aria-label={prLabel}
                 target="_blank"
                 rel="noreferrer noopener"
                 title={prHref}
               >
-                {props.kind === 'watch'
-                  ? `${props.row.watch.repo}#${props.row.watch.pr}`
-                  : props.kind === 'catalog-only'
-                    ? props.item.prKey
-                    : props.group.key}
+                {prText}
               </a>
             ) : (
-              <span className={styles.prLinkText}>
-                {props.kind === 'watch'
-                  ? `${props.row.watch.repo}#${props.row.watch.pr}`
-                  : props.kind === 'catalog-only'
-                    ? props.item.prKey
-                    : props.group.key}
-              </span>
+              <span className={styles.prLinkText}>{prText}</span>
             )}
             {chip && (
               <span
