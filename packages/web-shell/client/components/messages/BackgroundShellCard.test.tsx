@@ -268,6 +268,30 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     ).toBe('Status: running. PID: 42 is our worker');
   });
 
+  it('preserves genuine output lines that only resemble envelope banners or snapshot metadata', () => {
+    expect(
+      filterBackgroundShellOutput(
+        'Background shell started with warnings: disk low\nreal output',
+        'bg_watch01',
+      ),
+    ).toBe('Background shell started with warnings: disk low\nreal output');
+    expect(
+      filterBackgroundShellOutput(
+        'Background shell started with warnings: disk low',
+        'bg_watch01',
+      ),
+    ).toBe('Background shell started with warnings: disk low');
+    expect(
+      filterBackgroundShellOutput(
+        'Background shell bg_watch01 started (pid 98765). extra\nreal',
+        'bg_watch01',
+      ),
+    ).toBe('Background shell bg_watch01 started (pid 98765). extra\nreal');
+    expect(
+      filterBackgroundShellOutput('Output snapshot counts: 4', 'bg_watch01'),
+    ).toBe('Output snapshot counts: 4');
+  });
+
   it('keeps foreign id lines in envelope-only payloads and linearizes long output-file lines', () => {
     expect(
       filterBackgroundShellOutput(

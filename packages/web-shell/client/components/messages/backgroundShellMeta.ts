@@ -18,9 +18,13 @@ const STARTED_BANNER_RE =
 const PID_LINE_RE = /^pid:\s*(\d+)\s*$/im;
 const OUTPUT_FILE_LINE_RE =
   /^(?:output file|Output snapshot[^:\n]*):\s*(.+)$/im;
+const BANNER_ENVELOPE_RE =
+  /^Background shell(?:\s+(\S+))?\s+started\b(?:\s*\(pid\s+(\d+)\))?\.$/i;
+const OUTPUT_FILE_ENVELOPE_RE =
+  /^(?:output file|Output snapshot at promote time saved to):\s*(.+)$/i;
 
 export function isBackgroundShellBannerLine(line: string): boolean {
-  return STARTED_BANNER_RE.test(line);
+  return BANNER_ENVELOPE_RE.test(line);
 }
 
 export function isBackgroundShellPidLine(line: string): boolean {
@@ -28,7 +32,7 @@ export function isBackgroundShellPidLine(line: string): boolean {
 }
 
 export function isBackgroundShellOutputFileLine(line: string): boolean {
-  return OUTPUT_FILE_LINE_RE.test(line);
+  return OUTPUT_FILE_ENVELOPE_RE.test(line);
 }
 
 export function parseBackgroundShellMeta(
