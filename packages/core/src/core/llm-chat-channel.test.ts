@@ -175,7 +175,7 @@ it('downgrades a pending success when the processed stream fails, and drops abor
   expect(emit).not.toHaveBeenCalled();
 });
 
-it('cancels when the processed stream throws AbortError without an aborted signal', async () => {
+it('records a failure when an abort-shaped error arrives without an aborted signal', async () => {
   const emit = vi.fn();
   const attempt = createChatChannelAttempt(
     configWith(() => null),
@@ -195,7 +195,7 @@ it('cancels when the processed stream throws AbortError without an aborted signa
   observation?.finish('success');
   const abortError = new Error('aborted');
   abortError.name = 'AbortError';
-  const aborted = trackProcessedStreamChannel(
+  const failed = trackProcessedStreamChannel(
     (async function* () {
       yield 'partial';
       throw abortError;
@@ -204,10 +204,20 @@ it('cancels when the processed stream throws AbortError without an aborted signa
   );
   await expect(
     (async () => {
-      for await (const value of aborted) void value;
+      for await (const value of failed) void value;
     })(),
   ).rejects.toThrow('aborted');
-  expect(emit).not.toHaveBeenCalled();
+  expect(emit).toHaveBeenCalledWith({
+    channelKey: modelChannelKey(
+      'openai',
+      'shared',
+      'https://selected.example/v1',
+      'KEY',
+    ),
+    executionId: 'abort-error-without-signal',
+    at: expect.any(Number),
+    success: false,
+  });
 });
 
 it('drops a pending success completed after abort', async () => {

@@ -101,8 +101,20 @@ describe('ModelDialog current marker', () => {
       <ModelDialog
         onSelect={vi.fn()}
         models={[
-          { id: 'studio', label: 'Studio', channelKey: first },
-          { id: 'studio', label: 'Studio', channelKey: second },
+          {
+            id: 'studio',
+            label: 'Studio',
+            authType: 'openai',
+            baseUrl: 'https://a.example/v1',
+            channelKey: first,
+          },
+          {
+            id: 'studio',
+            label: 'Studio',
+            authType: 'openai',
+            baseUrl: 'https://b.example/v1',
+            channelKey: second,
+          },
           { id: 'other', label: 'Other', channelKey: 'https://private' },
         ]}
       />,

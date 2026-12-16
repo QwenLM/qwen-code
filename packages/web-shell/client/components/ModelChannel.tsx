@@ -90,7 +90,7 @@ export function ChannelAlias({
   function save() {
     if (skipSaveRef.current) return;
     const value = (draftRef.current ?? draft ?? '').trim();
-    writeChannelAlias(validKey, value || undefined);
+    if (!writeChannelAlias(validKey, value || undefined)) return;
     skipSaveRef.current = true;
     draftRef.current = undefined;
     setDraft(undefined);

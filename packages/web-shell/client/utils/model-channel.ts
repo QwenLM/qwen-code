@@ -136,9 +136,7 @@ export function recordChannelSample(raw: Record<string, unknown> | undefined) {
         ...(timing !== undefined ? { ttftMs: timing } : {}),
       },
       ...recent,
-    ]
-      .sort((a, b) => b.receivedAt - a.receivedAt || b.at - a.at)
-      .slice(0, 20),
+    ].slice(0, 20),
   );
   if (samples.size > 128) {
     const oldest = samples.keys().next().value!;

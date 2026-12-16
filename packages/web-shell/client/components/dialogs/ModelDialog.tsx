@@ -90,6 +90,7 @@ function getModelKey(model: ModelDialogModel): string {
     model.id,
     model.baseUrl ?? '',
     model.envKey ?? '',
+    model.channelKey ?? '',
   ].join('\0');
 }
 

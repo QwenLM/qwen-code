@@ -209,6 +209,49 @@ it('ignores WebKit IME keyCode 229 confirmation keys while editing', () => {
   }
 });
 
+it('keeps the draft open when storage rejects an alias write', async () => {
+  await loadLanguage('en');
+  const key = 'f'.repeat(64);
+  localStorage.clear();
+  const setItem = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(() => {
+      throw new Error('quota');
+    });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector('input')!;
+    act(() => typeValue(input, 'Blue'));
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(host.querySelector('input')).toBe(input);
+    expect(input.value).toBe('Blue');
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+  } finally {
+    setItem.mockRestore();
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
 it('matches a local alias in the model search', () => {
   const key = 'd'.repeat(64);
   localStorage.setItem(`qwen.modelAlias.v1.${key}`, 'Blue');

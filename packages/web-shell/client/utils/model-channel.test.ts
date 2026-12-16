@@ -155,6 +155,106 @@ it('keeps a newer sample when timestamps tie at the 20-sample cap', () => {
   });
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
 });
+it('keeps a freshly received sample when the page clock moves backwards', () => {
+  vi.useFakeTimers();
+  const channelKey = '2'.repeat(64);
+  const executionId = (i: number) => i.toString(16).padStart(36, '0');
+  const now = Date.now();
+  for (let i = 0; i < 20; i++) {
+    recordChannelSample({
+      channelKey,
+      executionId: executionId(i),
+      at: now,
+      success: false,
+    });
+  }
+  vi.setSystemTime(now - 1000);
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(20),
+    at: now - 1000,
+    success: true,
+  });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
+});
+it('keeps a fresh sample when daemon timestamps are skewed ahead', () => {
+  vi.useFakeTimers();
+  const channelKey = '1'.repeat(64);
+  const executionId = (i: number) => i.toString(16).padStart(36, '0');
+  const now = Date.now();
+  for (let i = 0; i < 20; i++) {
+    recordChannelSample({
+      channelKey,
+      executionId: executionId(i),
+      at: now + 61_000,
+      success: false,
+    });
+  }
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(20),
+    at: now,
+    success: true,
+  });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
+});
+it('drops remembered attempt IDs with an LRU-evicted channel key', () => {
+  const channelKey = '3'.repeat(64);
+  const executionId = (i: number) => i.toString(16).padStart(36, '0');
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(1),
+    at: 1,
+    success: false,
+  });
+  for (let i = 0; i < 128; i++) {
+    recordChannelSample({
+      channelKey: i.toString(16).padStart(64, '0'),
+      executionId: executionId(i + 2),
+      at: i + 2,
+      success: true,
+    });
+  }
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(1),
+    at: 200,
+    success: true,
+  });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 1 });
+});
+it('keeps attempt dedupe for exactly the newest 100 IDs per key', () => {
+  const channelKey = '4'.repeat(64);
+  const executionId = (i: number) => i.toString(16).padStart(36, '0');
+  for (let i = 0; i < 100; i++) {
+    recordChannelSample({
+      channelKey,
+      executionId: executionId(i),
+      at: i + 1,
+      success: false,
+    });
+  }
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(0),
+    at: 1000,
+    success: true,
+  });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 0 });
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(100),
+    at: 1001,
+    success: false,
+  });
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(0),
+    at: 1002,
+    success: true,
+  });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
+});
 it('rejects malformed channel keys and execution IDs', () => {
   const channelKey = '7'.repeat(64);
   for (const bad of [

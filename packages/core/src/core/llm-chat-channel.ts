@@ -7,7 +7,6 @@ import {
   modelChannelKeyForRequest,
   observeModelChannel,
 } from '../telemetry/model-channel.js';
-import { isAbortError } from '../utils/errors.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
 
 export interface ChatChannelSnapshot {
@@ -119,7 +118,7 @@ export function trackProcessedStreamChannel<T>(
       yield* stream;
       attempt.confirm();
     } catch (error) {
-      if (isAbortError(error) || attempt.aborted) {
+      if (attempt.aborted) {
         attempt.cancel();
       } else {
         attempt.fail();
