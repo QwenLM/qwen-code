@@ -219,4 +219,102 @@ describe('DaemonWorkspaceProvider foreground capabilities sync', () => {
     });
     expect(workspace?.capabilities?.qwenCodeVersion).toBe('0.30.4');
   });
+
+  it('does not fetch on a visible-only visibilitychange without a prior hidden transition', async () => {
+    let capabilityFetches = 0;
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/capabilities') {
+        capabilityFetches++;
+        return Response.json({
+          qwenCodeVersion: '0.30.2',
+          features: [],
+        } satisfies DaemonCapabilities);
+      }
+      if (path === '/brand') return Response.json({});
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <DaemonWorkspaceProvider baseUrl="https://daemon.example">
+          <Probe />
+        </DaemonWorkspaceProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capabilityFetches).toBe(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(35_000);
+      setVisibility('visible');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capabilityFetches).toBe(1);
+  });
+
+  it('skips passive foreground sync while an explicit refreshCapabilities is in flight', async () => {
+    let resolveExplicit!: (response: Response) => void;
+    let capabilityFetches = 0;
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/capabilities') {
+        capabilityFetches++;
+        if (capabilityFetches === 1) {
+          return Response.json({
+            qwenCodeVersion: '0.30.2',
+            features: [],
+          } satisfies DaemonCapabilities);
+        }
+        return await new Promise<Response>((resolve) => {
+          resolveExplicit = resolve;
+        });
+      }
+      if (path === '/brand') return Response.json({});
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <DaemonWorkspaceProvider baseUrl="https://daemon.example">
+          <Probe />
+        </DaemonWorkspaceProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capabilityFetches).toBe(1);
+
+    let explicitPromise!: Promise<DaemonCapabilities>;
+    await act(async () => {
+      explicitPromise = workspace!.refreshCapabilities!();
+      await Promise.resolve();
+    });
+    expect(capabilityFetches).toBe(2);
+
+    await act(async () => {
+      setVisibility('hidden');
+      vi.advanceTimersByTime(35_000);
+      setVisibility('visible');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capabilityFetches).toBe(2);
+
+    await act(async () => {
+      resolveExplicit(
+        Response.json({
+          qwenCodeVersion: '0.30.4',
+          features: [],
+        } satisfies DaemonCapabilities),
+      );
+      await explicitPromise;
+    });
+    expect(workspace?.capabilities?.qwenCodeVersion).toBe('0.30.4');
+    expect(workspace?.status).toBe('connected');
+  });
 });

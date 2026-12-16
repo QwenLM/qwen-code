@@ -244,6 +244,7 @@ export function DaemonWorkspaceProvider({
     Promise<DaemonCapabilities> | undefined
   >(undefined);
   const capabilitiesGenerationRef = useRef(0);
+  const explicitRefreshInFlightRef = useRef(0);
   const lastCapabilitiesSyncedAtRef = useRef(0);
   const resolvedCwdRef = useRef<string | undefined>(workspaceCwd);
 
@@ -343,6 +344,12 @@ export function DaemonWorkspaceProvider({
       capabilitiesGenerationRef.current++;
     }
     const generation = ++capabilitiesGenerationRef.current;
+    explicitRefreshInFlightRef.current++;
+    const settleExplicitRefresh = () => {
+      if (explicitRefreshInFlightRef.current > 0) {
+        explicitRefreshInFlightRef.current--;
+      }
+    };
     // Superseded callers must observe the accepted successor, not the stale
     // payload they happened to receive from their own HTTP request.
     const followAcceptedSuccessor = (): Promise<DaemonCapabilities> => {
@@ -360,6 +367,7 @@ export function DaemonWorkspaceProvider({
     };
     const acceptedPromise = client.capabilities().then(
       (caps) => {
+        settleExplicitRefresh();
         if (
           capabilitiesClientRef.current !== client ||
           capabilitiesGenerationRef.current !== generation
@@ -373,6 +381,7 @@ export function DaemonWorkspaceProvider({
         return caps;
       },
       (error: unknown) => {
+        settleExplicitRefresh();
         if (
           capabilitiesClientRef.current !== client ||
           capabilitiesGenerationRef.current !== generation
@@ -638,6 +647,7 @@ export function DaemonWorkspaceProvider({
       if (
         !hiddenObserved ||
         foregroundSyncInFlight ||
+        explicitRefreshInFlightRef.current > 0 ||
         statusRef.current !== 'connected' ||
         now - lastActivity < CAPABILITIES_FOREGROUND_REFRESH_MIN_INTERVAL_MS
       ) {
@@ -658,7 +668,6 @@ export function DaemonWorkspaceProvider({
             ) {
               return;
             }
-            capabilitiesGenerationRef.current++;
             capabilitiesPromiseRef.current = Promise.resolve(caps);
             lastCapabilitiesSyncedAtRef.current = Date.now();
             setCapabilitiesSnapshot({ client, capabilities: caps });

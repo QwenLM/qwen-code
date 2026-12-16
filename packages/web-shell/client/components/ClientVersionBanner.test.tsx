@@ -111,7 +111,7 @@ describe('ClientVersionBanner', () => {
     expect(banner?.getAttribute('data-daemon-version')).toBe('0.30.3');
     expect(banner?.getAttribute('data-page-version')).toBe('0.30.2');
     expect(banner?.getAttribute('data-mismatch-reason')).toBe('runtime_drift');
-    expect(banner?.textContent).toContain('服务已更新至 v0.30.3');
+    expect(banner?.textContent).toContain('服务端版本已变为 v0.30.3');
     expect(banner?.textContent).toContain('当前页面为 v0.30.2');
 
     const reloadButton = getByRole(container, 'button', { name: '刷新页面' });
@@ -129,7 +129,7 @@ describe('ClientVersionBanner', () => {
     expect(banner).not.toBeNull();
     expect(banner?.getAttribute('data-mismatch-reason')).toBe('stale_bundle');
     expect(banner?.textContent).toContain(
-      'Service updated to v0.30.3 (page is v0.30.2).',
+      'Daemon version changed to v0.30.3 (page is v0.30.2).',
     );
     expect(getByRole(container, 'button', { name: 'Reload' })).toBeDefined();
   });

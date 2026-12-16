@@ -14,6 +14,7 @@ export interface ClientVersionMismatchInput {
   desktopShell: boolean;
   managedMode: boolean;
   sameOriginDaemon: boolean;
+  developmentMode?: boolean;
   daemonVersion: string | undefined;
   baselineDaemonVersion: string | undefined;
   clientVersion: string | undefined;
@@ -111,6 +112,7 @@ export function detectClientVersionMismatch(
     !input.standaloneShell ||
     input.desktopShell ||
     input.managedMode ||
+    input.developmentMode ||
     !input.sameOriginDaemon
   ) {
     return undefined;

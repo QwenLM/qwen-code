@@ -21,6 +21,7 @@ function baseInput(
     desktopShell: false,
     managedMode: false,
     sameOriginDaemon: true,
+    developmentMode: false,
     daemonVersion: '0.30.3',
     baselineDaemonVersion: '0.30.3',
     clientVersion: '0.30.3',
@@ -182,6 +183,22 @@ describe('detectClientVersionMismatch', () => {
     expect(
       detectClientVersionMismatch(
         baseInput({ ...mismatchArgs, sameOriginDaemon: false }),
+      ),
+    ).toBeUndefined();
+    expect(
+      detectClientVersionMismatch(
+        baseInput({ ...mismatchArgs, developmentMode: true }),
+      ),
+    ).toBeUndefined();
+    expect(
+      detectClientVersionMismatch(
+        baseInput({
+          ...mismatchArgs,
+          clientVersion: '0.30.3',
+          daemonVersion: '0.30.4',
+          baselineDaemonVersion: '0.30.4',
+          developmentMode: true,
+        }),
       ),
     ).toBeUndefined();
     expect(

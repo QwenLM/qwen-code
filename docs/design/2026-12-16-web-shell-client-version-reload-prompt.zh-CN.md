@@ -47,18 +47,19 @@
 - `StandaloneContext` 为 `true`（由 daemon 托管的独立 HTML 壳，而非引入 `@qwen-code/web-shell` 库的第三方宿主）。
 - `!isDesktopShell()`（非打包的 Tauri Desktop 外壳）。
 - `!managedMode`（非 Managed Agent 模式）。
+- `!developmentMode`（非 `vite dev` 开发模式；开发模式下两条检测轨都禁用）。
 - `isPageOriginDaemon(baseUrl)` 为 `true`（刷新当前页面确实会从刚升级的同一 daemon 重新拉取静态资源，而不是跨源站点）。
 
 ### 2. 双轨失配检测
 
 对符合条件的同源 daemon，`detectClientVersionMismatch` 基于归一化后的 `daemonVersion`（优先 `workspace.capabilities?.qwenCodeVersion`，回退 `connection.capabilities?.qwenCodeVersion`，忽略空串与 `unknown` 等占位值）执行两条检测轨：
 
-1. **运行时漂移（`runtime_drift`）**：按 daemon origin 记录当前页面首次观察到的有效 daemon 版本（`baselineDaemonVersion`）。后续 capabilities 更新返回了不同的有效版本（升级或回滚），且构建期 `clientVersion` 尚未等于 `daemonVersion` 时，判定失配（`pageVersion = clientVersion ?? baselineDaemonVersion`）。
-2. **过期生产包（`stale_bundle`）**：在非开发模式（`import.meta.env.MODE !== 'development'`）读取 `__WEB_SHELL_VERSION__`。当 `daemonVersion` 与 `clientVersion` 均为合法 SemVer 2.0.0 且 `compareSemver(daemonVersion, clientVersion) > 0` 时，首次加载即判定失配（覆盖从旧缓存恢复或升级后打开旧包的场景）。E2E/预览测试中常用的低版本夹具（如 `0.0.0-e2e`、`0.24.4`、`0.29.9`）满足 `compareSemver <= 0`，不会误报。
+1. **运行时漂移（`runtime_drift`）**：按 daemon origin 记录当前页面首次观察到的有效 daemon 版本（`baselineDaemonVersion`）。后续 capabilities 更新返回了不同的有效版本（升级或回滚），且构建期 `clientVersion` 尚未等于 `daemonVersion` 时，判定失配（`pageVersion = clientVersion ?? baselineDaemonVersion`），提示文案保持中性以同时覆盖升级与回滚。
+2. **过期生产包（`stale_bundle`）**：读取 `__WEB_SHELL_VERSION__`。当 `daemonVersion` 与 `clientVersion` 均为合法 SemVer 2.0.0 且 `compareSemver(daemonVersion, clientVersion) > 0` 时，首次加载即判定失配（覆盖从旧缓存恢复或升级后打开旧包的场景）。E2E/预览测试中常用的低版本夹具（如 `0.0.0-e2e`、`0.24.4`、`0.29.9`）满足 `compareSemver <= 0`，不会误报。
 
 ### 3. 零新增定时器的版本感知
 
-- **切回前台条件刷新**：在 `DaemonWorkspaceProvider.tsx` 中记录最近一次 `capabilities` 同步时间及页面是否进入过 `hidden`。当 `visibilitychange` 由 `hidden` 切回 `visible`、当前 `availability` 为 `available` 且距上次同步已满 `30_000 ms` 时，发起一次被动 `client.capabilities()`（已自带 `If-None-Match` / `304 Not Modified`）。通过 generation 检查保证显式 `refreshCapabilities` 优先，且被动刷新失败不会把工作区 `status` 改写为 `'error'`。
+- **切回前台条件刷新**：在 `DaemonWorkspaceProvider.tsx` 中记录最近一次 `capabilities` 同步时间及页面是否进入过 `hidden`。当 `visibilitychange` 由 `hidden` 切回 `visible`、当前 `availability` 为 `available` 且距上次同步已满 `30_000 ms` 时，发起一次被动 `client.capabilities()`（已自带 `If-None-Match` / `304 Not Modified`）。显式 `refreshCapabilities` 在途时会跳过被动请求，且通过 generation 检查丢弃被取代的被动响应，保证显式刷新优先；被动刷新失败不会把工作区 `status` 改写为 `'error'`。
 - **`UpdateControl` 空闲同步**：当 `UpdateControl` 未处于本页重启流程（`restarting === null`），且现有 60 秒 `daemonUpdateStatus()` 轮询看到 `currentVersion` 与已知版本不同时，按每个新版本触发一次可选回调 `onDaemonVersionChanged`，由 `WebShellSidebar` 接到 `workspace.refreshCapabilities()`。
 
 ### 4. 提示条 UI 与安全重载
@@ -85,11 +86,11 @@
 ## 验证计划
 
 1. 单元测试（`vitest`）：
-   - `client-version-mismatch.test.ts`：SemVer 比较（主版本与 prerelease）、占位串过滤、各项适用性门禁、Track 1 升级与回滚、Track 2 过期包与 E2E 低版本夹具不误报、以及已匹配抑制。
+   - `client-version-mismatch.test.ts`：SemVer 比较（主版本与 prerelease）、占位串过滤、各项适用性门禁（含 `developmentMode`）、Track 1 升级与回滚、Track 2 过期包与 E2E 低版本夹具不误报、以及已匹配抑制。
    - `client-version-messages.test.ts`：5 语全覆盖与 `zh-TW` 禁用简体字门禁。
    - `ClientVersionBanner.test.tsx`：中英文渲染、刷新点击、内存态 token 降级文案、按版本忽略与二次升级复现、以及断联/Desktop/跨源/非独立宿主/Managed 隐藏。
-   - `UpdateControl.test.tsx`：空闲轮询版本变化仅通知一次、主动重启期不误触发。
-   - `capabilities-foreground-refresh.test.tsx`：`hidden -> visible` 30 秒节流刷新、被动失败不污染状态、显式 `refreshCapabilities` 优先。
+   - `UpdateControl.test.tsx`：空闲轮询版本变化仅通知一次、主动重启期（即使轮询版本与渲染版本不同）不误触发、以及 `currentVersion` 追上后重置去重。
+   - `capabilities-foreground-refresh.test.tsx`：`hidden -> visible` 30 秒节流刷新、仅 visible 事件不刷新、被动失败不污染状态、显式 `refreshCapabilities` 在途跳过被动并优先。
 2. 构建、类型检查、ESLint 与 Prettier 验证。
 3. 真实环境验证：构建 `packages/web-shell` 生产包并通过 `vite preview` + 真实无头 Chromium 模拟同源 daemon 从 `0.30.2` 升级到 `0.30.3`，验证桌面端与移动端（390px）提示条渲染、移动端按钮 `>= 44px` 渲染盒与点击刷新生效。
 

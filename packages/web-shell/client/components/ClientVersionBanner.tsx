@@ -92,6 +92,7 @@ export function ClientVersionBanner({
     desktopShell,
     managedMode,
     sameOriginDaemon,
+    developmentMode: import.meta.env?.MODE === 'development',
     daemonVersion: normalizedDaemonVersion,
     baselineDaemonVersion: daemonOrigin
       ? baselineByOrigin[daemonOrigin]

@@ -75,6 +75,8 @@ Mismatch detection only activates when all of the following hold:
   library embedder importing `@qwen-code/web-shell`).
 - `!isDesktopShell()` (not inside packaged Tauri Desktop shell).
 - `!managedMode` (not connected to Managed agent mode).
+- `!developmentMode` (not running under `vite dev`; both detection tracks are
+  disabled in development mode).
 - `isPageOriginDaemon(baseUrl)` is `true` (reloading the current page actually
   fetches assets from the upgraded daemon rather than a different origin).
 
@@ -90,9 +92,9 @@ non-version placeholders such as `unknown`):
    observed for the current daemon origin (`baselineDaemonVersion`). If a later
    capabilities update reports a different valid version (upgrade or rollback)
    and the baked `clientVersion` does not already equal `daemonVersion`, report
-   a mismatch (`pageVersion = clientVersion ?? baselineDaemonVersion`).
-2. **Stale production bundle (`stale_bundle`)**: Outside development mode
-   (`import.meta.env.MODE !== 'development'`), read `__WEB_SHELL_VERSION__`. If both
+   a mismatch (`pageVersion = clientVersion ?? baselineDaemonVersion`) with
+   neutral wording that covers both upgrade and rollback.
+2. **Stale production bundle (`stale_bundle`)**: Read `__WEB_SHELL_VERSION__`. If both
    `daemonVersion` and `clientVersion` are valid SemVer 2.0.0 strings and
    `compareSemver(daemonVersion, clientVersion) > 0`, report a mismatch
    immediately on first load (catching pages restored from stale caches or
@@ -107,9 +109,10 @@ non-version placeholders such as `unknown`):
   `visibilitychange` transitions from `hidden` to `visible` while
   `availability` is `available` and at least `30_000 ms` have elapsed since the
   last sync, issue a passive `client.capabilities()` request (which already uses
-  `If-None-Match` / `304 Not Modified`). A newer explicit `refreshCapabilities`
-  wins via generation checks, and passive errors do not flip workspace `status`
-  to `'error'`.
+  `If-None-Match` / `304 Not Modified`). A passive request is skipped while an
+  explicit `refreshCapabilities` is in flight, and any superseded passive
+  response is discarded via generation checks so explicit refresh always wins;
+  passive errors do not flip workspace `status` to `'error'`.
 - **Idle `UpdateControl` sync**: When `UpdateControl` is not restarting and its
   existing 60-second `daemonUpdateStatus()` poll observes a `currentVersion`
   different from the last known version, it invokes an optional
@@ -164,9 +167,9 @@ non-version placeholders such as `unknown`):
 
 1. Unit tests (`vitest`) for:
    - `client-version-mismatch.test.ts`: SemVer ordering (core + prerelease),
-     placeholder filtering, all eligibility gates, Track 1 upgrade/rollback,
-     Track 2 stale bundle vs E2E older versions, and client-already-matches
-     suppression.
+     placeholder filtering, all eligibility gates including `developmentMode`,
+     Track 1 upgrade/rollback, Track 2 stale bundle vs E2E older versions, and
+     client-already-matches suppression.
    - `client-version-messages.test.ts`: 5-locale parity and `zh-TW`
      no-Simplified-only-glyph check.
    - `ClientVersionBanner.test.tsx`: rendering in EN and ZH-CN, Reload action,
@@ -174,10 +177,13 @@ non-version placeholders such as `unknown`):
      subsequent version bump, suppression while offline / desktop / remote /
      non-standalone / managed.
    - `UpdateControl.test.tsx`: `onDaemonVersionChanged` fires once per idle
-     version change and does not fire during active restart.
+     version change, does not fire during active restart even when polled and
+     rendered versions differ, and resets dedupe after `currentVersion` catches
+     up.
    - `capabilities-foreground-refresh.test.tsx`: throttled conditional refresh
-     on `hidden -> visible`, passive failure non-clobbering, and generation
-     precedence for explicit `refreshCapabilities`.
+     on `hidden -> visible`, visible-only event does not fetch, passive failure
+     non-clobbering, explicit `refreshCapabilities` in-flight skips passive and
+     wins over passive responses.
 2. Build, typecheck, ESLint, and Prettier across `packages/web-shell` and
    dependent packages.
 3. Real-environment verification: build production `packages/web-shell` served
