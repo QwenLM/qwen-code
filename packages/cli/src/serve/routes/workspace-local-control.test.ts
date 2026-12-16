@@ -26,17 +26,22 @@ import { registerWorkspaceLocalControlRoutes } from './workspace-local-control.j
 import {
   writeStderrLineSafe,
   writeStdoutLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../utils/stdioHelpers.js')>();
-  return {
-    ...actual,
-    writeStderrLineSafe: vi.fn(),
-    writeStdoutLineSafe: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+      >();
+    return {
+      ...actual,
+      writeStderrLineSafe: vi.fn(),
+      writeStdoutLineSafe: vi.fn(),
+    };
+  },
+);
 
 // The enable route gates posted addresses on the live candidate list and the
 // withUiData payload checks whether the granted address is still held; both

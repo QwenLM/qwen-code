@@ -34,6 +34,7 @@ import {
   isInternalCodeModeToolResult,
   projectUserTranscriptForDisplay,
 } from '@qwen-code/qwen-code-core/transcriptRecords';
+import { restoreToolResultDisplayEnvelope } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
 import type { SlashCommandRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { dayKey, hourOfDay, parseDayKey, todayKey } from '../dates.js';
 
@@ -1065,7 +1066,9 @@ None captured`;
       // Process batch sequentially to minimize memory usage
       for (const fileInfo of batch) {
         try {
-          const records = await readJsonlFile<ChatRecord>(fileInfo.path);
+          const records = (await readJsonlFile<ChatRecord>(fileInfo.path)).map(
+            (record) => restoreToolResultDisplayEnvelope(record),
+          );
           const userPromptIds = new Set<string>();
           for (const record of records) {
             if (

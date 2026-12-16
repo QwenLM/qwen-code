@@ -22,22 +22,22 @@ import {
   isPrivateProvenanceEnvKey,
   keepsEmptyHomeEnvValue,
   reportRejectedLoaderKeys,
-} from '../config/shared-env-keys.js';
+} from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
-import { getPathComparisonVariants } from '../config/path-comparison.js';
+import { getPathComparisonVariants } from '@qwen-code/settings/config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
   resolveTrustDecision,
   type TrustPrecedenceRule,
-} from '../config/trust-precedence.js';
+} from '@qwen-code/settings/config/trust-precedence.js';
 import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
 import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
-import type { Settings } from '../config/settingsSchema.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
 type ServeFastPathPolicy = Pick<
@@ -62,6 +62,7 @@ export type ServeFastPathSettings = Pick<
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
     oauth?: unknown;
+    autofixPr?: unknown;
   };
   /**
    * Report-only: keys a workspace settings file set that only
@@ -497,6 +498,9 @@ function readSettingsSummary(
     if (serveSection['oauth'] !== undefined) {
       ignoredKeys.push('serve.oauth');
     }
+    if (serveSection['autofixPr'] !== undefined) {
+      ignoredKeys.push('serve.autofixPr');
+    }
   }
   return pickFastPathSettings(parsed, includeServe, includeOperatorServe);
 }
@@ -738,12 +742,14 @@ function pickFastPathSettings(
       ? serve['sessionPrWatch']
       : undefined;
     const oauth = includeOperatorServe ? serve['oauth'] : undefined;
+    const autofixPr = includeOperatorServe ? serve['autofixPr'] : undefined;
     if (
       channels !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
       sessionPrWatch !== undefined ||
-      oauth !== undefined
+      oauth !== undefined ||
+      autofixPr !== undefined
     ) {
       out.serve = {
         ...(channels !== undefined ? { channels } : {}),
@@ -751,6 +757,7 @@ function pickFastPathSettings(
         ...(maxSessions !== undefined ? { maxSessions } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
         ...(oauth !== undefined ? { oauth } : {}),
+        ...(autofixPr !== undefined ? { autofixPr } : {}),
       };
     }
   }
@@ -814,12 +821,14 @@ function mergeFastPathSettings(
       merged.policy = { ...(merged.policy ?? {}), ...source.policy };
     }
     if (source.serve) {
-      const { tokenQr, maxSessions, sessionPrWatch, oauth } = source.serve;
+      const { tokenQr, maxSessions, sessionPrWatch, oauth, autofixPr } =
+        source.serve;
       if (
         tokenQr !== undefined ||
         maxSessions !== undefined ||
         sessionPrWatch !== undefined ||
-        oauth !== undefined
+        oauth !== undefined ||
+        autofixPr !== undefined
       ) {
         merged.serve = {
           ...(merged.serve ?? {}),
@@ -827,6 +836,7 @@ function mergeFastPathSettings(
           ...(maxSessions !== undefined ? { maxSessions } : {}),
           ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
           ...(oauth !== undefined ? { oauth } : {}),
+          ...(autofixPr !== undefined ? { autofixPr } : {}),
         };
       }
     }

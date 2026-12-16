@@ -19,7 +19,7 @@ import {
   canonicalizeWorkspace,
   createWorkspaceFileSystemFactory,
 } from './fs/index.js';
-import { SettingScope } from '../config/settings.js';
+import { SettingScope } from '@qwen-code/settings/config/settings.js';
 import type { ServeOptions } from './types.js';
 import {
   createWorkspaceGenerationGuard,
@@ -335,7 +335,11 @@ async function makeHarness(opts?: {
     sessionRuntimeBaseDir: path.join(secondaryCwd, '.runtime'),
     primary: false,
     trusted: opts?.secondaryTrusted ?? true,
-    env: { mode: 'parent-process', overlayKeys: [] },
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: { HOOK_BIN: '/secondary' },
+    },
     bridge: makeBridge(),
     workspaceService: secondaryWorkspaceService,
     routeFileSystemFactory:
@@ -834,6 +838,12 @@ describe('workspace-qualified core REST', () => {
         expect(res.body.workspaceCwd).toBe(h.secondaryCwd);
       }
 
+      expect(
+        h.secondaryWorkspaceService.getWorkspaceHooksStatus,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceCwd: h.secondaryCwd }),
+        { includeHealth: false, environment: { HOOK_BIN: '/secondary' } },
+      );
       const tools = await request(h.app)
         .get(`/workspaces/${encodeURIComponent(h.secondaryId)}/tools`)
         .set('Host', host());

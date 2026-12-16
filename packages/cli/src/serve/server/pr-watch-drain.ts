@@ -121,6 +121,39 @@ export interface PrWatchDrainDeps {
    * was persisted in the detection language by the observation.
    */
   language?: BoundPromptLanguage;
+  /**
+   * Optional daemon central PR watch driver (Slice 3). When supplied, handles
+   * merged-PR closeout and, when `isEnabled()` is true, routes actionable
+   * transitions and review deltas through the global concurrency gate.
+   */
+  autofixCentralDriver?: {
+    isEnabled(): boolean;
+    isSessionGone?(sessionId: string): boolean;
+    handlePrWatchState(observation: {
+      state: PrWatchState;
+      recipient: {
+        sessionId: string;
+        workspaceCwd: string;
+        url: string;
+        worktreePath?: string;
+      };
+      pending: readonly PrWatchPendingEntry[];
+    }): Promise<{
+      handledPendingKeys: Set<string>;
+      deferredPendingKeys?: Set<string>;
+      suppressedPendingKeys?: Set<string>;
+    }>;
+  };
+  /**
+   * Whether the operator's actual PR watch subscription included `type` on
+   * `host`. Closeout-only opt-in forces `state_change` observation without a
+   * prompt subscription, so entries it forced must not reach the legacy path.
+   */
+  isEventSubscribed?: (type: PrTransitionType, host: string) => boolean;
+  /** Optional resolver for a session's dedicated worktree path (used for post-merge closeout). */
+  resolveSessionWorktreePath?: (
+    recipient: PrWatchRecipient,
+  ) => string | undefined | Promise<string | undefined>;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -746,6 +779,7 @@ async function drainOnePr(
     }
 
     const pending = current.pending ?? [];
+    const freshPending: PrWatchPendingEntry[] = [];
     const remaining: PrWatchPendingEntry[] = [];
     let pendingChanged =
       read.state.pending !== undefined && read.state.pending.length === 0;
@@ -755,6 +789,136 @@ async function drainOnePr(
         dropped += 1;
         pendingChanged = true;
         continue;
+      }
+      freshPending.push(entry);
+    }
+
+    const handledByCentralDriver = new Set<string>();
+    const deferredByCentralDriver = new Set<string>();
+    const suppressedByCentralDriver = new Set<string>();
+    let centralDriverRan = false;
+    if (deps.autofixCentralDriver) {
+      const centralBinders = bindersOf(rows, identity).filter((b) => {
+        if (b.summary.sourceType === 'channel') return false;
+        if (
+          deps.autofixCentralDriver?.isSessionGone?.(b.summary.sessionId) ===
+          true
+        ) {
+          return false;
+        }
+        const goneAt = state.gone.get(b.summary.sessionId);
+        return (
+          goneAt === undefined || now() - goneAt >= PR_WATCH_GONE_REJOIN_MS
+        );
+      });
+      const primaryBinder =
+        centralBinders.find((b) => b.role === 'fix' || b.role === undefined) ??
+        centralBinders[0];
+      if (primaryBinder) {
+        centralDriverRan = true;
+        const chosen = toRecipient(primaryBinder);
+        let driverPending = freshPending;
+        if (
+          deps.autofixCentralDriver.isEnabled() &&
+          freshPending.some((entry) => entry.type === 'head_change')
+        ) {
+          const pushed = await deps.readPushedHeads(chosen);
+          if (pushed && pushed.size > 0) {
+            driverPending = [];
+            for (const entry of freshPending) {
+              const head = entry.headSha ?? current.headSha;
+              if (entry.type === 'head_change' && head && pushed.has(head)) {
+                log(
+                  `PR watch drain: self-pushed head suppressed for ${chosen.sessionId}`,
+                );
+                recordKey(current, entry.key);
+                handledByCentralDriver.add(entry.key);
+                continue;
+              }
+              driverPending.push(entry);
+            }
+          }
+        }
+        const needsWorktreePath =
+          current.state === 'merged' ||
+          driverPending.some(
+            (entry) =>
+              entry.type === 'state_change' &&
+              /\bmerged\b/i.test(entry.summary),
+          );
+        const worktreePath = needsWorktreePath
+          ? await deps.resolveSessionWorktreePath?.(chosen)
+          : undefined;
+        const centralOutcome =
+          await deps.autofixCentralDriver.handlePrWatchState({
+            state: current,
+            recipient: {
+              sessionId: chosen.sessionId,
+              workspaceCwd: chosen.workspaceCwd,
+              url: chosen.url,
+              ...(worktreePath ? { worktreePath } : {}),
+            },
+            pending: driverPending,
+          });
+        for (const handledKey of centralOutcome.handledPendingKeys) {
+          recordKey(current, handledKey);
+          handledByCentralDriver.add(handledKey);
+          delivered += 1;
+        }
+        for (const deferredKey of centralOutcome.deferredPendingKeys ?? []) {
+          deferredByCentralDriver.add(deferredKey);
+        }
+        for (const suppressedKey of centralOutcome.suppressedPendingKeys ??
+          []) {
+          suppressedByCentralDriver.add(suppressedKey);
+          dropped += 1;
+        }
+      }
+    }
+
+    for (const entry of freshPending) {
+      if (
+        handledByCentralDriver.has(entry.key) ||
+        suppressedByCentralDriver.has(entry.key)
+      ) {
+        pendingChanged = true;
+        continue;
+      }
+      if (deferredByCentralDriver.has(entry.key)) {
+        remaining.push(entry);
+        continue;
+      }
+      if (deps.autofixCentralDriver) {
+        if (deps.autofixCentralDriver.isEnabled()) {
+          if (!centralDriverRan || partial) {
+            // Incomplete scans or ticks where every binder is excluded by
+            // gone/rejoin windows are transient: keep the entry pending until
+            // the binder returns instead of dropping the transition.
+            remaining.push(entry);
+            continue;
+          }
+          // The central driver owns every transition while enabled; an
+          // unclassified entry must not slip into the unbounded legacy path.
+          log(
+            `PR watch drain: central driver left pending ${entry.key} unclassified; dropping`,
+          );
+          dropped += 1;
+          pendingChanged = true;
+          continue;
+        }
+        if (
+          deps.isEventSubscribed !== undefined &&
+          !deps.isEventSubscribed(entry.type, current.pr.host)
+        ) {
+          // Closeout-only opt-in forces some observation events without a
+          // prompt subscription; never deliver those through the legacy path.
+          log(
+            `PR watch drain: drop unsubscribed forced entry ${entry.key} in closeout-only mode`,
+          );
+          dropped += 1;
+          pendingChanged = true;
+          continue;
+        }
       }
       const outcome = await drainEntry(
         current,

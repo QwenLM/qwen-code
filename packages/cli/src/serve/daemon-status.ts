@@ -41,6 +41,7 @@ import {
   computeDaemonMemoryPressure,
   type DaemonMemoryPressure,
 } from './daemon-memory-pressure.js';
+import type { DaemonCleanupSnapshot } from './daemon-cleanup.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
 import type { ServeOptions } from './types.js';
@@ -66,6 +67,10 @@ import {
   buildDiskSpaceIssue,
   type DiskSpaceSnapshot,
 } from './disk-space-monitor.js';
+import {
+  applyHostMemoryToIssues,
+  type HostMemorySnapshot,
+} from './host-memory-monitor.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -144,6 +149,8 @@ export interface DaemonStatusIssue {
     | 'daemon_runtime_failed'
     | 'daemon_log_degraded'
     | 'daemon_memory_pressure'
+    | 'daemon_host_memory_high'
+    | 'daemon_host_memory_critical'
     | 'daemon_disk_low'
     | 'daemon_disk_critical'
     | 'system_overloaded'
@@ -208,12 +215,14 @@ export interface BuildDaemonStatusOptions {
   metricsSince?: number;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
   getNativeScannerHealth?: () => DaemonStatusNativeScanner;
+  getCleanupSnapshot?: () => DaemonCleanupSnapshot | undefined;
 }
 
 export interface DaemonStatusNativeScanner {
@@ -560,6 +569,7 @@ interface DaemonStatusRuntime {
    * Absent when no budget resolved.
    */
   memory?: DaemonStatusRuntimeMemory;
+  cleanup?: DaemonCleanupSnapshot;
   /**
    * Load-based fresh-session admission state. `enabled: false` when the
    * operator passed `--no-load-admission`; `overloaded` is the cached
@@ -568,6 +578,7 @@ interface DaemonStatusRuntime {
    * gated by it.
    */
   loadAdmission?: LoadAdmissionSnapshot;
+  hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
   nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
@@ -1275,6 +1286,11 @@ export async function buildDaemonStatusResponse(
     // in sync with this code, so a summary poll clears it once healthy again.
     issues.push(nativeScannerStatus.issue);
   }
+  const runtimeCleanup = input.getCleanupSnapshot?.();
+  const hostMemorySnapshot = applyHostMemoryToIssues(
+    issues,
+    input.getHostMemorySnapshot,
+  );
   const diskSpaceSnapshot = input.getDiskSpaceSnapshot?.();
   const diskSpaceIssue = buildDiskSpaceIssue(diskSpaceSnapshot);
   if (diskSpaceIssue) {
@@ -1313,6 +1329,7 @@ export async function buildDaemonStatusResponse(
       activity,
       memoryPressure: runtimeMemory?.pressure,
       loadAdmission: loadAdmissionSnapshot,
+      hostMemory: hostMemorySnapshot,
       diskSpace: diskSpaceSnapshot,
     });
   }
@@ -1533,9 +1550,11 @@ export async function buildDaemonStatusResponse(
       })(),
       activity,
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
+      ...(runtimeCleanup ? { cleanup: runtimeCleanup } : {}),
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),
+      ...(hostMemorySnapshot ? { hostMemory: hostMemorySnapshot } : {}),
       ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
       ...(nativeScannerStatus
         ? { nativeScanner: nativeScannerStatus.nativeScanner }
@@ -1577,6 +1596,17 @@ async function buildFullStatus(
     route: 'GET /daemon/status',
     workspaceCwd: input.boundWorkspace,
   };
+  const primaryEntry = input.workspaceRegistry?.primaryEntry;
+  const primaryEnv =
+    primaryEntry?.state === 'active'
+      ? primaryEntry.current?.runtime.env
+      : undefined;
+  const hooksEnvironment =
+    primaryEnv === undefined
+      ? undefined
+      : primaryEnv.mode === 'runtime-overlay'
+        ? (primaryEnv.effectiveEnv ?? {})
+        : primaryEnv.effectiveEnv;
   const [mcp, skills, tools, providers, env, preflight, hooks, extensions] =
     await Promise.all([
       collectSection('workspace.mcp', () =>
@@ -1598,7 +1628,11 @@ async function buildFullStatus(
         input.workspace.getWorkspacePreflightStatus(ctx),
       ),
       collectSection('workspace.hooks', () =>
-        input.workspace.getWorkspaceHooksStatus(ctx),
+        hooksEnvironment !== undefined
+          ? input.workspace.getWorkspaceHooksStatus(ctx, {
+              environment: hooksEnvironment,
+            })
+          : input.workspace.getWorkspaceHooksStatus(ctx),
       ),
       collectSection('workspace.extensions', () =>
         input.workspace.getWorkspaceExtensionsStatus(ctx),

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { logSafe } from './acp-http/json-rpc.js';
 
 /** Truncate + sanitize an untrusted header value for a single log line. */

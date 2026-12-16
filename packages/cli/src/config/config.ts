@@ -9,6 +9,7 @@ import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/cont
 import { isInteractiveInvocation } from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import type { SessionAutomaticMemoryPolicy } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import {
   type ModelProposedGoalsMode,
   ApprovalMode,
@@ -1312,6 +1313,8 @@ export async function loadCliConfig(
     };
     /** Engine a paired host selected; the Config persists or verifies it. */
     executionEngine?: SessionExecutionEngine;
+    /** Per-session automatic memory policy ('default' or 'off'). */
+    automaticMemory?: SessionAutomaticMemoryPolicy;
     /** Where a Managed session's tools execute; see `ConfigParameters`. */
     managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'];
     /** How the host learns an unproven worker stop; see `ConfigParameters`. */
@@ -2602,6 +2605,9 @@ export async function loadCliConfig(
       bareMode || safeMode
         ? false
         : (settings.memory?.enableManagedAutoMemory ?? true),
+    ...(hostPolicy?.automaticMemory !== undefined
+      ? { automaticMemory: hostPolicy.automaticMemory }
+      : {}),
     enableManagedAutoDream:
       bareMode || safeMode
         ? false

@@ -30,6 +30,7 @@ import {
   type SessionModelRecordPayload,
   type TurnResultRecordPayload,
 } from './chatRecordingService.js';
+import { restoreToolResultDisplayEnvelope } from '../utils/tool-result-display-envelope.js';
 import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '../utils/toolResultDisplayCompaction.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import * as storageUtils from '../utils/sessionStorageUtils.js';
@@ -1758,6 +1759,17 @@ describe('ChatRecordingService', () => {
         parentUuid: notificationId,
         systemPayload: { taskId: workerTask.taskId },
       });
+      expect(
+        Object.hasOwn(written(1).systemPayload ?? {}, 'deliveredTurn'),
+      ).toBe(false);
+
+      svc.recordBackgroundNotificationDelivery(workerTask.taskId, true);
+      await svc.flush();
+      expect(written(2)).toMatchObject({
+        type: 'system',
+        subtype: 'background_notification_delivery',
+        systemPayload: { taskId: workerTask.taskId, deliveredTurn: true },
+      });
     });
 
     it('rejects instead of acknowledging an inactive recorder', async () => {
@@ -2632,7 +2644,7 @@ describe('ChatRecordingService', () => {
       ...args: Parameters<ChatRecordingService['recordToolResult']>
     ) {
       svc.recordToolResult(...args);
-      return flushed();
+      return restoreToolResultDisplayEnvelope(await flushed());
     }
     type ToolMeta = Parameters<ChatRecordingService['recordToolResult']>[1];
     // One call-1 response plus success metadata echoing it; the metadata
@@ -2756,24 +2768,25 @@ describe('ChatRecordingService', () => {
       }
     });
 
+    const shellDisplay = (text: string): ShellResultDisplay => ({
+      type: 'shell_result',
+      version: 1,
+      text,
+      output: text,
+      directory: '/tmp',
+      exitCode: 0,
+      signal: null,
+      pid: null,
+      error: null,
+      outcome: 'completed',
+      notices: [],
+      truncated: false,
+      outputFiles: [],
+    });
     it.each(['', 'small display', 'x'.repeat(40_000)])(
       'observes structured shell display before and after recording (case %#)',
       async (text) => {
-        const display: ShellResultDisplay = {
-          type: 'shell_result',
-          version: 1,
-          text,
-          output: text,
-          directory: '/tmp',
-          exitCode: 0,
-          signal: null,
-          pid: null,
-          error: null,
-          outcome: 'completed',
-          notices: [],
-          truncated: false,
-          outputFiles: [],
-        };
+        const display = shellDisplay(text);
         const record = await recordTool([{ text: 'model response' }], {
           callId: 'shell-1',
           status: 'success',
@@ -2802,7 +2815,33 @@ describe('ChatRecordingService', () => {
         expect(display.text).toBe(text);
       },
     );
-
+    it('envelopes large displays on the raw persisted record', async () => {
+      svc.recordToolResult(
+        ...successResult('shell', 'result', 'x'.repeat(10_000), true),
+      );
+      const raw = await flushed();
+      expect(raw.toolCallResult?.resultDisplay).toMatchObject({
+        $qwenDisplayEnvelope: 1,
+      });
+    });
+    it('leaves Managed sink shell displays verbatim', async () => {
+      const written: ChatRecord[] = [];
+      const managed = new ChatRecordingService(mockConfig, undefined, true);
+      managed.bindManagedSink({
+        canCarry: () => true,
+        write: async (record: ChatRecord) => void written.push(record),
+        logSize: () => 0,
+      } as never);
+      activateRecording(managed);
+      managed.recordToolResult([{ text: 'r' }], {
+        callId: 'c',
+        status: 'success',
+        resultDisplay: shellDisplay('x'.repeat(10_000)),
+      });
+      await managed.flush();
+      const d = written[0].toolCallResult?.resultDisplay;
+      expect(d).toMatchObject({ type: 'shell_result' });
+    });
     it('should keep small file diff resultDisplay unchanged', async () => {
       await expectSmallDiffKept();
       expect(inputMutated()).toBe(false);

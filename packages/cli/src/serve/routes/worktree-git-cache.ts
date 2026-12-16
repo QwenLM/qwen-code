@@ -300,14 +300,14 @@ interface UpstreamPathMemoEntry {
 
 const upstreamPathMemo = new Map<string, UpstreamPathMemoEntry>();
 
-async function readConfigSignature(
+async function readConfigSignatures(
   configPaths: readonly string[],
-): Promise<string | null> {
+): Promise<{ sigs: string[]; joined: string } | null> {
   try {
     const sigs = await Promise.all(
       configPaths.map((configPath) => statSigAsync(configPath, false)),
     );
-    return sigs.join('|');
+    return { sigs, joined: sigs.join('|') };
   } catch {
     return null;
   }
@@ -317,19 +317,24 @@ async function resolveUpstreamRefPath(
   commonDir: string,
   gitDir: string,
   headRef: string | null,
-): Promise<string | null> {
+): Promise<{
+  upstreamRefPath: string | null;
+  configSigs: string[] | null;
+}> {
   const commonConfigPath = path.join(commonDir, 'config');
   const worktreeConfigPath = path.join(gitDir, 'config.worktree');
-  const configSig = await readConfigSignature([
+  const configSignatures = await readConfigSignatures([
     commonConfigPath,
     worktreeConfigPath,
   ]);
+  const configSig = configSignatures?.joined ?? null;
+  const configSigs = configSignatures?.sigs ?? null;
   const memoKey = `${commonDir}\0${gitDir}\0${headRef ?? ''}`;
   if (configSig !== null) {
     const memo = upstreamPathMemo.get(memoKey);
     if (memo && memo.configSig === configSig) {
       touchLru(upstreamPathMemo, memoKey, memo);
-      return memo.upstreamRefPath;
+      return { upstreamRefPath: memo.upstreamRefPath, configSigs };
     }
   }
   const [commonConfig, worktreeConfig] = await Promise.all([
@@ -348,7 +353,7 @@ async function resolveUpstreamRefPath(
       MAX_UPSTREAM_PATH_MEMO_ENTRIES,
     );
   }
-  return upstreamRefPath;
+  return { upstreamRefPath, configSigs };
 }
 
 export async function readWorktreeGitMetaFingerprint(
@@ -365,19 +370,22 @@ export async function readWorktreeGitMetaFingerprint(
     return { kind: 'unreadable' };
   }
   const headRef = parseSafeHeadRef(headContent);
-  const upstreamRefPath = await resolveUpstreamRefPath(
+  const { upstreamRefPath, configSigs } = await resolveUpstreamRefPath(
     commonDir,
     gitDir,
     headRef,
   );
-  const pathsToStat = [
+  if (configSigs === null) {
+    return { kind: 'unreadable' };
+  }
+  const pathsBeforeConfig = [
     headPath,
     path.join(gitDir, 'index'),
     path.join(gitDir, 'logs', 'HEAD'),
     path.join(commonDir, 'packed-refs'),
     path.join(commonDir, 'refs', 'stash'),
-    path.join(commonDir, 'config'),
-    path.join(gitDir, 'config.worktree'),
+  ];
+  const pathsAfterConfig = [
     path.join(commonDir, 'info', 'exclude'),
     path.join(commonDir, 'reftable', 'tables.list'),
     path.join(gitDir, 'reftable', 'tables.list'),
@@ -386,9 +394,15 @@ export async function readWorktreeGitMetaFingerprint(
     ...(upstreamRefPath ? [upstreamRefPath] : []),
   ];
   try {
-    const sigs = await Promise.all(
-      pathsToStat.map((target) => statSigAsync(target, false)),
-    );
+    const [beforeSigs, afterSigs] = await Promise.all([
+      Promise.all(
+        pathsBeforeConfig.map((target) => statSigAsync(target, false)),
+      ),
+      Promise.all(
+        pathsAfterConfig.map((target) => statSigAsync(target, false)),
+      ),
+    ]);
+    const sigs = [...beforeSigs, ...configSigs, ...afterSigs];
     return {
       kind: 'ok',
       commonDir,

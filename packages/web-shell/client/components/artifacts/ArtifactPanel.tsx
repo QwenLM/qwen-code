@@ -389,6 +389,11 @@ export type ArtifactPanelTab =
       sessionId: string;
       workspaceCwd: string;
       remote?: RemoteSessionTarget;
+      /**
+       * Sent a reply to this view's session, as the daemon recorded, so a
+       * view locked to one workspace still shows it when it runs in another.
+       */
+      repliedHere?: boolean;
     }
   | {
       id: string;
@@ -514,6 +519,8 @@ interface ArtifactPanelProps {
   selectedReviewPath: string | null;
   panelWidth?: number;
   workspaceCwd?: string;
+  currentSessionId?: string;
+  currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
   error?: string | null;
@@ -790,6 +797,8 @@ export function ArtifactPanel({
   selectedReviewPath,
   panelWidth,
   workspaceCwd,
+  currentSessionId,
+  currentModel,
   loading,
   restoring = false,
   error,
@@ -1781,6 +1790,11 @@ export function ArtifactPanel({
             }
             onOpenMemoryFile={onOpenMemoryFile}
             navigation={trajectoryNavigation}
+            currentModel={
+              activeTab.sessionId && activeTab.sessionId === currentSessionId
+                ? currentModel
+                : undefined
+            }
           />
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
