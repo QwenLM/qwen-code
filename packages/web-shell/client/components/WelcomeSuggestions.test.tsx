@@ -6,9 +6,14 @@
  */
 
 import { act } from 'react';
+import { I18nProvider } from '../i18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WelcomeSuggestions } from './WelcomeSuggestions';
+import {
+  FirstTaskSuggestions,
+  useFirstTaskSuggestions,
+  WelcomeSuggestions,
+} from './WelcomeSuggestions';
 
 const WORKSPACE = {
   id: 'ws-a',
@@ -32,6 +37,79 @@ afterEach(() => {
 });
 
 describe('WelcomeSuggestions', () => {
+  it('requires a matching first-use signal and retires it on session entry', () => {
+    function Probe({
+      sessionId,
+      fresh,
+      cwd,
+    }: {
+      sessionId?: string;
+      fresh?: true;
+      cwd?: string;
+    }) {
+      const render = useFirstTaskSuggestions(
+        {
+          status: 'connected',
+          capabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: [],
+            modelServices: [],
+            firstTaskAvailable: fresh,
+            workspaces: [{ ...WORKSPACE, primary: true, trusted: true }],
+          },
+        },
+        sessionId,
+        cwd,
+      );
+      return render ? 'available' : null;
+    }
+    act(() => root.render(<Probe cwd={WORKSPACE.cwd} />));
+    expect(container.textContent).toBe('');
+    act(() => root.render(<Probe fresh cwd="/other" />));
+    expect(container.textContent).toBe('');
+    act(() => root.render(<Probe fresh cwd={WORKSPACE.cwd} />));
+    expect(container.textContent).toBe('available');
+    act(() => root.render(<Probe fresh sessionId="s1" />));
+    act(() => root.render(<Probe fresh cwd={WORKSPACE.cwd} />));
+    expect(container.textContent).toBe('');
+  });
+
+  it('only fills an editor that is still empty when clicked', () => {
+    const editor = {
+      hasInput: vi.fn(() => false),
+      getText: vi.fn(() => ''),
+      isShellMode: vi.fn(() => false),
+      setText: vi.fn(),
+    };
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <FirstTaskSuggestions workspace={WORKSPACE} editor={editor} />
+        </I18nProvider>,
+      ),
+    );
+    const buttons = container.querySelectorAll('button');
+    expect(buttons).toHaveLength(2);
+    editor.getText.mockReturnValueOnce(' ');
+    buttons[0]!.click();
+    editor.hasInput.mockReturnValueOnce(true);
+    buttons[0]!.click();
+    editor.isShellMode.mockReturnValueOnce(true);
+    buttons[1]!.click();
+    expect(editor.setText).not.toHaveBeenCalled();
+    buttons[0]!.click();
+    buttons[1]!.click();
+    expect(editor.setText).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('main files'),
+    );
+    expect(editor.setText).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('locally'),
+    );
+  });
+
   it('renders rows with decorative icons, inline descriptions, tooltips, and invokes onSelect', () => {
     const onSelect = vi.fn();
     const suggestions = [

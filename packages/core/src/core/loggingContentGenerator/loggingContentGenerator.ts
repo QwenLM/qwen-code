@@ -7,21 +7,21 @@
 import { randomUUID } from 'node:crypto';
 import { startRequestLifecycle } from '../../telemetry/request-lifecycle.js';
 import { startModelInvocationObservation } from '../../telemetry/model-observation.js';
-import {
-  GenerateContentResponse,
-  type Content,
-  type EmbedContentParameters,
-  type EmbedContentResponse,
-  type GenerateContentParameters,
-  type GenerateContentResponseUsageMetadata,
-  type ContentListUnion,
-  type ContentUnion,
-  type Part,
-  type PartUnion,
-  type FinishReason,
+import type {
+  Content,
+  EmbedContentParameters,
+  EmbedContentResponse,
+  GenerateContentParameters,
+  GenerateContentResponseUsageMetadata,
+  ContentListUnion,
+  ContentUnion,
+  Part,
+  PartUnion,
+  FinishReason,
 } from '@google/genai';
+import { GenerateContentResponse } from '../genai-compat.js';
 import type OpenAI from 'openai';
-import { context, type Context, type Span } from '@opentelemetry/api';
+import { context, type Span } from '@opentelemetry/api';
 import {
   ApiRequestEvent,
   ApiResponseEvent,
@@ -33,7 +33,9 @@ import {
   logApiRequest,
   logApiResponse,
 } from '../../telemetry/loggers.js';
+import { usageHistory } from '../../telemetry/usage-history.js';
 import { isInternalPromptId } from '../../utils/internalPromptIds.js';
+import { isAuxiliaryRequestTiming } from '../../utils/auxiliary-request-context.js';
 import {
   subagentIdentityContext,
   subagentNameContext,
@@ -74,6 +76,10 @@ import {
 import { hasUserVisibleContent } from './streamContentDetection.js';
 import { observeRequestDispatch } from './request-dispatch.js';
 import {
+  bindAsyncGeneratorToContext,
+  withStreamContext,
+} from './stream-context.js';
+import {
   retryContext,
   type RetryAttemptContext,
 } from '../../utils/retryContext.js';
@@ -110,34 +116,6 @@ function snapshotRetryMetadata(): {
     attempt: ctx?.attempt ?? 1,
     requestSetupMs: ctx?.requestSetupMs,
     retryTotalDelayMs: ctx?.retryTotalDelayMs,
-  };
-}
-
-function withStreamContext<T>(scopedContext: Context, run: () => T): T {
-  // Dispatch timing is settled before iteration. Clear the consumer's
-  // observer so later retries stay scoped to this stream.
-  return context.with(scopedContext, () =>
-    observeRequestDispatch(undefined, run),
-  );
-}
-
-function bindAsyncGeneratorToContext<TYield, TReturn, TNext>(
-  stream: AsyncGenerator<TYield, TReturn, TNext>,
-  scopedContext: Context,
-): AsyncGenerator<TYield, TReturn, TNext> {
-  // An async generator starts executing on next(), after context.with() around
-  // its construction has already returned. Bind every protocol operation so
-  // provider iteration and wrapper-side telemetry retain the request context.
-  return {
-    next: (...args: [] | [TNext]) =>
-      withStreamContext(scopedContext, () => stream.next(...args)),
-    return: (value: TReturn | PromiseLike<TReturn>) =>
-      withStreamContext(scopedContext, () => stream.return(value)),
-    throw: (error: unknown) =>
-      withStreamContext(scopedContext, () => stream.throw(error)),
-    [Symbol.asyncIterator]() {
-      return this;
-    },
   };
 }
 
@@ -281,22 +259,26 @@ export class LoggingContentGenerator implements ContentGenerator {
     firstVisibleOffsetMs?: number,
   ): void {
     const identity = subagentIdentityContext.getStore();
+    const event = new ApiResponseEvent(
+      responseId,
+      model,
+      durationMs,
+      prompt_id,
+      this.generatorAuthType,
+      usageMetadata,
+      this.config.getTelemetryLogPromptsEnabled() ? responseText : undefined,
+      subagentNameContext.getStore(),
+      ttftMs,
+      executionId,
+      generationMs,
+      firstVisibleOffsetMs,
+    );
+    if (isAuxiliaryRequestTiming()) {
+      event.timing_excluded = true;
+    }
     logApiResponse(
       this.config,
-      new ApiResponseEvent(
-        responseId,
-        model,
-        durationMs,
-        prompt_id,
-        this.generatorAuthType,
-        usageMetadata,
-        this.config.getTelemetryLogPromptsEnabled() ? responseText : undefined,
-        subagentNameContext.getStore(),
-        ttftMs,
-        executionId,
-        generationMs,
-        firstVisibleOffsetMs,
-      ),
+      event,
       sessionId,
       identity
         ? {
@@ -356,6 +338,7 @@ export class LoggingContentGenerator implements ContentGenerator {
   }
 
   private safelyLogApiError(
+    startTime: number,
     executionId: string,
     responseId: string | undefined,
     durationMs: number,
@@ -375,6 +358,16 @@ export class LoggingContentGenerator implements ContentGenerator {
       return;
     }
     try {
+      if (!isInternalPromptId(prompt_id))
+        usageHistory(this.config, sessionId)?.request(
+          startTime,
+          durationMs,
+          prompt_id,
+          true,
+          undefined,
+          subagentIdentityContext.getStore()?.id,
+          model,
+        );
       this._logApiError(
         executionId,
         responseId,
@@ -390,6 +383,7 @@ export class LoggingContentGenerator implements ContentGenerator {
   }
 
   private safelyLogApiResponse(
+    startTime: number,
     executionId: string,
     responseId: string,
     durationMs: number,
@@ -403,6 +397,16 @@ export class LoggingContentGenerator implements ContentGenerator {
     firstVisibleOffsetMs?: number,
   ): void {
     try {
+      if (!isInternalPromptId(prompt_id))
+        usageHistory(this.config, sessionId)?.request(
+          startTime,
+          durationMs,
+          prompt_id,
+          false,
+          usageMetadata,
+          subagentIdentityContext.getStore()?.id,
+          model,
+        );
       this._logApiResponse(
         executionId,
         responseId,
@@ -516,6 +520,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           : this.extractResponseText(result, MAX_RESPONSE_TEXT_LENGTH);
         if (!abortedBeforeResponseCompletion) {
           this.safelyLogApiResponse(
+            startTime,
             executionId,
             result.responseId ?? '',
             durationMs,
@@ -587,6 +592,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       });
       await context.with(spanContext, async () => {
         this.safelyLogApiError(
+          startTime,
           executionId,
           '',
           durationMs,
@@ -703,7 +709,8 @@ export class LoggingContentGenerator implements ContentGenerator {
           let dispatchedAt: number | undefined;
           const stream = await observeRequestDispatch(
             () => {
-              if (dispatchedAt !== undefined) return;
+              // Refresh on each outbound attempt before stream open so
+              // SDK-internal 429/5xx retry backoffs do not inflate TTFT.
               dispatchedAt = Date.now();
               requestIssuedAtMs = performance.now();
             },
@@ -721,6 +728,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       const observedFinishReasons = exchange.controller.finalize(false);
       context.with(spanContext, () =>
         this.safelyLogApiError(
+          startTime,
           executionId,
           '',
           durationMs,
@@ -961,15 +969,28 @@ export class LoggingContentGenerator implements ContentGenerator {
 
     // Idle timeout: if no chunks arrive for this duration the consumer has
     // likely abandoned the generator without calling .return(). Close the
-    // span so it doesn't leak forever. The timer resets on every chunk,
-    // so legitimately long-running streams are never affected.
+    // span so it doesn't leak forever. Every chunk restarts the wait, so
+    // legitimately long-running streams are never affected. The timer is armed
+    // once and re-arms itself until no chunk has arrived for the full duration,
+    // which is cheaper than clearing and recreating it on every chunk.
     const STREAM_IDLE_TIMEOUT_MS = 5 * 60_000; // 5 minutes
     let spanEndTimeout: ReturnType<typeof setTimeout> | undefined;
+    let lastChunkAt = 0;
     const resetSpanTimeout = span
       ? () => {
           if (spanEndedByTimeout) return;
-          if (spanEndTimeout !== undefined) clearTimeout(spanEndTimeout);
-          spanEndTimeout = setTimeout(() => {
+          lastChunkAt = performance.now();
+          if (spanEndTimeout !== undefined) return;
+          const onIdle = () => {
+            const idleFor = performance.now() - lastChunkAt;
+            if (idleFor < STREAM_IDLE_TIMEOUT_MS) {
+              spanEndTimeout = setTimeout(
+                onIdle,
+                STREAM_IDLE_TIMEOUT_MS - idleFor,
+              );
+              spanEndTimeout.unref();
+              return;
+            }
             refreshLateUsageMetadata();
             const cancelled =
               abortedBeforeStreamCompletion &&
@@ -1018,9 +1039,21 @@ export class LoggingContentGenerator implements ContentGenerator {
               ...retrySnapshot,
               config: this.config,
             });
+            if (!cancelled && !isInternal) {
+              usageHistory(this.config, sessionId)?.request(
+                startTime,
+                Date.now() - startTime,
+                userPromptId,
+                true,
+                undefined,
+                subagentIdentityContext.getStore()?.id,
+                model,
+              );
+            }
             spanEndedByTimeout = true;
             abortSignal?.removeEventListener('abort', markStreamAborted);
-          }, STREAM_IDLE_TIMEOUT_MS);
+          };
+          spanEndTimeout = setTimeout(onIdle, STREAM_IDLE_TIMEOUT_MS);
           spanEndTimeout.unref();
         }
       : undefined;
@@ -1133,6 +1166,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       // during incident response.
       if (!spanEndedByTimeout && !abortedBeforeStreamCompletion) {
         this.safelyLogApiResponse(
+          startTime,
           executionId,
           firstResponseId,
           durationMs,
@@ -1180,6 +1214,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       if (!spanEndedByTimeout) {
         const durationMs = Date.now() - startTime;
         this.safelyLogApiError(
+          startTime,
           executionId,
           firstResponseId,
           durationMs,

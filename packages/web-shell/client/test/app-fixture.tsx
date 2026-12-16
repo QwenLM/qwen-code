@@ -126,6 +126,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       navigationTarget?: HTMLElement | null;
       archivedNavigationTarget?: HTMLElement | null;
       interactive?: boolean;
+      enableDeploymentUpgrade?: boolean;
       creationSkills?: { workspaceCwd: string };
       workspaceCreationOpen?: boolean;
       onWorkspaceCreationOpenChange?: (open: boolean) => void;
@@ -139,6 +140,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
           data-session={props.sessionId ?? 'new'}
           data-navigation-target={String(props.navigationTarget)}
           data-interactive={props.interactive}
+          data-enable-upgrade={String(props.enableDeploymentUpgrade)}
           data-skills-workspace={props.creationSkills?.workspaceCwd}
           data-workspace={props.workspaceId}
           data-search={props.navigationSearch}
@@ -320,6 +322,13 @@ type MockConnection = {
   gitStatus?: DaemonWorkspaceGitStatus;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
+  backgroundTurn?: {
+    turnId: string;
+    taskId: string;
+    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+    startedAt: number;
+    label?: string;
+  };
   goalState?: GoalSnapshotV2;
   standaloneSession?: {
     creationRecovery?: {
@@ -413,6 +422,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
@@ -612,6 +622,7 @@ const {
   mockUseDaemonActivePromptBridge,
   mockPeekSessionCatalogDisplayName,
 } = vi.hoisted(() => {
+  const transcriptListeners = new Set<() => void>();
   const connection: MockConnection = {
     status: 'connected',
     sessionId: 'session-1',
@@ -1007,6 +1018,12 @@ const {
     },
     mockStore: {
       getSnapshot: vi.fn(() => ({ blocks: testState.blocks })),
+      subscribe: vi.fn((listener: () => void) => {
+        transcriptListeners.add(listener);
+        return () => {
+          transcriptListeners.delete(listener);
+        };
+      }),
       dispatch: vi.fn(),
       reset: vi.fn(),
       appendLocalUserMessage: vi.fn(),
@@ -1020,6 +1037,7 @@ const {
       latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
+      transcriptListeners,
       turnChoices:
         [] as import('@qwen-code/sdk/daemon').DaemonSessionTurnIndexEntry[],
       turnLocations: new Map<
@@ -1106,6 +1124,13 @@ const {
       backgroundDetails: undefined as
         | ((turn: import('@qwen-code/sdk/daemon').DaemonBackgroundTurn) => void)
         | undefined,
+      openSessionFromReply: undefined as
+        | ((request: {
+            sessionId: string;
+            workspaceCwd?: string;
+            title?: string;
+          }) => void)
+        | undefined,
       capturedHostOwnsArtifactPreview: undefined as boolean | undefined,
       capturedAssistantFeedback: undefined as
         | WebShellAssistantFeedbackOptions
@@ -1173,6 +1198,7 @@ const {
       latestChannelsManagerProps: null as React.ComponentProps<
         typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
       > | null,
+      onOpenGitPrs: undefined as ((workspaceCwd: string) => void) | undefined,
       onOpenWorkspaceManagement: undefined as
         | ((
             target:
@@ -1683,8 +1709,30 @@ vi.mock('../components/ConversationSearch', () => ({
 vi.mock('../hooks/useMessages', () => ({
   projectStreamingTailMessages: () => testState.streamingTailMessages,
   useMessages: () => testState.messages,
-  useMessagesFromBlocks: () => testState.messages,
+  useMessagesFromBlocks: (_t: unknown, blocks?: unknown) =>
+    blocks === testState.liveBlocks && testState.streamingTailMessages
+      ? testState.streamingTailMessages
+      : testState.messages,
 }));
+
+vi.mock('../hooks/useAppTranscriptSummary', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../hooks/useAppTranscriptSummary')>();
+  const { useMockAppTranscriptSummary } = await import(
+    './mock-app-transcript-summary'
+  );
+  return {
+    ...actual,
+    useAppTranscriptSummary: (
+      opts: import('../hooks/useAppTranscriptSummary').UseAppTranscriptSummaryOptions,
+    ) =>
+      useMockAppTranscriptSummary(
+        testState.blocks as import('@qwen-code/sdk/daemon').DaemonTranscriptBlock[],
+        testState.messages as import('../adapters/types').Message[],
+        opts,
+      ),
+  };
+});
 
 vi.mock('../session-catalog/workspace-session-live-state', () => ({
   useWorkspaceSessionLiveState: mockUseWorkspaceSessionLiveState,
@@ -2069,6 +2117,7 @@ vi.mock('../components/TranscriptViewport', async () => {
     ) {
       testState.latestMessageListProps = props;
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
+      testState.openSessionFromReply = useSubagentDetails()?.onOpenSession;
       testState.openTurnCalls = useOpenTurnCalls();
       testState.daemonStatusCards = useDaemonStatusCards();
       // The main transcript mounts inside mainChatCustomization, so this reads
@@ -2192,6 +2241,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
           'fast model (user)',
         ),
         ...[
+          'compactionModel',
           'visionModel',
           'modelFallbacks',
           'advisorModel',
@@ -2297,6 +2347,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
           'button',
           {
             'data-testid': 'model-select',
+            'data-mode': props.mode ?? 'main',
             // Mirror the real dialog: without an explicit list it offers the
             // session's ACP models, so a scope-gating assertion sees what the
             // user would actually get.
@@ -2321,6 +2372,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
               const id =
                 props.mode === 'image' ||
                 props.mode === 'advisor' ||
+                props.mode === 'compaction' ||
                 props.mode === 'vision' ||
                 props.mode === 'voice'
                   ? enabled
@@ -2383,7 +2435,15 @@ vi.mock('../components/dialogs/GitDiffDialog', async () => {
   return {
     GitDiffDialog: () =>
       React.createElement(DialogShell, null, 'changes dialog'),
-    GitDiffContent: () => React.createElement('div', null, 'changes dialog'),
+    GitDiffContent: (props: { gitCwd?: string }) =>
+      React.createElement(
+        'div',
+        {
+          'data-testid': 'git-diff-content',
+          'data-git-cwd': props.gitCwd ?? '',
+        },
+        'changes dialog',
+      ),
   };
 });
 
@@ -2446,6 +2506,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
+      onOpenLiveMonitor?: () => void;
       onOpenSplitView?: () => void;
       onAddSessionToSplitView?: (sessionId: string) => void;
       splitSessionIds?: readonly string[];
@@ -2484,6 +2545,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenAddWorkspace?: () => void;
       onOpenGitDiff?: (workspaceCwd: string) => void;
       onOpenCommit?: (workspaceCwd: string) => void;
+      onOpenGitPrs?: (workspaceCwd: string) => void;
       onThemeChange?: (theme: 'light' | 'dark') => void;
       showSessionSourceSwitch?: boolean;
       showLive?: boolean;
@@ -2499,6 +2561,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       currentSessionActive?: boolean;
     }) => {
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
+      testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
       // to let tests drive the production in-session dispatch and its catch.
       testState.autofixCtx = autofixContext.useAutofixPrOptional();
@@ -2803,6 +2866,15 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         React.createElement(
           'button',
           {
+            'data-testid': 'open-live-monitor',
+            type: 'button',
+            onClick: props.onOpenLiveMonitor,
+          },
+          'live monitor',
+        ),
+        React.createElement(
+          'button',
+          {
             'data-testid': 'open-split-view',
             type: 'button',
             onClick: props.onOpenSplitView,
@@ -2912,6 +2984,25 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
     }),
     useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
     useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
+    useWebShellSessions: () => ({
+      data: [],
+      sessions: [],
+      loading: false,
+      error: undefined,
+      reload: vi.fn(async () => []),
+      deleteSession: vi.fn(async () => false),
+      deleteSessions: vi.fn(async () => ({
+        removed: [],
+        notFound: [],
+        errors: [],
+      })),
+      releaseSessionAction: undefined,
+      nextCursor: undefined,
+      liveMergeFailed: false,
+      truncated: false,
+      stale: false,
+    }),
+    useSessionCatalogQueries: () => [],
     // The Workspaces overview panel's per-row session counts; inert here.
     useSessionCatalogQuery: () => ({
       page: undefined,
@@ -2919,6 +3010,9 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
       truncated: false,
       loading: false,
       stale: false,
+      error: undefined,
+      nextCursor: undefined,
+      liveMergeFailed: false,
       reload: vi.fn(),
     }),
   };
@@ -2980,12 +3074,16 @@ vi.doMock('../components/StreamingStatus', async () => {
     StreamingStatus: ({
       startedAt,
       hasActivePrompt,
+      backgroundLabel,
+      backgroundKind,
       trailing,
       onCancel,
       cancelArmed,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
+      backgroundLabel?: string;
+      backgroundKind?: string;
       trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
@@ -2996,6 +3094,8 @@ vi.doMock('../components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
+          'data-background-label': backgroundLabel,
+          'data-background-kind': backgroundKind,
           'data-has-cancel': String(typeof onCancel === 'function'),
           'data-cancel-armed': String(cancelArmed === true),
         },
@@ -4030,7 +4130,7 @@ function renderApp(
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await Promise.resolve();
+    await vi.dynamicImportSettled();
   });
 }
 
@@ -4108,9 +4208,6 @@ function emitPartialSkillMutation(
   emitSkillMutation(id, skills, 'partial');
 }
 
-// The recap is a single local annotation: the automatic trigger writes the same
-// message the manual one does, so it renders in the messages list rather than as
-// a store status block.
 function visibleRecapTexts(): string[] {
   return (testState.latestMessageListProps?.messages ?? []).flatMap(
     (message) =>
@@ -4120,35 +4217,67 @@ function visibleRecapTexts(): string[] {
   );
 }
 
-async function triggerAutoRecap(supported = true): Promise<{
+function recapSetting(effective: boolean): DaemonSettingDescriptor {
+  return {
+    key: 'general.showSessionRecap',
+    type: 'boolean',
+    label: 'Show Session Recap',
+    category: 'General',
+    requiresRestart: false,
+    default: false,
+    values: { effective },
+  };
+}
+
+function mockRecapAwayCycle() {
+  let hidden = false;
+  let now = 1;
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  return () => {
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 3 * 60 * 1000;
+    testState.blocks.push({
+      kind: 'assistant',
+      id: `reply-${now}`,
+      text: `Progress ${now}`,
+    });
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+  };
+}
+
+async function triggerAutoRecap({
+  supported = true,
+  enabled = true,
+}: {
+  supported?: boolean;
+  enabled?: boolean;
+} = {}): Promise<{
   recap: ReturnType<
     typeof deferred<{ sessionId: string; recap: string | null }>
   >;
   container: HTMLElement;
   rerender: (nextProps?: React.ComponentProps<typeof App>) => void;
+  returnFromAway: () => void;
 }> {
   const recap = deferred<{ sessionId: string; recap: string | null }>();
   mockSessionActions.recapSession.mockReturnValueOnce(recap.promise);
   mockConnection.capabilities.features = supported ? ['session_recap'] : [];
+  mockWorkspace.capabilities = {
+    workspaces: [{ id: 'primary', cwd: '/tmp/project', primary: true }],
+  };
+  testState.settings = [recapSetting(enabled)];
   testState.blocks = [{}, {}, {}, {}];
-  let hidden = true;
-  Object.defineProperty(document, 'hidden', {
-    configurable: true,
-    get: () => hidden,
-  });
-  let now = 1;
-  vi.spyOn(Date, 'now').mockImplementation(() => now);
-
+  const returnFromAway = mockRecapAwayCycle();
   const { container, rerender } = renderApp();
   await flush();
-  act(() => document.dispatchEvent(new Event('visibilitychange')));
-  now += 3 * 60 * 1000;
-  hidden = false;
-  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  returnFromAway();
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
-    supported ? 1 : 0,
+    supported && enabled ? 1 : 0,
   );
-  return { recap, container, rerender };
+  return { recap, container, rerender, returnFromAway };
 }
 
 // A transcript block shaped like extractPendingPermission() expects. Defaults to
@@ -4285,6 +4414,7 @@ beforeEach(() => {
   };
   mockConnection.gitBranch = undefined;
   mockConnection.gitStatus = undefined;
+  mockConnection.backgroundTurn = undefined;
   // A loaded session always carries a Goal snapshot; tests that exercise the
   // hydration window (goalState still unknown) set it back to undefined.
   mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
@@ -4511,6 +4641,7 @@ beforeEach(() => {
   testState.latestQueuedPromptDisplayProps = null;
   testState.transcriptHasMore = false;
   testState.promptSettledListeners.clear();
+  testState.transcriptListeners.clear();
   testState.queuedPromptStreamingState = 'idle';
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
@@ -4529,6 +4660,7 @@ beforeEach(() => {
   testState.latestTaskChipsListContainerRef = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
+  testState.openSessionFromReply = undefined;
   testState.openTurnCalls = undefined;
   testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;
@@ -4538,6 +4670,7 @@ beforeEach(() => {
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
+  testState.onOpenGitPrs = undefined;
   testState.onOpenWorkspaceManagement = undefined;
   testState.latestToolApprovalKeyboardActive = null;
   testState.toolApprovalKeyboardActiveHistory = [];
@@ -4941,6 +5074,11 @@ function armVoiceWorkspacePicker() {
   qualifiedWorkspaceVoice.mockReturnValue(voiceResult.promise);
   return { voiceStatus, voiceResult };
 }
+export function notifyTranscriptUpdate(blocks: unknown[]): void {
+  testState.blocks = blocks;
+  for (const listener of testState.transcriptListeners) listener();
+}
+
 export {
   notificationScrollToBottom,
   messageListScrollToMessage,
@@ -5015,6 +5153,8 @@ export {
   emitSkillMutation,
   emitPartialSkillMutation,
   visibleRecapTexts,
+  recapSetting,
+  mockRecapAwayCycle,
   triggerAutoRecap,
   makePendingPermissionBlock,
   makePlanPermissionBlock,

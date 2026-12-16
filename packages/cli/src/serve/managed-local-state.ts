@@ -20,6 +20,16 @@ import path from 'node:path';
 import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getCliVersion } from '../utils/version.js';
+import {
+  computeRuntimeFileFingerprint,
+  diagnoseManagedLocalStartupFailure,
+  prepareManagedLocalStorageForStartup,
+  recordManagedLocalStorageReady,
+  type ManagedLocalStartupStorageResult,
+  type ManagedLocalStorageDiagnosis,
+  type ManagedLocalStorageMeta,
+} from './managed-local-storage-doctor.js';
 
 export interface ManagedLocalState {
   schemaVersion: 1;
@@ -93,13 +103,29 @@ async function freePort(): Promise<number> {
   });
 }
 
-export async function openManagedLocalState(
-  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
-): Promise<{
+export interface OpenManagedLocalStateOptions {
+  cliVersion?: string;
+  serverJarPath?: string;
+  runtimeFingerprint?: string;
+}
+
+export interface ManagedLocalStateHandle {
   directory: string;
   state: ManagedLocalState;
+  storageBackup: ManagedLocalStartupStorageResult;
+  markStartupReady(): Promise<ManagedLocalStorageMeta>;
+  diagnoseJavaFailure(
+    logPath: string,
+    logStartOffset?: number,
+    originalError?: string,
+  ): Promise<ManagedLocalStorageDiagnosis | undefined>;
   release(): Promise<void>;
-}> {
+}
+
+export async function openManagedLocalState(
+  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  options?: OpenManagedLocalStateOptions,
+): Promise<ManagedLocalStateHandle> {
   const requested = path.resolve(directory);
   await mkdir(requested, { recursive: true, mode: 0o700 });
   if ((await lstat(requested)).isSymbolicLink())
@@ -208,7 +234,44 @@ export async function openManagedLocalState(
       }
       await chmod(target, 0o700);
     }
-    return { directory: canonical, state, release };
+    const cliVersion = options?.cliVersion ?? (await getCliVersion());
+    const runtimeFingerprint =
+      options?.runtimeFingerprint ??
+      (await computeRuntimeFileFingerprint(options?.serverJarPath));
+    const storageBackup = await prepareManagedLocalStorageForStartup(
+      canonical,
+      {
+        cliVersion,
+        runtimeFingerprint,
+      },
+    );
+    return {
+      directory: canonical,
+      state,
+      storageBackup,
+      markStartupReady: () =>
+        recordManagedLocalStorageReady(canonical, {
+          cliVersion,
+          runtimeFingerprint,
+          backupPath: storageBackup.backupPath,
+          backupCreatedAt: storageBackup.backupCreatedAt,
+          backupReason: storageBackup.backupReason,
+        }),
+      diagnoseJavaFailure: (
+        logPath: string,
+        logStartOffset?: number,
+        originalError?: string,
+      ) =>
+        diagnoseManagedLocalStartupFailure({
+          dataDirectory: canonical,
+          logPath,
+          logStartOffset,
+          backupPath:
+            storageBackup.backupPath ?? storageBackup.latestBackupPath,
+          originalError,
+        }),
+      release,
+    };
   } catch (error) {
     await release();
     throw error;

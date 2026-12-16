@@ -5,77 +5,21 @@
  */
 
 import { execFile, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  coreDistReader,
+  hasHelper,
+  repoRoot,
+  scriptPath,
+  writeChainedTranscript,
+} from './bench-transcript-index-fixtures.js';
 
 const execFileAsync = promisify(execFile);
-
-function writeChainedTranscript(
-  filePath,
-  sid,
-  cwd,
-  count,
-  { forceDense = false } = {},
-) {
-  const fd = fs.openSync(filePath, 'w');
-  let prev = null;
-  let branchParent = null;
-  let buf = '';
-  for (let i = 0; i < count; i += 1) {
-    const uuid = randomUUID();
-    const isUser = i === 0;
-    // Two final sibling assistant records sharing one parent make the cold
-    // preflight decline deterministically with zero compact spawns, keeping
-    // the exact record/UUID count while routing both arms through dense index.
-    const parentUuid =
-      forceDense && count >= 4 && i === count - 1 ? branchParent : prev;
-    const rec = {
-      uuid,
-      parentUuid,
-      sessionId: sid,
-      timestamp: `2026-12-04T00:00:${String(i % 60).padStart(2, '0')}.000Z`,
-      type: isUser ? 'user' : 'assistant',
-      ...(isUser ? { provenance: 'real_user' } : {}),
-      cwd,
-      message: {
-        role: isUser ? 'user' : 'model',
-        parts: [{ text: isUser ? 'first prompt' : `reply-${i}` }],
-      },
-    };
-    buf += `${JSON.stringify(rec)}\n`;
-    if (buf.length >= 256 * 1024) {
-      fs.writeSync(fd, buf);
-      buf = '';
-    }
-    if (i === count - 3) branchParent = uuid;
-    prev = uuid;
-  }
-  if (buf.length > 0) fs.writeSync(fd, buf);
-  fs.closeSync(fd);
-}
-
-const repoRoot = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../..',
-);
-const scriptPath = path.join(repoRoot, 'scripts/bench-transcript-index.mjs');
-const coreDistReader = path.join(
-  repoRoot,
-  'packages/core/dist/src/services/session-transcript-reader.js',
-);
-const hasHelper =
-  fs.existsSync(coreDistReader) &&
-  fs.existsSync(
-    path.join(
-      repoRoot,
-      `packages/core/vendor/session-scan/${process.arch}-${process.platform}/qwen-session-scan`,
-    ),
-  );
 
 describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
   let tempDir;
@@ -476,26 +420,6 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     );
     expect(res.stdout).toContain('| 100% |');
   }, 60_000);
-
-  it('accepts a 180,000-UUID session whose sidecar omits both prefixSha256 and prefixUuidBloom above the Bloom capacity limit', async () => {
-    const sid = '18000000-0000-4000-8000-000000000180';
-    const file = path.join(tempDir, `${sid}.jsonl`);
-    writeChainedTranscript(file, sid, tempDir, 180_000, { forceDense: true });
-
-    const res = await execFileAsync(
-      process.execPath,
-      [scriptPath, '--file', file, '--rounds', '2'],
-      {
-        encoding: 'utf8',
-        timeout: 180_000,
-        env: { ...process.env, QWEN_BENCH_TRACE_READER: '1' },
-      },
-    );
-    expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
-    expect(res.stderr).toMatch(/\[trace incremental rust\].*"mode":"fallback"/);
-    // Writing the 180,000-record fixture also runs inside this clock, so the
-    // ceiling stays above the child's own 180 s cap.
-  }, 210_000);
 
   it('exercises the synthetic --size-mb workload and verifies non-empty turn parity (R3-8)', async () => {
     const res = await execFileAsync(

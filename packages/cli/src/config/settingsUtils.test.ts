@@ -35,16 +35,22 @@ import {
   type Settings,
   type SettingsSchema,
   type SettingsSchemaType,
-} from './settingsSchema.js';
+} from '@qwen-code/settings/config/settingsSchema.js';
 import { SettingScope, type LoadedSettings } from './settings.js';
 
-vi.mock('./settingsSchema.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('./settingsSchema.js')>();
-  return {
-    ...original,
-    getSettingsSchema: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsSchema.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsSchema.js')
+      >();
+    return {
+      ...original,
+      getSettingsSchema: vi.fn(),
+    };
+  },
+);
 
 function makeMockSettings(settings: unknown): Settings {
   return settings as Settings;
@@ -264,9 +270,9 @@ describe('SettingsUtils', () => {
         // ignored, but its declared bounds stay so the /config write path
         // keeps refusing a value that was never valid.
         const { getSettingsSchema: getRealSettingsSchema } =
-          await vi.importActual<typeof import('./settingsSchema.js')>(
-            './settingsSchema.js',
-          );
+          await vi.importActual<
+            typeof import('@qwen-code/settings/config/settingsSchema.js')
+          >('@qwen-code/settings/config/settingsSchema.js');
         const definition =
           getRealSettingsSchema().model.properties.goalCheckpointTimeoutSeconds;
 
@@ -280,9 +286,9 @@ describe('SettingsUtils', () => {
 
       it('refuses zero for Goal cadence settings while accepting -1', async () => {
         const { getSettingsSchema: getRealSettingsSchema } =
-          await vi.importActual<typeof import('./settingsSchema.js')>(
-            './settingsSchema.js',
-          );
+          await vi.importActual<
+            typeof import('@qwen-code/settings/config/settingsSchema.js')
+          >('@qwen-code/settings/config/settingsSchema.js');
         const model = getRealSettingsSchema().model.properties;
 
         for (const definition of [
@@ -667,9 +673,9 @@ describe('SettingsUtils', () => {
 
       it('turns the unified agent loop on from its unset state', async () => {
         const { getSettingsSchema: getRealSettingsSchema } =
-          await vi.importActual<typeof import('./settingsSchema.js')>(
-            './settingsSchema.js',
-          );
+          await vi.importActual<
+            typeof import('@qwen-code/settings/config/settingsSchema.js')
+          >('@qwen-code/settings/config/settingsSchema.js');
         const definition =
           getRealSettingsSchema().experimental.properties.unifiedAgentLoop;
         expect(
@@ -683,9 +689,9 @@ describe('SettingsUtils', () => {
 
       it('turns the event-bus agent loop on from its unset state', async () => {
         const { getSettingsSchema: getRealSettingsSchema } =
-          await vi.importActual<typeof import('./settingsSchema.js')>(
-            './settingsSchema.js',
-          );
+          await vi.importActual<
+            typeof import('@qwen-code/settings/config/settingsSchema.js')
+          >('@qwen-code/settings/config/settingsSchema.js');
         const definition =
           getRealSettingsSchema().experimental.properties.eventBusAgentLoop;
         // Unset must stay distinct from false: with a `false` default the

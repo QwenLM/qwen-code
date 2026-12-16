@@ -1,0 +1,304 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import type { TrajectorySummarySupplement } from '../../trajectory/summarizeTrajectory';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentRequestOptions,
+  ManagedAgentSessionEvent,
+  ManagedDiagnosticStats,
+} from './managed-agent-provider';
+
+export type { TrajectorySummarySupplement };
+
+export interface ManagedTrajectoryStatsSummary {
+  readonly requestRecordsAvailable: boolean;
+  readonly supplement?: TrajectorySummarySupplement;
+}
+
+type ManagedStatisticsSnapshot = NonNullable<
+  ManagedDiagnosticStats['statistics']
+>;
+type ManagedRecentSample = ManagedStatisticsSnapshot['recent'][number];
+
+function isUsableStats(
+  stats: ManagedDiagnosticStats | undefined,
+): stats is ManagedDiagnosticStats & { statistics: ManagedStatisticsSnapshot } {
+  return Boolean(
+    stats &&
+      stats.schemaVersion === 1 &&
+      (stats.availability === 'available' ||
+        stats.availability === 'partial') &&
+      Boolean(stats.statistics),
+  );
+}
+
+/**
+ * Reads the Managed session's diagnostic model statistics without letting
+ * transient or unauthorized failures break transcript rendering.
+ */
+export async function readManagedTrajectoryStats(
+  provider: ManagedAgentProvider,
+  sessionId: string,
+  request: ManagedAgentRequestOptions,
+): Promise<ManagedDiagnosticStats | undefined> {
+  const getStatistics = provider.diagnostics?.getStatistics;
+  if (!getStatistics) return undefined;
+  try {
+    const stats = await getStatistics(sessionId, request);
+    if (stats.sessionId !== sessionId) return undefined;
+    return stats;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Extracts session-level summary metrics recorded by `session-stats/query` so
+ * the shared trajectory summary bar displays measured model latency, request
+ * count, and input/output tokens whenever the loaded window covers the whole
+ * session.
+ */
+export function managedStatsSummarySupplement(
+  stats: ManagedDiagnosticStats | undefined,
+): ManagedTrajectoryStatsSummary {
+  if (!isUsableStats(stats)) {
+    return { requestRecordsAvailable: false };
+  }
+  const { statistics } = stats;
+  const bucket =
+    statistics.sources.main.requests.total > 0
+      ? statistics.sources.main
+      : statistics.totals;
+  if (bucket.requests.total <= 0) {
+    return { requestRecordsAvailable: true };
+  }
+  const inputReports = bucket.usageKnown.prompt;
+  const outputReports = bucket.usageKnown.candidates;
+  const hasKnownTokens = inputReports > 0 || outputReports > 0;
+  const tokens: TrajectorySummarySupplement['tokens'] = hasKnownTokens
+    ? {
+        input: bucket.tokens.prompt,
+        output: bucket.tokens.candidates,
+        ...(bucket.usageKnown.cached > 0
+          ? { cached: bucket.tokens.cached }
+          : {}),
+        reports: Math.max(bucket.usageKnown.total, inputReports, outputReports),
+        inputReports,
+        outputReports,
+        complete: Math.min(inputReports, outputReports),
+      }
+    : undefined;
+  return {
+    requestRecordsAvailable: true,
+    supplement: {
+      mainRequestMs: bucket.latencyMs,
+      requestCount: bucket.requests.total,
+      requestFailures: Math.max(
+        0,
+        bucket.requests.total - bucket.requests.success,
+      ),
+      ...(tokens ? { tokens } : {}),
+    },
+  };
+}
+
+function resolveModelLabel(
+  statistics: ManagedStatisticsSnapshot,
+  modelKey: string,
+): string {
+  const match = statistics.models.find((entry) => entry.key === modelKey);
+  if (match?.name) {
+    return match.nameTruncated ? `${match.name}…` : match.name;
+  }
+  return modelKey.slice(0, 12);
+}
+
+function requestTimingFrame(
+  sessionId: string,
+  statistics: ManagedStatisticsSnapshot,
+  sample: ManagedRecentSample,
+): DaemonEvent {
+  const startedAt = Math.max(0, sample.at - sample.durationMs);
+  const model = resolveModelLabel(statistics, sample.modelKey);
+  const status: 'ok' | 'error' = sample.outcome === 'success' ? 'ok' : 'error';
+  return {
+    v: 1,
+    type: 'session_update',
+    data: {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          'qwen.session.recordId': sample.executionId,
+          timing: {
+            kind: 'request',
+            executionId: sample.executionId,
+            model,
+            durationMs: sample.durationMs,
+            startedAt,
+            ...(sample.ttftMs !== null && sample.ttftMs >= 0
+              ? { ttftMs: sample.ttftMs }
+              : {}),
+            status,
+          },
+        },
+      },
+    },
+  };
+}
+
+function singleRequestUsageFrame(
+  sessionId: string,
+  statistics: ManagedStatisticsSnapshot,
+  sample: ManagedRecentSample,
+): DaemonEvent | undefined {
+  if (statistics.samplesTruncated || sample.source !== 'main') return undefined;
+  const main = statistics.sources.main;
+  if (main.requests.total !== 1) return undefined;
+  if (main.usageKnown.prompt !== 1 || main.usageKnown.candidates !== 1) {
+    return undefined;
+  }
+  return {
+    v: 1,
+    type: 'session_update',
+    data: {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          usage: {
+            inputTokens: main.tokens.prompt,
+            outputTokens: main.tokens.candidates,
+            ...(main.usageKnown.cached > 0
+              ? { cachedReadTokens: main.tokens.cached }
+              : {}),
+          },
+        },
+      },
+    },
+  };
+}
+
+export interface PositionedRequestFrame {
+  /** Index in the emitted `events` array after which to insert these frames. */
+  readonly afterEventIndex: number;
+  readonly startedAt: number;
+  readonly frames: readonly DaemonEvent[];
+}
+
+/**
+ * Projects `statistics.recent[]` into positioned request timing frames aligned
+ * with the transcript page's recorded event timestamps.
+ *
+ * Requests are partitioned across pages by start time: an older page owns
+ * [pageMin, newerPageMinAt) when the next newer page's lower bound is known,
+ * the newest page owns [pageMin, +inf), and a cold history page without a
+ * cached newer bound falls back to its own [pageMin, pageMax] window. All
+ * retained samples are emitted when the session fits in one page.
+ */
+export function planManagedRequestTimingInsertions(
+  sessionId: string,
+  stats: ManagedDiagnosticStats | undefined,
+  transcriptEvents: readonly ManagedAgentSessionEvent[],
+  emittedIndexByTranscriptIndex: ReadonlyMap<number, number>,
+  options: {
+    isLatestPage: boolean;
+    hasMore: boolean;
+    newerPageMinAt?: number;
+  },
+): PositionedRequestFrame[] {
+  if (!isUsableStats(stats) || transcriptEvents.length === 0) return [];
+  const { statistics } = stats;
+  const mainSamples = statistics.recent.filter(
+    (sample) => sample.source === 'main',
+  );
+  if (mainSamples.length === 0) return [];
+
+  const timedEvents: Array<{
+    at: number;
+    emittedIndex: number;
+    isTurnStart: boolean;
+  }> = [];
+  for (let i = 0; i < transcriptEvents.length; i += 1) {
+    const emittedIndex = emittedIndexByTranscriptIndex.get(i);
+    if (emittedIndex === undefined) continue;
+    const ev = transcriptEvents[i]!;
+    if (typeof ev.at !== 'number' || !Number.isFinite(ev.at) || ev.at <= 0) {
+      continue;
+    }
+    timedEvents.push({
+      at: ev.at,
+      emittedIndex,
+      isTurnStart: ev.type === 'accepted',
+    });
+  }
+  if (timedEvents.length === 0) return [];
+
+  const pageMinAt = timedEvents.reduce(
+    (min, entry) => Math.min(min, entry.at),
+    timedEvents[0]!.at,
+  );
+  const pageMaxAt = timedEvents.reduce(
+    (max, entry) => Math.max(max, entry.at),
+    timedEvents[0]!.at,
+  );
+  const firstTurnStart = timedEvents.find((entry) => entry.isTurnStart);
+
+  const sorted = [...mainSamples].sort((a, b) => {
+    const startA = Math.max(0, a.at - a.durationMs);
+    const startB = Math.max(0, b.at - b.durationMs);
+    return startA - startB || a.at - b.at;
+  });
+
+  const singlePageSession = options.isLatestPage && !options.hasMore;
+  const insertions: PositionedRequestFrame[] = [];
+
+  for (const sample of sorted) {
+    const startedAt = Math.max(0, sample.at - sample.durationMs);
+    if (!singlePageSession) {
+      const owned =
+        startedAt >= pageMinAt &&
+        (options.newerPageMinAt !== undefined
+          ? startedAt < options.newerPageMinAt
+          : options.isLatestPage
+            ? true
+            : startedAt <= pageMaxAt);
+      if (!owned) continue;
+    }
+    // Anchor inside the turn that was active when this request started; never
+    // place before the first user turn of a single-page session so we do not
+    // open a spurious partial turn ahead of turn 1.
+    let anchor: number | undefined;
+    for (const entry of timedEvents) {
+      if (entry.at <= startedAt) {
+        anchor = entry.emittedIndex;
+      }
+    }
+    if (anchor === undefined) {
+      anchor = firstTurnStart
+        ? firstTurnStart.emittedIndex
+        : timedEvents[0]!.emittedIndex;
+    } else if (
+      firstTurnStart &&
+      anchor < firstTurnStart.emittedIndex &&
+      singlePageSession
+    ) {
+      anchor = firstTurnStart.emittedIndex;
+    }
+    const frames: DaemonEvent[] = [
+      requestTimingFrame(sessionId, statistics, sample),
+    ];
+    const usage = singleRequestUsageFrame(sessionId, statistics, sample);
+    if (usage) frames.push(usage);
+    insertions.push({ afterEventIndex: anchor, startedAt, frames });
+  }
+
+  return insertions;
+}

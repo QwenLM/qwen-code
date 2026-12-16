@@ -12,7 +12,7 @@ import {
   captureDaemonTelemetryContext,
   emitDaemonLog,
   runWithDaemonTelemetryContext,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { mapDomainErrorToErrorKind } from '@qwen-code/acp-bridge';
 import type { Application, Response } from 'express';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';

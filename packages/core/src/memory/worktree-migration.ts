@@ -23,6 +23,7 @@ import {
 import { readTextRange } from '../utils/read-text-range.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_PINNED_DIRNAME,
   getLegacyWorkspaceProjectMemoryRoot,
@@ -364,6 +365,7 @@ export async function prepareWorktreeMemoryMigration(
       filename.startsWith('../') ||
       /[<>:"\\|?*\p{Cc}]/u.test(filename) ||
       key.startsWith(`${AUTO_MEMORY_PINNED_DIRNAME}/`) ||
+      key.startsWith(`${AUTO_MEMORY_ARCHIVE_DIRNAME}/`) ||
       path.posix.basename(key) === AUTO_MEMORY_INDEX_FILENAME.toLowerCase() ||
       proposed.has(key) ||
       [...proposed].some(

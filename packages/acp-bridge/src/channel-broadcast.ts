@@ -50,9 +50,21 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
   SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
   SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
+  SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
 ]);
 
 const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
+
+/**
+ * Whether a workspace command actually contacts sibling shards. Callers that
+ * invalidate sibling state must use the same predicate as the fan-out itself,
+ * or an unrelated command wipes caches on channels it never touched.
+ */
+export function isShardFanoutMethod(method: string): boolean {
+  return (
+    DIRECT_FANOUT_METHODS.has(method) || method === PERMISSIONS_SET_RULES_METHOD
+  );
+}
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -227,7 +239,8 @@ export async function fanOutWorkspaceCommandToShards<
     isPermissions ||
     isDirectories ||
     isSettingsReload ||
-    method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+    method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove ||
+    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload
   ) {
     await throwIfUnacknowledged(
       ctx,
@@ -239,7 +252,9 @@ export async function fanOutWorkspaceCommandToShards<
           ? 'permissions'
           : isSettingsReload
             ? 'settings'
-            : 'projectHooksApprove',
+            : method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+              ? 'projectHooksApprove'
+              : 'workspaceHooksReload',
       primaryResult,
     );
   }
@@ -251,6 +266,18 @@ export async function fanOutWorkspaceCommandToShards<
       );
     }
   });
+  if (method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload) {
+    return {
+      reloaded:
+        isObjectRecord(primaryResult) &&
+        primaryResult['reloaded'] === true &&
+        settled.every(
+          (outcome) =>
+            outcome.status === 'fulfilled' &&
+            outcome.value?.['reloaded'] === true,
+        ),
+    };
+  }
   const count = (value: unknown): number =>
     typeof value === 'number' && Number.isFinite(value) ? value : 0;
   const normalizedPrimary =

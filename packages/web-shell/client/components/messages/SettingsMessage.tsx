@@ -13,6 +13,7 @@ import {
   ArchiveIcon,
   BotIcon,
   CableIcon,
+  ChevronDownIcon,
   DatabaseIcon,
   FileSearchIcon,
   FlaskConicalIcon,
@@ -41,6 +42,7 @@ import {
 } from '../../i18n';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
+import { ReadAloudSettingsRow } from '../../read-aloud/ReadAloudSettingsRow';
 import { LiveVoiceSettingsCard } from '../../live/LiveVoiceSettingsCard';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
 import {
@@ -55,9 +57,9 @@ import {
 } from '../../themeContext';
 import {
   ModelManagementSection,
+  WorkspaceModelSettings,
   type ModelManagementProps,
 } from './ModelManagementSection';
-import { WorkspaceModelPreferencesSection } from './ModelPreferencesSection';
 import { LocalControlSettingsCard } from './LocalControlSettingsCard';
 import {
   isTightenOnlySetting,
@@ -68,6 +70,11 @@ import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '../ui/collapsible';
 import {
   Empty,
   EmptyContent,
@@ -96,13 +103,16 @@ import { Separator } from '../ui/separator';
 import { Spinner } from '../ui/spinner';
 import { Switch } from '../ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { CareModeQuickToggle, CareModeSettingsRow } from '../../care-mode';
 
 import {
   isItemVisible,
   isSettingVisible,
   OUTPUT_LANGUAGE_SETTING_KEY,
+  SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from '../../settings';
+import { FontSizeSettingsControl } from '../../typography/FontSizeSettingsControl';
 import {
   collectPendingRestartLabels,
   formatDefaultSettingValue,
@@ -183,10 +193,12 @@ export interface SettingsMessageSettingsState {
     key: string,
   ) => Promise<DaemonSettingUpdateResult>;
   liveSetup?: UseLiveVoiceSetupResult;
+  workspaceRecapWritable?: boolean;
 }
 
 const SUB_DIALOG_KEYS = new Set([
   'advisorModel',
+  'compactionModel',
   'imageModel',
   'fastModel',
   'visionModel',
@@ -274,7 +286,10 @@ function formatValue(
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
-  if (setting.key === 'advisorModel' && effective === '')
+  if (
+    (setting.key === 'advisorModel' || setting.key === 'compactionModel') &&
+    effective === ''
+  )
     return t('model.useMain');
   if (setting.key === 'imageModel' && effective === '')
     return t('model.disabled');
@@ -340,9 +355,12 @@ interface CategoryGroup {
 }
 
 const LOCAL_SETTING_IDS = {
+  careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
+  fontSize: 'builtin:font-size',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
+  readAloud: 'builtin:read-aloud',
 } as const;
 
 type LocalSettingItem = {
@@ -668,7 +686,10 @@ function PercentThresholdInput({
 
   const commit = () => {
     // Older settings may have more precision or be below the editor minimum.
-    if (!edited.current) return;
+    if (!edited.current) {
+      onClearValidationError();
+      return;
+    }
     edited.current = false;
     if (!invalidStoredValue && draft === currentPercent) return;
     const trimmed = draft.trim().replace(/%\s*$/, '');
@@ -862,7 +883,9 @@ export function SettingsMessage({
         })),
       }));
       const localItems: LocalSettingItem[] = [
+        { type: 'local', localKey: 'careMode' },
         { type: 'local', localKey: 'chatWidth' },
+        { type: 'local', localKey: 'fontSize' },
       ];
       if (hasArrowKeyHistory) {
         localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
@@ -894,6 +917,10 @@ export function SettingsMessage({
           localKey: 'browserNotifications',
         });
       }
+      (uiGroup?.items ?? localItems).push({
+        type: 'local',
+        localKey: 'readAloud',
+      });
       if (liveSetup?.supported) {
         const experimental = groups.find(
           (group) => group.id === 'Experimental',
@@ -1505,6 +1532,17 @@ export function SettingsMessage({
   const showModelManagement = activeGroup?.items.some(
     (item) => item.type === 'model-management',
   );
+  const auxiliaryRows = showModelManagement
+    ? activeRows.filter(
+        (item) =>
+          item.type === 'setting' &&
+          SUB_DIALOG_KEYS.has(item.setting.key) &&
+          item.setting.key !== 'modelFallbacks',
+      )
+    : [];
+  const advancedRows = auxiliaryRows.length
+    ? activeRows.filter((item) => !auxiliaryRows.includes(item))
+    : [];
   const modelPreferencesCwd =
     showModelManagement &&
     modelManagementSectionProps &&
@@ -1555,7 +1593,11 @@ export function SettingsMessage({
     const isBusy = busyKeys.has(`${scope}:${setting.key}`);
     // User-scope settings are editable (this PR enables user-scope writes); the
     // daemon rejects disallowed keys regardless of scope.
-    const disabled = isBusy;
+    const disabled =
+      isBusy ||
+      (scope === 'workspace' &&
+        setting.key === SESSION_RECAP_SETTING_KEY &&
+        settingsState.workspaceRecapWritable === false);
 
     // Theme is a daemon-backed setting, so update both the live shell and the
     // settings API. Language is applied through the language callback (which
@@ -1743,6 +1785,14 @@ export function SettingsMessage({
     const separator = index > 0 && (
       <Separator className="mx-5 w-auto max-md:mx-4" />
     );
+    if (item.type === 'local' && item.localKey === 'careMode') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <CareModeSettingsRow />
+        </div>
+      );
+    }
     if (
       item.type === 'local' &&
       item.localKey === 'arrowKeyHistory' &&
@@ -1836,6 +1886,22 @@ export function SettingsMessage({
               </div>
             }
           />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'fontSize') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <FontSizeSettingsControl />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'readAloud') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <ReadAloudSettingsRow />
         </div>
       );
     }
@@ -2250,6 +2316,9 @@ export function SettingsMessage({
                     {modifiedCount}
                   </span>
                 </Button>
+                {isItemVisible('builtin:care-mode', presentation) && (
+                  <CareModeQuickToggle />
+                )}
               </div>
             )}
           </div>
@@ -2423,52 +2492,56 @@ export function SettingsMessage({
             )}
             {activeGroup && (!isFiltering || !showFilterToolbar) && (
               <div className="mx-auto w-full max-w-5xl">
-                {modelPreferencesCwd && (
-                  <WorkspaceModelPreferencesSection
-                    workspaceCwd={modelPreferencesCwd}
-                    scope={scope}
-                  />
-                )}
-                {activeRows.length > 0 && (
-                  <Card className={modelPreferencesCwd ? 'mt-4' : undefined}>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <CategoryIcon category={activeGroup.id} />
-                        {activeGroup.label}
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="-mb-(--card-spacing) p-0">
-                      <FieldGroup className="gap-0">
-                        {activeRows.map((item, index) =>
-                          renderPageRowItem(item, index),
-                        )}
-                      </FieldGroup>
-                    </CardContent>
-                  </Card>
-                )}
                 {showModelManagement && modelManagementSectionProps && (
-                  <div
-                    className={
-                      activeRows.length > 0 || modelPreferencesCwd
-                        ? 'mt-4'
-                        : undefined
-                    }
-                  >
+                  <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
                     {modelPreferencesCwd ? (
-                      <details>
-                        <summary className="mb-2 cursor-pointer text-sm font-medium">
-                          {t('settings.modelPreferences.providerSettings')}
-                        </summary>
-                        <ModelManagementSection
-                          {...modelManagementSectionProps}
-                        />
-                      </details>
+                      <WorkspaceModelSettings
+                        {...modelManagementSectionProps}
+                        workspaceCwd={modelPreferencesCwd}
+                        scope={scope}
+                      />
                     ) : (
                       <ModelManagementSection
                         {...modelManagementSectionProps}
                       />
                     )}
                   </div>
+                )}
+                {activeRows.length > 0 && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2">
+                        <CategoryIcon category={activeGroup.id} />
+                        {auxiliaryRows.length
+                          ? t('settings.models.auxiliary')
+                          : activeGroup.label}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="-mb-(--card-spacing) p-0">
+                      <FieldGroup className="gap-0">
+                        {(auxiliaryRows.length
+                          ? auxiliaryRows
+                          : activeRows
+                        ).map(renderPageRowItem)}
+                      </FieldGroup>
+                      {advancedRows.length > 0 && (
+                        <Collapsible className="border-t">
+                          <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between px-5 text-sm font-medium max-md:px-4">
+                            {t('settings.models.advanced')}
+                            <ChevronDownIcon
+                              aria-hidden
+                              className="size-4 group-data-[state=open]:rotate-180"
+                            />
+                          </CollapsibleTrigger>
+                          <CollapsibleContent>
+                            <FieldGroup className="gap-0">
+                              {advancedRows.map(renderPageRowItem)}
+                            </FieldGroup>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      )}
+                    </CardContent>
+                  </Card>
                 )}
                 {showConnections && connections}
                 {showArchivedSessions && (

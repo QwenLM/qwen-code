@@ -5,9 +5,9 @@
 状态：进行中，由 #19476 跟踪。已完成：边界检查
 （`scripts/check-serve-boundary.mjs`）和它针对已搬模块的规则（#19509）；把参数解析器从
 `packages/cli/src/config/config.ts` 拆出（#19477）；建包并搬入第一个模块（#19498）；
-`runtime/` 的 9 个模块（#19537）；切断配置层对终端 UI 的引用（#19774）。进行中：块 L，
-分批搬叶子模块；块 T，包已建立（#19822），已按先叶子的顺序搬入配置层的 17 个模块，配置层
-的默认值和文件字节由测试固定（#19932）。其余为提议。
+`runtime/` 的 9 个模块（#19537）；切断配置层对终端 UI 的引用（#19774）；块 T：配置层按先
+叶子的顺序整体搬进独立的包（#19822），默认值和文件字节由测试固定（#19932）。进行中：块 L，
+分批搬叶子模块；块 U。其余为提议。
 
 ## 问题
 
@@ -106,7 +106,10 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
 东西全都属于配置层，而且配置层分几次搬完的过程中，各文件之间的相对 import 一直有效。最早
 搬入的模块除了 Node 内置模块什么都不引用。从第一个引用 core 的模块（迁移调度器）起，这个包
 依赖 core：`tsconfig.json` 像 serve 那样照抄 core 的条目，包自己的测试从源码读 core，检查
-core 子路径的脚本也把它纳入。
+core 子路径的脚本也把它纳入。块 U 的模块引用配置层，所以从块 U 搬第一个模块起，serve 也依赖
+settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的测试从源码读配置层，
+`scripts/tests/core-subpath-exports-resolution.test.js` 还检查从两个包打包时，配置层都来自
+源码而不是构建产物。
 
 `acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
 规则拒绝任何带 `serve` 路径段的 specifier，但放行从 `@qwen-code/serve/support/` 的静态
@@ -138,6 +141,12 @@ core 子路径的脚本也把它纳入。
   那段代码跑的是真实实现，而只是为了隔离副作用才 mock 的测试照样通过。搬模块的 PR 同步
   改它的 mock。
 - 函数体原样搬；途中发现的问题先单独提 PR 修。
+- 按自身位置找文件的模块，只有在每种启动方式下从包里找到的路径都不变，才能原样搬。
+  打包后，`resolveBundleDir` 对 `dist/` 和 `dist/chunks/` 里的代码都返回 `dist/`；从源码
+  或编译后的 workspace 运行时，它返回模块自己所在的目录，搬了就会变。
+  `config/mem0-settings.ts` 可以原样搬：在这两种方式下它经由仓库根的标记文件找到 Mem0
+  运行时，解释器在新旧两处都是 `process.execPath`。读最近的 `package.json` 的模块，例如
+  `utils/package.ts`，会读到新包的 manifest，所以不能原样搬。
 - `packages/serve/src/support` 下不设汇总入口，这样 serve 快速启动路径的静态闭包不会变大。
 - 搬走的代码和它的测试从定义符号的模块引用 core，不从包根引用。禁止从包根引用的 lint 规则
   （#10908）也覆盖这个包，而它的例外名单只能列 CLI 的文件；从包根加载还需要 core 依赖的
@@ -213,7 +222,7 @@ core 子路径的脚本也把它纳入。
 ## 待定问题
 
 - 搬迁日期：白名单接近清空时在 #19476 里定，提前七天公告。
-- 块 U、H、M 的负责人。
+- 块 M 的负责人。
 - 当 `packages/cli` 之外的宿主运行 daemon 时，由哪个进程承载 Managed 引擎的 ACP 子进程。
   现在是正在运行 daemon 的那个 CLI，带 `--acp-execution-engine managed` 启动；本工作
   保持这一点。

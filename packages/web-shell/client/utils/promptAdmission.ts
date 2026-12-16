@@ -3,6 +3,7 @@ import {
   DaemonPendingPromptLimitError,
   type DaemonInputAnnotation,
   type DaemonTranscriptBlock,
+  type PromptContentBlock,
 } from '@qwen-code/sdk/daemon';
 
 export function resolvePreparedSubmit(
@@ -11,14 +12,30 @@ export function resolvePreparedSubmit(
   prepared: void | {
     prompt: string;
     inputAnnotations?: readonly DaemonInputAnnotation[];
+    extraBlocks?: readonly PromptContentBlock[];
   },
-) {
+  extraBlocks?: readonly PromptContentBlock[],
+): {
+  prompt: string;
+  inputAnnotations: readonly DaemonInputAnnotation[];
+  extraBlocks?: readonly PromptContentBlock[];
+} {
   if (!prepared || typeof prepared.prompt !== 'string') {
-    return { prompt, inputAnnotations };
+    return {
+      prompt,
+      inputAnnotations,
+      ...(extraBlocks && extraBlocks.length > 0
+        ? { extraBlocks: [...extraBlocks] }
+        : {}),
+    };
   }
+  const resolvedExtraBlocks = prepared.extraBlocks ?? extraBlocks;
   return {
     prompt: prepared.prompt,
     inputAnnotations: prepared.inputAnnotations ?? inputAnnotations,
+    ...(resolvedExtraBlocks && resolvedExtraBlocks.length > 0
+      ? { extraBlocks: [...resolvedExtraBlocks] }
+      : {}),
   };
 }
 
@@ -67,6 +84,13 @@ export function getRetryableTurnError(
     if (block?.kind === 'error' && block.source === 'turn_error') {
       return block;
     }
+    if (
+      block?.kind === 'status' &&
+      (block.source === 'model_switch_summary' ||
+        (block.source === undefined &&
+          block.text.startsWith('Model switched: ')))
+    )
+      continue;
     if (block?.kind !== 'debug') break;
   }
   return undefined;

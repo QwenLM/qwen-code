@@ -408,4 +408,39 @@ describe('ModelDialog vision highlight', () => {
     expect(container!.textContent).not.toContain('Context Window');
     expect(container!.textContent).not.toContain('text-only');
   });
+
+  it('renders compaction mode aria-label, hides detail rows on Use main model, and selects models', () => {
+    const onSelect = vi.fn();
+    mount(
+      <ModelDialog
+        mode="compaction"
+        onSelect={onSelect}
+        currentModelId=""
+        models={[
+          { id: '', label: 'Use main model' },
+          {
+            id: 'qwen-plus(openai)',
+            baseModelId: 'qwen-plus',
+            authType: 'openai',
+            contextWindow: 131072,
+          },
+        ]}
+      />,
+    );
+    const list = container!.querySelector<HTMLElement>('[role="listbox"]');
+    expect(list?.getAttribute('aria-label')).toBe('Set Compaction Model');
+    expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-0');
+    expect(container!.textContent).not.toContain('Context Window');
+
+    const options = container!.querySelectorAll<HTMLElement>('[role="option"]');
+    act(() => {
+      options[1]?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    });
+    expect(container!.textContent).toContain('Context Window');
+
+    act(() => {
+      options[1]?.click();
+    });
+    expect(onSelect).toHaveBeenCalledWith('qwen-plus(openai)');
+  });
 });

@@ -20,15 +20,15 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { writeSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionWriterLostError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
-  ApprovalMode,
   SessionIdCaseConflictError,
   SessionService,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
-  SessionWriterLostError,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';

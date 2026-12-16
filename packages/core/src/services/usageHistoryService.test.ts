@@ -7328,18 +7328,13 @@ describe('loadUsageHistoryWithLive — replay cache + selective scan', () => {
       const mkfifo = spawnSync('mkfifo', [fifoPath]);
       expect(mkfifo.status).toBe(0);
       const origStat = fs.promises.stat;
-      const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
-        p: fs.PathLike,
-      ) => {
-        if (String(p) === fifoPath) {
-          return Promise.resolve({
-            isFile: () => true,
-            mtimeMs: Date.now(),
-            size: 100,
-          } as unknown as fs.Stats);
-        }
-        return origStat(p);
-      }) as typeof fs.promises.stat);
+      const statSpy = vi
+        .spyOn(fs.promises, 'stat')
+        .mockImplementation(((p: fs.PathLike, options?: fs.StatOptions) =>
+          origStat(
+            String(p) === fifoPath ? real : p,
+            options,
+          )) as typeof fs.promises.stat);
       debugMock.mockClear();
       try {
         const merged = await loadUsageHistoryWithLive();

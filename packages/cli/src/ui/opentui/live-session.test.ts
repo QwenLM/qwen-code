@@ -17,6 +17,7 @@ import { makeFakeConfig } from '@qwen-code/qwen-code-core/test-utils/config.js';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { LlmClient } from '@qwen-code/qwen-code-core/core/client.js';
+import { injectPermissionRulesIfMissing } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
 import { createRestoreToolResponseBinding } from '../utils/restore-tool-response.js';
@@ -77,6 +78,11 @@ import type { Part } from '@google/genai';
 import { getToolCallFingerprint } from '@qwen-code/qwen-code-core/core/toolCallIdUtils.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import { projectSessionReferenceHistory } from '@qwen-code/qwen-code-core/services/session-reference-context.js';
+import {
+  createSessionReferencePart,
+  type ReadSessionTool,
+} from '../../runtime/session-references.js';
 
 function steering(...texts: string[]): OpenTuiSteeringSubmission[] {
   return texts.map((text) => ({ text, content: text }));
@@ -2439,31 +2445,53 @@ describe('livePromptEvents', () => {
     },
   );
 
-  it('appends drained steering texts after tool responses at the boundary', async () => {
-    const sendMessageStream = oneToolBatchStream({
-      callId: 't1',
-      name: 'test_tool',
-      args: {},
+  it('appends drained steering and authorizes its session reference before dispatch', async () => {
+    const stream = oneToolBatchStream({ callId: 't1', name: 'test_tool' });
+    const modelParts = vi.fn();
+    const send = (...args: unknown[]) => {
+      const carrier = (args[3] as SendMessageOptions).steerInput;
+      if (carrier) {
+        carrier.onAdmitted?.();
+        const history = [{ role: 'user', parts: args[0] as Part[] }];
+        modelParts(
+          projectSessionReferenceHistory(history, config, args[2] as string)[0]
+            .parts,
+        );
+      }
+      return stream(...args);
+    };
+    const tools = new Map<string, ReadSessionTool>();
+    const config = Object.assign(createFakeConfig(send), {
+      isTrustedFolder: () => true,
+      getLlmClient: () => ({ setTools: vi.fn() }),
+      getToolRegistry: () => ({
+        getAllToolNames: () => [...tools.keys()],
+        getTool: (name: string) => tools.get(name),
+        registerTool: (tool: ReadSessionTool) => tools.set(tool.name, tool),
+        unregisterTool: (name: string) => tools.delete(name),
+      }),
     });
-    const config = createFakeConfig(sendMessageStream);
+    const id = '07157dd4-004d-4d7c-9b5d-9e2a3f1b6f41';
+    const steeringText = `look at @session:${id}`;
+    const referencePart = createSessionReferencePart(config, [
+      { session_id: id },
+    ]);
+    atMocks.result = {
+      processedQuery: [{ text: steeringText }, referencePart],
+      shouldProceed: true,
+    };
 
     await drain(
       livePromptEvents(config, 'start', undefined, {
-        drainSteering: () => steering('steer me'),
+        drainSteering: () => steering(steeringText),
       }),
     );
 
-    expect(sendMessageStream).toHaveBeenCalledTimes(2);
-    const [secondPrompt] = sendMessageStream.mock.calls[1] as unknown[];
-    expect(secondPrompt).toEqual([
-      {
-        functionResponse: {
-          name: 'test_tool',
-          id: 't1',
-          response: { ok: true },
-        },
-      },
-      { text: 'steer me' },
+    expect(stream).toHaveBeenCalledTimes(2);
+    expect(modelParts).toHaveBeenCalledExactlyOnceWith([
+      toolResponse,
+      { text: steeringText },
+      referencePart,
     ]);
   });
 
@@ -3663,6 +3691,7 @@ describe('livePromptEvents', () => {
         id: 'b2',
         tool: 'run_shell_command',
         title: 'original',
+        confirmType: 'ask_user_question',
       },
       { type: 'confirm-resolved', id: 'b2', outcome: 'approved' },
       {
@@ -3670,6 +3699,7 @@ describe('livePromptEvents', () => {
         id: 'b2',
         tool: 'run_shell_command',
         title: 'Hook requested confirmation to run',
+        confirmType: 'ask_user_question',
       },
     ]);
   });
@@ -4128,6 +4158,27 @@ describe('approval-mode helpers', () => {
     expect(approved.map((c) => c.callId)).toEqual(['a', 'b']);
   });
 
+  it.each(['/notes.txt', '/project/notes.txt'])(
+    'YOLO can approve a pending read of %s once',
+    (filePath) => {
+      const call: WaitingCallInfo = {
+        callId: 'read',
+        name: 'read_file',
+        confirmationDetails: {
+          type: 'info',
+          title: 'Confirm read',
+          prompt: filePath,
+          onConfirm: async () => {},
+        },
+      };
+      injectPermissionRulesIfMissing(call.confirmationDetails, {
+        toolName: call.name,
+        filePath,
+      });
+      expect(selectAutoApprovals(ApprovalMode.YOLO, [call])).toEqual([call]);
+    },
+  );
+
   it('AUTO_EDIT auto-approves only edit tools', () => {
     const waiting = [
       waitingCall('a', 'run_shell_command'),
@@ -4463,7 +4514,13 @@ describe.each([false, true])(
       expect(entrySpy).toHaveBeenCalledWith(expect.anything(), 'opentui');
       expect(events).toEqual([
         { type: 'tool-start', id: 't1', tool: 'test_tool', title: 'test_tool' },
-        { type: 'confirm', id: 't1', tool: 'test_tool', title: '' },
+        {
+          type: 'confirm',
+          id: 't1',
+          tool: 'test_tool',
+          title: '',
+          confirmType: 'ask_user_question',
+        },
         { type: 'tool-output', id: 't1', output: 'live output\n' },
         { type: 'tool-result', id: 't1', display: 'done' },
         { type: 'tool-end', id: 't1', success: true, summary: 'ok' },

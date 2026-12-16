@@ -115,6 +115,38 @@ export function parseTranscriptStartQuery(
   return start;
 }
 
+export function parseChapterTimeZoneQuery(
+  rawTimeZone: unknown,
+): string | undefined;
+export function parseChapterTimeZoneQuery(
+  rawTimeZone: unknown,
+  res: Response,
+): string | undefined | null;
+export function parseChapterTimeZoneQuery(
+  rawTimeZone: unknown,
+  res?: Response,
+): string | undefined | null {
+  if (rawTimeZone === undefined) return undefined;
+  if (
+    typeof rawTimeZone === 'string' &&
+    /^[A-Za-z][A-Za-z0-9_+/-]{0,127}$/.test(rawTimeZone)
+  ) {
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        timeZone: rawTimeZone,
+      }).resolvedOptions().timeZone;
+    } catch {
+      // Browser and daemon time zone data may differ.
+    }
+  }
+  if (!res) return undefined;
+  res.status(400).json({
+    error: '`chapterTimeZone` must be a valid IANA time zone',
+    code: 'invalid_transcript_cursor',
+  });
+  return null;
+}
+
 export function parseTranscriptRecordBoundaryQuery(
   rawBoundary: unknown,
   res: Response,

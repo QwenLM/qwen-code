@@ -139,6 +139,8 @@ describe('SettingsMessage auto-compaction threshold', () => {
     await blurThreshold(container);
     expect(setValue).toHaveBeenCalledOnce();
     expect(thresholdInput(container).value).toBe('65');
+    act(() => thresholdInput(container).focus());
+    await blurThreshold(container);
     expect(container.textContent).toContain('Write denied');
     typePercent(container, '72');
     await blurThreshold(container);
@@ -288,6 +290,10 @@ describe('SettingsMessage auto-compaction threshold', () => {
       expect(container.textContent).toContain(
         'Enter a percentage between 1 and 100.',
       );
+      act(() => thresholdInput(container).focus());
+      await blurThreshold(container);
+      expect(container.textContent).not.toContain('Enter a percentage');
+      expect(setValue).not.toHaveBeenCalled();
       typePercent(container, '75');
       await blurThreshold(container);
       expect(container.textContent).not.toContain('Enter a percentage');
