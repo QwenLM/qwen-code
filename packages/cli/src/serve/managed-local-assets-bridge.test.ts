@@ -78,7 +78,7 @@ describe('managed-local-assets-bridge', () => {
           timeout: 30000,
         },
         remoteApi: {
-          url: 'https://mcp.example.com/v1',
+          httpUrl: 'https://mcp.example.com/v1',
           type: 'http',
           headers: {
             Authorization: 'Bearer top-secret-bearer',

@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { discoverUserMcpServers } from './managed-local-assets-discovery.js';
 import {
   inspectManagedLocalAssets,
   syncManagedLocalAssets,
@@ -16,6 +17,7 @@ import { loadManagedHookManifest } from './managed-hook-runtime.js';
 import { loadManagedMcpManifest } from './managed-mcp-runtime.js';
 
 const ENV_NAME = 'QWEN_MANAGED_BRIDGE_TEST_TOKEN';
+const COMMAND_ENV_NAME = 'QWEN_MANAGED_BRIDGE_TEST_CMD';
 
 describe('managed local assets discovery host env expansion', () => {
   let root: string;
@@ -23,10 +25,13 @@ describe('managed local assets discovery host env expansion', () => {
   let userSkillsDir: string;
   let dataDir: string;
   let previousEnv: string | undefined;
+  let previousCommandEnv: string | undefined;
 
   beforeEach(async () => {
     previousEnv = process.env[ENV_NAME];
+    previousCommandEnv = process.env[COMMAND_ENV_NAME];
     process.env[ENV_NAME] = 'expanded-secret-token';
+    process.env[COMMAND_ENV_NAME] = 'node';
     root = await mkdtemp(path.join(os.tmpdir(), 'qwen-assets-env-'));
     userQwenDir = path.join(root, 'host-qwen');
     userSkillsDir = path.join(userQwenDir, 'skills');
@@ -38,7 +43,7 @@ describe('managed local assets discovery host env expansion', () => {
       JSON.stringify({
         mcpServers: {
           expanded: {
-            command: 'node',
+            command: `\${${COMMAND_ENV_NAME}}`,
             args: ['server.js', '--token', `\${${ENV_NAME}}`],
             env: { API_TOKEN: `\$${ENV_NAME}` },
           },
@@ -67,6 +72,11 @@ describe('managed local assets discovery host env expansion', () => {
     } else {
       process.env[ENV_NAME] = previousEnv;
     }
+    if (previousCommandEnv === undefined) {
+      delete process.env[COMMAND_ENV_NAME];
+    } else {
+      process.env[COMMAND_ENV_NAME] = previousCommandEnv;
+    }
     await rm(root, { recursive: true, force: true });
   });
 
@@ -86,7 +96,7 @@ describe('managed local assets discovery host env expansion', () => {
     )!;
     expect(mcp).toMatchObject({
       compatible: true,
-      summary: 'node (+3 args)',
+      summary: `\${${COMMAND_ENV_NAME}} (+3 args)`,
       redactedConfig: {
         args: ['__redacted__', '__redacted__', '__redacted__'],
       },
@@ -119,6 +129,58 @@ describe('managed local assets discovery host env expansion', () => {
       type: 'command',
       name: 'expanded-hook',
       command: 'echo expanded-secret-token',
+    });
+  });
+
+  it('mirrors host field-based MCP transport selection and rejects cross-transport fields', () => {
+    const candidates = discoverUserMcpServers(
+      {
+        mcpServers: {
+          sseUrl: {
+            url: 'https://sse.example.test/events',
+          },
+          sseExplicitHttp: {
+            url: 'https://sse2.example.test/events',
+            type: 'http',
+          },
+          streamable: {
+            httpUrl: 'https://http.example.test/mcp',
+          },
+          mismatch: {
+            command: 'node',
+            type: 'sse',
+          },
+          stdioHeaders: {
+            command: 'node',
+            headers: { Authorization: 'Bearer token' },
+          },
+        },
+      },
+      'local-tenant',
+      'ws-transport',
+      { version: 1, servers: [] },
+    );
+    const byName = (name: string) =>
+      candidates.find((candidate) => candidate.asset.name === name)!;
+    expect(byName('sseUrl').asset).toMatchObject({
+      transport: 'sse',
+      compatible: true,
+    });
+    expect(byName('sseExplicitHttp').asset).toMatchObject({
+      transport: 'sse',
+      compatible: true,
+    });
+    expect(byName('streamable').asset).toMatchObject({
+      transport: 'streamable-http',
+      compatible: true,
+    });
+    expect(byName('mismatch').asset).toMatchObject({
+      compatible: false,
+      error: expect.stringContaining('transport type'),
+    });
+    expect(byName('stdioHeaders').asset).toMatchObject({
+      compatible: false,
+      error: expect.stringContaining('headers'),
     });
   });
 });

@@ -375,6 +375,69 @@ export function discoverUserMcpServers(
         'Server name contains characters unsupported by Managed MCP IDs.';
     } else if (
       !error &&
+      ((typeof resolvedRaw['httpUrl'] === 'string' &&
+        resolvedRaw['httpUrl'].trim()) ||
+        (typeof resolvedRaw['url'] === 'string' && resolvedRaw['url'].trim()))
+    ) {
+      const resolvedHttpUrl =
+        typeof resolvedRaw['httpUrl'] === 'string' &&
+        resolvedRaw['httpUrl'].trim()
+          ? resolvedRaw['httpUrl'].trim()
+          : undefined;
+      const resolvedSseUrl =
+        typeof resolvedRaw['url'] === 'string' && resolvedRaw['url'].trim()
+          ? resolvedRaw['url'].trim()
+          : undefined;
+      const resolvedUrl = (resolvedHttpUrl ?? resolvedSseUrl)!;
+      const rawUrlValue =
+        resolvedHttpUrl !== undefined
+          ? (raw['httpUrl'] ?? raw['url'])
+          : (raw['url'] ?? raw['httpUrl']);
+      transport = resolvedHttpUrl !== undefined ? 'streamable-http' : 'sse';
+      try {
+        const parsedUrl = new URL(resolvedUrl);
+        if (
+          !['http:', 'https:'].includes(parsedUrl.protocol) ||
+          parsedUrl.username ||
+          parsedUrl.password
+        ) {
+          error =
+            'MCP URL must use http/https without embedded username or password.';
+        } else if (headersRecord === null) {
+          error = 'headers must be a string map without NUL bytes.';
+        } else {
+          summary =
+            typeof rawUrlValue === 'string'
+              ? sanitizeInspectionUrl(rawUrlValue.trim())
+              : safeUrlHostSummary(resolvedUrl);
+          const fieldsError = unsupportedMcpFieldError(
+            resolvedRaw,
+            MCP_HTTP_SUPPORTED_FIELDS,
+            transport,
+          );
+          const extrasResult = extractMcpExtras(resolvedRaw);
+          const combinedError = fieldsError ?? extrasResult.error;
+          if (combinedError) {
+            error = combinedError;
+          } else {
+            const baseFields = {
+              serverId,
+              transport,
+              url: resolvedUrl,
+              ...(headersRecord ? { headers: headersRecord } : {}),
+              ...extrasResult.extras,
+            };
+            definitionInput = {
+              ...baseFields,
+              definitionDigest: sha256Json(baseFields),
+            };
+          }
+        }
+      } catch {
+        error = 'Invalid MCP server URL.';
+      }
+    } else if (
+      !error &&
       typeof resolvedRaw['command'] === 'string' &&
       resolvedRaw['command'].trim()
     ) {
@@ -423,58 +486,6 @@ export function discoverUserMcpServers(
             definitionDigest: sha256Json(baseFields),
           };
         }
-      }
-    } else if (
-      !error &&
-      typeof (resolvedRaw['httpUrl'] ?? resolvedRaw['url']) === 'string' &&
-      String(resolvedRaw['httpUrl'] ?? resolvedRaw['url']).trim()
-    ) {
-      const resolvedUrl = String(
-        resolvedRaw['httpUrl'] ?? resolvedRaw['url'],
-      ).trim();
-      const rawUrlValue = raw['httpUrl'] ?? raw['url'];
-      transport = resolvedRaw['type'] === 'sse' ? 'sse' : 'streamable-http';
-      try {
-        const parsedUrl = new URL(resolvedUrl);
-        if (
-          !['http:', 'https:'].includes(parsedUrl.protocol) ||
-          parsedUrl.username ||
-          parsedUrl.password
-        ) {
-          error =
-            'MCP URL must use http/https without embedded username or password.';
-        } else if (headersRecord === null) {
-          error = 'headers must be a string map without NUL bytes.';
-        } else {
-          summary =
-            typeof rawUrlValue === 'string'
-              ? sanitizeInspectionUrl(rawUrlValue.trim())
-              : safeUrlHostSummary(resolvedUrl);
-          const fieldsError = unsupportedMcpFieldError(
-            resolvedRaw,
-            MCP_HTTP_SUPPORTED_FIELDS,
-            transport,
-          );
-          const extrasResult = extractMcpExtras(resolvedRaw);
-          const combinedError = fieldsError ?? extrasResult.error;
-          if (combinedError) {
-            error = combinedError;
-          } else {
-            const baseFields = {
-              serverId,
-              transport,
-              url: resolvedUrl,
-              ...(headersRecord ? { headers: headersRecord } : {}),
-              ...extrasResult.extras,
-            };
-            definitionInput = {
-              ...baseFields,
-              definitionDigest: sha256Json(baseFields),
-            };
-          }
-        }
-      } catch {
-        error = 'Invalid MCP server URL.';
       }
     } else if (!error) {
       error = 'MCP server must define either command (stdio) or url/httpUrl.';

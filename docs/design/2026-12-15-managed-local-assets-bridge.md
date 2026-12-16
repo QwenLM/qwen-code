@@ -140,6 +140,7 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
 - MCP discovery rejects configurations carrying manifest-unrepresentable host fields (`excludeTools`, `cwd`, `oauth`, `tcp`, `headersHelper`, `authProviderType`, `targetAudience`, `targetServiceAccount`, `trust`, etc.), as well as invalid `includeTools`, `timeout`, `discoveryTimeoutMs`, `description`, or transport `type` values.
 - Inspection never echoes stdio `args` values: `summary` is `<command> (+N args)` and `redactedConfig.args` entries are replaced with `__redacted__`; the runtime manifest still stores the exact args needed for execution.
 - Host settings environment placeholders (`$VAR` / `${VAR}`) are resolved for hooks and MCP definitions with the same `resolveEnvVarsInObject` + `getHomeEnvFallbackVars` semantics the host settings loader uses, so synced manifests execute with the same expanded values. Inspection summaries keep the unexpanded display text (e.g., hook command/URL and stdio `<command>`), and redacted configs never echo the expanded secret values; digests cover the resolved definitions.
+- MCP transport selection mirrors host field precedence: `httpUrl` selects `streamable-http`, `url` selects SSE (even when a stale `type: "http"` is present in raw settings), and `command` selects `stdio`; transport mismatches and cross-transport fields fail closed.
 
 #### HTTP Contract (Authenticated, Primary Listener Only)
 
