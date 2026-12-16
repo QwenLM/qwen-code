@@ -342,22 +342,20 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       let after: ReturnType<typeof sample>;
       await waitFor(() => {
         const current = sample();
-        if (
-          current?.kind === 'background' &&
-          current.silentMs !== undefined &&
-          current.runtimeMs >= before!.runtimeMs
-        ) {
+        if (current?.kind === 'background' && current.silentMs !== undefined) {
           after = current;
           return true;
         }
         return false;
       }, 3000);
+      expect(after).toBeDefined();
       expect(after).toMatchObject({
         kind: 'background',
         runtimeMs: expect.any(Number),
         silentMs: expect.any(Number),
       });
       expect(after!.runtimeMs).toBeGreaterThanOrEqual(before!.runtimeMs);
+      expect(after!.runtimeMs - after!.silentMs!).toBeGreaterThan(80);
       await waitFor(() => !sample());
     },
     SETTLE_TIMEOUT_MS + 5000,
