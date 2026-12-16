@@ -1410,9 +1410,9 @@ function ManagedSessionsContent({
     }
     return stabilizeTurnArtifacts(
       deliverablesByTurnRef.current,
-      getArtifactsByTurn(messages, deliverablesState.artifacts),
+      getArtifactsByTurn(baseMessages, deliverablesState.artifacts),
     );
-  }, [messages, deliverablesState.artifacts]);
+  }, [baseMessages, deliverablesState.artifacts]);
   useEffect(() => {
     deliverablesByTurnRef.current = deliverablesByTurn;
   }, [deliverablesByTurn]);
