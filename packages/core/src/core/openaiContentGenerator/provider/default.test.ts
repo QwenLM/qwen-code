@@ -246,6 +246,27 @@ describe('DefaultOpenAICompatibleProvider', () => {
       expect(runtimeFetch.mock.calls[1][1]).toBeUndefined();
     });
 
+    it('marks request dispatch on every client fetch attempt so SDK retries refresh TTFT', async () => {
+      const { observeRequestDispatch } = await import(
+        '../../loggingContentGenerator/request-dispatch.js'
+      );
+      const runtimeFetch = vi.fn(async () => new Response());
+      vi.mocked(buildRuntimeFetchOptions).mockReturnValue({
+        fetch: runtimeFetch,
+      });
+
+      const client = provider.buildClient() as unknown as {
+        config: { fetch: typeof fetch };
+      };
+      const onDispatch = vi.fn();
+      await observeRequestDispatch(onDispatch, async () => {
+        await client.config.fetch('https://api.openai.com/v1/chat/completions');
+        await client.config.fetch('https://api.openai.com/v1/chat/completions');
+      });
+
+      expect(onDispatch).toHaveBeenCalledTimes(2);
+    });
+
     it('should use default timeout and maxRetries when not provided', () => {
       mockContentGeneratorConfig.timeout = undefined;
       mockContentGeneratorConfig.maxRetries = undefined;

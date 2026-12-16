@@ -22,7 +22,7 @@ import {
   parseContextCompressionMeta,
 } from '../../utils/contextCompression';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
-import { formatTurnDuration } from '../../utils/turnDuration';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import {
   ContextUsageMessage,
   parseContextUsageMessage,
@@ -394,24 +394,21 @@ export const SystemMessage = memo(function SystemMessage({
       />
     );
   }
-  // The user ESC-cancelled a live stream. Render it right-aligned and subtle —
-  // a user-initiated stop reads as belonging to the user side of the transcript.
+  // Render the stopped marker based on the explicit cancel reason: attribute to
+  // the user only for `'user'`, show timeout copy for interaction timeouts, and
+  // fall back to a neutral "Request stopped" label when the origin is absent.
   if (source === 'prompt_cancelled') {
     const elapsedMs =
       data && typeof data === 'object' && 'elapsedMs' in data
         ? data.elapsedMs
         : undefined;
+    const reason =
+      data && typeof data === 'object' && 'reason' in data
+        ? data.reason
+        : undefined;
     return (
       <div className={styles.cancelled} role="status">
-        <span>
-          {typeof elapsedMs === 'number' &&
-          Number.isFinite(elapsedMs) &&
-          elapsedMs >= 0
-            ? t('turn.stoppedAfter', {
-                duration: formatTurnDuration(elapsedMs, t),
-              })
-            : t('turn.stopped')}
-        </span>
+        <span>{formatPromptCancelledText(reason, elapsedMs, t)}</span>
       </div>
     );
   }

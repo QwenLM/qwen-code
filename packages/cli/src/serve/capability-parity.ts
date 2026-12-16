@@ -163,6 +163,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
     'Managed consumes queued guidance automatically at safe model boundaries',
   ),
+  session_mid_turn_reorder: NO_MANAGED_EQUIVALENT(
+    'Managed does not support reordering queued guidance',
+  ),
   session_async_user_questions: NO_MANAGED_EQUIVALENT(
     'The interactive daemon supports question cards with mid-turn replies',
   ),
@@ -665,6 +668,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_pr_actions: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request write actions',
   ),
+  session_pr_merge: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
+  ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
   ),
@@ -702,6 +708,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_search_stream: LEGACY_ONLY(
     'scans the legacy daemon local chats dir; Managed has no local transcript store to search',
+  ),
+  session_automatic_memory_opt_out: NO_MANAGED_EQUIVALENT(
+    'no Managed per-session automatic memory opt-out policy',
   ),
 };
 

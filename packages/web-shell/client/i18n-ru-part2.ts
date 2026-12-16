@@ -360,6 +360,10 @@ export const RU_PART2: Record<
   'session.recovery.degraded_history':
     'История разговора неполная. Прерванную задачу продолжить нельзя.',
   'session.recovery.continue': 'Продолжить выполнение',
+  'session.recovery.switchRetry': 'Сменить модель и повторить',
+  'session.recovery.switchContinue': 'Сменить модель и продолжить',
+  'session.recovery.switchConfirm': (v) =>
+    `Переключить на ${v?.model} только в этом сеансе? Действия могут повториться.`,
   'session.recovery.confirmContinue': 'Подтвердить и продолжить',
   'session.recovery.continuing': 'Продолжение…',
   'session.recovery.failed': 'Не удалось продолжить разговор.',
@@ -601,6 +605,10 @@ export const RU_PART2: Record<
     `Скрыть подробности строки ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Подробности строки',
   'markdownTable.cellDialogTitle': 'Значение текущего поля',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column
+      ? `Значение текущего поля · ${v.column}`
+      : 'Значение текущего поля',
   'markdownTable.copyCell': 'Копировать',
   'markdownTable.close': 'Закрыть',
   'markdownTable.actions': 'Действия',
@@ -680,6 +688,11 @@ export const RU_PART2: Record<
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'Системный промпт',
   'contextUsage.title': 'Использование контекста',
+  'contextUsage.sampledAt': (v) => `Замер в ${v?.time}`,
+  'contextUsage.samples': (v) => `Последние замеры: ${v?.count}`,
+  'contextUsage.beforeCompression': 'До автосжатия осталось',
+  'contextUsage.composition': 'Примерная разбивка',
+  'contextUsage.ofUsed': '% от использованных токенов',
   'contextUsage.tokens': 'токены',
   'contextUsage.used': 'Использовано',
   'contextUsage.accessibleUsage': (v) =>

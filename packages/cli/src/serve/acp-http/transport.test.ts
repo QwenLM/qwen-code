@@ -56,7 +56,7 @@ import {
   resetHomeEnvBootstrapForTesting,
   SettingScope,
   SETTINGS_DIRECTORY_NAME,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
 import {
   clearPersistedSessionListCacheForTest,

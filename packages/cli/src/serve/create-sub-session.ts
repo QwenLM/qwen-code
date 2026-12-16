@@ -385,6 +385,8 @@ export class SubSessionLaunchRefusal extends Error {
 export interface RemoteSubSessionCaller {
   /** The caller's live approval mode at admission. */
   approvalMode: ApprovalMode;
+  /** Inherited automatic-memory opt-out when the parent session opted out. */
+  automaticMemory?: 'off';
   /** A person sent this from the caller's page: keep the target's own mode. */
   byPerson?: boolean;
   assertCurrent(): void;
@@ -1738,6 +1740,7 @@ export function createSubSessionLauncher(
     // depth gate (`assertMayDelegate`) or the per-caller cap below.
     let standalone = false;
     let standaloneService: StandaloneSubSessionService | undefined;
+    let inheritedAutomaticMemory: 'off' | undefined;
     if (remote) {
       // The caller lives in another workspace, and its launcher ran the
       // caller-side checks. Daemon-owned directories mean nothing there.
@@ -1747,8 +1750,14 @@ export function createSubSessionLauncher(
         );
       }
       remote.assertCurrent();
+      inheritedAutomaticMemory = remote.automaticMemory;
     } else {
       const caller = bridge.getSessionSummary(info.callerSessionId);
+      const callerSnapshot = bridge.getSessionExecutionSnapshot?.(
+        info.callerSessionId,
+      );
+      inheritedAutomaticMemory =
+        callerSnapshot?.automaticMemoryOptOut === true ? 'off' : undefined;
       standalone = isReservedStandaloneSessionSourceType(caller.sourceType);
       standaloneService = standalone
         ? getStandaloneSessionService?.()
@@ -1947,6 +1956,9 @@ export function createSubSessionLauncher(
             ...(info.sourceType ? { sourceType: info.sourceType } : {}),
             ...(info.sourceId ? { sourceId: info.sourceId } : {}),
             ...(info.model ? { modelServiceId: info.model } : {}),
+            ...(inheritedAutomaticMemory
+              ? { automaticMemory: inheritedAutomaticMemory }
+              : {}),
           },
           info.prompt,
         );
@@ -2122,6 +2134,9 @@ export function createSubSessionLauncher(
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
           ...(info.model ? { modelServiceId: info.model } : {}),
+          ...(inheritedAutomaticMemory
+            ? { automaticMemory: inheritedAutomaticMemory }
+            : {}),
         });
         spawnedSession = sub;
         if (attachWorktree) {
@@ -2263,7 +2278,8 @@ export function createSubSessionLauncher(
           markPromptAdmitted();
         };
         // A scheduled run's caller is not who sent it.
-        const source = isScheduledTaskRunSource(info)
+        const scheduled = isScheduledTaskRunSource(info);
+        const source = scheduled
           ? undefined
           : remote
             ? remote.source
@@ -2288,7 +2304,9 @@ export function createSubSessionLauncher(
                         [DAEMON_INPUT_ANNOTATIONS_META_KEY]: [source],
                       },
                     }
-                  : {}),
+                  : scheduled
+                    ? { _meta: { 'qwen.daemon.followupSuggestionCount': 0 } }
+                    : {}),
               } as Parameters<AcpSessionBridge['sendPrompt']>[1],
               dispatchSignal ??
                 (remote || guardedSent ? stopAc.signal : undefined),
@@ -3244,9 +3262,17 @@ export function createSubSessionLauncher(
         outstandingRemoteCompletions -= 1;
       };
     }
+    const callerSnapshot = bridge.getSessionExecutionSnapshot?.(
+      info.callerSessionId,
+    );
+    const callerAutomaticMemory =
+      callerSnapshot?.automaticMemoryOptOut === true ? 'off' : undefined;
     try {
       return await target.launcher.launchForRemoteCaller(local, {
         approvalMode: callerApproval.mode,
+        ...(callerAutomaticMemory
+          ? { automaticMemory: callerAutomaticMemory }
+          : {}),
         ...(byPerson ? { byPerson: true } : {}),
         assertCurrent: assertTargetCurrent,
         deliverCompletion: async (notification) => {

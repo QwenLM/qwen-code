@@ -95,6 +95,7 @@ export function makeFakeBridge(opts?: {
     modelServiceId?: string;
     parentSessionId?: string;
     sourceType?: string;
+    automaticMemory?: 'default' | 'off';
   }> = [];
   const prompts: Array<{
     sessionId: string;
@@ -221,6 +222,7 @@ export function makeFakeBridge(opts?: {
       sessionScope?: 'single' | 'thread';
       modelServiceId?: string;
       parentSessionId?: string;
+      automaticMemory?: 'default' | 'off';
     }) => {
       spawns.push(req);
       return {
