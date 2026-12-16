@@ -15308,6 +15308,18 @@ export function App({
       view: 'log',
     });
   }, [connection.sessionId, gitDiffWorkspaceCwd, sessionWorktree]);
+  const handleOpenPrs = useCallback(() => {
+    if (!gitDiffWorkspaceCwd) return;
+    setGitDialog({
+      workspaceCwd: gitDiffWorkspaceCwd,
+      gitCwd: sessionWorktree?.path,
+      view: 'prs',
+    });
+  }, [gitDiffWorkspaceCwd, sessionWorktree?.path]);
+  const sidebarGitCwd = (cwd: string) =>
+    cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined;
+  const prsHandler =
+    gitDiffWorkspaceCwd && gitHubPrsSupported ? handleOpenPrs : undefined;
   // "Create branch here": the daemon branches the detached checkout in
   // place; only the local branch metadata changes.
   const handleCreateWorktreeBranch = useCallback(
@@ -22816,7 +22828,7 @@ export function App({
               pushToast('info', t('localCommand.prsUnsupported'));
               return true;
             }
-            setGitDialog({ workspaceCwd: gitDiffWorkspaceCwd, view: 'prs' });
+            handleOpenPrs();
             return true;
           }
           if (cmd === 'tasks') {
@@ -24037,6 +24049,7 @@ export function App({
       gitDiffWorkspaceCwd,
       sessionWorktree,
       gitHubPrsSupported,
+      handleOpenPrs,
       handleGoalSlashCommand,
       handleSubscriptionLogout,
       handleThemeChange,
@@ -28374,10 +28387,7 @@ export function App({
                       ? (workspaceCwd) =>
                           setGitDialog({
                             workspaceCwd,
-                            gitCwd:
-                              workspaceCwd === activeWorkspaceCwd
-                                ? sessionWorktree?.path
-                                : undefined,
+                            gitCwd: sidebarGitCwd(workspaceCwd),
                             view: 'diff',
                           })
                       : undefined
@@ -28391,11 +28401,18 @@ export function App({
                             // not the base workspace cwd — but only for the active
                             // session's own workspace row; another workspace's row
                             // has no association with this session's worktree.
-                            gitCwd:
-                              workspaceCwd === activeWorkspaceCwd
-                                ? sessionWorktree?.path
-                                : undefined,
+                            gitCwd: sidebarGitCwd(workspaceCwd),
                             view: 'commit',
+                          })
+                      : undefined
+                  }
+                  onOpenGitPrs={
+                    projectFeaturesAvailable && gitHubPrsSupported
+                      ? (workspaceCwd) =>
+                          setGitDialog({
+                            workspaceCwd,
+                            gitCwd: sidebarGitCwd(workspaceCwd),
+                            view: 'prs',
                           })
                       : undefined
                   }
@@ -28806,7 +28823,8 @@ export function App({
             <div
               ref={chatPaneRef}
               data-testid="chat-pane-container"
-                tabIndex={-1}
+              data-web-shell-chat-pane
+              tabIndex={-1}
               className={[
                 styles.chatPane,
                 mainView !== 'chat' ? styles.chatPaneShowingPage : undefined,
@@ -31112,6 +31130,7 @@ export function App({
                           onOpenLog: gitDiffWorkspaceCwd
                             ? handleOpenLog
                             : undefined,
+                          onOpenPrs: prsHandler,
                           onCreateWorktreeBranch:
                             sessionWorktree &&
                             !sessionWorktree.branch &&
@@ -31398,6 +31417,7 @@ export function App({
                     ? handleOpenLog
                     : undefined
                 }
+                onOpenGitPrs={workspaceContextActive ? prsHandler : undefined}
                 onOpenAgent={openEnvironmentAgent}
                 onOpenAgentWorkflow={
                   sessionAgentTraceSupported ? openAgentWorkflow : undefined
