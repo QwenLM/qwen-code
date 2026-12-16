@@ -50,7 +50,7 @@ async function metrics(target: Locator) {
   });
 }
 
-test('provider-prefixed model names stay on one line in the desktop picker', async ({
+test('provider-prefixed model names stay on one line in the desktop picker @smoke', async ({
   page,
 }) => {
   const popover = await openDesktopPicker(page, 'longNames&reasoning=1');
