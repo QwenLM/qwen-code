@@ -4953,6 +4953,9 @@ export const MessageList = memo(
     }, [scheduleScrollOverflowReport, setShouldFollow]);
 
     const markUserScrollIntent = useCallback(() => {
+      // A pending restore settle must not yank the viewport back down once the
+      // user has taken over the scroll position.
+      cancelBottomScrollRef.current();
       userScrollIntentUntil.current = Date.now() + 1000;
       userScrollGeneration.current += 1;
     }, []);

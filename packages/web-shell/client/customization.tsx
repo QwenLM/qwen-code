@@ -28,6 +28,7 @@ import type {
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
 import type {
+  DaemonProductSessionContext,
   DaemonSessionActions,
   DaemonStreamingState,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -900,6 +901,17 @@ export function resolveWebShellBackendCapabilities(
       ? { compressContext: capabilities.compressContext }
       : {}),
   };
+}
+
+export function resolveComposerScopeKey(
+  composerScopeKey: string | undefined,
+  sessionContext: DaemonProductSessionContext | undefined,
+): string | undefined {
+  const trimmed = composerScopeKey?.trim();
+  if (trimmed) return trimmed;
+  if (sessionContext?.kind === 'standalone') return 'standalone';
+  if (sessionContext?.kind === 'live') return 'live';
+  return undefined;
 }
 
 export interface WebShellCustomization {

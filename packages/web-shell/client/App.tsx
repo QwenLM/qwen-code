@@ -159,7 +159,6 @@ import type {
 
 import {
   CANCELLED_TURN_SETTLE_TIMEOUT_MS,
-  resolveComposerScopeKey,
   settlesCancelledPrompt,
   type CancelledPromptTakeBack,
   type CancelledRetryOwner,
@@ -866,6 +865,7 @@ import {
   type WebShellTheme,
 } from './themeContext';
 import {
+  resolveComposerScopeKey,
   resolveWebShellBackendCapabilities,
   WebShellCustomizationProvider,
   type WebShellCustomization,

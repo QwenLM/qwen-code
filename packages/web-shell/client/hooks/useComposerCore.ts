@@ -5924,11 +5924,13 @@ export function useComposerCore(
       let caretOverride: number | null = null;
       const openAtMenu = text === '@';
       let openSlashMenu = text === '/';
-      if (text === '/') {
+      // The slash-menu gestures only describe typing '/' at the caret; an
+      // explicit start/end insertion is a literal edit and must always land.
+      if (text === '/' && position === 'cursor') {
         const line = view.state.doc.lineAt(insertFrom);
         if (line.text.startsWith('/')) {
           skipInsert = true;
-        } else if (view.state.doc.length > 0 && position === 'cursor') {
+        } else if (view.state.doc.length > 0) {
           skipInsert = true;
           openSlashMenu = false;
         }

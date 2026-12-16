@@ -12,10 +12,10 @@ import type { PromptContentBlock } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerApi } from './customization';
 import {
   clickSubmit,
+  deferred,
   flush,
   mockConnection,
   mockSessionActions,
-  mockStore,
   rawEnqueuePrompt,
   renderApp,
   testState,
@@ -82,27 +82,32 @@ describe('App standalone embedder APIs (#20858)', () => {
       [resourceLink],
     );
 
-    // 3. Failed-prompt retry preserves extraBlocks without re-running prepareSubmit
+    // 3. Failed-prompt retry re-sends the prepared extraBlocks without
+    //    re-running prepareSubmit.
     testState.streamingState = 'idle';
-    mockSessionActions.sendPrompt.mockReset();
-    mockSessionActions.sendPrompt.mockRejectedValueOnce(
-      new Error('network fail'),
-    );
-    mockSessionActions.sendPrompt.mockResolvedValueOnce({
-      stopReason: 'end_turn',
-    });
     prepareSubmit.mockClear();
+    const firstSend = deferred<void>();
+    mockSessionActions.sendPrompt
+      .mockReset()
+      .mockImplementationOnce(() => {
+        // The failed attempt appended this block but never got it admitted.
+        testState.blocks = [{ id: 'user-1', kind: 'user', text: 'Retry me' }];
+        return firstSend.promise;
+      })
+      .mockResolvedValueOnce({ stopReason: 'end_turn' });
 
     const retryView = renderApp({ prepareSubmit });
     await flush();
     testState.prompt = 'Retry me';
-    mockSessionActions.sendPrompt.mockImplementationOnce(async (text) => {
-      mockStore.appendLocalUserMessage(text);
-      throw new Error('network fail');
-    });
     await clickSubmit(retryView.container);
+    await act(async () => {
+      firstSend.reject(new Error('network fail'));
+      await Promise.resolve();
+    });
     await flush();
+
     expect(prepareSubmit).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
 
     const onRetryFailedPrompt =
       testState.latestMessageListProps?.onRetryFailedPrompt;
@@ -113,11 +118,15 @@ describe('App standalone embedder APIs (#20858)', () => {
     await flush();
 
     expect(prepareSubmit).toHaveBeenCalledTimes(1);
-    expect(mockSessionActions.sendPrompt).toHaveBeenLastCalledWith(
-      'Retry me (prepared)',
-      expect.objectContaining({
-        extraBlocks: [resourceLink],
-      }),
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(2);
+    const [firstCall, retryCall] = mockSessionActions.sendPrompt.mock.calls;
+    expect(firstCall[0]).toBe('Retry me (prepared)');
+    expect(retryCall[0]).toBe('Retry me (prepared)');
+    expect(firstCall[1]).toEqual(
+      expect.objectContaining({ extraBlocks: [resourceLink] }),
+    );
+    expect(retryCall[1]).toEqual(
+      expect.objectContaining({ extraBlocks: [resourceLink] }),
     );
 
     // 4. Extra-blocks-only submission (empty prompt) is admitted

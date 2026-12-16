@@ -187,4 +187,48 @@ describe('useComposerCore insertText position & getText (#20858)', () => {
     expect(latest!.handle.getText()).toBe('/plan my world!');
     expect(latest!.composerTags.map((t) => t.id)).toEqual(['ctx-2']);
   });
+
+  it('inserts a literal "/" at an explicit position on a line that already starts with "/"', async () => {
+    await mount(false);
+
+    act(() => {
+      latest!.handle.setText('/review');
+      latest!.viewRef.current!.dispatch({ selection: { anchor: 7 } });
+    });
+
+    // Caret insertion keeps the pre-existing slash-menu suppression.
+    act(() => {
+      latest!.handle.insertText('/');
+    });
+    expect(latest!.handle.getText()).toBe('/review');
+
+    act(() => {
+      latest!.handle.insertText('/', { position: 'end' });
+    });
+    expect(latest!.handle.getText()).toBe('/review/');
+
+    act(() => {
+      latest!.handle.insertText('/', { position: 'start' });
+    });
+    expect(latest!.handle.getText()).toBe('//review/');
+  });
+
+  it('inserts a literal "/" at an explicit position on the touch composer', async () => {
+    await mount(true);
+
+    act(() => {
+      latest!.handle.setText('/review');
+    });
+    container!.querySelector('textarea')!.setSelectionRange(7, 7);
+
+    act(() => {
+      latest!.handle.insertText('/', { position: 'end' });
+    });
+    expect(latest!.handle.getText()).toBe('/review/');
+
+    act(() => {
+      latest!.handle.insertText('/', { position: 'start' });
+    });
+    expect(latest!.handle.getText()).toBe('//review/');
+  });
 });

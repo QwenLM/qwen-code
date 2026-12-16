@@ -9,10 +9,7 @@ import type {
   DaemonTranscriptBlock,
   PromptContentBlock,
 } from '@qwen-code/sdk/daemon';
-import type {
-  DaemonProductSessionContext,
-  DaemonSessionOwnerSnapshot,
-} from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonSessionOwnerSnapshot } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 
 export interface TranscriptUserMessageIdentity {
@@ -125,14 +122,3 @@ export type CancelledRetryState =
     };
 
 export type CancelledRetryRestoreResult = 'restored' | 'pending' | 'invalid';
-
-export function resolveComposerScopeKey(
-  composerScopeKey: string | undefined,
-  sessionContext: DaemonProductSessionContext | undefined,
-): string | undefined {
-  const trimmed = composerScopeKey?.trim();
-  if (trimmed) return trimmed;
-  if (sessionContext?.kind === 'standalone') return 'standalone';
-  if (sessionContext?.kind === 'live') return 'live';
-  return undefined;
-}
