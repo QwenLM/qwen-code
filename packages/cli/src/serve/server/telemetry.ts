@@ -566,6 +566,12 @@ export const legacySessionTelemetryRoutes = [
     route: 'POST /session/:id/mid-turn-messages/send-now',
   },
   {
+    method: 'POST',
+    path: '/session/:id/mid-turn-messages/reorder',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mid-turn-messages/reorder',
+  },
+  {
     method: 'DELETE',
     path: '/session/:id/mid-turn-messages/:messageId',
     attribution: 'handler_resolved',

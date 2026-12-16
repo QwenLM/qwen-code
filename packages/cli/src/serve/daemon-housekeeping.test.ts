@@ -31,9 +31,9 @@ import {
 } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
 import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
 import { DEFAULT_OPENAI_LOG_RETENTION_DAYS as SCHEMA_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/settings/config/settingsSchema.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
-import { loadSettings as loadRealSettings } from '../config/settings.js';
+import { loadSettings as loadRealSettings } from '@qwen-code/settings/config/settings.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
