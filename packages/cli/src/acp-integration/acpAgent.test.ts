@@ -1106,7 +1106,7 @@ vi.mock('./runtimeOutputDirContext.js', () => ({
 vi.mock('./service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
-vi.mock('../config/settings.js', () => {
+vi.mock('@qwen-code/settings/config/settings.js', () => {
   const loadSettings = vi.fn();
   return {
     getOperatorTrustSettings: (settings: LoadedSettings) => {
@@ -1114,7 +1114,7 @@ vi.mock('../config/settings.js', () => {
       for (const scope of ['SystemDefaults', 'User', 'System']) {
         enabled =
           settings.forScope?.(
-            scope as import('../config/settings.js').SettingScope,
+            scope as import('@qwen-code/settings/config/settings.js').SettingScope,
           )?.settings.security?.folderTrust?.enabled ?? enabled;
       }
       return { security: { folderTrust: { enabled } } };
@@ -1130,7 +1130,7 @@ const userSettingsPath = '/home/test/.qwen/settings.json';
 // Passthrough: the real cache would serve the first mockReturnValue to every
 // later same-cwd call, breaking tests that re-point loadSettings per call.
 vi.mock('../config/settings-cache.js', async () => {
-  const settings = await import('../config/settings.js');
+  const settings = await import('@qwen-code/settings/config/settings.js');
   return {
     loadSettingsCached: (
       cwd: string,
@@ -1287,7 +1287,7 @@ import {
   createManagedExternalToolGuard,
   UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
 } from './acpAgent.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import type { CliArgs } from '../config/config.js';
 import {
@@ -1376,9 +1376,9 @@ import {
   readSettingsSnapshot,
   reloadEnvironment,
   SettingScope,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { runWithAcpRuntimeOutputDir } from './runtimeOutputDirContext.js';
-import { resetTrustedFoldersForTesting } from '../config/trustedFolders.js';
+import { resetTrustedFoldersForTesting } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   MAX_PERMISSION_RULE_LENGTH,
   MAX_PERMISSION_RULES_COUNT,
@@ -8607,8 +8607,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await realFsPromises.writeFile(invalidFile, invalidContents);
       await realFsPromises.writeFile(backupFile, previousBackup);
       const actualSettings = await vi.importActual<
-        typeof import('../config/settings.js')
-      >('../config/settings.js');
+        typeof import('@qwen-code/settings/config/settings.js')
+      >('@qwen-code/settings/config/settings.js');
       vi.mocked(loadSettings).mockImplementation(actualSettings.loadSettings);
       vi.mocked(readSettingsSnapshot).mockImplementation(
         actualSettings.readSettingsSnapshot,

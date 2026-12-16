@@ -7,11 +7,14 @@
 import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getSettingDefinition,
   validateSettingValue,
-} from '../../config/settingsUtils.js';
+} from '@qwen-code/settings/config/settingsUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { validateMcpRuntimeServerName } from '../server/request-helpers.js';
 import {
