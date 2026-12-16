@@ -7564,7 +7564,8 @@ export const useLlmStream = (
       // Hold the foreground while PreToolUse runs before the first tool row.
       // A detached ?btw batch only needs the hold when it starts finalizing.
       if (batch.foreground) releaseBatchActivity = retainBatchActivity();
-      let committed = false;
+      let cancelledBeforeSettlement = false;
+      let handedOff = false;
       try {
         // The batch of the round's loop call runs on this scheduler.
         const result = await batch.loop
@@ -7614,15 +7615,68 @@ export const useLlmStream = (
           clearUnsentReplays();
         }
         if (result.stop === 'cancelled' && settled.length === 0) {
+          cancelledBeforeSettlement = true;
           batchEnded = true;
           if (!result.responses) abandonment?.abort();
+        }
+        if (settled.length === 0 || !owner) return undefined;
+        handedOff = true;
+        // Through the ref: the batch may have waited on approvals or long
+        // tools, and the continuation must use the TUI's state as it is now
+        // (a quota fallback, a new submitQuery), as the scheduler's
+        // completion does through its onComplete ref.
+        nextRound = await commitCompletedToolBatchRef.current(
+          settled,
+          {
+            responses: result.responses ?? [],
+            ranCallIds,
+            promptId: batch.promptId,
+            owner,
+            backgroundLaunchCallIds,
+            releaseScheduler,
+          },
+          committedToolGroup,
+        );
+      } catch (error) {
+        debugLogger.error('Shared tool batch failed:', error);
+        // The scheduler already settled the calls: complete them without
+        // the batch's results, so the tool group is kept and the turn goes
+        // on.
+        if (!handedOff) clearUnsentReplays();
+        if (!handedOff && settled.length > 0 && owner) {
+          try {
+            handedOff = true;
+            nextRound = await commitCompletedToolBatchRef.current(
+              settled,
+              {
+                responses: [],
+                ranCallIds,
+                promptId: batch.promptId,
+                owner,
+                backgroundLaunchCallIds: new Set(),
+                releaseScheduler,
+              },
+              committedToolGroup,
+            );
+          } catch (commitError) {
+            debugLogger.error(
+              'Completing a failed shared tool batch failed:',
+              commitError,
+            );
+          }
+        }
+      } finally {
+        batchEnded = true;
+        // Completion can defer results until another stream finishes. Otherwise
+        // release this batch's owners so Esc cannot target a finished turn.
+        if (!handedOff) {
           let continuationOwner: ToolContinuationOwner | undefined;
           let goalBinding: GoalTurnBinding | undefined;
           for (const { callId, goalContext } of batch.calls) {
             if (getToolBatchId(callId) !== batch.batchId) continue;
             continuationOwner ??=
               continuationOwnersByToolCallIdRef.current.get(callId);
-            if (goalContext && !goalBinding) {
+            if (cancelledBeforeSettlement && goalContext && !goalBinding) {
               const binding = goalTurnBindingsRef.current.get(
                 goalContext.turnId,
               );
@@ -7666,53 +7720,6 @@ export const useLlmStream = (
             );
           }
         }
-        if (settled.length === 0 || !owner) return undefined;
-        committed = true;
-        // Through the ref: the batch may have waited on approvals or long
-        // tools, and the continuation must use the TUI's state as it is now
-        // (a quota fallback, a new submitQuery), as the scheduler's
-        // completion does through its onComplete ref.
-        nextRound = await commitCompletedToolBatchRef.current(
-          settled,
-          {
-            responses: result.responses ?? [],
-            ranCallIds,
-            promptId: batch.promptId,
-            owner,
-            backgroundLaunchCallIds,
-            releaseScheduler,
-          },
-          committedToolGroup,
-        );
-      } catch (error) {
-        debugLogger.error('Shared tool batch failed:', error);
-        // The scheduler already settled the calls: complete them without
-        // the batch's results, so the tool group is kept and the turn goes
-        // on.
-        if (!committed) clearUnsentReplays();
-        if (!committed && settled.length > 0 && owner) {
-          try {
-            nextRound = await commitCompletedToolBatchRef.current(
-              settled,
-              {
-                responses: [],
-                ranCallIds,
-                promptId: batch.promptId,
-                owner,
-                backgroundLaunchCallIds: new Set(),
-                releaseScheduler,
-              },
-              committedToolGroup,
-            );
-          } catch (commitError) {
-            debugLogger.error(
-              'Completing a failed shared tool batch failed:',
-              commitError,
-            );
-          }
-        }
-      } finally {
-        batchEnded = true;
         // A next round keeps the scheduler and the TUI's activity until it
         // is sent.
         if (!nextRound) {

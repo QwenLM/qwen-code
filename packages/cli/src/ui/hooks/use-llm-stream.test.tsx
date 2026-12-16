@@ -12490,51 +12490,12 @@ describe('useLlmStream', () => {
   });
 
   it('drops a fast tool result after cancellation even if the stale callback runs later', async () => {
-    const responseParts: Part[] = [
-      {
-        functionResponse: {
-          id: 'call_fast_after_cancel',
-          name: 'read_file',
-          response: { output: 'secret file contents' },
-        },
-      },
-    ];
-    const fastToolAfterCancel = {
-      request: {
-        callId: 'call_fast_after_cancel',
-        name: 'read_file',
-        args: { path: '/tmp/secret.txt' },
-        isClientInitiated: false,
-        prompt_id: 'prompt-fast-after-cancel',
-      },
-      status: 'success',
-      responseSubmittedToLlm: false,
-      response: {
-        callId: 'call_fast_after_cancel',
-        responseParts,
-        resultDisplay: undefined,
-        error: undefined,
-        errorType: undefined,
-      },
-      tool: {
-        name: 'read_file',
-        displayName: 'ReadFile',
-        description: 'Read a file',
-        build: vi.fn(),
-      } as any,
-      invocation: {
-        getDescription: () => 'read /tmp/secret.txt',
-      } as unknown as AnyToolInvocation,
-    } as unknown as TrackedCompletedToolCall;
-
-    const client = new MockedLlmClientClass(mockConfig);
-    let capturedOnComplete:
-      | ((completedTools: TrackedCompletedToolCall[]) => Promise<void>)
-      | null = null;
-    mockUseReactToolScheduler.mockImplementation((onComplete) => {
-      capturedOnComplete = onComplete;
-      return [[], mockScheduleToolCalls, mockMarkToolsAsSubmitted];
-    });
+    const fastToolAfterCancel = lateCompletedTool(
+      'call_fast_after_cancel',
+      'read_file',
+      { path: '/tmp/secret.txt' },
+      'secret file contents',
+    );
 
     let releaseStream!: () => void;
     const holdStream = new Promise<void>((resolve) => {
@@ -12546,30 +12507,7 @@ describe('useLlmStream', () => {
     })();
     mockSendMessageStream.mockReturnValue(heldStream);
 
-    const { result } = renderHook(() =>
-      useLlmStream(
-        client,
-        [],
-        mockAddItem,
-        mockConfig,
-        true,
-        mockLoadedSettings,
-        mockOnDebugMessage,
-        mockHandleSlashCommand,
-        false,
-        () => 'vscode' as EditorType,
-        () => {},
-        () => Promise.resolve(),
-        false,
-        () => {},
-        () => {},
-        () => {},
-        () => {},
-        80,
-        24,
-      ),
-    );
-
+    const { result, getLastOnComplete } = renderTestHook();
     let submitPromise: Promise<unknown> | undefined;
     act(() => {
       submitPromise = result.current.submitQuery('read the file');
@@ -12579,7 +12517,8 @@ describe('useLlmStream', () => {
       await Promise.resolve();
     });
 
-    const staleOnComplete = capturedOnComplete;
+    const staleOnComplete = getLastOnComplete();
+    expect(staleOnComplete).toBeDefined();
     expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -12590,11 +12529,8 @@ describe('useLlmStream', () => {
       await submitPromise;
     });
 
-    const staleCompletedOnComplete = staleOnComplete as
-      | ((completedTools: TrackedCompletedToolCall[]) => Promise<void>)
-      | null;
     await act(async () => {
-      await staleCompletedOnComplete?.([fastToolAfterCancel]);
+      await staleOnComplete!([fastToolAfterCancel]);
     });
 
     expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
@@ -12920,6 +12856,64 @@ describe('useLlmStream', () => {
     });
     expect(result.current.streamingState).toBe(StreamingState.Idle);
   });
+
+  it.each(['empty', 'throws', 'missing owner'])(
+    'ignores a finished batch (%s) when cancelling the next prompt',
+    async (outcome) => {
+      const onCancelSubmit = vi.fn();
+      const { result, client } = renderTestHook(
+        [],
+        undefined,
+        undefined,
+        onCancelSubmit,
+      );
+      if (outcome === 'throws') {
+        mockScheduleToolCalls.mockImplementationOnce(() => {
+          throw new Error('Scheduling failed');
+        });
+      }
+      const { turn } = await startToolTurn(result, client, [
+        {
+          callId: 'failed-read',
+          name: 'read_file',
+          args: {},
+          isClientInitiated: false,
+          prompt_id: 'failed-turn',
+        },
+      ]);
+      if (outcome === 'empty') await settleToolBatch([]);
+      if (outcome === 'missing owner') {
+        client.getChat.mockImplementationOnce(() => {
+          throw new Error('Chat unavailable');
+        });
+        await succeedToolBatch();
+      }
+      await act(() => turn);
+      expect(result.current.streamingState).toBe(StreamingState.Idle);
+
+      const pending = Promise.withResolvers<void>();
+      mockSendMessageStream.mockImplementationOnce(async function* () {
+        await pending.promise;
+        yield { type: ServerLlmEventType.UserCancelled };
+      });
+      let next!: Promise<void>;
+      await act(async () => {
+        next = result.current.submitQuery('next');
+      });
+      act(() => {
+        expect(result.current.cancelOngoingRequest()).toBe(true);
+      });
+      pending.resolve();
+      await act(() => next);
+      expect(onCancelSubmit).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          hasPendingToolWork: false,
+          turnProducedMeaningfulContent: false,
+          lastTurnUserItem: expect.objectContaining({ text: 'next' }),
+        }),
+      );
+    },
+  );
 
   it.each([false, true])(
     'cancels a preparing tool before any row appears (steered: %s)',
