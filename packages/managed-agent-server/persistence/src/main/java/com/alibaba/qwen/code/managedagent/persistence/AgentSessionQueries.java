@@ -125,7 +125,7 @@ final class AgentSessionQueries {
     // JdbcWorkspaceExecutionStore.authorizePassiveAttachment gates execution on;
     // the frozen profile and agent checks stay the next turn's
     // acquire-time gate. Admission of every family that executes under the
-    // creator's authority (later Turns and the cwd change alike) re-checks
+    // root execution actor's authority (later Turns and the cwd change alike) re-checks
     // the same facts so a widened caller cannot be certified for a run
     // that can only fail.
     boolean hasExecutionRegistryFacts(String tenantId,
@@ -151,14 +151,14 @@ final class AgentSessionQueries {
                             "SELECT s.session_id, s.parent_session_id, s.workspace_id,"
                                 + " s.workspace_generation, s.workspace_storage_id, CASE WHEN"
                                 + " r.workspace_id IS NOT NULL AND a.actor_id IS NOT NULL THEN TRUE"
-                                + " ELSE FALSE END AS creator_can_execute FROM ma_session s LEFT"
+                                + " ELSE FALSE END AS actor_can_execute FROM ma_session s LEFT"
                                 + " JOIN ma_workspace r ON r.tenant_id = s.tenant_id AND"
                                 + " r.workspace_id = s.workspace_id AND r.workspace_generation ="
                                 + " s.workspace_generation AND r.storage_id ="
                                 + " s.workspace_storage_id AND r.state = 'ACTIVE' LEFT JOIN"
                                 + " ma_workspace_access a ON a.tenant_id = r.tenant_id AND"
                                 + " a.workspace_id = r.workspace_id AND a.actor_id ="
-                                + " s.creator_actor_key"
+                                + " COALESCE(s.execution_actor_key, s.creator_actor_key)"
                                 + " AND a.role IN ('OPERATOR', 'OWNER') WHERE"
                                 + " s.tenant_id = ? AND s.session_id IN ("
                                     + AgentStoreRows.placeholders(pending.size())
@@ -170,7 +170,7 @@ final class AgentSessionQueries {
                                             row.getString("workspace_id"),
                                             row.getObject("workspace_generation", Long.class),
                                             row.getString("workspace_storage_id"),
-                                            row.getBoolean("creator_can_execute")),
+                                            row.getBoolean("actor_can_execute")),
                             arguments.toArray());
             Set<String> queried = Set.copyOf(pending);
             pending.clear();
@@ -198,7 +198,7 @@ final class AgentSessionQueries {
                     && Objects.equals(initial.generation(), current.generation())
                     && Objects.equals(initial.storageId(), current.storageId())) {
                 if (current.parentId() == null) {
-                    if (current.creatorCanExecute()) {
+                    if (current.actorCanExecute()) {
                         verified.add(sessionId);
                     }
                     break;
@@ -210,7 +210,7 @@ final class AgentSessionQueries {
     }
 
     record ExecutionFacts(String sessionId, String parentId, String workspaceId,
-            Long generation, String storageId, boolean creatorCanExecute) {}
+            Long generation, String storageId, boolean actorCanExecute) {}
 
     Optional<SessionRecord> findSessionById(String sessionId) {
         List<SessionRecord> rows = jdbc.query(

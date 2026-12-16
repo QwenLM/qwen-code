@@ -2001,6 +2001,7 @@ public class SurfaceAdmissionAcceptanceTest {
         Capability capability = entry.capabilities().iterator().next();
         boolean publicSurface = entry.surface() == Surface.PUBLIC;
         return switch (capability) {
+            case SESSION_HANDOVER -> "{\"recipient_actor_id\":\"" + OPERATOR + "\"}";
             case MANAGED_ACP -> entry == SurfaceRegistry.WEBSHELL_ACP_TICKET
                     ? "{}" : "{\"jsonrpc\":\"2.0\",\"method\":\"session/new\",\"id\":1}";
             case SIDE_QUERY_CREATE -> publicSurface ? "{\"kind\":\"btw\",\"question\":\"probe\"}"

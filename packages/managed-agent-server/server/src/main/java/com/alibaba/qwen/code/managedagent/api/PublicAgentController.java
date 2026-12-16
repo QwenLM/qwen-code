@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CompressSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.HandoverSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContextCompressionOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
@@ -183,6 +184,16 @@ public class PublicAgentController {
             @RequestHeader("Idempotency-Key") String idempotencyKey) {
         return operation(tenant, idempotencyKey, sessionId,
                 OperationKind.ARCHIVE);
+    }
+
+    @PostMapping("/{sessionId}/handover")
+    public ResponseEntity<Void> handover(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody HandoverSessionRequest request) {
+        service.handoverSession(tenant.tenantId(), tenant.actorId(), idempotencyKey,
+                sessionId, request.recipientActorId());
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{sessionId}/unarchive")

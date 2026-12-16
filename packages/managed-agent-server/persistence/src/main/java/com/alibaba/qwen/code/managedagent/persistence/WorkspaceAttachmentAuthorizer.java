@@ -180,7 +180,7 @@ final class WorkspaceAttachmentAuthorizer {
         String current = sessionId;
         while (visited.add(current)) {
             var rows = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, parent_session_id, creator_actor_key,"
-                    + " workspace_id, workspace_generation, workspace_storage_id FROM ma_session"
+                    + " execution_actor_key, workspace_id, workspace_generation, workspace_storage_id FROM ma_session"
                     + " WHERE tenant_id = ? AND session_id = ?", binding.getTenantId(), current);
             if (rows.size() != 1) {
                 throw WorkspaceExecutionStore.unavailable();
@@ -195,7 +195,9 @@ final class WorkspaceAttachmentAuthorizer {
             }
             String parent = (String) row.get("parent_session_id");
             if (parent == null) {
-                if (!(row.get("creator_actor_key") instanceof String actor)) {
+                Object executionActor = row.get("execution_actor_key") == null
+                        ? row.get("creator_actor_key") : row.get("execution_actor_key");
+                if (!(executionActor instanceof String actor)) {
                     throw WorkspaceExecutionStore.unavailable();
                 }
                 return actor;

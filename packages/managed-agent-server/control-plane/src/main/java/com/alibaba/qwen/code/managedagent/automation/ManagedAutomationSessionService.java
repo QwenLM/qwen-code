@@ -12,7 +12,7 @@ import org.springframework.stereotype.Service;
 /**
  * The internal Session-scoped automation routes' service. The writer binding
  * authorizes the exact Session (no user principal exists on the internal
- * surface), the creator actor is derived from the Session row, and the
+ * surface), the effective owner is read from the Session row, and the
  * mutations delegate to {@link ManagedAutomationService} with the bound
  * Session forced as the target. The public actor-scoped routes are untouched.
  */
@@ -33,9 +33,8 @@ public class ManagedAutomationSessionService {
     public ManagedAutomationService.Result<PublicAutomation> create(String tenantId,
             String sessionId, String writerToken, String idempotencyKey,
             AutomationSessionModels.Create request) {
-        authorize(tenantId, sessionId, writerToken, request.workspaceId(),
+        String owner = authorizeMutation(tenantId, sessionId, writerToken, request.workspaceId(),
                 request.writerId(), request.writerGeneration());
-        String creator = creator(tenantId, sessionId);
         AutomationDefinitionRequest definition = request.definition();
         if (definition == null) {
             throw new ManagedAgentException(400, "invalid_automation",
@@ -49,7 +48,7 @@ public class ManagedAutomationSessionService {
                 definition.sessionMode(), definition.overlap(),
                 definition.catchUp(), definition.catchUpLimit(),
                 definition.enabled(), definition.gate());
-        return automations.create(tenantId, creator, idempotencyKey, scoped);
+        return automations.create(tenantId, owner, idempotencyKey, scoped);
     }
 
     public PublicList<PublicAutomation> list(String tenantId, String sessionId,
@@ -63,10 +62,9 @@ public class ManagedAutomationSessionService {
     public ManagedAutomationService.Result<PublicAutomation> retire(String tenantId,
             String sessionId, String writerToken, String idempotencyKey,
             AutomationSessionModels.Retire request) {
-        authorize(tenantId, sessionId, writerToken, request.workspaceId(),
+        String owner = authorizeMutation(tenantId, sessionId, writerToken, request.workspaceId(),
                 request.writerId(), request.writerGeneration());
-        String creator = creator(tenantId, sessionId);
-        return automations.retireSession(tenantId, sessionId, creator,
+        return automations.retireSession(tenantId, sessionId, owner,
                 request.automationId(), idempotencyKey);
     }
 
@@ -76,12 +74,16 @@ public class ManagedAutomationSessionService {
                 new AuthorizeLifecycleRequest(workspaceId, writerId, writerGeneration));
     }
 
-    private String creator(String tenantId, String sessionId) {
-        String creator = sessions.creatorActor(tenantId, sessionId);
-        if (creator.isEmpty()) {
+    private String authorizeMutation(String tenantId, String sessionId, String writerToken,
+            String workspaceId, String writerId, long writerGeneration) {
+        // Snapshot the actor before checking the writer. A writer displaced by a handover
+        // cannot act as the successor, and command admission rechecks the actor under lock.
+        String owner = sessions.ownerActor(tenantId, sessionId);
+        authorize(tenantId, sessionId, writerToken, workspaceId, writerId, writerGeneration);
+        if (owner.isEmpty()) {
             throw new ManagedAgentException(403, "session_operation_forbidden",
-                    "The Session has no creator actor.");
+                    "The Session has no owner actor.");
         }
-        return creator;
+        return owner;
     }
 }

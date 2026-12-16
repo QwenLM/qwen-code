@@ -95,6 +95,106 @@ class WorkspaceSessionRetentionMySqlIT {
     }
 
     @Test
+    void handoverRollsBackOwnerAndReceiptWhenTheAuditEventCannotBeWritten() {
+        var store = store(Clock.systemUTC());
+        String tenant = "handover";
+        String session = create(store, tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES (?, 'workspace', 'recipient', 'OPERATOR')", tenant);
+        assertThatThrownBy(() -> transaction(() -> {
+            store.handoverWorkspaceSession(tenant, session, OWNER, "recipient ", "bad-recipient", "digest");
+            return null;
+        })).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("handover_recipient_forbidden"));
+
+        jdbc.update("INSERT INTO ma_session_worktree (tenant_id, session_id, workspace_id, storage_id, physical_id,"
+                + " worktree_id, owner_actor_key, state, revision, plan_json, operation_id, gmt_create, gmt_modified)"
+                + " VALUES (?, ?, 'workspace', 'storage', ?, ?, ?, 'READY', 1, '{}', ?, 1, 1)", tenant, session,
+                com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.key(tenant, "storage"),
+                "a".repeat(32), OWNER, "worktree-operation");
+        var fault = faultStore("UPDATE ma_request_receipt SET result_json");
+        assertThatThrownBy(() -> transaction(() -> {
+            fault.handoverWorkspaceSession(tenant, session, OWNER, "recipient", "handover", "digest");
+            return null;
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(jdbc.queryForObject("SELECT owner_actor_key FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isEqualTo(OWNER);
+        assertThat(jdbc.queryForObject("SELECT execution_actor_key FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isNull();
+        assertThat(count("ma_request_receipt", "operation = 'HANDOVER_SESSION'")).isZero();
+        assertThat(jdbc.queryForObject("SELECT owner_actor_key FROM ma_session_worktree WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isEqualTo(OWNER);
+
+        transaction(() -> {
+            store.handoverWorkspaceSession(tenant, session, OWNER, "recipient", "handover", "digest");
+            return null;
+        });
+        assertThat(jdbc.queryForObject("SELECT execution_actor_key FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isEqualTo("recipient");
+        assertThat(jdbc.queryForObject("SELECT owner_actor_key FROM ma_session_worktree WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isEqualTo("recipient");
+        assertThat(count("ma_request_receipt", "operation = 'HANDOVER_SESSION' AND result_json IS NOT NULL")).isEqualTo(1);
+        assertThat(count("ma_public_event", "event_type = 'session.ownership.changed'")).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void handoverAndTurnAdmissionObserveTheSessionLock(boolean handoverFirst) throws Exception {
+        var store = store(Clock.systemUTC());
+        String tenant = "handover-race";
+        String session = create(store, tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES (?, 'workspace', 'recipient', 'OPERATOR')", tenant);
+
+        Runnable transfer = () -> store.handoverWorkspaceSession(tenant, session, OWNER, "recipient", "handover", "digest");
+        Runnable submit = () -> store.insertTurnCommand(tenant, "SUBMIT_TURN", "turn", "turn-digest",
+                session, List.of(), "payload-digest", "recipient");
+        var started = new CountDownLatch(1);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var contender = transaction(() -> {
+                if (handoverFirst) {
+                    transfer.run();
+                    jdbc.update("UPDATE ma_workspace_access SET role = 'READER'"
+                                    + " WHERE tenant_id = ? AND workspace_id = 'workspace' AND actor_id = ?",
+                            tenant, "recipient");
+                } else {
+                    submit.run();
+                }
+                var pending = pool.submit(() -> {
+                    started.countDown();
+                    try {
+                        return transaction(() -> {
+                            (handoverFirst ? submit : transfer).run();
+                            return "admitted";
+                        });
+                    } catch (ManagedAgentException rejected) {
+                        return rejected.getCode();
+                    }
+                });
+                awaitLatch(started);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (jdbc.queryForList("SELECT 1 FROM performance_schema.data_lock_waits w"
+                        + " JOIN performance_schema.data_locks l ON l.engine_lock_id = w.blocking_engine_lock_id"
+                        + " JOIN performance_schema.threads t ON t.thread_id = w.blocking_thread_id"
+                        + " WHERE t.processlist_id = CONNECTION_ID() AND l.object_schema = DATABASE()"
+                        + " AND l.object_name = 'ma_session' LIMIT 1").isEmpty()) {
+                    assertThat(pending.isDone()).isFalse();
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+                }
+                return pending;
+            });
+            assertThat(contender.get(5, TimeUnit.SECONDS)).isEqualTo(handoverFirst ? "workspace_unavailable" : "turn_active");
+        }
+        assertThat(count("ma_turn", "tenant_id = 'handover-race'")).isEqualTo(handoverFirst ? 0 : 1);
+        assertThat(jdbc.queryForObject("SELECT owner_actor_key FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isEqualTo(handoverFirst ? "recipient" : OWNER);
+        assertThat(count("ma_request_receipt", "operation = 'HANDOVER_SESSION'")).isEqualTo(handoverFirst ? 1 : 0);
+    }
+
+    @Test
     void simultaneousUnarchiveHasOneCommandAndDigestConflictCannotChangeState() throws Exception {
         var first = store(Clock.systemUTC());
         var second = store(Clock.systemUTC());

@@ -40,19 +40,41 @@ public class JdbcManagedSessionInstructions implements ManagedSessionInstruction
     @Override
     public Pinned pin(String tenantId, String sessionId, String resourceWorkspaceId) {
         Pinned existing = pinned(tenantId, sessionId);
-        if (existing != null) {
+        if (existing != null && (personal(existing) || !transferred(tenantId, sessionId))) {
             return existing;
         }
-        String[] texts = resolve(tenantId, sessionId);
+        String[] texts = existing == null ? resolve(tenantId, sessionId) : null;
         return transaction.execute(status -> {
-            jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+            var identity = jdbc.queryForObject("SELECT execution_actor_key, COALESCE(owner_actor_key, creator_actor_key) AS owner, parent_session_id FROM ma_session"
+                            + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                    (row, index) -> new Identity(ManagedSchemaRows.identity(row, "execution_actor_key"),
+                            ManagedSchemaRows.identity(row, "owner"), row.getString("parent_session_id") != null),
                     tenantId, sessionId);
             Pinned raced = pinned(tenantId, sessionId);
-            if (raced != null) {
+            if (raced != null && (personal(raced) || identity.executionActor() == null)) {
                 return raced;
             }
-            return new Pinned(publish(tenantId, resourceWorkspaceId, sessionId, InstructionTexts.WORKSPACE_KIND,
-                    texts[0]), publish(tenantId, resourceWorkspaceId, sessionId, InstructionTexts.USER_KIND, texts[1]));
+            // Handover retains the Workspace pin. Resolve the new actor's user layer under the same row lock.
+            String kind = InstructionTexts.USER_KIND;
+            String userText;
+            if (identity.child()) {
+                userText = texts[1];
+            } else {
+                var own = identity.owner() == null ? null : instructions.user(tenantId, identity.owner());
+                if (own == null || own.revision() == null) {
+                    if (raced != null && raced.user() != null) {
+                        return raced;
+                    }
+                    kind = JournalResourceWrites.DEFAULT_USER_PREFIX;
+                    userText = instructions.defaultUser(tenantId).text();
+                } else {
+                    userText = own.text();
+                }
+            }
+            ToolResultResourceRef workspace = raced != null ? raced.workspace()
+                    : publish(tenantId, resourceWorkspaceId, sessionId, InstructionTexts.WORKSPACE_KIND, texts[0]);
+            return new Pinned(workspace, publish(tenantId, resourceWorkspaceId, sessionId,
+                    kind, userText));
         });
     }
 
@@ -89,7 +111,18 @@ public class JdbcManagedSessionInstructions implements ManagedSessionInstruction
 
     private ToolResultResourceRef publish(String tenantId, String workspaceId, String sessionId, String kind,
             String text) {
-        return text.isEmpty() ? null : resources.publishSessionInstructions(tenantId, workspaceId, sessionId, kind, text);
+        return text == null || text.isEmpty() ? null : resources.publishSessionInstructions(tenantId, workspaceId, sessionId, kind, text);
+    }
+
+    private record Identity(String executionActor, String owner, boolean child) {}
+
+    private boolean transferred(String tenantId, String sessionId) {
+        return !jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ?"
+                + " AND execution_actor_key IS NOT NULL", tenantId, sessionId).isEmpty();
+    }
+
+    private static boolean personal(Pinned pin) {
+        return pin.user() != null && !pin.user().resourceId().startsWith(JournalResourceWrites.DEFAULT_USER_PREFIX);
     }
 
     private Pinned pinned(String tenantId, String sessionId) {
@@ -103,7 +136,9 @@ public class JdbcManagedSessionInstructions implements ManagedSessionInstruction
         }
         return new Pinned(rows.stream().filter(ref -> InstructionTexts.WORKSPACE_KIND.equals(ref.kind()))
                 .findFirst().orElse(null),
-                rows.stream().filter(ref -> InstructionTexts.USER_KIND.equals(ref.kind())).findFirst().orElse(null));
+                rows.stream().filter(ref -> InstructionTexts.USER_KIND.equals(ref.kind()))
+                        .min(java.util.Comparator.comparing(ref -> ref.resourceId().startsWith(JournalResourceWrites.DEFAULT_USER_PREFIX)))
+                        .orElse(null));
     }
 
     private String text(String tenantId, String sessionId, ToolResultResourceRef ref) {

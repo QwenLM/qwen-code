@@ -65,6 +65,8 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -317,7 +319,7 @@ class AutomationScannerTest {
     void createForcesTheBoundSessionEvenWhenTheBodyNamesAnother() {
         String other = activeOtherSession();
         ManagedSessionStore sessionStore = mock(ManagedSessionStore.class);
-        when(sessionStore.creatorActor(tenant, sessionId)).thenReturn(ACTOR);
+        when(sessionStore.ownerActor(tenant, sessionId)).thenReturn(ACTOR);
         ManagedAutomationSessionService sessionService =
                 new ManagedAutomationSessionService(sessionStore, service);
         AutomationSessionModels.Create request = new AutomationSessionModels.Create(
@@ -333,31 +335,64 @@ class AutomationScannerTest {
     }
 
     @Test
-    void creatorActorReadsTheSessionRowFromTheSchema() {
-        // The internal routes' creator derivation against the real schema: the
-        // actor id is decoded from ma_session.creator_actor_key, and a missing
-        // Session yields empty rather than throwing. A wrong column or decoder
-        // would silently 403 every create/retire, so pin the read itself.
+    void internalCreateAndRetireUseTheRecipientAfterHandover() {
+        String recipient = "automation-recipient";
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES (?, ?, ?, 'OPERATOR')", tenant, WORKSPACE, recipient);
+        jdbc.update("UPDATE ma_session SET owner_actor_key = ?, execution_actor_key = ?"
+                + " WHERE tenant_id = ? AND session_id = ?", recipient, recipient, tenant, sessionId);
         assertThat(sessionStore.creatorActor(tenant, sessionId)).isEqualTo(ACTOR);
+        assertThat(sessionStore.ownerActor(tenant, sessionId)).isEqualTo(recipient);
+
+        ManagedSessionStore writerStore = mock(ManagedSessionStore.class);
+        when(writerStore.ownerActor(tenant, sessionId)).thenAnswer(call -> sessionStore.ownerActor(tenant, sessionId));
+        when(writerStore.creatorActor(tenant, sessionId)).thenReturn(ACTOR);
+        var internal = new ManagedAutomationSessionService(writerStore, service);
+        var definition = new AutomationDefinitionRequest(sessionId, "Goal", "* * * * *",
+                "UTC", "Run it.", null, "skip", "none", null, true);
+        assertThatThrownBy(() -> service.create(tenant, ACTOR, "former-owner", definition))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("session_operation_forbidden"));
+
+        var automation = internal.create(tenant, sessionId, "writer-token", "owner-create",
+                new AutomationSessionModels.Create(WORKSPACE, "writer", 1, definition)).body();
+        assertThat(ledger.findSchedule(tenant, automation.id()).orElseThrow().actorId()).isEqualTo(recipient);
+
+        internal.retire(tenant, sessionId, "writer-token", "owner-retire",
+                new AutomationSessionModels.Retire(WORKSPACE, "writer", 1, automation.id()));
+        assertThat(ledger.findSchedule(tenant, automation.id()).orElseThrow().state())
+                .isEqualTo(AutomationLedgerStore.STATE_RETIRED);
+        verify(writerStore, times(2)).authorizeOrdinary(tenant, sessionId, "writer-token",
+                new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                        WORKSPACE, "writer", 1));
+    }
+
+    @Test
+    void creatorActorReadsTheSessionRowFromTheSchema() {
+        assertThat(sessionStore.creatorActor(tenant, sessionId)).isEqualTo(ACTOR);
+        assertThat(sessionStore.ownerActor(tenant, sessionId)).isEqualTo(ACTOR);
         assertThat(sessionStore.creatorActor(tenant, "missing-session")).isEmpty();
+        assertThat(sessionStore.ownerActor(tenant, "missing-session")).isEmpty();
         // The column is nullable: a Session row without a creator key decodes
         // to empty, not to a thrown NullPointerException or a leaked actor.
         String nullKeySession = activeOtherSession();
-        jdbc.update("UPDATE ma_session SET creator_actor_key = NULL"
+        jdbc.update("UPDATE ma_session SET owner_actor_key = NULL, creator_actor_key = NULL"
                 + " WHERE tenant_id = ? AND session_id = ?", tenant, nullKeySession);
         assertThat(sessionStore.creatorActor(tenant, nullKeySession)).isEmpty();
+        assertThat(sessionStore.ownerActor(tenant, nullKeySession)).isEmpty();
         // The tenant predicate is part of the identity: the same session id
         // under another tenant must not read this tenant's creator key.
         String otherTenant = UUID.randomUUID().toString();
         assertThat(sessionStore.creatorActor(otherTenant, sessionId)).isEmpty();
+        assertThat(sessionStore.ownerActor(otherTenant, sessionId)).isEmpty();
     }
 
     @Test
-    void anEmptyCreatorActorRefusesTheInternalMutation() {
-        ManagedSessionStore emptyCreatorStore = mock(ManagedSessionStore.class);
-        when(emptyCreatorStore.creatorActor(tenant, sessionId)).thenReturn("");
+    void anEmptyOwnerActorRefusesTheInternalMutation() {
+        ManagedSessionStore emptyOwnerStore = mock(ManagedSessionStore.class);
+        when(emptyOwnerStore.ownerActor(tenant, sessionId)).thenReturn("");
         ManagedAutomationSessionService sessionService =
-                new ManagedAutomationSessionService(emptyCreatorStore, service);
+                new ManagedAutomationSessionService(emptyOwnerStore, service);
         AutomationSessionModels.Create request = new AutomationSessionModels.Create(
                 WORKSPACE, "writer", 1,
                 new AutomationDefinitionRequest(sessionId, "Goal", "* * * * *",
