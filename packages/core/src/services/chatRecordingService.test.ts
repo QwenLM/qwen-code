@@ -2154,6 +2154,7 @@ describe('ChatRecordingService', () => {
       svc.recordUiTelemetryEvent({
         'event.name': 'qwen-code.api_response',
         'event.timestamp': '2026-06-27T00:00:01.000Z',
+        response_id: 'resp-1',
         execution_id: 'req-1',
         model: 'gemini-pro',
         duration_ms: 10,
@@ -2162,8 +2163,11 @@ describe('ChatRecordingService', () => {
         cached_content_token_count: 0,
         thoughts_token_count: 0,
         total_token_count: 2,
+        prompt_id: 'prompt-1',
         success: true,
-      });
+      } as unknown as Parameters<
+        ChatRecordingService['recordUiTelemetryEvent']
+      >[0]);
       await svc.flush();
 
       expect(jsonl.writeLine).not.toHaveBeenCalled();
