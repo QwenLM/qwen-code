@@ -14,8 +14,6 @@ import {
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
 export const DAEMON_DISCOVERY_VERSION = 1;
-export const DAEMON_PREFERRED_PORT_ENV =
-  'QWEN_CODE_PRIVATE_DAEMON_PREFERRED_PORT';
 
 const DISCOVERY_DIR_NAME = 'daemon';
 const RECORD_PREFIX = 'daemon-';
@@ -427,7 +425,7 @@ export interface DaemonDiscoveryTracker {
     workspaces: readonly string[],
     removedWorkspace?: string,
   ): boolean;
-  remove(): void;
+  remove(options?: { preserveToken: boolean }): void;
 }
 
 export function createDaemonDiscoveryTracker(options: {
@@ -461,7 +459,7 @@ export function createDaemonDiscoveryTracker(options: {
       published = next;
       return written;
     },
-    remove() {
+    remove(removal) {
       if (!recordPath) return;
       recordPath = undefined;
       published = undefined;
@@ -471,7 +469,9 @@ export function createDaemonDiscoveryTracker(options: {
           dir: options.dir,
           expectedPid: process.pid,
         });
-        removeDaemonToken(port, process.pid, options.dir);
+        if (!removal?.preserveToken) {
+          removeDaemonToken(port, process.pid, options.dir);
+        }
       } catch {
         // Best-effort: a stale record is pruned by `qwen daemon status`.
       }

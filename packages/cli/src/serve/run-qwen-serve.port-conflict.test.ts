@@ -24,15 +24,15 @@ import { runQwenServe } from './run-qwen-serve.js';
 // budget.
 import './core-runtime.js';
 import * as serverModule from './server.js';
-import * as settingsRuntime from '../config/settings.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
-import { resetEnvironmentSnapshotForTesting } from '../config/environment-snapshot.js';
+import { resetEnvironmentSnapshotForTesting } from '@qwen-code/settings/config/environment-snapshot.js';
 import type {
   BridgeDaemonStatusSnapshot,
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { DAEMON_PREFERRED_PORT_ENV } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
-  DAEMON_PREFERRED_PORT_ENV,
   removeDaemonDiscovery,
   writeDaemonDiscovery,
   type DaemonDiscoveryRecord,

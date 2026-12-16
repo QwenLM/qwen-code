@@ -64,6 +64,7 @@ import {
 import {
   acquireInheritedLoaderEnvScrub,
   clearLoaderKeyRejectionReporterIfCurrent,
+  DAEMON_PREFERRED_PORT_ENV,
   scrubInheritedLoaderEnv,
   setLoaderKeyRejectionReporter,
   type LoaderKeyRejectionReporter,
@@ -382,7 +383,6 @@ import {
 } from './server/request-helpers.js';
 import {
   DAEMON_DISCOVERY_VERSION,
-  DAEMON_PREFERRED_PORT_ENV,
   createDaemonDiscoveryTracker,
   currentPidNamespace,
   daemonDiscoveryUrl,
@@ -4465,7 +4465,7 @@ async function runQwenServeImpl(
         error: err instanceof Error ? err.message : String(err),
       }),
   });
-  const removeDiscoveryRecord = discoveryTracker.remove;
+  const removeDiscoveryRecord = () => discoveryTracker.remove();
 
   // Resolve the built Web Shell SPA so createServeApp can mount the UI at the
   // daemon root. --no-web (serveWebShell=false) skips it. Absent assets (e.g.
@@ -7576,8 +7576,8 @@ async function runQwenServeImpl(
             managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
             managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
             getPort: () => actualPort,
-            close: () =>
-              closeDaemonForUpdateRestart({
+            close: async () => {
+              await closeDaemonForUpdateRestart({
                 lifecycle: serveAppLifecycle,
                 deferCloseUntilDrain: () =>
                   hasPendingForgetClaimsForApp(
@@ -7590,7 +7590,10 @@ async function runQwenServeImpl(
                   ...getRuntimeBridgesForCleanup(),
                 ],
                 logWarning: writeStderrLine,
-              }),
+              });
+              // execve keeps the PID and skips the exit handler.
+              discoveryTracker.remove({ preserveToken: true });
+            },
           });
         })()
       : undefined;

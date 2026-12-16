@@ -70,8 +70,8 @@ import {
   type DaemonRestartDeps,
   type DaemonRestartPlan,
 } from './daemon.js';
+import { DAEMON_PREFERRED_PORT_ENV } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
-  DAEMON_PREFERRED_PORT_ENV,
   readDaemonToken,
   writeDaemonDiscovery,
   writeDaemonToken,

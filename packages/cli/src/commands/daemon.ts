@@ -28,8 +28,8 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import type { CommandModule, Argv } from 'yargs';
+import { DAEMON_PREFERRED_PORT_ENV } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
-  DAEMON_PREFERRED_PORT_ENV,
   currentPidNamespace,
   isProcessAlive,
   readDaemonDiscoveries,
