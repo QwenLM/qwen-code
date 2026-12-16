@@ -41,6 +41,7 @@ import {
   PostCompactTrigger,
 } from '../hooks/types.js';
 import * as sideQueryModule from '../utils/sideQuery.js';
+import { isAuxiliaryRequestTiming } from '../utils/auxiliary-request-context.js';
 import * as postCompactModule from './postCompactAttachments.js';
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import * as slimmingModule from './compactionInputSlimming.js';
@@ -1651,8 +1652,12 @@ describe('ChatCompressionService.compress cache sharing', () => {
         expect(request.config?.tools).toBe(tools);
         expect(request.contents.slice(0, -1)).toEqual(history);
         expect(request.promptCacheSharing).toBe(true);
+        expect(request).not.toHaveProperty('promptCacheSystemOnly');
       } else {
         expect(coldSpy.mock.calls[0]![1].model).toBe(selector);
+        expect(coldSpy.mock.calls[0]![1]).toMatchObject({
+          promptCacheSystemOnly: true,
+        });
       }
     },
   );
@@ -5809,5 +5814,32 @@ describe('issue #9455: compression requests fit the receiving window', () => {
       result,
       CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
     );
+  });
+});
+
+describe('ChatCompressionService auxiliary timing scope', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('runs the compaction side query inside the auxiliary timing context', async () => {
+    let observed = false;
+    vi.spyOn(sideQueryModule, 'runSideQuery').mockImplementation(async () => {
+      observed = isAuxiliaryRequestTiming();
+      return {
+        text: '<summary>done</summary>',
+        usage: usage(100, 50),
+      } as never;
+    });
+
+    await compressWith(
+      fakeChat(
+        turns('first request', 'first reply', 'second request', 'second reply'),
+      ),
+      fakeConfig(),
+      { trigger: 'manual' },
+    );
+
+    expect(observed).toBe(true);
   });
 });

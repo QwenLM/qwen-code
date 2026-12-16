@@ -29,6 +29,7 @@ import {
 } from '../telemetry/gen-ai-usage.js';
 import { logChatCompression } from '../telemetry/loggers.js';
 import { withModelObservationSource } from '../telemetry/model-observation.js';
+import { withAuxiliaryRequestTiming } from '../utils/auxiliary-request-context.js';
 import { makeChatCompressionEvent } from '../telemetry/types.js';
 import { PreCompactTrigger, PostCompactTrigger } from '../hooks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -639,8 +640,10 @@ export class ChatCompressionService {
     chat: LlmChat,
     opts: CompressOptions,
   ): Promise<{ newHistory: Content[] | null; info: ChatCompressionInfo }> {
-    return withModelObservationSource('compression', () =>
-      this.compressOwned(chat, opts),
+    return withAuxiliaryRequestTiming(() =>
+      withModelObservationSource('compression', () =>
+        this.compressOwned(chat, opts),
+      ),
     );
   }
 
@@ -1207,6 +1210,9 @@ export class ChatCompressionService {
         // is killed with a 504 (surfaced as a 422) mid-compression, breaking the
         // session. See https://github.com/QwenLM/qwen-code/issues/5861.
         stream: true,
+        // The next request starts from the summary, so a cache marker on this
+        // conversation would only pay to write the whole prompt.
+        promptCacheSystemOnly: true,
         // Best-effort: failures fall back to NOOP and the next turn re-triggers
         // compression anyway, so don't burn 7 retries blocking the user mid-turn.
         maxAttempts: 1,

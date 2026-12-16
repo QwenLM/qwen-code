@@ -351,7 +351,50 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_486;
+// Merging main c1712087323fe measures 2,153,108 injected JS bytes (component
+// CSS 1,968,792). This is main's own growth, not this branch's: main's own push
+// run 49473119511 (head c1712087323fe) fails the same gate with the identical
+// 2,153,108 / ceiling 2,152,199, and this branch's unminified
+// web-shell/dist/transcript.js contains none of the PR's identifiers, so it
+// contributes 0 bytes. Re-track to the measurement with the same 713 / 1,713
+// margins; the prior ledger rows are kept.
+// Merging main d987c59ed4c3 on top of that row with the
+// session-external-records branch measures 2,153,436 injected JS bytes
+// (component CSS 1,988,057, byte identical to main's own build of the same
+// base), +1,750 over main's 2,151,686. The growth is this branch's extension
+// of parseQwenAgentMessageMeta in @qwen-code/sdk-protocol/session-agents: the
+// three bounded validators for the new _meta.qwenAgentMessage fields
+// (parseFiniteTimestamp, parseAgentMessageUsage, parseRemoteTarget) and their
+// allowlist spreads are called from the parser the document entry already uses
+// to render agent turns, so they are reachable and cannot be shaken out. Only
+// first-party input grows (2,149,722 -> 2,153,724); the third-party mix is
+// unchanged (lucide-react 1,574,512, katex 601,340, react-dom 545,403) and no
+// FORBIDDEN_DOCUMENT_INPUTS violation is reported. Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
+// Merging main 8bc317c6b625 on top of the table readability slice (which adds
+// the 5-locale markdownTable.readability.cellDialogTitle key and the
+// table-value-format module) measures 2,153,787 injected JS bytes on Node
+// 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
+// with the same 713 / 1,713 margins so the hard ceiling clears.
+// Merging main db93ab93a7a0 on top of the cancel-reason branch: the pinned
+// merge tree over base 5091f3fd2d measures 2,155,837 injected JS bytes on CI
+// Node 22.23.4 x64 (component CSS 1,981,697, unchanged from that base row),
+// +2,198 over main's own 2,153,639 there — six new turn.stopped* keys in the
+// three catalogs the document entry inlines (EN, ZH-CN and AR; zh-TW and RU
+// are transcript-stubbed) plus the transcript-reachable promptCancellation
+// normalizer. Main has since measured 2,153,709 at b587564a74 (+70, and
+// db93ab93a7a0 touches only packages/core, which the transcript entry does
+// not import), so this merged tree projects to 2,155,907, inside the
+// re-tracked ceiling. Re-track with the same 713 / 1,713 margins.
+// Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
+// validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
+// the same 713 / 1,713 margins.
+// Merging the model-hover-effort branch on top of that baseline measures
+// 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
+// keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
+// inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
+// same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_505;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

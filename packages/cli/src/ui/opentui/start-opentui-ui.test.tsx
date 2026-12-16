@@ -297,7 +297,7 @@ vi.mock('../../startup/startup-prefetch.js', () => ({
 vi.mock('../../utils/version.js', () => ({
   getCliVersion: async () => '1.0.0',
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: (line: string) => {
     mocks.state.stderrLines.push(line);
   },

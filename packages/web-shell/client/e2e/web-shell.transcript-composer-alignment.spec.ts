@@ -31,7 +31,7 @@ async function expectTimelineVerticallyCentered(
 ) {
   const railViewport = rail.locator(':scope > div').first();
   const action = rail.getByRole('button', {
-    name: /Search this conversation|搜索当前会话/,
+    name: /Search & outline|搜索与目录|Search this conversation|搜索当前会话/,
   });
   await expect(action).toBeVisible();
   await expect
@@ -167,7 +167,7 @@ for (const navigation of [true, false]) {
     await expect.soft(scrollToBottom).toHaveCSS('border-top-width', '1px');
     await expect(scrollToBottom).toHaveCSS(
       'background-color',
-      'color(srgb 1 1 1 / 0.96)',
+      'color(srgb 0.972549 0.976471 0.984314 / 0.96)',
     );
     await scrollToBottom.click();
     for (const width of [

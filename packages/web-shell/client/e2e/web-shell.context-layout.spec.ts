@@ -90,7 +90,7 @@ for (const theme of ['light', 'dark']) {
     const surface = page.locator('[data-web-shell-composer-surface]');
     const composer = page.locator('[data-web-shell-composer-content]');
     const restingColor =
-      theme === 'dark' ? 'rgb(42, 45, 52)' : 'rgb(212, 215, 226)';
+      theme === 'dark' ? 'rgb(42, 45, 52)' : 'rgb(205, 211, 221)';
     const { focusColor, rawAccentColor } = await composer.evaluate(
       (element) => {
         const probe = document.createElement('div');
@@ -155,7 +155,7 @@ for (const theme of ['light', 'dark']) {
     const usage = page.locator('[data-web-shell-context-usage]');
     const percentage = usage.getByText('60.0%', { exact: true });
     const secondaryColor =
-      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(76, 79, 71)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(80, 87, 101)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     await expect(percentage).toBeVisible();
@@ -315,13 +315,13 @@ for (const theme of ['light', 'dark']) {
       .click();
 
     const panel = page.locator('[class*="panel"][aria-busy]');
-    await expect(panel).toContainText('60.0k (60.0%)');
-    await panel.locator('details > summary').first().click();
+    await expect(panel).toContainText('Until auto-compression 30.0k');
+    await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
     const tools = panel
       .locator('details details')
       .filter({ hasText: 'Built-in tools' });
     await expect(tools.locator('summary')).toHaveText(
-      'Built-in tools 10.0k (10.0%)',
+      'Built-in tools 10.0k (16.7%)',
     );
     const plainCategoryLabel = await panel
       .getByText('System prompt', { exact: true })
