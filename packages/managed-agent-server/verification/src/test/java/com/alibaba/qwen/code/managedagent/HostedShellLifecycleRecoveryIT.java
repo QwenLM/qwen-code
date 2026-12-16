@@ -713,7 +713,7 @@ class HostedShellLifecycleRecoveryIT {
 
         private void startHarness() throws Exception {
             model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            model.createContext("/", this::modelReply);
+            model.createContext("/v1/chat/completions", this::modelReply);
             model.start();
             Path home = Files.createDirectory(root.resolve("home"));
             Path config = Files.createDirectory(home.resolve(".qwen"));
@@ -755,15 +755,6 @@ class HostedShellLifecycleRecoveryIT {
 
         private void modelReply(HttpExchange exchange) throws IOException {
             try {
-                String path = exchange.getRequestURI().getPath();
-                if ("GET".equals(exchange.getRequestMethod())
-                        && ("/v1/models".equals(path) || "/props".equals(path))) {
-                    exchange.getResponseHeaders().set("Content-Type", "application/json");
-                    byte[] notFound = "{}".getBytes(StandardCharsets.UTF_8);
-                    exchange.sendResponseHeaders(404, notFound.length);
-                    exchange.getResponseBody().write(notFound);
-                    return;
-                }
                 JsonNode request = JSON.readTree(exchange.getRequestBody());
                 int call = models.getAndIncrement();
                 assertThat(call).isLessThan(2);

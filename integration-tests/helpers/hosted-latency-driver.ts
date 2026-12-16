@@ -135,10 +135,11 @@ const proxy = createServer(async (req, res) => {
   try {
     const route = req.url!;
     const isModel = route.startsWith('/model/');
+    // The local context-window probe sends GET /model/v1/models and GET
+    // /model/props; this proxy only times chat completions.
     if (
       isModel &&
-      req.method === 'GET' &&
-      (route.endsWith('/models') || route.endsWith('/props'))
+      (req.method !== 'POST' || route !== '/model/v1/chat/completions')
     ) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end('{}');

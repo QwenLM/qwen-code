@@ -652,7 +652,7 @@ export type DaemonGitHubPullRequestChecks =
   | 'pending'
   | 'none';
 
-/** A single open pull request in the list. */
+/** A single pull request in the workspace list. */
 export interface DaemonGitHubPullRequest {
   number: number;
   title: string;
@@ -715,6 +715,13 @@ export interface DaemonGitHubPullRequestFiles {
 export interface DaemonGitHubPullRequestCreateResult {
   url: string;
   number: number | null;
+}
+
+/** Response from `GET /workspaces/:workspace/github/pr-template`. */
+export interface DaemonGitHubPullRequestTemplate {
+  v: 1;
+  workspaceCwd: string;
+  template: string | null;
 }
 
 /** Response from `GET /workspaces/:workspace/github/prs/resolve`. */
