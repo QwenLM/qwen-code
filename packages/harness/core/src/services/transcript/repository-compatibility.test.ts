@@ -32,8 +32,12 @@ import { TranscriptRepository } from './repository.js';
 import { computeLeafUuids, resolveTranscriptChain } from './graph-resolver.js';
 import { filterUnresolvedToolUses } from './resume-projector.js';
 import { planHistoricalConversationRewind } from './conversation-rewind.js';
+import { selectHistoricalLineage } from './historical-lineage.js';
 import { runLogger } from '../../utils/runLogger.js';
 import { createAttachmentMessage } from '../../attachments/factory.js';
+import { createAttachmentContext } from '../../attachments/get-attachments.js';
+import { getSkillListingAttachments } from '../../attachments/generators/skill-generators.js';
+import { restoreAttachmentTranscriptState } from '../../attachments/transcript-state.js';
 import { HookEventName } from '../../hooks/types.js';
 
 const tempDirs: string[] = [];
@@ -181,13 +185,21 @@ describe('transcript repository compatibility', () => {
       flushIntervalMs: 0,
     });
     const user = createUserMessage('inspect the repository');
+    const catalog = ['inspect', 'review'].map((name) => ({
+      name,
+      description: `${name} the repository`,
+      body: '',
+      location: `/skills/${name}/SKILL.md`,
+      skillRoot: `/skills/${name}`,
+    }));
+    const [initialListing] = await getSkillListingAttachments(
+      createAttachmentContext('/workspace/project'),
+      catalog,
+    );
     const skills = createAttachmentMessage(
       new SkillListingAttachment({
-        type: 'skill_listing',
-        content: '- inspect: Inspect a repository',
-        names: ['inspect'],
-        skillCount: 1,
-        isInitial: true,
+        ...initialListing.toTranscript(),
+        fingerprints: initialListing.fingerprints?.slice(0, 1),
       }),
     ) as unknown as Message;
     const hook = createAttachmentMessage(
@@ -229,6 +241,11 @@ describe('transcript repository compatibility', () => {
       'attachment',
       'attachment',
       'assistant',
+    ]);
+    const context = createAttachmentContext('/workspace/project');
+    restoreAttachmentTranscriptState(context, projected!.messages);
+    expect(await getSkillListingAttachments(context, catalog)).toMatchObject([
+      { names: ['review'], isInitial: false },
     ]);
   });
 
@@ -1550,7 +1567,7 @@ describe('transcript repository compatibility', () => {
     ]);
   });
 
-  it('keeps a preserved-segment boundary on the historical lineage for rewind', async () => {
+  it('keeps a preserved-segment boundary on the historical lineage for fork and rewind', async () => {
     const filePath = await createTempFile();
     const at = (minute: number) =>
       `2026-05-12T00:${String(minute).padStart(2, '0')}:00.000Z`;
@@ -1659,6 +1676,16 @@ describe('transcript repository compatibility', () => {
       postAssistant.uuid,
       abortedUser.uuid,
     ]);
+
+    const fork = await repository.readForFork(filePath, 'session-1');
+    const forkSelection = selectHistoricalLineage(
+      fork!.chain,
+      postAssistant.uuid,
+      'through-target',
+    );
+    expect(forkSelection?.runtimeMessages.map((message) => message.uuid)).toEqual(
+      compactRuntime,
+    );
 
     const chain = historical!.chain;
     const afterCompact = planHistoricalConversationRewind(

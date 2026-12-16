@@ -5,10 +5,8 @@
  */
 
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
-import {
-  prepareTranscriptRecords,
-  type ChatRecord,
-} from '@qwen-code/qwen-code-core';
+import type { ChatRecord } from '@qwen-code/qwen-code-core';
+import { prepareTranscriptRecords } from '@qwen-code/qwen-code-core/utils/transcript-records.js';
 import {
   createDaemonTranscriptState,
   normalizeDaemonEvent,

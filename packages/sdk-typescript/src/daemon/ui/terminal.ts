@@ -110,8 +110,15 @@ export function daemonUiEventToTerminalText(event: DaemonUiEvent): string {
       // Daemon assist push — useful in debug-style terminal tails but not
       // rendered as a first-class UI affordance here (terminals don't have
       // a notion of input-placeholder ghost text). Web / TUI adapters
-      // consume the typed event directly.
-      return terminalLine('suggestion', event.suggestion, '2');
+      // consume the typed event directly. A chips-only frame carries no
+      // ghost text (`suggestion` is empty), so name its chip count instead
+      // of printing an empty line.
+      return terminalLine(
+        'suggestion',
+        event.suggestion ||
+          `${event.suggestions?.length ?? 0} follow-up options`,
+        '2',
+      );
     case 'workspace.memory.changed':
       return terminalLine(
         'memory',

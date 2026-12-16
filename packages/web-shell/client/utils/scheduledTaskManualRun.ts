@@ -19,10 +19,23 @@ export type ScheduledTaskRunPrompt = (
 ) => void | Promise<void>;
 
 const cancellationReason = 'scheduled_task_target_replacement';
+const dropReason = 'scheduled_task_run_dropped';
 
 export function createScheduledTaskCancellation(message: string): DOMException {
   return Object.assign(new DOMException(message, 'AbortError'), {
     reason: cancellationReason,
+  });
+}
+
+/**
+ * A deliberate drop of an older waiting run, deliberately OUTSIDE the
+ * cancellation family so consumers that silence that family keep REPORTING it —
+ * a run the user asked for that never started must not go unreported.
+ * Only a caller discarding its own superseded attempt matches this tag.
+ */
+export function createScheduledTaskDrop(message: string): DOMException {
+  return Object.assign(new DOMException(message, 'AbortError'), {
+    reason: dropReason,
   });
 }
 
@@ -32,6 +45,23 @@ export function isScheduledTaskCancellation(error: unknown): boolean {
     'reason' in error &&
     error.reason === cancellationReason
   );
+}
+
+export function isScheduledTaskDrop(error: unknown): boolean {
+  return (
+    error instanceof DOMException &&
+    'reason' in error &&
+    error.reason === dropReason
+  );
+}
+
+/**
+ * A tagged abort (a cancellation or a deliberate drop) always meant the action
+ * never reached the daemon, so actions whose user expects an outcome report it.
+ * Shared by every stop/restart sink so they cannot drift on what stays silent.
+ */
+export function isTaggedAbortError(error: unknown): boolean {
+  return isScheduledTaskCancellation(error) || isScheduledTaskDrop(error);
 }
 
 export interface ScheduledTaskManualRunErrorHandlers {

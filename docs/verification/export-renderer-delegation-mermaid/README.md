@@ -102,7 +102,7 @@ kept passing.
 
 The recorded `0.23.1-preview.0` target predates the stylesheet split, so its old
 two-variable recipe no longer works. Use a version that publishes both assets
-and set all three values:
+and predates their removal (0.23.3 through v0.29.7); then set all three values:
 
 ```bash
 QWEN_EXPORT_RENDERER_IDENTITY='<version>+<build-id>' \
@@ -111,11 +111,12 @@ QWEN_EXPORT_RENDERER_CSS_INTEGRITY='sha384-<renderer-css-digest>' \
   node packages/web-templates/src/export-html/build.mjs
 ```
 
-Measured here (2026-09-06, against live unpkg, no build):
+Measured here (2026-12-09, against live unpkg, no build):
 
-- `https://unpkg.com/@qwen-code/qwen-code@0.23.1-preview.0/export-transcript-document.js`
-  → HTTP 200, 19,521,168 bytes, embedded identity `0.23.1-preview.0+d7962879afdccd34`
-- the same URL at `@0.23.0` (npm `latest`) → HTTP 404
+- `https://unpkg.com/@qwen-code/qwen-code@0.29.6/export-transcript-document.js`
+  → HTTP 200, 2,187,878 bytes, embedded identity `0.29.6+1236adbb8ae82ad2`
+- `https://unpkg.com/@qwen-code/qwen-code@0.29.6/export-transcript-document.css`
+  → HTTP 200, 1,933,412 bytes
 
 **Worth verifying on a machine with a browser:** export an HTML file from a build
 with those three set and open it with network access. Expected: the transcript
@@ -125,9 +126,10 @@ an SRI value or URL does. Also confirm the negative: a build with none of the
 variables set derives the URL from the root `package.json` version, and
 `build.mjs` throws if only some of the three are set.
 
-Note the intended consequence of using it: the preview renderer predates #11038
-and still contains mermaid, so an export produced that way may render a diagram
-even though this branch's own renderer no longer does.
+Note the intended consequence of using it: every version in the allowed range
+already ships the mermaid stub (#11167 dropped mermaid before the 0.23.3 floor),
+so a delegated export degrades a mermaid fence to a plain `<pre>` exactly as
+this branch's own renderer does.
 
 ## 5. The dependency override
 

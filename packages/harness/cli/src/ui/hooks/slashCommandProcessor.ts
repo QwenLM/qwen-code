@@ -6,18 +6,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import {
-  useCallback,
-  useMemo,
-  useEffect,
-  useState,
-  useRef,
-} from 'react';
+import { useCallback, useMemo, useEffect, useState, useRef } from 'react';
 import { type PartListUnion } from '@google/genai';
 import process from 'node:process';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
 import {
   Logger,
+  SlashCommandStatus,
   SHELL_TOOL_NAME,
   Storage,
   coreEvents,
@@ -38,6 +33,7 @@ import {
   type HookEventName,
   type PendingHookOutput,
   type PastedContent,
+  type SlashCommandSource,
 } from '@qwen-code/core';
 import { useSessionStats } from '../contexts/SessionContext.js';
 import type {
@@ -61,6 +57,7 @@ import { WorkflowCommandLoader } from '../../services/WorkflowCommandLoader.js';
 import { waitForSlashCommandReady } from '../../startup/startupModePolicy.js';
 import { parseSlashCommand } from '../../utils/commands.js';
 import { extractPotentialCommandStyleToken } from '../../utils/slashCommandToken.js';
+
 import type { RunManualCompress } from './localSession.shared.js';
 import {
   type ExtensionUpdateAction,
@@ -106,9 +103,15 @@ interface SlashCommandProcessorActions {
  * from looking like a frozen TUI.
  */
 const COMMAND_CATALOG_WAIT_TIMEOUT_MS = 10_000;
-
-/** How a slash command invocation ended, as recorded in the session event log. */
-type SlashCommandTerminalStatus = 'success' | 'error' | 'cancelled';
+interface SlashCommandTelemetryContext {
+  invocationId: string;
+  startedAtMs: number;
+  source: SlashCommandSource;
+  terminalStatus?: SlashCommandStatus;
+  terminalResultKind?: string;
+  terminalErrorClass?: string;
+  terminalErrorOrigin?: string;
+}
 
 interface CatalogSettledSignal {
   promise: Promise<void>;
@@ -267,94 +270,93 @@ export const useSlashCommandProcessor = (
     [addItem],
   );
   const commandContext = useMemo(
-    (): CommandContext =>
-      ({
-        services: {
-          agentContext: config,
-          settings,
-          logger,
-          sessionHandle,
+    (): CommandContext => ({
+      services: {
+        agentContext: config,
+        settings,
+        logger,
+        sessionHandle,
+      },
+      ui: {
+        locale: uiLocale,
+        addItem,
+        updateItem,
+        clear: () => {
+          actions.viewMainSession();
+          clearItems();
+          clearConversation();
+          clearAssemblerCache?.();
         },
-        ui: {
-          locale: uiLocale,
-          addItem,
-          updateItem,
-          clear: () => {
-            actions.viewMainSession();
+        loadHistory: async (history, postLoadInput, options) => {
+          if (options?.messages) {
+            await replaceMessages(options.messages);
+          }
+          const hasConcreteIds =
+            history.length > 0 &&
+            history.every(
+              (item): item is HistoryItem =>
+                'id' in item && typeof item.id === 'number',
+            );
+          if (hasConcreteIds) {
+            loadHistory(history as HistoryItem[]);
+          } else {
             clearItems();
-            clearConversation();
-            clearAssemblerCache?.();
-          },
-          loadHistory: async (history, postLoadInput, options) => {
-            if (options?.messages) {
-              await replaceMessages(options.messages);
-            }
-            const hasConcreteIds =
-              history.length > 0 &&
-              history.every(
-                (item): item is HistoryItem =>
-                  'id' in item && typeof item.id === 'number',
-              );
-            if (hasConcreteIds) {
-              loadHistory(history as HistoryItem[]);
-            } else {
-              clearItems();
-              history.forEach((item, index) => {
-                addItem(item, index, true);
-              });
-            }
-            requestViewportReset();
-            if (postLoadInput !== undefined) {
-              actions.setText(postLoadInput);
-            }
-          },
-          resumeSession: async (resumedSessionData, postLoadInput) => {
-            const didResume = await resumeSession(resumedSessionData);
-            if (didResume && postLoadInput !== undefined) {
-              actions.setText(postLoadInput);
-            }
-            return didResume;
-          },
-          setDebugMessage: actions.setDebugMessage,
-          pendingItem,
-          setPendingItem,
-          toggleCorgiMode: actions.toggleCorgiMode,
-          toggleDebugProfiler: actions.toggleDebugProfiler,
-          toggleVimEnabled,
-          reloadCommands,
-          openAgentConfigDialog: actions.openAgentConfigDialog,
-          extensionsUpdateState,
-          dispatchExtensionStateUpdate: actions.dispatchExtensionStateUpdate,
-          addConfirmUpdateExtensionRequest:
-            actions.addConfirmUpdateExtensionRequest,
-          setConfirmationRequest,
-          removeComponent: () => setCustomDialog(null),
-          removeFullScreenComponent: () => setFullScreenDialog(null),
-          setFullScreenComponent: (content: React.ReactNode) =>
-            setFullScreenDialog(content),
-          viewWorkflowSessions: actions.viewWorkflowSessions,
-          fullScreenPanel: fullScreenPanelActions,
-          toggleShortcutsHelp: actions.toggleShortcutsHelp,
-          setCustomDialog,
-          registerCancellable: (callback: () => void) => {
-            cancellableCallbacksRef.current.add(callback);
-            return () => {
-              cancellableCallbacksRef.current.delete(callback);
-            };
-          },
+            history.forEach((item, index) => {
+              addItem(item, index, true);
+            });
+          }
+          requestViewportReset();
+          if (postLoadInput !== undefined) {
+            actions.setText(postLoadInput);
+          }
         },
-        session: {
-          stats: session.stats,
-          sessionShellAllowlist,
+        resumeSession: async (resumedSessionData, postLoadInput) => {
+          const didResume = await resumeSession(resumedSessionData);
+          if (didResume && postLoadInput !== undefined) {
+            actions.setText(postLoadInput);
+          }
+          return didResume;
         },
-        // Conversation history from the local session owner (for slash commands)
-        messages: getMessages?.(),
-        setMessages,
-        recordMessage,
-        runManualCompress,
-        ensurePromptBuildResult,
-        queueHookContext,
-      }),
+        setDebugMessage: actions.setDebugMessage,
+        pendingItem,
+        setPendingItem,
+        toggleCorgiMode: actions.toggleCorgiMode,
+        toggleDebugProfiler: actions.toggleDebugProfiler,
+        toggleVimEnabled,
+        reloadCommands,
+        openAgentConfigDialog: actions.openAgentConfigDialog,
+        extensionsUpdateState,
+        dispatchExtensionStateUpdate: actions.dispatchExtensionStateUpdate,
+        addConfirmUpdateExtensionRequest:
+          actions.addConfirmUpdateExtensionRequest,
+        setConfirmationRequest,
+        removeComponent: () => setCustomDialog(null),
+        removeFullScreenComponent: () => setFullScreenDialog(null),
+        setFullScreenComponent: (content: React.ReactNode) =>
+          setFullScreenDialog(content),
+        viewWorkflowSessions: actions.viewWorkflowSessions,
+        fullScreenPanel: fullScreenPanelActions,
+        toggleShortcutsHelp: actions.toggleShortcutsHelp,
+        setCustomDialog,
+        registerCancellable: (callback: () => void) => {
+          cancellableCallbacksRef.current.add(callback);
+          return () => {
+            cancellableCallbacksRef.current.delete(callback);
+          };
+        },
+      },
+      session: {
+        stats: session.stats,
+        sessionShellAllowlist,
+      },
+      // Conversation history from the local session owner (for slash commands)
+      messages: getMessages?.(),
+      setMessages,
+      recordMessage,
+      runManualCompress,
+      ensurePromptBuildResult,
+      queueHookContext,
+    }),
     [
       config,
       settings,
@@ -474,9 +476,7 @@ export const useSlashCommandProcessor = (
           'Failed to load config-backed built-in slash commands:',
           fallbackErr,
         );
-        return new BuiltinCommandLoader(null).loadCommands(
-          controller.signal,
-        );
+        return new BuiltinCommandLoader(null).loadCommands(controller.signal);
       }
     };
 
@@ -525,7 +525,10 @@ export const useSlashCommandProcessor = (
         installCommands(commandService.getCommands());
         commandLoadErrorRef.current = null;
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError' || controller.signal.aborted) {
+        if (
+          (err as Error)?.name === 'AbortError' ||
+          controller.signal.aborted
+        ) {
           return;
         }
         const message =
@@ -550,7 +553,10 @@ export const useSlashCommandProcessor = (
           // Terminal give-up: the load settled with no catalog at all. Release
           // waiters so they report the load error instead of timing out.
           settleCatalog();
-          runLogger.warn('Failed to load fallback slash commands:', fallbackErr);
+          runLogger.warn(
+            'Failed to load fallback slash commands:',
+            fallbackErr,
+          );
         }
         runLogger.warn('Failed to load slash commands:', err);
       }
@@ -569,6 +575,8 @@ export const useSlashCommandProcessor = (
       addToHistory: boolean = true,
       skipProcessingLock: boolean = false,
       pastedContents?: Record<number, PastedContent>,
+      slashCommandSource: SlashCommandSource = 'typed',
+      telemetryContext?: SlashCommandTelemetryContext,
     ): Promise<SlashCommandProcessorResult | false> => {
       if (typeof rawQuery !== 'string') {
         return false;
@@ -586,14 +594,20 @@ export const useSlashCommandProcessor = (
       ) {
         return false;
       }
-      const commandInvocationId = randomUUID();
+      const ownsTelemetryLifecycle = telemetryContext === undefined;
+      const commandTelemetryContext = telemetryContext ?? {
+        invocationId: randomUUID(),
+        startedAtMs: Date.now(),
+        source: slashCommandSource,
+      };
+
       // Only images whose [Image #N] placeholder survives in the command text
       // are forwarded to the command (e.g. /feedback attaches them).
       const invocationImages = pastedContents
         ? Object.fromEntries(
-            Object.entries(filterOrphanedImages(pastedContents, trimmed)).filter(
-              ([, c]) => c.type === 'image',
-            ),
+            Object.entries(
+              filterOrphanedImages(pastedContents, trimmed),
+            ).filter(([, c]) => c.type === 'image'),
           )
         : undefined;
       const invocationPastedContents =
@@ -725,7 +739,7 @@ export const useSlashCommandProcessor = (
           },
         });
         const isMcpLoading =
-          config?.getMcpClientManager()?.getDiscoveryState() ===
+          config?.getSessionMcpManager()?.getDiscoveryState() ===
           MCPDiscoveryState.IN_PROGRESS;
         if (isMcpLoading) {
           setIsProcessing(true);
@@ -776,6 +790,7 @@ export const useSlashCommandProcessor = (
           if (isAbortError(e)) {
             return { type: 'handled' };
           }
+
           addItem(
             {
               type: MessageType.ERROR,
@@ -804,10 +819,10 @@ export const useSlashCommandProcessor = (
           .then(() => commandToExecute.action?.(fullCommandContext, args))
           .then((result) => {
             const isResultError =
-              (result?.type === 'message' &&
-                result.messageType === 'error') ||
+              (result?.type === 'message' && result.messageType === 'error') ||
               (result?.type === 'local_command_result' &&
                 result.severity === 'error');
+
             sessionLogger.event({
               level: isResultError ? 'error' : 'info',
               kind: isResultError ? 'error' : 'input',
@@ -824,6 +839,7 @@ export const useSlashCommandProcessor = (
           })
           .catch((error: unknown) => {
             const cancelled = isAbortError(error);
+
             sessionLogger.event({
               level: cancelled ? 'info' : 'error',
               kind: cancelled ? 'input' : 'error',
@@ -841,8 +857,7 @@ export const useSlashCommandProcessor = (
               addItem(
                 {
                   type: MessageType.ERROR,
-                  text:
-                    error instanceof Error ? error.message : String(error),
+                  text: error instanceof Error ? error.message : String(error),
                 },
                 Date.now(),
               );
@@ -870,26 +885,31 @@ export const useSlashCommandProcessor = (
         );
       }
 
-      let terminalStatus: SlashCommandTerminalStatus = 'success';
-      sessionLogger.event({
-        level: 'info',
-        kind: 'input',
-        type: 'input.slash_command.started',
-        ids: {
-          session_id: config?.getSessionId(),
-        },
-        data: {
-          ...summarizeDiagnosticText(trimmed),
-          command_name: commandToExecute.name,
-          command_path: resolvedCommandPath.join(' '),
-          args_preview: summarizeDiagnosticText(args).text_preview,
-          args_length: args.length,
-          command_kind: commandToExecute.kind,
-          plugin_name: commandToExecute.pluginName,
-          mcp_server_name: commandToExecute.mcpServerName,
-          safe_concurrent: commandToExecute.isSafeConcurrent === true,
-        },
-      });
+      let terminalStatus = SlashCommandStatus.SUCCESS;
+      let terminalResultKind = 'void';
+      let terminalErrorClass: string | undefined;
+      let terminalErrorOrigin: string | undefined;
+      if (ownsTelemetryLifecycle) {
+        sessionLogger.event({
+          level: 'info',
+          kind: 'input',
+          type: 'input.slash_command.started',
+          ids: {
+            session_id: config?.getSessionId(),
+          },
+          data: {
+            ...summarizeDiagnosticText(trimmed),
+            command_name: commandToExecute.name,
+            command_path: resolvedCommandPath.join(' '),
+            args_preview: summarizeDiagnosticText(args).text_preview,
+            args_length: args.length,
+            command_kind: commandToExecute.kind,
+            plugin_name: commandToExecute.pluginName,
+            mcp_server_name: commandToExecute.mcpServerName,
+            safe_concurrent: commandToExecute.isSafeConcurrent === true,
+          },
+        });
+      }
 
       try {
         await waitForCommandStartupReady();
@@ -924,6 +944,7 @@ export const useSlashCommandProcessor = (
             );
 
             if (result) {
+              terminalResultKind = result.type;
               switch (result.type) {
                 case 'tool':
                   return {
@@ -934,7 +955,9 @@ export const useSlashCommandProcessor = (
                   };
                 case 'message':
                   if (result.messageType === 'error') {
-                    terminalStatus = 'error';
+                    terminalStatus = SlashCommandStatus.ERROR;
+                    terminalErrorClass = 'CommandResultError';
+                    terminalErrorOrigin = 'command_result';
                   }
                   addItem(
                     {
@@ -949,7 +972,9 @@ export const useSlashCommandProcessor = (
                   return { type: 'handled' };
                 case 'local_command_result': {
                   if (result.severity === 'error') {
-                    terminalStatus = 'error';
+                    terminalStatus = SlashCommandStatus.ERROR;
+                    terminalErrorClass = 'CommandResultError';
+                    terminalErrorOrigin = 'command_result';
                   }
                   addItem(
                     createLocalCommandResultItem(result.text, result.severity),
@@ -1059,7 +1084,7 @@ export const useSlashCommandProcessor = (
                     content: result.content,
                     isMeta: result.isMeta,
                     ...(result.isUserDecision ? { isUserDecision: true } : {}),
-                    commandInvocationId,
+                    commandInvocationId: commandTelemetryContext.invocationId,
                     skillActivation: result.skillActivation,
                     ...pickQueryOverrides(result),
                   };
@@ -1078,7 +1103,7 @@ export const useSlashCommandProcessor = (
                   // expansion should not also let the model run that command.
                   const permission = config?.permission;
                   if (!permission) {
-                    terminalStatus = 'cancelled';
+                    terminalStatus = SlashCommandStatus.CANCELLED;
                     addItem(
                       {
                         type: MessageType.ERROR,
@@ -1138,7 +1163,7 @@ export const useSlashCommandProcessor = (
                   }
 
                   if (declined || approvedCommands.length === 0) {
-                    terminalStatus = 'cancelled';
+                    terminalStatus = SlashCommandStatus.CANCELLED;
                     addItem(
                       {
                         type: MessageType.INFO,
@@ -1164,6 +1189,8 @@ export const useSlashCommandProcessor = (
                     false, // Do not add to history again
                     false,
                     undefined,
+                    commandTelemetryContext.source,
+                    commandTelemetryContext,
                   );
                 }
                 case 'confirm_action': {
@@ -1184,7 +1211,7 @@ export const useSlashCommandProcessor = (
                   });
 
                   if (!confirmed) {
-                    terminalStatus = 'cancelled';
+                    terminalStatus = SlashCommandStatus.CANCELLED;
                     addItem(
                       {
                         type: MessageType.INFO,
@@ -1207,6 +1234,8 @@ export const useSlashCommandProcessor = (
                     true,
                     false,
                     undefined,
+                    commandTelemetryContext.source,
+                    commandTelemetryContext,
                   );
                 }
                 case 'custom_dialog': {
@@ -1252,10 +1281,16 @@ export const useSlashCommandProcessor = (
         return { type: 'handled' };
       } catch (e: unknown) {
         if (isAbortError(e)) {
-          terminalStatus = 'cancelled';
+          terminalStatus = SlashCommandStatus.CANCELLED;
+          terminalResultKind = 'throw';
+          terminalErrorClass = 'AbortError';
+          terminalErrorOrigin = 'command_action';
           return { type: 'handled' };
         }
-        terminalStatus = 'error';
+        terminalStatus = SlashCommandStatus.ERROR;
+        terminalResultKind = 'throw';
+        terminalErrorClass = e instanceof Error ? e.name : 'UnknownError';
+        terminalErrorOrigin = 'command_action';
         addItem(
           {
             type: MessageType.ERROR,
@@ -1265,23 +1300,42 @@ export const useSlashCommandProcessor = (
         );
         return { type: 'handled' };
       } finally {
+        if (!ownsTelemetryLifecycle && resolutionStatus === 'resolved') {
+          commandTelemetryContext.terminalStatus = terminalStatus;
+          commandTelemetryContext.terminalResultKind = terminalResultKind;
+          commandTelemetryContext.terminalErrorClass = terminalErrorClass;
+          commandTelemetryContext.terminalErrorOrigin = terminalErrorOrigin;
+        }
+        const finalTerminalStatus =
+          commandTelemetryContext.terminalStatus ?? terminalStatus;
+
         const commandSucceeded =
-          resolutionStatus === 'resolved' && terminalStatus === 'success';
-        sessionLogger.event({
-          level: terminalStatus === 'error' ? 'error' : 'info',
-          kind: terminalStatus === 'error' ? 'error' : 'input',
-          type: 'input.slash_command.finished',
-          ids: {
-            session_id: config?.getSessionId(),
-          },
-          data: {
-            command_name: commandToExecute.name,
-            command_path: resolvedCommandPath.join(' '),
-            success: commandSucceeded,
-            status: terminalStatus,
-            resolution_status: resolutionStatus,
-          },
-        });
+          resolutionStatus === 'resolved' &&
+          finalTerminalStatus === SlashCommandStatus.SUCCESS;
+        if (ownsTelemetryLifecycle) {
+          sessionLogger.event({
+            level:
+              finalTerminalStatus === SlashCommandStatus.ERROR
+                ? 'error'
+                : 'info',
+            kind:
+              finalTerminalStatus === SlashCommandStatus.ERROR
+                ? 'error'
+                : 'input',
+            type: 'input.slash_command.finished',
+            ids: {
+              session_id: config?.getSessionId(),
+            },
+            data: {
+              command_name: commandToExecute.name,
+              command_path: resolvedCommandPath.join(' '),
+              success: commandSucceeded,
+              status: finalTerminalStatus,
+              resolution_status: resolutionStatus,
+            },
+          });
+        }
+
         if (!skipProcessingLock) {
           setActiveProgressMessage(undefined);
           setIsProcessing(false);

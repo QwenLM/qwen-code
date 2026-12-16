@@ -251,16 +251,10 @@ final class RuntimeExecutionReconciler {
             SessionContext context, ToolExecutionRecord unknown,
             boolean takeover, boolean cooled) {
         requireOpen(closed);
-        bindingRegistry.requireAnswerableBinding(unknown);
-        context.lock();
-        try {
-            bindingRegistry.requireReadySessionRecord(context);
-        } finally {
-            context.unlock();
-        }
         // Only the binding generation the execution was dispatched to,
         // reached through this process's attested lease, may answer.
         bindingRegistry.requireAnswerableBinding(unknown);
+        bindingRegistry.requireReadySessionRecord(context);
         // A Session keeps its binding generation for life, so a mismatch
         // means inconsistent records rather than something a retry fixes.
         if (!unknown.getBindingId().equals(context.binding().getBindingId())

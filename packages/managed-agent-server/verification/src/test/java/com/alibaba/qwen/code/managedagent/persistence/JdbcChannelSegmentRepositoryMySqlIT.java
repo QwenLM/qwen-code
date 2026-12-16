@@ -1,9 +1,11 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelSegmentRepository.SegmentLedger;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import javax.sql.DataSource;
 
@@ -14,20 +16,14 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class JdbcChannelSegmentRepositoryMySqlIT extends JdbcChannelSegmentRepositoryTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
-    }
-
-    @AfterEach
-    void closeDatabase() {
-        if (database != null) {
-            database.close();
-        }
+        return database.initializedSource();
     }
 
     @Test

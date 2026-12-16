@@ -640,6 +640,9 @@ success.
   capture/task/stream/instance/creation/worker-owner `VARCHAR(128)`; `memory_id`
   `VARCHAR(256)`; `slot_key`/`occurrence_key` `VARCHAR(144)`; workspace/storage/
   extension split registry 128 / runtime 512 / storage 256.
+- `ma_tool_execution.idempotency_key` is `VARCHAR(257)`. A Hosted Harness
+  reservation joins the Runtime Session ID and tool call ID (up to 128
+  characters each) with a colon. The full key identifies the execution on retry.
 - Canonical refs, digests, ciphertext, object keys, and `source_key` stay
   `VARBINARY`.
 

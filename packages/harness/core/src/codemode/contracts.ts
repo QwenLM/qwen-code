@@ -13,6 +13,7 @@ import { isRecord } from '../utils/markdownUtils.js';
 import { sanitizeUnicode } from '../mcp/mcpContentProcessing.js';
 import type { JsonObject, JsonValue, ProgrammaticContract } from './types.js';
 import { SCRIPT_IMAGE_TYPES } from './types.js';
+import { MONITOR_TOOL_NAME } from '../tools/tool-names.js';
 
 const string = { type: 'string' };
 const count = { type: 'integer', minimum: 0 };
@@ -237,13 +238,22 @@ function isNormalShellExit(value: Record<string, unknown>): boolean {
   );
 }
 
+/** Appended to CodeMode Bash guidance when the model can call Monitor directly. */
+export const MONITOR_HINT = ` To follow a process live, call ${MONITOR_TOOL_NAME} directly: it delivers stdout lines as events and throttles heavy output, so keep the command selective.`;
+
 export const shellContract: ProgrammaticContract = {
-  note: 'Foreground only; run_in_background is unavailable.',
+  note: 'exitCode is null when the command runs in the background (run_in_background, or a foreground timeout): running then names its task and output file. Read outputFile later; never rerun it. pty is unavailable.',
   ...contract(
     {
       output: string,
       stderr: string,
-      exitCode: { type: 'integer' },
+      exitCode: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+      running: {
+        type: 'object',
+        properties: { taskId: string, outputFile: string },
+        required: ['taskId', 'outputFile'],
+        additionalProperties: false,
+      },
       returnCodeInterpretation: string,
       truncated: boolean,
       persistedOutput: {
@@ -261,13 +271,20 @@ export const shellContract: ProgrammaticContract = {
     },
     ['output', 'stderr', 'exitCode', 'truncated'],
     (value) => {
+      // A backgrounded command is a state the script handles, not a failure.
+      if (value['kind'] === 'backgrounded')
+        return {
+          output: isString(value['initialOutput']) ? value['initialOutput'] : '',
+          stderr: '',
+          exitCode: null,
+          truncated: false,
+          running: pick(value, ['taskId', 'outputFile']),
+        };
       if (!isNormalShellExit(value)) {
         throw new Error(
-          value['kind'] === 'backgrounded'
-            ? `Bash moved to background (task ${value['taskId']}); it may still be running`
-            : value['timedOut']
-              ? 'Bash command timed out'
-              : 'Bash command did not complete normally',
+          value['timedOut']
+            ? 'Bash command timed out and was terminated. Pass a longer timeout, or run_in_background: true and Read its outputFile later.'
+            : 'Bash command did not complete normally',
         );
       }
       const persisted = value['persistedOutput'];
@@ -319,6 +336,9 @@ export const shellContract: ProgrammaticContract = {
   notice: (result) => {
     const value = object(result);
     const notices: string[] = [];
+    const running = value['running'];
+    if (isRecord(running))
+      return `Bash is still running in the background (task ${running['taskId']}); do not run it again. Output: ${running['outputFile']}`;
     if (value['exitCode'] !== 0) {
       notices.push(`Bash exited with code ${value['exitCode']}`);
       const diagnostic =

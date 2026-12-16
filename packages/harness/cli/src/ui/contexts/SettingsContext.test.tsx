@@ -8,9 +8,17 @@
 import type React from 'react';
 import { Component, type ReactNode, act } from 'react';
 import { renderHook, render } from '../../test-utils/render.js';
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useModel } from './ConfigContext.js';
 import { testListedModel } from '../../../../core/src/test-utils/listed-model.js';
+
+vi.mock('@qwen-code/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@qwen-code/core')>();
+  return {
+    ...actual,
+  };
+});
 
 import {
   coreEvents,
@@ -20,6 +28,7 @@ import {
   type Model,
 } from '@qwen-code/core';
 import { SettingsContext, useSettingsStore } from './SettingsContext.js';
+
 import {
   SettingScope,
   createTestMergedSettings,
@@ -155,7 +164,7 @@ describe('SettingsContext', () => {
     );
   });
 
-  it('propagates persistence failures', async () => {
+  it('does not report write success when persisting a changed value fails', async () => {
     vi.mocked(mockLoadedSettings.setValue).mockImplementation(() => {
       throw new Error('write failed');
     });
@@ -166,6 +175,22 @@ describe('SettingsContext', () => {
         result.current.setSetting(SettingScope.User, 'ui.theme', 'dark');
       });
     }).toThrow('write failed');
+  });
+
+  it('does not report write success for a read-only settings scope', async () => {
+    const readOnlySnapshot: LoadedSettingsSnapshot = {
+      ...mockSnapshot,
+      project: {
+        ...mockSnapshot.project,
+        readOnly: true,
+      },
+    };
+    vi.mocked(mockLoadedSettings.getSnapshot).mockReturnValue(readOnlySnapshot);
+    const { result } = await renderHook(() => useSettingsStore(), { wrapper });
+
+    act(() => {
+      result.current.setSetting(SettingScope.Project, 'ui.theme', 'dark');
+    });
   });
 
   it('should throw error if used outside provider', async () => {

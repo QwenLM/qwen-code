@@ -60,7 +60,7 @@
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: 14px;
   line-height: 1.5;
-  text-align: left;
+  text-align: start;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -87,19 +87,6 @@
 .info {
   background: transparent;
   border: 0;
-}
-
-.recap {
-  gap: 0;
-  padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--agent-blue-500) 22%, var(--border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--agent-blue-100) 42%, var(--background));
-  color: var(--agent-blue-500);
-}
-
-.recap::before {
-  display: none;
 }
 
 .modelSwitch {
@@ -146,7 +133,7 @@
   width: fit-content;
   align-items: center;
   margin-top: 4px;
-  margin-left: -2px;
+  margin-inline-start: -2px;
   opacity: 0;
   transition: opacity 0.12s ease;
 }

@@ -21,11 +21,13 @@ const mockCheckForExtensionUpdate = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../config/settings.js', () => ({ loadSettings: mockLoadSettings }));
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
+  loadSettings: mockLoadSettings,
+}));
 
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
-    getLoadedExtensions: mockGetLoadedExtensions,
+    getExtensionsForUpdate: mockGetLoadedExtensions,
     updateExtension: mockUpdateExtension,
     checkForAllExtensionUpdates: mockCheckForAllExtensionUpdates,
     updateAllUpdatableExtensions: mockUpdateAllUpdatableExtensions,
@@ -41,7 +43,7 @@ vi.mock('../../utils/errors.js', () => ({
   getErrorMessage: vi.fn((error: Error) => error.message),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),
@@ -148,6 +150,25 @@ describe('handleUpdate', () => {
       } finally {
         await setLanguageAsync('en');
       }
+    });
+
+    it('guides users to switch versions instead of reporting a workspace slot as up to date', async () => {
+      mockGetLoadedExtensions.mockReturnValueOnce([
+        {
+          name: 'test-extension',
+          versionSlot: '1.0.0',
+          installMetadata: { type: 'npm', source: 'test-extension' },
+        },
+      ]);
+      mockCheckForExtensionUpdate.mockResolvedValueOnce(
+        ExtensionUpdateState.NOT_UPDATABLE,
+      );
+
+      await handleUpdate({ name: 'test-extension' });
+
+      expect(mockWriteStdoutLine).toHaveBeenCalledExactlyOnceWith(
+        'Install a new version of "test-extension" with --scope workspace to switch this workspace to it.',
+      );
     });
 
     it('should update extension when update is available', async () => {

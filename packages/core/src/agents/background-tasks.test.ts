@@ -1508,6 +1508,30 @@ describe('BackgroundTaskRegistry', () => {
     expect(registry.get('a')!.recentActivities ?? []).toHaveLength(0);
   });
 
+  it('clears only the settled timeout notice and drops pending notices at completion', () => {
+    add('a', 'agent a');
+    const normal = { name: 'Read', description: 'file', at: 1 };
+    const pending = {
+      name: 'Write',
+      description: 'Waiting for the timed-out tool to stop',
+      at: 2,
+      pendingToolCallId: 'call-1',
+    };
+    const other = { ...pending, pendingToolCallId: 'call-2' };
+    registry.appendActivity('a', normal);
+    registry.appendActivity('a', pending);
+    registry.appendActivity('a', other);
+
+    const activityCb = vi.fn();
+    registry.setActivityChangeCallback(activityCb);
+    registry.clearPendingToolActivity('a', 'call-1');
+    expect(registry.get('a')?.recentActivities).toEqual([normal, other]);
+    expect(activityCb).toHaveBeenCalledOnce();
+
+    registry.complete('a', 'done');
+    expect(registry.get('a')?.recentActivities).toEqual([normal]);
+  });
+
   it('appendActivity fires activityChange, not statusChange', () => {
     const statusCb = vi.fn();
     const activityCb = vi.fn();

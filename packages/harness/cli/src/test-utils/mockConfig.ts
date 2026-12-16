@@ -59,7 +59,6 @@ export const createMockConfig = (overrides: Partial<Config> = {}): Config => {
     getEnabledPlugins: vi.fn(() => []),
     setSessionId: vi.fn(),
     getSessionId: vi.fn().mockReturnValue('mock-session-id'),
-    getUsageStatisticsEnabled: vi.fn(() => true),
     persistSessionTitle: vi.fn().mockResolvedValue(undefined),
     registerSessionRuntimeBinding: vi.fn(),
     getWorktreeSettings: vi.fn(() => undefined),
@@ -77,6 +76,7 @@ export const createMockConfig = (overrides: Partial<Config> = {}): Config => {
     getPermissionMode: vi.fn(() => 'default'),
     getFileFilteringRespectGitIgnore: vi.fn(() => true),
     getOutputFormat: vi.fn(() => 'text'),
+    getUsageStatisticsEnabled: vi.fn(() => true),
     getScreenReader: vi.fn(() => false),
     getMemoryMdFileCount: vi.fn(() => 0),
     getDeferredCommand: vi.fn(() => undefined),
@@ -147,7 +147,7 @@ export const createMockConfig = (overrides: Partial<Config> = {}): Config => {
     getUseWriteTodos: vi.fn().mockReturnValue(false),
     getFileExclusions: vi.fn().mockReturnValue({}),
     getEnableHooks: vi.fn().mockReturnValue(true),
-    getMcpClientManager: vi.fn().mockReturnValue({
+    getSessionMcpManager: vi.fn().mockReturnValue({
       getMcpInstructions: vi.fn().mockReturnValue(''),
       getMcpServers: vi.fn().mockReturnValue({}),
       getLastError: vi.fn().mockReturnValue(undefined),
@@ -159,7 +159,6 @@ export const createMockConfig = (overrides: Partial<Config> = {}): Config => {
     }),
     getEnableEventDrivenScheduler: vi.fn().mockReturnValue(false),
     getAdminSkillsEnabled: vi.fn().mockReturnValue(false),
-    getDisabledSkills: vi.fn().mockReturnValue([]),
     getExperimentalJitContext: vi.fn().mockReturnValue(false),
     getMemoryBoundaryMarkers: vi.fn().mockReturnValue(['.git']),
     getTerminalBackground: vi.fn().mockReturnValue(undefined),

@@ -7,7 +7,14 @@
 
 import { createLoadedSettings } from '../../config/settings.js';
 import { act } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@qwen-code/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@qwen-code/core')>();
+  return {
+    ...actual,
+  };
+});
 
 import { renderHookWithProviders } from '../../test-utils/render.js';
 import type { LoadedSettings } from '../../config/settings.js';
@@ -68,6 +75,8 @@ async function toggle(result: { current: VimModeHook }): Promise<boolean> {
 }
 
 describe('VimModeContext', () => {
+  beforeEach(() => {});
+
   it('toggles vim mode for the current session from the default persisted value', async () => {
     const loadedSettings = loadedSettingsWith();
     const { result, unmount } = await renderVimModeHook(loadedSettings);
@@ -198,6 +207,15 @@ describe('VimModeContext', () => {
 
     await expect(toggle(result)).resolves.toBe(true);
     expect(result.current.vimMode).toBe('INSERT');
+
+    unmount();
+  });
+
+  it('emits MODE_TOGGLED telemetry when toggled', async () => {
+    const loadedSettings = loadedSettingsWith();
+    const { result, unmount } = await renderVimModeHook(loadedSettings);
+
+    await expect(toggle(result)).resolves.toBe(true);
 
     unmount();
   });

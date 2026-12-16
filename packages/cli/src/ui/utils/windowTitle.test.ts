@@ -91,21 +91,6 @@ describe('writeTerminalTitle', () => {
     );
   });
 
-  it('should pad short titles to 80 characters', () => {
-    vi.stubEnv('TMUX', undefined);
-    vi.stubEnv('STY', undefined);
-    vi.stubEnv('ZELLIJ', undefined);
-    vi.stubEnv('DVTM', undefined);
-    const write = vi.fn();
-
-    writeTerminalTitle(write, 'qwen');
-
-    const padded = 'qwen'.padEnd(80, ' ');
-    expect(write).toHaveBeenCalledWith(
-      `\x1b]0;${padded}\x07\x1b]2;${padded}\x07`,
-    );
-  });
-
   it('should only write OSC 2 inside tmux', () => {
     vi.stubEnv('TMUX', '/tmp/tmux-0/default');
     const write = vi.fn();

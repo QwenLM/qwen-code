@@ -52,7 +52,7 @@ describe('EnvConfigService feature defaults with real consumers', () => {
 
     expect(getCodeModeFeatureConfig()).toEqual({
       enabled: true,
-      defaultMode: 'on',
+      defaultMode: 'off',
     });
     expect(getCodebaseBackflowConfig()).toEqual({
       enabled: true,

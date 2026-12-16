@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
@@ -8,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -19,10 +22,20 @@ import java.util.Set;
 
 /** Resolves an immutable package descriptor under the locked parent Session. */
 public final class ManagedExtensionAgentLaunch {
+    private static final Set<String> CHILD_APPROVAL_MODES = Set.of("default", "auto-edit", "yolo");
+    private static final Set<String> VALID_SUBAGENT_APPROVAL_MODES = Set.of(
+            "plan", "default", "auto-edit", "auto", "yolo", "bubble");
+
     private ManagedExtensionAgentLaunch() { }
 
     public static void require(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore records,
-            SessionRecord parent, JsonNode launch) {
+            SessionRecord parent, JsonNode launch, ExtensionPackages extensionPackages) {
+        require(jdbc, records, parent, null, null, launch, extensionPackages);
+    }
+
+    public static void require(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore records,
+            SessionRecord parent, String parentMode, Long approvalRevision, JsonNode launch,
+            ExtensionPackages extensionPackages) {
         try {
             ManagedExtensionRecords.closed(launch, Set.of("version", "sourcePromptId", "approvalMode", "approvalRevision",
                     "modelId", "modelRevision", "modelRoute", "skillsRef", "extensionAgent"), "Package agent launch");
@@ -79,16 +92,99 @@ public final class ManagedExtensionAgentLaunch {
                     throw refused();
                 }
             }
-            var policies = jdbc.queryForList("SELECT COALESCE(selected_approval_mode, approval_mode) AS mode, approval_revision"
-                    + " FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE", parent.tenantId(), parent.sessionId());
-            if (policies.size() != 1 || !launch.path("approvalMode").asText().equals(policies.getFirst().get("mode"))
-                    || !(policies.getFirst().get("approval_revision") instanceof Number revision)
-                    || launch.path("approvalRevision").asLong(-1) != revision.longValue()) {
+            if (approvalRevision == null) {
+                var policies = jdbc.queryForList("SELECT COALESCE(selected_approval_mode, approval_mode) AS mode, approval_revision"
+                        + " FROM ma_session WHERE tenant_id=? AND session_id=?" + JdbcLockClauses.share(jdbc),
+                        parent.tenantId(), parent.sessionId());
+                if (policies.size() != 1 || !(policies.getFirst().get("approval_revision") instanceof Number revision)) {
+                    throw refused();
+                }
+                parentMode = String.valueOf(policies.getFirst().get("mode"));
+                approvalRevision = revision.longValue();
+            }
+            if (launch.path("approvalRevision").asLong(-1) != approvalRevision.longValue()) {
+                throw refused();
+            }
+            String expectedMode = effectiveApprovalMode(parentMode, null, "default");
+            JsonNode declaredNode = descriptor.get("approvalMode");
+            if (declaredNode != null && !declaredNode.isNull()) {
+                if (!declaredNode.isTextual() || !VALID_SUBAGENT_APPROVAL_MODES.contains(declaredNode.textValue())) {
+                    throw refused();
+                }
+                String requestedMode = launch.path("approvalMode").asText();
+                if (!CHILD_APPROVAL_MODES.contains(requestedMode)) {
+                    throw refused();
+                }
+                String policyMax = "default";
+                if (extensionPackages != null && parent.workspace() != null
+                        && modeRank(normalizeChildMode(parentMode)) > 0
+                        && modeRank(declaredNode.textValue()) > 0
+                        && modeRank(requestedMode) > 0) {
+                    JsonNode pinNode = agent.path("pin");
+                    Pin pin = new Pin(
+                            pinNode.path("extensionId").textValue(),
+                            pinNode.path("packageRevision").asLong(),
+                            pinNode.path("packageDigest").textValue(),
+                            null);
+                    policyMax = extensionPackages.resolveSubagentMaxApprovalMode(
+                            parent.tenantId(),
+                            parent.workspace().getWorkspaceId(),
+                            parent.sessionId(),
+                            pin,
+                            agent.path("agentName").textValue(),
+                            declaredNode.textValue());
+                }
+                expectedMode = effectiveApprovalMode(parentMode, declaredNode.textValue(), policyMax);
+                if (modeRank(requestedMode) > modeRank(expectedMode)) {
+                    throw refused();
+                }
+            } else if (!launch.path("approvalMode").asText().equals(expectedMode)) {
                 throw refused();
             }
         } catch (ManagedExtensionRecords.InvalidRecordException error) {
             throw refused();
         }
+    }
+
+    static String effectiveApprovalMode(String parentMode, String declaredMode, String policyMaxMode) {
+        String normalizedParent = normalizeChildMode(parentMode);
+        if (declaredMode == null || declaredMode.isBlank()) {
+            return normalizedParent;
+        }
+        String requested = normalizeChildMode(declaredMode);
+        String policyMax = normalizeChildMode(policyMaxMode);
+        int effectiveRank = Math.min(modeRank(requested), Math.min(modeRank(normalizedParent), modeRank(policyMax)));
+        return modeFromRank(effectiveRank);
+    }
+
+    private static String normalizeChildMode(String mode) {
+        if ("yolo".equals(mode)) {
+            return "yolo";
+        }
+        if ("auto-edit".equals(mode)) {
+            return "auto-edit";
+        }
+        return "default";
+    }
+
+    private static int modeRank(String mode) {
+        if ("yolo".equals(mode)) {
+            return 2;
+        }
+        if ("auto-edit".equals(mode)) {
+            return 1;
+        }
+        return 0;
+    }
+
+    private static String modeFromRank(int rank) {
+        if (rank >= 2) {
+            return "yolo";
+        }
+        if (rank == 1) {
+            return "auto-edit";
+        }
+        return "default";
     }
 
     static void requireRuntimeOwner(JdbcTemplate jdbc, SessionRecord parent, JsonNode owner) {
@@ -111,7 +207,8 @@ public final class ManagedExtensionAgentLaunch {
                 + " AND s.last_generation=b.runtime_generation WHERE b.binding_id=? AND b.runtime_generation=?"
                 + " AND b.tenant_id=? AND b.workspace_id=? AND b.workspace_generation=? AND b.storage_id=?"
                 + " AND b.isolation_class='session' AND b.isolation_key=? AND b.binding_state='READY'"
-                + " AND b.is_drain_requested=FALSE AND b.runtime_instance_id IS NOT NULL AND b.runtime_lease_id IS NOT NULL FOR UPDATE",
+                + " AND b.is_drain_requested=FALSE AND b.runtime_instance_id IS NOT NULL AND b.runtime_lease_id IS NOT NULL"
+                + JdbcLockClauses.share(jdbc),
                 String.class, runtime.path("bindingId").asText(), selectedGeneration, parent.tenantId(),
                 parent.workspace().getWorkspaceId(), Long.toString(parent.workspace().getWorkspaceGeneration()),
                 parent.workspace().getStorageId(), parent.sessionId());

@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type { Config, SessionStats } from '@qwen-code/core';
+import type { Config, SessionMetrics } from '@qwen-code/core';
 import { renderWithProviders } from '../../test-utils/render.js';
 import type { SessionStatsState } from '../contexts/SessionContext.js';
 import { ContextWindowPanel } from './ContextWindowPanel.js';
@@ -29,7 +29,7 @@ vi.mock('@qwen-code/core', async (importOriginal) => {
   };
 });
 
-const stats = {
+const metrics = {
   models: {},
   tools: {
     totalCalls: 4,
@@ -45,14 +45,14 @@ const stats = {
     byName: {},
   },
   files: { totalLinesAdded: 12, totalLinesRemoved: 5 },
-} as SessionStats;
+} as SessionMetrics;
 
 const sessionStats: SessionStatsState = {
   sessionId: 'context-window-panel-test',
   sessionStartTime: new Date(0),
   promptCount: 2,
   lastPromptTokenCount: 25_000,
-  stats,
+  metrics,
 };
 
 const props = {

@@ -60,7 +60,14 @@ it('advertises only published descriptions and loads a fixed Workspace-relative 
 
 it('directs extension Skills to their pinned assets and runtime Shell path', () => {
   const catalog = new HostedSkillCatalog([
-    { ...skill, asset_directory: 'extension://review-tools/pkg/' },
+    {
+      ...skill,
+      asset_directory: 'extension://review-tools/pkg/',
+      allowed_tools: ['Read', 'Bash(git status)'],
+      extension_id: 'review-tools',
+      package_revision: 2,
+      package_digest: 'a'.repeat(64),
+    },
   ]);
 
   const response = catalog.response({ skill: skill.name });
@@ -68,6 +75,27 @@ it('directs extension Skills to their pinned assets and runtime Shell path', () 
   expect(response).toContain('extension_source pin for review-tools');
   expect(response).toContain('same pin in extension_context');
   expect(response).toContain('$QWEN_EXTENSION_ROOT/pkg/');
+  expect(catalog.skill({ skill: skill.name })).toMatchObject({
+    allowed_tools: ['Read', 'Bash(git status)'],
+    extension_id: 'review-tools',
+    package_revision: 2,
+    package_digest: 'a'.repeat(64),
+  });
+});
+
+it('rejects allowed_tools and pin metadata on non-extension skills or incomplete pins', () => {
+  expect(() =>
+    parseHostedSkills([{ ...skill, allowed_tools: ['Read'] }]),
+  ).toThrow();
+  expect(() =>
+    parseHostedSkills([
+      {
+        ...skill,
+        asset_directory: 'extension://review-tools/pkg/',
+        extension_id: 'review-tools',
+      },
+    ]),
+  ).toThrow();
 });
 
 it.each([

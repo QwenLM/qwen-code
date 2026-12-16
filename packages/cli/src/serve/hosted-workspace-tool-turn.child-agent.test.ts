@@ -118,6 +118,7 @@ let session: ManagedSession;
 let children: HostedChildAgentSession;
 let sessionKey: { tenantId: string; workspaceId: string; sessionId: string };
 let consumption: string[];
+let childWaits: string[];
 
 const messageFitsInline = vi.fn<
   ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
@@ -215,6 +216,10 @@ function createTurn(
               childWorkspaces,
               childSnapshots,
               queueConsumption: (childRunId) => consumption.push(childRunId),
+              childWait: () => {
+                childWaits.push('start');
+                return () => childWaits.push('end');
+              },
             },
           }
         : {}),
@@ -331,6 +336,7 @@ beforeEach(async () => {
   // basis the real driver provides.
   await createManagedHarnessHandle(session).ensureCheckpoint();
   consumption = [];
+  childWaits = [];
 });
 
 afterEach(async () => {
@@ -1351,6 +1357,8 @@ it('answers the tool arm from the committed acceptance, accepting it', async () 
       if (children.record(childRunId) !== undefined) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
+    // The parent gives up its Turn slot for as long as it waits.
+    await vi.waitFor(() => expect(childWaits).toEqual(['start']));
     await children.dispatchStarted(childRunId, {
       dispatchId: 'dispatch-1',
       runtime: { runtimeBindingId: 'binding-1', generation: '1' },
@@ -1376,6 +1384,7 @@ it('answers the tool arm from the committed acceptance, accepting it', async () 
     ])
   )[0];
   expect(JSON.stringify(responses)).toContain('审阅通过');
+  expect(childWaits).toEqual(['start', 'end']);
   // An agent-only batch never takes the mount: a turn that would mount
   // against its own Session is exactly the deadlock a shared Workspace
   // creates between the waiting parent and the child's first tool call.
@@ -1484,6 +1493,7 @@ it('a cancelled turn abandons the answer but never the committed child', async (
     abort.signal,
   );
   expect(JSON.stringify(responses)).toContain('cancelled');
+  expect(childWaits).toEqual(['start', 'end']);
   const record = children.record(childRunId)!;
   expect(record.run.state).toBe('admitted');
   expect(record.run.execution).toBe('intent');

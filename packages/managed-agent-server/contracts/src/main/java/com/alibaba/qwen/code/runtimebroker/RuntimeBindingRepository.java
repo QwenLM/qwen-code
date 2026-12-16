@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.runtimebroker;
 
 import java.time.Duration;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Persistence boundary for physical Runtime generations. */
 public interface RuntimeBindingRepository {
@@ -154,6 +157,26 @@ public interface RuntimeBindingRepository {
             String isolationKey);
 
     public RuntimeBindingRecord findById(String bindingId);
+
+    /**
+     * Returns active {@code bindingId -> provisionRequestId} entries among
+     * {@code bindingIds} (excluding {@code RELEASED} and {@code FAILED}).
+     */
+    public default Map<String, String> findActiveProvisionRequests(
+            Collection<String> bindingIds) {
+        if (bindingIds == null || bindingIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> active = new HashMap<>();
+        for (String bindingId : bindingIds) {
+            RuntimeBindingRecord record = findById(bindingId);
+            if (record != null && record.isActive() && record.getProvisionSeed() != null) {
+                active.put(record.getBindingId(),
+                        record.getProvisionSeed().getProvisionRequestId());
+            }
+        }
+        return Map.copyOf(active);
+    }
 
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement);

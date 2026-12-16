@@ -59,6 +59,7 @@ import {
   type InvokedSkillRecord,
 } from '../attachments/index.js';
 import { extractTodosFromHistory } from '../attachments/generators/todo-generators.js';
+import { getBackgroundTaskStatusAttachments } from '../attachments/generators/task-generators.js';
 import { seedStartupStaticMemoryFileReadState } from '../attachments/startup-memory-read-state.js';
 import {
   estimateTextTokens,
@@ -84,7 +85,6 @@ import type {
 } from '../protocol/transcript/message.js';
 import * as path from 'node:path';
 import { getContentBlocks, isToolUseBlock } from './message-types.js';
-import { RESTORED_FILE_PATH_PREFIX } from './constants.js';
 import { pathPermissionContextOf } from '../attachments/path-permission.js';
 import { restoreAttachment } from '../attachments/transcript-conversion.js';
 import { isFileReadDenied } from '../tools/filesystem-permissions/filesystem.js';
@@ -192,6 +192,7 @@ function collectRestoredFilePaths(
   targetDir: string,
 ): Set<string> {
   const restoredPaths = new Set<string>();
+  const RESTORED_FILE_PATH_PREFIX = 'Path: ';
   const readPrefix = `Called the ${READ_FILE_TOOL_NAME} tool with the following input: `;
   for (const msg of history) {
     if (!isMessage(msg)) continue;
@@ -468,6 +469,17 @@ export async function finalizePostCompact(
   restoreToolFileReadState(ctx.fileReadState, newHistory, targetDir);
 
   const attachmentMessages: AttachmentMessage[] = [];
+  try {
+    for (const att of getBackgroundTaskStatusAttachments(
+      config,
+      ctx,
+      externalContext?.toolRegistry,
+    )) {
+      attachmentMessages.push(createAttachmentMessage(att));
+    }
+  } catch (err) {
+    runLogger.log('[finalizePostCompact] background task status error:', err);
+  }
   const preservesPrefix = newHistory.some(
     (m) => m.isCompactSummary && m.isCompactionPrefix,
   );
@@ -567,7 +579,9 @@ export async function finalizePostCompact(
           name: skill.name,
           path: skill.location,
           content:
-            skillManager.getRenderedBody(skill.name, agentId) ?? skill.body ?? '',
+            skillManager.getRenderedBody(skill.name, agentId) ??
+            skill.body ??
+            '',
           invokedAt,
         }),
       );
@@ -605,16 +619,18 @@ export async function finalizePostCompact(
           : [],
         { isMainSession: ctx.isMainAgent !== false },
       );
-      const skillListings = await getSkillListingAttachments(
-        ctx,
-        skills ?? [],
-        true,
-        await getSkillListingConfig(config, {
-          model: externalContext?.effectiveModel,
-        }),
-      );
-      for (const attachment of skillListings) {
-        attachmentMessages.push(createAttachmentMessage(attachment));
+      if (skills !== null) {
+        const skillListings = await getSkillListingAttachments(
+          ctx,
+          skills,
+          true,
+          await getSkillListingConfig(config, {
+            model: externalContext?.effectiveModel,
+          }),
+        );
+        for (const attachment of skillListings) {
+          attachmentMessages.push(createAttachmentMessage(attachment));
+        }
       }
     }
   } catch (err) {
@@ -634,7 +650,9 @@ export async function finalizePostCompact(
         isActive: true,
         planFilePath: planPath ?? '',
         planExists: planContent !== null,
-        ...(config.isAsyncUserInteractionEnabled() ? { asyncUserInteraction: true } : {}),
+        ...(config.isAsyncUserInteractionEnabled()
+          ? { asyncUserInteraction: true }
+          : {}),
         ...(availableAgentTypes ? { availableAgentTypes } : {}),
       });
       attachmentMessages.push(createAttachmentMessage(planMode));

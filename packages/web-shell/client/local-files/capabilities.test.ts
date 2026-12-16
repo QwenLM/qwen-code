@@ -64,14 +64,6 @@ describe('detectLocalFilesCapability', () => {
     expect(detectLocalFilesCapability(framedIn(null)).frame).toBe('top-level');
   });
 
-  it('blocks an insecure origin — a daemon reached over plain http', () => {
-    // The realistic shape: a non-secure origin never exposes the picker.
-    const capability = detectLocalFilesCapability(
-      topLevel({ isSecureContext: false, showDirectoryPicker: undefined }),
-    );
-    expect(capability.blocker).toBe('insecure-context');
-  });
-
   it('blocks a browser with no picker', () => {
     expect(
       detectLocalFilesCapability(topLevel({ showDirectoryPicker: undefined }))

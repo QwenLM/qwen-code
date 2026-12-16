@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import type { Message } from '../adapters/types';
 import { getTranslator } from '../i18n';
-import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
+import { TRANSCRIPT_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import type { DaemonStatusCardRenderers } from './messages/daemon-status-cards-context';
 
 interface Observation {
@@ -151,7 +151,7 @@ describe('WebShellTranscript contract', () => {
     );
 
     const { props, customization, daemonStatusCards } = latestObservation();
-    expect(daemonStatusCards).toBe(DAEMON_STATUS_CARD_RENDERERS);
+    expect(daemonStatusCards).toBe(TRANSCRIPT_STATUS_CARD_RENDERERS);
     expect(customization.overscan).toBe(0);
     expect(props.messages).toMatchObject([
       { id: 'user', role: 'user', content: 'hello' },
@@ -357,8 +357,20 @@ describe('WebShellTranscript contract', () => {
       content: getTranslator('zh-CN')('request.cancelled'),
     });
 
+    view.render(<WebShellTranscript blocks={blocks} language="ar" />);
+    expect(latestObservation().props.messages[0]).toMatchObject({
+      content: getTranslator('ar')('request.cancelled'),
+    });
+
     view.render(<WebShellTranscript blocks={[]} language="zh-CN" />);
     expect(latestObservation().props.messages).toEqual([]);
+  });
+
+  it('sets dir="rtl" and lang="ar" when language is ar', () => {
+    mount(<WebShellTranscript blocks={[]} language="ar" />);
+    const root = document.querySelector<HTMLElement>('[data-web-shell-root]');
+    expect(root?.lang).toBe('ar');
+    expect(root?.dir).toBe('rtl');
   });
 
   it('contains failures from the message tree in the public root boundary', () => {

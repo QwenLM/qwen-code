@@ -20,12 +20,13 @@ public final class ExternalWorkspaceRegistrationService {
         // 两步都有独立持久回执；中途失败只补齐原注册，不重新认领其他物理资源。
         storage.registerExternalStorage(tenantId, idempotencyKey, registration);
         return workspaces.materialize(tenantId, registration.alias().tenantWorkspaceId(), displayName,
-                actorId, idempotencyKey);
+                actorId, idempotencyKey, null);
     }
     public ExternalWorkspaceMaterializationStore.Receipt ensureEphemeralRegistered(String tenantId, String actorId,
             String idempotencyKey, EphemeralWorkspaceRegistration registration, String displayName) {
         storage.registerEphemeralWorkspace(tenantId, idempotencyKey, registration);
-        return workspaces.materialize(tenantId, registration.workspaceId(), displayName, actorId, idempotencyKey);
+        return workspaces.materialize(tenantId, registration.workspaceId(), displayName, actorId, idempotencyKey,
+                null);
     }
     public EphemeralWorkspaceRegistration requireEphemeralRegistration(String tenantId, String workspaceId) {
         var registered = storage.find(tenantId, workspaceId)

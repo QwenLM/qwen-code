@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceRow;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.ScheduleRow;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
@@ -54,7 +55,8 @@ final class AutomationLedgerRows {
                     result.getLong("fence"), result.getInt("attempts"),
                     result.getLong("next_retry_at"),
                     result.getString("last_error"),
-                    result.getLong("gmt_create"), result.getLong("gmt_modified"));
+                    result.getLong("gmt_create"), result.getLong("gmt_modified"),
+                    TraceContext.parse(result.getString("traceparent"), result.getString("tracestate")));
 
     static final String OCCURRENCE_SELECT = "SELECT " + ManagedSchemaProjection.SCHEDULE_OCCURRENCE.columns("o") + " FROM"
             + " ma_schedule_occurrence o"

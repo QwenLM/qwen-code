@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.qwen.code.runtimebroker.DelegatingBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -30,6 +31,7 @@ import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.provisioning.staticruntime.StaticRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
 import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
@@ -49,9 +51,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -164,57 +168,412 @@ public class RuntimeBrokerHttpControllerTest {
         verifyExternalFileHistoryAcrossBrokerReplicas(source);
     }
 
-    static void verifyExternalFileHistoryAcrossBrokerReplicas(DataSource source) throws Exception {
+    @Test
+    void externalDeveloperRuntimeReachesTheOriginalRuntimeAcrossBrokerReplicas() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-developer-replica-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        verifyExternalWorkspaceAcrossBrokerReplicas(source, new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"));
+    }
+
+    @Test
+    void externalShellSessionIsolatedRuntimeAdoptsAcrossBrokerReplicas() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-external-shell-replica-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         ManagedSchema.initialize(source);
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
-                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
         var placements = new AtomicInteger();
-        RuntimeProvisioner provisioner = new RuntimeProvisioner() {
-            private final URI endpoint = URI.create("http://127.0.0.1:1234");
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        AtomicReference<Map<String, Object>> publicationReceipt = new AtomicReference<>();
+        RuntimePublicationVerifier verifier = externalPublicationVerifier(publicationReceipt);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original", verifier);
+                Fixture worker = new Fixture(source, scope, provisioners.get(), "worker", verifier);
+                Fixture acknowledger = new Fixture(source, scope, provisioners.get(), "acknowledger", verifier);
+                Fixture publisher = new Fixture(source, scope, provisioners.get(), "publisher", verifier);
+                Fixture releaser = new Fixture(source, scope, provisioners.get(), "releaser", verifier)) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+            String bindingId = JSON.parseObject(acquired.body()).getJSONObject("runtime").getString("bindingId");
+            RuntimeBindingRecord binding = original.bindings.findById(bindingId);
+            assertTrue(WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest()));
 
-            @Override
-            public String kind() {
-                return RuntimeProviderKinds.EXTERNAL_WORKSPACE;
+            String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"echo hi\"}}";
+            String hex = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(payload.getBytes(StandardCharsets.UTF_8)));
+            HttpResponse<String> prepared = worker.post("/executions:prepare", Map.ofEntries(
+                    Map.entry("protocolVersion", 1), Map.entry("requestId", "prep-shell"),
+                    Map.entry("idempotencyKey", "shell-v3"), Map.entry("harnessSessionId", "harness"),
+                    Map.entry("runtimeSessionId", "runtime"), Map.entry("turnId", "turn"),
+                    Map.entry("toolCallId", "call-shell"), Map.entry("requestDigest", "sha256:" + hex),
+                    Map.entry("toolProtocol", "v3"), Map.entry("publicationId", "pub-1"),
+                    Map.entry("reference", Map.of("sessionId", "runtime", "promptId", "turn",
+                            "callId", "call-shell", "argsDigest", "sha256:" + hex))));
+            assertEquals(200, prepared.statusCode(), prepared.body());
+            String execId = JSON.parseObject(prepared.body()).getString("executionCallId");
+            worker.transport.v3ExecuteResponse = Map.of("state", "settled",
+                    "result", Map.of("executionStatus", "success", "responseParts", List.of(),
+                            "capture", Map.of("captureStatus", "complete")));
+            HttpResponse<String> started = worker.post("/executions/" + execId + ":start", Map.of(
+                    "protocolVersion", 1, "requestId", "start", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "payloadJson", payload,
+                    "publicationId", "pub-1", "publicationToken", "token"));
+            assertEquals(200, started.statusCode(), started.body());
+            assertEquals("settled", JSON.parseObject(started.body()).getJSONObject("status").getString("state"));
+            assertEquals(1, worker.transport.v3Executions.get());
+
+            Map<String, Object> receipt = Map.of("executionCallId", execId,
+                    "manifest", Map.of("resourceId", "res-1", "kind", "tool_output_manifest",
+                            "digest", "c".repeat(64), "schemaVersion", 1, "byteLength", 128),
+                    "deliveryStatus", "delivered", "historyRevision", 1);
+            publicationReceipt.set(receipt);
+            HttpResponse<String> acknowledged = acknowledger.post("/executions/" + execId + ":acknowledge", Map.of(
+                    "protocolVersion", 1, "requestId", "ack", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "receipt", receipt));
+            assertEquals(200, acknowledged.statusCode(), acknowledged.body());
+            assertTrue(JSON.parseObject(acknowledged.body()).getBooleanValue("acknowledged"));
+
+            HttpResponse<String> installed = publisher.post("/tool-sessions/runtime:publisher", Map.of(
+                    "protocolVersion", 1, "requestId", "pub", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime",
+                    "publisher", Map.of("url", "http://127.0.0.1:1234/internal/hosted-shell-publisher/v1",
+                            "token", "a".repeat(43))));
+            assertEquals(200, installed.statusCode(), installed.body());
+            assertTrue(JSON.parseObject(installed.body()).getBooleanValue("installed"));
+            assertEquals(1, publisher.transport.publishers.get());
+
+            HttpResponse<String> released = releaser.post("/tool-sessions/runtime:release", Map.of(
+                    "protocolVersion", 1, "requestId", "release", "harnessSessionId", "harness"));
+            assertEquals(200, released.statusCode(), released.body());
+            assertTrue(JSON.parseObject(released.body()).getBooleanValue("released"));
+            assertEquals(1, releaser.transport.releases.get());
+            assertEquals(1, placements.get());
+            for (var replica : List.of(worker, acknowledger, publisher, releaser)) {
+                assertEquals(0, replica.transport.acquisitions.get());
+            }
+        }
+    }
+
+    @Test
+    void externalDeveloperDeferredStartCancelRetryAndPublicationAckAdoptAcrossBrokerReplicas() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-developer-routes-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        String runtimeId = "11111111-1111-4111-8111-111111111111";
+        var placements = new AtomicInteger();
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        AtomicReference<Map<String, Object>> publicationReceipt = new AtomicReference<>();
+        RuntimePublicationVerifier verifier = externalPublicationVerifier(publicationReceipt);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original", verifier);
+                Fixture deferredStarter = new Fixture(source, scope, provisioners.get(), "deferred-starter", verifier);
+                Fixture canceller = new Fixture(source, scope, provisioners.get(), "canceller", verifier);
+                Fixture pubAcker = new Fixture(source, scope, provisioners.get(), "pub-acker", verifier)) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", runtimeId, "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+
+            // 1. Deferred startExecution without payloadJson on a cold replica.
+            String argsHex = "b".repeat(64);
+            Map<String, Object> providerRef = Map.of(
+                    "sessionId", runtimeId, "promptId", "turn", "callId", "call-deferred",
+                    "capabilityDigest", "a".repeat(64), "policyRevision", "policy",
+                    "invocationId", "inv-start", "argsDigest", argsHex);
+            HttpResponse<String> preparedStart = original.post("/executions:prepare", Map.of(
+                    "protocolVersion", 1, "requestId", "prep-start", "idempotencyKey", "deferred-start",
+                    "harnessSessionId", "harness", "runtimeSessionId", runtimeId,
+                    "turnId", "turn", "toolCallId", "call-deferred",
+                    "requestDigest", argsHex, "reference", providerRef));
+            assertEquals(200, preparedStart.statusCode(), preparedStart.body());
+            String deferredId = JSON.parseObject(preparedStart.body()).getString("executionCallId");
+            deferredStarter.transport.fail = false;
+            HttpResponse<String> started = deferredStarter.post("/executions/" + deferredId + ":start", Map.of(
+                    "protocolVersion", 1, "requestId", "start-deferred",
+                    "harnessSessionId", "harness", "runtimeSessionId", runtimeId));
+            assertEquals(200, started.statusCode(), started.body());
+            assertEquals("settled", JSON.parseObject(started.body()).getJSONObject("status").getString("state"));
+            assertEquals(1, deferredStarter.transport.executions.get());
+
+            // 2. Prepared provider cancellation retry on a cold replica after worker ack failure.
+            Map<String, Object> cancelRef = Map.of(
+                    "sessionId", runtimeId, "promptId", "turn", "callId", "call-cancel",
+                    "capabilityDigest", "a".repeat(64), "policyRevision", "policy",
+                    "invocationId", "inv-cancel", "argsDigest", argsHex);
+            HttpResponse<String> preparedCancel = original.post("/executions:prepare", Map.of(
+                    "protocolVersion", 1, "requestId", "prep-cancel", "idempotencyKey", "deferred-cancel",
+                    "harnessSessionId", "harness", "runtimeSessionId", runtimeId,
+                    "turnId", "turn", "toolCallId", "call-cancel",
+                    "requestDigest", argsHex, "reference", cancelRef));
+            assertEquals(200, preparedCancel.statusCode(), preparedCancel.body());
+            String cancelId = JSON.parseObject(preparedCancel.body()).getString("executionCallId");
+            original.transport.failCancel = true;
+            HttpResponse<String> failedCancel = original.post("/executions/" + cancelId + ":cancel", Map.of(
+                    "protocolVersion", 1, "requestId", "cancel-1",
+                    "harnessSessionId", "harness", "runtimeSessionId", runtimeId));
+            assertEquals(503, failedCancel.statusCode(), failedCancel.body());
+            canceller.transport.runtimeStatus = Map.of("state", "settled",
+                    "result", Map.of("executionStatus", "cancelled"));
+            HttpResponse<String> retriedCancel = canceller.post("/executions/" + cancelId + ":cancel", Map.of(
+                    "protocolVersion", 1, "requestId", "cancel-2",
+                    "harnessSessionId", "harness", "runtimeSessionId", runtimeId));
+            assertEquals(200, retriedCancel.statusCode(), retriedCancel.body());
+            assertEquals(1, canceller.transport.cancellations.get());
+
+            // 3. Publication v3 acknowledgeExecution on a cold replica.
+            String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"echo pub\"}}";
+            String payloadHex = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(payload.getBytes(StandardCharsets.UTF_8)));
+            HttpResponse<String> preparedPub = original.post("/executions:prepare", Map.ofEntries(
+                    Map.entry("protocolVersion", 1), Map.entry("requestId", "prep-pub"),
+                    Map.entry("idempotencyKey", "pub-v3"), Map.entry("harnessSessionId", "harness"),
+                    Map.entry("runtimeSessionId", runtimeId), Map.entry("turnId", "turn"),
+                    Map.entry("toolCallId", "call-pub"), Map.entry("requestDigest", "sha256:" + payloadHex),
+                    Map.entry("toolProtocol", "v3"), Map.entry("publicationId", "pub-1"),
+                    Map.entry("reference", Map.of("sessionId", runtimeId, "promptId", "turn",
+                            "callId", "call-pub", "argsDigest", "sha256:" + payloadHex))));
+            assertEquals(200, preparedPub.statusCode(), preparedPub.body());
+            String pubExecId = JSON.parseObject(preparedPub.body()).getString("executionCallId");
+            HttpResponse<String> startedPub = original.post("/executions/" + pubExecId + ":start", Map.of(
+                    "protocolVersion", 1, "requestId", "start-pub", "harnessSessionId", "harness",
+                    "runtimeSessionId", runtimeId, "payloadJson", payload,
+                    "publicationId", "pub-1", "publicationToken", "token"));
+            assertEquals(200, startedPub.statusCode(), startedPub.body());
+            HttpResponse<String> settledPub = original.client.send(HttpRequest.newBuilder(original.uri(
+                    "/executions/" + pubExecId + "?requestId=read-pub&harnessSessionId=harness"
+                            + "&runtimeSessionId=" + runtimeId))
+                    .header("Authorization", "Bearer secret").GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, settledPub.statusCode(), settledPub.body());
+            assertEquals("settled", JSON.parseObject(settledPub.body()).getJSONObject("status").getString("state"));
+
+            Map<String, Object> receipt = Map.of("executionCallId", pubExecId,
+                    "manifest", Map.of("resourceId", "res-2", "kind", "tool_output_manifest",
+                            "digest", "d".repeat(64), "schemaVersion", 1, "byteLength", 128),
+                    "deliveryStatus", "delivered", "historyRevision", 1);
+            publicationReceipt.set(receipt);
+            pubAcker.transport.runtimeStatus = Map.of("state", "settled");
+            HttpResponse<String> ackedPub = pubAcker.post("/executions/" + pubExecId + ":acknowledge", Map.of(
+                    "protocolVersion", 1, "requestId", "ack-pub", "harnessSessionId", "harness",
+                    "runtimeSessionId", runtimeId, "receipt", receipt));
+            assertEquals(200, ackedPub.statusCode(), ackedPub.body());
+            assertTrue(JSON.parseObject(ackedPub.body()).getBooleanValue("acknowledged"));
+            assertEquals(1, pubAcker.transport.v3Acknowledgements.get());
+
+            // 4. Local Tool v3 acknowledgeExecution on a cold replica.
+            ToolExecutionRecord preparedLocalV3 = original.service.prepareExecution("harness", runtimeId, "local-v3",
+                    Map.of("sessionId", runtimeId, "promptId", "turn", "callId", "call-local-v3",
+                            "argsDigest", "sha256:" + payloadHex, "runtimeProtocol", 3, "inputDigest", payloadHex))
+                    .toCompletableFuture().join();
+            original.transport.fail = false;
+            HttpResponse<String> startedLocalV3 = original.post(
+                    "/executions/" + preparedLocalV3.getExecutionCallId() + ":start", Map.of(
+                            "protocolVersion", 1, "requestId", "start-local-v3", "harnessSessionId", "harness",
+                            "runtimeSessionId", runtimeId, "payloadJson", payload));
+            assertEquals(200, startedLocalV3.statusCode(), startedLocalV3.body());
+            try (Fixture localAcker = new Fixture(source, scope, provisioners.get(), "local-acker", verifier)) {
+                localAcker.transport.runtimeStatus = Map.of("state", "settled");
+                HttpResponse<String> ackedLocal = localAcker.post(
+                        "/executions/" + preparedLocalV3.getExecutionCallId() + ":acknowledge", Map.of(
+                                "protocolVersion", 1, "requestId", "ack-local-v3", "harnessSessionId", "harness",
+                                "runtimeSessionId", runtimeId,
+                                "receipt", Map.of("executionCallId", preparedLocalV3.getExecutionCallId())));
+                assertEquals(200, ackedLocal.statusCode(), ackedLocal.body());
+                assertTrue(JSON.parseObject(ackedLocal.body()).getBooleanValue("acknowledged"));
+                assertEquals(1, localAcker.transport.acknowledgements.get());
+                assertEquals(0, localAcker.transport.acquisitions.get());
             }
 
-            @Override
-            public RuntimeProvisionRequest createRequest(RuntimeScope requested, String isolationKey) {
-                return new RuntimeProvisionRequest(requested, isolationKey, kind(), requested.getWorkspaceId());
+            assertEquals(1, placements.get());
+            for (var replica : List.of(deferredStarter, canceller, pubAcker)) {
+                assertEquals(0, replica.transport.acquisitions.get());
             }
+        }
+    }
 
-            @Override
-            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
-                throw new AssertionError("External Workspace must use its durable seed");
-            }
+    @Test
+    void externalScratchRuntimeAdoptsAcrossBrokerReplicas() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-external-scratch-replica-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                "sha256:" + "1".repeat(64), "session");
+        var placements = new AtomicInteger();
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_SCRATCH, placements);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original");
+                Fixture worker = new Fixture(source, scope, provisioners.get(), "worker");
+                Fixture publisher = new Fixture(source, scope, provisioners.get(), "publisher");
+                Fixture releaser = new Fixture(source, scope, provisioners.get(), "releaser")) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
 
-            @Override
-            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
-                return CompletableFuture.completedFuture(new RuntimeLease(seed.getProvisionalRuntimeId(),
-                        endpoint, seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
-            }
+            var bind = Map.of("kind", "raw-file-history", "action", "bind",
+                    "state", Map.of("ownerSessionId", "harness", "snapshots", List.of(), "files", Map.of()));
+            worker.transport.controlResults.put("raw-file-history",
+                    CompletableFuture.completedFuture(Map.of("action", "bind")));
+            HttpResponse<String> controlled = worker.post("/tool-sessions/runtime/control", Map.of(
+                    "protocolVersion", 1, "requestId", "bind", "harnessSessionId", "harness", "operation", bind));
+            assertEquals(200, controlled.statusCode(), controlled.body());
+            assertEquals(1, worker.transport.controls.get());
 
-            @Override
-            public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
-                    RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
-                placements.incrementAndGet();
-                return CompletableFuture.completedFuture(new RuntimeResourceHandle(kind(), 1, Map.of("worker", "original")));
-            }
+            HttpResponse<String> installed = publisher.post("/tool-sessions/runtime:publisher", Map.of(
+                    "protocolVersion", 1, "requestId", "pub", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime",
+                    "publisher", Map.of("url", "http://127.0.0.1:1234/internal/hosted-shell-publisher/v1",
+                            "token", "a".repeat(43))));
+            assertEquals(200, installed.statusCode(), installed.body());
+            assertEquals(1, publisher.transport.publishers.get());
 
-            @Override
-            public boolean supportsStartupRecovery(RuntimeResourceHandle handle) {
-                return handle != null && kind().equals(handle.getKind());
+            HttpResponse<String> released = releaser.post("/tool-sessions/runtime:release", Map.of(
+                    "protocolVersion", 1, "requestId", "release", "harnessSessionId", "harness"));
+            assertEquals(200, released.statusCode(), released.body());
+            assertTrue(JSON.parseObject(released.body()).getBooleanValue("released"));
+            assertEquals(1, releaser.transport.releases.get());
+            assertEquals(1, placements.get());
+            for (var replica : List.of(worker, publisher, releaser)) {
+                assertEquals(0, replica.transport.acquisitions.get());
             }
+        }
+    }
 
-            @Override
-            public CompletionStage<RuntimeObservation> reconcile(RuntimeProvisionRequest request,
-                    RuntimeProvisionSeed seed, RuntimeResourceHandle handle, RuntimeLease lastLease) {
-                return CompletableFuture.completedFuture(RuntimeObservation.ready(handle,
-                        endpoint, seed.getProvisionalRuntimeId(), seed.getLeaseId(), seed.getEpoch()));
+    @Test
+    void staleGenerationExternalReleaseNeverAdoptsNewerBindingGeneration() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-stale-release-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        var placements = new AtomicInteger();
+        try (Fixture original = new Fixture(source, scope,
+                externalTestProvisioner(RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements), "original")) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+            String bindingId = JSON.parseObject(acquired.body()).getJSONObject("runtime").getString("bindingId");
+
+            var realBindings = new JdbcRuntimeBindingRepository(source,
+                    new AesGcmSecretProtector("test", new byte[32]));
+            var lookups = new AtomicInteger();
+            RuntimeBindingRepository racingBindings = new DelegatingBindingRepository(realBindings) {
+                @Override
+                public RuntimeBindingRecord findById(String id) {
+                    if (bindingId.equals(id) && lookups.incrementAndGet() == 2) {
+                        try (var connection = source.getConnection();
+                                var statement = connection.prepareStatement(
+                                        "UPDATE ma_runtime_binding SET runtime_generation = 2,"
+                                                + " attestation_generation = 2 WHERE binding_id = ?")) {
+                            statement.setString(1, id);
+                            statement.executeUpdate();
+                        } catch (Exception error) {
+                            throw new RuntimeException(error);
+                        }
+                    }
+                    return super.findById(id);
+                }
+            };
+            FailingTransport coldTransport = new FailingTransport();
+            var coldService = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                    externalTestProvisioner(RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements),
+                    coldTransport, racingBindings, new JdbcRuntimeSessionRepository(source),
+                    new JdbcToolExecutionRepository(source), "cold-releaser",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1));
+            try (Fixture coldReleaser = new Fixture(coldService)) {
+                HttpResponse<String> released = coldReleaser.post("/tool-sessions/runtime:release", Map.of(
+                        "protocolVersion", 1, "requestId", "stale-release", "harnessSessionId", "harness"));
+                assertEquals(503, released.statusCode(), released.body());
+                assertEquals("runtime_reconciliation_required", JSON.parseObject(released.body()).getString("code"));
+                assertEquals(2, lookups.get());
+                assertEquals(RuntimeSessionRecord.State.READY,
+                        new JdbcRuntimeSessionRepository(source)
+                                .findHistorical("tenant", "harness", "runtime").getState());
+                assertEquals(0, coldTransport.releases.get());
+                assertEquals(0, coldTransport.attestations.get());
+                assertEquals(0, coldTransport.acquisitions.get());
             }
-        };
-        try (Fixture original = new Fixture(source, scope, provisioner, "original");
-                Fixture binder = new Fixture(source, scope, provisioner, "binder");
-                Fixture preparer = new Fixture(source, scope, provisioner, "preparer")) {
+        }
+    }
+
+    @Test
+    void nonExternalAndUnadmittedBindingsStayLocalOnlyAcrossBrokerReplicas() throws Exception {
+        record LocalOnlyCase(String kind, boolean managedContext, RuntimeScope scope) { }
+        for (var entry : List.of(
+                new LocalOnlyCase("local-process", true, new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                        WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session")),
+                new LocalOnlyCase(RuntimeProviderKinds.EXTERNAL_WORKSPACE, true, new RuntimeScope("tenant", "workspace",
+                        "1", "/workspace", ManagedExtensionExecutionProfile.LINUX_CAPABILITY_DIGEST, "session")),
+                new LocalOnlyCase(RuntimeProviderKinds.EXTERNAL_SCRATCH, true, new RuntimeScope("tenant", "workspace",
+                        "1", "/workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session")),
+                new LocalOnlyCase(RuntimeProviderKinds.EXTERNAL_SCRATCH, false, new RuntimeScope("tenant", "workspace",
+                        "1", "/workspace", "sha256:" + "1".repeat(64), "workspace")))) {
+            var source = new org.h2.jdbcx.JdbcDataSource();
+            source.setURL("jdbc:h2:mem:broker-local-only-" + java.util.UUID.randomUUID()
+                    + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            ManagedSchema.initialize(source);
+            var placements = new AtomicInteger();
+            try (Fixture original = new Fixture(source, entry.scope(),
+                    externalTestProvisioner(entry.kind(), entry.managedContext(), placements), "original");
+                    Fixture cold = new Fixture(source, entry.scope(),
+                            externalTestProvisioner(entry.kind(), entry.managedContext(), placements), "cold")) {
+                HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                        "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                        "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+                assertEquals(200, acquired.statusCode(), acquired.body());
+
+                var bind = Map.of("kind", "raw-file-history", "action", "bind",
+                        "state", Map.of("ownerSessionId", "harness", "snapshots", List.of(), "files", Map.of()));
+                HttpResponse<String> controlled = cold.post("/tool-sessions/runtime/control", Map.of(
+                        "protocolVersion", 1, "requestId", "ctrl", "harnessSessionId", "harness", "operation", bind));
+                assertEquals(404, controlled.statusCode(), controlled.body());
+                assertEquals("runtime_session_not_found", JSON.parseObject(controlled.body()).getString("code"));
+
+                HttpResponse<String> installed = cold.post("/tool-sessions/runtime:publisher", Map.of(
+                        "protocolVersion", 1, "requestId", "pub", "harnessSessionId", "harness",
+                        "runtimeSessionId", "runtime",
+                        "publisher", Map.of("url", "http://127.0.0.1:1234/internal/hosted-shell-publisher/v1",
+                                "token", "a".repeat(43))));
+                assertEquals(404, installed.statusCode(), installed.body());
+                assertEquals("runtime_session_not_found", JSON.parseObject(installed.body()).getString("code"));
+
+                HttpResponse<String> released = cold.post("/tool-sessions/runtime:release", Map.of(
+                        "protocolVersion", 1, "requestId", "rel", "harnessSessionId", "harness"));
+                assertEquals(503, released.statusCode(), released.body());
+                assertEquals("runtime_reconciliation_required", JSON.parseObject(released.body()).getString("code"));
+
+                assertEquals(0, cold.transport.controls.get());
+                assertEquals(0, cold.transport.publishers.get());
+                assertEquals(0, cold.transport.releases.get());
+                assertEquals(0, cold.transport.acquisitions.get());
+            }
+        }
+    }
+
+    static void verifyExternalFileHistoryAcrossBrokerReplicas(DataSource source) throws Exception {
+        verifyExternalWorkspaceAcrossBrokerReplicas(source, new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace"));
+    }
+
+    private static void verifyExternalWorkspaceAcrossBrokerReplicas(DataSource source, RuntimeScope scope)
+            throws Exception {
+        ManagedSchema.initialize(source);
+        var placements = new AtomicInteger();
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original");
+                Fixture binder = new Fixture(source, scope, provisioners.get(), "binder");
+                Fixture preparer = new Fixture(source, scope, provisioners.get(), "preparer")) {
             HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
                     "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
                     "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
@@ -260,20 +619,133 @@ public class RuntimeBrokerHttpControllerTest {
             assertEquals(1, original.transport.acquisitions.get());
             assertEquals(0, original.transport.controls.get());
 
-            verifyFileExecutionAcrossColdReplicas(source, scope, provisioner, binding);
+            verifyFileExecutionAcrossColdReplicas(source, scope, provisioners, binding);
             assertEquals(1, placements.get());
         }
     }
 
+    private static RuntimePublicationVerifier externalPublicationVerifier(
+            AtomicReference<Map<String, Object>> publicationReceipt) {
+        return new RuntimePublicationVerifier() {
+            @Override
+            public RuntimePublicationGrant verify(ToolExecutionRecord execution, String publicationId, String token) {
+                return new RuntimePublicationGrant(publicationId, token, "https://publication.example/", Map.of(
+                        "sessionKey", Map.of("tenantId", "tenant", "sessionId", "harness"),
+                        "turnId", "turn", "executionCallId", execution.getExecutionCallId(),
+                        "bindingGeneration", "1"));
+            }
+
+            @Override
+            public Map<String, Object> finished(ToolExecutionRecord execution) {
+                return Map.of("executionStatus", "success", "responseParts", List.of());
+            }
+
+            @Override
+            public Map<String, Object> receipt(ToolExecutionRecord execution) {
+                return publicationReceipt.get();
+            }
+
+            @Override
+            public ExternalShellPublication externalShell() {
+                return new ExternalShellPublication() {
+                    @Override
+                    public CompletionStage<String> begin(RuntimeLease lease, RuntimeBindingRecord binding,
+                            ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                        return CompletableFuture.completedFuture("chan-1");
+                    }
+
+                    @Override
+                    public CompletionStage<Void> renew(RuntimeLease lease, RuntimeBindingRecord binding,
+                            RuntimePublicationGrant grant, String channelId) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> drain(RuntimeLease lease, RuntimeBindingRecord binding,
+                            ToolExecutionRecord execution, RuntimePublicationGrant grant, String channelId,
+                            Map<String, Object> result) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+            }
+        };
+    }
+
+    private static RuntimeProvisioner externalTestProvisioner(String kind, AtomicInteger placements) {
+        return externalTestProvisioner(kind, !RuntimeProviderKinds.EXTERNAL_SCRATCH.equals(kind), placements);
+    }
+
+    private static RuntimeProvisioner externalTestProvisioner(String kind, boolean managedContext,
+            AtomicInteger placements) {
+        return new RuntimeProvisioner() {
+            private final URI endpoint = URI.create("http://127.0.0.1:1234");
+            private final Set<List<Object>> retainedLeases = ConcurrentHashMap.newKeySet();
+
+            private List<Object> leaseKey(RuntimeLease lease) {
+                return List.of(lease.getRuntimeInstanceId(), lease.getLeaseId(), lease.getEpoch(), lease.getToken());
+            }
+
+            @Override
+            public String kind() {
+                return kind;
+            }
+
+            @Override
+            public RuntimeProvisionRequest createRequest(RuntimeScope requested, String isolationKey) {
+                String storageId = managedContext ? requested.getWorkspaceId() : null;
+                return new RuntimeProvisionRequest(requested, isolationKey, kind(), storageId);
+            }
+
+            @Override
+            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
+                throw new AssertionError("Durable provisioner must use its durable seed");
+            }
+
+            @Override
+            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+                RuntimeLease lease = new RuntimeLease(seed.getProvisionalRuntimeId(),
+                        endpoint, seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+                retainedLeases.add(leaseKey(lease));
+                return CompletableFuture.completedFuture(lease);
+            }
+
+            @Override
+            public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
+                    RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
+                placements.incrementAndGet();
+                return CompletableFuture.completedFuture(new RuntimeResourceHandle(kind(), 1, Map.of("worker", "original")));
+            }
+
+            @Override
+            public boolean supportsStartupRecovery(RuntimeResourceHandle handle) {
+                return handle != null && kind().equals(handle.getKind());
+            }
+
+            @Override
+            public CompletionStage<RuntimeObservation> reconcile(RuntimeProvisionRequest request,
+                    RuntimeProvisionSeed seed, RuntimeResourceHandle handle, RuntimeLease lastLease) {
+                retainedLeases.add(List.of(seed.getProvisionalRuntimeId(),
+                        seed.getLeaseId(), seed.getEpoch(), seed.getToken()));
+                return CompletableFuture.completedFuture(RuntimeObservation.ready(handle,
+                        endpoint, seed.getProvisionalRuntimeId(), seed.getLeaseId(), seed.getEpoch()));
+            }
+
+            @Override
+            public boolean isUsable(RuntimeLease lease) {
+                return lease != null && retainedLeases.contains(leaseKey(lease));
+            }
+        };
+    }
+
     private static void verifyFileExecutionAcrossColdReplicas(DataSource source, RuntimeScope scope,
-            RuntimeProvisioner provisioner, RuntimeBindingRecord binding) throws Exception {
+            Supplier<RuntimeProvisioner> provisioners, RuntimeBindingRecord binding) throws Exception {
         String payload = "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"marker.txt\",\"content\":\"replica marker\"}}";
         String digest = "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(payload.getBytes(StandardCharsets.UTF_8)));
-        try (Fixture reserver = new Fixture(source, scope, provisioner, "reserver");
-                Fixture reader = new Fixture(source, scope, provisioner, "reader");
-                Fixture starter = new Fixture(source, scope, provisioner, "starter");
-                Fixture releaser = new Fixture(source, scope, provisioner, "releaser")) {
+        try (Fixture reserver = new Fixture(source, scope, provisioners.get(), "reserver");
+                Fixture reader = new Fixture(source, scope, provisioners.get(), "reader");
+                Fixture starter = new Fixture(source, scope, provisioners.get(), "starter");
+                Fixture releaser = new Fixture(source, scope, provisioners.get(), "releaser")) {
             var reserved = reserver.post("/executions:prepare", Map.of(
                     "protocolVersion", 1, "requestId", "reserve", "idempotencyKey", "file-write",
                     "harnessSessionId", "harness", "runtimeSessionId", "runtime", "turnId", "turn",
@@ -1861,11 +2333,16 @@ public class RuntimeBrokerHttpControllerTest {
 
         private Fixture(DataSource source, RuntimeScope scope, RuntimeProvisioner provisioner, String broker)
                 throws Exception {
+            this(source, scope, provisioner, broker, null);
+        }
+
+        private Fixture(DataSource source, RuntimeScope scope, RuntimeProvisioner provisioner, String broker,
+                RuntimePublicationVerifier verifier) throws Exception {
             bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
             executions = new JdbcToolExecutionRepository(source);
             service = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
                     provisioner, transport, bindings, new JdbcRuntimeSessionRepository(source),
-                    executions, broker, Duration.ofMinutes(1), Duration.ofMinutes(1));
+                    executions, broker, Duration.ofMinutes(1), Duration.ofMinutes(1), verifier);
             server = new RuntimeBrokerHttpControllerTestFixture("secret", service);
             server.start();
         }
@@ -1940,6 +2417,9 @@ public class RuntimeBrokerHttpControllerTest {
                 "capabilityDigest", "a".repeat(64), "policyRevision", "policy");
         private final AtomicInteger executions = new AtomicInteger();
         private final AtomicInteger installs = new AtomicInteger();
+        private final AtomicInteger publishers = new AtomicInteger();
+        private final AtomicInteger acknowledgements = new AtomicInteger();
+        private final AtomicInteger v3Acknowledgements = new AtomicInteger();
         private final AtomicInteger v3Executions = new AtomicInteger();
         private final AtomicInteger v3StatusCalls = new AtomicInteger();
         private final AtomicInteger controls = new AtomicInteger();
@@ -1948,6 +2428,7 @@ public class RuntimeBrokerHttpControllerTest {
         private final AtomicInteger attestations = new AtomicInteger();
         private final AtomicInteger releases = new AtomicInteger();
         private volatile RuntimeBrokerException attestationFailure;
+        private volatile boolean failCancel;
         private boolean statusUnavailable;
         private boolean fail = true;
         private boolean v3Unsupported;
@@ -1958,18 +2439,28 @@ public class RuntimeBrokerHttpControllerTest {
         private RuntimeLease lastControlLease;
         private RuntimeSession lastControlSession;
         private Map<String, Object> runtimeStatus = Map.of("state", "unknown");
+        private Map<String, Object> v3ExecuteResponse;
         private final Map<String, CompletionStage<Object>> controlResults =
                 new HashMap<>();
 
         @Override
         public CompletionStage<Map<String, Object>> installPublisher(RuntimeLease lease, RuntimeSession session,
                 Map<String, Object> publisher, Long writerGeneration) {
+            publishers.incrementAndGet();
             return CompletableFuture.completedFuture(Map.of());
         }
 
         @Override
         public CompletionStage<Map<String, Object>> acknowledge(RuntimeLease lease, RuntimeSession session,
                 Map<String, Object> reference, Map<String, Object> receipt) {
+            acknowledgements.incrementAndGet();
+            return CompletableFuture.completedFuture(runtimeStatus);
+        }
+
+        @Override
+        public CompletionStage<Map<String, Object>> acknowledgeV3(RuntimeLease lease, RuntimeSession session,
+                Map<String, Object> reference, Map<String, Object> receipt) {
+            v3Acknowledgements.incrementAndGet();
             return CompletableFuture.completedFuture(runtimeStatus);
         }
 
@@ -2044,7 +2535,8 @@ public class RuntimeBrokerHttpControllerTest {
                         "Tool v3 is unavailable", false));
             }
             v3Executions.incrementAndGet();
-            return CompletableFuture.completedFuture(Map.of("state", "executing"));
+            return CompletableFuture.completedFuture(
+                    v3ExecuteResponse == null ? Map.of("state", "executing") : v3ExecuteResponse);
         }
 
         @Override
@@ -2063,6 +2555,10 @@ public class RuntimeBrokerHttpControllerTest {
         public CompletionStage<Map<String, Object>> cancel(RuntimeLease lease,
                 RuntimeSession session, Map<String, Object> reference) {
             cancellations.incrementAndGet();
+            if (failCancel) {
+                return CompletableFuture.failedFuture(new RuntimeBrokerException(503,
+                        "managed_runtime_unavailable", "Worker cancel unavailable", true));
+            }
             return CompletableFuture.completedFuture(runtimeStatus);
         }
 

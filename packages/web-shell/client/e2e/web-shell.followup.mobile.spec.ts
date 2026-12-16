@@ -11,11 +11,9 @@
 // plain-textarea backend: the suggestion renders as a single tappable chip
 // bar above the input in every variant — its content is its label, and the
 // editing row carries no follow-up-specific key. Tapping the chip fills the
-// textarea without submitting, matching desktop Tab. Ordinary prose keeps
-// the direct empty/prefix Send path; a model-completed slash command is first
-// filled for review and requires a second deliberate Send to submit.
+// textarea without submitting, matching desktop Tab. Send uses only the draft.
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -108,6 +106,55 @@ function expectPromptBodyToContainText(
   ).toBe(true);
 }
 
+test.describe('desktop single suggestion', () => {
+  test.use({
+    isMobile: false,
+    hasTouch: false,
+    viewport: { width: 1280, height: 800 },
+  });
+  for (const action of [
+    'Tab',
+    'ArrowRight',
+    'click',
+    'click prefix',
+    'Enter',
+  ]) {
+    test(`${action} separates filling from sending`, async ({
+      page,
+    }, testInfo) => {
+      const scenario = createWebShellDaemonScenario();
+      const daemon = await installScenario(page, scenario, testInfo);
+      await gotoHarness(page, scenario, daemon, 'simple');
+      const editor = page.locator('.cm-content');
+      await editor.focus();
+      await pushSuggestion(daemon, scenario.sessionId);
+      const hint = editor.locator('.cm-followup-ghost');
+      await expect(hint).toHaveText(SUGGESTION);
+      await expect(page.locator(COMPOSER_SUBMIT)).toBeDisabled();
+      await editor.press('Enter');
+      await expect(hint).toHaveText(SUGGESTION);
+      if (action !== 'click') {
+        await page.keyboard.type('run');
+        await expect(hint).toHaveText(' the tests');
+      }
+      if (action !== 'Enter') {
+        if (action.startsWith('click')) await hint.click();
+        else await editor.press(action);
+        await expect(hint).toHaveCount(0);
+        await expect(editor).toHaveText(SUGGESTION);
+        await page.keyboard.type(' now');
+      }
+      expect(daemon.promptRequests()).toHaveLength(0);
+      await editor.press('Enter');
+      await expect.poll(() => daemon.promptRequests().length).toBe(1);
+      expectPromptBodyToContainText(
+        firstRequestBody(daemon.promptRequests()),
+        action === 'Enter' ? 'run' : `${SUGGESTION} now`,
+      );
+    });
+  }
+});
+
 test('@smoke mobile suggestion bar fills the textarea without submitting', async ({
   page,
 }, testInfo) => {
@@ -128,7 +175,7 @@ test('@smoke mobile suggestion bar fills the textarea without submitting', async
   // its ordinary placeholder instead of repeating it.
   await expect(textarea).toHaveAttribute('placeholder', idlePlaceholder!);
   await expect(textarea).not.toHaveAttribute('placeholder', SUGGESTION);
-  await expect(send).toBeEnabled();
+  await expect(send).toBeDisabled();
   await page.screenshot({
     path: testInfo.outputPath('followup-bar-simple-v4.png'),
   });
@@ -164,7 +211,7 @@ test('@smoke mobile suggestion dismiss clears the placeholder and send', async (
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile empty send submits the visible suggestion directly', async ({
+test('@smoke mobile clearing a matching prefix disables Send again', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -172,13 +219,13 @@ test('@smoke mobile empty send submits the visible suggestion directly', async (
   await gotoHarness(page, scenario, daemon, 'simple');
   await pushSuggestion(daemon, scenario.sessionId);
   await expect(page.locator(FOLLOWUP_BAR)).toBeVisible();
-  await page.locator(COMPOSER_SUBMIT).tap();
-  await expect.poll(() => daemon.promptRequests().length).toBe(1);
-  expectPromptBodyToContainText(
-    firstRequestBody(daemon.promptRequests()),
-    SUGGESTION,
-  );
-  await expect(page.locator(COMPOSER_TEXTAREA)).toHaveValue('');
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.fill('run');
+  await expect(page.locator(COMPOSER_SUBMIT)).toBeEnabled();
+  await textarea.clear();
+  await expect(page.locator(FOLLOWUP_BAR)).toBeVisible();
+  await expect(page.locator(COMPOSER_SUBMIT)).toBeDisabled();
+  expect(daemon.promptRequests()).toHaveLength(0);
 });
 
 test('@smoke mobile typing hides the suggestion bar and sends the draft', async ({
@@ -200,7 +247,7 @@ test('@smoke mobile typing hides the suggestion bar and sends the draft', async 
   );
 });
 
-test('@smoke mobile prefix typing keeps the send completion without the bar', async ({
+test('@smoke mobile prefix typing sends only the draft without the bar', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -215,7 +262,7 @@ test('@smoke mobile prefix typing keeps the send completion without the bar', as
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   expectPromptBodyToContainText(
     firstRequestBody(daemon.promptRequests()),
-    SUGGESTION,
+    'run',
   );
 });
 
@@ -247,7 +294,7 @@ test('@smoke mobile editing row carries no follow-up key while the chip bar acce
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile slash-suggestion empty Send first fills without submitting', async ({
+test('@smoke mobile slash-suggestion chip fills without submitting', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -257,8 +304,8 @@ test('@smoke mobile slash-suggestion empty Send first fills without submitting',
   await expect(page.locator(FOLLOWUP_ACCEPT)).toBeVisible();
   const textarea = page.locator(COMPOSER_TEXTAREA);
   const send = page.locator(COMPOSER_SUBMIT);
-
-  await send.tap();
+  await expect(send).toBeDisabled();
+  await page.locator(FOLLOWUP_ACCEPT).tap();
 
   await expect(textarea).toHaveValue('/help');
   await expect(page.getByRole('dialog', { name: 'Help' })).toHaveCount(0);
@@ -268,7 +315,7 @@ test('@smoke mobile slash-suggestion empty Send first fills without submitting',
   await expect(page.getByRole('dialog', { name: 'Help' })).toBeVisible();
 });
 
-test('@smoke mobile slash-prefix Send replaces the draft instead of appending', async ({
+test('@smoke mobile slash-prefix Send does not complete a local command', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -280,15 +327,18 @@ test('@smoke mobile slash-prefix Send replaces the draft instead of appending', 
   const send = page.locator(COMPOSER_SUBMIT);
   await textarea.fill('/he');
   await textarea.focus();
-  await textarea.evaluate((el) => el.setSelectionRange(3, 3));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(3, 3),
+  );
 
   await send.tap();
 
-  await expect(textarea).toHaveValue('/help');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    '/he',
+  );
   await expect(page.getByRole('dialog', { name: 'Help' })).toHaveCount(0);
-  expect(daemon.promptRequests()).toHaveLength(0);
-  await send.tap();
-  await expect(page.getByRole('dialog', { name: 'Help' })).toBeVisible();
 });
 
 test('@smoke mobile a fully typed slash command keeps direct Send', async ({
@@ -347,7 +397,9 @@ test('@smoke mobile editing-row direction keys move the caret', async ({
   expect(await caret()).toBe(5);
   await page.locator('[data-web-shell-mobile-caret-down]').tap();
   expect(await caret()).toBe(9);
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   expect(await caret()).toBe(2);
   expect(daemon.promptRequests()).toHaveLength(0);
@@ -375,6 +427,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
   const keys = page.locator('[data-web-shell-mobile-editing-keys]');
+  await textarea.fill('Keep editing actions available with a draft');
   await textarea.evaluate((el) => el.blur());
   const heightByWidth = new Map<number, number>();
 
@@ -432,6 +485,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
               'Move cursor down',
               'Move cursor right',
               'Insert slash',
+              'Insert @',
               'Input history',
               ...(hasKeyboard ? ['Hide keyboard'] : []),
               'Expand editor',
@@ -442,7 +496,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
             );
             const expand = rects.at(-1)!;
             const expandRight = expand.x + expand.width;
-            // All seven stay strictly on one compact row; the tail never wraps.
+            // All editing keys stay in the same compact row.
             const groupBounds = group.getBoundingClientRect();
             if (
               !rects.every(
@@ -506,7 +560,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await page.getByRole('button', { name: 'Hide keyboard', exact: true }).tap();
   await expect(textarea).not.toBeFocused();
   await checkTail(false);
-  await expect(keys.getByRole('button')).toHaveCount(6);
+  await expect(keys.getByRole('button')).toHaveCount(7);
   await expect(
     page.getByRole('button', { name: 'Hide keyboard', exact: true }),
   ).toHaveCount(0);
@@ -549,36 +603,33 @@ test('@smoke mobile right key label and accept stay in sync on a typed prefix', 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile right key steps whole graphemes and slash keeps emoji intact', async ({
-  page,
-}, testInfo) => {
-  const scenario = createWebShellDaemonScenario();
-  const daemon = await installScenario(page, scenario, testInfo);
-  await gotoHarness(page, scenario, daemon, 'default');
-  const textarea = page.locator(COMPOSER_TEXTAREA);
-  const caret = () =>
-    textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
-  await textarea.fill('A😀B');
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
-  await page.locator('[data-web-shell-mobile-caret-right]').tap();
-  expect(await caret()).toBe(3);
-  await page.locator('[data-web-shell-mobile-insert-slash]').tap();
-  await expect(textarea).toHaveValue('A😀/B');
-  const family = '👨‍👩‍👧‍👦';
-  await textarea.fill(`A${family}B`);
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
-  await page.locator('[data-web-shell-mobile-caret-right]').tap();
-  expect(await caret()).toBe(12);
-  await page.locator('[data-web-shell-mobile-insert-slash]').tap();
-  await expect(textarea).toHaveValue(`A${family}/B`);
-  // Native parity: ArrowRight from the same caret also lands after the pair.
-  await textarea.fill('A😀B');
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
-  await textarea.focus();
-  await page.keyboard.press('ArrowRight');
-  expect(await caret()).toBe(3);
-  expect(daemon.promptRequests()).toHaveLength(0);
-});
+// Give each emoji a fresh page: refilling after a slash tap can disturb WebKit's caret.
+for (const emoji of ['😀', '👨‍👩‍👧‍👦']) {
+  test(`@smoke mobile right key steps whole graphemes and slash keeps emoji intact: ${emoji}`, async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario();
+    const daemon = await installScenario(page, scenario, testInfo);
+    await gotoHarness(page, scenario, daemon, 'default');
+    const textarea = page.locator(COMPOSER_TEXTAREA);
+    const caret = () =>
+      textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
+    const resetCaret = () =>
+      textarea.evaluate((el: HTMLTextAreaElement) =>
+        el.setSelectionRange(1, 1),
+      );
+    await textarea.fill(`A${emoji}B`);
+    await resetCaret();
+    await textarea.press('ArrowRight');
+    expect(await caret()).toBe(1 + emoji.length);
+    await resetCaret();
+    await page.locator('[data-web-shell-mobile-caret-right]').tap();
+    expect(await caret()).toBe(1 + emoji.length);
+    await page.locator('[data-web-shell-mobile-insert-slash]').tap();
+    await expect(textarea).toHaveValue(`A${emoji}/B`);
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+}
 
 test('@smoke mobile vertical keys follow soft-wrapped lines like the native arrows', async ({
   page,
@@ -594,10 +645,14 @@ test('@smoke mobile vertical keys follow soft-wrapped lines like the native arro
     ['[data-web-shell-mobile-caret-up]', 'ArrowUp'],
     ['[data-web-shell-mobile-caret-down]', 'ArrowDown'],
   ] as const) {
-    await textarea.evaluate((el) => el.setSelectionRange(64, 64));
+    await textarea.evaluate((el: HTMLTextAreaElement) =>
+      el.setSelectionRange(64, 64),
+    );
     await page.locator(hook).tap();
     const touch = await caret();
-    await textarea.evaluate((el) => el.setSelectionRange(64, 64));
+    await textarea.evaluate((el: HTMLTextAreaElement) =>
+      el.setSelectionRange(64, 64),
+    );
     await textarea.focus();
     await page.keyboard.press(native);
     const nativeCaret = await caret();
@@ -617,7 +672,18 @@ test('@smoke mobile up-move to a wrapped line end keeps the emoji whole', async 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   const draft = '😀' + 'a'.repeat(60);
   await textarea.fill(draft);
-  await textarea.evaluate((el) => el.setSelectionRange(6, 6));
+  // WebKit can move the caret after slash insertion, even across a refill.
+  // Compare both moves on the same draft before editing it.
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(6, 6),
+  );
+  await textarea.press('ArrowUp');
+  expect(
+    await textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart),
+  ).toBe(2);
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(6, 6),
+  );
   await page.locator('[data-web-shell-mobile-caret-up]').tap();
   expect(
     await textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart),
@@ -629,14 +695,6 @@ test('@smoke mobile up-move to a wrapped line end keeps the emoji whole', async 
   expect(value).toBe('😀/' + 'a'.repeat(60));
   expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(value)).toBe(false);
   expect(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)).toBe(false);
-  // Native parity for the same up-move.
-  await textarea.fill(draft);
-  await textarea.evaluate((el) => el.setSelectionRange(6, 6));
-  await textarea.focus();
-  await page.keyboard.press('ArrowUp');
-  expect(
-    await textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart),
-  ).toBe(2);
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
@@ -648,7 +706,9 @@ test('@smoke mobile down after a horizontal move does not restore the old column
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('abc\ndef');
-  await textarea.evaluate((el) => el.setSelectionRange(1, 1));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   expect(
     await textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart),
@@ -668,7 +728,9 @@ test('mobile keys stay responsive on a 50k draft without full-draft measurement'
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('a'.repeat(50000));
-  await textarea.evaluate((el) => el.setSelectionRange(0, 0));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(0, 0),
+  );
   const timeClick = async (hook: string) =>
     page.evaluate((selector) => {
       const button = document.querySelector(selector) as HTMLButtonElement;
@@ -698,7 +760,9 @@ test('@smoke mobile vertical run holds the preferred column through short lines'
   const caret = () =>
     textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
   await textarea.fill('aaaa\nbb\ncccc');
-  await textarea.evaluate((el) => el.setSelectionRange(12, 12));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(12, 12),
+  );
   const up = page.locator('[data-web-shell-mobile-caret-up]');
   const down = page.locator('[data-web-shell-mobile-caret-down]');
   await up.tap();
@@ -721,7 +785,7 @@ test('@smoke mobile caret keys scroll long drafts back into the visible window',
   const textarea = page.locator(COMPOSER_TEXTAREA);
   const draft = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
   await textarea.fill(draft);
-  const initialScroll = await textarea.evaluate((el) => {
+  const initialScroll = await textarea.evaluate((el: HTMLTextAreaElement) => {
     el.setSelectionRange(el.value.length, el.value.length);
     el.scrollTop = el.scrollHeight;
     return el.scrollTop;
@@ -729,7 +793,7 @@ test('@smoke mobile caret keys scroll long drafts back into the visible window',
   expect(initialScroll).toBeGreaterThan(0);
   const up = page.locator('[data-web-shell-mobile-caret-up]');
   for (let i = 0; i < 15; i += 1) await up.tap();
-  const after = await textarea.evaluate((el) => ({
+  const after = await textarea.evaluate((el: HTMLTextAreaElement) => ({
     scrollTop: el.scrollTop,
     caret: el.selectionStart,
     clientHeight: el.clientHeight,
@@ -782,9 +846,17 @@ test('@smoke mobile expanded dialog keeps the suggestion on its placeholder', as
   await page.screenshot({
     path: testInfo.outputPath('followup-expanded-v7.png'),
   });
-  await expanded.fill('draft');
+  await expanded.fill('run');
   await expect(expanded).not.toHaveAttribute('placeholder', SUGGESTION);
+  await page.getByRole('button', { name: 'Done', exact: true }).tap();
+  await expect(page.locator(COMPOSER_TEXTAREA)).toHaveValue('run');
   expect(daemon.promptRequests()).toHaveLength(0);
+  await page.locator(COMPOSER_SUBMIT).tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    'run',
+  );
 });
 
 test('@smoke mobile mirror does not accumulate and is discarded on clear', async ({
@@ -821,13 +893,17 @@ test('@smoke mobile down lands on an empty next line and continues', async ({
   const caret = () =>
     textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
   await textarea.fill('abcd\n\nwxyz');
-  await textarea.evaluate((el) => el.setSelectionRange(3, 3));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(3, 3),
+  );
   await down.tap();
   expect(await caret()).toBe(5);
   await down.tap();
   expect(await caret()).toBe(9);
   await textarea.fill('hello\n\nworld');
-  await textarea.evaluate((el) => el.setSelectionRange(5, 5));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(5, 5),
+  );
   await down.tap();
   expect(await caret()).toBe(6);
   expect(daemon.promptRequests()).toHaveLength(0);
@@ -844,14 +920,18 @@ test('@smoke mobile repeated up crosses a wrap boundary like native arrows', asy
   const caret = () =>
     textarea.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
   await textarea.fill('go ' + 'a'.repeat(60));
-  await textarea.evaluate((el) => el.setSelectionRange(9, 9));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(9, 9),
+  );
   const seen: number[] = [];
   for (let i = 0; i < 3; i += 1) {
     await up.tap();
     seen.push(await caret());
   }
   expect(seen).toEqual([3, 0, 0]);
-  await textarea.evaluate((el) => el.setSelectionRange(9, 9));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(9, 9),
+  );
   await textarea.focus();
   const native: number[] = [];
   for (let i = 0; i < 3; i += 1) {
@@ -898,8 +978,12 @@ test('mobile caret keys yield to an active IME composition', async ({
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
+  await pushSuggestion(daemon, scenario.sessionId, 'abnicd more');
+  await expect(page.locator(FOLLOWUP_BAR)).toBeVisible();
   await textarea.fill('abcd');
-  await textarea.evaluate((el) => el.setSelectionRange(2, 2));
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(2, 2),
+  );
   await textarea.focus();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', {
@@ -909,15 +993,18 @@ test('mobile caret keys yield to an active IME composition', async ({
     replacementStart: 2,
     replacementEnd: 2,
   });
-  const before = await textarea.evaluate((el) => ({
+  const before = await textarea.evaluate((el: HTMLTextAreaElement) => ({
     value: el.value,
     caret: el.selectionStart,
   }));
-  expect(before.value).toContain('ni');
+  expect(before.value).toBe('abnicd');
+  await expect(
+    page.locator('[data-web-shell-mobile-caret-right]'),
+  ).toHaveAttribute('aria-label', 'Accept suggestion');
   await page.locator('[data-web-shell-mobile-caret-up]').tap();
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   await page.locator('[data-web-shell-mobile-insert-slash]').tap();
-  const during = await textarea.evaluate((el) => ({
+  const during = await textarea.evaluate((el: HTMLTextAreaElement) => ({
     value: el.value,
     caret: el.selectionStart,
   }));
@@ -944,6 +1031,7 @@ test('@smoke mobile slash key inserts a literal slash', async ({
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.tap();
   await page.locator('[data-web-shell-mobile-insert-slash]').tap();
   await expect(textarea).toHaveValue('/');
   expect(daemon.promptRequests()).toHaveLength(0);

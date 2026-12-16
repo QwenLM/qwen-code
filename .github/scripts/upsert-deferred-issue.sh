@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # WORKDIR/PR/REPO come from the review-address job env and AUTOFIX_BOT from the workflow env in qwen-autofix.yml (this body runs via the UPSERT_SRC step output).
 set -uo pipefail
 
 # Upserts the round's verified-but-out-of-footprint findings into one

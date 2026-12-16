@@ -7,9 +7,13 @@
 
 import {
   isWorkflowAuthoringAvailable,
+  resolveWorkflowsEnabled,
   isWorkflowSkill,
   buildWorkflowCommandPrompt,
   SkillCallLifecycle,
+  assertSkillCanActivate,
+  bindResolvedSkillCommand,
+  waitForSkillActivationState,
   type Config,
   type WorkflowRegistryEntry,
 } from '@qwen-code/core';
@@ -20,7 +24,7 @@ export class WorkflowCommandLoader implements ICommandLoader {
   constructor(private readonly config: Config | null) {}
 
   async loadCommands(signal: AbortSignal): Promise<SlashCommand[]> {
-    if (!this.config) {
+    if (!this.config || !resolveWorkflowsEnabled()) {
       return [];
     }
     const config = this.config;
@@ -56,7 +60,12 @@ function toSlashCommand(
     },
     autoExecute: true,
     argumentHint: entry.inputSchema ? '<args>' : '[args]',
-    action: async (_context, args) => {
+    action: async (context, args) => {
+      bindResolvedSkillCommand(
+        context.invocation?.raw,
+        entry.name,
+        config.getSkillManager().getSkill(entry.name),
+      );
       const call = new SkillCallLifecycle(
         config,
         { skill: entry.name, args },
@@ -64,20 +73,17 @@ function toSlashCommand(
       );
 
       try {
-        // Workflow 通过 Skill 激活，成功口径是已生成待提交的工作流提示词。
         await call.pre();
-        const skill = config
-          .getSkillManager()
-          .getSkill(String(call.input['skill']));
-        if (
-          !skill ||
-          skill.disabled ||
-          skill.userInvocable === false ||
-          !isWorkflowSkill(skill)
-        )
+        const name = String(call.input['skill']);
+        await waitForSkillActivationState(config, name);
+        const activationContext = {
+          source: 'user' as const,
+          userRequestedSkill: entry.name,
+        };
+        const skill = assertSkillCanActivate(config, name, activationContext);
+        if (!isWorkflowSkill(skill))
           throw new Error('Requested workflow skill is unavailable.');
         call.stage = 'preparation';
-        await config.getSkillManager().recordUsage(skill.name);
         const authoringAvailable = isWorkflowAuthoringAvailable(
           config,
           config
@@ -88,17 +94,22 @@ function toSlashCommand(
         const content = buildWorkflowCommandPrompt(
           skill.workflow,
           (call.input['args'] as string | undefined) ?? '',
-          authoringAvailable
+          authoringAvailable,
         );
+        await config.getSkillManager().recordUsage(skill.name);
         call.markInjected();
         await call.succeed({
           success: true,
           commandName: skill.name,
-          status: 'inline'
+          status: 'inline',
         });
         return {
           type: 'submit_prompt',
           content,
+          skillActivation: {
+            skillName: skill.name,
+            activationSource: 'slash_command',
+          },
         };
       } catch (error) {
         await call.fail(error);

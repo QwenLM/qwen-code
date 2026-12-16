@@ -152,14 +152,16 @@ export class InteractiveSession {
 
     const baseEnv = options?.inheritEnv === false ? {} : { ...process.env };
     delete baseEnv['NO_COLOR'];
-    // The nightly loop arms export these two switches. Forward just them into
-    // the isolated env so the shared-loop/kernel legs reach the suites that
-    // keep the operator environment out (inheritEnv: false); a test's own
-    // options.env still overrides them below.
+    // The nightly loop arms export the two loop switches. Forward just them
+    // into the isolated env so the shared-loop/kernel legs reach the suites
+    // that keep the operator environment out (inheritEnv: false); a test's own
+    // options.env still overrides them below. TMPDIR keeps the child's temp
+    // files and Node compile cache in the run's own temp dir (globalSetup).
     if (options?.inheritEnv === false) {
       for (const key of [
         'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
         'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+        'TMPDIR',
       ]) {
         if (process.env[key] !== undefined) baseEnv[key] = process.env[key];
       }
@@ -375,9 +377,10 @@ export class InteractiveSession {
   ): Promise<string> {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-      await sleep(3000);
       const s = await this.screen();
       if (predicate(s)) return s;
+      const remaining = timeout - (Date.now() - start);
+      if (remaining > 0) await sleep(Math.min(50, remaining));
     }
     const finalScreen = await this.screen();
     throw new Error(

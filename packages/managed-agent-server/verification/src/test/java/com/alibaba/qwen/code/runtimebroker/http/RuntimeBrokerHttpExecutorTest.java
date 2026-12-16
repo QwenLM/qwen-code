@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -72,6 +73,17 @@ class RuntimeBrokerHttpExecutorTest {
             assertTrue(fixture.executor.awaitTermination(5, TimeUnit.SECONDS));
             verify(fixture.service).close();
         }
+    }
+
+    @Test
+    void shutdownCompletesAnExchangeWhoseServletResponseWasRecycled() {
+        var exchange = mock(BrokerHttpExchange.class);
+        doThrow(new IllegalStateException("response has been recycled"))
+                .when(exchange).setResponseHeader("Content-Type", "application/json; charset=utf-8");
+
+        RuntimeBrokerHttpProtocol.unavailable(exchange);
+
+        verify(exchange).close();
     }
 
     private static void assertResponse(Socket socket) throws Exception {

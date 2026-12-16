@@ -1421,6 +1421,19 @@ describe('WorkflowRunRegistry', () => {
     });
   });
 
+  it('refreshes live status only for log events that request it', () => {
+    const { r, entry } = registered('wf_timeout_log');
+    const statusChange = vi.fn();
+    r.setStatusChangeCallback(statusChange);
+    r.onLogAppended(entry.runId, 'ordinary log', 1_000);
+    expect(statusChange).not.toHaveBeenCalled();
+
+    r.onLogAppended(entry.runId, 'Tool timed out', 1_001, true);
+    expect(statusChange).toHaveBeenCalledOnce();
+    expect(entry.recentLogs).toEqual(['ordinary log', 'Tool timed out']);
+    expect(entry.status).toBe('running');
+  });
+
   it('onLogAppended after a cancel transition still reaches both projections', () => {
     const { r, entry } = registered('wf_late_cancel_log');
     r.onLogAppended(entry.runId, 'early line', 1_000);

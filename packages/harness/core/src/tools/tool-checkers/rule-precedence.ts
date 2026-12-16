@@ -506,7 +506,7 @@ export function stampPoint(
 /**
  * A tool with no effect outside the session — reading its own task list, writing
  * a todo. Rules still apply, so a user can deny one; absent a rule it runs.
- * `decisionPoint` lets a tool keep a distinct reporting label for its default
+ * `decisionPoint` lets a tool keep a distinct telemetry label for its default
  * allow instead of merging into `no_check.default.allow`.
  */
 export function alwaysAllowChecker(

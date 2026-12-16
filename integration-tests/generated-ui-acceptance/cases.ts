@@ -534,28 +534,41 @@ export async function runChecklist(
   const added = await checks.guard('add', 'case 2', async () => {
     await setValue(view, 'new-item', 'Agenda');
     const add = view.locator('#add');
-    // Commit any draft change before observing the Add click.
-    await add.focus();
-    await waitForStill(add);
-    firstAdd.outcome = await saveOutcome(card, () => add.click());
     const expected = [{ text: 'Agenda', checked: false }];
-    if (
-      sameState(await readState(card, expected), expected) &&
-      firstAdd.outcome === 'saved'
-    ) {
+    const readback = async () => {
+      if (!sameState(await readState(card, expected), expected)) {
+        return 'the first item did not appear';
+      }
+      if (firstAdd.outcome !== 'saved') return;
       let probe: Page | undefined;
       try {
         probe = await env.context.newPage();
         const opened = await openChecklist(probe, new URL(sessionUrl));
         const restored = await readState(opened.card, expected);
-        firstAdd.readbackError = sameState(restored, expected)
+        return sameState(restored, expected)
           ? undefined
           : `first Add showed "saved", but a new tab restored ${JSON.stringify(restored)}`;
       } catch (error) {
-        firstAdd.readbackError = `could not verify the first Add in a new tab: ${String(error)}`;
+        return `could not verify the first Add in a new tab: ${String(error)}`;
       } finally {
         await probe?.close().catch(() => {});
       }
+    };
+    let addedOnBlur = false;
+    firstAdd.outcome = await saveOutcome(card, async () => {
+      await add.focus();
+      await waitForStill(add);
+      addedOnBlur = sameState(await itemStates(view), expected);
+      return addedOnBlur;
+    });
+    if (firstAdd.outcome === 'saved') firstAdd.readbackError = await readback();
+    if (
+      firstAdd.readbackError !== undefined &&
+      firstAdd.outcome !== 'saving' &&
+      (!addedOnBlur || (await add.isEnabled()))
+    ) {
+      firstAdd.outcome = await saveOutcome(card, () => add.click());
+      firstAdd.readbackError = await readback();
     }
     for (const label of ['Notes', 'Actions']) {
       await addItem(view, label);

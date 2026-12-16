@@ -14,7 +14,9 @@ Responsibilities (all fail-closed):
   3. Base-pin `.qwen/` inside the workspace from `baseRefOid` via hardened
      `git archive` (removing any PR-branch `.qwen/` even when base has none).
   4. Prepare fresh `agent-home/.qwen/settings.json` + `scratch/` and drop guest
-     root privileges to `node` when running as UID 0 (keeping `inputs/`,
+     root privileges when running as UID 0 (honoring explicit
+     `QWEN_VERIFY_AGENT_USER` fail-closed, or falling back `node` -> `nobody`
+     fail-closed unless `QWEN_VERIFY_KEEP_ROOT=1`, keeping `inputs/`,
      `artifacts/`, `verify-context/`, and `.qwen/` protected from PR code).
   5. Run the released `qwen` CLI against the loopback model proxy in a stripped
      credential-free environment under a bounded process-group timeout.
@@ -452,21 +454,47 @@ def ensure_traverse_ancestors(target_dir):
 
 
 def resolve_drop_user():
-    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user."""
+    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user.
+
+    When `QWEN_VERIFY_AGENT_USER` is explicitly set, fails closed with
+    RuntimeError if empty, missing, or UID 0 so an explicit privilege-drop
+    request can never silently run as guest root. When unset, prefers `node`
+    (Debian Bookworm Node images), falls back to `nobody` (Alpine/minimal
+    images), and fails closed if neither non-root account exists. Set
+    `QWEN_VERIFY_KEEP_ROOT=1` to opt out explicitly.
+    """
     if os.geteuid() != 0:
         return None
     if os.environ.get("QWEN_VERIFY_KEEP_ROOT") == "1":
         return None
-    username = os.environ.get("QWEN_VERIFY_AGENT_USER", "node").strip()
-    if not username:
-        return None
-    try:
-        pw = pwd.getpwnam(username)
-    except KeyError:
-        return None
-    if pw.pw_uid == 0:
-        return None
-    return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    explicit = os.environ.get("QWEN_VERIFY_AGENT_USER")
+    if explicit is not None:
+        username = explicit.strip()
+        if not username:
+            raise RuntimeError(
+                "QWEN_VERIFY_AGENT_USER is empty; set a non-root username or QWEN_VERIFY_KEEP_ROOT=1"
+            )
+        try:
+            pw = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise RuntimeError(
+                f"QWEN_VERIFY_AGENT_USER={username!r} does not exist in guest image; refusing to run as guest root"
+            ) from exc
+        if pw.pw_uid == 0:
+            raise RuntimeError(
+                f"QWEN_VERIFY_AGENT_USER={username!r} resolves to uid 0; refusing to run as guest root"
+            )
+        return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    for username in ("node", "nobody"):
+        try:
+            pw = pwd.getpwnam(username)
+        except KeyError:
+            continue
+        if pw.pw_uid != 0:
+            return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    raise RuntimeError(
+        "no non-root guest agent user ('node' or 'nobody') exists; refusing to run as guest root (set QWEN_VERIFY_KEEP_ROOT=1 to opt out)"
+    )
 
 
 def _is_regular_file_nofollow(path):
@@ -1116,6 +1144,23 @@ def write_fallback_inconclusive(
     (art / "comment.md").write_text(comment, encoding="utf-8")
 
 
+def read_workspace_shallow_boundaries(workspace_dir):
+    """Returns sorted 40-hex commit OIDs recorded in `<workspace>/.git/shallow`, if present."""
+    shallow_path = Path(workspace_dir) / ".git" / "shallow"
+    try:
+        st = os.lstat(shallow_path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 4 * 1024 * 1024:
+            return []
+        boundaries = []
+        for line in shallow_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            trimmed = line.strip()
+            if OID_RE.fullmatch(trimmed):
+                boundaries.append(trimmed)
+        return sorted(set(boundaries))
+    except OSError:
+        return []
+
+
 def build_agent_prompts(
     *,
     manifest,
@@ -1124,6 +1169,7 @@ def build_agent_prompts(
     output_dir,
     prev_report_path,
     dep_gateway_routes=None,
+    shallow_boundaries=None,
 ):
     pr_number = manifest.get("prNumber")
     repo = manifest.get("repo") or ""
@@ -1150,6 +1196,11 @@ def build_agent_prompts(
         "Keep report.md, verdict.txt, assertions.json, comment.md, and logs free of ANSI escape sequences and control characters.",
         "In report.md under ## Methodology, document **Boundary.** as a hardware-isolated microVM with host-mediated vsock model proxy and no host credentials.",
     ]
+    if shallow_boundaries:
+        shown = ", ".join(b[:12] for b in shallow_boundaries[:8])
+        guidance_parts.append(
+            f"The materialized git workspace is shallow (truncated at {shown}); pre-boundary commit history is omitted, so history-dependent queries such as git blame or git log -S stop at the shallow boundary and must be qualified accordingly."
+        )
     if dep_gateway_routes:
         guidance_parts.append(
             f"A host-mediated read-only allowlist dependency gateway is active at $QWEN_VERIFY_DEP_GATEWAY_URL (routes: {', '.join(dep_gateway_routes)}); approved package mirrors are pre-configured via npm_config_registry / $HOME/.m2/settings.xml / PLAYWRIGHT_DOWNLOAD_HOST, and any unapproved external host is blocked outside the VM and must be reported under Not covered."
@@ -1375,7 +1426,10 @@ def run_workload():
         )
         summary["mavenMirrorConfigured"] = True
     playwright_cache_dir = prepare_playwright_cache(agent_home)
-    drop_user = resolve_drop_user()
+    try:
+        drop_user = resolve_drop_user()
+    except Exception as exc:
+        return fail_closed(f"failed to resolve non-root agent user: {exc}")
     popen_user_kwargs = {}
     agent_user_name = os.environ.get("USER", "root")
     if drop_user is not None:
@@ -1450,6 +1504,10 @@ def run_workload():
         cli_bin, agent_env, popen_user_kwargs=popen_user_kwargs
     )
 
+    shallow_boundaries = read_workspace_shallow_boundaries(workspace_dir)
+    if shallow_boundaries:
+        summary["shallowBoundaries"] = shallow_boundaries
+
     # 5. Launch released qwen CLI in its own session under bounded timeout
     prompt, system_prompt = build_agent_prompts(
         manifest=manifest,
@@ -1458,6 +1516,7 @@ def run_workload():
         output_dir=output_dir,
         prev_report_path=prev_report_path,
         dep_gateway_routes=dep_gw_routes if dep_gw_active else None,
+        shallow_boundaries=shallow_boundaries,
     )
     cmd = [
         cli_bin,

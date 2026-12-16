@@ -2269,7 +2269,7 @@ describe('worktree session runtime integration', () => {
       const original = nativeFs.promises[operation];
       const spy = vi
         .spyOn(nativeFs.promises, operation)
-        .mockImplementation(async (...args) => {
+        .mockImplementation(async (...args: unknown[]) => {
           if (String(args[0]) === path.join(target, '.git')) {
             throw Object.assign(new Error('Git metadata is inaccessible'), {
               code: 'EACCES',

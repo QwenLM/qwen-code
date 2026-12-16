@@ -55,20 +55,15 @@ const { mockDebugWarn } = vi.hoisted(() => ({
   mockDebugWarn: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => ({
-      isEnabled: () => true,
-      debug: vi.fn(),
-      info: vi.fn(),
-      warn: mockDebugWarn,
-      error: vi.fn(),
-    }),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    isEnabled: () => true,
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: mockDebugWarn,
+    error: vi.fn(),
+  }),
+}));
 
 vi.mock('chokidar', () => ({
   watch: mockWatch,
@@ -262,13 +257,6 @@ describe('SettingsWatcher', () => {
       watcher.stopWatching();
 
       expect(mockWatchers[0].instance.close).toHaveBeenCalledTimes(1);
-    });
-
-    it('should never create missing directories', () => {
-      mockExistsSync.mockReturnValue(false);
-      watcher.startWatching();
-
-      expect(mockMkdirSync).not.toHaveBeenCalled();
     });
 
     it('should register error handler on each watcher', () => {

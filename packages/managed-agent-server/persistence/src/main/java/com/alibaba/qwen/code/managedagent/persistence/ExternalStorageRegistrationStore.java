@@ -67,7 +67,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
             // deliberate GLOBAL lock row (not a tenant) in tenant-keyed ma_tenant_guard.
             WorkspaceStorageKindGuard.lockDomain(jdbc, "external-storage-registration/1", 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
-                    tenant, idempotencyKey, true);
+                    tenant, idempotencyKey, false);
             if (prior != null) {
                 if (!digest.equals(prior.requestDigest())) {
                     throw conflict("idempotency_conflict");
@@ -137,7 +137,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         transaction.executeWithoutResult(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
-                    tenant, idempotencyKey, true);
+                    tenant, idempotencyKey, false);
             if (prior != null) {
                 if (!digest.equals(prior.requestDigest())) {
                     throw conflict("idempotency_conflict");

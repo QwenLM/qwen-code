@@ -37,6 +37,10 @@ fi
 if ! mountpoint -q /proc 2>/dev/null; then
   mount -t proc proc /proc
 fi
+ln -snf /proc/self/fd /dev/fd 2>/dev/null || true
+ln -snf /proc/self/fd/0 /dev/stdin 2>/dev/null || true
+ln -snf /proc/self/fd/1 /dev/stdout 2>/dev/null || true
+ln -snf /proc/self/fd/2 /dev/stderr 2>/dev/null || true
 if ! mountpoint -q /sys 2>/dev/null; then
   mount -t sysfs sys /sys
 fi

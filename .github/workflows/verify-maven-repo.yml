@@ -26,6 +26,11 @@ defaults:
 
 jobs:
   save:
+    env:
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}'
     name: 'Save verify Maven repo'
     # Same runs-on and image as the verify consumer. actions/cache versions
     # an entry by the literal path plus the compression method; a different
@@ -41,6 +46,14 @@ jobs:
     # setup tier.
     timeout-minutes: 45
     steps:
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           fetch-depth: 1
@@ -69,7 +82,26 @@ jobs:
           rm -rf -- "$prefix"
           work="$(mktemp -d)"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/jdk.tar.gz" "$temurin_url"
+          jdk_downloaded=false
+          for attempt in 1 2 3 4; do
+            rc=0
+            curl -fsSL --max-time 300 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              jdk_downloaded=true
+              break
+            fi
+            # 33: a hop answered the ranged request with 200, which resume can never
+            # make progress against. Drop the partial so the next attempt starts from
+            # zero — what the --retry this loop replaced did — instead of replaying the
+            # same failure four times.
+            if [ "$rc" -eq 33 ]; then
+              rm -f -- "$work/jdk.tar.gz"
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              sleep 2
+            fi
+          done
+          [ "$jdk_downloaded" = true ]
           echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status
           curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/maven.tar.gz" "$maven_url"
           echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status

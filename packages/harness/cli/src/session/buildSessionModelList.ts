@@ -71,6 +71,7 @@ function listedModelToInfo(model: QoderListedModel): SessionModelInfo {
   info.format = model.format ?? connection?.format ?? 'openai';
   if (model.serverScene) info.serverScene = model.serverScene;
   if (model.icon) info.icon = model.icon;
+  if (model.serverModel) info.serverModel = model.serverModel;
   if (connection?.url) info.url = connection.url;
   if (connection?.model) info.model = connection.model;
   if (connection?.provider) info.provider = connection.provider;

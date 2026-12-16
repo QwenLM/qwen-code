@@ -10,7 +10,8 @@ Drives the 7-step guest contract end-to-end using `verify-pr-vm-guest-vsock.py`:
      `entropy.hex` from `manifest.entropyHex`.
   2. Mix host-supplied entropy into /dev/urandom (or configured urandom target)
      and require the write to succeed fail-closed.
-  3. Inspect guest isolation invariants (loopback-only NICs, no virtiofs/9p);
+  3. Inspect guest isolation invariants (no non-loopback NICs other than
+     inactive exact-ARPHRD kernel tunnel fallbacks, no virtiofs/9p);
      unreadable sysfs/procfs paths fail closed.
   4. Materialize an isolated git workspace from round.bundle and assert exact
      baseRefOid / headRefOid presence (or verify the bundle header when
@@ -120,6 +121,55 @@ def inject_entropy(entropy_hex, urandom_path="/dev/urandom"):
     return {"bytes": len(raw), "written": written, "error": error_message}
 
 
+# Exact name -> ARPHRD mapping for built-in non-Ethernet L3 kernel tunnel
+# fallback devices (Linux include/uapi/linux/if_arp.h), including L3 GRE
+# fallbacks (`gre0` = ARPHRD_IPGRE 778, `ip6gre0` = ARPHRD_IP6GRE 823).
+# L2 Ethernet-typed GRETAP/ERSPAN devices (`gretap0`/`erspan0`, ARPHRD_ETHER=1)
+# and generic tun/tap/WireGuard interfaces (ARPHRD_NONE=65534) are excluded.
+KERNEL_TUNNEL_FALLBACK_ARPHRD = {
+    "sit0": 776,  # ARPHRD_SIT
+    "tunl0": 768,  # ARPHRD_TUNNEL
+    "ip6tnl0": 769,  # ARPHRD_TUNNEL6
+    "gre0": 778,  # ARPHRD_IPGRE
+    "ip6gre0": 823,  # ARPHRD_IP6GRE
+    "ip_vti0": 768,  # ARPHRD_TUNNEL
+    "ip6_vti0": 769,  # ARPHRD_TUNNEL6
+}
+
+
+def _is_inactive_kernel_tunnel_placeholder(sys_net_dir, iface):
+    """Returns True only for built-in non-Ethernet L3 kernel tunnel fallback
+    devices (e.g. sit0 on Linux 6.12 VZ kernels) that have no backing hardware
+    `device` entry (verified fail-closed via lstat), are administratively DOWN
+    (IFF_UP == 0), and match their exact expected ARPHRD type."""
+    expected_arphrd = KERNEL_TUNNEL_FALLBACK_ARPHRD.get(iface)
+    if expected_arphrd is None:
+        return False
+    iface_dir = os.path.join(sys_net_dir, iface)
+    try:
+        os.lstat(os.path.join(iface_dir, "device"))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
+    flags_path = os.path.join(iface_dir, "flags")
+    type_path = os.path.join(iface_dir, "type")
+    try:
+        with open(flags_path, "r", encoding="utf-8") as fp:
+            flags = int(fp.read().strip(), 16)
+        with open(type_path, "r", encoding="utf-8") as fp:
+            arp_type = int(fp.read().strip(), 10)
+    except (OSError, ValueError):
+        return False
+    if (flags & 0x1) != 0:
+        return False
+    if arp_type != expected_arphrd:
+        return False
+    return True
+
+
 def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mounts"):
     net_inspected = False
     interfaces = []
@@ -129,7 +179,15 @@ def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mou
             net_inspected = True
         except OSError:
             net_inspected = False
-    non_loopback = [iface for iface in interfaces if iface != "lo"]
+    ignored_tunnels = []
+    non_loopback = []
+    for iface in interfaces:
+        if iface == "lo":
+            continue
+        if _is_inactive_kernel_tunnel_placeholder(sys_net_dir, iface):
+            ignored_tunnels.append(iface)
+            continue
+        non_loopback.append(iface)
     no_nic = net_inspected and len(non_loopback) == 0
 
     mounts_inspected = False
@@ -149,6 +207,7 @@ def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mou
         "mountsInspected": mounts_inspected,
         "interfaces": interfaces,
         "nonLoopbackInterfaces": non_loopback,
+        "ignoredInactiveKernelTunnels": ignored_tunnels,
         "noNic": no_nic,
         "sharedMounts": shared_mounts,
         "hasDirectoryShare": (not mounts_inspected) or len(shared_mounts) > 0,
@@ -310,10 +369,11 @@ def materialize_bundle(bundle_path, repo_dir, base_oid, head_oid):
         "LC_ALL": "C.UTF-8",
     }
 
-    def run_git(args):
+    def run_git(args, stdin_text=None):
         res = subprocess.run(
             ["git", "-C", str(repo_dir), *args],
             env=git_env,
+            input=stdin_text,
             text=True,
             capture_output=True,
             timeout=120,
@@ -326,6 +386,34 @@ def materialize_bundle(bundle_path, repo_dir, base_oid, head_oid):
 
     run_git(["init", "-q"])
     run_git(["bundle", "unbundle", str(bundle_path)])
+    all_objs = run_git(
+        ["cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)"]
+    )
+    commit_oids = {
+        parts[1]
+        for line in all_objs.splitlines()
+        for parts in [line.split()]
+        if len(parts) == 2 and parts[0] == "commit" and OID_RE.fullmatch(parts[1])
+    }
+    if commit_oids:
+        parent_lines = run_git(
+            ["log", "--no-walk=unsorted", "--stdin", "--format=%H %P"],
+            stdin_text="\n".join(sorted(commit_oids)) + "\n",
+        )
+        shallow_roots = []
+        for line in parent_lines.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            oid, parents = parts[0], parts[1:]
+            if any(p not in commit_oids for p in parents):
+                shallow_roots.append(oid)
+        if shallow_roots:
+            shallow_path = repo_dir / ".git" / "shallow"
+            shallow_path.write_text(
+                "\n".join(sorted(set(shallow_roots))) + "\n", encoding="utf-8"
+            )
+            os.chmod(shallow_path, 0o644)
     resolved_base = run_git(["rev-parse", "--verify", f"{base_oid}^{{commit}}"])
     resolved_head = run_git(["rev-parse", "--verify", f"{head_oid}^{{commit}}"])
     if resolved_base != base_oid or resolved_head != head_oid:

@@ -38,6 +38,7 @@ export type McpClientEvent = (
       readonly prompts: readonly DiscoveredMCPPrompt[];
     }
   | { readonly type: 'resources'; readonly resources: readonly Resource[] }
+  | { readonly type: 'resource_updated'; readonly uri: string }
 ) & {
   /** Attempt that produced this event; owners drop events from replaced attempts. */
   readonly generation?: number;

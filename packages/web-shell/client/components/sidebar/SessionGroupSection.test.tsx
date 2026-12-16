@@ -3,6 +3,10 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  SIDEBAR_SESSION_EXPAND_STEP,
+  SIDEBAR_SESSION_PREVIEW_LIMIT,
+} from '../../constants/sessions';
 import { I18nProvider } from '../../i18n';
 import { SessionGroupSection } from './SessionGroupSection';
 
@@ -228,6 +232,60 @@ describe('SessionGroupSection', () => {
     expect(onMenuOpenChange).toHaveBeenLastCalledWith(false);
 
     act(() => root.unmount());
+    container.remove();
+  });
+
+  it('reports controlled visibleCount expansion and collapse reset via onVisibleCountChange', () => {
+    const onVisibleCountChange = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderControlled = (visibleCount: number, expanded: boolean) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionGroupSection
+              id="group-controlled"
+              label="Controlled"
+              count={16}
+              expanded={expanded}
+              visibleCount={visibleCount}
+              onVisibleCountChange={onVisibleCountChange}
+              onToggle={() => {}}
+            >
+              {Array.from({ length: 16 }, (_, index) => (
+                <div key={index}>Session {index + 1}</div>
+              ))}
+            </SessionGroupSection>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderControlled(SIDEBAR_SESSION_PREVIEW_LIMIT, true);
+    const showMore = Array.from(container.querySelectorAll('button')).find(
+      (btn) => /^Show \d+ more$/.test(btn.textContent ?? ''),
+    );
+    expect(showMore).toBeDefined();
+    act(() => showMore!.click());
+    expect(onVisibleCountChange).toHaveBeenLastCalledWith(
+      SIDEBAR_SESSION_PREVIEW_LIMIT + SIDEBAR_SESSION_EXPAND_STEP,
+    );
+
+    renderControlled(10, true);
+    onVisibleCountChange.mockClear();
+    renderControlled(10, false);
+    expect(onVisibleCountChange).toHaveBeenCalledWith(
+      SIDEBAR_SESSION_PREVIEW_LIMIT,
+    );
+
+    // Unmounting an expanded controlled group resets its lifted preview count.
+    renderControlled(15, true);
+    onVisibleCountChange.mockClear();
+    act(() => root.unmount());
+    expect(onVisibleCountChange).toHaveBeenCalledWith(
+      SIDEBAR_SESSION_PREVIEW_LIMIT,
+    );
     container.remove();
   });
 });

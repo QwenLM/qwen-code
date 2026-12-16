@@ -95,7 +95,7 @@ export function SessionRow({
         </span>
         {/* role="option" rows own roving-tabindex keyboard navigation, so
             the badge must not steal a tab stop. */}
-        <SessionPrBadge prs={prs} tabIndex={-1} />
+        <SessionPrBadge prs={prs} sessionId={session.sessionId} tabIndex={-1} />
         {trailing}
       </div>
       <div className={dp('picker-item-meta')}>

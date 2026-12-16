@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.IndexSpec;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.ParsedDdl;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.TableSpec;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.UniqueKeySpec;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 
 import java.sql.Connection;
@@ -117,13 +118,96 @@ final class ManagedSchemaCatalog {
         }
     }
 
-    static void validate(Connection connection, String ddl) throws SQLException {
+    static List<String> appliedHistoryVersions(Connection connection) throws SQLException {
+        if (!hasHistory(connection)) {
+            return List.of();
+        }
+        List<String> versions = new ArrayList<>();
+        try (var statement =
+                connection.prepareStatement(
+                        "SELECT version FROM flyway_schema_history"
+                                + " WHERE success = TRUE AND version IS NOT NULL"
+                                + " ORDER BY installed_rank")) {
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    String version = rows.getString(1);
+                    if (version != null && !version.isBlank()) {
+                        versions.add(version.trim());
+                    }
+                }
+            }
+        }
+        return versions;
+    }
+
+    static void validatePreMigrationCatalog(
+            Connection connection,
+            Set<String> allowedTables,
+            Set<String> knownVersions,
+            String latestVersion)
+            throws SQLException {
         Map<String, String> actual = tables(connection);
-        if (!actual.keySet().equals(ManagedSchemaContract.TABLES)
+        if (actual.isEmpty()) {
+            throw new SQLException("A history-only catalog is not a fresh Managed database");
+        }
+        if (actual.values().stream()
+                .anyMatch(type -> type.toUpperCase(Locale.ROOT).contains("VIEW"))) {
+            throw new SQLException("Managed schema cannot contain views before migration: " + actual.keySet());
+        }
+        List<String> unexpected =
+                actual.keySet().stream()
+                        .filter(table -> !allowedTables.contains(table))
+                        .sorted()
+                        .toList();
+        boolean nonManagedForeign =
+                unexpected.stream().anyMatch(table -> !table.startsWith("ma_"));
+        if (nonManagedForeign) {
+            throw new SQLException(
+                    "Managed schema contains unexpected tables before migration: " + unexpected);
+        }
+        List<String> applied = appliedHistoryVersions(connection);
+        if (applied.isEmpty()) {
+            throw new SQLException(
+                    "Managed schema history has no successfully applied migration version");
+        }
+        for (String rawVersion : applied) {
+            String normalized;
+            try {
+                normalized = ManagedSchema.normalizeVersion(rawVersion);
+            } catch (IllegalArgumentException error) {
+                throw new SQLException(
+                        "Managed schema history contains invalid version: " + rawVersion, error);
+            }
+            if (!knownVersions.contains(normalized)
+                    || ManagedSchema.compareVersionStrings(normalized, latestVersion) > 0) {
+                throw new IllegalStateException(
+                        "Database schema version "
+                                + normalized
+                                + " is newer than or unsupported by this server distribution"
+                                + " (latest supported: "
+                                + latestVersion
+                                + ")");
+            }
+        }
+        if (!unexpected.isEmpty()) {
+            throw new SQLException(
+                    "Managed schema contains unexpected tables before migration: " + unexpected);
+        }
+    }
+
+    static void validate(Connection connection, String ddl) throws SQLException {
+        validate(connection, ManagedSchemaDdlParser.parse(ddl), ManagedSchemaContract.TABLES);
+    }
+
+    static void validate(
+            Connection connection, ParsedDdl parsed, Set<String> expectedTables)
+            throws SQLException {
+        Map<String, String> actual = tables(connection);
+        if (!actual.keySet().equals(expectedTables)
                 || actual.values().stream()
                         .anyMatch(type -> type.toUpperCase(Locale.ROOT).contains("VIEW"))) {
             throw new SQLException(
-                    "Managed schema must contain exactly the " + ManagedSchemaContract.TABLES.size()
+                    "Managed schema must contain exactly the " + expectedTables.size()
                             + " target tables: " + actual.keySet());
         }
         if ("MySQL".equals(connection.getMetaData().getDatabaseProductName())
@@ -135,7 +219,7 @@ final class ManagedSchemaCatalog {
                 statement.setString(1, schema(connection));
                 try (var result = statement.executeQuery()) {
                     while (result.next()) {
-                        if (ManagedSchemaContract.TABLES.contains(lower(result.getString(1)))
+                        if (expectedTables.contains(lower(result.getString(1)))
                                 && !"InnoDB".equals(result.getString(2))) {
                             throw new SQLException(
                                     "Managed schema requires InnoDB: " + result.getString(1));
@@ -144,8 +228,7 @@ final class ManagedSchemaCatalog {
                 }
             }
         }
-        ParsedDdl parsed = ManagedSchemaDdlParser.parse(ddl);
-        if (!parsed.tables().keySet().equals(ManagedSchemaContract.TABLES)) {
+        if (!parsed.tables().keySet().equals(expectedTables)) {
             throw new SQLException(
                     "Canonical DDL table declarations differ from the target contract");
         }
@@ -304,15 +387,16 @@ final class ManagedSchemaCatalog {
                 }
             }
         }
-        for (List<String> required : table.uniqueKeys()) {
+        for (UniqueKeySpec required : table.uniqueKeys()) {
             boolean found =
                     uniqueIndexes.stream()
                             .anyMatch(
                                     index ->
                                             new ArrayList<>(indexes.get(index).values())
-                                                    .equals(required));
+                                                    .equals(required.columns()));
             if (!found) {
-                throw new SQLException("Managed schema unique key is missing: " + name + required);
+                throw new SQLException(
+                        "Managed schema unique key is missing: " + name + required.columns());
             }
         }
         for (IndexSpec index : externalIndexes) {

@@ -203,6 +203,29 @@ it('preserves hidden static commands and ordinary local startup for their childr
   expect(isAppPluginTerminalCommand(command)).toBe(false);
   expect(isAppPluginTerminalCommand(child)).toBe(false);
 });
+it('持续远程命令按声明启动 RemoteWorker，普通命令仍启动 Command', async () => {
+  const remote = new Command('remote-host');
+  const ordinary = new Command('ordinary');
+  const start = vi.fn(framework.start);
+  registerAppPluginTerminalCommands(
+    new Command(),
+    [
+      {
+        getTerminalCommands: () => [
+          { command: remote, startup: 'remoteWorker' },
+          ordinary,
+        ],
+      },
+    ],
+    framework.getSettingsService(),
+    start,
+  );
+  await startTerminalCommand(remote);
+  expect(start).toHaveBeenLastCalledWith('remoteWorker', expect.anything());
+  await startTerminalCommand(ordinary);
+  expect(start).toHaveBeenLastCalledWith('command', expect.anything());
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.initialize.mockResolvedValue(undefined);

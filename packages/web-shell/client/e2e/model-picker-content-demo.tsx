@@ -23,13 +23,21 @@ import '../styles/globals.css';
 import '../styles/standalone.css';
 
 const params = new URLSearchParams(location.search);
+const compactModels = params.has('compactModels');
 const alpha = 'model-alpha(openai)';
 const beta = 'model-beta(anthropic)';
 const gamma = 'model-gamma(openai)';
 const models = [
   { id: alpha, label: 'Example Alpha' },
+  ...(compactModels
+    ? [
+        'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context',
+        'qwen3.5-max-preview-thinking-2026-06-15-0930-extended-context',
+        'qwen3.5-max-preview-thinking-2026-07-30-2215-extended-context',
+      ].map((label) => ({ id: `${label}(openai)`, label }))
+    : []),
   ...(params.has('manyModels')
-    ? Array.from({ length: 12 }, (_, index) => ({
+    ? Array.from({ length: 20 }, (_, index) => ({
         id: `model-extra-${index}(openai)`,
         label: `Example Extra ${index + 1}`,
       }))
@@ -68,7 +76,8 @@ const mountHeader: WebShellModelPickerMount<WebShellModelPickerContext> = (
   count('mounts');
   const text = container.ownerDocument.createElement('span');
   text.dataset.demoHeader = pane(initial);
-  text.style.cssText = 'display:block;padding:8px;font-size:12px';
+  text.style.cssText =
+    'display:block;padding:8px;font-size:12px;line-height:18px';
   if (params.has('tallHeader')) text.style.minHeight = '220px';
   container.append(text);
   const update = (context: WebShellModelPickerContext) => {
@@ -104,12 +113,11 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
   content.style.cssText = 'display:flex;align-items:center;gap:10px;width:100%';
   const label = document.createElement('span');
   const badge = document.createElement('span');
-  badge.textContent = 'Special rate';
-  badge.style.cssText =
-    'font-size:10px;border:1px solid currentColor;padding:2px';
+  badge.textContent = 'New';
+  badge.dataset.webShellModelNew = '';
   const rate = document.createElement('span');
   rate.textContent = '0.5×';
-  rate.style.marginLeft = 'auto';
+  rate.dataset.webShellModelRate = '';
   const description = document.createElement('span');
   description.id = `${initial.sessionId}-${initial.model.id}-rate`;
   description.className = 'sr-only';
@@ -124,23 +132,29 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
   card.setAttribute('role', 'dialog');
   card.setAttribute('aria-label', `${initial.model.label} details`);
   card.hidden = true;
-  card.style.cssText =
-    'position:fixed;z-index:2000;max-width:240px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--popover);color:var(--popover-foreground);box-shadow:0 4px 20px #0003';
-  const explanation = document.createElement('p');
-  explanation.textContent = 'Example pricing applies during the demo window.';
+  card.dataset.webShellModelPricing = '';
+  card.style.cssText = 'position:fixed;z-index:2000';
+  const title = document.createElement('strong');
+  title.textContent = 'Credit multiplier';
+  const explanation = document.createElement('dl');
+  const period = document.createElement('dt');
+  period.textContent = 'All day';
+  const value = document.createElement('dd');
+  value.textContent = rate.textContent;
+  explanation.append(period, value);
   const action = document.createElement('button');
   action.type = 'button';
   action.textContent = 'Read model details';
   action.style.cssText =
     'padding:6px;border:1px solid currentColor;border-radius:4px;cursor:pointer';
   action.addEventListener('click', () => count('actions'));
-  card.append(explanation, action);
+  card.append(title, explanation, action);
   initial.overlayContainer.append(card);
 
   let restoringFocus = false;
   const show = () => {
     const rect = context.rowElement.getBoundingClientRect();
-    card.style.left = `${Math.max(8, Math.min(rect.right + 8, window.innerWidth - 264))}px`;
+    card.style.left = `${Math.max(8, Math.min(rect.right + 12, window.innerWidth - 248))}px`;
     card.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - 160))}px`;
     card.hidden = false;
   };
@@ -342,6 +356,7 @@ function Demo() {
                       attachmentsEnabled={false}
                       workspaceFeaturesEnabled={false}
                       disableLegacyHistoryFallback
+                      compactOverlays={compactModels}
                       composerScopeKey={`demo-${name}`}
                       modelPickerScope={{
                         sessionId: `demo-${name}`,

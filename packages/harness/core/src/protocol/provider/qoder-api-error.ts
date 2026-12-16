@@ -31,6 +31,13 @@ const KNOWN_QODER_BUSINESS_CODES = new Set([
   '118',
   '119',
   '122',
+  '140',
+  '141',
+  '142',
+  '144',
+  '145',
+  '146',
+  '147',
   '406',
   '430',
   '10605',
@@ -39,6 +46,16 @@ const KNOWN_QODER_BUSINESS_CODES = new Set([
   '100400',
   '100401',
   '100403',
+  'EXTERNAL_MODEL_PREPARATION_FAILED',
+  'EXTERNAL_MODEL_QUOTA_EXCEEDED',
+  'EXTERNAL_MODEL_USER_NOT_AVAILABLE',
+  'EXTERNAL_TOKEN_AUTH_FAILED',
+  'EXTERNAL_TOKEN_RATE_LIMITED',
+  'EXTERNAL_TOKEN_TIMEOUT',
+  'EXTERNAL_TOKEN_UNAVAILABLE',
+  'USER_PHONE_EMPTY',
+  'USER_PHONE_NOT_FOUND',
+  'USER_PHONE_QUERY_FAILED',
 ]);
 
 export interface ParsedQoderApiErrorBody {
@@ -80,6 +97,10 @@ export function readCodeString(value: unknown): string | undefined {
   if (typeof value === 'string' && value.trim()) return value.trim();
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return undefined;
+}
+
+export function isPaidModelConfirmationCode(code: string | undefined): boolean {
+  return code !== undefined && /^14[0-9]$/.test(code);
 }
 
 /** Whether a code is a transport/provider category rather than a business code. */
@@ -172,7 +193,12 @@ function selectBusinessCode(
   ) {
     return outer;
   }
-  return codes.find((code) => KNOWN_QODER_BUSINESS_CODES.has(code)) ?? outer;
+  return (
+    codes.find(
+      (code) =>
+        KNOWN_QODER_BUSINESS_CODES.has(code) || isPaidModelConfirmationCode(code),
+    ) ?? outer
+  );
 }
 
 function recordForCode(

@@ -365,6 +365,7 @@ export function ChatSurface({
             planTodos={planTodos}
             generateContent={generateContent}
             extraDescriptionId={approvalExtraDescriptionId}
+            workspaceCwd={atWorkspaceCwd}
             onConfirm={async (id, optionId) => {
               const confirmSessionId = controller.sessionId;
               const token = committedTokenRef.current;

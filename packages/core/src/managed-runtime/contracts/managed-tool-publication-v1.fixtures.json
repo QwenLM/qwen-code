@@ -19,6 +19,55 @@
       "argsDigest": "sha256:a1659fb6425e8aa68824bd4e3e7244a3e9209e75fbfcff5363c512e5ba2f3fe4"
     },
     {
+      "id": "extension-shell-settings-revision",
+      "valid": true,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":1,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"settingsRevision\":3}}}}",
+      "requestDigest": "sha256:98adafbd3dc4fa465b4c49609e765204a264939aaa5464383950760eec4ecbb7",
+      "argsDigest": "sha256:678e3201ff22ea058b7a518e4266586548948ac37061fcda6100b8bf53e71a8b"
+    },
+    {
+      "id": "extension-shell-unknown-context-key",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":1,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"extra\":true}}}",
+      "requestDigest": "sha256:9cb4d30b122d0288574bb5cf0700d49ecf67256860221bed78023ca7620de87c",
+      "argsDigest": "sha256:5109a91f1b4113a356553c75bd845b2f9af7fd79a969f4fd4a864418044f9009"
+    },
+    {
+      "id": "extension-shell-unknown-pin-key",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":1,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"extra\":1}}}}",
+      "requestDigest": "sha256:0d3fcd6cf5306984cf4cdff290d36d36ec8c0790856840e68bb185bb511b557f",
+      "argsDigest": "sha256:0addb44f3cf94d0f3157ec86f7c614a44c54fc83bc68efb66e35993243b2701b"
+    },
+    {
+      "id": "extension-shell-missing-pin",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":1}}}",
+      "requestDigest": "sha256:2a1e7a9afc5264b7d45283a4965a0e80ab5b5cc9c9c45fb9358c09a7016283e3",
+      "argsDigest": "sha256:90c474ec3fccf41604e8cde320d2687309f0671284ca8bb834d7ff726dce8efb"
+    },
+    {
+      "id": "extension-shell-bad-package-digest",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":1,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"not-a-digest\"}}}}",
+      "requestDigest": "sha256:1ef24ae9a33695bd69e9a235f2e6b96be831b7ecd215078d4a3484e1fcc255fb",
+      "argsDigest": "sha256:365ebf3c0b67c2cda1ac745651a2bd093a1c9404f747ba22b34b0b87b9d135f5"
+    },
+    {
+      "id": "extension-shell-zero-config-revision",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":0,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}}",
+      "requestDigest": "sha256:20272912e9993b9f65da77dfe31c83cf5aad1d04ab4c33079f3635787cda49b6",
+      "argsDigest": "sha256:687d0dcac4db9c7403c19b24f3b2da0824f06c02fb8067b02ff9df176f9e23e0"
+    },
+    {
+      "id": "extension-shell-fractional-config-revision",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":1.5,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}}",
+      "requestDigest": "sha256:b101c9405024c14142a93f0f81bdb2b528e3167acdccd1c49140610110c03b77",
+      "argsDigest": "sha256:152a8e992b9d2ace91efd805349afeedc66859bc666875a98bdbac1744ad634b"
+    },
+    {
       "id": "background-shell",
       "valid": true,
       "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"sleep 300\",\"description\":\"background capture\",\"is_background\":true}}",
@@ -68,6 +117,13 @@
       "argsDigest": "sha256:3e755585b8580a9210cbe6c6309aa5d759062bead8e33a8739851e280d05df87"
     },
     {
+      "id": "shell-empty-command",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"\"}}",
+      "requestDigest": "sha256:358fa4053ba1d715b817aeb76c0ebb6c313f287776f357d9952ab04c5e131cbc",
+      "argsDigest": "sha256:7935fe7900e0abde2382f546e08059e8106ea8be0534b2e2bf2ceb38ff9ecdde"
+    },
+    {
       "id": "background-bad-timeout",
       "valid": false,
       "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"sleep 300\",\"is_background\":true,\"timeout\":600001}}",
@@ -94,6 +150,13 @@
       "payloadJson": "{\"toolName\":\"monitor\",\"input\":{\"command\":\"tail -f app.log\",\"is_monitor\":true,\"interval\":5}}",
       "requestDigest": "sha256:c45dc7b5fa93c49a0f26dc13fa3f7e4d7107864979f125d7e5dccf0a70c0cf89",
       "argsDigest": "sha256:f6d15d253892df32f6cebc3c454138bf884eaa2e2934a67c18ebd30c55fc78b3"
+    },
+    {
+      "id": "monitor-managed-extension",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"monitor\",\"input\":{\"command\":\"tail -f out.log\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":1,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}}",
+      "requestDigest": "sha256:9fe41cea912b121d28a9007f65cdaa88afc5cb0f4af8e445b83459fcc16f98f0",
+      "argsDigest": "sha256:4f7378a8e8f495ce2bd76dfee3c3af3e39d48312b854b516a80cea458fad98d9"
     },
     {
       "id": "monitor-bad-idle-timeout",

@@ -95,11 +95,15 @@ const jobs = [
     name,
   ]),
   ['qwen-pr-safety-precheck', 'precheck', true],
+  // The approval gate posts the required status with CI_BOT_PAT and
+  // statuses: write, and its checkout now runs on the reused ecs-qwen
+  // workspace; it needs the heal+reset pair above its checkout like the other
+  // credential-bearing pool lanes.
+  ['approval-gate', 'gate', true],
   ...[
     'test',
     'flyway-migrations',
     'mysql-integration',
-    'daemon-e2e',
     'hosted-harness-mysql',
     'hosted-failover-e2e',
   ].map((name) => ['sdk-java', name]),
@@ -123,6 +127,8 @@ const jobs = [
   // still broke its checkout (runs 43621213523 and 43621721648 lost the
   // parity job with no .github/actions/self-hosted-node on disk).
   ...['parity', 'noflicker'].map((name) => ['tui-parity', name, true]),
+  ['harness-ci', 'build-and-test', true],
+  ['pnpm-worktree-smoke', 'install', true],
 ];
 
 it.each(jobs)(

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 
 async function go(
   page: Page,
@@ -97,17 +97,8 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
   // and open Workspace exclusively.
   await workspace.tap();
   await expect(page.getByRole('radio')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-workspace-sheet]')).toBeVisible();
   await expect(page.getByRole('menu')).toBeVisible();
-  for (const width of [390, 528]) {
-    await page.setViewportSize({ width, height: 844 });
-    await expect(actions).toHaveAttribute(
-      'data-mobile-layout',
-      width === 390 ? 'narrow' : 'medium',
-    );
-    await expect(page.getByRole('menu')).toBeVisible();
-    await expect(page.getByRole('menuitemradio')).toHaveCount(2);
-  }
-  await page.getByRole('menuitem', { name: 'New workspace' }).tap();
   const scratchItem = page.getByRole('menuitem', {
     name: 'Start from scratch',
   });
@@ -118,15 +109,60 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
       'data-mobile-layout',
       width === 390 ? 'narrow' : 'medium',
     );
+    await expect(page.getByRole('menu')).toBeVisible();
+    await expect(page.getByRole('menuitemradio')).toHaveCount(2);
     await expect(scratchItem).toBeVisible();
   }
-  // Explicitly closing Workspace resets the nested submenu on the next open.
-  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toHaveCount(0);
-  await workspace.tap();
-  await expect(page.getByRole('menu')).toBeVisible();
-  await expect(scratchItem).toHaveCount(0);
+});
+
+test('a tap during a sheet exit animation reaches the adjacent control @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await go(page, 'long-mode');
+  const historyBtn = page.getByRole('button', {
+    name: 'Input history',
+    exact: true,
+  });
+  await expect(historyBtn).toBeVisible();
+  // Open the modal Mode drawer so Vaul mounts its full-viewport backdrop
+  // overlay, then dismiss it and verify the closing overlay does not swallow a
+  // tap on the adjacent Input history control during the 500ms exit animation.
+  await page.locator('[data-web-shell-mode-button]').tap();
+  await expect(page.locator('[data-web-shell-mode-sheet]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  // Vaul keeps the closed sheet and its full-viewport overlay mounted for the
+  // exit animation, and sets inline `pointer-events: auto` on it. Playwright's
+  // own tap retries past the overlay, so the load-bearing witness is the hit
+  // test at the adjacent control's centre while that overlay is still on screen.
+  const hit = await page.evaluate(() => {
+    const trigger = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.getAttribute('aria-label') === 'Input history',
+    );
+    const rect = trigger?.getBoundingClientRect();
+    const target = rect
+      ? document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        )
+      : null;
+    return {
+      closedOverlayMounted: Boolean(
+        document.querySelector(
+          '[data-slot="drawer-overlay"][data-state="closed"]',
+        ),
+      ),
+      hitsTrigger: Boolean(trigger && target && trigger.contains(target)),
+    };
+  });
+  expect(hit.closedOverlayMounted).toBe(true);
+  expect(hit.hitsTrigger).toBe(true);
+  await historyBtn.tap();
+  await expect(
+    page.locator('[data-web-shell-composer-history-search]'),
+  ).toBeVisible();
 });
 
 test('narrow below-composer context buttons receive their first top-edge tap @smoke', async ({

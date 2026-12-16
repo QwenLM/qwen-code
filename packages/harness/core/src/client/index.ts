@@ -65,6 +65,7 @@ export * from './utils/sseUtils.js';
 export * from './utils/modelStreamTimeouts.js';
 export * from './utils/headerUtils.js';
 export * from './utils/bodyUtils.js';
+export * from './utils/traceUtils.js';
 export * from './utils/networkUtils.js';
 export * from './utils/errorUtils.js';
 export {

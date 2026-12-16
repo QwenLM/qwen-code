@@ -5,7 +5,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type { AppPlugin } from '../app-plugins/types.js';
 import { type FrameworkInitInput } from './appFramework.js';
 import { TuiAppFramework } from './tuiAppFramework.js';
@@ -100,6 +112,29 @@ function createApp<T extends EntryConstructor = typeof TuiAppFramework>(
   applications.push({ app, abort, settings });
   return { app, abort, settings, source, start, createDefinitions };
 }
+// Keep the developer's real user settings out of these tests; one user-scope custom provider.
+let configHome: string;
+beforeAll(() => {
+  configHome = fs.mkdtempSync(path.join(os.tmpdir(), 'app-framework-home-'));
+  core.setConfigHomeDirOverride(configHome);
+  fs.writeFileSync(
+    path.join(configHome, 'settings.json'),
+    JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: 'http://127.0.0.1:1/v1',
+          apiKey: 'test-key',
+          protocol: 'openai',
+          model: 'local-model',
+        },
+      },
+    }),
+  );
+});
+afterAll(() => {
+  core.setConfigHomeDirOverride(undefined);
+  fs.rmSync(configHome, { recursive: true, force: true });
+});
 beforeEach(() => {
   mocks.userResources.mockReset().mockResolvedValue(undefined);
   mocks.settings.mockClear();
@@ -278,16 +313,16 @@ describe('entry frameworks', () => {
     expect(dispose).not.toHaveBeenCalled();
   });
   it.each([
-    [TuiAppFramework, {}, true],
-    [TuiAppFramework, { remoteSession: 'remote' }, true],
-    [HeadlessAppFramework, {}, false],
-    [SdkAppFramework, {}, false],
-    [AcpAppFramework, {}, false],
-    [DaemonAppFramework, {}, false],
-    [RemoteWorkerAppFramework, {}, false],
+    [TuiAppFramework, {}, true, 'interactive'],
+    [TuiAppFramework, { remoteSession: 'remote' }, true, 'interactive'],
+    [HeadlessAppFramework, {}, false, 'headless'],
+    [SdkAppFramework, {}, false, 'sdk'],
+    [AcpAppFramework, {}, false, 'acp'],
+    [DaemonAppFramework, {}, false, 'daemon'],
+    [RemoteWorkerAppFramework, {}, false, 'remoteWorker'],
   ])(
     '%s publishes public mode without interpreting commercial flags',
-    async (Base, argv, local) => {
+    async (Base, argv, local, mode) => {
       let context: BuiltinPluginContext | undefined;
       const initialize = vi.fn(async (value: BuiltinPluginContext) => {
         context = value;
@@ -300,7 +335,7 @@ describe('entry frameworks', () => {
       await registry.initialize();
       expect(initialize).toHaveBeenCalledOnce();
       expect(context?.localSession).toBe(local);
-      expect(context?.mode).toBe(local ? 'interactive' : 'headless');
+      expect(context?.mode).toBe(mode);
     },
   );
   it('TUI starts once and every resource has a single initializer', async () => {
@@ -483,16 +518,20 @@ describe('entry frameworks', () => {
     await app.dispose();
     expect(() => app.threadManager!.get()).toThrow('disposed');
   });
-  it.each([AcpAppFramework, DaemonAppFramework])(
+  it.each([
+    // Daemon init waits for plugins/MCP first, so after dispose assertStarting rejects it.
+    [AcpAppFramework, { name: 'AbortError' }],
+    [DaemonAppFramework, { message: 'Framework is disposed' }],
+  ] as const)(
     '%s disposal cancels the missing-host wait and shuts down the created manager',
-    async (Base) => {
+    async (Base, rejection) => {
       const { app } = createApp(Base);
       await app.init();
       const manager = await app.threadManager!.whenCreated();
       const shutdown = vi.spyOn(manager, 'shutdown');
       const ready = app.threadManager!.whenReady();
       await app.dispose();
-      await expect(ready).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(ready).rejects.toMatchObject(rejection);
       expect(shutdown).toHaveBeenCalledOnce();
     },
   );

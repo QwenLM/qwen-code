@@ -6,6 +6,7 @@
  */
 
 import os from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
 
 import {
@@ -34,6 +35,8 @@ export interface KillOptions {
   signal?: NodeJS.Signals | number;
   /** Live child-process state; a known exit must never be inferred from PID alone. */
   isLeaderExited?: () => boolean;
+  /** Called when termination was directed at the original leader. */
+  onLeaderSignaled?: () => void;
   /** Opt-in taskkill bound, expressed as an absolute performance.now() deadline. */
   windowsTaskkill?: { deadline: number };
 }
@@ -112,30 +115,34 @@ async function enumerateDescendantPids(rootPid: number): Promise<number[]> {
   }
 }
 
-function sendSignal(pid: number, signal: NodeJS.Signals | number): boolean {
-  try {
-    process.kill(pid, signal);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function signalProcessTree(
   rootPid: number,
   signal: NodeJS.Signals | number,
   descendants: Set<number>,
   isLeaderExited: () => boolean,
+  onLeaderSignaled?: () => void,
   forceImmediately = false,
-): Promise<void> {
+): Promise<Error | undefined> {
+  // Try every known target even if signaling one of them is denied.
+  let signalError: Error | undefined;
+  const sendSignal = (pid: number): boolean => {
+    try {
+      return process.kill(pid, signal);
+    } catch (error) {
+      if (getErrorCode(error) !== 'ESRCH') {
+        signalError ??= error instanceof Error ? error : new Error(String(error));
+      }
+      return false;
+    }
+  };
   const signalLeaderAndGroup = () => {
     // Queue the leader's signal before a group broadcast can wake its children.
     // The callback identifies the original child, unlike kill(pid, 0).
-    if (!isLeaderExited()) sendSignal(rootPid, signal);
+    if (!isLeaderExited() && sendSignal(rootPid)) onLeaderSignaled?.();
     runLogger.debug(
       `[ProcessUtils] sending ${String(signal)} to process group -${rootPid}`,
     );
-    sendSignal(-rootPid, signal);
+    sendSignal(-rootPid);
   };
   // Do not let a process-table query delay forced termination.
   if (forceImmediately) signalLeaderAndGroup();
@@ -149,8 +156,9 @@ async function signalProcessTree(
   }
   if (!forceImmediately) signalLeaderAndGroup();
   for (const descendantPid of descendants) {
-    sendSignal(descendantPid, signal);
+    sendSignal(descendantPid);
   }
+  return signalError;
 }
 
 function isSignalTargetGone(pid: number): boolean {
@@ -172,6 +180,42 @@ function isProcessTreeGone(
     (isLeaderExited() || isSignalTargetGone(rootPid)) &&
     [...descendants].every(isSignalTargetGone)
   );
+}
+
+// A container init may never reap its children. Signal 0 still succeeds for
+// a zombie (and its group), although it can no longer execute any code.
+async function onlyLinuxZombiesRemain(
+  rootPid: number,
+  descendants: Set<number>,
+  isLeaderExited: () => boolean,
+): Promise<boolean> {
+  try {
+    const mounts = await readFile('/proc/self/mounts', 'utf8');
+    const proc = mounts.split('\n').map((line) => line.split(' '))
+      .find(([, mount, type]) => mount === '/proc' && type === 'proc');
+    const options = proc?.[3]?.split(',');
+    if (!options) return false;
+    const visibility = options.find((option) => option.startsWith('hidepid='));
+    if (visibility && visibility !== 'hidepid=0' && visibility !== 'hidepid=off') return false;
+    const { stdout } = await spawnAsync('ps', ['-A', '-o', 'pid=,pgid=,stat='], {
+      cwd: '/', timeout: DESCENDANT_ENUM_TIMEOUT_MS,
+    });
+    const remaining = new Set(descendants);
+    if (!isLeaderExited()) remaining.add(rootPid);
+    let foundGroup = false;
+    for (const line of stdout.trim().split('\n')) {
+      const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
+      if (!match) return false;
+      const inGroup = Number(match[2]) === rootPid;
+      const known = remaining.delete(Number(match[1]));
+      if ((inGroup || known) && !/^[ZX]/.test(match[3]!)) return false;
+      if (inGroup) foundGroup = true;
+    }
+    return (foundGroup || isSignalTargetGone(-rootPid)) &&
+      [...remaining].every(isSignalTargetGone);
+  } catch {
+    return false;
+  }
 }
 
 async function waitForProcessTreeExit(
@@ -235,6 +279,7 @@ export async function killProcessGroup(options: KillOptions): Promise<void> {
     }
     if (options.windowsTaskkill) {
       await executeWindowsTaskkill(pid, options.windowsTaskkill.deadline);
+      options.onLeaderSignaled?.();
       return;
     }
     // Do not turn access errors, missing taskkill, or a missing root into a
@@ -244,6 +289,7 @@ export async function killProcessGroup(options: KillOptions): Promise<void> {
         windowsHide: true,
         timeout: 2000,
       });
+      options.onLeaderSignaled?.();
     } catch (error) {
       runLogger.warn(
         `[ProcessUtils] taskkill failed: pid=${pid}, timeoutMs=2000, error=${String(error)}`,
@@ -261,9 +307,12 @@ export async function killProcessGroup(options: KillOptions): Promise<void> {
   const initialSignal = options.signal || (escalate ? 'SIGTERM' : 'SIGKILL');
   // Keep the original descendants even when the leader exits or they reparent.
   const descendants = new Set<number>();
-  await signalProcessTree(pid, initialSignal, descendants, isLeaderExited);
+  const initialError = await signalProcessTree(
+    pid, initialSignal, descendants, isLeaderExited, options.onLeaderSignaled,
+  );
 
   if (!escalate) {
+    if (initialError) throw initialError;
     return;
   }
 
@@ -274,7 +323,15 @@ export async function killProcessGroup(options: KillOptions): Promise<void> {
   runLogger.debug(
     `[ProcessUtils] escalating to SIGKILL for process tree pid=${pid}`,
   );
-  await signalProcessTree(pid, 'SIGKILL', descendants, isLeaderExited, true);
+  const forceError = await signalProcessTree(
+    pid, 'SIGKILL', descendants, isLeaderExited, options.onLeaderSignaled, true,
+  );
+  if (!(await waitForProcessTreeExit(pid, descendants, isLeaderExited))) {
+    const signalError = forceError ?? initialError;
+    if (signalError) throw signalError;
+    if (os.platform() === 'linux' && await onlyLinuxZombiesRemain(pid, descendants, isLeaderExited)) return;
+    throw new Error(`Could not confirm process tree exit after SIGKILL (pid=${pid})`);
+  }
 }
 
 function executeWindowsTaskkill(

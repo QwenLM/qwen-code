@@ -4,6 +4,20 @@
 
 面向已接受的单机拓扑：同一台可信 Linux 主机上运行一个 Hosted Harness、一个 Java 控制面与 MySQL。这两个 unit 只管理 Harness 与控制面，MySQL 不在其范围内。启用前请逐项核对路径与服务账号。
 
+## 可选：从 Managed Web Shell 升级整机
+
+仅在管理员站点为 `ManagedAgentWebShell` 或 `WebShell` 传入 `enableDeploymentUpgrade={true}`。独立部署可由可信网关在同源 `/managed/boot` 响应中添加 `"enableDeploymentUpgrade": true`。省略或设为 `false` 时不显示入口，也不请求升级接口。只要未开启 `hostSessionOnly`，任何视图（含非交互视图）都会挂载入口，面板切换不会丢失进行中升级的完成报告；非交互视图禁用检查与升级按钮，但轮询与报告继续。该开关不替代代理鉴权。
+
+钩子以前台方式运行。每个钩子和 CLI 命令分别限时 30 分钟。超时终止对应进程组，不会终止已脱离的服务；恢复前应检查 systemd 作业。日志记录命令标识和退出信息，不输出原始内容。遇到 `harness-env` 警告时，预检必须确认 `harness` 钩子可在备份后迁移相关配置；`start` 会拒绝未迁移的配置。unit 模板变化仍须人工处理。
+
+仅用于可信的单机管理站点。升级会影响所有租户。以下配置让反向代理有权触发 root 操作；不能把权限授予普通会话、工作区进程或客户端传入的身份头。必须隔离不可信的同源内容。默认不启用。
+
+1. 锁定 `/opt/qwen-managed-agent` 为实际安装路径。由 root 离线校验新版及配套 Harness，在 `/opt/qwen-managed-agent-candidates/<version>/` 原子发布解压后的发行目录，根部含 `manifest.json`。发布即授权执行；禁止就地修改、非 root 写入或指向非可信文件。使用不带构建元数据的语义版本，如 `0.1.0-alpha.1` 或 `x.y.z`。
+2. 在 `/etc/qwen-managed-agent/upgrade-hooks/` 安装五个 root 专有可执行文件，唯一参数为目标版本号，非零退出即停止。`preflight` 检查配置、unit、V1 schema 兼容性、备份空间、配套 Harness 和既有凭据；需要人工迁移时拒绝。`drain` 禁止新任务并等待已有工作结束；`harness` 切换预置的匹配版本和 `harness.env`；`verify` 检查实际安装版本、历史会话并通过受信入口完成真实回合；`resume` 才恢复流量。为站点操作设置超时，保留管理路径可用，不记录密钥。
+3. 将 `bin/qwen-managed-agent-upgrade.mjs`、`bin/managed-web-upgrade.mjs` 和 `bin/managed-upgrade-runner.mjs` 复制到独立的 `/usr/local/lib/qwen-managed-upgrade/`，两个 `qwen-managed-upgrade.*` unit 复制到 `/etc/systemd/system/`。确认 `/usr/bin/node` 为 Node 22+。在 `/etc/qwen-managed-agent/upgrade.env` 设置 `MANAGED_UPGRADE_ORIGIN=https://admin.example.org`（改为实际页面源，不含路径或尾斜线）。上述文件和上级目录均由 root 控制。
+4. 将 socket 的 `SocketGroup` 改为代理专用组。代理对 `GET /managed-upgrade/v1/status` 和 `POST /managed-upgrade/v1/apply` 强制校验部署管理员身份，覆盖 `X-Managed-Admin: 1`，保留原始路径、Origin 和 `X-Managed-Upgrade`，禁用缓存、CORS 和 POST 重试，转发到 `/run/qwen-managed-upgrade.sock`。拒绝其他访问。运行 `systemctl daemon-reload` 和 `systemctl enable --now qwen-managed-upgrade.socket`。
+5. 在 Managed 页面检查并确认。服务执行预检、排空、停服、备份、安装、切换 Harness、启动、验证、恢复流量。失败或中断后不自动回滚或重试。查 `journalctl -u qwen-managed-upgrade.service`；失败时页面版本为升级前快照。按部署指南人工核实数据库、状态和两个服务，完成恢复并确认无在途任务后，停掉 socket 和服务，移走 `/var/lib/qwen-managed-upgrade/state.json`，再启动 socket。独立升级服务本身由运维在空闲时更新。
+
 ## 安装
 
 1. 把分发产物解压到 `/opt/qwen-managed-agent`。
@@ -29,7 +43,7 @@ install -m 0600 -o qwen-managed-agent -g qwen-managed-agent \
 
 控制面以 `qwen-managed-agent` 身份读取 `application.yml` 和 `harness.env`，因此这两个文件由服务账号拥有、权限 `0600`。含 secret 的文件对 group 或 others 可读时，预检会在 `config` 和 `credentials` 行给出警告；WARN 不会让 `--check` 失败，请执行它给出的 `chmod 600`。`root` 拥有的 `0600` `harness.env` 服务读不到，`credentials` 行会将其报告为 FAIL。`server.env` 设置了 `QWEN_MANAGED_AGENT_SERVICE_USER=qwen-managed-agent`，因此即使以 root 身份运行 `--check`，这两行也按该账号检查访问权限，包括文件路径上以及任何符号链接目标路径上的每一级目录；`service-user` 行会显示该账号及其所属组。`systemd` 以 root 读取环境文件，因此 `server.env` 保持 `0640 root:qwen-managed-agent` 即可。
 
-Harness token 和 capability digest 只保存在 `harness.env` 中：`server.env` 通过 `QWEN_MANAGED_AGENT_HARNESS_CREDENTIALS_FILE` 指向它；若该文件与 `QWEN_MANAGED_AGENT_HARNESS_TOKEN` 或 `QWEN_MANAGED_AGENT_CAPABILITY_DIGEST` 同时设置，或其中的 Broker token 与 `QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN` 同时设置，控制面会拒绝启动。`harness.env` 中的每项凭据和 Broker URL 都应在一行内写成 `KEY=value`，使用 LF 换行，`=` 两侧不留空白，值只用字母、数字和 `._:/+=-`（Broker URL 还可以用 `[` 和 `]` 括起 IPv6 字面量，例如 `http://[::1]:8080`），注释以 `#` 开头。其余写法（例如续行、`;` 注释或闭引号之后的文字）都会被控制面拒绝，因为 systemd 或 shell 会以不同方式读取它们。开启工具路径时，取消 `harness.env` 中 `QWEN_MANAGED_RUNTIME_BROKER_URL` 和 `QWEN_MANAGED_RUNTIME_BROKER_TOKEN` 的注释。控制面从同一文件读取该 token，因此 `server.env` 不含 Broker token。升级的主机请把 `QWEN_HOSTED_HARNESS_BROKER_ARGS` 行换成这两行：已经没有组件读取它。Harness 不会离开端口 4170：端口被占用时，它会退出，而不是运行在 `QWEN_MANAGED_AGENT_HARNESS_BASE_URL` 访问不到的端口上；systemd 每 5 秒重启一次，`journalctl -u qwen-hosted-harness` 中可以看到端口信息。Session Store 与启用后的 Runtime Broker 共用控制面的 Spring 监听器。bootstrap 生成的 Broker URL 为 `http://127.0.0.1:8080`，与 Session Store 从该监听器推导出的 origin 相同；不再有独立的 Broker 端口。Store 的 workspace ID 从 `QWEN_MANAGED_AGENT_WORKSPACE_CWD`（即上文创建的目录）推导。独立部署的主监听器绑定非回环地址时，启用 Broker 必须配置独立的 Managed Agent 内部连接器；远端 Harness 通过部署提供的 TLS 内部入口访问。
+Harness token 与 capability digest（以及纯 Pull 调度所需的 `QWEN_HOSTED_HARNESS_INSTANCE_ID` 与 `QWEN_MANAGED_HARNESS_WORK_URL`）保存在 `harness.env` 中：`server.env` 通过 `QWEN_MANAGED_AGENT_HARNESS_CREDENTIALS_FILE` 指向它，并配置 `QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY` 用于签发 placement writer 凭据；若该文件与 `QWEN_MANAGED_AGENT_HARNESS_TOKEN` 或 `QWEN_MANAGED_AGENT_CAPABILITY_DIGEST` 同时设置，或其中的 Broker token 与 `QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN` 同时设置，控制面会拒绝启动。`harness.env` 中的每项凭据、work URL 和 Broker URL 都应在一行内写成 `KEY=value`，使用 LF 换行，`=` 两侧不留空白，值只用字母、数字和 `._:/+=-`（work URL 和 Broker URL 还可以用 `[` 和 `]` 括起 IPv6 字面量，例如 `http://[::1]:8080`），注释以 `#` 开头。其余写法（例如续行、`;` 注释或闭引号之后的文字）都会被控制面拒绝，因为 systemd 或 shell 会以不同方式读取它们。开启工具路径时，取消 `harness.env` 中 `QWEN_MANAGED_RUNTIME_BROKER_URL` 和 `QWEN_MANAGED_RUNTIME_BROKER_TOKEN` 的注释。控制面从同一文件读取该 token，因此 `server.env` 不含 Broker token。升级的主机请把 `QWEN_HOSTED_HARNESS_BROKER_ARGS` 行换成这两行：已经没有组件读取它。Harness 通过 `QWEN_MANAGED_HARNESS_WORK_URL` 主动轮询控制面并在启动时协商能力契约；`journalctl -u qwen-hosted-harness` 中可以看到启动与轮询日志。Session Store 与启用后的 Runtime Broker 共用控制面的 Spring 监听器。bootstrap 生成的 Broker URL 为 `http://127.0.0.1:8080`，与 Session Store 从该监听器推导出的 origin 相同；不再有独立的 Broker 端口。Store 的 workspace ID 从 `QWEN_MANAGED_AGENT_WORKSPACE_CWD`（即上文创建的目录）推导。独立部署的主监听器绑定非回环地址时，启用 Broker 必须配置独立的 Managed Agent 内部连接器；远端 Harness 通过部署提供的 TLS 内部入口访问。
 
 也可以以 root 身份一次生成这三个文件，并直接设好上述属主与权限：
 
@@ -121,6 +135,7 @@ macOS 原生 LOCAL 必须显式选择 `developer-process-group` 且清空 cgroup
 该模式的回执仅证明已登记进程组，不证明已脱离进程组的后代被回收，不属于生产进程树监管配置。
 持久 owner journal 或停止证明缺失、不确定时，恢复继续保留 hold。
 
-不存在其他模式：仅在 worker 上提供包内容、不执行任何进程的 content-only 扩展执行尚未接线
-（#17424）。只提供文件能力的 external-workspace 部署仅需
-`QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` 即可管理扩展包；缓存目录仅在扩展执行时需要。
+外部 Workspace 启用托管扩展执行时，预检要求使用 `developer-process-group`，其他取值
+（包括 `content-only`，见 #17424）均无法通过预检。对于仅提供文件能力的外部 Workspace，
+设置 `QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` 并保持扩展执行关闭即可管理扩展包。
+仅执行扩展时需要缓存目录。

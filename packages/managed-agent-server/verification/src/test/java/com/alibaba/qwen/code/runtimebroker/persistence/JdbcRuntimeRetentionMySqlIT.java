@@ -23,6 +23,11 @@ class JdbcRuntimeRetentionMySqlIT {
         withFreshDatabase(JdbcPlacementGuardTest::verifyEphemeralPlacement);
     }
 
+    @Test
+    void drainingRetryabilityRequiresRequestedDrainAndNeverMasksLostRowsOnMySql() throws Exception {
+        withFreshDatabase(JdbcPlacementGuardTest::verifyDrainingRetryability);
+    }
+
     static void withFreshDatabase(DatabaseCheck check) throws Exception {
         String schema = "broker_retention_" + UUID.randomUUID().toString().replace("-", "");
         String url = required("mysql.url");

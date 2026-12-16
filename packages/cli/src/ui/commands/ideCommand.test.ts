@@ -11,11 +11,25 @@ import { type CommandContext } from './types.js';
 import { IDE_DEFINITIONS } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original = await importOriginal<typeof core>();
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { IdeConnectionEvent, IdeConnectionType } = await import(
+    '@qwen-code/qwen-code-core/telemetry/types.js'
+  );
+  const { getIdeInstaller } = await import(
+    '@qwen-code/qwen-code-core/ide/ide-installer.js'
+  );
+  const { logIdeConnection } = await import(
+    '@qwen-code/qwen-code-core/telemetry/loggers.js'
+  );
   return {
-    ...original,
-    getIdeInstaller: vi.fn(original.getIdeInstaller),
+    ...(await import('@qwen-code/qwen-code-core/ide/ide-client.js')),
+    ...(await import('@qwen-code/qwen-code-core/ide/detect-ide.js')),
+    IdeConnectionEvent,
+    IdeConnectionType,
+    ...(await import('@qwen-code/qwen-code-core/ide/constants.js')),
+    ...(await import('@qwen-code/qwen-code-core/ide/ideContext.js')),
+    logIdeConnection,
+    getIdeInstaller: vi.fn(getIdeInstaller),
     IdeClient: {
       getInstance: vi.fn(),
     },

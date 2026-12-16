@@ -61,7 +61,7 @@ export function buildStatusLineInput(
     ...(params.version && { version: params.version }),
   };
 
-  // Cost / diff stats
+  // Cost / diff metrics
   if (
     params.totalLinesAdded !== undefined ||
     params.totalLinesRemoved !== undefined

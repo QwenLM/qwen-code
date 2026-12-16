@@ -65,6 +65,7 @@ export async function detachDaemonClient(opts: {
   token?: string;
   sessionId: string;
   clientId?: string;
+  keepalive?: boolean;
 }): Promise<void> {
   if (!opts.clientId) return;
   const headers: Record<string, string> = {
@@ -75,7 +76,7 @@ export async function detachDaemonClient(opts: {
   const res = await createDaemonRestRequest(opts.baseUrl, opts.token)(path, {
     method: 'POST',
     headers,
-    keepalive: true,
+    keepalive: opts.keepalive,
   });
   if (res.status === 204 || res.status === 404) return;
   throw new Error(`Detach client failed (${res.status})`);

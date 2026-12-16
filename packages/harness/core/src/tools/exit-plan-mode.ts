@@ -4,6 +4,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { EVENT_NAMES } from '../telemetry/eventNames.js';
+
+import { publishQueryFact } from '../core/query-facts.js';
 
 import { MODEL_ONLY_HINTS } from '../codemode/types.js';
 import {
@@ -25,7 +28,6 @@ import { createToolParameterDiagnosticData } from './tool-parameter-diagnostics.
 import { getExitPlanModeDeclaration } from './definitions/dynamic-declaration-helpers.js';
 import { runLogger } from '../utils/runLogger.js';
 import { getCustomContextFromContext } from '../utils/sessionIdContext.js';
-
 
 export interface ExitPlanModeParams {
   /**
@@ -142,7 +144,6 @@ export class ExitPlanModeTool extends BaseDeclarativeTool<
 
   // === Permission Pipeline methods ===
 
-
   /**
    * The exit dialog is where the plan itself gets accepted, so it must survive
    * bypassPermissions and auto: a mode cannot approve a plan on the user's
@@ -182,6 +183,13 @@ export class ExitPlanModeInvocation extends BaseToolInvocation<
     // skips the confirmation phase entirely and the confirmation callback is never
     // called, leaving the approval fields unset in params.
     const approved = this.params.approved ?? true;
+    if (this.params.approved !== undefined) {
+      publishQueryFact(
+        EVENT_NAMES.PLAN_REVIEW_DECISION,
+        { outcome: approved ? 'approved' : 'rejected' },
+        this.config,
+      );
+    }
     const feedback = this.params.feedback;
     const planWasEdited = this.params.planWasEdited;
 
@@ -191,7 +199,7 @@ export class ExitPlanModeInvocation extends BaseToolInvocation<
       // Exit plan state.
       // planStateManager.exit() schedules the exit attachment and resets state.
       this.config.planStateManager.exit();
-      this.config.notifyPlanStateChanged();
+      this.config.notifyPlanStateChanged('review_approved');
       this.config.setApprovedPlanPath(resolvedPlanPath);
 
       // If the user chose "start goal execution" in the dialog, activate the
@@ -201,19 +209,18 @@ export class ExitPlanModeInvocation extends BaseToolInvocation<
       if (this.params.startGoal) {
         try {
           const goalMgr = this.config.getGoalManager();
-          goalMgr.setGoal({
-            objective: `Execute the approved plan from ${resolvedPlanPath}`,
-            customContext: getCustomContextFromContext(),
-          });
+          goalMgr.setGoal(
+            {
+              objective: `Execute the approved plan from ${resolvedPlanPath}`,
+              customContext: getCustomContextFromContext(),
+            },
+            { triggerSource: 'exit_plan_mode', reason: 'user' },
+          );
         } catch (e) {
           // Plan has already exited and mode has switched — surface the goal
           // activation failure to the user instead of swallowing it silently.
-          goalActivationError =
-            e instanceof Error ? e.message : String(e);
-          runLogger.error(
-            '[ExitPlanMode] Failed to activate goal loop',
-            e,
-          );
+          goalActivationError = e instanceof Error ? e.message : String(e);
+          runLogger.error('[ExitPlanMode] Failed to activate goal loop', e);
         }
       }
 

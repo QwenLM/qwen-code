@@ -25,6 +25,8 @@ import * as zlib from 'node:zlib';
 import ipaddr from 'ipaddr.js';
 import { lookup } from 'node:dns/promises';
 import { normalizeProxyUrl, redactProxyUrl } from './proxy.js';
+
+import { observeNetworkConnector } from './network-phase-timing.js';
 import { runLogger } from './runLogger.js';
 import {
   MAX_HTTP_RESPONSE_HEADER_BYTES,
@@ -251,7 +253,9 @@ function createDirectAgent(
     headersTimeout: headersTimeoutMs,
     bodyTimeout: bodyTimeoutMs,
     ...agentPoolOptions(),
-    connect: buildConnector(connectorOptionsWithTimeout(connectTimeoutMs)),
+    connect: observeNetworkConnector(
+      buildConnector(connectorOptionsWithTimeout(connectTimeoutMs)),
+    ),
   });
   runLogger.log(
     `[fetch] Direct Agent created: headersTimeout=${headersTimeoutMs}ms, bodyTimeout=${bodyTimeoutMs}ms, ` +
@@ -534,8 +538,8 @@ function getResolvedIpAgent(
   const cached = resolvedIpAgents.get(key);
   if (cached) return cached;
 
-  const baseConnect = buildConnector(
-    connectorOptionsWithTimeout(connectTimeoutMs),
+  const baseConnect = observeNetworkConnector(
+    buildConnector(connectorOptionsWithTimeout(connectTimeoutMs)),
   );
   const agent = new Agent({
     headersTimeout: headersTimeoutMs,

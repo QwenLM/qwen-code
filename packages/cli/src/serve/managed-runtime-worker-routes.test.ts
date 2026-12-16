@@ -16,6 +16,7 @@ import {
   type ManagedRuntimeWorkerRouteInput,
 } from './managed-runtime-worker-routes.js';
 import {
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
@@ -24,6 +25,7 @@ import {
 } from './managed-workspace-activation.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
+import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-user-shell-routes.js';
 import { OWNED_MANAGED_RUNTIME_ROUTES } from './managed-runtime-attestation-contract.js';
 import { MANAGED_CONTEXT_WORKER_ROUTES } from './managed-context-worker.js';
 import { MANAGED_RUNTIME_PROVIDER_ROUTE } from './managed-runtime-provider-protocol.js';
@@ -193,6 +195,35 @@ describe('resolveManagedShellPublisherMode', () => {
   );
 });
 
+describe('private-root Runtime route plan', () => {
+  it('opens only v2 tools after qualification', () => {
+    const privateRoot =
+      'sha256:e3b6f905a8c29c601d33a2a6204d69c307aa77bbe40e5146e3e45d8c616bf85c';
+    const qualified = resolveManagedRuntimeWorkerRoutePlan(
+      planInput({ capabilityDigest: privateRoot, confinementQualified: true }),
+    );
+    expect(keys(qualified.routes)).toEqual([
+      'POST /internal/managed-runtime/v2/acknowledge',
+      'POST /internal/managed-runtime/v2/cancel',
+      'POST /internal/managed-runtime/v2/execute',
+      'POST /internal/managed-runtime/v2/status',
+      'POST /internal/managed-runtime/v3/activation',
+      'POST /internal/managed-runtime/v3/attest',
+      'POST /internal/managed-runtime/v3/context',
+    ]);
+    expect(
+      keys(
+        resolveManagedRuntimeWorkerRoutePlan(
+          planInput({
+            capabilityDigest: privateRoot,
+            confinementQualified: false,
+          }),
+        ).routes,
+      ),
+    ).toEqual(['POST /internal/managed-runtime/v3/attest']);
+  });
+});
+
 describe('resolveManagedRuntimeWorkerRoutePlan', () => {
   const base = keys(MANAGED_CONTEXT_WORKER_ROUTES);
 
@@ -234,6 +265,7 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
       keys([
         ...MANAGED_CONTEXT_WORKER_ROUTES,
         MANAGED_TERMINAL_WORKER_ROUTE,
+        MANAGED_USER_SHELL_WORKER_ROUTE,
         ...MANAGED_RUNTIME_TOOL_V4_ROUTES,
         ...MANAGED_TOOL_RESULT_ROUTES,
         PUBLICATION_INSTALL_ROUTE,
@@ -296,6 +328,8 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
       }),
       keys([
         ...MANAGED_CONTEXT_WORKER_ROUTES,
+        MANAGED_TERMINAL_WORKER_ROUTE,
+        MANAGED_USER_SHELL_WORKER_ROUTE,
         ...EXTENSION_ROUTES,
         ...MANAGED_TOOL_RESULT_ROUTES,
         ...EXTERNAL_PUBLICATION_ROUTES,
@@ -303,6 +337,20 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
         MANAGED_SHELL_PUBLISHER_ROUTE,
         MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
         MANAGED_OBSERVATION_PULL_ROUTE,
+      ]),
+    ],
+    [
+      'external foreground shell with publication',
+      planInput({
+        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+        publication: true,
+      }),
+      keys([
+        ...MANAGED_CONTEXT_WORKER_ROUTES,
+        MANAGED_TERMINAL_WORKER_ROUTE,
+        MANAGED_USER_SHELL_WORKER_ROUTE,
+        ...MANAGED_TOOL_RESULT_ROUTES,
+        ...EXTERNAL_PUBLICATION_ROUTES,
       ]),
     ],
     [
@@ -369,6 +417,7 @@ const UNIVERSE = keys([
   ...MANAGED_CONTEXT_WORKER_ROUTES,
   ...MANAGED_RUNTIME_TOOL_V4_ROUTES,
   MANAGED_TERMINAL_WORKER_ROUTE,
+  MANAGED_USER_SHELL_WORKER_ROUTE,
   ...MANAGED_TOOL_RESULT_ROUTES,
   ...EXTENSION_ROUTES,
   ...CSI_ROUTES,
