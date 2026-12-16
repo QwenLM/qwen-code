@@ -16018,8 +16018,12 @@ export function createSessionControlPlane(
       requestSessionStatus,
     }),
 
-    async generateSessionRecap(sessionId) {
-      return await runGenerateSessionRecap(titleSuggestionDeps, sessionId);
+    async generateSessionRecap(sessionId, context) {
+      return await runGenerateSessionRecap(
+        titleSuggestionDeps,
+        sessionId,
+        context?.trigger,
+      );
     },
 
     async suggestSessionTitle(sessionId, options, context) {
