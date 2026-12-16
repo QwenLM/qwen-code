@@ -26858,8 +26858,10 @@ export function App({
     connection,
     currentSessionSummary,
     client: workspace.client,
+    // The sidebar and overview resolve the same inputs through this helper.
+    workspaces,
+    workspace,
     lockedWorkspaceCwd,
-    ordinaryWorkspaces,
     onOpen: (id, cwd, n) => loadSidebarSession(id, cwd, undefined, n),
     onError: (err) => reportError(err, 'Failed to open session'),
   });
