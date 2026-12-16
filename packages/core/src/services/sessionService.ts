@@ -196,6 +196,16 @@ import {
   removeSessionAttributionSidecar,
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
+import {
+  filterActiveTelemetrySidecarRecords,
+  mergeTelemetryRecordsIntoMessages,
+  moveSessionTelemetrySidecar,
+  readSessionTelemetrySidecarRecords,
+  removeSessionTelemetrySidecar,
+  sessionTelemetrySidecarPath,
+  writeSessionTelemetrySidecarRecords,
+} from './session-telemetry-sidecar.js';
+import { createRootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import {
   SESSION_FILE_PATTERN,
@@ -2267,6 +2277,12 @@ export class SessionService {
         sessionId,
       ),
     );
+    removeSessionTelemetrySidecar(
+      sessionTelemetrySidecarPath(
+        this.getChatsDirForState(droppedState),
+        sessionId,
+      ),
+    );
     removeSessionCwdSidecar(
       sessionCwdSidecarPath(this.getChatsDirForState(droppedState), sessionId),
     );
@@ -2454,6 +2470,12 @@ export class SessionService {
       moveSessionAttributionSidecar(
         sessionAttributionSidecarPath(srcChatsDir, sessionId),
         sessionAttributionSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
+    moveOptionalSidecar('telemetry sidecar', () =>
+      moveSessionTelemetrySidecar(
+        sessionTelemetrySidecarPath(srcChatsDir, sessionId),
+        sessionTelemetrySidecarPath(dstChatsDir, sessionId),
       ),
     );
     moveOptionalSidecar('cwd sidecar', () =>
@@ -4849,6 +4871,28 @@ export class SessionService {
       if (deletedIds.size > 0) deletedTelemetry[field] = [...deletedIds];
     }
 
+    const sidecarTelemetry = await readSessionTelemetrySidecarRecords(
+      sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
+    );
+    const activeSidecarTelemetry = filterActiveTelemetrySidecarRecords(
+      sidecarTelemetry,
+      {
+        sessionId,
+        activeUuids: new Set(messages.map((message) => message.uuid)),
+        deletedTelemetry,
+        resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
+          this.storage.getProjectDir(),
+          sessionId,
+        ),
+      },
+    );
+    if (activeSidecarTelemetry.length > 0) {
+      conversation.messages = mergeTelemetryRecordsIntoMessages(
+        messages,
+        activeSidecarTelemetry,
+      );
+    }
+
     return {
       conversation,
       filePath,
@@ -5303,6 +5347,9 @@ export class SessionService {
       removeSessionAttributionSidecar(
         sessionAttributionSidecarPath(d, sessionId),
       ),
+    );
+    removeSidecar((d) =>
+      removeSessionTelemetrySidecar(sessionTelemetrySidecarPath(d, sessionId)),
     );
     removeSidecar((d) =>
       removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
@@ -6632,6 +6679,81 @@ export class SessionService {
         atRecordId: options.atRecordId,
         warn: (message) => this.warn(message),
       });
+      try {
+        const sourceDeletedTelemetry: TelemetryDeletionIds = {};
+        for (const field of TELEMETRY_DELETION_FIELDS) {
+          const deletedIds = new Set<string>();
+          for (const record of records) {
+            if (record.sessionId !== sourceSessionId) continue;
+            for (const id of readDeletedTelemetryIds(record, field) ?? []) {
+              deletedIds.add(id);
+            }
+          }
+          if (deletedIds.size > 0) {
+            sourceDeletedTelemetry[field] = [...deletedIds];
+          }
+        }
+        const sourceTelemetry = await readSessionTelemetrySidecarRecords(
+          sessionTelemetrySidecarPath(chatsDir, sourceSessionId),
+        );
+        const activeTelemetry = filterActiveTelemetrySidecarRecords(
+          sourceTelemetry,
+          {
+            sessionId: sourceSessionId,
+            activeUuids: new Set(activeMessages.map((message) => message.uuid)),
+            deletedTelemetry: sourceDeletedTelemetry,
+            resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
+              this.storage.getProjectDir(),
+              sourceSessionId,
+            ),
+          },
+        );
+        const forkedUuids = new Set(forked.map((record) => record.uuid));
+        const forkedTelemetry = activeTelemetry.map((record) => {
+          const next: ChatRecord = {
+            ...record,
+            sessionId: newSessionId,
+            cwd: this.projectRoot,
+            systemPayload: remapSystemPayloadForFork(
+              record,
+              sourceSessionId,
+              newSessionId,
+              new Map(),
+            ),
+            ...(typeof record.promptId === 'string'
+              ? {
+                  promptId: remapForkPromptId(
+                    record.promptId,
+                    sourceSessionId,
+                    newSessionId,
+                  ),
+                }
+              : {}),
+            parentUuid:
+              record.parentUuid === null
+                ? null
+                : forkedUuids.has(record.parentUuid)
+                  ? record.parentUuid
+                  : (nearestRetainedPredecessor.get(record.parentUuid) ?? null),
+            forkedFrom: {
+              sessionId: sourceSessionId,
+              messageUuid: record.uuid,
+            },
+          };
+          for (const field of TELEMETRY_DELETION_FIELDS) {
+            delete next[field];
+          }
+          return next;
+        });
+        await writeSessionTelemetrySidecarRecords(
+          sessionTelemetrySidecarPath(chatsDir, newSessionId),
+          forkedTelemetry,
+        );
+      } catch (error) {
+        this.warn(
+          `branch committed session=${newSessionId} but its telemetry sidecar could not be copied from ${sourceSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       try {
         await fsyncDirectoryBestEffort(chatsDir);
       } catch (error) {

@@ -58,6 +58,11 @@ import {
   writeSessionGoalSidecar,
 } from './session-goal-sidecar.js';
 import { writeFencedSessionAttributionSidecar } from './session-attribution-sidecar.js';
+import {
+  appendFencedSessionTelemetrySidecarRecord,
+  mergeTelemetryRecordsIntoMessages,
+  pruneSessionTelemetrySidecar,
+} from './session-telemetry-sidecar.js';
 import type {
   GoalStateRecordPayloadV2,
   GoalTurnPermit,
@@ -194,6 +199,11 @@ vi.mock('./session-attribution-sidecar.js', async (importOriginal) => ({
   >()),
   writeFencedSessionAttributionSidecar: vi.fn(() => Promise.resolve()),
 }));
+vi.mock('./session-telemetry-sidecar.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session-telemetry-sidecar.js')>()),
+  appendFencedSessionTelemetrySidecarRecord: vi.fn(() => Promise.resolve()),
+  pruneSessionTelemetrySidecar: vi.fn(() => Promise.resolve(false)),
+}));
 
 const boundaryObserveMock = vi.hoisted(() =>
   vi.fn((_observation: ToolResultBoundaryObservation) => false),
@@ -219,6 +229,8 @@ describe('ChatRecordingService', () => {
     uuidCounter = 0;
     boundaryObserveMock.mockClear();
     vi.mocked(writeFencedSessionAttributionSidecar).mockClear();
+    vi.mocked(appendFencedSessionTelemetrySidecarRecord).mockClear();
+    vi.mocked(pruneSessionTelemetrySidecar).mockClear();
 
     const returns = (value: unknown) => vi.fn().mockReturnValue(value);
     mockConfig = {
@@ -1828,11 +1840,18 @@ describe('ChatRecordingService', () => {
         };
         svc.recordUiTelemetryEvent(hook);
         user('remove', undefined, undefined, 'p2');
-        const records = await flushedAll();
+        const mainRecords = await flushedAll();
+        const telemetryRecords = vi
+          .mocked(appendFencedSessionTelemetrySidecarRecord)
+          .mock.calls.map((call) => call[1]);
+        const records = mergeTelemetryRecordsIntoMessages(
+          mainRecords,
+          telemetryRecords,
+        );
         if (mode === 'full restore') svc.rebuildTurnBoundaries(records);
         if (mode === 'selective restore') {
           svc = new ChatRecordingService(mockConfig, undefined, false, {
-            lastCompletedUuid: records.at(-1)!.uuid,
+            lastCompletedUuid: mainRecords.at(-1)!.uuid,
             ...collectSessionTurnState(records, 'test-session-id'),
           });
         }
@@ -1843,6 +1862,9 @@ describe('ChatRecordingService', () => {
         ).toBe(before.uuid);
         if (mode !== 'selective restore') {
           const count = writes().length;
+          const telemetryCount = vi.mocked(
+            appendFencedSessionTelemetrySidecarRecord,
+          ).mock.calls.length;
           svc.recordUiTelemetryEvent({
             ...hook,
             phase: 'ended',
@@ -1852,6 +1874,9 @@ describe('ChatRecordingService', () => {
           });
           await svc.flush();
           expect(writes()).toHaveLength(count);
+          expect(
+            vi.mocked(appendFencedSessionTelemetrySidecarRecord).mock.calls,
+          ).toHaveLength(telemetryCount);
         }
       },
     );
@@ -2120,6 +2145,39 @@ describe('ChatRecordingService', () => {
 
       await expect(svc.flush()).rejects.toThrow('disk full');
       expect(svc.getTranscriptCursor()).toEqual({ recordId: 'persisted-tail' });
+    });
+  });
+
+  describe('ui telemetry sidecar', () => {
+    it('writes ui telemetry to the sidecar without advancing the main chain', async () => {
+      vi.mocked(jsonl.writeLine).mockClear();
+      svc.recordUiTelemetryEvent({
+        'event.name': 'qwen-code.api_response',
+        'event.timestamp': '2026-06-27T00:00:01.000Z',
+        execution_id: 'req-1',
+        model: 'gemini-pro',
+        duration_ms: 10,
+        input_token_count: 1,
+        output_token_count: 1,
+        cached_content_token_count: 0,
+        thoughts_token_count: 0,
+        total_token_count: 2,
+        success: true,
+      });
+      await svc.flush();
+
+      expect(jsonl.writeLine).not.toHaveBeenCalled();
+      const calls = vi.mocked(appendFencedSessionTelemetrySidecarRecord).mock
+        .calls;
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toMatchObject({
+        subtype: 'ui_telemetry',
+        parentUuid: null,
+      });
+
+      user('after telemetry');
+      await svc.flush();
+      expect(written(0).parentUuid).toBeNull();
     });
   });
 

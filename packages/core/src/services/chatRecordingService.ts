@@ -95,6 +95,11 @@ import {
   writeFencedSessionAttributionSidecar,
 } from './session-attribution-sidecar.js';
 import {
+  appendFencedSessionTelemetrySidecarRecord,
+  pruneSessionTelemetrySidecar,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
+import {
   addPromptUuidToBloom,
   createPromptUuidBloom,
   decodePromptUuidBloom,
@@ -1242,6 +1247,7 @@ interface StrictRecordAppendOptions {
   expectedBranchGeneration?: number;
   afterWrite?: (legacyConversationFile?: string) => void;
   projectPromptTitle?: boolean;
+  telemetrySidecar?: boolean;
 }
 
 interface BufferedRecordAppend {
@@ -2573,7 +2579,10 @@ export class ChatRecordingService {
       return;
     }
     this.clearPrefixUuidBloom();
-    this.rebuildTurnBoundaries(sessionData.conversation.messages);
+    this.rebuildTurnBoundaries(
+      sessionData.conversation.messages,
+      sessionData.lastCompletedUuid ?? undefined,
+    );
     // Tracked separately from `userDisplayTextsForTitle`: that buffer keeps
     // only the newest 20 prompts, so its head is not the session's first turn.
     let firstPromptText: string | undefined;
@@ -3075,6 +3084,11 @@ export class ChatRecordingService {
       // reserved checkpoint so they cannot become siblings of the completed
       // turn and invalidate the active transcript topology.
       intent.record.parentUuid = this.lastRecordUuid;
+      if (intent.options?.telemetrySidecar) {
+        this.enqueueUiTelemetrySidecar(intent.record);
+        intent.resolve?.();
+        continue;
+      }
       if (intent.resolve && intent.reject) {
         void this.appendRecordStrict(intent.record, intent.options).then(
           intent.resolve,
@@ -3471,6 +3485,13 @@ export class ChatRecordingService {
         for (const id of deletionAnchor.deletedTelemetryAgentLaunchIds ?? []) {
           this.deletedTelemetryAgentLaunchIds.add(id);
         }
+        await pruneSessionTelemetrySidecar(
+          sessionTelemetrySidecarPath(
+            path.dirname(lease.transcriptPath),
+            this.getSessionId(),
+          ),
+          (record) => this.isDeletedTelemetry(record),
+        );
         const active = prepareTranscriptRecords(records)
           .records as ChatRecord[];
         this.rebuildTurnBoundaries(active);
@@ -4988,10 +5009,51 @@ export class ChatRecordingService {
           );
         }
       }
-      this.appendRecord(record);
+      if (this.managedSink) {
+        this.appendRecord(record);
+      } else if (this.topologyFence) {
+        this.topologyFence.buffered.push({
+          record,
+          options: { telemetrySidecar: true },
+        });
+      } else {
+        this.enqueueUiTelemetrySidecar(record);
+      }
     } catch (error) {
       debugLogger.error('Error saving ui telemetry record:', error);
     }
+  }
+
+  private enqueueUiTelemetrySidecar(record: ChatRecord): void {
+    if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
+      return;
+    const lease = this.binding?.lease;
+    if (this.writerLeaseRequired && !lease) {
+      this.enterWriteFailure(
+        new SessionWriterUnavailableError(),
+        record.sessionId,
+      );
+      return;
+    }
+    const base = lease?.transcriptPath;
+    const dir = base ? path.dirname(base) : this.ensureChatsDir();
+    const file = sessionTelemetrySidecarPath(dir, this.getSessionId());
+    const gen = lease ? undefined : this.captureLegacyArchiveGeneration();
+    this.idleTrimState.recordAppended(record, this.turnParentUuids.length);
+    this.operationTail = this.operationTail.then(async () => {
+      if (this.writeFailure) return;
+      try {
+        await appendFencedSessionTelemetrySidecarRecord(
+          file,
+          record,
+          lease,
+          gen,
+        );
+      } catch (error) {
+        this.enterWriteFailure(error, record.sessionId);
+        debugLogger.error('Error saving ui telemetry sidecar:', error);
+      }
+    });
   }
 
   getRewindTurnIndex(promptId: string): number {
@@ -5162,7 +5224,10 @@ export class ChatRecordingService {
    * the resumed session have correct boundary data. Also updates
    * `lastRecordUuid` to the last record in the chain.
    */
-  rebuildTurnBoundaries(messages: ChatRecord[]): void {
+  rebuildTurnBoundaries(
+    messages: ChatRecord[],
+    lastRecordUuidOverride?: string | null,
+  ): void {
     this.resetExternalRecordIndex();
     this.clearPrefixUuidBloom();
     const turns = collectSessionTurnState(messages, this.getSessionId());
@@ -5181,7 +5246,12 @@ export class ChatRecordingService {
     this.pendingBranchToolCalls = collectPendingBranchToolCalls(messages);
 
     // Ensure lastRecordUuid points to the end of the reconstructed chain.
-    if (messages.length > 0) {
+    // Sidecar telemetry merged after the main tail must not become the next
+    // main-transcript parent, so resumed sessions keep the persisted leaf.
+    if (lastRecordUuidOverride) {
+      this.lastRecordUuid = lastRecordUuidOverride;
+      this.lastPersistedRecordUuid = lastRecordUuidOverride;
+    } else if (messages.length > 0) {
       this.lastRecordUuid = messages[messages.length - 1].uuid;
       this.lastPersistedRecordUuid = this.lastRecordUuid;
     }

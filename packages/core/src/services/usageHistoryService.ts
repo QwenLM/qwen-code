@@ -29,6 +29,10 @@ import {
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
 import {
+  hasSessionTelemetrySidecar,
+  sessionTelemetrySidecarPathForTranscript,
+} from './session-telemetry-sidecar.js';
+import {
   buildTranscriptSummaryFromRustData,
   computeExcludedRequestIdsKey,
   discoverAndSummarizeUsageWithRust,
@@ -608,8 +612,46 @@ async function summarizeTranscriptFile(
       input: fileStream,
       crlfDelay: Infinity,
     });
-    try {
+    async function* readRows(): AsyncGenerator<{
+      rawLine: string;
+      sidecar: boolean;
+    }> {
       for await (const rawLine of rl) {
+        yield { rawLine, sidecar: false };
+      }
+      let sideHandle: Awaited<ReturnType<typeof openNoFollow>> | undefined;
+      let sideStream: fs.ReadStream | undefined;
+      let sideRl: readline.Interface | undefined;
+      try {
+        sideHandle = await openNoFollow(
+          sessionTelemetrySidecarPathForTranscript(filePath),
+          { nonBlocking: true },
+        );
+        if (!(await sideHandle.stat()).isFile()) return;
+        sideStream = sideHandle.createReadStream({ autoClose: false });
+        sideRl = readline.createInterface({
+          input: sideStream,
+          crlfDelay: Infinity,
+        });
+        for await (const rawLine of sideRl) {
+          yield { rawLine, sidecar: true };
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') {
+          debugLogger.debug(
+            `summarizeTranscriptFile: cannot read telemetry sidecar ${sessionTelemetrySidecarPathForTranscript(filePath)}: ${error}`,
+          );
+        }
+      } finally {
+        sideRl?.close();
+        sideStream?.destroy();
+        await sideHandle?.close().catch(() => undefined);
+      }
+    }
+    try {
+      let lastLineRowTime = NaN;
+      for await (const { rawLine, sidecar } of readRows()) {
         for (const line of retainTranscriptRows(rawLine, filePath)) {
           if (line.trim().length === 0) continue;
           // Skip inherited parent records, but keep later branch-native input,
@@ -695,8 +737,14 @@ async function summarizeTranscriptFile(
             effectiveFutureWindows === undefined
           )
             continue;
-          if (included) {
+          const canAdvanceLastLine =
+            !sidecar ||
+            !Number.isFinite(lastLineRowTime) ||
+            !Number.isFinite(rowTime) ||
+            rowTime >= lastLineRowTime;
+          if (included && canAdvanceLastLine) {
             lastLine = line;
+            lastLineRowTime = rowTime;
             if (ts !== undefined && Number.isFinite(rowTime)) {
               lastTsFallback = ts;
             }
@@ -810,9 +858,12 @@ async function summarizeTranscriptFile(
                 continue;
               }
               if (eventIncluded && usageEvent && !isPostRunTool) {
-                lastLine = line;
-                if (ts !== undefined && Number.isFinite(rowTime)) {
-                  lastTsFallback = ts;
+                if (canAdvanceLastLine) {
+                  lastLine = line;
+                  lastLineRowTime = rowTime;
+                  if (ts !== undefined && Number.isFinite(rowTime)) {
+                    lastTsFallback = ts;
+                  }
                 }
                 telemetry.addEvent(event);
                 hasEvents = true;
@@ -2288,11 +2339,13 @@ async function rebuildFromSessionJsonl(
           },
         });
         if (entry.kind === 'scanned') {
-          precomputedRustOutcomes.set(meta.path, entry.outcome);
-          rustSentAfterMsByPath.set(
-            meta.path,
-            nativeAfterMsByPath.get(meta.path),
-          );
+          if (!hasSessionTelemetrySidecar(meta.path)) {
+            precomputedRustOutcomes.set(meta.path, entry.outcome);
+            rustSentAfterMsByPath.set(
+              meta.path,
+              nativeAfterMsByPath.get(meta.path),
+            );
+          }
         }
       }
     }
@@ -2556,6 +2609,7 @@ async function rebuildFromSessionJsonl(
   ): boolean =>
     Boolean(
       cached &&
+        !hasSessionTelemetrySidecar(filePath) &&
         (cached.summarized !== undefined || cached.rawRustData !== undefined) &&
         cached.projectKey === projectKey &&
         replayEntryStampMatches(cached, stats) &&
@@ -2595,6 +2649,7 @@ async function rebuildFromSessionJsonl(
       usedSupplementalExemption,
     } of replayCandidates) {
       if (precomputedRustOutcomes?.has(filePath)) continue;
+      if (hasSessionTelemetrySidecar(filePath)) continue;
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
