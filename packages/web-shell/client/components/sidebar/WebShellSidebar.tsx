@@ -96,8 +96,15 @@ import {
   SearchIcon,
   SquarePenIcon,
 } from 'lucide-react';
-import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
-import { hasActiveDiskAlert, SidebarHealthStrips } from './SidebarHealthStrips';
+import type {
+  DaemonDiskSpaceSnapshot,
+  DaemonHostMemorySnapshot,
+} from '../../daemon/index.js';
+import type { DaemonLoadAdmissionSnapshot } from './daemon-resource-headroom';
+import {
+  resolveSidebarResourceSummary,
+  SidebarHealthStrips,
+} from './SidebarHealthStrips';
 import { useWorkspaceSessionPages } from './use-workspace-session-pages';
 import { WorkspaceLoadMoreFooter } from './WorkspaceLoadMoreFooter';
 import { type WebShellTheme } from '../../themeContext';
@@ -132,8 +139,10 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import {
+  buildForkToManagedAction,
   DEFAULT_INLINE_ACTION_ITEMS,
   DEFAULT_SESSION_ACTION_ITEMS,
+  type ForkToManagedSessionTarget,
   type WebShellSidebarSessionActionsOptions,
   type WebShellSidebarSessionInlineActionItem,
 } from './session-action-items';
@@ -732,6 +741,7 @@ interface WebShellSidebarProps {
   onOpenWorkspacesOverview?: () => void;
   onOpenSplitView: () => void;
   onAddSessionToSplitView?: (sessionId: string) => void;
+  onForkSessionToManaged?: (target: ForkToManagedSessionTarget) => void;
   splitSessionIds?: readonly string[];
   /** Whether to offer the in-window split view (large screens only). */
   canOpenSplitView?: boolean;
@@ -746,6 +756,11 @@ interface WebShellSidebarProps {
   onInspectOverload?: () => void;
   /** Advisory daemon disk-space snapshot for the top-left warning strip. */
   diskSpace?: DaemonDiskSpaceSnapshot;
+  /** Live daemon load-admission & host/cgroup memory snapshots for resource headroom. */
+  loadAdmission?: DaemonLoadAdmissionSnapshot;
+  hostMemory?: DaemonHostMemorySnapshot;
+  /** Opt-in (`ui.sidebar.showResourceStrip`) pinned headroom pills at the top of the sidebar. */
+  showResourceStrip?: boolean;
   /** Opens disk diagnostics when the user clicks the disk warning strip. */
   onInspectDiskSpace?: () => void;
   daemonHealthStatus?: DaemonStatusReportLevel;
@@ -1281,6 +1296,7 @@ export function WebShellSidebar({
   onOpenWorkspacesOverview,
   onOpenSplitView,
   onAddSessionToSplitView,
+  onForkSessionToManaged,
   splitSessionIds,
   canOpenSplitView,
   onNewSession,
@@ -1289,6 +1305,9 @@ export function WebShellSidebar({
   onOverloadRefused,
   onInspectOverload,
   diskSpace,
+  loadAdmission,
+  hostMemory,
+  showResourceStrip = false,
   onInspectDiskSpace,
   daemonHealthStatus,
   daemonIssueCount,
@@ -3703,7 +3722,14 @@ export function WebShellSidebar({
   const footerCompact =
     !collapsed && sidebarWidth < SIDEBAR_FOOTER_COMPACT_WIDTH;
   const newSessionDisabled = creatingSession || overloadPaused;
-  const diskAlertActive = hasActiveDiskAlert(diskSpace);
+  const sidebarResources = resolveSidebarResourceSummary({
+    overloadPaused,
+    diskSpace,
+    hostMemory,
+    loadAdmission,
+    showResourceStrip,
+    language,
+  });
   const renderHealthStrips = (compactRail = false) => (
     <SidebarHealthStrips
       overloadPaused={overloadPaused}
@@ -3712,10 +3738,13 @@ export function WebShellSidebar({
       onInspectOverload={() =>
         openNavigation(onInspectOverload ?? onOpenDaemonStatus)
       }
+      loadAdmission={loadAdmission}
+      hostMemory={hostMemory}
       diskSpace={diskSpace}
       onInspectDiskSpace={() =>
         openNavigation(onInspectDiskSpace ?? onOpenDaemonStatus)
       }
+      showResourceStrip={showResourceStrip}
       language={language}
       compactRail={compactRail}
       showLabel={!compactRail && (!collapsed || homePreviewOpen)}
@@ -6825,6 +6854,20 @@ export function WebShellSidebar({
           onSelect: () => onAddSessionToSplitView(session.sessionId),
         });
       }
+      const forkAction = buildForkToManagedAction(
+        session,
+        scope,
+        {
+          standalone: Boolean(standalone),
+          isLiveSession,
+          trusted,
+          busy,
+          allowed: sessionActionItems.has('forkToManaged'),
+          label: t('sidebar.forkToManaged'),
+        },
+        onForkSessionToManaged,
+      );
+      if (forkAction) items.push(forkAction);
       if (
         standalone
           ? sessionActionItems.has('rename')
@@ -7015,6 +7058,7 @@ export function WebShellSidebar({
       t,
       canOpenSplitView,
       onAddSessionToSplitView,
+      onForkSessionToManaged,
       canUseWorkspaceQualifiedActions,
       sessions,
       primaryPinnedSessions,
@@ -9124,10 +9168,13 @@ export function WebShellSidebar({
     }
     openNavigation(onOpenSettings);
   };
-  const overloadInRail =
-    overloadPaused && (homeHidden || sectionView) && !homePreviewOpen;
-  const diskInRail =
-    diskAlertActive && (homeHidden || sectionView) && !homePreviewOpen;
+  const railHealthStripContext =
+    (homeHidden || sectionView) && !homePreviewOpen;
+  const overloadInRail = overloadPaused && railHealthStripContext;
+  const diskInRail = sidebarResources.hasRailAlert && railHealthStripContext;
+  const railHealthStripCount = railHealthStripContext
+    ? sidebarResources.railStripCount
+    : 0;
   const themeControl = footerItems.has('theme')
     ? {
         theme,
@@ -9148,6 +9195,7 @@ export function WebShellSidebar({
       active={activePage === 'status'}
       healthStatus={daemonHealthStatus}
       issueCount={daemonIssueCount}
+      resourceSummaryText={sidebarResources.summaryText}
       onClick={() => openNavigation(onOpenDaemonStatus)}
     />
   );
@@ -9168,8 +9216,13 @@ export function WebShellSidebar({
             <UpdateControl
               client={workspace.client}
               collapsed={collapsed && !mobileOpen}
-              currentVersion={qwenCodeVersion}
+              currentVersion={
+                workspace.capabilities?.qwenCodeVersion || qwenCodeVersion
+              }
               onError={onError}
+              onDaemonVersionChanged={() => {
+                void workspace.refreshCapabilities?.().catch(() => {});
+              }}
             />
           )
         )
@@ -10016,6 +10069,7 @@ export function WebShellSidebar({
             healthStrips={renderHealthStrips(true)}
             overloadInRail={overloadInRail}
             diskInRail={diskInRail}
+            healthStripCount={railHealthStripCount}
             hasBaseMoreContent={hasBaseMoreContent}
             moreOpen={moreOpen}
             onMoreOpenChange={setMoreOpen}
@@ -10028,8 +10082,13 @@ export function WebShellSidebar({
                   <UpdateControl
                     client={workspace.client}
                     collapsed={false}
-                    currentVersion={qwenCodeVersion}
+                    currentVersion={
+                      workspace.capabilities?.qwenCodeVersion || qwenCodeVersion
+                    }
                     onError={onError}
+                    onDaemonVersionChanged={() => {
+                      void workspace.refreshCapabilities?.().catch(() => {});
+                    }}
                     portalContainer={updateSlot}
                   />
                 )}
@@ -10144,7 +10203,7 @@ export function WebShellSidebar({
           )}
           {!sectionView &&
             !selectionMode &&
-            (overloadPaused || diskAlertActive) &&
+            sidebarResources.hasStrips &&
             (!homeHidden || homePreviewOpen) &&
             renderHealthStrips()}
           {!sectionView &&
