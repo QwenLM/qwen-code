@@ -20,6 +20,7 @@ import {
   recapSetting,
   mockRecapAwayCycle,
   triggerAutoRecap,
+  makePendingPermissionBlock,
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
@@ -318,6 +319,34 @@ describe('App automatic recap', () => {
       expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
     } finally {
       mockConnection.loadingTranscript = false;
+    }
+    rerender();
+    await flush();
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('disables regeneration while an approval overlay owns the composer', async () => {
+    const { recap, container, rerender } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+      await recap.promise;
+    });
+    const regenerate = () =>
+      getAutoRecap(container)?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Regenerate recap"]',
+      );
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+    const previousBlocks = testState.blocks;
+    testState.blocks = [...previousBlocks, makePendingPermissionBlock()];
+    try {
+      rerender();
+      await flush();
+      expect(getAutoRecap(container)).not.toBeNull();
+      expect(regenerate()?.getAttribute('aria-disabled')).toBe('true');
+      act(() => regenerate()?.click());
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+    } finally {
+      testState.blocks = previousBlocks;
     }
     rerender();
     await flush();

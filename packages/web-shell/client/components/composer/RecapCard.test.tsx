@@ -206,11 +206,11 @@ it('restarts the copy feedback window on repeated copies', async () => {
   }
 });
 
-it('caps the expanded body height with a 2rem floor for small visual viewports', () => {
+it('caps the expanded body height with a two-line floor for small visual viewports', () => {
   act(() =>
     root.render(
       <I18nProvider language="en">
-        <RecapCard recap="Line" onDismiss={vi.fn()} />
+        <RecapCard recap="Line" onDismiss={vi.fn()} onRegenerate={vi.fn()} />
       </I18nProvider>,
     ),
   );
@@ -218,16 +218,25 @@ it('caps the expanded body height with a 2rem floor for small visual viewports',
   const body = toggle.querySelector<HTMLSpanElement>(
     'span[aria-hidden="true"]',
   )!;
+  expect(body.className).toContain('[overflow-wrap:anywhere]');
   expect(body.className).not.toContain('max-h-[');
   expect(body.className).toContain('line-clamp-2');
   act(() => toggle.click());
   expect(body.className).not.toContain('line-clamp-2');
   expect(body.className).toContain(
-    'max-h-[max(2rem,min(25dvh,12rem,calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_14rem)))]',
+    'max-h-[max(2lh,min(25dvh,12rem,calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_14rem)))]',
   );
   expect(body.className).toContain(
     'overflow-y-auto overscroll-contain whitespace-pre-wrap',
   );
+  expect(toggle.className).toContain('pointer-coarse:min-h-[44px]');
+  for (const label of ['Copy', 'Regenerate recap', 'Dismiss recap']) {
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${label}"]`,
+      )?.className,
+    ).toContain('pointer-coarse:min-w-[44px]');
+  }
 });
 
 it('scrolls the expanded body with keyboard keys', () => {
