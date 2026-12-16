@@ -94,6 +94,9 @@ export async function registerTopLevelCommands(
   await register(updateMetadata, () =>
     import('./update.js').then((module) => module.updateCommand),
   );
+  await register(commandMetadata.usage, () =>
+    import('./usage.js').then((module) => module.usageCommand),
+  );
   await register(commandMetadata.sandbox, () =>
     import('./sandbox.js').then((module) => module.sandboxCommand),
   );

@@ -63,6 +63,10 @@ export const commandMetadata = {
     command: 'update',
     describe: 'Check for Qwen Code updates and install if available',
   },
+  usage: {
+    command: 'usage',
+    describe: 'Show weekly Qwen Subscription quota as JSON',
+  },
   sandbox: {
     command: 'sandbox [cmd...]',
     describe:

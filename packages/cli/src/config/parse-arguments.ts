@@ -389,6 +389,7 @@ export async function parseArguments(): Promise<CliArgs> {
       result._[0] === 'agents' ||
       result._[0] === 'board' ||
       result._[0] === 'batch' ||
+      result._[0] === 'usage' ||
       result._[0] === 'update' ||
       result._[0] === 'sandbox')
   ) {
