@@ -78,7 +78,7 @@ vi.mock('./state.js', async (importOriginal) => {
     resolveWatchRoot: mocks.resolveWatchRoot,
   };
 });
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),

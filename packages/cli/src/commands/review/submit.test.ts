@@ -90,7 +90,7 @@ vi.mock('./lib/git.js', async (importOriginal) => {
 
 const writeStdoutSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
 const writeStderrSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: writeStdoutSpy,
   writeStderrLine: writeStderrSpy,
   // The receipt catches use the SAFE writer — their contract is that a

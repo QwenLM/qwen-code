@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { getDaemonDiskCopy } from '../../../components/dialogs/daemon-disk-copy';
 import { resolveMobileMenuAlert } from '../../../components/sidebar/SidebarHealthStrips';
 import type { WebShellLanguage } from '../../../i18n-language';
@@ -51,6 +51,7 @@ export function useAppDaemonHealth({
     paused: overloadPaused,
     pollOverloaded,
     loadAdmission: pollLoadAdmission,
+    hostMemory: pollHostMemory,
     diskSpace: pollDiskSpace,
     refusalMessage: overloadRefusalMessage,
     healthStatus: daemonHealthStatus,
@@ -63,7 +64,20 @@ export function useAppDaemonHealth({
     onRefusalExpired: onOverloadRefusalExpired,
   });
 
+  const activeLoadAdmission = managedMode ? undefined : pollLoadAdmission;
+  const activeHostMemory = managedMode ? undefined : pollHostMemory;
   const activeDiskSpace = managedMode ? undefined : pollDiskSpace;
+  const activeResourceHealth = useMemo(
+    () =>
+      managedMode
+        ? undefined
+        : {
+            loadAdmission: activeLoadAdmission,
+            hostMemory: activeHostMemory,
+            diskSpace: activeDiskSpace,
+          },
+    [managedMode, activeLoadAdmission, activeHostMemory, activeDiskSpace],
+  );
   const overloadDetail =
     pollOverloaded && pollLoadAdmission
       ? t('sidebar.overloadDetail', {
@@ -99,6 +113,7 @@ export function useAppDaemonHealth({
     baseLabel: t('sidebar.toggleMenu'),
     enabled: !managedMode && !mobileDrawerOpen,
     overloadPaused,
+    hostMemory: activeHostMemory,
     diskSpace: activeDiskSpace,
     language: selectedLanguage,
   });
@@ -108,7 +123,10 @@ export function useAppDaemonHealth({
     overloadDetail,
     overloadHintSource,
     overloadLiveAnnouncement,
+    activeLoadAdmission,
+    activeHostMemory,
     activeDiskSpace,
+    activeResourceHealth,
     daemonHealthStatus,
     daemonIssueCount,
     syncDaemonSummary,
