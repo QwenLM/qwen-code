@@ -219,9 +219,14 @@ it('caps the expanded body height with a 2rem floor for small visual viewports',
     'span[aria-hidden="true"]',
   )!;
   expect(body.className).not.toContain('max-h-[');
+  expect(body.className).toContain('line-clamp-2');
   act(() => toggle.click());
+  expect(body.className).not.toContain('line-clamp-2');
   expect(body.className).toContain(
-    'max-h-[min(25dvh,12rem,max(2rem,calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_14rem)))]',
+    'max-h-[max(2rem,min(25dvh,12rem,calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_14rem)))]',
+  );
+  expect(body.className).toContain(
+    'overflow-y-auto overscroll-contain whitespace-pre-wrap',
   );
 });
 
