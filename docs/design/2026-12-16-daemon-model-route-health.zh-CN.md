@@ -90,7 +90,7 @@
 
 ## 4. 约束、风险与缓解
 
-- **Managed-host 零 daemon 运行时约束**：全部 daemon 请求逻辑隔离在 `client/daemon/` 与 `App.tsx`，共享组件 `ChatPane` / `ChatEditor` 仅接收可选 props，通过既有 managed-host 守卫测试验证。
+- **Managed-host 零 daemon 运行时约束**：全部 daemon 请求逻辑隔离在 `client/daemon/` 与 `App.tsx`；原本即耦合 daemon 的 `ChatPane` 调用健康 hook 并向 `ChatEditor` 下传可选 props，`ChatEditor` 仅接收可选 props 且保持零 daemon 运行时导入，通过既有 managed-host 守卫测试验证。
 - **防密钥与敏感文本泄露**：`baseUrl` 哈希进 `routeKey`，对外仅暴露 `URL.host`；错误摘要仅含状态码与闭集 `ModelFailureReason`，不透出原始错误正文。
 - **内存与请求边界**：路由数（256）、每路由样本数（60）、单次推送批量（128）均有明确上限；`healthUrl` 拉取去重、TTL 缓存、3 秒超时并走 `fetchWithPolicy`。
 - **既有回调参数兼容**：为 `BridgeClient` 新增 `onModelRouteHealth` 不改变既有回调（尤其是 `onTokenUsage`）的调用参数形状。

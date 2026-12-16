@@ -90,7 +90,7 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
 
 ## 4. Constraints, risks, and mitigations
 
-- **Managed-host bundle invariance**: All daemon fetching stays under `client/daemon/` and `App.tsx`; `ChatPane` / `ChatEditor` only accept optional props. Verified by existing managed-host daemon-free checks.
+- **Managed-host bundle invariance**: All daemon fetching stays under `client/daemon/` and `App.tsx`; the daemon-aware `ChatPane` calls the health hook and forwards optional props to `ChatEditor`, which accepts only optional props and keeps zero daemon runtime imports. Verified by existing managed-host daemon-free checks.
 - **No secret leakage**: `baseUrl` is hashed into `routeKey` and only `URL.host` is emitted as `endpointHost`. Error summaries carry only status codes and display-safe `ModelFailureReason` codes, never raw error bodies.
 - **Memory & request bounds**: Tracker caps routes (256), per-route samples (60), and batch push payloads (128). `healthUrl` refreshes are deduplicated, TTL-cached, timeout-bounded (3s), and validated by `fetchWithPolicy`.
 - **Callback signature stability**: Adding `onModelRouteHealth` to `BridgeClient` preserves existing positional callback argument shapes (especially `onTokenUsage`) so no existing spy assertions break.

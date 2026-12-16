@@ -282,4 +282,51 @@ describe('LoggingContentGenerator model-route-health emission', () => {
 
     expect(events).toHaveLength(0);
   });
+
+  it('excludes auxiliary timing prompt errors (compress/generation) consistently with successes', async () => {
+    const events: ModelRouteHealthEvent[] = [];
+    unsubs.push(subscribeModelRouteHealth((event) => events.push(event)));
+
+    const err429 = Object.assign(new Error('Too many requests'), {
+      status: 429,
+    });
+    const gen = makeGenerator(
+      {
+        generateContent: vi.fn(async () => {
+          throw err429;
+        }),
+      },
+      {
+        authType: AuthType.USE_OPENAI,
+        model: 'deepseek-v4.1-flash',
+      },
+    );
+
+    await expect(
+      gen.generateContent(
+        { model: 'deepseek-v4.1-flash', contents: [userText('compress')] },
+        `${COMPRESS_PROMPT_PREFIX}turn-1`,
+      ),
+    ).rejects.toThrow('Too many requests');
+    await expect(
+      gen.generateContent(
+        { model: 'deepseek-v4.1-flash', contents: [userText('gen')] },
+        'generation:req-1',
+      ),
+    ).rejects.toThrow('Too many requests');
+    expect(events).toHaveLength(0);
+
+    await expect(
+      gen.generateContent(
+        { model: 'deepseek-v4.1-flash', contents: [userText('normal')] },
+        'prompt-normal',
+      ),
+    ).rejects.toThrow('Too many requests');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: 'error',
+      statusCode: 429,
+      failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+    });
+  });
 });

@@ -411,6 +411,7 @@ export class LoggingContentGenerator implements ContentGenerator {
     if (
       !hasModelRouteHealthListeners() ||
       isInternalPromptId(promptId) ||
+      isAuxiliaryTimingPromptId(promptId) ||
       isAuxiliaryRequestTiming()
     ) {
       return;
