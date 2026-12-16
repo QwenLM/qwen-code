@@ -30,6 +30,7 @@ import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
+import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
@@ -216,20 +217,6 @@ export const ZH: Messages = {
   'remoteAccess.apply': '应用来源',
   'remoteAccess.copied': '已复制。',
   'remoteAccess.copyFailed': '复制失败，请显示并选中内容后手动复制。',
-
-  'oauthSession.title': 'OAuth 登录会话',
-  'oauthSession.description': '通过第三方 OAuth 签发的浏览器登录会话。',
-  'oauthSession.signedInAs': '当前登录身份',
-  'oauthSession.viaBearer':
-    '当前标签页通过 Bearer Token 认证，下方列出活跃的 OAuth 浏览器会话。',
-  'oauthSession.currentDevice': '当前会话',
-  'oauthSession.signOut': '退出登录',
-  'oauthSession.signOutOthers': '退出其他会话',
-  'oauthSession.revoke': '撤销',
-  'oauthSession.noSessions': '当前没有活跃的 OAuth 浏览器会话。',
-  'oauthSession.actionFailed': '无法更新 OAuth 会话。',
-  'oauthSession.provider': '身份提供商',
-  'oauthSession.expiresAt': '过期时间',
 
   'capacityChoice.persistenceUnconfirmed':
     '无法确认最后一轮被中断内容是否已保存。',
@@ -3150,6 +3137,8 @@ export const ZH: Messages = {
   'queue.sendNowTip':
     '立即发送排队的消息。可能打断当前回复或工具调用。可转后台的 shell 命令会继续运行。',
   'queue.sendNowFailed': '立即发送排队消息失败',
+  'queue.dragToReorder': '拖拽调整顺序',
+  'queue.reorderFailed': '调整排队消息顺序失败',
   'queue.footer': '按 ↑ 编辑最后一条排队消息 · Esc 清空队列',
   'queue.imageCount': (v) => `（+${v?.count ?? 0} 张图片）`,
   'queue.fileCount': (v) => `（+${v?.count ?? 0} 个文件）`,
@@ -5632,6 +5621,7 @@ export const ZH: Messages = {
   ...SESSION_STACK_MESSAGES_ZH,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
+  ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,

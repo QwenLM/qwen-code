@@ -8124,6 +8124,32 @@ describe('createDaemonSessionActions', () => {
     expect(addNotice).not.toHaveBeenCalled();
   });
 
+  it('passes the queued message, target and position to the active session', async () => {
+    const reorderMidTurnMessages = vi.fn(async () => ({ reordered: true }));
+    const session = { ...createMockSession('s1'), reorderMidTurnMessages };
+    const { actions } = createActionsHarness({ session });
+
+    await expect(
+      actions.reorderMidTurnMessages('a', 'c', 'after', { sessionId: 's1' }),
+    ).resolves.toEqual({ reordered: true });
+    expect(reorderMidTurnMessages).toHaveBeenCalledWith('a', 'c', 'after');
+  });
+
+  it('ignores a stale reorder after switching sessions or disconnecting', async () => {
+    const session = {
+      ...createMockSession('s2'),
+      reorderMidTurnMessages: vi.fn(),
+    };
+    const { actions, sessionRef } = createActionsHarness({ session });
+    const reorder = () =>
+      actions.reorderMidTurnMessages('c', 'a', 'before', { sessionId: 's1' });
+
+    await expect(reorder()).resolves.toEqual({ reordered: false });
+    expect(session.reorderMidTurnMessages).not.toHaveBeenCalled();
+    sessionRef.current = undefined;
+    await expect(reorder()).resolves.toEqual({ reordered: false });
+  });
+
   it('asks the current session to send its queued mid-turn messages now', async () => {
     const session = {
       ...createMockSession('session-a'),
