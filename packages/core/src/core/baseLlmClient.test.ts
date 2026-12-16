@@ -675,6 +675,15 @@ describe('BaseLlmClient', () => {
       );
     });
 
+    it('forwards the system-only cache marker to the provider request', async () => {
+      await summarize({ promptCacheSystemOnly: true });
+
+      expect(mockGenerateContentStream).toHaveBeenCalledWith(
+        expect.objectContaining({ promptCacheSystemOnly: true }),
+        '',
+      );
+    });
+
     it.each([false, undefined])(
       'does not forward the prompt-cache-sharing marker when disabled (%s)',
       async (promptCacheSharing) => {

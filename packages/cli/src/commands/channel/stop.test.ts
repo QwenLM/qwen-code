@@ -29,7 +29,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/process-liveness.js', () => ({
   isSameProcess: mockIsSameProcess,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
 }));

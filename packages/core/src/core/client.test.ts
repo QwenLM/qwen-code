@@ -7608,6 +7608,24 @@ describe('Gemini Client (client.ts)', () => {
       expect(getCacheSafeParams()?.sessionId).toBe('test-session-id');
     });
 
+    it('keeps the whole curated history in the shared snapshot', async () => {
+      clearCacheSafeParams();
+      client.getChat().setHistory(
+        Array.from({ length: 50 }, (_, index) =>
+          content(index % 2 === 0 ? 'user' : 'model', {
+            text: `entry ${index}`,
+          }),
+        ),
+      );
+      mockTurnRunFn.mockReturnValue(textTurn('response'));
+
+      await run([{ text: 'next turn' }], 'prompt-cache-full-history');
+
+      expect(getCacheSafeParams()?.history[0]).toEqual(
+        content('user', { text: 'entry 0' }),
+      );
+    });
+
     it.each([
       SendMessageType.UserQuery,
       SendMessageType.Cron,

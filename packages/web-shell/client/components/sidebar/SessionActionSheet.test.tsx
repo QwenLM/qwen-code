@@ -57,6 +57,8 @@ function renderSheet(props: {
   onOpenChange?: (open: boolean) => void;
   onRefreshPr?: SessionActionSheetProps['onRefreshPr'];
   prActions?: SessionActionSheetProps['prActions'];
+  watchStatus?: SessionActionSheetProps['watchStatus'];
+  details?: SessionActionSheetProps['details'];
 }) {
   function Wrapper() {
     const [open, setOpen] = useState(props.open ?? true);
@@ -73,8 +75,10 @@ function renderSheet(props: {
             label={(props.session ?? baseSession).displayName!}
             time="2m ago"
             completedUnread={false}
+            watchStatus={props.watchStatus}
             onRefreshPr={props.onRefreshPr}
             prActions={props.prActions}
+            details={props.details}
             showDetails={props.showDetails ?? true}
             actions={props.actions}
             groupPicker={props.groupPicker}
@@ -925,5 +929,33 @@ describe('SessionActionSheet', () => {
         `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
       ),
     ).toBeNull();
+  });
+
+  it('composes watchStatus alongside custom details without dropping either', () => {
+    renderSheet({
+      actions: [],
+      watchStatus: 'Overdue',
+      details: <div data-testid="custom-sheet-detail">Extra detail</div>,
+    });
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-watch-status]')
+        ?.textContent,
+    ).toBe('Overdue');
+    expect(
+      portalRoot.querySelector('[data-testid="custom-sheet-detail"]')
+        ?.textContent,
+    ).toBe('Extra detail');
+
+    renderSheet({
+      actions: [],
+      details: <div data-testid="custom-sheet-detail">Only detail</div>,
+    });
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-watch-status]'),
+    ).toBeNull();
+    expect(
+      portalRoot.querySelector('[data-testid="custom-sheet-detail"]')
+        ?.textContent,
+    ).toBe('Only detail');
   });
 });

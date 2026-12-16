@@ -259,8 +259,10 @@ export function StandaloneApp({
   daemonToken,
   managedAgentProvider: providedManagedAgentProvider,
   enableDeploymentUpgrade,
+  canForkLocalToManaged,
 }: {
   enableDeploymentUpgrade?: boolean;
+  canForkLocalToManaged?: boolean;
   daemonToken?: string;
   managedAgentProvider?: ManagedAgentProvider;
 }) {
@@ -323,7 +325,7 @@ export function StandaloneApp({
     if (meta) {
       meta.setAttribute(
         'content',
-        documentTheme === 'light' ? '#ffffff' : '#0d0d0d',
+        documentTheme === 'light' ? '#f8f9fb' : '#0d0d0d',
       );
     }
   }, [documentTheme]);
@@ -428,6 +430,7 @@ export function StandaloneApp({
                     onBrandResolved: handleBrandResolved,
                     managedAgentProvider,
                     enableDeploymentUpgrade,
+                    canForkLocalToManaged,
                     sidebar: {
                       enabled: true,
                       showLive: true,
@@ -566,6 +569,7 @@ async function main() {
               {(managedAgentProvider, enableDeploymentUpgrade) => (
                 <StandaloneApp
                   enableDeploymentUpgrade={enableDeploymentUpgrade}
+                  canForkLocalToManaged
                   daemonToken={token}
                   managedAgentProvider={managedAgentProvider}
                 />
