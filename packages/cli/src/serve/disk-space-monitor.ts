@@ -159,15 +159,16 @@ export function summarizeDiskHeadroom(
       }
     }
   }
+  const roundRatio = (value: number): number => Number(value.toFixed(4));
   return {
     minFreeBytes: worstBytesMount.freeBytes,
     minFreeTotalBytes: worstBytesMount.totalBytes,
-    minFreeRatio: worstBytesMount.freeRatio,
+    minFreeRatio: roundRatio(worstBytesMount.freeRatio),
     ...(worstInodeMount &&
     worstInodeMount.freeInodeRatio !== null &&
     worstInodeMount.freeInodes !== null
       ? {
-          minFreeInodeRatio: worstInodeMount.freeInodeRatio,
+          minFreeInodeRatio: roundRatio(worstInodeMount.freeInodeRatio),
           minFreeInodes: worstInodeMount.freeInodes,
         }
       : {}),
