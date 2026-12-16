@@ -2,7 +2,7 @@
 
 [English](web-shell-session-pr-status.md) | [简体中文](web-shell-session-pr-status.zh-CN.md)
 
-状态：2026-12-10 已在 [PR #19800](https://github.com/QwenLM/qwen-code/pull/19800) 上完成修订实现并在本地验证。聚焦单测、既有 App 测试、桌面 Chromium、移动 Chromium、移动 WebKit（Debian 12 容器）及仓库 build/typecheck/bundle 均已通过。剩余平台验证边界（Linux WebKit 不等于真实 iOS，未测 macOS/Windows）记录在 `.qwen/e2e-tests/web-shell-session-pr-status.md`。
+状态：已于 2026-12-12 通过 [PR #19800](https://github.com/QwenLM/qwen-code/pull/19800)（`4db8fe06ff3`）实现并合入 `main`；合并前评审跟进项（低于上限的溢出淘汰、standalone 状态拉取去重、core 权威阶梯漂移测试及回归见证）在 [PR #20103](https://github.com/QwenLM/qwen-code/pull/20103) 中实现。剩余平台验证边界（Linux WebKit 不等于真实 iOS，未测 macOS/Windows）记录在 `.qwen/e2e-tests/web-shell-session-pr-status.md`。
 
 ## 问题与现状
 
@@ -67,7 +67,7 @@
 
 1. **首帧同步预读（workspace 会话）**：切换逻辑会话时，在与标题预读相同的 layout pass 里从目录缓存预填 `currentSessionSummary`，让移动端按钮和刚折叠的桌面侧栏零延迟呈现 PR 状态。
 2. **后台目录实时同步（workspace 会话）**：订阅工作区目录页提交，用户停留在会话内时，后台 PR watch 刷新结果会自动反映到顶部入口。目录合并在 `next.prs` 缺省（sidecar 不可读/绑定未知）时保留 `prev.prs`，在显式 `prs: []` 时权威解绑清空，同时保留 `worktree`、`branch` 和 `displayName` 回退值。standalone 会话没有工作区目录，直接通过 `getStandaloneSession(sid)` 拉取与刷新。
-3. **打开详情轻量单会话刷新（无倒退）**：打开详情时仅在共享的请求代际、逻辑会话键和 owner 守卫下调用 `sessionStatus(sid)`（standalone 会话调用 `getStandaloneSession(sid)` 并权威替换非 `undefined` 的 `prs`），绝不再触发 200 条 legacy 目录重扫。workspace 状态合并按 `(number, canonicalUrl)` 复合键匹配——来自不同仓库的同号绑定互不冲突、不重复也不丢失——同时在两侧该编号都只有单条记录时保留同号跨仓库 rebind 规则。未见过的 `/status` 绑定完全按 daemon 自身 `mergeSummaryPrs` 的口径、以权威列表长度门控——未达 10 条上限时确为新绑定并追加，达到上限时不再重新采纳，因为服务端按来源权威淘汰（`capSessionPrListByAuthority`），按位置或时间戳都无法选出同一个淘汰对象；绑定路由会失效目录缓存，由权威页送达新编号。状态合并采信 `/status` 清空的 `worktree`/`branch`、将 `observedAt` 与 `commentsObservedAt` 分开合并，并把 `latestComment`、`unresolvedReviewThreads`、`unresolvedReviewThreadsTruncated` 与较新的 `commentsObservedAt` 一起移植（daemon 仅在同时取得有效线程数观测时才推进该时间戳）、`merged` 在双向均不可逆（`open` 与 `closed` 都不能覆盖 `merged`，而 `merged` 响应始终胜出）、当 `prev` 携带有效 `observedAt` 且 `/status` 严格更旧或不含观测戳时保留 `prev.state`（防止绑定态冻结的 `closed` 活条目覆盖更新的目录 `open`），且仅当双侧均有有效 `observedAt` 且新值严格更新时才允许重新打开 `closed`。刷新失败保留最后一份有效快照，先前会话的迟到响应会被丢弃。
+3. **打开详情轻量单会话刷新（无倒退）**：打开详情时仅在共享的请求代际、逻辑会话键和 owner 守卫下调用 `sessionStatus(sid)`（standalone 会话调用 `getStandaloneSession(sid)` 并权威替换非 `undefined` 的 `prs`），绝不再触发 200 条 legacy 目录重扫。workspace 状态合并按 `(number, canonicalUrl)` 复合键匹配——来自不同仓库的同号绑定互不冲突、不重复也不丢失——同时在两侧该编号都只有单条记录时保留同号跨仓库 rebind 规则。未见过的 `/status` 绑定完全按 daemon 自身 `mergeSummaryPrs` 的口径、以权威列表长度门控——达到 10 条上限时不再重新采纳，因为服务端按来源权威淘汰（`capSessionPrListByAuthority`），上限处未见过的 `/status` 条目与已被服务端淘汰的条目在线上不可区分；绑定路由会失效目录缓存，由权威页送达新编号。低于上限时未见过条目确为新绑定并追加；当并集超过 10 条时，溢出淘汰先淘汰 `/status` 已不再携带的条目，再按来源权威从低到高（`review` < 缺省 < `create` < `worktree`，与 `capSessionPrListByAuthority` 一致），最后按最旧位置淘汰——绝不按位置截掉仍被保留或会话自建的绑定。状态合并采信 `/status` 清空的 `worktree`/`branch`、将 `observedAt` 与 `commentsObservedAt` 分开合并，并把 `latestComment`、`unresolvedReviewThreads`、`unresolvedReviewThreadsTruncated` 与较新的 `commentsObservedAt` 一起移植（daemon 仅在同时取得有效线程数观测时才推进该时间戳）、`merged` 在双向均不可逆（`open` 与 `closed` 都不能覆盖 `merged`，而 `merged` 响应始终胜出）、当 `prev` 携带有效 `observedAt` 且 `/status` 严格更旧或不含观测戳时保留 `prev.state`（防止绑定态冻结的 `closed` 活条目覆盖更新的目录 `open`），且仅当双侧均有有效 `observedAt` 且新值严格更新时才允许重新打开 `closed`。刷新失败保留最后一份有效快照，先前会话的迟到响应会被丢弃。
 
 ## 涉及文件
 
@@ -86,7 +86,7 @@
 - 在 `320 px` 与 `390 px` 下，单行顶栏（汉堡菜单、workspace 图标、可读标题、紧凑 PR 动作按钮及兄弟按钮）必须保持单行垂直居中对齐（`<= 56 px`，与无 PR 会话高度一致）且无横向溢出。
 - 桌面左侧 Home 侧栏展开时，顶栏不得重复渲染 PR 胶囊；折叠侧栏后应立即出现，重新展开后立即消失并关闭已打开的 Popover。
 - 打开详情不得触发额外的 200 条 legacy 目录扫描。
-- daemon 在绑定列表为空时会省略 `prs` 字段，因此「空 sidecar」与「sidecar 不可读」在线上无法区分。当 live bridge entry 仍冻结在绑定时刻时，其 `/status` 响应会在 sidecar 被清空后继续提供这些绑定；待 live entry 自身观测到解绑后顶栏才会清空。
+- 会话目录列表行对合法的空 sidecar 下发 `prs: []`（权威清空，与上文第 2 条一致），仅在 sidecar 缺失或不可读时省略 `prs`（目录行不发出 `prsUnreadable`，该标记仅由单会话 `GET /session/:id/status` 在 sidecar 损坏且无 live 绑定时设置），因此在目录页上无法区分的只有「sidecar 缺失」与「sidecar 不可读」。当 live bridge entry 仍冻结在绑定时刻时，其 `/status` 响应（及合并了 live 条目的目录行）会在 sidecar 被清空后继续提供这些绑定；待 live entry 自身观测到解绑后顶栏才会清空。
 - 多 PR 触发器只反映**主绑定**，其选取与其它所有摘要界面共用 `orderSessionPrsForDisplay` 规则（活跃绑定优先于终态绑定，组内最新在前），因此最新绑定已合并时不会遮住仍需处理的旧 PR。详情列出全部绑定，不得把主绑定的状态暗示为聚合状态。
 - 过期、部分、待完成（pending CI）或合并阻塞 activity 继续保持保守语义，绝不误报绿色可合并结论或圆点。
 - 桌面 Chromium 的窄视口测试不是 iOS 触摸证据；验收必须运行 `mobile-webkit` 并目检 WebKit 截图。

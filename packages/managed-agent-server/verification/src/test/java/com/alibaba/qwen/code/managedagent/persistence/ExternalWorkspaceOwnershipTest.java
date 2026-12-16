@@ -51,14 +51,15 @@ class ExternalWorkspaceOwnershipTest {
     private ContextBinding context;
 
     DataSource source() {
-        return new DriverManagerDataSource("jdbc:h2:mem:external-owner-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:external-owner-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         var source = source();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
         registrations = new ExternalStorageRegistrationStore(jdbc, manager);

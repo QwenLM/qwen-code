@@ -211,7 +211,7 @@ describe('restorePasteDraft', () => {
       base,
       new Map([[base, 'restored body']]),
       new Map([[base, 'current body']]),
-      `${base} #2`,
+      new Set([`${base} #2`]),
     );
     expect(restored.text).toBe(`${base} #3`);
     expect(restored.pasteExpansions).toEqual(
@@ -228,7 +228,7 @@ describe('restorePasteDraft', () => {
       base,
       new Map([[base, 'restored body']]),
       new Map(),
-      base,
+      new Set([base]),
     );
     expect(restored.text).toBe(`${base} #2`);
     expect(restored.pasteExpansions).toEqual(

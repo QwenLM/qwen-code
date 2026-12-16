@@ -8,9 +8,11 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { access, lstat, readFile, realpath, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getCliVersion } from '../utils/version.js';
 import { installManagedLocalRuntime } from './managed-local-download.js';
 
@@ -22,12 +24,52 @@ export interface ManagedLocalRuntime {
 
 const execFileAsync = promisify(execFile);
 
+const JAVA_REQUIREMENT = 'Managed local serve requires local Java 21.';
+const JAVA_SETUP_GUIDANCE =
+  'Set JAVA_HOME=/path/to/jdk-21, configure "managed.javaHome" in ~/.qwen/settings.json, or put Java 21 first on PATH.';
+
+function expandHomePrefix(rawPath: string): string {
+  if (rawPath === '~') return os.homedir();
+  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
+    return path.join(os.homedir(), rawPath.slice(2));
+  }
+  return rawPath;
+}
+
+function readConfiguredManagedJavaHome(): string | undefined {
+  const { merged } = loadSettings(process.cwd(), {
+    consumeCorruptionEnvVars: false,
+    skipLoadEnvironment: true,
+    skipWorkspaceSettings: true,
+    workspaceTrusted: false,
+  });
+  const raw: unknown = merged.managed?.javaHome;
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    throw new Error(
+      `${JAVA_REQUIREMENT} Setting "managed.javaHome" must be a string path. ${JAVA_SETUP_GUIDANCE}`,
+    );
+  }
+  const trimmed = raw.trim();
+  return trimmed ? expandHomePrefix(trimmed) : undefined;
+}
+
 async function resolveSystemJava(): Promise<string> {
-  const javaHome = process.env['JAVA_HOME'];
-  const candidates = javaHome
-    ? [path.resolve(javaHome, 'bin', 'java')]
+  const envJavaHome = process.env['JAVA_HOME'];
+  const configuredJavaHome = envJavaHome
+    ? undefined
+    : readConfiguredManagedJavaHome();
+  const explicitJavaHome = envJavaHome || configuredJavaHome;
+  const source = envJavaHome
+    ? 'JAVA_HOME'
+    : configuredJavaHome
+      ? 'managed.javaHome'
+      : 'PATH';
+  const candidates = explicitJavaHome
+    ? [path.resolve(explicitJavaHome, 'bin', 'java')]
     : (process.env['PATH'] ?? '')
         .split(path.delimiter)
+        .filter(Boolean)
         .map((directory) => path.resolve(directory, 'java'));
   let java: string | undefined;
   for (const candidate of candidates) {
@@ -40,28 +82,43 @@ async function resolveSystemJava(): Promise<string> {
       continue;
     }
   }
-  const requirement =
-    'Managed local serve requires local Java 21. Set JAVA_HOME to a Java 21 home or put Java 21 on PATH.';
   if (!java) {
+    const location =
+      source === 'JAVA_HOME'
+        ? `in JAVA_HOME/bin (${envJavaHome})`
+        : source === 'managed.javaHome'
+          ? `in managed.javaHome/bin (${configuredJavaHome})`
+          : 'on PATH';
     throw new Error(
-      `${requirement} No executable java found ${javaHome ? 'in JAVA_HOME/bin' : 'on PATH'}.`,
+      `${JAVA_REQUIREMENT} No executable java found ${location}. ${JAVA_SETUP_GUIDANCE}`,
     );
   }
+  let output: string;
   try {
     const { stdout, stderr } = await execFileAsync(
       java,
       ['-XshowSettings:properties', '-version'],
       { timeout: 10_000, maxBuffer: 64 * 1024 },
     );
-    if (
-      !/^\s*java\.specification\.version\s*=\s*21\s*$/mu.test(
-        `${stdout}\n${stderr}`,
-      )
-    ) {
-      throw new Error('Wrong Java version');
-    }
+    output = `${stdout}\n${stderr}`;
   } catch {
-    throw new Error(`${requirement} Could not verify Java 21 at ${java}.`);
+    throw new Error(
+      `${JAVA_REQUIREMENT} Could not verify Java 21 at ${java} (from ${source}). ${JAVA_SETUP_GUIDANCE}`,
+    );
+  }
+  const match = /^\s*java\.specification\.version\s*=\s*(\S+)\s*$/mu.exec(
+    output,
+  );
+  if (!match) {
+    throw new Error(
+      `${JAVA_REQUIREMENT} Could not verify Java 21 at ${java} (from ${source}). ${JAVA_SETUP_GUIDANCE}`,
+    );
+  }
+  const detectedVersion = match[1];
+  if (detectedVersion !== '21') {
+    throw new Error(
+      `${JAVA_REQUIREMENT} Found Java ${detectedVersion} at ${java} (from ${source}), but Java 21 is required. ${JAVA_SETUP_GUIDANCE}`,
+    );
   }
   return java;
 }
@@ -121,7 +178,7 @@ export async function resolveManagedLocalRuntime(
   } catch {
     throw new Error(
       `Managed runtime is missing or invalid at ${directory}. Install the managed-runtime archive for CLI ${version}, ${target} into ${Storage.getGlobalQwenDir()}, ` +
-        'use the complete Managed local distribution, or set QWEN_MANAGED_LOCAL_RUNTIME_DIR to its payload directory.',
+        'use the complete Managed local distribution, set QWEN_MANAGED_LOCAL_RUNTIME_DIR to its payload directory, or run `npm run dev:managed-local` from a source checkout.',
     );
   }
   if (

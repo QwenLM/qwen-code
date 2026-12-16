@@ -39,7 +39,9 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
-  projectMemoryIndexWriteError,
+  isManagedMemoryTopicPath,
+  managedMemoryIndexWriteError,
+  managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
@@ -85,7 +87,6 @@ import type {
   ModifiableDeclarativeTool,
   ModifyContext,
 } from './modifiable-tool.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { safeLiteralReplace } from '../utils/textUtils.js';
 import {
   countOccurrences,
@@ -582,6 +583,25 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       }
     }
 
+    if (!error) {
+      const topicMemoryError = managedMemoryTopicWriteError(
+        params.file_path,
+        newContent,
+        this.config.getProjectRoot(),
+        {
+          owner,
+          followAliases: !this.config.getFileSystemService().textFileIo,
+        },
+      );
+      if (topicMemoryError) {
+        error = {
+          display: topicMemoryError,
+          raw: topicMemoryError,
+          type: ToolErrorType.INVALID_TOOL_PARAMS,
+        };
+      }
+    }
+
     return {
       currentContent,
       newContent,
@@ -591,7 +611,18 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       occurrences,
       error,
       isNewFile,
-      bom: useBOM,
+      bom:
+        useBOM &&
+        isManagedMemoryTopicPath(
+          params.file_path,
+          this.config.getProjectRoot(),
+          {
+            owner,
+            followAliases: !this.config.getFileSystemService().textFileIo,
+          },
+        )
+          ? false
+          : useBOM,
       encoding: detectedEncoding,
       lineEnding: detectedLineEnding,
       recoveredFromStale,
@@ -912,6 +943,19 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
           // No explicit setting: auto-detect (e.g. .ps1 on non-UTF-8 Windows)
           useBOM = needsUtf8Bom(this.params.file_path);
         }
+        if (
+          useBOM &&
+          isManagedMemoryTopicPath(
+            this.params.file_path,
+            this.config.getProjectRoot(),
+            {
+              owner: editData.owner,
+              followAliases: !this.config.getFileSystemService().textFileIo,
+            },
+          )
+        ) {
+          useBOM = false;
+        }
         await write({
           path: this.params.file_path,
           content: editData.newContent,
@@ -935,11 +979,13 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
 
       // Track AI contribution for commit attribution
       if (!mutation && !this.params.modified_by_user) {
-        CommitAttributionService.getInstance().recordEdit(
-          this.params.file_path,
-          editData.currentContent,
-          editData.newContent,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(
+            this.params.file_path,
+            editData.currentContent,
+            editData.newContent,
+          );
       }
 
       // A recovered write preserves unread external bytes. Carry that state
@@ -1196,13 +1242,13 @@ The user may modify \`new_string\`. The response reports any such change.`,
     if (!path.isAbsolute(params.file_path)) {
       return `File path must be absolute: ${params.file_path}`;
     }
-    const indexError = projectMemoryIndexWriteError(
-      getAutoMemoryRoot(
-        this.config.getProjectRoot(),
-        this.config.getProjectMemoryOwner?.(),
-      ),
+    const indexError = managedMemoryIndexWriteError(
       params.file_path,
-      !this.config.getFileSystemService().textFileIo,
+      this.config.getProjectRoot(),
+      {
+        owner: this.config.getProjectMemoryOwner?.(),
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      },
     );
     if (indexError) return indexError;
 

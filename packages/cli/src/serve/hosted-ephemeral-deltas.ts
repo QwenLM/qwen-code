@@ -7,10 +7,13 @@
 export const EPHEMERAL_DELTA_BUFFER_MAX_BYTES = 65_536;
 export const EPHEMERAL_DELTA_BACKPRESSURE_TIMEOUT_MS = 30_000;
 
+export type HostedDeltaKind = 'text' | 'thought';
+
 export interface HostedEphemeralDelta {
   readonly anchorSequence: number;
   readonly deltaSeq: number;
   readonly messageId: string;
+  readonly kind: HostedDeltaKind;
   readonly text: string;
   readonly byteLength: number;
 }
@@ -41,6 +44,7 @@ export class HostedPromptDeltaBuffer {
     anchorSequence: number | (() => number),
     messageId: string,
     text: string,
+    kind: HostedDeltaKind = 'text',
   ): Promise<number> {
     const byteLength = Buffer.byteLength(text, 'utf8');
     const deadline =
@@ -82,11 +86,12 @@ export class HostedPromptDeltaBuffer {
       typeof anchorSequence === 'function' ? anchorSequence() : anchorSequence;
     const resolvedAnchor = Math.max(rawAnchor, this.ackedJournalCursor);
     const deltaSeq = ++this.nextDeltaSeq;
-    this.streamedMessages.add(messageId);
+    if (kind === 'text') this.streamedMessages.add(messageId);
     this.items.push({
       anchorSequence: resolvedAnchor,
       deltaSeq,
       messageId,
+      kind,
       text,
       byteLength,
     });

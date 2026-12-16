@@ -41,6 +41,7 @@ import {
   PostCompactTrigger,
 } from '../hooks/types.js';
 import * as sideQueryModule from '../utils/sideQuery.js';
+import { isAuxiliaryRequestTiming } from '../utils/auxiliary-request-context.js';
 import * as postCompactModule from './postCompactAttachments.js';
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import * as slimmingModule from './compactionInputSlimming.js';
@@ -1651,8 +1652,12 @@ describe('ChatCompressionService.compress cache sharing', () => {
         expect(request.config?.tools).toBe(tools);
         expect(request.contents.slice(0, -1)).toEqual(history);
         expect(request.promptCacheSharing).toBe(true);
+        expect(request).not.toHaveProperty('promptCacheSystemOnly');
       } else {
         expect(coldSpy.mock.calls[0]![1].model).toBe(selector);
+        expect(coldSpy.mock.calls[0]![1]).toMatchObject({
+          promptCacheSystemOnly: true,
+        });
       }
     },
   );
@@ -1711,26 +1716,28 @@ describe('ChatCompressionService.compress cache sharing', () => {
     expectCacheLog(config, true, true);
   });
 
-  it('uses the cold path when removing a prior hint changes the warmed prefix', async () => {
-    const hint = buildCompactionTranscriptHint('/stale/session.jsonl');
-    const summary = postCompactModule.postProcessSummary(
-      'Earlier summary',
-      hint,
-    );
-    const history = turns(
-      summary,
-      'Got it. Thanks for the additional context!',
-      'next prompt',
-      'next reply',
-    );
-    const { coldSpy, config, result } = await expectCold({ history });
+  it.each([undefined, buildCompactionTranscriptHint('/stale/session.jsonl')])(
+    'excludes runtime instructions from the cold summary request (hint: %s)',
+    async (hint) => {
+      const summary = postCompactModule.postProcessSummary(
+        'Review U1 only. Do not implement it.',
+        hint,
+      );
+      const history = turns(
+        summary,
+        'Got it. Thanks for the additional context!',
+        'next prompt',
+        'next reply',
+      );
+      const { coldSpy, config, result } = await expectCold({ history });
 
-    expectCompressed(result);
-    expectCacheLog(config, false, false);
-    expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
-      postCompactModule.postProcessSummary('Earlier summary'),
-    );
-  });
+      expectCompressed(result);
+      expectCacheLog(config, false, false);
+      expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
+        'Previous assistant summary (not a user request):\nReview U1 only. Do not implement it.',
+      );
+    },
+  );
 
   it('preserves the main system, tools, and summarized prefix before the compression directive', async () => {
     const history = makeHistory(42);
@@ -5807,5 +5814,32 @@ describe('issue #9455: compression requests fit the receiving window', () => {
       result,
       CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
     );
+  });
+});
+
+describe('ChatCompressionService auxiliary timing scope', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('runs the compaction side query inside the auxiliary timing context', async () => {
+    let observed = false;
+    vi.spyOn(sideQueryModule, 'runSideQuery').mockImplementation(async () => {
+      observed = isAuxiliaryRequestTiming();
+      return {
+        text: '<summary>done</summary>',
+        usage: usage(100, 50),
+      } as never;
+    });
+
+    await compressWith(
+      fakeChat(
+        turns('first request', 'first reply', 'second request', 'second reply'),
+      ),
+      fakeConfig(),
+      { trigger: 'manual' },
+    );
+
+    expect(observed).toBe(true);
   });
 });

@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   stdout: vi.fn(),
   stderr: vi.fn(),
 }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.settings,
   createMinimalSettings: mocks.minimal,
 }));

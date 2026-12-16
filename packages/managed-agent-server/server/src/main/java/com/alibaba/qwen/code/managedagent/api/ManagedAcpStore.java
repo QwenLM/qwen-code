@@ -6,10 +6,14 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +24,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -41,6 +47,11 @@ public final class ManagedAcpStore {
     static final int MAX_PENDING_APPROVALS = 32;
     static final int MAX_ANSWERED_ACTION_HISTORY = 128;
     static final int MAX_CONTROL_REQUESTS = 256;
+    static final int MAX_CONCURRENT_ASYNC_CONTROL = 8;
+    static final Set<String> ASYNC_CONTROL_METHODS = Set.of(
+            "_qwen/session/btw",
+            "_qwen/session/recap",
+            "_qwen/session/shell");
     private static final int CONTROL_RETAIN_DELIVERED = 64;
     private static final int MAX_RETAINED_BINDINGS = MAX_SESSIONS * 4;
     private static final int SWEEP_BATCH_SIZE = 64;
@@ -57,12 +68,20 @@ public final class ManagedAcpStore {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
+    private final TransactionTemplate transaction;
     private final SecureRandom random = new SecureRandom();
 
+    @Autowired
     public ManagedAcpStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper mapper) {
+            @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
+            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc;
         this.mapper = mapper;
+        this.transaction = new TransactionTemplate(transactionManager);
+    }
+
+    ManagedAcpStore(JdbcTemplate jdbc, ObjectMapper mapper) {
+        this(jdbc, mapper, new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
     }
 
     static String hash(String connectionId) {
@@ -87,7 +106,7 @@ public final class ManagedAcpStore {
     }
 
     record Connection(String hash, TenantContext tenant, boolean notices, long controlStreamGen,
-            long controlLastEmittedId) {
+            long controlLastEmittedId, long controlEventSeq) {
     }
 
     record ControlAttachment(Connection connection, long generation) {
@@ -112,7 +131,8 @@ public final class ManagedAcpStore {
 
     record ControlRequest(long id, String rpcIdJson, String streamScope, String method,
             String sessionId, String workspaceId, String cwdRelative, String state, String resultJson,
-            String errorCode, Integer errorStatus, String errorMessage, Long emittedEventId, long gmtModified) {
+            String errorCode, Integer errorStatus, String errorMessage, Long emittedEventId,
+            String externalRef, Long deadlineAt, long gmtModified) {
     }
 
     record ControlReservation(long id, String requestKey) {
@@ -133,8 +153,9 @@ public final class ManagedAcpStore {
         String connectionId = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         String connectionHash = hash(connectionId);
         jdbc.update("INSERT INTO ma_acp_connection (connection_hash, tenant_id, actor_id, is_notices_enabled,"
-                        + " control_stream_gen, control_last_emitted_id, expires_at, gmt_create, gmt_modified)"
-                        + " VALUES (?, ?, ?, ?, 0, 0, " + NOW + " + ?, " + NOW + ", " + NOW + ")",
+                        + " control_stream_gen, control_last_emitted_id, control_event_seq, expires_at,"
+                        + " gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, 0, 0, 0, " + NOW + " + ?, " + NOW + ", " + NOW + ")",
                 connectionHash, tenant.tenantId(), tenant.actorId(), notices ? 1 : 0, UNCLAIMED_TTL.toMillis());
         return connectionId;
     }
@@ -146,12 +167,12 @@ public final class ManagedAcpStore {
         }
         String connectionHash = hash(connectionId);
         List<Connection> rows = jdbc.query("SELECT connection_hash, tenant_id, actor_id, is_notices_enabled,"
-                        + " control_stream_gen, control_last_emitted_id"
+                        + " control_stream_gen, control_last_emitted_id, control_event_seq"
                         + " FROM ma_acp_connection WHERE connection_hash = ? AND closed_at IS NULL"
                         + " AND expires_at > " + NOW,
                 (row, index) -> new Connection(row.getString(1),
                         new TenantContext(row.getString(2), row.getString(3)),
-                        row.getInt(4) == 1, row.getLong(5), row.getLong(6)),
+                        row.getInt(4) == 1, row.getLong(5), row.getLong(6), row.getLong(7)),
                 connectionHash);
         if (rows.isEmpty() || !tenant.equals(rows.getFirst().tenant())) {
             throw missingConnection();
@@ -471,22 +492,30 @@ public final class ManagedAcpStore {
 
     ControlReservation reserveControlPending(String connectionHash, String rpcIdJson, String method, String sessionId,
             String workspaceId, String cwdRelative) {
-        return reservePending(connectionHash, rpcIdJson, SCOPE_CONTROL, method, sessionId, workspaceId, cwdRelative);
+        return reservePending(connectionHash, rpcIdJson, SCOPE_CONTROL, method, sessionId,
+                workspaceId, cwdRelative, null);
+    }
+
+    ControlReservation reserveAsyncControlPending(String connectionHash, String rpcIdJson, String method,
+            String sessionId, Long deadlineAt) {
+        return reservePending(connectionHash, rpcIdJson, SCOPE_CONTROL, method, sessionId, null, null, deadlineAt);
     }
 
     ControlReservation reserveSessionPending(String connectionHash, String rpcIdJson, String method, String sessionId) {
-        return reservePending(connectionHash, rpcIdJson, SCOPE_SESSION, method, sessionId, null, null);
+        return reservePending(connectionHash, rpcIdJson, SCOPE_SESSION, method, sessionId, null, null, null);
     }
 
     private ControlReservation reservePending(String connectionHash, String rpcIdJson, String streamScope,
-            String method, String sessionId, String workspaceId, String cwdRelative) {
+            String method, String sessionId, String workspaceId, String cwdRelative, Long deadlineAt) {
         requireControlCapacity(connectionHash, rpcIdJson, streamScope, method, sessionId);
         String requestKey = controlRequestKey(connectionHash, rpcIdJson);
         try {
             jdbc.update("INSERT INTO ma_acp_control_request (connection_hash, request_key, rpc_id_json, stream_scope,"
-                            + " method, session_id, workspace_id, cwd_relative, state, gmt_create, gmt_modified)"
-                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', " + NOW + ", " + NOW + ")",
-                    connectionHash, requestKey, rpcIdJson, streamScope, method, sessionId, workspaceId, cwdRelative);
+                            + " method, session_id, workspace_id, cwd_relative, state, deadline_at,"
+                            + " gmt_create, gmt_modified)"
+                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, " + NOW + ", " + NOW + ")",
+                    connectionHash, requestKey, rpcIdJson, streamScope, method, sessionId,
+                    workspaceId, cwdRelative, deadlineAt);
         } catch (DuplicateKeyException duplicate) {
             throw new ManagedAgentException(409, "acp_request_pending",
                     "The ACP request is already pending or at capacity.");
@@ -500,6 +529,13 @@ public final class ManagedAcpStore {
             throw missingConnection();
         }
         return new ControlReservation(id == null ? 0L : id, requestKey);
+    }
+
+    boolean attachAsyncControlRef(long id, String externalRef, Long deadlineAt) {
+        return jdbc.update("UPDATE ma_acp_control_request SET external_ref = ?, deadline_at = ?,"
+                        + " gmt_modified = " + NOW
+                        + " WHERE id = ? AND state = 'PENDING'",
+                externalRef, deadlineAt, id) == 1;
     }
 
     boolean touchControlRequest(long id) {
@@ -521,6 +557,46 @@ public final class ManagedAcpStore {
                 code, status, truncate(message, 512), id) == 1;
     }
 
+    Long assignControlRequestEventId(String connectionHash, long generation, long id) {
+        return transaction.execute(status -> {
+            List<long[]> connRows = jdbc.query(
+                    "SELECT control_stream_gen, control_event_seq, control_last_emitted_id FROM ma_acp_connection"
+                            + " WHERE connection_hash = ? AND closed_at IS NULL AND expires_at > " + NOW
+                            + " FOR UPDATE",
+                    (row, index) -> new long[] {row.getLong(1), row.getLong(2), row.getLong(3)},
+                    connectionHash);
+            if (connRows.isEmpty() || connRows.getFirst()[0] != generation) {
+                return null;
+            }
+            List<Long> existingRows = jdbc.query(
+                    "SELECT emitted_event_id FROM ma_acp_control_request"
+                            + " WHERE id = ? AND connection_hash = ? AND stream_scope = 'CONTROL'",
+                    (row, index) -> nullableLong(row.getObject(1)),
+                    id, connectionHash);
+            if (existingRows.isEmpty()) {
+                return null;
+            }
+            if (existingRows.getFirst() != null) {
+                return existingRows.getFirst();
+            }
+            long nextSeq = Math.max(connRows.getFirst()[1], connRows.getFirst()[2] / CONTROL_STRIDE) + 1L;
+            long replyId = nextSeq * CONTROL_STRIDE + CONTROL_REPLY_SLOT;
+            jdbc.update("UPDATE ma_acp_connection SET control_event_seq = ?, gmt_modified = " + NOW
+                            + " WHERE connection_hash = ? AND control_stream_gen = ?",
+                    nextSeq, connectionHash, generation);
+            int updated = jdbc.update("UPDATE ma_acp_control_request SET emitted_event_id = ?,"
+                            + " gmt_modified = " + NOW
+                            + " WHERE id = ? AND connection_hash = ? AND stream_scope = 'CONTROL'"
+                            + " AND emitted_event_id IS NULL",
+                    replyId, id, connectionHash);
+            if (updated != 1) {
+                status.setRollbackOnly();
+                return null;
+            }
+            return replyId;
+        });
+    }
+
     boolean assignSessionRequestEventId(String connectionHash, String sessionId, long generation,
             long id, long eventId) {
         try {
@@ -539,17 +615,30 @@ public final class ManagedAcpStore {
     List<ControlRequest> listControlRequestsFrom(String connectionHash, long minRowId) {
         return jdbc.query("SELECT id, rpc_id_json, stream_scope, method, session_id,"
                         + " workspace_id, cwd_relative, state, result_json, error_code, error_status,"
-                        + " error_message, emitted_event_id, gmt_modified"
+                        + " error_message, emitted_event_id, external_ref, deadline_at, gmt_modified"
                         + " FROM ma_acp_control_request"
                         + " WHERE connection_hash = ? AND stream_scope = 'CONTROL' AND id >= ? ORDER BY id ASC",
                 (row, index) -> mapControlRequest(row),
                 connectionHash, minRowId);
     }
 
+    List<ControlRequest> listControlRequestsForStream(String connectionHash, long cursorId) {
+        return jdbc.query("SELECT id, rpc_id_json, stream_scope, method, session_id,"
+                        + " workspace_id, cwd_relative, state, result_json, error_code, error_status,"
+                        + " error_message, emitted_event_id, external_ref, deadline_at, gmt_modified"
+                        + " FROM ma_acp_control_request"
+                        + " WHERE connection_hash = ? AND stream_scope = 'CONTROL'"
+                        + " AND (emitted_event_id IS NULL OR emitted_event_id > ?)"
+                        + " ORDER BY CASE WHEN emitted_event_id IS NULL THEN 1 ELSE 0 END ASC,"
+                        + " emitted_event_id ASC, id ASC",
+                (row, index) -> mapControlRequest(row),
+                connectionHash, cursorId);
+    }
+
     List<ControlRequest> listSessionRequests(String connectionHash, String sessionId, long lastSentId) {
         return jdbc.query("SELECT id, rpc_id_json, stream_scope, method, session_id,"
                         + " workspace_id, cwd_relative, state, result_json, error_code, error_status,"
-                        + " error_message, emitted_event_id, gmt_modified"
+                        + " error_message, emitted_event_id, external_ref, deadline_at, gmt_modified"
                         + " FROM ma_acp_control_request"
                         + " WHERE connection_hash = ? AND stream_scope = 'SESSION' AND session_id = ?"
                         + " AND (state = 'PENDING' OR emitted_event_id IS NULL OR emitted_event_id > ?)"
@@ -563,7 +652,8 @@ public final class ManagedAcpStore {
                 row.getLong(1), row.getString(2), row.getString(3), row.getString(4),
                 row.getString(5), row.getString(6), row.getString(7), row.getString(8),
                 row.getString(9), row.getString(10), nullableInt(row.getObject(11)), row.getString(12),
-                nullableLong(row.getObject(13)), row.getLong(14));
+                nullableLong(row.getObject(13)), row.getString(14), nullableLong(row.getObject(15)),
+                row.getLong(16));
     }
 
     String reservePrompt(String connectionHash, String sessionId, String rpcIdJson) {
@@ -818,17 +908,29 @@ public final class ManagedAcpStore {
     private void requireControlCapacity(String connectionHash, String rpcIdJson, String streamScope,
             String method, String sessionId) {
         requireUniquePendingRpcId(connectionHash, rpcIdJson);
-        // Synchronous permission votes must not be blocked by an unrelated pending control request (e.g. session/load).
-        if (!"session/permission".equals(method)) {
-            Integer pending = SCOPE_SESSION.equals(streamScope)
-                    ? jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
+        // Synchronous permission votes bypass pending gates; async control methods use their own bounded cap.
+        if (SCOPE_SESSION.equals(streamScope)) {
+            Integer pending = jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
                             + " WHERE connection_hash = ? AND stream_scope = 'SESSION' AND session_id = ?"
                             + " AND state = 'PENDING'",
-                            Integer.class, connectionHash, sessionId)
-                    : jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
+                    Integer.class, connectionHash, sessionId);
+            if (pending != null && pending > 0) {
+                throw new ManagedAgentException(409, "acp_busy", "The ACP stream already has a request in progress.");
+            }
+        } else if (ASYNC_CONTROL_METHODS.contains(method)) {
+            Integer pendingAsync = jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
                             + " WHERE connection_hash = ? AND stream_scope = 'CONTROL' AND state = 'PENDING'"
-                            + " AND method <> 'session/permission'",
-                            Integer.class, connectionHash);
+                            + " AND method IN ('_qwen/session/btw', '_qwen/session/recap', '_qwen/session/shell')",
+                    Integer.class, connectionHash);
+            if (pendingAsync != null && pendingAsync >= MAX_CONCURRENT_ASYNC_CONTROL) {
+                throw new ManagedAgentException(409, "acp_busy", "The ACP stream already has a request in progress.");
+            }
+        } else if (!"session/permission".equals(method)) {
+            Integer pending = jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
+                            + " WHERE connection_hash = ? AND stream_scope = 'CONTROL' AND state = 'PENDING'"
+                            + " AND method NOT IN ('session/permission',"
+                            + " '_qwen/session/btw', '_qwen/session/recap', '_qwen/session/shell')",
+                    Integer.class, connectionHash);
             if (pending != null && pending > 0) {
                 throw new ManagedAgentException(409, "acp_busy", "The ACP stream already has a request in progress.");
             }
@@ -852,18 +954,20 @@ public final class ManagedAcpStore {
         List<Long> emittedRows = jdbc.queryForList(
                 "SELECT control_last_emitted_id FROM ma_acp_connection WHERE connection_hash = ?",
                 Long.class, connectionHash);
-        if (!emittedRows.isEmpty() && emittedRows.getFirst() != null && emittedRows.getFirst() >= CONTROL_REPLY_SLOT) {
-            long maxDeliveredId = (emittedRows.getFirst() - CONTROL_REPLY_SLOT) / CONTROL_STRIDE;
+        if (!emittedRows.isEmpty() && emittedRows.getFirst() != null && emittedRows.getFirst() > 0L) {
+            long maxDeliveredEventId = emittedRows.getFirst();
             List<Long> delivered = jdbc.queryForList(
-                    "SELECT id FROM ma_acp_control_request WHERE connection_hash = ? AND stream_scope = 'CONTROL'"
-                            + " AND state IN ('COMPLETED', 'FAILED') AND id <= ?"
-                            + " ORDER BY id DESC",
-                    Long.class, connectionHash, maxDeliveredId);
+                    "SELECT emitted_event_id FROM ma_acp_control_request WHERE connection_hash = ?"
+                            + " AND stream_scope = 'CONTROL' AND state IN ('COMPLETED', 'FAILED')"
+                            + " AND emitted_event_id IS NOT NULL AND emitted_event_id <= ?"
+                            + " ORDER BY emitted_event_id DESC",
+                    Long.class, connectionHash, maxDeliveredEventId);
             if (delivered.size() > CONTROL_RETAIN_DELIVERED) {
-                long keepMinId = delivered.get(CONTROL_RETAIN_DELIVERED - 1);
-                jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ? AND stream_scope = 'CONTROL'"
-                                + " AND state IN ('COMPLETED', 'FAILED') AND id < ?",
-                        connectionHash, keepMinId);
+                long keepMinEventId = delivered.get(CONTROL_RETAIN_DELIVERED - 1);
+                jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ?"
+                                + " AND stream_scope = 'CONTROL' AND state IN ('COMPLETED', 'FAILED')"
+                                + " AND emitted_event_id IS NOT NULL AND emitted_event_id < ?",
+                        connectionHash, keepMinEventId);
             }
         }
         List<Long> deliveredSession = jdbc.queryForList(
@@ -900,13 +1004,10 @@ public final class ManagedAcpStore {
         }
     }
 
-    private long maxControlEmittedId(Connection connection) {
-        Long maxRow = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM ma_acp_control_request"
-                        + " WHERE connection_hash = ? AND stream_scope = 'CONTROL'",
-                Long.class, connection.hash());
-        long byRow = (maxRow == null || maxRow == 0L) ? 0L
-                : maxRow * CONTROL_STRIDE + CONTROL_REPLY_SLOT;
-        return Math.max(connection.controlLastEmittedId(), byRow);
+    private static long maxControlEmittedId(Connection connection) {
+        long bySeq = connection.controlEventSeq() == 0L ? 0L
+                : connection.controlEventSeq() * CONTROL_STRIDE + CONTROL_REPLY_SLOT;
+        return Math.max(connection.controlLastEmittedId(), bySeq);
     }
 
     private boolean touchConnection(String connectionHash) {

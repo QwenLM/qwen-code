@@ -299,6 +299,15 @@ describe('InputPrompt paste recall', () => {
     act(() => secondHistoryArgs.onChange('draft text', 'draft'));
     await flush();
     expect(onPendingPastesChange).toHaveBeenLastCalledWith(originalPastes);
+
+    // Submitting a map-less recall ends this draft's history navigation.
+    const history = () => mockedUseInputHistory.mock.calls.at(-1)![0];
+    act(() => history().onChange('old prompt', 'recall'));
+    act(() => history().onSubmit('old prompt'));
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+    act(() => history().onChange('old prompt', 'recall'));
+    act(() => history().onChange('', 'draft'));
+    expect(onPendingPastesChange).toHaveBeenLastCalledWith(new Map());
     unmount();
   });
 

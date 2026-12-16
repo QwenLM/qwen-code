@@ -1709,4 +1709,73 @@ describe('useComposerCore cross-device input history sync', () => {
       'initial',
     ]);
   });
+
+  it('retries failed metadata writes when subsequent remote reads are 304', async () => {
+    const workspaceCwd = '/repo/304-retry';
+    const storageKey = getPromptHistoryStorageKey(workspaceCwd);
+    const metaKey = `${storageKey}:meta`;
+    const revision = 1;
+    const loadInputHistory = vi.fn(
+      async (): Promise<DaemonInputHistoryResult> => ({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['alpha'],
+        revision: `rev${revision}`,
+      }),
+    );
+    const setInputHistoryPinned = vi.fn(async () => ({
+      kind: 'prompt' as const,
+      entries: ['alpha'],
+      revision: 'rev2',
+      items: [
+        {
+          text: 'alpha',
+          count: 1,
+          lastUsedAt: 100,
+          pinned: true,
+          pinnedAt: 200,
+        },
+      ],
+    }));
+    currentWorkspace = {
+      workspaceCwd,
+      capabilities: {
+        features: [
+          'workspace_input_history',
+          'workspace_input_history_metadata',
+        ],
+        workspaces: [{ id: 'retry', cwd: workspaceCwd, primary: true }],
+      },
+      actions: { loadInputHistory, setInputHistoryPinned },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: workspaceCwd });
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+
+    const originalSetItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(
+      function (key, value) {
+        if (key === metaKey) throw new Error('quota metadata only');
+        return originalSetItem.call(this, key, value);
+      },
+    );
+    act(() => latest!.searchState.toggleHistoryPin!('alpha', true));
+    await waitFor(() => expect(setInputHistoryPinned).toHaveBeenCalledTimes(1));
+    vi.restoreAllMocks();
+    expect(localStorage.getItem(metaKey)).toBeNull();
+
+    loadInputHistory.mockImplementation(
+      async (): Promise<DaemonInputHistoryResult> => ({
+        notModified: true,
+        kind: 'prompt',
+      }),
+    );
+    await act(async () => {
+      latest!.searchState.openHistorySearch();
+      await Promise.resolve();
+    });
+    expect(JSON.parse(localStorage.getItem(metaKey)!)).toMatchObject({
+      alpha: { pinned: true, pinnedAt: 200 },
+    });
+  });
 });

@@ -28,7 +28,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 // Mock trustedFolders
-vi.mock('./trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi
     .fn()
     .mockReturnValue({ isTrusted: true, source: 'file' }),
@@ -48,10 +48,10 @@ import {
 } from 'vitest';
 import * as fs from 'node:fs'; // fs will be mocked separately
 import stripJsonComments from 'strip-json-comments'; // Will be mocked separately
-import { isWorkspaceTrusted } from './trustedFolders.js';
-import * as jsoncEditor from '../utils/jsonc-editor.js';
+import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 
-// These imports will get the versions from the vi.mock('./settings.js', ...) factory.
+// These imports will get the versions from the vi.mock('@qwen-code/settings/config/settings.js', ...) factory.
 import {
   getSettingsWarnings,
   loadSettings,
@@ -70,14 +70,15 @@ import {
   resetEnvironmentTrackingForTesting,
   ENV_CORRUPTED_PATH,
   ENV_WAS_RECOVERED,
-} from './settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   WORKSPACE_RESTRICTED_SETTINGS,
   WORKSPACE_RESTRICTED_SETTING_KEYS,
-} from './settingsUtils.js';
-import { getModelProvidersOwnerScope } from './modelProvidersScope.js';
-import { needsMigration } from './migration/index.js';
-import { FatalConfigError, QWEN_DIR } from '@qwen-code/qwen-code-core';
+} from '@qwen-code/settings/config/settingsUtils.js';
+import { getModelProvidersOwnerScope } from '@qwen-code/settings/config/modelProvidersScope.js';
+import { needsMigration } from '@qwen-code/settings/config/migration/index.js';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
@@ -87,14 +88,19 @@ const mockDebugLogger = vi.hoisted(() => ({
   info: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => mockDebugLogger,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return {
+      ...actual,
+      createDebugLogger: () => mockDebugLogger,
+    };
+  },
+);
 
 // This file's settings resolution is built on the mocked `os.homedir`, so
 // the ambient `QWEN_HOME` must not redirect it: test-setup.ts pins the
@@ -204,9 +210,11 @@ vi.mock('strip-json-comments', () => ({
   default: vi.fn((content) => content),
 }));
 
-vi.mock('../utils/jsonc-editor.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
   const original =
-    await importOriginal<typeof import('../utils/jsonc-editor.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/utils/jsonc-editor.js')
+    >();
   return {
     ...original,
     // Wrap with vi.fn so tests can spy/mock, but default to calling through
@@ -764,6 +772,27 @@ describe('Settings Loading and Merging', () => {
           expect.stringContaining("'privacy.usageStatisticsEnabled'"),
         ]),
       );
+    });
+
+    it('warns about unknown autofixPr sub-keys', () => {
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH
+            ? JSON.stringify({
+                [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+                autofixPr: { maxPushs: 50 },
+              })
+            : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+
+      expect(getSettingsWarnings(settings)).toEqual([
+        `Warning: Unknown setting 'autofixPr.maxPushs' will be ignored in ${USER_SETTINGS_PATH}.`,
+      ]);
     });
 
     it.each([-1, 1.5, '5'])(
@@ -3934,8 +3963,8 @@ describe('Settings Loading and Merging', () => {
       // `loadCliConfig` re-runs the real resolver against the merged
       // settings; the phase-1 argument must yield the same decision.
       const { isWorkspaceTrusted: resolveTrust } = await vi.importActual<
-        typeof import('./trustedFolders.js')
-      >('./trustedFolders.js');
+        typeof import('@qwen-code/settings/config/trustedFolders.js')
+      >('@qwen-code/settings/config/trustedFolders.js');
       const phase1Settings = vi.mocked(isWorkspaceTrusted).mock.calls[0][0];
       expect(resolveTrust(phase1Settings).isTrusted).toBe(
         resolveTrust(settings.merged).isTrusted,

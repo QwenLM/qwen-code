@@ -565,8 +565,6 @@ export default {
   'No hook events found.': 'フックイベントが見つかりません。',
   '{{count}} hook configured': '{{count}} 件のフックが設定されています',
   '{{count}} hooks configured': '{{count}} 件のフックが設定されています',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'このメニューは読み取り専用です。フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
   'Reopen this menu to reload hook definitions.':
     'このメニューを再度開くと、フック定義を再読み込みできます。',
   'Hook controls and HTTP security settings require a restart.':
@@ -2049,6 +2047,8 @@ export default {
     'アップデートを確認できません: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'アップデート成功！新バージョンは次回起動時に使用されます。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新が進行中です。完了後に Qwen Code を再起動してください。',
   'Update downloaded. It will be applied after you exit this session.':
     'アップデートをダウンロードしました。現在のセッション終了後に適用されます。',
   'Update failed: {{error}}': 'アップデート失敗：{{error}}',
@@ -2190,4 +2190,114 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     '自動スキル管理による変更は信頼済みのワークスペースでのみ利用できます。`/trust` でこのフォルダーを信頼してから、もう一度お試しください。',
   'Kept model as {{model}}': 'モデルは {{model}} のままです',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    '使用法: /hooks [list | doctor | disable <対象|--broken|--all> | enable <対象|--all> | remove <対象> [--scope <スコープ>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    '再読み込みできるアクティブな hook システムがありません。hook 設定の変更は、このセッションを再起動した後に有効になります。',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    '全 hook スイッチは保存されましたが、その値はセッションの初期化時に読み込まれます。適用するにはこのセッションを再起動してください。',
+  'Settings could not be read; the previous hooks are still active.':
+    '設定を読み込めませんでした。以前の hook が引き続き有効です。',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'システム設定を読み込めませんでした（{{paths}}）。それらの hook は変更されず、他の hook 編集は適用されました。',
+  'Settings written to {{scope}} could not be reloaded.':
+    '{{scope}} に書き込まれた設定を再読み込みできませんでした。',
+  'Workspace settings are not active here; use --scope user.':
+    'ワークスペース設定はここでは有効ではありません。--scope user を使用してください。',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    '{{scope}} 設定に {{event}} hook は構成されていません。',
+  'The {{event}} definition no longer exists.':
+    '{{event}} 定義はもう存在しません。',
+  'Already disabled in user settings: {{key}}.':
+    'ユーザー設定ではすでに無効です: {{key}}。',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    '破損した {{count}} 件の hook はすべて、ユーザー設定ですでに無効です。',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'hooks.disabled に {{key}} の一致するエントリは見つかりませんでした。',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'hooks.disabled の名前エントリ {{name}} を保持しました: 別の hook がまだ使用しています。',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    '同じ hook がシステム設定で引き続き定義されており、実行され続けます。そのファイルは管理者が所有しています。',
+  'Remove: /hooks remove {{target}}': '削除: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'フック単位のスイッチは設定を保存します。実行中のセッションへの即時反映は保証しません。',
+  'A target is required.': 'ターゲットが必要です。',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'システムフックは管理者所有の設定ファイルにあり、ここでは削除できません。',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    '完全なキーがこのスコープ内の複数のフック定義に一致します。一意なフック名で削除するか settings.json を編集してください。',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    '完全なキーがスコープ間で異なるフック定義に一致します。--scope user または --scope workspace を指定するか、一意なフック名で削除してください。',
+  'Removed {{key}} from {{scope}} settings.':
+    '{{scope}} 設定から {{key}} を削除しました。',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" は複数のフックに一致します: {{candidates}}',
+  'No hook matches "{{target}}".':
+    '"{{target}}" に一致するフックはありません。',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'フックの状態: 設定済み {{total}} 件、破損 {{broken}} 件、警告 {{warning}} 件。',
+  'No hook problems found.': 'フックの問題は見つかりませんでした。',
+  'Disable: /hooks disable {{key}}': '無効化: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    '破損したフックをすべて無効化: /hooks disable --broken',
+  'No broken hooks found.': '破損したフックは見つかりませんでした。',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'ユーザー設定で {{count}} 件の破損フックを無効化しました。',
+  'A target is required, or use --broken or --all.':
+    'ターゲットを指定するか、--broken または --all を使用してください。',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} をユーザー設定の hooks.disabled に追加しました。',
+  'disableAllHooks set to false in user settings.':
+    'ユーザー設定の disableAllHooks を false に設定しました。',
+  'Another scope overrides disableAllHooks with false.':
+    '別のスコープが disableAllHooks を false で上書きしています。',
+  'disableAllHooks set to true in user settings.':
+    'ユーザー設定の disableAllHooks を true に設定しました。',
+  'Another scope still sets disableAllHooks: true.':
+    '別のスコープが引き続き disableAllHooks: true を設定しています。',
+  'A target is required, or use --all.':
+    'ターゲットを指定するか、--all を使用してください。',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    '次のスコープの hooks.disabled によって引き続き無効です: {{scopes}}。',
+  'Failed to update hooks: {{error}}': 'フックの更新に失敗しました: {{error}}',
+  'Hook definitions reloaded.': 'フック定義を再読み込みしました。',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'フックは保存されましたが、再読み込みに失敗しました: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'セッションフックは切り替えできません: このセッション用にのみ登録されています。',
+  'Hook enabled in {{scopes}} settings.':
+    '{{scopes}}設定でフックを有効化しました。',
+  'Hook disabled in {{scopes}} settings.':
+    '{{scopes}}設定でフックを無効化しました。',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    '{{scopes}}設定の hooks.disabled を変更しました。',
+  'All hooks are disabled by disableAllHooks.':
+    'disableAllHooks により、すべてのフックが無効になっています。',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'ワークスペースは信頼されていません: そのフックは一覧表示されますが実行されません。',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'すべてのフックは依然 disableAllHooks: true により無効です。',
+  'Failed to toggle hook: {{error}}':
+    'フックの切り替えに失敗しました: {{error}}',
+  'disabled (hooks.disabled)': '無効（hooks.disabled）',
+  'disabled (enabled: false)': '無効 (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'プロジェクトのフック設定はこのセッションでは利用できません。',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'このフックは拡張定義内の "enabled": false により無効です。再有効化するには拡張のフックファイルを編集してください。',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'このフックは定義内の "enabled": false により無効です。再有効化するには settings.json を編集してください。',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '拡張定義内の "enabled": false により依然無効です。再有効化するには拡張のフックファイルを編集してください。',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '定義内の "enabled": false により依然無効です。再有効化するには settings.json を編集してください。',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Space または d で切り替え · Enter で選択 · Esc で戻る',
+  'Health:': '状態:',
+  'Press Space or d to toggle this hook.':
+    'Space または d を押してこのフックを切り替えます。',
+  'Space or d to toggle · Esc to go back':
+    'Space または d で切り替え · Esc で戻る',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
 };

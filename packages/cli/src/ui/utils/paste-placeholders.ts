@@ -193,14 +193,10 @@ export function restorePasteDraft(
   text: string,
   restored: ReadonlyMap<string, string>,
   pending: ReadonlyMap<string, string>,
-  occupiedText: string | ReadonlySet<string> = '',
+  occupied: ReadonlySet<string> = new Set(),
   batchLabels: ReadonlySet<string> = new Set(),
 ) {
   const pasteExpansions = new Map(pending);
-  const occupied =
-    typeof occupiedText === 'string'
-      ? visiblePasteLabels(occupiedText)
-      : occupiedText;
   const keys = [...pending.keys(), ...restored.keys()];
   const reserved = new Set([
     ...keys,

@@ -148,6 +148,11 @@ public class JdbcManagedSessionStore
         lifecycleAuthorization.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken, request);
     }
 
+    public boolean ordinaryClaimFindsNothing(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        return lifecycleAuthorization.ordinaryClaimFindsNothing(tenantId, sessionId, writerToken, request);
+    }
+
     @Transactional
     public String authorizeOrdinaryStatus(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
@@ -185,6 +190,16 @@ public class JdbcManagedSessionStore
     RestoreHead lockSnapshotWriter(String tenant, String session, String token,
             ManagedNativeJournalSnapshots.PublishRequest request) {
         return writerLifecycle.lockSnapshotWriter(tenant, session, token, request);
+    }
+
+    void requireCredential(String tenant, String workspace, String session, String token) {
+        JournalStoreRows.validateScope(tenant, workspace, session);
+        fencing.requireCredential(tenant, workspace, session, token);
+    }
+
+    RestoreHead lockRecoveryImageWriter(String tenant, String workspace, String session, String writer,
+            long generation, String token) {
+        return writerLifecycle.lockRecoveryImageWriter(tenant, workspace, session, writer, generation, token);
     }
 
     PublicationWriter lockPublicationWriter(String tenant, String workspace,

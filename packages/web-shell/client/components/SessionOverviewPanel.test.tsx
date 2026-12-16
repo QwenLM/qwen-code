@@ -78,6 +78,7 @@ let workspaceLiveStateOptions: {
   enabled: boolean;
   pollIntervalMs?: number;
   workspaceCwds?: string[];
+  maxBatchWorkspaces?: number;
 };
 let statusReportOptions: { autoLoad?: boolean; detail?: string };
 const sessionCatalogController = vi.hoisted(() => ({
@@ -171,6 +172,7 @@ vi.mock('../session-catalog/workspace-session-live-state', () => ({
       enabled: boolean;
       workspaceCwds?: string[];
       pollIntervalMs?: number;
+      maxBatchWorkspaces?: number;
     },
   ) => {
     workspaceLiveStateOptions = options;
@@ -795,7 +797,7 @@ describe('SessionOverviewPanel', () => {
     expect(container!.textContent).toContain('Page 1 of 1');
     expect(footerButton('Open in new tab')).toBeNull();
     act(() => setInputValue(container!.querySelector('input')!, 'Run'));
-    expect(container!.textContent).toContain('No data');
+    expect(container!.textContent).toContain('No matching sessions');
     act(() => click(statusFilterButton('Running')));
     expect(rowTitles()).toHaveLength(10);
     expect(statusFilterButton('Idle').textContent).toContain('0');
@@ -805,13 +807,25 @@ describe('SessionOverviewPanel', () => {
     render();
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
     expect(empty?.closest('tbody')).not.toBeNull();
-    expect(empty?.textContent).toContain('No sessions yet');
+    expect(empty?.textContent).toContain('Send a message to start a session');
+    act(() => setInputValue(container!.querySelector('input')!, 'zzz'));
+    expect(empty?.textContent).toBe('No matching sessions');
     expect(footerButton('Refresh')).not.toBeNull();
+  });
+
+  it('waits for sessions before showing guidance', () => {
+    sessionsState.loading = true;
+    render();
+    const empty = container!.querySelector('[data-slot="data-table-empty"]');
+    expect(empty?.textContent).toBe('Loading sessions…');
   });
 
   it('keeps manual refresh available when the initial load fails', async () => {
     sessionsState.error = new Error('offline');
     render();
+    expect(
+      container!.querySelector('[data-slot="data-table-empty"]')?.textContent,
+    ).toBe('Failed to load sessions: offline');
     act(() => click(footerButton('Refresh')!));
     await flushAsync();
     expect(sessionsReload).toHaveBeenCalledOnce();
@@ -2036,7 +2050,7 @@ describe('SessionOverviewPanel', () => {
     });
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
     expect(empty?.closest('tbody')).not.toBeNull();
-    expect(empty?.textContent).toContain('No data');
+    expect(empty?.textContent).toContain('No matching sessions');
   });
 
   it('filters rows by workspace via the multi-select panel', async () => {
@@ -2098,7 +2112,7 @@ describe('SessionOverviewPanel', () => {
     act(() => click(payments));
     expect(
       container!.querySelector('[data-slot="data-table-empty"]')?.textContent,
-    ).toContain('No data');
+    ).toContain('No matching sessions');
     expect(
       container!.querySelector('button[aria-label^="Filter by workspace:"]'),
     ).not.toBeNull();
@@ -2245,7 +2259,9 @@ describe('SessionOverviewPanel', () => {
     expect(rowActionButton(row, 'Archive')).not.toBeNull();
     expect(rowActionButton(row, 'Delete')).not.toBeNull();
     expect(rowActionButton(row, 'Rename').textContent).toBe('');
-    expect(rowActionButton(row, 'Rename').querySelector('svg')).not.toBeNull();
+    expect(
+      rowActionButton(row, 'Rename').querySelector('svg.lucide-pencil'),
+    ).not.toBeNull();
     expect(rowActionButton(row, 'Rename').className).toContain(
       'text-muted-foreground',
     );
@@ -4226,10 +4242,20 @@ describe('SessionOverviewPanel polling', () => {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
       sessionLiveStatePollIntervalMs: 10_000,
+      limits: { maxSessionLiveStateBatchWorkspaces: 100 },
     };
     render();
     expect(workspaceLiveStateOptions.enabled).toBe(true);
     expect(workspaceLiveStateOptions.pollIntervalMs).toBe(10_000);
+    expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBe(100);
+
+    workspaceCapabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      sessionLiveStatePollIntervalMs: 10_000,
+    };
+    render();
+    expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBeUndefined();
   });
 
   it('keeps the old status-report details fresh', async () => {

@@ -57,9 +57,11 @@ export function stripWorkflowHistoryAnchor(
  */
 export async function resolveSessionTasksStatus(params: {
   includeWorkflows: boolean;
+  includeMonitorEvents?: boolean;
   request: (payload: {
     includeWorkflows: boolean;
     includeWorkflowHistory?: boolean;
+    includeMonitorEvents?: boolean;
   }) => Promise<SessionTasksResponseWithAnchor>;
   readLocalWorkflowHistory:
     | ((p: {
@@ -68,8 +70,9 @@ export async function resolveSessionTasksStatus(params: {
         anchor: WorkflowHistoryStorageAnchor;
       }) => Promise<ServeSessionWorkflowTaskStatus[]>)
     | undefined;
-  /** Sampled after the round trip so a session registered (or `cd`-ed) while
-   * the RPC was in flight still anchors this poll to its own cwd. */
+  /** Read the request's captured entry after the round trip, reflecting an
+   * in-place `session/cd`. A new entry registered under the same id must not
+   * replace that request's workspace during close/recreation. */
   lookupEntry: () =>
     | { workspaceCwd?: string; effectiveCwd?: string }
     | undefined;
@@ -77,10 +80,17 @@ export async function resolveSessionTasksStatus(params: {
 }): Promise<ServeSessionTasksStatus> {
   const omitWorkflowHistory =
     params.includeWorkflows && params.readLocalWorkflowHistory !== undefined;
+  const monitorEventsPayload = params.includeMonitorEvents
+    ? { includeMonitorEvents: true as const }
+    : {};
   const raw = await params.request(
     omitWorkflowHistory
-      ? { includeWorkflows: true, includeWorkflowHistory: false }
-      : { includeWorkflows: params.includeWorkflows },
+      ? {
+          includeWorkflows: true,
+          includeWorkflowHistory: false,
+          ...monitorEventsPayload,
+        }
+      : { includeWorkflows: params.includeWorkflows, ...monitorEventsPayload },
   );
   const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(raw);
   if (!omitWorkflowHistory || !anchor || !params.readLocalWorkflowHistory) {

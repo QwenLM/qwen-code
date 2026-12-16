@@ -372,8 +372,10 @@ describe('runCleanup (real git)', () => {
     });
     expect(kept.lastKnownHeadSha).toBe(headSha);
 
+    expect(kept.activity?.events).toMatchObject([{ kind: 'stopped' }]);
     // A second cleanup on the already-ended watch keeps lastWatch intact.
     runCleanup(7, false);
+    expect(readState(paths.statePath)?.activity).toEqual(kept.activity);
     expect(readState(paths.statePath)!.lastWatch).toEqual({
       every: 10,
       reply: false,

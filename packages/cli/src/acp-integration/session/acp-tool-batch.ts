@@ -120,7 +120,6 @@ export interface AcpToolBatchHost {
   continueRelatedAgent(
     args: Record<string, unknown>,
   ): ((succeeded: boolean) => void) | undefined;
-  sendTerminalSequence(terminalSequence: string): void;
   /** The session's own refusal of a call, e.g. a Goal tool it cannot own. */
   refuseToolCall(request: ToolCallRequestInfo): string | undefined;
 }
@@ -152,6 +151,28 @@ interface CallState {
   modeUpdateBeforeStart?: boolean;
   /** Why the session cancelled the call, shown on its card. */
   cancelMessage?: string;
+}
+
+const retryCountsBySession = new WeakMap<
+  SessionContext,
+  { sessionId: string; counts: Map<string, number> }
+>();
+
+/** ACP keeps the same context object when /clear starts a new conversation. */
+function sessionRetryCounts(ctx: SessionContext): Map<string, number> {
+  const sessionId = ctx.config.getSessionId();
+  const current = retryCountsBySession.get(ctx);
+  if (current?.sessionId === sessionId) {
+    return current.counts;
+  }
+  const counts = new Map<string, number>();
+  retryCountsBySession.set(ctx, { sessionId, counts });
+  return counts;
+}
+
+/** A rewind keeps the session id but discards the timeline the counts saw. */
+export function resetAcpToolRetryCounts(ctx: SessionContext): void {
+  retryCountsBySession.delete(ctx);
 }
 
 /**
@@ -517,7 +538,7 @@ export async function runAcpToolBatch(
     if (response.visionBridgeNotice) {
       const notice = response.visionBridgeNotice;
       emit(
-        () => host.messageEmitter.emitAgentMessage(notice),
+        () => host.messageEmitter.emitNotice(notice),
         'vision bridge notice',
       );
     }
@@ -668,6 +689,12 @@ export async function runAcpToolBatch(
       toolSignal: tools.signal,
       ...(managed && { getPendingToolSettlement }),
       executor: createSchedulerExecutor(config, {
+        validationRetryCounts: sessionRetryCounts(host.ctx),
+        // Hook context is taken only after the results are sent to the
+        // client, so a turn cancelled meanwhile keeps them without it.
+        // Managed cancellation stops waiting for the batch at a deadline, so
+        // a Managed batch finishes without waiting for the client.
+        ...(!managed && { beforeHookContexts: () => emissions }),
         onManagedRuntimeOutcomeUnknown: (error, callId) => {
           runtimeBatchError ??= error;
           closed = true;
@@ -697,9 +724,7 @@ export async function runAcpToolBatch(
         ...(host.readOnlyRefusalMessage !== undefined && {
           readOnlyRefusalMessage: host.readOnlyRefusalMessage,
         }),
-        onPermissionPromptTerminalSequence: (sequence) => {
-          if (!closed) host.sendTerminalSequence(sequence);
-        },
+        shouldEmitPermissionPromptTerminalSequence: () => !closed,
       }),
       beforeToolLaunch: (request) => {
         const approval = states.get(request.callId)?.todoPlanApproval;

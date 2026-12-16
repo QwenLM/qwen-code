@@ -81,13 +81,13 @@ class HarnessEventIngestTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:event-ingest-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setUp() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
                 ignored -> {}, new JdbcManagedWorkspaceRegistry(jdbc), properties,

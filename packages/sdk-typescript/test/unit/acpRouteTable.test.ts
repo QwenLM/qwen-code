@@ -720,6 +720,22 @@ describe('acpRouteTable – matchRoute', () => {
     const result = matchRoute('/workspace/voice', 'GET');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/workspace/voice');
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams(),
+      ),
+    ).toEqual({});
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams('includeModels=false'),
+      ),
+    ).toEqual({ includeModels: false });
   });
 
   it('POST /workspace/voice maps to _qwen/workspace/voice/set', () => {

@@ -570,6 +570,18 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
         `{"version":1,"type":"header"}\n{"type":"result","key":${JSON.stringify(key)},"status":"empty"}\n{"type":"result","key":${JSON.stringify(key)},"status":"empty"}\n{"type":"done"}\n`,
       true,
     ],
+    // The one-shot arm used to accept a second `done` and to ignore empty
+    // lines entirely, while this module's worker arm rejected both.
+    [
+      'duplicate done',
+      '{"version":1,"type":"header"}\n{"type":"done"}\n{"type":"done"}\n',
+      true,
+    ],
+    [
+      'empty-line flood',
+      `{"version":1,"type":"header"}\n${'\n'.repeat(1025)}{"type":"done"}\n`,
+      true,
+    ],
   ])(
     'fails closed and kills child on protocol violation (%s)',
     async (_label, stdoutSpec, expectKill) => {

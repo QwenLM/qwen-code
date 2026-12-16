@@ -5,6 +5,7 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
   test(`accepted retry from ${retryFrom} clears the remounted owning composer and preserves a foreign draft @smoke`, async ({
     page,
   }) => {
+    const gatewayError = retryFrom === 'owner';
     const sessions: JavaAgentSession[] = ['a', 'b'].map((id) => ({
       sessionId: `session-${id}`,
       title: `Conversation ${id.toUpperCase()}`,
@@ -51,12 +52,25 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
         });
       if (path.endsWith('/transcript/query'))
         return route.fulfill({
-          json: { items: [], events: [], lastSequence: 0, hasMore: false },
+          json: {
+            items: [],
+            events: [],
+            coveredSequence: 0,
+            lastSequence: 0,
+            hasMore: false,
+          },
         });
       if (path.endsWith('/events/stream'))
         return route.fulfill({ contentType: 'text/event-stream', body: '' });
       if (path.endsWith('/turns/submit')) {
         requests.push(body);
+        if (requests.length === 1 && gatewayError) {
+          return route.fulfill({
+            status: 500,
+            headers: { 'X-Request-Id': 'request-submit-500' },
+            body: 'Gateway error',
+          });
+        }
         return requests.length === 1
           ? route.fulfill({
               status: 503,
@@ -89,7 +103,7 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
 
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
     const send = page.getByRole('button', {
-      name: 'Send message',
+      name: gatewayError ? '发送消息' : 'Send message',
       exact: true,
     });
     const choose = async (name: string) => {
@@ -98,7 +112,9 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
         .click();
       await expect(editor).toBeVisible();
     };
-    await page.goto('/e2e/fixtures/managed-usability.html');
+    await page.goto(
+      `/e2e/fixtures/managed-usability.html?language=${gatewayError ? 'zh-CN' : 'en'}`,
+    );
     await choose('B');
     await editor.fill('Unrelated B draft');
     await choose('A');
@@ -107,9 +123,15 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
     // The failed send is an ordinary conversation error carrying the retry
     // link; there is no separate unconfirmed-request box beside the input.
     const stream = page.locator('[data-web-shell-message-list]');
-    await expect(
-      stream.locator('pre').filter({ hasText: 'Unconfirmed admission' }),
-    ).toBeVisible();
+    if (gatewayError) {
+      await expect(stream.locator('pre')).toHaveText(
+        '发送消息失败\nHTTP 500 · http_500 · 请求 ID：request-submit-500',
+      );
+    } else {
+      await expect(
+        stream.locator('pre').filter({ hasText: 'Unconfirmed admission' }),
+      ).toBeVisible();
+    }
     const retry = stream.getByRole('button', { name: /Ctrl\+Y/ });
     await expect(retry).toBeVisible();
     await choose('B');

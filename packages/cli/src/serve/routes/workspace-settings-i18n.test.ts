@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { getAllowedKeys } from './workspace-settings.js';
-import { getSettingDefinition } from '../../config/settingsUtils.js';
+import { getSettingDefinition } from '@qwen-code/settings/config/settingsUtils.js';
 
 // The Web Shell settings page renders the schema's English label/description
 // when `settings.label.<key>` / `settings.description.<key>` are absent from

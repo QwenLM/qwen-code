@@ -4,16 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  ArrowUpRightIcon,
-  CornerDownRightIcon,
-  SparklesIcon,
-} from 'lucide-react';
+import { ArrowUpRightIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   type ReactNode,
@@ -42,7 +37,6 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   onSelect,
 }: FollowupSuggestionsProps) {
   const { t } = useI18n();
-  const headingId = useId();
   const firingRef = useRef(false);
 
   useEffect(() => {
@@ -65,33 +59,21 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
 
   return (
     <div
-      className="mt-3 mb-2 w-full min-w-0"
+      className="mt-3 w-full min-w-0"
       data-web-shell-followup-chips
       role="group"
-      aria-labelledby={headingId}
+      aria-label={t('chat.followupSuggestions')}
     >
-      <div className="mb-1.5 flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
-        <SparklesIcon
-          size={12}
-          strokeWidth={1.75}
-          aria-hidden="true"
-          className="size-3 shrink-0 opacity-80"
-        />
-        <span id={headingId}>{t('chat.followupSuggestions')}</span>
-      </div>
-      <ul
-        role="list"
-        className="m-0 flex list-none flex-col divide-y divide-border/50 p-0"
-      >
+      <ul role="list" className="m-0 flex list-none flex-col gap-0.5 p-0">
         {items.map(({ key, text }) => (
-          <li key={key} className="min-w-0 py-0.5">
+          <li key={key} className="flex min-w-0">
             <Button
               type="button"
               variant="ghost"
               disabled={disabled}
               title={text}
               data-web-shell-followup-chip
-              className="h-auto min-h-[40px] w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-start text-[13.5px] font-normal leading-snug text-foreground/90 whitespace-normal transition-colors hover:bg-accent/65 hover:text-foreground dark:hover:bg-accent/65 disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px]"
+              className="h-auto max-w-full cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.stopPropagation();
@@ -106,22 +88,12 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
                 }
               }}
             >
-              <span className="flex min-w-0 flex-1 items-start gap-2">
-                <CornerDownRightIcon
-                  size={14}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                  className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/70 transition-colors group-hover/button:text-foreground/80 rtl:-scale-x-100"
-                />
-                <span className="line-clamp-2 min-w-0 flex-1 break-words">
-                  {text}
-                </span>
-              </span>
+              <span className="line-clamp-2 min-w-0 break-words">{text}</span>
               <ArrowUpRightIcon
-                size={14}
-                strokeWidth={1.6}
+                size={16}
+                strokeWidth={1.8}
                 aria-hidden="true"
-                className="size-3.5 shrink-0 text-muted-foreground/50 transition-transform duration-150 group-hover/button:translate-x-0.5 group-hover/button:-translate-y-0.5 group-hover/button:text-foreground/80 rtl:-scale-x-100 rtl:group-hover/button:-translate-x-0.5"
+                className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
               />
             </Button>
           </li>
