@@ -2135,9 +2135,10 @@ describe('livePromptEvents', () => {
       recordMidTurnUserMessage,
     });
     const image = { inlineData: { mimeType: 'image/png', data: 'AAECA//+' } };
+    const submittedPrompt = 'raw compare @notes.md';
     const entry = {
       text: 'compare @notes.md',
-      submittedPrompt: 'raw compare @notes.md',
+      submittedPrompt,
       imagePaths: ['/owned/image.png'],
       content: [{ text: 'compare @notes.md' }, image],
     };
@@ -2164,10 +2165,10 @@ describe('livePromptEvents', () => {
     ]);
     expect(recordMidTurnUserMessage).toHaveBeenCalledExactlyOnceWith(
       [{ text: 'expanded notes' }, image],
-      'compare @notes.md',
+      submittedPrompt,
     );
     expect(events.filter((event) => event.type === 'user')).toEqual([
-      { type: 'user', text: 'compare @notes.md', sentToModel: false },
+      { type: 'user', text: submittedPrompt, sentToModel: false },
     ]);
   });
 
@@ -5588,7 +5589,7 @@ describe.each([false, true])(
       });
 
     it.each([false, true])(
-      'sends the steering input after the batch (retry: %s)',
+      'sends model text and echoes the submitted steer after the batch (retry: %s)',
       async (retry) => {
         const send = oneToolBatchStream({
           callId: 't1',
@@ -5599,12 +5600,19 @@ describe.each([false, true])(
         const config = createFakeConfig(send, undefined, undefined, {
           recordMidTurnUserMessage,
         });
+        const submittedPrompt = 'steer me';
+        const modelText = `<system-reminder>internal context</system-reminder>\n${submittedPrompt}`;
+        const submission = {
+          text: modelText,
+          content: modelText,
+          submittedPrompt,
+        };
         const onAcceptedSteering = vi.fn();
         const restoreSteering = vi.fn();
         const events = await drain(
           livePromptEvents(shared(config), 'start', undefined, {
             promptId: 'p1',
-            drainSteering: () => steering('steer me'),
+            drainSteering: () => [submission],
             restoreSteering,
             onAcceptedSteering,
             ...(retry && {
@@ -5621,17 +5629,20 @@ describe.each([false, true])(
           retry ? SendMessageType.Retry : SendMessageType.UserQuery,
         );
         expect(requests[1]).toMatchObject({
-          parts: [{ functionResponse: { id: 't1' } }, { text: 'steer me' }],
+          parts: [{ functionResponse: { id: 't1' } }, { text: modelText }],
           options: {
             type: SendMessageType.ToolResult,
-            steerInput: [{ text: 'steer me' }],
+            steerInput: [{ text: modelText }],
           },
         });
-        expect(onAcceptedSteering.mock.calls).toEqual([[['steer me']]]);
-        expect(recordMidTurnUserMessage).toHaveBeenCalledOnce();
+        expect(onAcceptedSteering.mock.calls).toEqual([[[submittedPrompt]]]);
+        expect(recordMidTurnUserMessage).toHaveBeenCalledExactlyOnceWith(
+          [{ text: modelText }],
+          submittedPrompt,
+        );
         expect(restoreSteering).not.toHaveBeenCalled();
         expect(events.filter((event) => event.type === 'user')).toEqual([
-          { type: 'user', text: 'steer me', sentToModel: false },
+          { type: 'user', text: submittedPrompt, sentToModel: false },
         ]);
       },
     );
