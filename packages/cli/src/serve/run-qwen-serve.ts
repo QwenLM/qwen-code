@@ -378,11 +378,10 @@ import {
 } from './server/request-helpers.js';
 import {
   DAEMON_DISCOVERY_VERSION,
+  createDaemonDiscoveryTracker,
   currentPidNamespace,
   daemonDiscoveryUrl,
-  removeDaemonDiscovery,
-  removeDaemonToken,
-  writeDaemonDiscovery,
+  discoveryWorkspaceCwds,
 } from './daemon-discovery.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
@@ -3633,11 +3632,12 @@ async function runQwenServeImpl(
       )} is reserved for Conversations.`,
     );
   }
-  const workspaceInputs = rawWorkspaces.map((workspace) => ({
+  const workspaceInputs = rawWorkspaces.map((workspace, index) => ({
     raw: workspace,
     cwd: validateAndCanonicalizeWorkspace(workspace),
     displayName: undefined as string | undefined,
-    removable: false,
+    removable: index > 0,
+    startup: true,
     registrationIds: [] as string[],
   }));
   const boundWorkspace = workspaceInputs[0]!.cwd;
@@ -3831,6 +3831,7 @@ async function runQwenServeImpl(
           cwd,
           displayName,
           removable: true,
+          startup: false,
           registrationIds: [registrationId],
         });
       }
@@ -4462,17 +4463,14 @@ async function runQwenServeImpl(
     daemonLog.raw(line, level);
 
   let actualPort = opts.port;
-  let discoveryRecordPath: string | undefined;
-  const removeDiscoveryRecord = (): void => {
-    if (!discoveryRecordPath) return;
-    discoveryRecordPath = undefined;
-    try {
-      removeDaemonDiscovery(actualPort, { expectedPid: process.pid });
-      removeDaemonToken(actualPort, process.pid);
-    } catch {
-      // Best-effort: a stale record is pruned by `qwen daemon status`.
-    }
-  };
+  const discoveryTracker = createDaemonDiscoveryTracker({
+    getPort: () => actualPort,
+    onSyncError: (err) =>
+      daemonLog.warn('failed to update daemon discovery record workspaces', {
+        error: err instanceof Error ? err.message : String(err),
+      }),
+  });
+  const removeDiscoveryRecord = discoveryTracker.remove;
 
   // Resolve the built Web Shell SPA so createServeApp can mount the UI at the
   // daemon root. --no-web (serveWebShell=false) skips it. Absent assets (e.g.
@@ -6680,6 +6678,7 @@ async function runQwenServeImpl(
         primary: true,
         trusted: trustedWorkspace,
         removable: false,
+        startup: true,
         registrationIds: workspaceInputs[0]?.registrationIds ?? [],
         env: primaryRuntimeEnv,
         bridge,
@@ -7334,6 +7333,7 @@ async function runQwenServeImpl(
         primary: false,
         trusted: secondaryTrusted,
         removable: workspaceInput.removable,
+        startup: workspaceInput.startup,
         registrationIds: workspaceInput.registrationIds,
         env: secondaryEnv.metadata,
         bridge: secondaryBridge,
@@ -7619,6 +7619,7 @@ async function runQwenServeImpl(
       readonly generationGuard?: WorkspaceGenerationGuard;
       readonly primary?: boolean;
       readonly removable?: boolean;
+      readonly startup?: boolean;
       readonly displayName?: string;
       readonly registrationIds?: readonly string[];
       readonly boundWorkspaces?: readonly string[];
@@ -8137,6 +8138,7 @@ async function runQwenServeImpl(
         provenance,
         removable:
           buildOptions?.removable ?? provenance !== 'live-conversation',
+        ...(buildOptions?.startup ? { startup: true } : {}),
         registrationIds: [...(buildOptions?.registrationIds ?? [])],
         env: wsEnv.metadata,
         bridge: wsBridge,
@@ -8229,6 +8231,9 @@ async function runQwenServeImpl(
         ] as ((runtime: WorkspaceRuntime) => void) | undefined;
         startScheduledTaskKeepaliveForWorkspace?.(runtimeAdded);
         if (runtimeAdded.provenance === 'live-conversation') return;
+        discoveryTracker.syncWorkspaces(
+          discoveryWorkspaceCwds(workspaceRegistry),
+        );
         channelWebhookEnvByWorkspace.set(
           runtimeAdded.workspaceCwd,
           workspaceRuntimeEffectiveEnv(runtimeAdded, daemonRuntimeBaseEnv),
@@ -8420,11 +8425,25 @@ async function runQwenServeImpl(
           );
         }
       },
-      completeDrain(runtimeToDrain: WorkspaceRuntime): void {
+      completeDrain(runtimeToDrain: WorkspaceRuntime): {
+        discoveryRecordUpdated: boolean;
+      } {
         totalSessionAdmission.completeWorkspaceDrain(
           runtimeToDrain.workspaceCwd,
         );
         workspaceVoiceCoordinator.completeWorkspaceDrain(runtimeToDrain);
+        if (runtimeToDrain.provenance === 'live-conversation') {
+          return { discoveryRecordUpdated: true };
+        }
+        return {
+          discoveryRecordUpdated: discoveryTracker.syncWorkspaces(
+            discoveryWorkspaceCwds(
+              workspaceRegistry,
+              runtimeToDrain.workspaceCwd,
+            ),
+            runtimeToDrain.workspaceCwd,
+          ),
+        };
       },
       getActivity(runtimeToDrain: WorkspaceRuntime) {
         return {
@@ -8719,6 +8738,7 @@ async function runQwenServeImpl(
           {
             primary: runtimeForPublication.primary,
             removable: runtimeForPublication.removable,
+            startup: runtimeForPublication.startup,
             displayName: runtimeForPublication.displayName,
             registrationIds: runtimeForPublication.registrationIds,
           },
@@ -9367,6 +9387,7 @@ async function runQwenServeImpl(
             generationGuard,
             primary: entry.primary,
             removable: entry.removable,
+            startup: entry.startup,
             displayName: entry.displayName,
             registrationIds: entry.registrationIds,
             boundWorkspaces: materialized.boundWorkspaces,
@@ -11332,7 +11353,7 @@ async function runQwenServeImpl(
                   : {}),
               }
             : undefined;
-          discoveryRecordPath = writeDaemonDiscovery({
+          discoveryTracker.publish({
             v: DAEMON_DISCOVERY_VERSION,
             pid: process.pid,
             port: actualPort,
@@ -11340,7 +11361,7 @@ async function runQwenServeImpl(
             url: daemonDiscoveryUrl(url),
             workspaces: workspaceInputs.map((workspace) => workspace.cwd),
             startupWorkspaces: workspaceInputs
-              .filter((workspace) => !workspace.removable)
+              .filter((workspace) => workspace.startup)
               .map((workspace) => workspace.cwd),
             primaryWorkspace: boundWorkspace,
             conversationsDir: liveConversationWorkspace.rootPath,

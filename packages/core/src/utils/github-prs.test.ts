@@ -270,8 +270,8 @@ describe('parseGhPrList', () => {
 
   it('maps the gh state field to merged/closed, falling back to isDraft', () => {
     const result = parse(
-      ghPrEntry({ number: 1, state: 'MERGED' }),
-      ghPrEntry({ number: 2, state: 'CLOSED' }),
+      ghPrEntry({ number: 1, state: 'MERGED', isDraft: true }),
+      ghPrEntry({ number: 2, state: 'CLOSED', isDraft: true }),
       ghPrEntry({ number: 3, state: 'OPEN' }),
       ghPrEntry({ number: 4, state: 'OPEN', isDraft: true }),
     );
