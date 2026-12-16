@@ -166,6 +166,14 @@ describe('Web Shell local-files development proxy', () => {
   });
 });
 
+describe('Web Shell multiplexed event development proxy', () => {
+  it('forwards multiplex SSE bootstrap and subscription requests to the daemon', () => {
+    expect(loadConfig().server?.proxy?.['/events']).toMatchObject({
+      changeOrigin: true,
+    });
+  });
+});
+
 describe('Web Shell brand development proxy', () => {
   it('proxies the brand route without claiming the brandContext source module', () => {
     const proxy = loadConfig().server?.proxy;
