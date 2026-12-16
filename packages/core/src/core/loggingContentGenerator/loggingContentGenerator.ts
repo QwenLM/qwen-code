@@ -35,6 +35,7 @@ import {
 } from '../../telemetry/loggers.js';
 import { usageHistory } from '../../telemetry/usage-history.js';
 import { isInternalPromptId } from '../../utils/internalPromptIds.js';
+import { isAuxiliaryRequestTiming } from '../../utils/auxiliary-request-context.js';
 import {
   subagentIdentityContext,
   subagentNameContext,
@@ -258,22 +259,26 @@ export class LoggingContentGenerator implements ContentGenerator {
     firstVisibleOffsetMs?: number,
   ): void {
     const identity = subagentIdentityContext.getStore();
+    const event = new ApiResponseEvent(
+      responseId,
+      model,
+      durationMs,
+      prompt_id,
+      this.generatorAuthType,
+      usageMetadata,
+      this.config.getTelemetryLogPromptsEnabled() ? responseText : undefined,
+      subagentNameContext.getStore(),
+      ttftMs,
+      executionId,
+      generationMs,
+      firstVisibleOffsetMs,
+    );
+    if (isAuxiliaryRequestTiming()) {
+      event.timing_excluded = true;
+    }
     logApiResponse(
       this.config,
-      new ApiResponseEvent(
-        responseId,
-        model,
-        durationMs,
-        prompt_id,
-        this.generatorAuthType,
-        usageMetadata,
-        this.config.getTelemetryLogPromptsEnabled() ? responseText : undefined,
-        subagentNameContext.getStore(),
-        ttftMs,
-        executionId,
-        generationMs,
-        firstVisibleOffsetMs,
-      ),
+      event,
       sessionId,
       identity
         ? {
@@ -704,7 +709,8 @@ export class LoggingContentGenerator implements ContentGenerator {
           let dispatchedAt: number | undefined;
           const stream = await observeRequestDispatch(
             () => {
-              if (dispatchedAt !== undefined) return;
+              // Refresh on each outbound attempt before stream open so
+              // SDK-internal 429/5xx retry backoffs do not inflate TTFT.
               dispatchedAt = Date.now();
               requestIssuedAtMs = performance.now();
             },

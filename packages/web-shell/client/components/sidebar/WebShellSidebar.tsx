@@ -1,5 +1,5 @@
 import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
-import { pushPrTriageNavEntry } from '../triage/TriageWorkspaceMount';
+import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
 import {
   SessionSortMenu,
   readSessionGroupBy,
@@ -153,7 +153,10 @@ import {
 } from '../dialogs/BindSessionPrDialog';
 import { MoveSessionDialog } from '../dialogs/MoveSessionDialog';
 import { DialogShell } from '../dialogs/DialogShell';
-import { useWorkspaceRemoval } from '../workspaces/useWorkspaceRemoval';
+import {
+  resolveWorkspaceRemovalMenuAction,
+  useWorkspaceRemoval,
+} from '../workspaces/useWorkspaceRemoval';
 import { useWorkspaceTrustGrant } from '../workspaces/use-workspace-trust-grant';
 import {
   OtherHostProjects,
@@ -185,6 +188,7 @@ import { useWorkspaceOrder } from './useWorkspaceOrder';
 import { WorkspaceRenameDialog } from './WorkspaceRenameDialog';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
+  resolveWorkspaceManagementTargets,
   summarizeSessions,
   type WorkspaceManagementTarget,
   type WorkspaceMenuManagementTarget,
@@ -515,7 +519,6 @@ export type WebShellSidebarPrimaryNavItem =
   | 'live'
   | 'scheduledTasks'
   | 'prWatches'
-  | 'prTriage'
   | 'workflows'
   | 'goals'
   | 'artifacts'
@@ -632,7 +635,6 @@ export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[]
     'live',
     'scheduledTasks',
     'prWatches',
-    'prTriage',
     'workflows',
     'goals',
     'artifacts',
@@ -711,7 +713,6 @@ interface WebShellSidebarProps {
   /** Opens the PR watches page; absent when the daemon does not list
    * `/autofix-pr` watches (`autofix_pr_watches`). */
   onOpenPrWatches?: () => void;
-  onOpenPrTriage?: () => void;
   onOpenWorkflows: () => void;
   onOpenGoals: () => void;
   /** Opens the workspace artifact library page; absent when the daemon does
@@ -783,6 +784,8 @@ interface WebShellSidebarProps {
     meta?: { attachedSessionId?: string },
   ) => void;
   onError: (error: unknown, fallback: string) => void;
+  /** Non-fatal warnings about an action that did commit; falls back to `onError`. */
+  onWarning?: (message: string) => void;
   theme: WebShellTheme;
   onThemeChange: (theme: WebShellTheme) => void;
   mobileOpen?: boolean;
@@ -1265,7 +1268,6 @@ export function WebShellSidebar({
   onOpenDaemonStatus,
   onOpenScheduledTasks,
   onOpenPrWatches,
-  onOpenPrTriage,
   onOpenWorkflows,
   onOpenGoals,
   onOpenArtifacts,
@@ -1296,6 +1298,7 @@ export function WebShellSidebar({
   onSessionRenameConfirmed,
   onSessionsDeleted,
   onError,
+  onWarning,
   theme,
   onThemeChange,
   mobileOpen,
@@ -1455,7 +1458,6 @@ export function WebShellSidebar({
         (showLive && primaryNavItems.has('live') && Boolean(onOpenLive)) ||
         primaryNavItems.has('scheduledTasks') ||
         (primaryNavItems.has('prWatches') && Boolean(onOpenPrWatches)) ||
-        (primaryNavItems.has('prTriage') && Boolean(onOpenPrTriage)) ||
         primaryNavItems.has('workflows') ||
         primaryNavItems.has('goals') ||
         (primaryNavItems.has('artifacts') && Boolean(onOpenArtifacts)))) ||
@@ -4246,6 +4248,11 @@ export function WebShellSidebar({
     onRemoved: reconcileRemovedWorkspace,
     onError,
     errorMessage: t('sidebar.removeWorkspaceError'),
+    onWarning: (message) =>
+      onWarning ? onWarning(message) : onError(new Error(message), message),
+    discoveryRecordWarningMessage: t(
+      'sidebar.removeWorkspaceDiscoveryRecordWarning',
+    ),
     // The forced retry cannot target the workspace the active session lives
     // in; the dialog explains and disables it, the hook enforces it against
     // a stale click.
@@ -6235,6 +6242,8 @@ export function WebShellSidebar({
     primaryWorkspaceCwd,
     selectedSessionSource,
     sessions,
+    detailed,
+    useActionSheet,
   );
   const sourceScopedSessions = useMemo(
     () =>
@@ -7160,6 +7169,7 @@ export function WebShellSidebar({
                   ? t('live.state.starting')
                   : undefined
               }
+              suppressStatusDot={liveStarting}
             >
               {row}
             </SessionDetailsTooltip>
@@ -8978,15 +8988,6 @@ export function WebShellSidebar({
       onClick: () => openNavigation(onOpenPrWatches),
     });
   }
-  if (projectFeaturesEnabled && primaryNavItems.has('prTriage')) {
-    pushPrTriageNavEntry(
-      primaryNavEntries,
-      activePage,
-      t,
-      openNavigation,
-      onOpenPrTriage,
-    );
-  }
   if (
     projectFeaturesEnabled &&
     primaryNavItems.has('workflows') &&
@@ -9114,6 +9115,8 @@ export function WebShellSidebar({
       onClick={() => openNavigation(onOpenDaemonStatus)}
     />
   );
+  const fontScaleInHomeFooter =
+    railLayout && !phoneNav && !homeHidden && footerItems.has('fontScale');
   const footerContent = (footer !== false || mobileOpen) && (
     <SidebarFooter
       railLayout={railLayout}
@@ -9141,6 +9144,15 @@ export function WebShellSidebar({
       themeControl={phoneNav ? null : themeControl}
       actions={
         <>
+          {footerItems.has('fontScale') && !fontScaleInHomeFooter && (
+            <FontSizeQuickSwitcher
+              compact={
+                !railLayout && !mobileOpen && (collapsed || footerCompact)
+              }
+              showLabel={railLayout}
+              buttonClassName={styles.collapseButton}
+            />
+          )}
           {!phoneNav && showOverview && (
             <button
               className={styles.collapseButton}
@@ -9308,6 +9320,7 @@ export function WebShellSidebar({
         !session.isWaitingForUserQuestion
           ? t('live.state.starting')
           : undefined,
+      suppressStatusDot: liveStarting,
       workspaceLabel,
     };
   };
@@ -9598,6 +9611,7 @@ export function WebShellSidebar({
           onRefreshPr={actionSheetModel?.onRefreshPr}
           prActions={actionSheetModel?.prActions}
           statusLabel={actionSheetModel?.statusLabel}
+          suppressStatusDot={actionSheetModel?.suppressStatusDot}
           workspaceLabel={actionSheetModel?.workspaceLabel}
           parentSession={actionSheetModel?.parentSession}
           childSessionCount={actionSheetModel?.childSessionCount}
@@ -9622,6 +9636,7 @@ export function WebShellSidebar({
                 time={detailsDialogModel.time}
                 completedUnread={detailsDialogModel.completedUnread}
                 statusLabel={detailsDialogModel.statusLabel}
+                suppressStatusDot={detailsDialogModel.suppressStatusDot}
                 workspaceLabel={detailsDialogModel.workspaceLabel}
                 parentSession={detailsDialogModel.parentSession}
                 childSessionCount={detailsDialogModel.childSessionCount}
@@ -10790,6 +10805,7 @@ export function WebShellSidebar({
                                   }
                             }
                             creations={creations}
+                            detailed={detailed}
                             renderSessions={!ws.primary}
                             renderSession={(session, renderOptions) =>
                               renderSessionRow(
@@ -10839,21 +10855,23 @@ export function WebShellSidebar({
                             overviewItems={workspaceOverviewItems}
                             onOpenOverviewItem={
                               projectFeaturesEnabled &&
-                              ws.trusted &&
                               isAbsolutePath(ws.cwd) &&
                               !ws.ssh &&
                               onOpenWorkspaceManagement
-                                ? (item, cwd) =>
-                                    onOpenWorkspaceManagement(item, cwd)
+                                ? (item, cwd) => {
+                                    if (ws.trusted || item === 'hooks') {
+                                      onOpenWorkspaceManagement(item, cwd);
+                                    }
+                                  }
                                 : undefined
                             }
                             manageableOverviewItems={(() => {
-                              const items = new Set<WorkspaceOverviewItem>([
-                                'mcp',
-                                'extensions',
-                                'context',
-                                'hooks',
-                              ]);
+                              const items = new Set<WorkspaceOverviewItem>(
+                                ws.trusted
+                                  ? ['mcp', 'extensions', 'context', 'hooks']
+                                  : ['hooks'],
+                              );
+                              if (!ws.trusted) return items;
                               if (ws.primary || workspaceSplitSkillsEnabled) {
                                 items.add('skills');
                               }
@@ -10897,11 +10915,17 @@ export function WebShellSidebar({
                                   ) => {
                                     const wsCwd = ws.cwd;
                                     const realPath = isAbsolutePath(ws.cwd);
-                                    const canRemove =
-                                      !lockedWorkspaceCwd &&
-                                      workspaceRemovalEnabled &&
-                                      !ws.primary &&
-                                      ws.removable === true;
+                                    const removalAction =
+                                      resolveWorkspaceRemovalMenuAction(
+                                        ws,
+                                        !lockedWorkspaceCwd &&
+                                          workspaceRemovalEnabled,
+                                        () => workspaceRemoval.request(ws),
+                                        t,
+                                      );
+                                    const canRemove = Boolean(
+                                      removalAction.remove,
+                                    );
                                     const canTrust =
                                       !lockedWorkspaceCwd &&
                                       workspaceTrustGrantEnabled &&
@@ -10925,26 +10949,15 @@ export function WebShellSidebar({
                                       ws.trusted &&
                                       Boolean(onOpenWorkspaceManagement) &&
                                       (ws.primary || (realPath && !ws.ssh));
-                                    const managementTargets: WorkspaceMenuManagementTarget[] =
-                                      ws.primary
-                                        ? [
-                                            'mcp',
-                                            'skills',
-                                            'extensions',
-                                            'channels',
-                                            'settings',
-                                          ]
-                                        : [
-                                            'mcp',
-                                            ...(workspaceSplitSkillsEnabled
-                                              ? (['skills'] as const)
-                                              : []),
-                                            'extensions',
-                                            ...(channelManagementEnabled
-                                              ? (['channels'] as const)
-                                              : []),
-                                            'settings',
-                                          ];
+                                    const managementTargets =
+                                      resolveWorkspaceManagementTargets(
+                                        ws.primary,
+                                        {
+                                          splitSkillsEnabled:
+                                            workspaceSplitSkillsEnabled,
+                                          channelManagementEnabled,
+                                        },
+                                      );
                                     const workspaceIndex =
                                       orderedProjectWorkspaces.findIndex(
                                         (entry) => entry.cwd === ws.cwd,
@@ -11068,12 +11081,7 @@ export function WebShellSidebar({
                                               reloadWorkspaceRuntime(ws),
                                           }
                                         : {}),
-                                      ...(canRemove
-                                        ? {
-                                            remove: () =>
-                                              workspaceRemoval.request(ws),
-                                          }
-                                        : {}),
+                                      ...removalAction,
                                     };
                                     const effectiveMenuActions =
                                       lockedWorkspaceCwd
@@ -11343,12 +11351,12 @@ export function WebShellSidebar({
               </button>
             </div>
           )}
-          {railLayout &&
-            footer &&
-            typeof footer === 'object' &&
-            footer.render && (
-              <div className={styles.homeFooter}>{footer.render()}</div>
-            )}
+          {(fontScaleInHomeFooter || (railLayout && footerOptions?.render)) && (
+            <div className={styles.homeFooter}>
+              {fontScaleInHomeFooter && <FontSizeQuickSwitcher showLabel />}
+              {railLayout && footerOptions?.render?.()}
+            </div>
+          )}
         </SidebarSessionSurface>
         {!railLayout && footerContent}
       </SidebarShell>

@@ -50,6 +50,7 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
   SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
   SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
+  SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
 ]);
 
 const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
@@ -238,7 +239,8 @@ export async function fanOutWorkspaceCommandToShards<
     isPermissions ||
     isDirectories ||
     isSettingsReload ||
-    method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+    method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove ||
+    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload
   ) {
     await throwIfUnacknowledged(
       ctx,
@@ -250,7 +252,9 @@ export async function fanOutWorkspaceCommandToShards<
           ? 'permissions'
           : isSettingsReload
             ? 'settings'
-            : 'projectHooksApprove',
+            : method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+              ? 'projectHooksApprove'
+              : 'workspaceHooksReload',
       primaryResult,
     );
   }
@@ -262,6 +266,18 @@ export async function fanOutWorkspaceCommandToShards<
       );
     }
   });
+  if (method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload) {
+    return {
+      reloaded:
+        isObjectRecord(primaryResult) &&
+        primaryResult['reloaded'] === true &&
+        settled.every(
+          (outcome) =>
+            outcome.status === 'fulfilled' &&
+            outcome.value?.['reloaded'] === true,
+        ),
+    };
+  }
   const count = (value: unknown): number =>
     typeof value === 'number' && Number.isFinite(value) ? value : 0;
   const normalizedPrimary =

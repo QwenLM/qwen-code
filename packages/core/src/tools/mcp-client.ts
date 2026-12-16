@@ -125,6 +125,8 @@ export const MCP_APP_RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app';
  * Upper bound on `tools/list` round-trips for one server. The @google/genai
  * pager this walk replaced stopped after 100 tools, so a 100-page ceiling is
  * never stricter for a server that returns at least one tool per page.
+ * Also caps the raw-request prompts/list and resources/list walks (the
+ * modern typed helpers page inside the SDK).
  */
 export const MCP_MAX_TOOL_LIST_PAGES = 100;
 
@@ -743,7 +745,7 @@ export class McpClient {
    */
   async discover(
     cliConfig: Config,
-    opts?: { preserveStatusOnFailure?: boolean },
+    opts?: { preserveStatusOnFailure?: boolean; discoveryStartedAt?: number },
   ): Promise<void> {
     // legacy
     // `discover()` path (used by non-pool sessions and any direct
@@ -761,7 +763,10 @@ export class McpClient {
     // to applying filters; pool callers explicitly opt out.
     const { tools, prompts, resources } = await this.discoverAndReturn(
       cliConfig,
-      { preserveStatusOnFailure: opts?.preserveStatusOnFailure },
+      {
+        preserveStatusOnFailure: opts?.preserveStatusOnFailure,
+        discoveryStartedAt: opts?.discoveryStartedAt,
+      },
     );
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
@@ -822,12 +827,15 @@ export class McpClient {
    *   inconsistently across sessions).
    * @param opts.preserveStatusOnFailure Skip the DISCONNECTED flip.
    *   See `discover()`. Defaults to `false`.
+   * @param opts.discoveryStartedAt When the caller's discovery timer
+   *   started, if before `connect()`; paging counts from it.
    */
   async discoverAndReturn(
     cliConfig: Config,
     opts?: {
       applyConfigFilters?: boolean;
       preserveStatusOnFailure?: boolean;
+      discoveryStartedAt?: number;
     },
   ): Promise<{
     tools: DiscoveredMCPTool[];
@@ -844,9 +852,13 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
+      const pageOptions = discoveryPageOptions(
+        this.serverConfig,
+        opts?.discoveryStartedAt,
+      );
       const [prompts, resources, toolDiscovery] = await Promise.all([
-        listMcpPrompts(this.serverName, this.client),
-        listMcpResources(this.serverName, this.client),
+        listMcpPrompts(this.serverName, this.client, pageOptions),
+        listMcpResources(this.serverName, this.client, pageOptions),
         discoverToolsWithMetadata(
           this.serverName,
           this.serverConfig,
@@ -2132,6 +2144,136 @@ function canUseModernTypedHelper(
   );
 }
 
+/** Options for the paged `prompts/list` / `resources/list` walk. */
+export interface ListPagesOptions {
+  /**
+   * Epoch ms by which every page after the first must finish, retries
+   * included; the pages already listed are returned. The first page is
+   * always requested.
+   */
+  deadline?: number;
+}
+
+/**
+ * A caller that runs discovery under `discoveryTimeoutFor(cfg)` passes when
+ * its timer started; a timeout there drops the whole server, tools included.
+ * Later prompt/resource pages must then finish by 80% of that budget, so
+ * registration still fits; a partial list is better than a disconnected
+ * server. Without a timer there is no deadline, only the page cap. Applies
+ * to the raw-request walk; modern sessions with the capability declared use
+ * the SDK's typed helper, which this does not bound.
+ */
+export function discoveryPageOptions(
+  cfg: MCPServerConfig,
+  timerStartedAt: number | undefined,
+): ListPagesOptions {
+  if (timerStartedAt === undefined) return {};
+  // Whole milliseconds: `AbortSignal.timeout` rejects fractional delays.
+  return {
+    deadline: timerStartedAt + Math.floor(discoveryTimeoutFor(cfg) * 0.8),
+  };
+}
+
+/**
+ * Walks a `prompts/list` or `resources/list` cursor chain. The v2 typed
+ * helpers already aggregate pages, but the raw-request path used by legacy
+ * (2025-era) sessions, and by modern sessions without the capability, would
+ * otherwise return only the first page.
+ */
+async function collectPages<T>(
+  mcpServerName: string,
+  method: 'prompts/list' | 'resources/list',
+  fetchPage: (
+    cursor: string | undefined,
+    signal?: AbortSignal,
+  ) => Promise<{ items: T[]; nextCursor?: string }>,
+  keyOf: (item: T) => string,
+  deadline?: number,
+): Promise<T[]> {
+  const items: T[] = [];
+  const seenKeys = new Set<string>();
+  const seenCursors = new Set<string>();
+  const stop = (reason: string) =>
+    debugLogger.warn(
+      `MCP server '${mcpServerName}' ${reason} in ${method}; ` +
+        `stopping after ${items.length} entries.`,
+    );
+  let cursor: string | undefined;
+  let barrenPages = 0;
+  for (let pages = 0; ; pages++) {
+    if (pages >= MCP_MAX_TOOL_LIST_PAGES) {
+      stop(`was still paginating after ${MCP_MAX_TOOL_LIST_PAGES} pages`);
+      break;
+    }
+    const remainingMs =
+      deadline === undefined ? undefined : deadline - Date.now();
+    if (cursor !== undefined && remainingMs !== undefined && remainingMs <= 0) {
+      stop('was still paginating at the discovery page budget');
+      break;
+    }
+    let page: { items: T[]; nextCursor?: string };
+    try {
+      if (cursor === undefined) {
+        // The caller's retry covers the first page.
+        page = await fetchPage(cursor);
+      } else {
+        // Later pages retry here so a transient error doesn't cut the
+        // listing short, bounded by what is left of the page budget.
+        const signal =
+          remainingMs === undefined
+            ? undefined
+            : AbortSignal.timeout(remainingMs);
+        const pageCursor = cursor;
+        page = await retryWithBackoff(
+          () => fetchPage(pageCursor, signal),
+          `${mcpServerName}/${method}`,
+          { signal },
+        );
+      }
+    } catch (error) {
+      // The first page keeps the caller's error handling; a later page
+      // failing must not discard the pages already listed.
+      if (cursor === undefined) throw error;
+      stop(`failed on a later page (${getErrorMessage(error)})`);
+      break;
+    }
+    const next = page.nextCursor;
+    const before = items.length;
+    for (const item of page.items) {
+      const key = keyOf(item);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      items.push(item);
+    }
+    // A server that ignores the cursor answers with the page it already
+    // sent (duplicates are dropped above).
+    if (cursor !== undefined && next === cursor) {
+      stop(`ignored cursor '${cursor}'`);
+      break;
+    }
+    // A server that mints a fresh cursor per call while repeating the same
+    // entries would otherwise run to the page cap.
+    barrenPages =
+      cursor !== undefined && items.length === before ? barrenPages + 1 : 0;
+    if (barrenPages >= 2) {
+      stop('returned no new entries on 2 pages in a row');
+      break;
+    }
+    // `''` is a valid opaque cursor: the MCP client SDK's own page walk,
+    // used for modern sessions, follows it too. tools/list treats it as
+    // terminal only because of the @google/genai pager.
+    if (next === undefined) break;
+    // A server that cycles through cursors would otherwise loop forever.
+    if (seenCursors.has(next)) {
+      stop(`repeated cursor '${next}'`);
+      break;
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
+  return items;
+}
+
 /**
  * Pure prompt listing. Asks the MCP server for its prompts and returns
  * enriched `DiscoveredMCPPrompt[]` (with `serverName` + bound `invoke`)
@@ -2156,16 +2298,30 @@ function canUseModernTypedHelper(
 export async function listMcpPrompts(
   mcpServerName: string,
   mcpClient: Client,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPPrompt[]> {
   try {
     const response = await retryWithBackoff(
       () =>
         canUseModernTypedHelper(mcpClient, 'prompts')
           ? mcpClient.listPrompts()
-          : mcpClient.request(
-              { method: 'prompts/list', params: {} },
-              ListPromptsResultSchema,
-            ),
+          : collectPages(
+              mcpServerName,
+              'prompts/list',
+              async (cursor, signal) => {
+                const page = await mcpClient.request(
+                  {
+                    method: 'prompts/list',
+                    params: cursor === undefined ? {} : { cursor },
+                  },
+                  ListPromptsResultSchema,
+                  signal === undefined ? undefined : { signal },
+                );
+                return { items: page.prompts, nextCursor: page.nextCursor };
+              },
+              (prompt) => prompt.name,
+              options?.deadline,
+            ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
     );
 
@@ -2270,21 +2426,35 @@ export async function invokeMcpPrompt(
  * not found`, swallowed below.
  *
  * When the capability is declared, the v2 helper also aggregates cursor
- * pagination. Legacy sessions preserve the existing first-page behavior.
+ * pagination; other sessions walk the cursor chain in `collectPages`.
  */
 export async function listMcpResources(
   mcpServerName: string,
   mcpClient: Client,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPResource[]> {
   try {
     const response = await retryWithBackoff(
       () =>
         canUseModernTypedHelper(mcpClient, 'resources')
           ? mcpClient.listResources()
-          : mcpClient.request(
-              { method: 'resources/list', params: {} },
-              ListResourcesResultSchema,
-            ),
+          : collectPages(
+              mcpServerName,
+              'resources/list',
+              async (cursor, signal) => {
+                const page = await mcpClient.request(
+                  {
+                    method: 'resources/list',
+                    params: cursor === undefined ? {} : { cursor },
+                  },
+                  ListResourcesResultSchema,
+                  signal === undefined ? undefined : { signal },
+                );
+                return { items: page.resources, nextCursor: page.nextCursor };
+              },
+              (resource) => resource.uri,
+              options?.deadline,
+            ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
     );
 

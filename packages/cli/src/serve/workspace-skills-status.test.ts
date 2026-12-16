@@ -21,7 +21,7 @@ import {
   ENV_CORRUPTED_PATH,
   ENV_WAS_RECOVERED,
   getUserSettingsPath,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
 import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 

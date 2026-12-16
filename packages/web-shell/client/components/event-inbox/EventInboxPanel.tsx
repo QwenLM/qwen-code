@@ -61,6 +61,7 @@ import { hasOpenModalSurface, isEditableTarget } from '../../utils/dom';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { SessionPrBadge } from '../SessionPrBadge';
+import { SessionProgress } from '../SessionProgress';
 import { isAbsolutePath } from '../sidebar/WorkspaceSection';
 import {
   deriveSessionCards,
@@ -295,7 +296,13 @@ export function EventInboxPanel({
   const scopedCoveredByLiveState =
     isWorkspaceCoveredByLiveState(scopedWorkspaceCwd);
 
-  const { sessions, loading, reload } = useScopedSessions(workspaceCwd, {
+  const {
+    sessions,
+    loading,
+    reload,
+    error: catalogError,
+    stale,
+  } = useScopedSessions(workspaceCwd, {
     autoLoad: true,
     pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
     pageSize: SESSION_LIST_PAGE_SIZE,
@@ -309,12 +316,15 @@ export function EventInboxPanel({
     (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
     [isWorkspaceCoveredByLiveState],
   );
-  const { sessions: otherSessions, reload: reloadOther } =
-    useOtherWorkspaceSessions(
-      includeOtherWorkspaces && !workspaceCwd,
-      LIST_POLL_MS,
-      shouldPollOtherWorkspace,
-    );
+  const {
+    sessions: otherSessions,
+    reload: reloadOther,
+    notReadyCwds,
+  } = useOtherWorkspaceSessions(
+    includeOtherWorkspaces && !workspaceCwd,
+    LIST_POLL_MS,
+    shouldPollOtherWorkspace,
+  );
 
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -410,7 +420,7 @@ export function EventInboxPanel({
     return () => window.clearInterval(timer);
   }, [reloadStatus]);
 
-  const allSessions = useMemo<DaemonSessionSummary[]>(() => {
+  const sessionsByIdentity = useMemo(() => {
     const byIdentity = new Map<string, DaemonSessionSummary>();
     for (const session of sessions) {
       const cwd = session.workspaceCwd || scopedWorkspaceCwd || '';
@@ -434,20 +444,20 @@ export function EventInboxPanel({
       };
       byIdentity.set(getSessionIdentity(summary), summary);
     }
-    return [...byIdentity.values()];
+    return byIdentity;
   }, [otherSessions, scopedWorkspaceCwd, sessions, standaloneSessions]);
 
   const cards = useMemo(
     () =>
       deriveSessionCards(
-        allSessions,
+        [...sessionsByIdentity.values()],
         connection.sessionId,
         [],
         connection.workspaceCwd || scopedWorkspaceCwd,
         connection.sessionContext?.kind,
       ),
     [
-      allSessions,
+      sessionsByIdentity,
       connection.sessionContext?.kind,
       connection.sessionId,
       connection.workspaceCwd,
@@ -1189,7 +1199,7 @@ export function EventInboxPanel({
         ) : null}
 
         <div className={styles.list} data-testid="event-inbox-list">
-          {loading && allSessions.length === 0 ? (
+          {loading && sessionsByIdentity.size === 0 ? (
             <div className={styles.emptyState}>
               <Spinner />
             </div>
@@ -1208,6 +1218,17 @@ export function EventInboxPanel({
               const card = item.card;
               const isSelected = selectedEventId === item.id;
               const isResolvedTab = activeTab === 'resolved';
+              const progressSession =
+                available &&
+                !isResolvedTab &&
+                card &&
+                card.sourceType !== 'standalone' &&
+                trustedWorkspaceCwds.has(card.workspaceCwd) &&
+                (card.workspaceCwd === scopedWorkspaceCwd
+                  ? !catalogError && !stale
+                  : !notReadyCwds.includes(card.workspaceCwd))
+                  ? sessionsByIdentity.get(getSessionIdentity(card))
+                  : undefined;
               const toneClass = isResolvedTab
                 ? styles.cardResolved
                 : item.severity === 'p0'
@@ -1308,6 +1329,10 @@ export function EventInboxPanel({
                       </Badge>
                     ) : null}
                   </div>
+
+                  {progressSession && (
+                    <SessionProgress session={progressSession} />
+                  )}
 
                   <div className={styles.cardMetaRow}>
                     <div className={styles.cardMetaLeft}>

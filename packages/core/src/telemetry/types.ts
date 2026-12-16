@@ -454,6 +454,12 @@ export class ApiResponseEvent implements BaseTelemetryEvent {
   /** Time from request start to first user-visible content, for local replay. */
   first_visible_offset_ms?: number;
   /**
+   * True for auxiliary requests (for example context compaction) whose token
+   * and request counts stay in totals while their timing stays out of
+   * conversation speed and TTFT statistics.
+   */
+  timing_excluded?: boolean;
+  /**
    * Name of the subagent that issued this request, or undefined when the
    * request originates from the main conversation.
    */

@@ -1,9 +1,11 @@
 import { ruPlural } from './utils/plural.js';
+import { OAUTH_SESSION_MESSAGES_RU } from './components/oauth-session-messages.js';
 
 export const RU_PART1: Record<
   string,
   string | ((vars?: Record<string, string | number>) => string)
 > = {
+  ...OAUTH_SESSION_MESSAGES_RU,
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
       `Недельный лимит кредитов исчерпан.${v?.['reset'] ?? ''} Можно подождать или выполнить /upgrade, чтобы получить больше кредитов.`,
@@ -132,20 +134,6 @@ export const RU_PART1: Record<
   'remoteAccess.copied': 'Скопировано.',
   'remoteAccess.copyFailed':
     'Не удалось скопировать. Покажите значение и выделите его, чтобы скопировать вручную.',
-  'oauthSession.title': 'Сессии входа OAuth',
-  'oauthSession.description':
-    'Браузерные сессии, выданные через сторонний OAuth.',
-  'oauthSession.signedInAs': 'Выполнен вход как',
-  'oauthSession.viaBearer':
-    'Эта вкладка использует bearer-токен. Ниже показаны активные OAuth-сессии браузера.',
-  'oauthSession.currentDevice': 'Текущая сессия',
-  'oauthSession.signOut': 'Выйти',
-  'oauthSession.signOutOthers': 'Завершить другие сессии',
-  'oauthSession.revoke': 'Отозвать',
-  'oauthSession.noSessions': 'Активных OAuth-сессий браузера нет.',
-  'oauthSession.actionFailed': 'Не удалось обновить OAuth-сессии.',
-  'oauthSession.provider': 'Провайдер',
-  'oauthSession.expiresAt': 'Истекает',
   'capacityChoice.persistenceUnconfirmed':
     'Сохранение последнего прерванного хода не подтверждено.',
   'capacityChoice.title': 'Выберите рабочую область для остановки',
