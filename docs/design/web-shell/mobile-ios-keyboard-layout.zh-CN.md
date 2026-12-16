@@ -46,7 +46,7 @@
     display: none;
   }
   ```
-- 一条规则同时覆盖 daemon 会话，以及由 `App.tsx` 在其自身紧凑外壳内渲染的托管会话（`ManagedSessionsPage.tsx`）。统计条隐藏规则要求 `.app[data-compact-sidebar]`（只有 `App.tsx` 会写入）；两个 inset 变量与 `data-visual-viewport-occluded` 由共享 hook `useVisualViewportInset`（`App.tsx` 与 `ManagedAgentWebShell.tsx` 共用）写入。独立的 `ManagedAgentWebShell` 根节点只带 `data-web-shell-root`、没有 `.app` / `data-compact-sidebar`，因此统计条隐藏规则不适用于该宿主：键盘弹起时其输入框下方的统计行仍保持原有高度。
+- 适用于任何带 `.app[data-compact-sidebar]` 的紧凑外壳根节点：`App.tsx` 渲染的外壳（含 `ManagedSessionsPage.tsx`），以及独立的 `ManagedAgentWebShell`——它同样引入 `App.module.css` 的 `.app` 类并在低于 `COMPACT_SHELL_BREAKPOINT`（`760px`）时设置 `data-compact-sidebar`；`ManagedSessionsPage.tsx` 渲染 `ComposerUsageStats`，因此键盘遮挡时该宿主的统计条也会隐藏。`data-compact-sidebar` 由 `App.tsx` 与 `ManagedAgentWebShell.tsx` 写入；两个 inset 变量与 `data-visual-viewport-occluded` 由共享 hook `useVisualViewportInset`（二者共用）写入。
 - 使用 CSS 隐藏而非卸载组件，键盘收起下一帧即可恢复统计条，不会丢失快照或触发额外的 `/stats` 网络请求。
 
 ### 3. 在 iOS / iPadOS WebKit 浏览器中省略重复的 `Hide keyboard`

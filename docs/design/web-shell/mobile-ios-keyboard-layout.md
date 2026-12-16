@@ -46,7 +46,7 @@ On iPhone browsers (iOS Safari, iOS Chrome/Edge, and Home Screen PWAs — all ba
     display: none;
   }
   ```
-- Covers daemon sessions and the managed sessions that `App.tsx` renders inside its own compact shell (`ManagedSessionsPage.tsx`). The usage-bar rule requires `.app[data-compact-sidebar]` (produced only by `App.tsx`); the two inset variables and `data-visual-viewport-occluded` are written by the shared `useVisualViewportInset` hook (used by both `App.tsx` and `ManagedAgentWebShell.tsx`). The standalone `ManagedAgentWebShell` root carries `data-web-shell-root` without `.app` / `data-compact-sidebar`, so the usage-bar hiding rule does not apply to that host: its under-composer usage line keeps its height under an open keyboard.
+- Applies to any compact shell root carrying `.app[data-compact-sidebar]`: the shell `App.tsx` renders (including `ManagedSessionsPage.tsx`), and the standalone `ManagedAgentWebShell`, which also imports `App.module.css`'s `.app` class and sets `data-compact-sidebar` below `COMPACT_SHELL_BREAKPOINT` (`760px`); `ManagedSessionsPage.tsx` renders `ComposerUsageStats`, so the usage bar hides there too while keyboard-occluded. `data-compact-sidebar` is produced by `App.tsx` and `ManagedAgentWebShell.tsx`; the two inset variables and `data-visual-viewport-occluded` are written by the shared `useVisualViewportInset` hook (used by both).
 - Hiding in CSS rather than unmounting keeps the fetched stats snapshot alive so dismissing the keyboard restores the bar on the next frame with zero extra `/stats` requests.
 
 ### 3. Omit redundant `Hide keyboard` on iOS / iPadOS WebKit browsers
