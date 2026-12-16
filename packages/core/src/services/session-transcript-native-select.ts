@@ -1721,6 +1721,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
         .map((uuid) => replayRecordsByUuid.get(uuid))
         .filter((record): record is ChatRecord => record !== undefined)
     : [];
+  const replayAnchorRecordId = replayRecords[0]?.uuid;
   if (replayRecords.length > 0 && sidecarTelemetryRecords.length > 0) {
     const replayUuids = new Set(replayRecords.map((record) => record.uuid));
     const replaySidecar = sidecarTelemetryRecords.filter((record) =>
@@ -1758,8 +1759,8 @@ export async function tryReadRestoreProjectionWithRustSelect(
       records: replayRecords,
       gaps: [...raw.gaps],
       hasMore: replaySelection.hasMore,
-      ...(replaySelection.hasMore && replayRecords[0]
-        ? { anchorRecordId: replayRecords[0].uuid }
+      ...(replaySelection.hasMore && replayAnchorRecordId
+        ? { anchorRecordId: replayAnchorRecordId }
         : {}),
       ...(replayBranchPoints
         ? { branchPointsByAssistantUuid: replayBranchPoints }

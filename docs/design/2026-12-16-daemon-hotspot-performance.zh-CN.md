@@ -2,7 +2,7 @@
 
 [English](2026-12-16-daemon-hotspot-performance.md) | [简体中文](2026-12-16-daemon-hotspot-performance.zh-CN.md)
 
-**状态：** 已基于 `origin/main` `027e75719901` 在本地集成分支 `perf/daemon-hotspots-integrated` 完成实现与本地集成（2026-12-16）。尚未推送。`arm64-linux` 与 `arm64-darwin` 的 `qwen-session-scan` 二进制需在推送后从 `Verify Session Scan helper` workflow artifacts 同步。
+**状态：** 已在 PR #20937（`perf/daemon-hotspots-integrated`，2026-12-16）完成实现与集成。全部四个平台（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）的 `qwen-session-scan` 二进制均已同步并通过嵌入源码摘要校验（`14/14`）。
 
 ## 问题陈述
 
@@ -33,7 +33,7 @@
 
 ### 非目标
 
-- 不破坏公共 HTTP wire 契约；路由行为变化均为追加（`ETag`/`304`）或带显式完整历史出口的默认载荷瘦身。
+- 尽量控制公共 HTTP wire 契约影响：新增路由行为为追加（`ETag`/`304`），仅保留一项明确的版本偏斜权衡——默认 `GET /daemon/status`（未带 `metricsSince` 的 `detail=summary`）现仅返回最新指标桶，而 `detail=full` 与显式 `metricsSince=0` 仍保留完整历史出口。升级前未刷新的旧版 Web Shell 标签页在连接新版 daemon 时只会收到最新桶，刷新加载携带 `metricsSince=0` 的新版前端后即恢复完整历史曲线。
 - 不修改 managed-runtime journal 格式。
 - 本批不接入客户端对 transcript 的 `If-None-Match`（现有 `DaemonClient`/Web Shell 请求仍无条件发送；服务端响应缓存与 single-flight 依然生效）。
 - 暂不实现 standby worktree 预热池；清理/所有权/崩溃恢复契约需要单独设计。
@@ -70,8 +70,8 @@
 ### S5 — 扫描 worker 内存、daemon 状态与 live discovery
 
 - TypeScript worker 子进程 spawn 默认只向子进程环境注入 `MALLOC_ARENA_MAX=2`。
-- Rust glibc 构建在 worker pending task 计数归零时调用 `malloc_trim(0)`；默认常驻 worker `total_budget` 改为等于 `pool_threads`（默认 OS 线程上限从 24 降为 16）；显式 `--threads N` 与 one-shot 默认值不变。已重建的 `x64-linux` 与 `riscv64-linux` 提交二进制嵌入了新源码摘要；`arm64-linux` 与 `arm64-darwin` 需在推送后从 `Verify Session Scan helper` workflow artifacts 同步。
-- `detail=summary`（以及裸 `GET /daemon/status`）在未提供 `metricsSince` 时只保留最新 metrics bucket；`detail=full` 与显式 `metricsSince` 保持既有完整/增量序列语义（`metrics=0` 仍省略 metrics）。Web Shell 图表首次 seed 与 runId 重同步显式传 `metricsSince: 0`，确保图表仍拿到完整历史。
+- Rust glibc 构建在 worker pending task 计数归零时调用 `malloc_trim(0)`；默认常驻 worker `total_budget` 改为等于 `pool_threads`（默认 OS 线程上限从 24 降为 16）；显式 `--threads N` 与 one-shot 默认值不变。全部四个已提交的平台二进制（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均已嵌入新源码摘要并通过 `scripts/tests/session-scan-build.test.js`（`14/14`）。
+- `detail=summary`（以及裸 `GET /daemon/status`）在未提供 `metricsSince` 时只保留最新 metrics bucket；`detail=full` 与显式 `metricsSince` 保持既有完整/增量序列语义（`metrics=0` 仍省略 metrics）。Web Shell 图表首次 seed 与 runId 重同步显式传 `metricsSince: 0`，确保图表仍拿到完整历史；未传 `metricsSince` 的版本偏斜旧客户端在刷新前仅收到最新桶。
 - `LiveDiscoveryPermanentError` 区分校验/URL 永久失败与瞬时 state/owner 冲突。永久错误按 baseDir 只告警一次并移出重试队列；瞬时冲突仍按原逻辑重试与恢复。
 
 ### S6 — Worktree 创建与 memory-bootstrap 复用
@@ -115,4 +115,4 @@
 - [x] Worker 子进程使用有界 glibc arena、静默后归还空闲堆，默认 16 线程；`--threads` 与 one-shot parity 测试通过。
 - [x] 摘要 status 载荷默认省略历史 series；Web Shell 首次 seed/重同步仍请求完整历史。
 - [x] 永久 live discovery 错误告警一次后停止重试；瞬时错误继续重试。
-- [ ] 推送后：同步 arm64 helper artifacts，并确认全部四个目标通过 `scripts/tests/session-scan-build.test.js` 及 helper workflow。
+- [x] 推送后：已同步 arm64 helper artifacts，并确认全部四个目标通过 `scripts/tests/session-scan-build.test.js`（`14/14`）及 helper workflow。

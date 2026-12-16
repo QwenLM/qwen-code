@@ -327,7 +327,19 @@ async function readSingleDirectoryAncestorStamp(
       try {
         const st = await fsPromises.lstat(ancestorPath, { bigint: true });
         signal?.throwIfAborted();
-        return `${st.dev}:${st.ino}:${st.mode}:${st.mtimeNs}:${st.ctimeNs}`;
+        if (st.isDirectory()) {
+          // Omit mtime/ctime on real directories: creating or removing
+          // unrelated siblings in `/tmp` or `<workspace>` changes directory
+          // mtime/ctime without changing `realpath(dirPath)`. Replacing the
+          // directory with a symlink or different directory changes dev/ino/mode.
+          return `dir:${st.dev}:${st.ino}:${st.mode}`;
+        }
+        if (st.isSymbolicLink()) {
+          const target = await fsPromises.readlink(ancestorPath);
+          signal?.throwIfAborted();
+          return `lnk:${st.dev}:${st.ino}:${st.mode}:${st.mtimeNs}:${st.ctimeNs}:${target}`;
+        }
+        return undefined;
       } catch {
         signal?.throwIfAborted();
         return undefined;
@@ -407,7 +419,7 @@ async function readDirectoryLstatStamp(
         return `${pathStamp}:${real}`;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          const real = await resolveExistingPathRealpath(dirPath);
+          const real = await resolveExistingPathRealpath(dirPath, signal);
           return real !== undefined ? `enoent:${real}` : undefined;
         }
         return undefined;

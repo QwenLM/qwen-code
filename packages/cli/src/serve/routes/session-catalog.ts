@@ -24,6 +24,8 @@ import type {
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import {
+  getPersistedSessionListCacheVersions,
+  getSessionListCacheClearEpoch,
   InvalidCursorError,
   invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
@@ -219,27 +221,15 @@ function liveSessionReconcileSignature(session: BridgeSessionSummary): string {
 
 /**
  * Tracks the last catalog version and per-session metadata exposed per bridge
- * by the live-state routes. A newer version (or first exposure) only marks the
- * session ids whose membership or persisted-catalog metadata actually changed
- * dirty in `active`; `archived` is touched only when live membership shrank so
- * a just-closed session can surface in the archived catalog, instead of
- * arming a directory reconcile on every revision bump. The returned commit
- * callback records the exposed version only after response preparation and
- * runtime-open checks pass, so a throwing request safely re-reconciles on the
- * next poll instead of skipping an unexposed version.
+ * by the live-state routes. First exposure and bridge generation switches
+ * reconcile both `active` and `archived` scopes; subsequent same-generation
+ * polls mark only sessions whose membership or persisted-catalog metadata
+ * changed dirty, or fall back to directory-level reconciliation when the
+ * catalog revision advanced with no live-summary delta (persisted-only writes).
+ * The returned commit callback records the exposed version only after response
+ * preparation and runtime-open checks pass, so a throwing request safely
+ * re-reconciles on the next poll instead of skipping an unexposed version.
  */
-function liveSessionVolatileSignature(session: BridgeSessionSummary): string {
-  return JSON.stringify([
-    session.clientCount ?? 0,
-    session.hasActivePrompt === true ? 1 : 0,
-    session.pendingPromptCount ?? 0,
-    session.pendingInteractionCount ?? 0,
-    session.hasRunningBackgroundTasks === true ? 1 : 0,
-    session.hasTurnError === true ? 1 : 0,
-    session.backgroundTurn ?? null,
-  ]);
-}
-
 export function createLiveStateCatalogReconciler(): (
   target: LiveStateCatalogReconcileTarget,
   catalogVersion: BridgeSessionCatalogVersion,
@@ -250,39 +240,32 @@ export function createLiveStateCatalogReconciler(): (
     {
       version: BridgeSessionCatalogVersion;
       signatures: ReadonlyMap<string, string>;
-      volatileSignatures: ReadonlyMap<string, string>;
       archivedIds: ReadonlySet<string>;
     }
   >();
   return (target, catalogVersion, liveSessions) => {
     const lastExposed = lastExposedByBridge.get(target.bridge);
     const currentSignatures = new Map<string, string>();
-    const currentVolatileSignatures = new Map<string, string>();
     const currentArchivedIds = new Set<string>();
     for (const session of liveSessions) {
       currentSignatures.set(
         session.sessionId,
         liveSessionReconcileSignature(session),
       );
-      currentVolatileSignatures.set(
-        session.sessionId,
-        liveSessionVolatileSignature(session),
-      );
       if (session.isArchived === true) {
         currentArchivedIds.add(session.sessionId);
       }
     }
+    const isFirstOrGenerationChange =
+      lastExposed === undefined ||
+      lastExposed.version.generation !== catalogVersion.generation;
     const versionChanged =
       lastExposed !== undefined &&
       (lastExposed.version.generation !== catalogVersion.generation ||
         lastExposed.version.revision !== catalogVersion.revision);
     const changedLiveIds = new Set<string>();
     const archivedChangedIds = new Set<string>();
-    let volatileChanged = false;
-    if (
-      lastExposed === undefined ||
-      lastExposed.version.generation !== catalogVersion.generation
-    ) {
+    if (isFirstOrGenerationChange) {
       for (const sessionId of currentSignatures.keys()) {
         changedLiveIds.add(sessionId);
         if (currentArchivedIds.has(sessionId)) {
@@ -303,10 +286,6 @@ export function createLiveStateCatalogReconciler(): (
         if (previous === undefined || previous !== signature) {
           changedLiveIds.add(sessionId);
         }
-        const prevVolatile = lastExposed.volatileSignatures.get(sessionId);
-        if (prevVolatile !== currentVolatileSignatures.get(sessionId)) {
-          volatileChanged = true;
-        }
         const wasArchived = lastExposed.archivedIds.has(sessionId);
         const isArchived = currentArchivedIds.has(sessionId);
         if (wasArchived !== isArchived) {
@@ -320,15 +299,33 @@ export function createLiveStateCatalogReconciler(): (
         }
       }
     }
-    if (
+    if (isFirstOrGenerationChange) {
+      // First exposure or bridge generation switch must reconcile both active
+      // and archived scopes (even when there are no live sessions or revision
+      // is unchanged) so cold persisted writes landing before any live-state
+      // call are never missed.
+      reconcileWorkspaceSessionListCache({
+        runtimeBaseDir: target.sessionRuntimeBaseDir,
+        workspaceCwd: target.workspaceCwd,
+        archiveStates: ['active'],
+        sessionIds: [...changedLiveIds],
+      });
+      reconcileWorkspaceSessionListCache({
+        runtimeBaseDir: target.sessionRuntimeBaseDir,
+        workspaceCwd: target.workspaceCwd,
+        archiveStates: ['archived'],
+      });
+    } else if (
       changedLiveIds.size === 0 &&
       archivedChangedIds.size === 0 &&
-      versionChanged &&
-      !volatileChanged
+      versionChanged
     ) {
       // Catalog revision advanced without any live session summary delta (for
       // example a persisted-only archive, deletion, or PR backfill via
       // markSessionCatalogChanged): reconcile both scopes at directory level.
+      // Volatile fields (clientCount, hasActivePrompt) never advance revision
+      // on AcpSessionBridge, so a revision bump always signals a real catalog
+      // write even if volatile state also flipped in the same poll window.
       reconcileWorkspaceSessionListCache({
         runtimeBaseDir: target.sessionRuntimeBaseDir,
         workspaceCwd: target.workspaceCwd,
@@ -362,7 +359,6 @@ export function createLiveStateCatalogReconciler(): (
       lastExposedByBridge.set(target.bridge, {
         version: catalogVersion,
         signatures: currentSignatures,
-        volatileSignatures: currentVolatileSignatures,
         archivedIds: currentArchivedIds,
       });
     };
@@ -440,7 +436,34 @@ export function registerSessionCatalogRoutes(
               entry.current?.generationId ?? null,
               entry.current?.runtime.trusted ?? null,
             ]);
-    const batchKey = JSON.stringify([registryKey, selections, parsed.data]);
+    const archiveState = options.archiveState ?? 'active';
+    const selectionVersions = selections.map((selection) => {
+      const entry = resolveWorkspaceEntryBySelector(
+        workspaceRegistry,
+        selection.workspace,
+      );
+      const runtime = entry?.current?.runtime;
+      if (!runtime) return null;
+      const catalogVersion = runtime.bridge.getSessionCatalogVersion?.();
+      const persistedVersion = getPersistedSessionListCacheVersions({
+        runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+        workspaceCwd: runtime.workspaceCwd,
+        archiveState,
+      });
+      return [
+        catalogVersion?.generation ?? null,
+        catalogVersion?.revision ?? null,
+        persistedVersion?.contentVersion ?? null,
+        persistedVersion?.sidecarVersion ?? null,
+      ];
+    });
+    const batchKey = JSON.stringify([
+      registryKey,
+      getSessionListCacheClearEpoch(),
+      selectionVersions,
+      selections,
+      parsed.data,
+    ]);
     if (req.aborted || res.destroyed) return;
 
     const readMember = async (

@@ -2,7 +2,7 @@
 
 [English](2026-12-16-daemon-hotspot-performance.md) | [简体中文](2026-12-16-daemon-hotspot-performance.zh-CN.md)
 
-**Status:** Implemented and locally integrated on branch `perf/daemon-hotspots-integrated` based on `origin/main` `027e75719901` (2026-12-16). Not pushed yet. `arm64-linux` and `arm64-darwin` `qwen-session-scan` helpers require syncing from the `Verify Session Scan helper` workflow artifacts after push.
+**Status:** Implemented and integrated on PR #20937 (`perf/daemon-hotspots-integrated`, 2026-12-16). All four `qwen-session-scan` helper binaries (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are synced and verified against embedded source digests (`14/14`).
 
 ## Problem Statement
 
@@ -33,7 +33,7 @@ Measured baseline (`runId=3213747588012c3ba502c760e011d432`):
 
 ### Non-Goals
 
-- No public HTTP wire-contract breaks; all added route behavior is additive (`ETag`/`304`) or reduces default payload size with explicit full-history escape hatches.
+- Minimize public HTTP wire-contract impact: added route behavior is additive (`ETag`/`304`), with one intentional version-skew trade-off — default `GET /daemon/status` (`detail=summary` without `metricsSince`) now returns only the latest metrics bucket while `detail=full` and explicit `metricsSince=0` remain escape hatches. Pre-upgrade Web Shell tabs talking to an upgraded daemon will see only the latest bucket until refreshed to the updated client that sends `metricsSince=0`.
 - No change to managed-runtime journal format.
 - No client-side `If-None-Match` wiring for transcripts in this batch (existing `DaemonClient`/Web Shell requests remain unconditional; server-side response cache and single-flight still apply).
 - No standby worktree pool yet; cleanup/ownership/crash-recovery contracts need a dedicated design.
@@ -70,8 +70,8 @@ Measured baseline (`runId=3213747588012c3ba502c760e011d432`):
 ### S5 — Scanner worker memory, daemon status, live discovery
 
 - TypeScript worker child spawn injects `MALLOC_ARENA_MAX=2` by default into the child environment only.
-- Rust glibc builds call `malloc_trim(0)` when the worker's pending task count drains to zero; default persistent worker `total_budget` now equals `pool_threads` (capping default OS threads at 16 instead of 24); explicit `--threads N` and one-shot defaults are unchanged. Rebuilt `x64-linux` and `riscv64-linux` committed helpers embed the new source digest; `arm64-linux` and `arm64-darwin` must be synced from the `Verify Session Scan helper` workflow artifacts after push.
-- `detail=summary` (and a bare `GET /daemon/status`) now keeps only the latest metrics bucket unless `metricsSince` is supplied; `detail=full` and explicit `metricsSince` keep existing full/incremental series semantics (`metrics=0` still omits metrics). Web Shell's dashboard seed and runId resync explicitly request `metricsSince: 0` so graphs still get full history.
+- Rust glibc builds call `malloc_trim(0)` when the worker's pending task count drains to zero; default persistent worker `total_budget` now equals `pool_threads` (capping default OS threads at 16 instead of 24); explicit `--threads N` and one-shot defaults are unchanged. All four committed helper binaries (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) embed the new source digest and pass `scripts/tests/session-scan-build.test.js` (`14/14`).
+- `detail=summary` (and a bare `GET /daemon/status`) now keeps only the latest metrics bucket unless `metricsSince` is supplied; `detail=full` and explicit `metricsSince` keep existing full/incremental series semantics (`metrics=0` still omits metrics). Web Shell's dashboard seed and runId resync explicitly request `metricsSince: 0` so graphs still get full history. Note that version-skewed older clients omitting `metricsSince` receive only the latest bucket until refreshed.
 - `LiveDiscoveryPermanentError` distinguishes validation/URL failures from transient state/owner conflicts. Permanent errors warn once per baseDir and drop that target from pending retries; transient conflicts still retry and recover.
 
 ### S6 — Worktree creation and memory-bootstrap reuse
@@ -115,4 +115,4 @@ Local integrated branch (`perf/daemon-hotspots-integrated`, 19 slice/test commit
 - [x] Worker child uses bounded glibc arenas, trims reclaimed heap after quiescence, and defaults to 16 threads; `--threads` and one-shot parity tests pass.
 - [x] Summary status payloads omit historical series unless requested; Web Shell seed/resync still requests full history.
 - [x] Permanent live discovery errors stop retrying after one warning; transient errors keep retrying.
-- [ ] After push: sync arm64 helper artifacts and confirm all four targets pass `scripts/tests/session-scan-build.test.js` and the helper workflow.
+- [x] After push: synced arm64 helper artifacts and confirmed all four targets pass `scripts/tests/session-scan-build.test.js` (`14/14`) and the helper workflow.

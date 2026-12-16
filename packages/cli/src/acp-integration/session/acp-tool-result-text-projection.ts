@@ -525,11 +525,22 @@ function packTaskExecutionToolCalls(
     suffixBytes[index] = suffixBytes[index + 1] + entryBytes[index];
   }
 
+  const priorOmitted =
+    typeof base['toolCallsOmittedCount'] === 'number' &&
+    Number.isInteger(base['toolCallsOmittedCount']) &&
+    base['toolCallsOmittedCount'] > 0
+      ? base['toolCallsOmittedCount']
+      : 0;
   let retainedCount = totalCalls;
   for (; retainedCount >= 0; retainedCount--) {
     const omitted = totalCalls - retainedCount;
+    const totalOmitted = priorOmitted + omitted;
     const omittedFieldBytes =
-      omitted > 0 ? jsonByteLength({ toolCallsOmittedCount: omitted }) - 1 : 0;
+      omitted > 0 && priorOmitted === 0
+        ? jsonByteLength({ toolCallsOmittedCount: totalOmitted }) - 1
+        : omitted > 0
+          ? jsonByteLength(totalOmitted) - jsonByteLength(priorOmitted)
+          : 0;
     const totalBytes =
       baseBytes +
       suffixBytes[totalCalls - retainedCount] +
@@ -538,18 +549,19 @@ function packTaskExecutionToolCalls(
     if (totalBytes <= ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET) break;
   }
   if (retainedCount < 0) {
-    return minimalTaskExecutionFallback(base, totalCalls);
+    return minimalTaskExecutionFallback(base, priorOmitted + totalCalls);
   }
 
   const omitted = totalCalls - retainedCount;
+  const totalOmitted = priorOmitted + omitted;
   const projected = {
     ...baseWithEmptyCalls,
     toolCalls: compactedCalls.slice(totalCalls - retainedCount),
-    ...(omitted > 0 ? { toolCallsOmittedCount: omitted } : {}),
+    ...(totalOmitted > 0 ? { toolCallsOmittedCount: totalOmitted } : {}),
   };
   return safeJsonByteLength(projected) <= ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET
     ? projected
-    : minimalTaskExecutionFallback(base, totalCalls);
+    : minimalTaskExecutionFallback(base, priorOmitted + totalCalls);
 }
 
 function projectTaskExecutionRawOutput(

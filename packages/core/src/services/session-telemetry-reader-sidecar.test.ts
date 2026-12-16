@@ -12,7 +12,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatRecord } from './chatRecordingService.js';
 import { SessionTranscriptReader } from './session-transcript-reader.js';
 import { SessionService } from './sessionService.js';
-import { sessionTelemetrySidecarPath } from './session-telemetry-sidecar.js';
+import {
+  moveSessionTelemetrySidecar,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
+import { mergeReplayTelemetry } from './session-transcript-telemetry.js';
+import { Storage } from '../config/storage.js';
 
 const tempDirs: string[] = [];
 
@@ -420,5 +425,111 @@ describe('session transcript reader telemetry sidecar compatibility', () => {
             ?.uiEvent?.execution_id,
       );
     expect(telemetryIds).toEqual(['exec-before-delete']);
+  });
+
+  it('keeps pagination anchorRecordId on the main transcript record when leading parentUuid=null sidecar telemetry exists, and cleans stale targets on move', async () => {
+    const workspaceDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'telemetry-anchor-move-'),
+    );
+    tempDirs.push(workspaceDir);
+    const runtimeBaseDir = path.join(workspaceDir, '.runtime');
+    const sessionId = '550e8400-e29b-41d4-a716-446655440055';
+    const reader = new SessionTranscriptReader(
+      workspaceDir,
+      undefined,
+      runtimeBaseDir,
+    );
+    const transcriptPath = reader.getSessionFilePath(sessionId);
+    const chatsDir = path.dirname(transcriptPath);
+    await fsp.mkdir(chatsDir, { recursive: true });
+    const records: ChatRecord[] = [
+      {
+        uuid: 'u-root',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-16T00:00:00.000Z',
+        type: 'user',
+        cwd: workspaceDir,
+        version: '0.30.3',
+        message: { role: 'user', parts: [{ text: 'first' }] },
+      },
+      {
+        uuid: 'a-root',
+        parentUuid: 'u-root',
+        sessionId,
+        timestamp: '2026-12-16T00:00:01.000Z',
+        type: 'assistant',
+        cwd: workspaceDir,
+        version: '0.30.3',
+        model: 'qwen3',
+        message: { role: 'model', parts: [{ text: 'second' }] },
+      },
+    ];
+    fs.writeFileSync(
+      transcriptPath,
+      `${records.map((item) => JSON.stringify(item)).join('\n')}\n`,
+    );
+    const sidecarPath = sessionTelemetrySidecarPath(chatsDir, sessionId);
+    fs.writeFileSync(
+      sidecarPath,
+      `${JSON.stringify({
+        uuid: 'sidecar-leading-uuid',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-16T00:00:00.000Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        cwd: workspaceDir,
+        version: '0.30.3',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': '2026-12-16T00:00:00.000Z',
+            execution_id: 'exec-leading',
+            model: 'qwen3',
+            duration_ms: 5,
+            input_token_count: 1,
+            output_token_count: 1,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: 2,
+          },
+        },
+      })}\n`,
+    );
+
+    const projection = await reader.readRestoreProjection(sessionId, {
+      replay: { kind: 'recent', limit: 10, hideInheritedHistory: false },
+    });
+    expect(projection?.replay?.records[0]?.uuid).toBe('sidecar-leading-uuid');
+    expect(projection?.replay?.anchorRecordId).toBeUndefined();
+
+    // Direct check on mergeReplayTelemetry: anchorRecordId is captured before
+    // leading parentUuid=null sidecar records are spliced ahead of index 0.
+    const replayList = [...records];
+    const merged = await mergeReplayTelemetry(
+      new Storage(workspaceDir, runtimeBaseDir),
+      sessionId,
+      {
+        filePath: transcriptPath,
+        firstRecordUuid: 'u-root',
+        runtimeUuids: ['u-root', 'a-root'],
+      } as never,
+      replayList,
+    );
+    expect(replayList[0]?.uuid).toBe('sidecar-leading-uuid');
+    expect(merged.anchorRecordId).toBe('u-root');
+
+    // Moving onto self is a no-op; moving from a missing source clears any
+    // stale regular target file at destination.
+    moveSessionTelemetrySidecar(sidecarPath, sidecarPath);
+    expect(fs.existsSync(sidecarPath)).toBe(true);
+    const staleTarget = path.join(chatsDir, 'stale.telemetry.json');
+    fs.writeFileSync(staleTarget, '{"stale":true}\n');
+    moveSessionTelemetrySidecar(
+      path.join(chatsDir, 'missing.telemetry.json'),
+      staleTarget,
+    );
+    expect(fs.existsSync(staleTarget)).toBe(false);
   });
 });

@@ -449,4 +449,33 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(settled.headers['etag']).toMatch(/^"tr-[A-Za-z0-9_-]{27}"$/);
     expect(spy).toHaveBeenCalledTimes(2);
   });
+
+  it('calls getSessionSummary at most twice per transcript read and skips caching when activePrompt flips during flush', async () => {
+    const { sessionId, app, runtime } = setup({ live: true, active: false });
+    await writeSessionTranscript(workspaceCwd, sessionId);
+    const summarySpy = vi.spyOn(runtime.bridge, 'getSessionSummary');
+
+    const res = await request(app).get(
+      `/workspaces/primary/session/${sessionId}/transcript`,
+    );
+    expect(res.status).toBe(200);
+    expect(summarySpy).toHaveBeenCalledTimes(2);
+
+    // Now test activePrompt flipping from true -> false during backward flush:
+    // the response must omit the strong ETag and must not be cached.
+    const flipping = setup({ live: true, active: true });
+    await writeSessionTranscript(workspaceCwd, flipping.sessionId);
+    let activeNow = true;
+    flipping.runtime.bridge.getSessionSummary = vi.fn(() =>
+      liveSummary(flipping.sessionId, workspaceCwd, activeNow),
+    );
+    flipping.runtime.bridge.flushSessionTranscript = vi.fn(async () => {
+      activeNow = false;
+    });
+    const flipped = await request(flipping.app).get(
+      `/session/${flipping.sessionId}/transcript?direction=backward`,
+    );
+    expect(flipped.status).toBe(200);
+    expect(String(flipped.headers['etag'] ?? '')).not.toMatch(/^"tr-/);
+  });
 });

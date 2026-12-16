@@ -152,6 +152,7 @@ export async function mergeReplayTelemetry(
   index: TranscriptIndex,
   replayRecords: ChatRecord[],
 ) {
+  const anchorRecordId = replayRecords[0]?.uuid;
   const telemetry = await readActiveTelemetry(storage, sessionId, index);
   if (replayRecords.length && telemetry.sidecar.length) {
     const replayUuids = new Set(replayRecords.map((record) => record.uuid));
@@ -168,7 +169,7 @@ export async function mergeReplayTelemetry(
       );
     }
   }
-  return telemetry;
+  return { ...telemetry, anchorRecordId };
 }
 
 export async function mergePageTelemetry(

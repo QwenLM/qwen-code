@@ -9,10 +9,17 @@ import type { FileHandle } from 'node:fs/promises';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
-import { atomicWriteFile } from '../utils/atomicFileWrite.js';
+import {
+  atomicWriteFile,
+  atomicWriteFileSync,
+} from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import * as jsonl from '../utils/jsonl-utils.js';
-import { openNoFollow, openNoFollowWrite } from '../utils/no-follow-open.js';
+import {
+  openNoFollow,
+  openNoFollowWrite,
+  openSyncNoFollow,
+} from '../utils/no-follow-open.js';
 import { serializeFileOperation } from '../omni/json-cache-file.js';
 import type { RootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
@@ -403,22 +410,77 @@ export function removeSessionTelemetrySidecar(filePath: string): void {
 }
 
 export function moveSessionTelemetrySidecar(from: string, to: string): void {
+  if (path.resolve(from) === path.resolve(to)) return;
+  const clearRegularTarget = () => {
+    try {
+      const targetStats = fs.lstatSync(to, { throwIfNoEntry: false });
+      if (targetStats?.isFile()) {
+        removeSessionTelemetrySidecar(to);
+      }
+    } catch {
+      // Best-effort cleanup of stale destination sidecar.
+    }
+  };
   let stats: fs.Stats | undefined;
   try {
     stats = fs.lstatSync(from, { throwIfNoEntry: false });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      clearRegularTarget();
+      return;
+    }
     throw error;
   }
-  if (!stats?.isFile()) return;
+  if (!stats?.isFile()) {
+    clearRegularTarget();
+    return;
+  }
   fs.mkdirSync(path.dirname(to), { recursive: true });
   try {
     fs.renameSync(from, to);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return;
+    if (code === 'ENOENT') {
+      clearRegularTarget();
+      return;
+    }
     if (code !== 'EXDEV') throw error;
-    fs.copyFileSync(from, to);
-    fs.unlinkSync(from);
+    let fd: number | undefined;
+    let buf: Buffer | undefined;
+    try {
+      fd = openSyncNoFollow(from, { nonBlocking: true });
+      if (fs.fstatSync(fd).isFile()) {
+        buf = fs.readFileSync(fd);
+      }
+    } catch (readError) {
+      if ((readError as NodeJS.ErrnoException).code === 'ENOENT') {
+        clearRegularTarget();
+        return;
+      }
+      throw readError;
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Best-effort descriptor cleanup.
+        }
+      }
+    }
+    if (!buf) {
+      clearRegularTarget();
+      return;
+    }
+    atomicWriteFileSync(to, buf, { mode: 0o600, noFollow: true });
+    try {
+      fs.unlinkSync(from);
+    } catch (unlinkError) {
+      try {
+        fs.rmSync(to, { force: true });
+      } catch {
+        // Best-effort rollback of destination copy.
+      }
+      throw unlinkError;
+    }
   }
 }

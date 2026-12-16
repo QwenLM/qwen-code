@@ -780,4 +780,38 @@ describe('POST /sessions/catalog', () => {
     expect(r3.status).toBe(200);
     expect(list).toHaveBeenCalledTimes(2);
   });
+
+  it('does not coalesce a post-mutation request into a pre-mutation in-flight batch when catalogVersion advances', async () => {
+    const h = setup(1);
+    let revision = 1;
+    h.runtimes[0]!.bridge.getSessionCatalogVersion = () => ({
+      generation: 'gen-1',
+      revision,
+    });
+    const waiters: Array<() => void> = [];
+    let callIndex = 0;
+    list.mockImplementation(async () => {
+      const idx = ++callIndex;
+      await new Promise<void>((resolve) => waiters.push(resolve));
+      return { sessions: [], nextCursor: `snapshot-${idx}` };
+    });
+
+    const body = { workspaces: 'all', options: { size: 2 } };
+    const p1 = request(h.app).post('/sessions/catalog').send(body).then();
+    await vi.waitFor(() => expect(waiters).toHaveLength(1));
+
+    // Simulate a concurrent session mutation (rename/archive/delete) bumping
+    // catalogVersion without changing workspaceRegistry.revision.
+    revision = 2;
+    const p2 = request(h.app).post('/sessions/catalog').send(body).then();
+    await vi.waitFor(() => expect(waiters).toHaveLength(2));
+    expect(list).toHaveBeenCalledTimes(2);
+
+    for (const resolve of waiters.splice(0)) resolve();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r1.body.workspaces[0].nextCursor).toBe('snapshot-1');
+    expect(r2.body.workspaces[0].nextCursor).toBe('snapshot-2');
+  });
 });

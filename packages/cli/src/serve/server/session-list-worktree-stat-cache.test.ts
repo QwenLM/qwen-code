@@ -162,6 +162,9 @@ describe('session-list worktree stat cache and single-flight', () => {
     await get(url).set('If-None-Match', etag).expect(304);
 
     const realpathSpy = vi.spyOn(fs, 'realpath');
+    // Unrelated sibling writes in an ancestor directory update its mtime/ctime
+    // but must NOT invalidate the cached realpath resolution.
+    await fs.writeFile(path.join(workspaceCwd, 'unrelated-sibling.tmp'), 'ok');
     await get(url).set('If-None-Match', etag).expect(304);
     expect(
       realpathSpy.mock.calls.filter(([target]) => String(target) === wtRoot),

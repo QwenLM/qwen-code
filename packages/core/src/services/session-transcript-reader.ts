@@ -6298,12 +6298,8 @@ export class SessionTranscriptReader {
           .map((uuid) => replayRecordsByUuid.get(uuid))
           .filter((record): record is ChatRecord => record !== undefined)
       : [];
-    const { deletedTelemetry, sidecar } = await mergeReplayTelemetry(
-      this.storage,
-      sessionId,
-      index,
-      replayRecords,
-    );
+    const { deletedTelemetry, sidecar, anchorRecordId } =
+      await mergeReplayTelemetry(this.storage, sessionId, index, replayRecords);
     const replayGoalRecords = replaySelection
       ? goalRecords.filter((record) => replayGoalSet.has(record.uuid))
       : [];
@@ -6328,8 +6324,8 @@ export class SessionTranscriptReader {
         records: replayRecords,
         gaps: index.gaps,
         hasMore: replaySelection.hasMore,
-        ...(replaySelection.hasMore && replayRecords[0]
-          ? { anchorRecordId: replayRecords[0].uuid }
+        ...(replaySelection.hasMore && anchorRecordId
+          ? { anchorRecordId }
           : {}),
         ...(replayBranchPoints
           ? { branchPointsByAssistantUuid: replayBranchPoints }
@@ -6808,9 +6804,17 @@ export class SessionTranscriptReader {
     }
     recordRestoreSelectionAttributes(index, selectedReadSet, replaySet);
 
-    if (replayRecords.length > 0) {
-      await mergeReplayTelemetry(this.storage, sessionId, index, replayRecords);
-    }
+    const anchorRecordId =
+      replayRecords.length > 0
+        ? (
+            await mergeReplayTelemetry(
+              this.storage,
+              sessionId,
+              index,
+              replayRecords,
+            )
+          ).anchorRecordId
+        : undefined;
 
     let replay: SessionRestoreReplayPage | undefined;
     if (replaySelection) {
@@ -6822,8 +6826,8 @@ export class SessionTranscriptReader {
         records: replayRecords,
         gaps: index.gaps,
         hasMore: replaySelection.hasMore,
-        ...(replaySelection.hasMore && replayRecords[0]
-          ? { anchorRecordId: replayRecords[0].uuid }
+        ...(replaySelection.hasMore && anchorRecordId
+          ? { anchorRecordId }
           : {}),
         ...(replayBranchPoints
           ? { branchPointsByAssistantUuid: replayBranchPoints }

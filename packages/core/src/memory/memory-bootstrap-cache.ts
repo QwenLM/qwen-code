@@ -9,6 +9,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { RuleFile } from '../config/rulesDiscovery.js';
 import { findProjectRoot } from '../utils/projectRoot.js';
+import { stripAnsiAndControl } from '../utils/textUtils.js';
 import type { InstructionsLoadedNotification } from './memoryDiscovery.js';
 
 export interface StatFingerprint {
@@ -492,24 +493,25 @@ function remapSnapshotForCheckout(
         ) {
           continue;
         }
-        const oldRel = path.relative(resolvedOriginCwd, entry.path);
-        const newRel = path.relative(resolvedCurrentCwd, entry.path);
+        const oldRel = stripAnsiAndControl(
+          path.relative(resolvedOriginCwd, entry.path),
+        );
+        const newRel = stripAnsiAndControl(
+          path.relative(resolvedCurrentCwd, entry.path),
+        );
         if (oldRel && newRel && oldRel !== newRel) {
           relativeRemaps.set(oldRel, newRel);
         }
       }
       if (relativeRemaps.size > 0 && memoryContent) {
-        for (const [oldRel, newRel] of relativeRemaps) {
-          memoryContent = memoryContent
-            .replaceAll(
-              `--- Context from: ${oldRel} ---`,
-              `--- Context from: ${newRel} ---`,
-            )
-            .replaceAll(
-              `--- End of Context from: ${oldRel} ---`,
-              `--- End of Context from: ${newRel} ---`,
-            );
-        }
+        memoryContent = memoryContent.replace(
+          /--- (End of )?Context from: ([^\r\n]+) ---/g,
+          (match, endPrefix: string | undefined, rel: string) => {
+            const remapped = relativeRemaps.get(rel);
+            if (remapped === undefined) return match;
+            return `--- ${endPrefix ?? ''}Context from: ${remapped} ---`;
+          },
+        );
       }
     }
   }

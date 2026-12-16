@@ -872,4 +872,74 @@ describe('memory-bootstrap-cache', () => {
     expect(second.projectRoot).toBe(deepWorktree);
     expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(1);
   });
+
+  it('remaps multiple external relative context headers in one pass without chained double-replacement', async () => {
+    const { root } = createWorkspaceFixture();
+    // Place repo 3 levels below root and deepWorktree 3 levels below repo so
+    // ext1's remapped path from deepWorktree (`../../../../COLLIDE.md`) is
+    // byte-for-byte identical to ext2's origin path from repo
+    // (`../../../../COLLIDE.md`). Sequential replaceAll would corrupt ext1 into
+    // ext2's remapped path (`../../../../../../../COLLIDE.md`).
+    const repoDir = path.join(root, 'a', 'b', 'c', 'repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    const ext1 = path.join(root, 'a', 'b', 'c', 'COLLIDE.md');
+    const ext2 = path.join(root, 'COLLIDE.md');
+    fs.writeFileSync(ext1, 'EXT_1_CONTENT\n', 'utf8');
+    fs.writeFileSync(ext2, 'EXT_2_CONTENT\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'QWEN.md'), 'REPO_ROOT\n', 'utf8');
+    execFileSync('git', ['init'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['add', 'QWEN.md'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    const deepWorktree = path.join(repoDir, '.qwen', 'worktrees', 'wt-multi');
+    fs.mkdirSync(path.dirname(deepWorktree), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '--detach', deepWorktree], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    await ageTreeBackAndSettle(root);
+
+    const ext1DeepRel = path.relative(deepWorktree, ext1);
+    const ext2RepoRel = path.relative(repoDir, ext2);
+    const ext2DeepRel = path.relative(deepWorktree, ext2);
+    expect(ext1DeepRel).toBe(ext2RepoRel);
+
+    await loadServerHierarchicalMemory(
+      repoDir,
+      [],
+      new FileDiscoveryService(repoDir),
+      [ext1, ext2],
+      true,
+    );
+    const second = await loadServerHierarchicalMemory(
+      deepWorktree,
+      [],
+      new FileDiscoveryService(deepWorktree),
+      [ext1, ext2],
+      true,
+    );
+    expect(second.memoryContent).toContain(
+      `--- Context from: ${ext1DeepRel} ---`,
+    );
+    expect(second.memoryContent).toContain(
+      `--- Context from: ${ext2DeepRel} ---`,
+    );
+    expect(second.memoryContent).toContain(
+      `--- End of Context from: ${ext1DeepRel} ---`,
+    );
+    expect(second.memoryContent).toContain(
+      `--- End of Context from: ${ext2DeepRel} ---`,
+    );
+    expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(1);
+  });
 });

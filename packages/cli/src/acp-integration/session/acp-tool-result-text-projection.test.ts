@@ -761,4 +761,31 @@ describe('ACP tool-result text projection', () => {
     const mcpUpdate = toolUpdate([], mcpApp);
     expect(projectAcpToolResultUpdate(mcpUpdate)).toBe(mcpUpdate);
   });
+
+  it('accumulates prior toolCallsOmittedCount when re-projecting an oversized task_execution payload', () => {
+    const oversizedAgain = {
+      type: 'task_execution',
+      subagentName: 'reviewer',
+      status: 'running',
+      toolCallsOmittedCount: 15,
+      toolCalls: Array.from({ length: 120 }, (_, i) => ({
+        callId: `call-${i}`,
+        name: 'read_file',
+        status: 'success',
+        description: `inspecting file ${i} ${'d'.repeat(400)}`,
+        resultDisplay: `result ${i} ${'r'.repeat(800)}`,
+      })),
+    };
+    const projected = asRecord(
+      projectAcpToolResultUpdate(
+        toolUpdate([], oversizedAgain, { toolName: 'agent' }),
+      ),
+    )['rawOutput'] as Record<string, unknown>;
+    expect(jsonBytes(projected)).toBeLessThanOrEqual(
+      ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+    );
+    const retained = (projected['toolCalls'] as unknown[]).length;
+    expect(retained).toBeLessThan(120);
+    expect(projected['toolCallsOmittedCount']).toBe(15 + (120 - retained));
+  });
 });

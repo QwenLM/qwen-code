@@ -820,6 +820,15 @@ export function registerSessionTranscriptRoutes(
                   };
                 }
               }
+              let activePromptAfterRead: boolean | undefined;
+              const getLivePromptStateForRead = (): {
+                live: boolean;
+                activePrompt: boolean;
+              } => {
+                const state = getLivePromptState();
+                activePromptAfterRead = state.activePrompt;
+                return state;
+              };
               const computed = await computeSerializedWithCache(
                 material,
                 etag,
@@ -840,7 +849,7 @@ export function registerSessionTranscriptRoutes(
                     reader,
                     encodeCursor,
                     promptStateBeforeRead,
-                    getLivePromptState,
+                    getLivePromptState: getLivePromptStateForRead,
                     assertRuntimeGenerationOpen,
                   });
                   return serializeWorkspaceTranscriptResponse(
@@ -858,7 +867,10 @@ export function registerSessionTranscriptRoutes(
                   if (
                     !filePath ||
                     !sidecarPath ||
-                    getLivePromptState().activePrompt !==
+                    liveStateBefore.activePrompt !==
+                      liveStateAfterFlush.activePrompt ||
+                    (activePromptAfterRead ??
+                      liveStateAfterFlush.activePrompt) !==
                       liveStateAfterFlush.activePrompt
                   ) {
                     return false;
@@ -980,7 +992,7 @@ export function registerSessionTranscriptRoutes(
                 signal.throwIfAborted();
               }
               const liveStateAfterFlush =
-                flushLive && snapshot === undefined
+                flushLive && snapshot === undefined && liveState.live
                   ? readLiveSummaryState(runtime, sessionId)
                   : liveState;
               const readerCodec = await resolveReaderCodec(runtime);
