@@ -1162,3 +1162,59 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+
+.quarantineBlock {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.workspaceSwitch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.workspaceSwitchField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.workspaceSelect {
+  width: 100%;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.workspaceTarget {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.workspaceTargetName {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 600;
+}

@@ -37,6 +37,7 @@ import type { LoadAdmissionSnapshot } from '../load-admission.js';
 import type { DiskSpaceSnapshot } from '../disk-space-monitor.js';
 import type { HostMemorySnapshot } from '../host-memory-monitor.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import { resolveWorkspaceEntryForDiagnostics } from '../workspace-route-runtime.js';
 import type { ChildHeapPolicySnapshot } from '@qwen-code/acp-bridge/childHeapPolicy';
 
 interface RegisterDaemonStatusRoutesDeps {
@@ -89,6 +90,46 @@ export function registerDaemonStatusRoutes(
       });
       return;
     }
+    let workspaceTarget;
+    if (parsedQuery.workspace !== undefined) {
+      const resolved = resolveWorkspaceEntryForDiagnostics(
+        deps.workspaceRegistry,
+        parsedQuery.workspace,
+      );
+      if (!resolved.ok) {
+        if (resolved.reason === 'untrusted') {
+          res.status(403).json({
+            error: 'Workspace is not trusted.',
+            code: 'untrusted_workspace',
+            ...(resolved.entry
+              ? {
+                  workspaceCwd: resolved.entry.workspaceCwd,
+                  workspaceId: resolved.entry.workspaceId,
+                }
+              : {}),
+          });
+        } else if (resolved.reason === 'not_active') {
+          res.status(409).json({
+            error: 'Workspace runtime is not active.',
+            code: 'workspace_not_active',
+            ...(resolved.entry
+              ? {
+                  state: resolved.entry.state,
+                  workspaceCwd: resolved.entry.workspaceCwd,
+                  workspaceId: resolved.entry.workspaceId,
+                }
+              : {}),
+          });
+        } else {
+          res.status(404).json({
+            error: 'Workspace not found.',
+            code: 'workspace_not_found',
+          });
+        }
+        return;
+      }
+      workspaceTarget = resolved.runtime;
+    }
     try {
       res.status(200).json(
         await buildDaemonStatusResponse(parsedQuery.detail, {
@@ -97,6 +138,7 @@ export function registerDaemonStatusRoutes(
           bridge: deps.bridge,
           workspaceRegistry: deps.workspaceRegistry,
           workspace: deps.workspace,
+          ...(workspaceTarget ? { workspaceTarget } : {}),
           daemonLog: deps.daemonLog,
           startup: deps.startup,
           qwenCodeVersion: deps.qwenCodeVersion,

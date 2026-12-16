@@ -22,6 +22,11 @@ export interface DaemonStatusRequestOptions {
    * `detail === 'health'` or `includeMetrics === false`.
    */
   metricsSince?: number;
+  /**
+   * Workspace id or absolute path for `detail=full` workspace diagnostics.
+   * Ignored for other detail levels; omit to read the primary workspace.
+   */
+  workspace?: string;
 }
 
 export function sessionSortCapability(
@@ -86,6 +91,13 @@ export function daemonStatusQuerySuffix(
     options.metricsSince >= 0
   ) {
     params.set('metricsSince', String(options.metricsSince));
+  }
+  if (
+    detail === 'full' &&
+    typeof options?.workspace === 'string' &&
+    options.workspace.length > 0
+  ) {
+    params.set('workspace', options.workspace);
   }
   const query = params.toString();
   return query ? `?${query}` : '';

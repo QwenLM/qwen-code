@@ -104,6 +104,8 @@ import {
   formatUptime,
 } from './daemon-status-format';
 import {
+  AcpPreAttachSummary,
+  ChannelQuarantineDetails,
   ChannelWorkersCard,
   MemoryPressureCard,
   NativeScannerRow,
@@ -115,6 +117,7 @@ import {
   DaemonStatusDiagnosticsDetail,
   LogsAndStartupCard,
 } from './DaemonStatusDiagnosticsDetail';
+import { DaemonStatusWorkspaceDiagnosticsSwitch } from './DaemonStatusAcpDiagnostics';
 import { Card, Row, levelClass } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
 import { TriangleAlertIcon, XIcon } from 'lucide-react';
@@ -1030,6 +1033,9 @@ function DaemonStatusDialogInner({
     setActiveTab(DAEMON_TABS[next].id);
     tabRefs.current[next]?.focus();
   };
+  const [diagnosticsWorkspaceId, setDiagnosticsWorkspaceId] = useState<
+    string | undefined
+  >(undefined);
   // Two independent fetches: the summary drives the always-live top cards and
   // rides the auto-refresh interval; the full report backs the detail sections
   // and is only pulled on open (autoLoad) and on manual refresh.
@@ -1038,9 +1044,21 @@ function DaemonStatusDialogInner({
     detail: 'summary',
     incrementalMetrics: true,
   });
+  const summaryDiagnosticsWorkspaces = summary.report?.workspaces ?? [];
+  const activeDiagnosticsWorkspaceId =
+    diagnosticsWorkspaceId !== undefined &&
+    summaryDiagnosticsWorkspaces.some(
+      (workspace) =>
+        workspace.id === diagnosticsWorkspaceId && workspace.trusted,
+    )
+      ? diagnosticsWorkspaceId
+      : undefined;
   const full = useStatusReport({
     autoLoad: !connectionsOnly,
     detail: 'full',
+    ...(activeDiagnosticsWorkspaceId !== undefined
+      ? { workspaceId: activeDiagnosticsWorkspaceId }
+      : {}),
   });
   const workspaceActions = useWorkspaceActions();
   // `reload` is a stable callback; depend on it (not the hook object, which is
@@ -1138,6 +1156,7 @@ function DaemonStatusDialogInner({
     if (prevBaseUrlRef.current === workspace.baseUrl) return;
     prevBaseUrlRef.current = workspace.baseUrl;
     channelBusyRef.current.clear();
+    setDiagnosticsWorkspaceId(undefined);
     setChannelRecoveryState((prev) =>
       Object.keys(prev).length === 0 ? prev : {},
     );
@@ -1260,6 +1279,25 @@ function DaemonStatusDialogInner({
   // the full report so the dashboard still renders if only that has landed.
   const report = summary.report ?? full.report;
   const fullReport = full.report;
+  const diagnosticsWorkspaces = report?.workspaces ?? [];
+  const diagnosticsWorkspaceSwitch =
+    report && diagnosticsWorkspaces.length > 1 ? (
+      <DaemonStatusWorkspaceDiagnosticsSwitch
+        workspaces={diagnosticsWorkspaces}
+        selectedWorkspaceId={activeDiagnosticsWorkspaceId}
+        onSelectWorkspace={(workspaceId) =>
+          setDiagnosticsWorkspaceId(workspaceId)
+        }
+        loading={full.loading}
+        error={full.error}
+        workspaceTarget={fullReport?.full?.workspaceTarget}
+        fullLoaded={fullReport?.full !== undefined}
+      />
+    ) : undefined;
+  const fullTargetMatchesSelection =
+    activeDiagnosticsWorkspaceId === undefined
+      ? fullReport?.full?.workspaceTarget === undefined
+      : fullReport?.full?.workspaceTarget?.id === activeDiagnosticsWorkspaceId;
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
@@ -2139,6 +2177,13 @@ function DaemonStatusDialogInner({
                 label={t('daemon.runtime.activeSessions')}
                 value={runtime.sessions.active}
               />
+              {runtime.sessions.admissionInFlight !== undefined &&
+                runtime.sessions.admissionInFlight > 0 && (
+                  <Row
+                    label={t('daemon.runtime.admissionInFlight')}
+                    value={runtime.sessions.admissionInFlight}
+                  />
+                )}
               {/* Activity counters (daemons predating this omit the sub-object). */}
               {runtime.activity && (
                 <>
@@ -2172,6 +2217,7 @@ function DaemonStatusDialogInner({
                     : t('daemon.runtime.channelDown')
                 }
               />
+              <ChannelQuarantineDetails channel={runtime.channel} />
               {/* Surface why a channel worker is unhealthy instead of leaving the
                 operator with a bare "down" — these fields are already fetched.
                 When multi-workspace channelWorkers are reported, render them in
@@ -2304,6 +2350,9 @@ function DaemonStatusDialogInner({
                     label={t('daemon.transport.pendingRequests')}
                     value={acp.pendingClientRequests}
                   />
+                  {acp.preAttach && (
+                    <AcpPreAttachSummary preAttach={acp.preAttach} />
+                  )}
                 </>
               ) : (
                 <div className={styles.empty}>
@@ -2461,14 +2510,19 @@ function DaemonStatusDialogInner({
                   issue told them to inspect full status. Full-only rows keep
                   their own undefined guards. */}
               <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
-              {fullReport?.full ? (
+              {fullReport?.full && fullTargetMatchesSelection ? (
                 <DaemonStatusDiagnosticsDetail
                   report={fullReport}
+                  workspaceSwitch={diagnosticsWorkspaceSwitch}
                   currentSessionId={currentSessionId}
                   onOpenSession={onOpenSession}
                   onCancelSession={handleCancelSession}
                   onReleaseSession={handleReleaseSession}
                 />
+              ) : diagnosticsWorkspaceSwitch ? (
+                <Card title={t('daemon.full.workspace.title')}>
+                  {diagnosticsWorkspaceSwitch}
+                </Card>
               ) : full.loading ? (
                 <div className={styles.empty}>
                   {t('daemon.details.loading')}
