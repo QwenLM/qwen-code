@@ -10,6 +10,7 @@ import {
   InvalidExecutionSandboxConfigError,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
@@ -282,8 +283,8 @@ import type { ChannelManagementService } from './channel-management-service.js';
 import {
   hasPendingForgetClaimsForApp,
   isWorktreeRetentionFlushError,
+  isWorktreeRetentionUncertainTeardownError,
   shutdownWorkspaceBridgesAndDrainRetention,
-  WorktreeRetentionUncertainTeardownError,
 } from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
@@ -631,8 +632,7 @@ const DEFAULT_MAX_SESSIONS = 128;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 90_000;
-const WORKSPACE_SETTING_SCOPE =
-  'Workspace' as import('../config/settings.js').SettingScope;
+const WORKSPACE_SETTING_SCOPE = 'Workspace' as SettingScope;
 
 type RunQwenServeOptions = Omit<ServeOptions, 'token' | 'workspace'> & {
   token?: string;
@@ -1684,11 +1684,13 @@ function hasRetryableChannelWorkerShutdownError(error: unknown): boolean {
 
 type CoreRuntime = typeof import('./core-runtime.js');
 type LiveDiscoveryRuntime = typeof import('./live/discovery.js');
-type SettingsRuntime = typeof import('../config/settings.js');
-type EnvironmentRuntime = typeof import('../config/environment.js');
+type SettingsRuntime = typeof import('@qwen-code/settings/config/settings.js');
+type EnvironmentRuntime =
+  typeof import('@qwen-code/settings/config/environment.js');
 type LoadedSettingsAdapterRuntime =
   typeof import('../config/loadedSettingsAdapter.js');
-type TrustedFoldersRuntime = typeof import('../config/trustedFolders.js');
+type TrustedFoldersRuntime =
+  typeof import('@qwen-code/settings/config/trustedFolders.js');
 type ChannelServicePidfile = {
   readServiceInfo(): ServiceInfo | null;
   writeServeServiceInfo(opts: {
@@ -1949,10 +1951,10 @@ function loadSettingsRuntimeModules(): Promise<{
   trustedFolders: TrustedFoldersRuntime;
 }> {
   settingsRuntimePromise ??= Promise.all([
-    import('../config/settings.js'),
-    import('../config/environment.js'),
+    import('@qwen-code/settings/config/settings.js'),
+    import('@qwen-code/settings/config/environment.js'),
     import('../config/loadedSettingsAdapter.js'),
-    import('../config/trustedFolders.js'),
+    import('@qwen-code/settings/config/trustedFolders.js'),
   ]).then(([settings, environment, loadedSettingsAdapter, trustedFolders]) => ({
     settings,
     environment,
@@ -5940,7 +5942,7 @@ async function runQwenServeImpl(
             skillSettingStrings,
             skillToggleBlockForName,
             updateWorkspaceSkillSettingLists,
-          } = await import('../config/skill-settings.js');
+          } = await import('@qwen-code/serve/support/config/skill-settings.js');
           const fresh = loadSettingsForPersistence(workspace);
           const workspaceDisabled = skillSettingStrings(
             fresh,
@@ -6024,7 +6026,7 @@ async function runQwenServeImpl(
             skillSettingStrings,
             skillToggleBlockForName,
             updateWorkspaceSkillSettingLists,
-          } = await import('../config/skill-settings.js');
+          } = await import('@qwen-code/serve/support/config/skill-settings.js');
           const fresh = loadSettingsForPersistence(workspace);
           const initialDisabled = skillSettingStrings(
             fresh,
@@ -6116,13 +6118,13 @@ async function runQwenServeImpl(
     const persistUserSkillsActivationFn = (
       workspace: string,
       skillNames: readonly string[],
-      activation: import('../config/skill-settings.js').UserSkillActivation,
+      activation: import('@qwen-code/serve/support/config/skill-settings.js').UserSkillActivation,
       assertGenerationOpen?: () => void,
     ): Promise<PersistUserSkillsActivationResult> =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
         const { updateUserSkillSettingLists } = await import(
-          '../config/skill-settings.js'
+          '@qwen-code/serve/support/config/skill-settings.js'
         );
         const { SettingScope } = settingsRuntime.settings;
         const fresh = loadSettingsForPersistence(workspace);
@@ -6178,7 +6180,7 @@ async function runQwenServeImpl(
       daemonVoiceCacheVersion + getServerVoiceCacheVersion();
     const persistSettingFn = (
       workspace: string,
-      scope: import('../config/settings.js').SettingScope,
+      scope: SettingScope,
       key: string,
       value: unknown,
       assertGenerationOpen?: () => void,
@@ -6224,19 +6226,14 @@ async function runQwenServeImpl(
           typeof requestedWrites === 'function'
             ? requestedWrites(fresh)
             : requestedWrites;
-        const writesByScope = new Map<
-          import('../config/settings.js').SettingScope,
-          number
-        >();
+        const writesByScope = new Map<SettingScope, number>();
         for (const write of writes) {
           writesByScope.set(
             write.scope,
             (writesByScope.get(write.scope) ?? 0) + 1,
           );
         }
-        const committedScopes = new Set<
-          import('../config/settings.js').SettingScope
-        >();
+        const committedScopes = new Set<SettingScope>();
         let committed = 0;
         try {
           assertGenerationOpen?.();
@@ -11227,9 +11224,7 @@ async function runQwenServeImpl(
                   const err =
                     error instanceof Error ? error : new Error(String(error));
                   if (!isWorktreeRetentionFlushError(error)) return finish(err);
-                  if (
-                    error instanceof WorktreeRetentionUncertainTeardownError
-                  ) {
+                  if (isWorktreeRetentionUncertainTeardownError(error)) {
                     retentionTeardownAborted = true;
                   }
                   closePromise = undefined;

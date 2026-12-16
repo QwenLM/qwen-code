@@ -384,6 +384,11 @@ export interface GenerateTextOptions {
    */
   promptCacheSharing?: boolean;
   /**
+   * Mark only the system prompt for prompt caching, for a request whose
+   * conversation no later request resends.
+   */
+  promptCacheSystemOnly?: boolean;
+  /**
    * When true, throw instead of silently falling back to the main generator if
    * a distinct generator for `model` can't be created (model not registered, or
    * generator creation fails — e.g. a missing cross-provider credential). The
@@ -749,6 +754,7 @@ export class BaseLlmClient {
         config: budgetedConfig,
         contents: requestContents,
         ...(options.promptCacheSharing && { promptCacheSharing: true }),
+        ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
       };
 
       // Both branches resolve to the same `{ text, usage }` shape so a single

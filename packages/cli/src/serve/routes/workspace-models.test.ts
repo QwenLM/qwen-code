@@ -17,7 +17,7 @@ import {
   loadSettings,
   SettingScope,
   SETTINGS_VERSION,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import {
   WorkspaceGenerationClosedError,

@@ -382,6 +382,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     );
     expect(Public.SESSION_PR_REFRESH_CAPABILITY).toBe('session_pr_refresh');
     expect(Public.SESSION_PR_ACTIONS_CAPABILITY).toBe('session_pr_actions');
+    expect(Public.SESSION_PR_MERGE_CAPABILITY).toBe('session_pr_merge');
     expect(typeof Public.isStandaloneSessionNotFoundError).toBe('function');
     expect(typeof Public.isStandaloneCreationOutcomeUnknown).toBe('function');
     expect(typeof Public.DaemonStandaloneProtocolError).toBe('function');
@@ -777,7 +778,13 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       etag?: string;
     }>();
     expectTypeOf<Public.DaemonSessionListPageOptions['sortBy']>().toEqualTypeOf<
-      'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt' | undefined
+      | 'updatedAt'
+      | 'lastUserPromptAt'
+      | 'recencyAt'
+      | 'createdAt'
+      | 'archivedAt'
+      | 'alphabetical'
+      | undefined
     >();
     expectTypeOf<DaemonStandaloneSessionListOptions['sortBy']>().toEqualTypeOf<
       Public.DaemonSessionListPageOptions['sortBy']

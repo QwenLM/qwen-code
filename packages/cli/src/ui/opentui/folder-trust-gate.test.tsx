@@ -24,7 +24,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { render, screen } from '@testing-library/react';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 const mocks = vi.hoisted(() => {
   const state = {
@@ -94,15 +94,20 @@ vi.mock('@opentui/core', () => ({
 vi.mock('./theme.js', () => ({
   C: new Proxy({}, { get: () => '#ffffff' }),
 }));
-vi.mock('../../config/trustedFolders.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../config/trustedFolders.js')>();
-  return {
-    ...actual,
-    isWorkspaceTrusted: trust.isWorkspaceTrusted,
-    loadTrustedFolders: () => ({ setValue: trust.setValue }),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/trustedFolders.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/trustedFolders.js')
+      >();
+    return {
+      ...actual,
+      isWorkspaceTrusted: trust.isWorkspaceTrusted,
+      loadTrustedFolders: () => ({ setValue: trust.setValue }),
+    };
+  },
+);
 vi.mock('../../utils/processUtils.js', () => ({
   relaunchApp: trust.relaunchApp,
 }));
@@ -118,7 +123,7 @@ vi.mock('node:process', async () => {
   };
 });
 
-import { TrustLevel } from '../../config/trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { OpenTuiFolderTrustGate } from './folder-trust-gate.js';
 
 function baseKeyEvent(overrides: Record<string, unknown> = {}) {
