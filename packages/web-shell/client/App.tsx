@@ -311,6 +311,7 @@ import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-compo
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
+import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
@@ -19165,6 +19166,18 @@ export function App({
     },
     [closeMobileDrawer, returnToChat],
   );
+  const managedImport = useAppManagedWorkspaceImport({
+    managedAgentProvider,
+    managedWorkspaceCatalog,
+    managedProviderKey,
+    managedWorkspaceId,
+    localWorkspaces: workspaces,
+    onSelectManagedWorkspace: handleSelectManagedWorkspace,
+    pushToast,
+    t,
+    daemonBaseUrl: workspace.baseUrl,
+    daemonToken: workspace.token,
+  });
   const handleSelectComposerStandalone = useCallback(async () => {
     if (connectionRef.current.sessionId) {
       void createNewSession({ kind: 'global' });
@@ -28288,6 +28301,7 @@ export function App({
                       <div ref={setManagedNavigationTarget} />
                     ) : undefined
                   }
+                  managedWorkspaceImport={managedImport.sidebarActions}
                   managedSidebarSnapshot={
                     managedAgentProvider ? managedSidebarSnapshot : undefined
                   }
@@ -30140,6 +30154,7 @@ export function App({
                       sidebarHostFilters={managedSidebarHostFilters}
                       onSidebarSnapshotChange={setManagedSidebarSnapshot}
                     />
+                    {managedImport.dialog}
                   </WebShellCustomizationProvider>
                 </div>
               )}
