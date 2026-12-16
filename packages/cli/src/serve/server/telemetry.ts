@@ -1248,8 +1248,15 @@ function computeDaemonTelemetryRoute(
     return { route: 'POST /autofix-pr/fleet/resume' };
   }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
+  const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
+  if (method === 'PATCH' && normalized === '/workspace/hooks/state') {
+    return { route: 'PATCH /workspace/hooks/state' };
+  }
+  if (method === 'DELETE' && normalized === '/workspace/hooks') {
+    return { route: 'DELETE /workspace/hooks' };
+  }
   if (pluralWorkspacePrefix.test(path)) {
-    const suffix = path.replace(pluralWorkspacePrefix, '/workspace');
+    const suffix = normalized;
     if (method === 'POST' && suffix === '/workspace/language') {
       return { route: 'POST /workspaces/:workspace/language' };
     }
