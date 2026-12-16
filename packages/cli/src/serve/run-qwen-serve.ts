@@ -6315,7 +6315,9 @@ async function runQwenServeImpl(
     // wired on the daemon-created bridge — an injected `deps.bridge` (embed/test)
     // brings its own options.
     const subSessionLauncher = createSubSessionLauncher({
-      modelPolicyEnv: runtimeEffectiveEnv,
+      modelPolicyEnv: readSshWorkspace(boundWorkspace)
+        ? undefined
+        : runtimeEffectiveEnv,
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
       boundWorkspace,

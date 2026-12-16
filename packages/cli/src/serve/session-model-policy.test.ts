@@ -354,6 +354,24 @@ describe('workspace session model policy', () => {
     const b = channelFor({ OPENAI_BASE_URL: 'https://b.example/v1' });
     expect(a).toBeTypeOf('string');
     expect(a).not.toBe(b);
+    expect(
+      channelFor({ OPENAI_BASE_URL: 'https://a.example/v1?token=query#frag' }),
+    ).toBe(a);
+    expect(
+      confirmedModelChannel({
+        ...models,
+        availableModels: [
+          {
+            modelId: models.currentModelId,
+            _meta: {
+              ...models.availableModels[0]!._meta,
+              baseUrl:
+                'https://user:secret@gateway.example/v1?token=query#frag',
+            },
+          },
+        ],
+      }),
+    ).toBe(pin);
     const explicit = {
       merged: {
         security: { auth: { selectedType: 'openai' } },

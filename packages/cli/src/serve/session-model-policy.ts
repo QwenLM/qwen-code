@@ -13,7 +13,7 @@ import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import {
   buildAcpModelOptions,
-  sanitizeProviderBaseUrl,
+  publicProviderBaseUrl,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
@@ -64,7 +64,7 @@ function effectiveChannelBaseUrl(
     model.registryBaseUrl !== undefined &&
     model.registryBaseUrl.trim() !== ''
   ) {
-    return sanitizeProviderBaseUrl(model.registryBaseUrl);
+    return publicProviderBaseUrl(model.registryBaseUrl);
   }
   const envKeys =
     AUTH_ENV_MAPPINGS[model.authType as keyof typeof AUTH_ENV_MAPPINGS]
@@ -72,7 +72,7 @@ function effectiveChannelBaseUrl(
   for (const key of envKeys) {
     const value = environment[key];
     if (typeof value === 'string' && value.trim() !== '') {
-      return sanitizeProviderBaseUrl(value);
+      return publicProviderBaseUrl(value);
     }
   }
   const auth = loaded.merged.security?.auth;
@@ -83,11 +83,11 @@ function effectiveChannelBaseUrl(
     model.authType !== AuthType.QWEN_SUBSCRIPTION &&
     sameOrCompatibleAuthType(auth.selectedType, model.authType)
   ) {
-    return sanitizeProviderBaseUrl(auth.baseUrl);
+    return publicProviderBaseUrl(auth.baseUrl);
   }
   return model.baseUrl === undefined
     ? undefined
-    : sanitizeProviderBaseUrl(model.baseUrl);
+    : publicProviderBaseUrl(model.baseUrl);
 }
 
 const currentModels = z.object({
@@ -121,14 +121,17 @@ function confirmedModelSelection(models: unknown) {
 
 export function confirmedModelChannel(models: unknown) {
   const selection = confirmedModelSelection(models);
-  return selection
-    ? channel(
-        selection.meta.authType,
-        selection.meta.baseModelId,
-        selection.meta.baseUrl,
-        selection.meta.envKey,
-      )
-    : undefined;
+  if (!selection) return undefined;
+  const rawBaseUrl = selection.meta.baseUrl;
+  const baseUrl =
+    rawBaseUrl === undefined ? undefined : publicProviderBaseUrl(rawBaseUrl);
+  if (rawBaseUrl !== undefined && baseUrl === undefined) return undefined;
+  return channel(
+    selection.meta.authType,
+    selection.meta.baseModelId,
+    baseUrl,
+    selection.meta.envKey,
+  );
 }
 
 export function resolveConfirmedModelChannel(models: unknown) {
