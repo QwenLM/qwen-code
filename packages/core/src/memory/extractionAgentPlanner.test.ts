@@ -571,6 +571,25 @@ describe('runAutoMemoryExtractionByAgent', () => {
     ]);
   });
 
+  it('inherits only the last 40 entries of a longer captured history', async () => {
+    vi.mocked(getCacheSafeParams).mockReturnValue({
+      generationConfig: {},
+      history: Array.from({ length: 50 }, (_, index) => ({
+        role: index % 2 === 0 ? 'user' : 'model',
+        parts: [{ text: `entry ${index}` }],
+      })),
+      model: 'qwen3-coder-plus',
+      version: 1,
+    });
+    await runAutoMemoryExtractionByAgent(mockConfig, '/tmp');
+    const texts = (forkedCall()?.extraHistory ?? []).flatMap((entry) =>
+      (entry.parts ?? []).map((part) => part.text),
+    );
+    expect(texts).toEqual(
+      Array.from({ length: 40 }, (_, index) => `entry ${index + 10}`),
+    );
+  });
+
   it('drops a parked slice the captured tail covers from before it', async () => {
     // The close-flush shape: the tail is the whole short history, so it starts
     // before the parked slice instead of inside it. Whole-slice contiguity is

@@ -424,7 +424,10 @@ import {
   type parseChannelWebhookConfig,
 } from '../commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
-import { writeStderrLine, writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import {
+  writeStderrLine,
+  writeStderrLineSafe,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   loadSettings,
   SettingScope,
@@ -2783,6 +2786,7 @@ export function createServeApp(
         '/managed/acp',
         '/managed/local',
         '/managed/local/ops',
+        '/managed/local-assets',
         '/api/agent',
         '/v1/agents',
       ],
@@ -2794,7 +2798,17 @@ export function createServeApp(
         next();
       },
     );
-    mountManagedLocalWeb(app, deps.managedLocalWeb);
+    mountManagedLocalWeb(app, {
+      ...deps.managedLocalWeb,
+      resolveTrustedWorkspaceCwd: (cwd) => {
+        const entry = workspaceRegistry.getEntryByWorkspaceCwd(
+          path.resolve(cwd),
+        );
+        return entry?.state === 'active' && entry.current?.runtime.trusted
+          ? entry.current.runtime.workspaceCwd
+          : null;
+      },
+    });
     mountManagedLocalDiagnostics(app, deps.managedLocalWeb);
   }
 
