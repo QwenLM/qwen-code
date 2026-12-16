@@ -319,19 +319,18 @@ async function resolveExistingPathRealpath(
 async function readSingleDirectoryAncestorStamp(
   ancestorPath: string,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<string | undefined> {
   return runWorktreeStatSingleFlight(
     `ancestor:${ancestorPath}`,
     signal,
-    async (): Promise<string> => {
+    async (): Promise<string | undefined> => {
       try {
         const st = await fsPromises.lstat(ancestorPath, { bigint: true });
         signal?.throwIfAborted();
         return `${st.dev}:${st.ino}:${st.mode}:${st.mtimeNs}:${st.ctimeNs}`;
-      } catch (error) {
+      } catch {
         signal?.throwIfAborted();
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'enoent';
-        return 'err';
+        return undefined;
       }
     },
   );
@@ -340,7 +339,7 @@ async function readSingleDirectoryAncestorStamp(
 async function readDirectoryResolutionParentStamp(
   dirPath: string,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<string | undefined> {
   const ancestors: string[] = [];
   let current = path.dirname(path.resolve(dirPath));
   for (;;) {
@@ -354,6 +353,9 @@ async function readDirectoryResolutionParentStamp(
       readSingleDirectoryAncestorStamp(ancestor, signal),
     ),
   );
+  if (stamps.some((stamp) => stamp === undefined)) {
+    return undefined;
+  }
   return stamps.join('|');
 }
 
@@ -361,8 +363,9 @@ async function readDirectoryLstatStamp(
   dirPath: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
+  const resolvedKey = path.resolve(dirPath);
   return runWorktreeStatSingleFlight(
-    `dir:${dirPath}`,
+    `dir:${resolvedKey}`,
     signal,
     async (): Promise<string | undefined> => {
       try {
@@ -373,26 +376,34 @@ async function readDirectoryLstatStamp(
           dirPath,
           signal,
         );
-        const cached = directoryResolutionCache.get(dirPath);
-        if (
-          cached !== undefined &&
-          cached.pathStamp === pathStamp &&
-          cached.parentStamp === parentStamp
-        ) {
-          return `${pathStamp}:${cached.real}`;
+        if (parentStamp !== undefined) {
+          const cached = directoryResolutionCache.get(resolvedKey);
+          if (
+            cached !== undefined &&
+            cached.pathStamp === pathStamp &&
+            cached.parentStamp === parentStamp
+          ) {
+            return `${pathStamp}:${cached.real}`;
+          }
         }
         signal?.throwIfAborted();
         const real = await fsPromises.realpath(dirPath);
         signal?.throwIfAborted();
-        if (
-          directoryResolutionCache.size >=
-            MAX_DIRECTORY_RESOLUTION_CACHE_ENTRIES &&
-          !directoryResolutionCache.has(dirPath)
-        ) {
-          const oldest = directoryResolutionCache.keys().next().value;
-          if (oldest !== undefined) directoryResolutionCache.delete(oldest);
+        if (parentStamp !== undefined) {
+          if (
+            directoryResolutionCache.size >=
+              MAX_DIRECTORY_RESOLUTION_CACHE_ENTRIES &&
+            !directoryResolutionCache.has(resolvedKey)
+          ) {
+            const oldest = directoryResolutionCache.keys().next().value;
+            if (oldest !== undefined) directoryResolutionCache.delete(oldest);
+          }
+          directoryResolutionCache.set(resolvedKey, {
+            pathStamp,
+            parentStamp,
+            real,
+          });
         }
-        directoryResolutionCache.set(dirPath, { pathStamp, parentStamp, real });
         return `${pathStamp}:${real}`;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {

@@ -388,6 +388,7 @@ export function registerSessionCatalogRoutes(
               entry.workspaceCwd,
               entry.state,
               entry.current?.generationId ?? null,
+              entry.current?.runtime.trusted ?? null,
             ]);
     const batchKey = JSON.stringify([registryKey, selections, parsed.data]);
     if (req.aborted || res.destroyed) return;
@@ -657,11 +658,11 @@ export function registerSessionCatalogRoutes(
     };
     req.once('aborted', onAbort);
     res.once('close', onClose);
-    if (req.aborted || res.destroyed) {
-      release();
-      return;
-    }
     try {
+      if (req.aborted || res.destroyed) {
+        release();
+        return;
+      }
       const workspaces = await batch.promise;
       if (released || batch.controller.signal.aborted) return;
       addDaemonRequestAttribute(
