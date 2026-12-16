@@ -7333,45 +7333,62 @@ describe('HTTP Managed Session store', () => {
     'reads message bodies with $name',
     async ({ name, status, code, singles }) => {
       const bodies = [Buffer.from('{}'), Buffer.from('[]')];
-      const refs = bodies.map((body, index) => ({
-        resourceId: `message-${index}`,
-        kind: 'managed-message',
-        schemaVersion: 1,
-        byteLength: body.byteLength,
-        digest: createHash('sha256').update(body).digest('hex'),
-      }));
+      const makeRefs = (prefix: string) =>
+        bodies.map((body, index) => ({
+          resourceId: `${prefix}${index}`,
+          kind: 'managed-message',
+          schemaVersion: 1,
+          byteLength: body.byteLength,
+          digest: createHash('sha256').update(body).digest('hex'),
+        }));
+      const refs = makeRefs('message-');
+      // A repeat read of the same refs is served from the verified resource
+      // cache, so observing whether batching stays enabled needs uncached ids.
+      const retryRefs = makeRefs('retry-');
+      const served = new Map<
+        string,
+        { ref: (typeof refs)[number]; body: (typeof bodies)[number] }
+      >();
+      for (const set of [refs, retryRefs])
+        set.forEach((ref, index) =>
+          served.set(ref.resourceId, { ref, body: bodies[index]! }),
+        );
       const server = new FakeManagedSessionStore();
       const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
         const path = new URL(requestUrl(input)).pathname;
         if (path.endsWith('/resources:read-batch')) {
           expect(init?.method).toBe('POST');
-          expect(JSON.parse(String(init?.body))).toEqual({
+          const request = JSON.parse(String(init?.body)) as {
+            resourceIds: string[];
+          };
+          const shape = (set: typeof refs) => ({
             workspaceId: SESSION_KEY.workspaceId,
-            resourceIds: refs.map((ref) => ref.resourceId),
+            resourceIds: set.map((ref) => ref.resourceId),
           });
+          expect([shape(refs), shape(retryRefs)]).toContainEqual(request);
           if (status !== 200)
             return code
               ? jsonResponse({ error: { code, message: name } }, status)
               : new Response(null, { status });
-          const rows = refs.map((ref, index) => ({
-            ...ref,
-            bytes: bodies[index]!.toString('base64'),
-          }));
+          const rows = request.resourceIds.map((resourceId) => {
+            const entry = served.get(resourceId)!;
+            return { ...entry.ref, bytes: entry.body.toString('base64') };
+          });
           if (name === 'reordered response') rows.reverse();
           if (name === 'corrupt response') rows[0]!.bytes = rows[1]!.bytes;
           return jsonResponse(rows);
         }
-        const index = refs.findIndex((ref) =>
-          path.endsWith(`/resources/${ref.resourceId}`),
+        const resourceId = [...served.keys()].find((id) =>
+          path.endsWith(`/resources/${id}`),
         );
-        if (index === -1) return server.fetch(input, init);
-        const ref = refs[index]!;
-        return new Response(bodies[index], {
+        if (resourceId === undefined) return server.fetch(input, init);
+        const entry = served.get(resourceId)!;
+        return new Response(entry.body, {
           headers: {
             'Cache-Control': 'no-store',
-            'X-Qwen-Resource-Kind': ref.kind,
-            'X-Qwen-Resource-Schema-Version': String(ref.schemaVersion),
-            'X-Qwen-Resource-Digest': ref.digest,
+            'X-Qwen-Resource-Kind': entry.ref.kind,
+            'X-Qwen-Resource-Schema-Version': String(entry.ref.schemaVersion),
+            'X-Qwen-Resource-Digest': entry.ref.digest,
           },
         });
       });
@@ -7401,24 +7418,22 @@ describe('HTTP Managed Session store', () => {
             requestUrl(url).includes('/resources/'),
           ),
         ).toHaveLength(singles);
+        const batchCalls = () =>
+          fetchFn.mock.calls.filter(([url]) =>
+            requestUrl(url).endsWith('/resources:read-batch'),
+          );
+        // 404/405 mean the route is absent, so batching stays off; a 409 is a
+        // per-call storage conflict, so the next uncached read batches again.
         if (singles > 0 && status !== 409) {
           await expect(
-            stores.resourceStore.readMessageBodies!(refs),
+            stores.resourceStore.readMessageBodies!(retryRefs),
           ).resolves.toEqual(bodies);
-          expect(
-            fetchFn.mock.calls.filter(([url]) =>
-              requestUrl(url).endsWith('/resources:read-batch'),
-            ),
-          ).toHaveLength(1);
+          expect(batchCalls()).toHaveLength(1);
         } else if (status === 409) {
           await expect(
-            stores.resourceStore.readMessageBodies!(refs),
+            stores.resourceStore.readMessageBodies!(retryRefs),
           ).resolves.toEqual(bodies);
-          expect(
-            fetchFn.mock.calls.filter(([url]) =>
-              requestUrl(url).endsWith('/resources:read-batch'),
-            ),
-          ).toHaveLength(2);
+          expect(batchCalls()).toHaveLength(2);
         }
       } finally {
         await stores.close();
