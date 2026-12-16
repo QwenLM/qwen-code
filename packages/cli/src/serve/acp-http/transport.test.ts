@@ -4488,6 +4488,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       hasActivePrompt: false,
       isArchived: false,
     });
+    expect(frame.result.sessions[0]).not.toHaveProperty('archivedAt');
   });
 
   it('session/list carries the artifact count and the pending-restore marker', async () => {
@@ -10144,6 +10145,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   describe('session extension methods', () => {
     it('_qwen/session/recap returns recap', async () => {
+      const recap = vi.spyOn(bridge, 'generateSessionRecap');
       const connId = await initialize();
       const streamRes = openStream(connId);
       await new Promise((r) => setTimeout(r, 30));
@@ -10158,10 +10160,29 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 50,
         method: '_qwen/session/recap',
+        params: { sessionId: 'sess-1', trigger: 'automatic' },
+      });
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 51,
+        method: '_qwen/session/recap',
         params: { sessionId: 'sess-1' },
       });
-      const frames = await takeFrames(await streamRes, 2);
+      const frames = await takeFrames(await streamRes, 3);
+      expect(recap).toHaveBeenNthCalledWith(
+        1,
+        'sess-1',
+        expect.objectContaining({ trigger: 'automatic' }),
+      );
+      expect(recap).toHaveBeenNthCalledWith(
+        2,
+        'sess-1',
+        expect.not.objectContaining({ trigger: expect.anything() }),
+      );
       expect(frames[1]).toMatchObject({
+        result: { sessionId: 'sess-1', recap: 'test recap' },
+      });
+      expect(frames[2]).toMatchObject({
         result: { sessionId: 'sess-1', recap: 'test recap' },
       });
     });
@@ -11944,7 +11965,9 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
               archiveState,
             },
           });
-          return reader.next();
+          return (await reader.next()) as {
+            result: { sessions: Array<Record<string, unknown>> };
+          };
         };
 
         await expect(list(75, 'active')).resolves.toMatchObject({
@@ -11968,9 +11991,15 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         await expect(list(78, 'active')).resolves.toMatchObject({
           result: { sessions: [] },
         });
-        await expect(list(79, 'archived')).resolves.toMatchObject({
-          result: { sessions: [{ sessionId, isArchived: true }] },
+        const archivedRow = (await list(79, 'archived')).result.sessions[0];
+        expect(archivedRow).toMatchObject({
+          sessionId,
+          isArchived: true,
+          archivedAt: expect.any(String),
         });
+        expect(
+          Number.isFinite(Date.parse(String(archivedRow?.['archivedAt']))),
+        ).toBe(true);
 
         await post(connId, {
           jsonrpc: '2.0',
@@ -11982,12 +12011,23 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           id: 80,
           result: { unarchived: [sessionId], errors: [] },
         });
-        await expect(list(81, 'active')).resolves.toMatchObject({
-          result: { sessions: [{ sessionId, isArchived: false }] },
+        const activeRow = (await list(81, 'active')).result.sessions[0];
+        expect(activeRow).toMatchObject({
+          sessionId,
+          isArchived: false,
         });
+        expect(activeRow).not.toHaveProperty('archivedAt');
         await expect(list(82, 'archived')).resolves.toMatchObject({
           result: { sessions: [] },
         });
+        const legacyId = '550e8400-e29b-41d4-a716-446655440019';
+        await writeStoredSession(legacyId, 'archived');
+        const legacyRow = (await list(825, 'archived')).result.sessions[0];
+        expect(legacyRow).toMatchObject({
+          sessionId: legacyId,
+          isArchived: true,
+        });
+        expect(legacyRow).not.toHaveProperty('archivedAt');
 
         await post(connId, {
           jsonrpc: '2.0',
@@ -12002,9 +12042,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         await expect(list(84, 'active')).resolves.toMatchObject({
           result: { sessions: [] },
         });
-        await expect(list(85, 'archived')).resolves.toMatchObject({
-          result: { sessions: [] },
-        });
+        // legacyId is never deleted, so it remains the sole archived row.
+        const finalRows = (await list(85, 'archived')).result.sessions;
+        expect(finalRows).toMatchObject([{ sessionId: legacyId }]);
+        expect(finalRows[0]).not.toHaveProperty('archivedAt');
         reader.close();
       });
     });
