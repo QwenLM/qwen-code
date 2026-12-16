@@ -16,7 +16,7 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import * as housekeepingShared from '@qwen-code/serve/support/utils/housekeeping/shared.js';
 import { isHousekeepingDebugLogSessionStem } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { runDaemonHousekeepingPass } from './daemon-housekeeping.js';
 
 const MS_PER_HOUR = 60 * 60 * 1000;

@@ -296,3 +296,16 @@ describe('Collapsed composer FAB contract', () => {
     );
   });
 });
+
+describe('Scoped root font-scale contract', () => {
+  it('binds .app root font-size to the scale token so inherited shell text scales', () => {
+    const rules = findRules(appCss, '.app');
+    expect(rules.length).toBeGreaterThan(0);
+    expect(
+      rules.some(
+        (decls) =>
+          decls.get('font-size') === 'var(--web-shell-text-base, 14px)',
+      ),
+    ).toBe(true);
+  });
+});
