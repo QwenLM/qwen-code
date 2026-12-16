@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { LocalControlQrButton } from './LocalControlQrButton';
 import {
   CalendarClockIcon,
   CornerUpLeftIcon,
@@ -19,6 +18,7 @@ import { formatCountdown } from './dialogs/scheduledTasksSchedule';
 import styles from './ChatContextHeader.module.css';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
@@ -142,7 +142,10 @@ interface ChatContextHeaderProps {
   /** Starts a new session directly from the header (mobile session view). */
   onNewSession?: () => void;
   compactActions?: boolean;
-  onOpenMobileSettings?: () => void;
+  renderMobileAccess?: (
+    className: string,
+    menu?: { anchor: HTMLButtonElement; close: () => void },
+  ) => ReactNode;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
 }
@@ -175,7 +178,7 @@ export function ChatContextHeader({
   onOpenScheduledTasks,
   onNewSession,
   compactActions,
-  onOpenMobileSettings,
+  renderMobileAccess,
   renderLeadingAction,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
@@ -184,7 +187,7 @@ export function ChatContextHeader({
   const afterMenuClose = useRef<'qr' | 'artifacts' | null>(null);
   const [qrAnchor, setQrAnchor] = useState<HTMLButtonElement | null>(null);
   const [narrow, setNarrow] = useState(true);
-  const canShowQrMenu = compactActions && Boolean(onOpenMobileSettings);
+  const canShowQrMenu = compactActions && Boolean(renderMobileAccess);
   const measureArtifacts = compactActions && Boolean(onOpenArtifacts);
   useLayoutEffect(() => {
     if (!canShowQrMenu) setQrAnchor(null);
@@ -246,7 +249,7 @@ export function ChatContextHeader({
       environmentAvailable ||
       showTasks ||
       foldArtifacts ||
-      onOpenMobileSettings);
+      renderMobileAccess);
   const activity = environmentAvailable && environmentRunning && (
     <span
       className={styles.activityDot}
@@ -381,18 +384,13 @@ export function ChatContextHeader({
       )}
       <div className={styles.actions}>
         {renderLeadingAction?.(styles.action)}
-        {onOpenMobileSettings && (!compactActions || qrAnchor) && (
-          <LocalControlQrButton
-            key={compactActions ? 'menu' : 'inline'}
-            className={styles.action}
-            onOpenSettings={onOpenMobileSettings}
-            menu={
-              compactActions && qrAnchor
-                ? { anchor: qrAnchor, close: () => setQrAnchor(null) }
-                : undefined
-            }
-          />
-        )}
+        {(!compactActions || qrAnchor) &&
+          renderMobileAccess?.(
+            styles.action,
+            compactActions && qrAnchor
+              ? { anchor: qrAnchor, close: () => setQrAnchor(null) }
+              : undefined,
+          )}
         {onNewSession && (
           <button
             type="button"
@@ -480,18 +478,20 @@ export function ChatContextHeader({
                 </DropdownMenuItem>
               )}
               {foldArtifacts && (
-                <DropdownMenuItem
-                  className="min-h-11 gap-2 px-3"
+                <DropdownMenuCheckboxItem
+                  className="min-h-11 gap-2 ps-3"
                   data-web-shell-artifacts-entry
+                  checked={rightPanelOpen}
                   onSelect={() => {
+                    // The drawer must remember More, not the unmounting menu item, as its focus return target.
                     afterMenuClose.current = 'artifacts';
                   }}
                 >
                   <PackageIcon />
                   {t('chatHeader.openArtifacts', { count: artifactCount })}
-                </DropdownMenuItem>
+                </DropdownMenuCheckboxItem>
               )}
-              {onOpenMobileSettings && (
+              {renderMobileAccess && (
                 <DropdownMenuItem
                   className="min-h-11 gap-2 px-3"
                   onSelect={() => {

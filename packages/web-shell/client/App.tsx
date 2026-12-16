@@ -28711,7 +28711,18 @@ export function App({
                           : undefined
                       }
                       {...artifactsHeaderEntry}
-                      onOpenMobileSettings={hasLeadingQrAction ? handleOpenLocalControlSettings : undefined}
+                      renderMobileAccess={
+                        hasLeadingQrAction
+                          ? (className, menu) => (
+                              <LocalControlQrButton
+                                key={menu ? 'menu' : 'inline'}
+                                className={className}
+                                onOpenSettings={handleOpenLocalControlSettings}
+                                menu={menu}
+                              />
+                            )
+                          : undefined
+                      }
                       renderLeadingAction={
                         compactShell && headerPrSession
                           ? (actionClassName) => (

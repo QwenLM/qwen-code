@@ -113,7 +113,7 @@
   top: 0;
 }
 
-@media (pointer: coarse) {
+@media (hover: none) and (pointer: coarse) {
   .compactAction {
     min-width: 44px;
     min-height: 44px;

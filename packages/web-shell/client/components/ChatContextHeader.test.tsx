@@ -392,6 +392,28 @@ describe('ChatContextHeader', () => {
     expect(onOpenArtifacts).toHaveBeenCalledOnce();
   });
 
+  it('announces an open artifacts panel in the compact menu', async () => {
+    const view = mount({
+      compactActions: true,
+      rightPanelOpen: true,
+      artifactsTabActive: true,
+      artifactCount: 0,
+      onOpenArtifacts: vi.fn(),
+    });
+    await act(async () => {
+      view
+        .querySelector('[aria-label="More actions"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+    });
+    expect(
+      document
+        .querySelector('[data-web-shell-artifacts-entry]')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+  });
+
   it('returns focus to More before opening folded artifacts and restores their shortcut on resize', async () => {
     let resize: (width: number) => void;
     vi.stubGlobal(
@@ -428,8 +450,9 @@ describe('ChatContextHeader', () => {
         );
       });
       const item = document.querySelector<HTMLElement>(
-        `[role="menuitem"]${entry}`,
+        `[role="menuitemcheckbox"]${entry}`,
       )!;
+      expect(item.getAttribute('aria-checked')).toBe('false');
       expect(item.textContent).toBe('Artifacts (3)');
       await act(async () => item.click());
       await vi.waitFor(() => expect(open).toHaveReturnedWith(more));
