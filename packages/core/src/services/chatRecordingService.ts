@@ -4777,6 +4777,12 @@ export class ChatRecordingService {
       this.lastAttributionSnapshotJson = undefined;
       this.queueAttributionSidecar(undefined);
       await rewindWrite;
+      // The anchor can cut through a turn, so use the surviving checkpoint.
+      this.summaries.restore(
+        getSummaryTurns(
+          retained.findLast((record) => record.subtype === 'chat_compression'),
+        ),
+      );
       resultRecord.parentUuid = this.lastRecordUuid;
       if (
         input.options?.goalContext &&
