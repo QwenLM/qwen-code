@@ -2587,7 +2587,7 @@ describe('BackgroundAgentResumeService', () => {
     );
   });
 
-  it('reconstructs a completed agent once, then reuses and disposes its resident runtime', async () => {
+  it('reuses a revived agent after hooks are enabled and disposes it on reset', async () => {
     const agentId = 'agent-revive';
     const { metaPath } = seedCompleted('session-revive', agentId, {
       meta: { resumeCount: 0 },
@@ -2599,7 +2599,10 @@ describe('BackgroundAgentResumeService', () => {
     fs.utimesSync(sessionDir, oldSessionMtime, oldSessionMtime);
     const subagent = stubSubagent({ getFinalText: () => 'iterated' });
     const { execute } = subagent;
-    const { service, subagentManager, dispose } = createService({ subagent });
+    const { service, subagentManager, dispose, config, hookSystem } =
+      createService({ subagent });
+    const getHookSystem = vi.spyOn(config, 'getHookSystem');
+    getHookSystem.mockReturnValue(undefined);
 
     const revived = await service.reviveCompletedBackgroundAgent(
       agentId,
@@ -2619,9 +2622,11 @@ describe('BackgroundAgentResumeService', () => {
       oldSessionMtime.getTime(),
     );
 
-    expect(registry.continueResidentAgent(agentId, 'tighten the summary')).toBe(
-      'continued',
-    );
+    getHookSystem.mockRestore();
+    hookSystem.fireSubagentStartEvent.mockResolvedValue({
+      getAdditionalContext: () => 'hook context',
+    });
+    expect(registry.continueResidentAgent(agentId, 'edit')).toBe('continued');
     expect(registry.get(agentId)?.status).toBe('running');
     await vi.waitFor(() => {
       expect(execute).toHaveBeenCalledTimes(2);
@@ -2629,7 +2634,7 @@ describe('BackgroundAgentResumeService', () => {
     });
     expect(subagentManager.createAgentHeadless).toHaveBeenCalledTimes(1);
     const hotContextArg = execute.mock.calls[1]?.[0];
-    expect(hotContextArg?.get('task_prompt')).toBe('tighten the summary');
+    expect(hotContextArg?.get('task_prompt')).toBe('edit\n\nhook context');
     expect(readAgentMeta(metaPath)?.resumeCount).toBe(2);
     expect(dispose).not.toHaveBeenCalled();
 

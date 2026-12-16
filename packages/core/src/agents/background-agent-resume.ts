@@ -1336,12 +1336,16 @@ export class BackgroundAgentResumeService {
             if (shouldFireStartHook) {
               // The resident chat's system instruction was rendered on its
               // first turn, so new hook context goes into this turn's task.
-              await applySubagentStartHook(hookSystem, turnContextState, {
-                agentId: meta.agentId,
-                agentType: meta.agentType,
-                resolvedMode,
-                signal: turnAbortController.signal,
-              });
+              await applySubagentStartHook(
+                this.config.getHookSystem(),
+                turnContextState,
+                {
+                  agentId: meta.agentId,
+                  agentType: meta.agentType,
+                  resolvedMode,
+                  signal: turnAbortController.signal,
+                },
+              );
             }
             shouldFireStartHook = false;
 
