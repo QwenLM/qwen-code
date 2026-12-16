@@ -16,13 +16,13 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   autofixPrPaths,
   readGateCursor,
   readState,
 } from '../../commands/autofix-pr/state.js';
 import { withChannelPidfileLockAsync } from '../../commands/channel/pidfile-lock.js';
-import { isWithinRoot } from '../../config/path-comparison.js';
 import { cloneWorktreesOf } from '../routes/autofix-pr-watches.js';
 import {
   expectedAutofixTask,
