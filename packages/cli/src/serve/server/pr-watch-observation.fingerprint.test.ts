@@ -32,6 +32,7 @@ import {
   parsePrWatchState,
   prWatchFilePath,
   readPrWatchState,
+  writePrWatchState,
   type PrTransitionType,
   type PrWatchState,
 } from './pr-watch-store.js';
@@ -110,10 +111,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         passedChecks: ['ci'],
         checksPending: false,
         checksAwaitedSince: null,
-        remarksThrough: T0,
-        remarkIds: [],
         conflicting: false,
-        wakes: 0,
       },
       watchFingerprint: {
         status: 'OPEN MERGEABLE aaaa SUCCESS:1  0',
@@ -121,7 +119,6 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         observedAt: T0,
         inFlight: false,
         remarksComplete: true,
-        headSha: 'a'.repeat(40),
       },
     };
     const sameFp: GitHubPullRequestWatchFingerprint = {
@@ -280,6 +277,103 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
     expect(statSync(file1).mtimeMs).toBe(mtimeBefore);
   });
 
+  it('does not let quiet fingerprint skips consume full-view slots or full-view unprobed targets', async () => {
+    const bindings = Array.from({ length: 35 }, (_, i) => binding(i + 1));
+    for (let n = 1; n <= 35; n += 1) {
+      const identity = prWatchIdentityFromUrl(prUrl(n))!;
+      const sha = String(n).padStart(40, 'a');
+      const fp = makeFingerprint(n);
+      await writePrWatchState(watchDir, identity, {
+        pr: identity,
+        state: 'open',
+        headSha: sha,
+        checks: 'passing',
+        observedAt: T0,
+        evalState: {
+          startedAt: T0,
+          headSha: sha,
+          failedChecks: [],
+          passed: true,
+          passedChecks: ['ci'],
+          checksPending: false,
+          checksAwaitedSince: null,
+          conflicting: false,
+        },
+        watchFingerprint: {
+          status: fp.status,
+          remarks: fp.remarks,
+          observedAt: T0,
+          inFlight: false,
+          remarksComplete: true,
+        },
+      });
+    }
+
+    const viewBatch = vi.fn(
+      async (
+        urls: readonly string[],
+      ): Promise<Map<string, FetchGitHubPullRequestViewResult>> => {
+        const out = new Map<string, FetchGitHubPullRequestViewResult>();
+        for (const u of urls) {
+          const n = Number(u.split('/').pop());
+          out.set(u, {
+            kind: 'ok',
+            view: makeView(n, { headSha: String(n).padStart(40, 'a') }),
+          });
+        }
+        return out;
+      },
+    );
+    const fpBatch = vi.fn(
+      async (
+        urls: readonly string[],
+      ): Promise<Map<string, FetchGitHubPullRequestWatchFingerprintResult>> => {
+        const out = new Map<
+          string,
+          FetchGitHubPullRequestWatchFingerprintResult
+        >();
+        for (const u of urls) {
+          const n = Number(u.split('/').pop());
+          const base = makeFingerprint(n);
+          out.set(u, {
+            kind: 'ok',
+            fingerprint:
+              n > 20
+                ? {
+                    ...base,
+                    status: `OPEN MERGEABLE ${String(n).padStart(40, 'a')} SUCCESS:1  1`,
+                  }
+                : base,
+          });
+        }
+        return out;
+      },
+    );
+    const commentBatch = vi.fn(
+      async (): Promise<
+        Map<string, FetchGitHubPullRequestCommentActivityResult>
+      > => new Map(),
+    );
+
+    const res = await observeWorkspacePrBindings(bindings, {
+      watchDir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      events: new Set<PrTransitionType>(['checks_passed']),
+      viewPullRequestsBatch: viewBatch,
+      viewCommentActivitiesBatch: commentBatch,
+      viewWatchFingerprintsBatch: fpBatch,
+      now: () => T0_MS + 60_000,
+    });
+
+    expect(res).toEqual({ consumed: 30, observed: 10, failed: 0 });
+    expect(viewBatch).toHaveBeenCalledTimes(1);
+    expect(viewBatch.mock.calls[0]?.[0]).toEqual(
+      Array.from({ length: 10 }, (_, i) => prUrl(i + 21)),
+    );
+    expect(commentBatch).not.toHaveBeenCalled();
+  });
+
   it('runs comment-only reads when only remarks change and detail-only reads when only status changes (preserving reread clock)', async () => {
     const url = prUrl(7);
     let currentFp = makeFingerprint(7);
@@ -296,6 +390,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
             url,
             {
               kind: 'ok' as const,
+              reviewDecision: 'changes_requested' as const,
               unresolvedReviewThreads: currentThreads,
               approvedBy: [],
             },
@@ -345,6 +440,11 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         ? afterComments.state.unresolvedReviewThreads
         : undefined,
     ).toBe(1);
+    expect(
+      afterComments.kind === 'state'
+        ? afterComments.state.reviewDecision
+        : undefined,
+    ).toBe('changes_requested');
 
     // Status-only change: viewBatch runs, commentBatch is skipped, and reread clock stays at `commentsClock`.
     viewBatch.mockClear();
@@ -531,6 +631,40 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
       now: () => clock,
     });
     expect(steadySupplements).not.toHaveBeenCalled();
+  });
+
+  it('ignores evaluator transitions and preserves evalState for partial listing observations', () => {
+    const identity = prWatchIdentityFromUrl(prUrl(1))!;
+    const sha = 'a'.repeat(40);
+    const evalState = {
+      startedAt: T0,
+      headSha: sha,
+      failedChecks: [],
+      passed: false,
+      passedChecks: [],
+      checksPending: true,
+      checksAwaitedSince: T0,
+      conflicting: false,
+    };
+    const previous: PrWatchState = {
+      pr: identity,
+      state: 'open',
+      observedAt: T0,
+      headSha: sha,
+      checks: 'none',
+      evalState,
+      endedWatch: evalState,
+    };
+    const result = detectPrTransitions(
+      identity,
+      previous,
+      { state: 'open', headSha: sha, checks: 'none', partial: true },
+      new Date(T0_MS + PR_WATCH_NO_CHECKS_MS * 2).toISOString(),
+      new Set<PrTransitionType>(['no_checks', 'checks_passed']),
+    );
+    expect(result.transitions).toEqual([]);
+    expect(result.state.evalState).toEqual(evalState);
+    expect(result.state.endedWatch).toEqual(evalState);
   });
 
   it('emits localized summaries for checks_passed, checks_awaiting_approval, no_checks, and merge_queue_removed and suppresses informational events in AutofixCentralDriver', async () => {

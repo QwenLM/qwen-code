@@ -14,8 +14,8 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
    - `packages/core/src/utils/github-prs.ts` classifies `ACTION_REQUIRED` check runs as `failing`, waking sessions to "fix CI" when a workflow is only waiting for a maintainer's approval.
    - Required checks and advisory checks are conflated; there is no `checks_passed`, `owedChecks`, `checks_awaiting_approval`, 15-minute `no_checks`, or `merge_queue_removed` detection.
    - Cross-repository fork PRs waiting on maintainer approval and queued workflow runs whose jobs have not started yet are often absent from GraphQL `statusCheckRollup`.
-2. **No pure state-machine boundary or comment/wake discipline**:
-   - Transition rules are coupled into `detectPrTransitions` without a pure evaluator for silent baseline hydration, same-second comment deduplication (`remarksThrough` + `remarkIds`), self-author filtering, edit tracking, `endedWatch` inheritance, or a pure-comment wake circuit breaker (`PR_WATCH_WAKE_LIMIT = 10`).
+2. **No pure state-machine boundary**:
+   - Transition rules are coupled into `detectPrTransitions` without a pure evaluator for silent baseline hydration, approval holds, required/advisory gating, conflict edges, merge-queue deduplication, or `endedWatch` inheritance.
 3. **Unnecessary GraphQL quota burn on quiet PRs**:
    - Every observation tick fetches full PR views (`GITHUB_PR_VIEW_BATCH_SIZE = 20`) and comment activity (`GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE = 15`) even when nothing on the PR changed.
 
@@ -24,11 +24,11 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
 ### Goals (Slices 1–3)
 
 - **Slice 1 (Pure Evaluator & Persisted State)**:
-  - Introduce `packages/cli/src/serve/server/pr-watch-evaluator.ts` with a pure `evaluatePrWatch` state machine: two-phase silent baseline (`awaitingBaseline: 'all' | 'checks'`), `checksPendingAtStart` support, required vs advisory gating + `owedChecks`, approval holds (`awaitingApproval` / `approvalAnnounced`) with `placeholder` unread protection, 15-minute `no-checks` timeout (`PR_WATCH_NO_CHECKS_MS`), same-second comment watermark (`remarksThrough` + `remarkIds`) with self-author filtering and edit detection, conflict/rebase edge detection, merge-queue removal deduplication, pure-comment wake limit (`PR_WATCH_WAKE_LIMIT = 10`), and `endedWatch` baseline inheritance (`createPrWatchEvalState`).
+  - Introduce `packages/cli/src/serve/server/pr-watch-evaluator.ts` with a pure `evaluatePrWatch` state machine: two-phase silent baseline (`awaitingBaseline: 'all' | 'checks'`), `checksPendingAtStart` support, required vs advisory gating + `owedChecks`, approval holds (`awaitingApproval` / `approvalAnnounced`) with `placeholder` unread protection, 15-minute `no-checks` timeout (`PR_WATCH_NO_CHECKS_MS`), conflict edge detection, merge-queue removal deduplication, and `endedWatch` baseline inheritance (`createPrWatchEvalState`).
   - Persist optional `evalState`, `endedWatch`, `watchFingerprint`, and `awaitingApprovalChecks` fields in `pr-watch-store.ts` with strict validation and full backward compatibility for existing watch JSON files.
 - **Slice 2 (Check Semantics & Supplemental Reads)**:
   - Remove `ACTION_REQUIRED` from `FAILING_CHECK_RUN_CONCLUSIONS` in `packages/core/src/utils/github-prs.ts`, keeping `CANCELLED` and `STALE` ignored (preserving qwen-code's concurrency-group cancellation invariant).
-  - Expose normalized `checkEntries`, `awaitingApprovalChecks`, `isCrossRepository`, `headRepositoryOwner`, `mergeQueueRemoval`, `viewerLogin`, and `authorLogin` on `GitHubPullRequestView`.
+  - Expose normalized `checkEntries`, `awaitingApprovalChecks`, `isCrossRepository`, `headRepositoryOwner`, and `mergeQueueRemoval` on `GitHubPullRequestView`, and carry `reviewDecision` on comment-activity reads.
   - Query `isRequired(pullRequestNumber: N)` and `REMOVED_FROM_MERGE_QUEUE_EVENT` on `github.com` only, omitting them on GHES hosts for backward compatibility.
   - Add targeted REST supplement `fetchGitHubWorkflowRunSupplements` for open cross-repo PR approval runs (inserting a `placeholder: true` entry on non-rate-limit lookup failure) and unfinished workflow runs when rollup alone could miss queued runs.
   - Add optional transition types (`checks_passed`, `checks_awaiting_approval`, `no_checks`, `merge_queue_removed`) to `PR_TRANSITION_TYPES` while keeping the default subscription empty and keeping `AutofixCentralDriver` from launching repair rounds for `checks_awaiting_approval`, `checks_passed`, or `no_checks`.
@@ -39,8 +39,8 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
 
 ### Non-Goals (Deferred to Later Slices)
 
-- Full comment thread tail pagination cache and replacing `AutofixCentralDriver`'s in-memory `reviewCursors` (Slice 4).
-- `until: 'checks' | 'merged'`, server-side push/rerun `checks-reopen` CAS, and 8-read-failure termination notifications (Slice 5).
+- Comment remark watermark, full comment thread tail pagination cache, and replacing `AutofixCentralDriver`'s in-memory `reviewCursors` (Slice 4).
+- `until: 'checks' | 'merged'`, server-side push/rerun `checks-reopen` CAS, pure-comment wake circuit breaker, and 8-read-failure termination notifications (Slice 5).
 - Per-session multi-PR wake coalescing and pre-admission stale wake pruning (Slice 6).
 - Web Shell direct REST watch controls and projection UI (Slice 7).
 - Native `watch_pull_request` tool surface and `/autofix-pr` shadow migration (Slice 8).
@@ -55,7 +55,7 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
 - **Action-required isolation**: `action-required` checks never count as failed, hold `passedNow = false` while any approval-gated run remains unfinished, and announce `checks-awaiting-approval` at most once per head (`approvalAnnounced`). If a cross-repo approval lookup fails, a `placeholder: true` entry marks `unread = true`, preventing premature `checks-passed`, `no-checks`, or baseline exit.
 - **Required vs advisory gating**: When any check carries `required === true`, the gate is the required set. When all required checks pass without approval holds, `checks-passed { required: true }` fires and any still-pending advisory checks are recorded in `owedChecks`. Once all `owedChecks` settle, `checks-passed { required: false }` fires once; subsequent advisory churn is ignored.
 - **15-minute `no-checks` clock**: `checksAwaitedSince` starts on a fresh watch or `headMoved` when no checks exist and clears to `null` once any real check appears. After `PR_WATCH_NO_CHECKS_MS` (15m) with `!unread` and `checksAlwaysReport === true`, `no-checks` fires once and `checksPending` flips to `false`.
-- **Comment watermark & wake breaker**: Watermark compares `editedAt ?? createdAt` against `remarksThrough` with same-second tie-breaking via `remarkIds`. Remarks from `viewer ?? author` (case-insensitive) are excluded. Truncated/unreadable comment reads pass `remarks = null` and never advance the watermark. Consecutive comment-only changes increment `wakes` up to `PR_WATCH_WAKE_LIMIT = 10` (`exhausted = true`); any `headMoved` or non-comment change resets `wakes = 0`.
+- **Comment remark handling deferred**: Remark watermarking, same-second deduplication, self-author filtering, edit tracking, and the comment-only wake circuit breaker are intentionally not part of Slices 1–3; they ship with the comment pipeline in Slices 4–5 and are not persisted or executed as dead surface here.
 - **Merge queue removals**: Events with `reason === 'merged'` are ignored. On the first observation (`mergeQueueRemovalId === undefined`), removals earlier than `Math.floor(Date.parse(startedAt) / 1000) * 1000` are ignored as pre-watch history; an absent removal records `null` as the empty baseline.
 
 ### 3.2 Backward Compatibility for Existing Transitions and Consumers
@@ -77,7 +77,8 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
   - neither previous nor current fingerprint is `inFlight` (GitHub rollup fingerprints cannot observe approval-gated or unstarted workflow runs),
   - `checksDue` is false (`checksPending !== undefined` and `checksAwaitedSince` has not reached 15m),
   - `remarksComplete` is true and elapsed time since `watchFingerprint.observedAt` is below `PR_WATCH_FINGERPRINT_REREAD_MS` (30m).
-- When only `status` changed, `batchView` runs without re-fetching `batchComments` (unless `comments` is also due); when only `remarks` changed and `detail` is clean, only `batchComments` runs.
+- When only `status` changed, `batchView` runs without re-fetching `batchComments` (unless `comments` is also due); when only `remarks` changed and `detail` is clean, only `batchComments` runs, and the comment-activity query carries `reviewDecision` so a body-only review decision change persists without a full view.
+- Quiet fingerprint skips do not consume the full-view dispatch budget; targets outside the 30-target probe window stay in rotation for the next tick instead of falling through to full views.
 - On older GHES instances that reject `checkRunCountsByState` / `statusContextCountsByState` / `lastEditedAt`, fingerprint probing returns `{ kind: 'unsupported' }` and observation falls back seamlessly to `batchView`.
 
 ## 4. Constraints and Risks
@@ -88,8 +89,8 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
 
 ## 5. Validation Plan and Acceptance Criteria
 
-1. **Unit tests — Pure evaluator (`pr-watch-evaluator.test.ts`)**: Cover silent baseline, `checksPendingAtStart`, `placeholder` unread guard, required vs advisory + `owedChecks`, `action-required` hold + single announcement per head, `CANCELLED` never failing, 15m `no-checks` timeout + capability gate, same-second comment dedup + edit re-alert + self-filter + truncated `null` remarks, conflict/rebase edges, merge queue removal (ignore `merged`, pre-watch floor, id dedup), 10-wake comment circuit breaker + reset on progress, `endedWatch` inheritance, and UTF-16 safe snippet truncation.
+1. **Unit tests — Pure evaluator (`pr-watch-evaluator.test.ts`)**: Cover silent baseline, `checksPendingAtStart`, `placeholder` unread guard, required vs advisory + `owedChecks`, `action-required` hold + single announcement per head, `CANCELLED` never failing, 15m `no-checks` timeout + capability gate, conflict edges, merge queue removal (ignore `merged`, pre-watch floor, id dedup), and `endedWatch` inheritance.
 2. **Unit tests — Store & Config (`pr-watch-store.test.ts`, `pr-watch-config.test.ts`)**: Validate persistence, bounds, and backward compatibility of `evalState`, `endedWatch`, `watchFingerprint`, `awaitingApprovalChecks`, and the expanded `PR_TRANSITION_TYPES`.
 3. **Unit tests — Core GitHub helper (`github-prs.test.ts`)**: Verify `ACTION_REQUIRED` maps to `pending` + `awaitingApprovalChecks` (never `failingChecks`), `CANCELLED` stays ignored, `isRequired` and `mergeQueueRemoval` parse on `github.com` and are omitted on GHES, `fetchGitHubWorkflowRunSupplements` handles cross-repo approval/placeholder/unfinished runs, and `fetchGitHubPullRequestWatchFingerprintsBatch` packs 25 PRs into one GraphQL call and falls back cleanly on GHES.
-4. **Unit tests — Observation & Central Driver (`pr-watch-observation*.test.ts`, `autofix-central-driver.test.ts`)**: Verify quiet PRs with unchanged fingerprints skip full view and comment queries (reducing 25 quiet PRs from 4 heavy calls to 1 fingerprint call), status-only changes skip comments, 30m reread triggers refresh, `inFlight` forces detail refresh, new transitions emit when subscribed, and `AutofixCentralDriver` suppresses repair rounds for `checks_awaiting_approval` / `checks_passed` / `no_checks`.
+4. **Unit tests — Observation & Central Driver (`pr-watch-observation*.test.ts`, `autofix-central-driver.test.ts`)**: Verify quiet PRs with unchanged fingerprints skip full view and comment queries (reducing 25 quiet PRs from 4 heavy calls to 1 fingerprint call), quiet skips do not consume full-view slots or full-view unprobed PRs, status-only changes skip comments, remark-only changes persist `reviewDecision`, 30m reread triggers refresh, `inFlight` forces detail refresh, new transitions emit when subscribed, and `AutofixCentralDriver` suppresses repair rounds for `checks_awaiting_approval` / `checks_passed` / `no_checks`.
 5. **Build and static checks**: `npm run build`, `NODE_OPTIONS=--max-old-space-size=8192 npm run typecheck`, `npm run generate:settings-schema` (if settings schema changes), and targeted vitest suites in `packages/core`, `packages/settings`, and `packages/cli` all pass.

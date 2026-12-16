@@ -7,15 +7,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   PR_WATCH_NO_CHECKS_MS,
-  PR_WATCH_WAKE_LIMIT,
   createPrWatchEvalState,
   evaluatePrWatch,
   extractApprovalKey,
-  truncatePrWatchSnippet,
   type PrWatchCheckEntry,
   type PrWatchEvalDetail,
   type PrWatchEvalState,
-  type PrWatchRemarkEntry,
 } from './pr-watch-evaluator.js';
 
 const START_ISO = '2026-12-16T00:00:00.000Z';
@@ -52,20 +49,6 @@ function check(
   return { name, status, ...extra };
 }
 
-function remark(
-  id: string,
-  createdAt: string,
-  extra: Partial<PrWatchRemarkEntry> = {},
-): PrWatchRemarkEntry {
-  return {
-    id,
-    author: 'reviewer',
-    createdAt,
-    body: `remark ${id}`,
-    ...extra,
-  };
-}
-
 describe('pr-watch-evaluator', () => {
   describe('baseline & first-read semantics', () => {
     it('baselines existing failures, conflicts, and approval holds silently, then reports new ones', () => {
@@ -78,7 +61,6 @@ describe('pr-watch-evaluator', () => {
             check('deploy', 'action-required', { url: `${RUN_1}/job/1` }),
           ],
         }),
-        [],
         START_MS + 1_000,
       );
       expect(first.changes).toEqual([]);
@@ -97,7 +79,6 @@ describe('pr-watch-evaluator', () => {
             check('deploy', 'action-required', { url: `${RUN_1}/job/1` }),
           ],
         }),
-        [],
         START_MS + 60_000,
       );
       expect(second.changes).toEqual([
@@ -112,7 +93,6 @@ describe('pr-watch-evaluator', () => {
           checksPendingAtStart: true,
         }),
         makeDetail({ checks: [check('unit', 'failure')] }),
-        [],
         START_MS + 5_000,
       );
       expect(first.changes).toEqual([
@@ -124,7 +104,6 @@ describe('pr-watch-evaluator', () => {
       const waiting = evaluatePrWatch(
         makeState(),
         makeDetail({ headSha: undefined, checks: [check('test', 'pending')] }),
-        [],
         START_MS + 1_000,
       );
       expect(waiting.changes).toEqual([]);
@@ -133,7 +112,6 @@ describe('pr-watch-evaluator', () => {
       const failed = evaluatePrWatch(
         waiting.next,
         makeDetail({ checks: [check('test', 'failure')] }),
-        [],
         START_MS + 10_000,
       );
       expect(failed.changes).toEqual([
@@ -146,24 +124,17 @@ describe('pr-watch-evaluator', () => {
       const baseline = evaluatePrWatch(
         makeState(),
         { ...green, headSha: undefined },
-        [],
         START_MS + 1_000,
       );
       expect(baseline.changes).toEqual([]);
 
-      const withSha = evaluatePrWatch(
-        baseline.next,
-        green,
-        [],
-        START_MS + 2_000,
-      );
+      const withSha = evaluatePrWatch(baseline.next, green, START_MS + 2_000);
       expect(withSha.changes).toEqual([]);
       expect(withSha.next.headSha).toBe(green.headSha);
 
       const nextHead = evaluatePrWatch(
         withSha.next,
         { ...green, headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
-        [],
         START_MS + 3_000,
       );
       expect(nextHead.changes).toEqual([
@@ -178,7 +149,6 @@ describe('pr-watch-evaluator', () => {
       const partial = evaluatePrWatch(
         makeState(),
         makeDetail({ checks: [check('bot', 'success'), placeholder] }),
-        [],
         START_MS + 1_000,
       );
       expect(partial.changes).toEqual([]);
@@ -193,7 +163,6 @@ describe('pr-watch-evaluator', () => {
             check('CI', 'action-required', { url: `${RUN_1}/job/2` }),
           ],
         }),
-        [],
         START_MS + 10_000,
       );
       expect(resolved.changes).toEqual([]);
@@ -201,7 +170,7 @@ describe('pr-watch-evaluator', () => {
       expect(resolved.next.approvalAnnounced).toBe(true);
     });
 
-    it('inherits check, conflict, and merge-queue baselines from endedWatch while resetting remarks and wakes', () => {
+    it('inherits check, conflict, and merge-queue baselines from endedWatch', () => {
       const ended = makeState({
         awaitingBaseline: undefined,
         headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -209,15 +178,11 @@ describe('pr-watch-evaluator', () => {
         passed: false,
         conflicting: true,
         mergeQueueRemovalId: 'MQ_1',
-        wakes: 10,
       });
       const restarted = createPrWatchEvalState({
         startedAt: '2026-12-16T01:00:00.000Z',
         endedWatch: ended,
       });
-      expect(restarted.wakes).toBe(0);
-      expect(restarted.remarksThrough).toBe('2026-12-16T01:00:00.000Z');
-      expect(restarted.remarkIds).toEqual([]);
 
       const report = evaluatePrWatch(
         restarted,
@@ -230,7 +195,6 @@ describe('pr-watch-evaluator', () => {
             reason: 'checks_failed',
           },
         }),
-        [],
         Date.parse('2026-12-16T01:01:00.000Z'),
       );
       expect(report.changes).toEqual([]);
@@ -242,7 +206,6 @@ describe('pr-watch-evaluator', () => {
       const base = evaluatePrWatch(
         makeState(),
         makeDetail({ checks: [check('build', 'pending')] }),
-        [],
         START_MS + 1_000,
       ).next;
 
@@ -251,19 +214,36 @@ describe('pr-watch-evaluator', () => {
         makeDetail({
           checks: [check('build', 'success'), check('auto-label', 'cancelled')],
         }),
-        [],
         START_MS + 10_000,
       );
       expect(cancelled.changes.some((c) => c.kind === 'checks-failed')).toBe(
         false,
       );
+      expect(cancelled.changes).toContainEqual({
+        kind: 'checks-passed',
+        count: 1,
+        required: false,
+      });
+      expect(cancelled.next.passed).toBe(true);
+
+      const requiredCancelled = evaluatePrWatch(
+        makeState({ awaitingBaseline: undefined }),
+        makeDetail({
+          checks: [
+            check('req', 'cancelled', { required: true }),
+            check('adv', 'success'),
+          ],
+        }),
+        START_MS + 20_000,
+      );
+      expect(requiredCancelled.changes).toEqual([]);
+      expect(requiredCancelled.next.passed).toBe(false);
     });
 
     it('announces action-required once per head, holds through reads that miss it, and releases once jobs finish', () => {
       const base = evaluatePrWatch(
         makeState(),
         makeDetail({ checks: [check('lint', 'pending')] }),
-        [],
         START_MS + 1_000,
       ).next;
 
@@ -275,7 +255,6 @@ describe('pr-watch-evaluator', () => {
             check('ci', 'action-required', { url: `${RUN_1}/job/10` }),
           ],
         }),
-        [],
         START_MS + 10_000,
       );
       expect(gated.changes).toEqual([
@@ -289,7 +268,6 @@ describe('pr-watch-evaluator', () => {
       const missed = evaluatePrWatch(
         gated.next,
         makeDetail({ checks: [check('lint', 'success')] }),
-        [],
         START_MS + 20_000,
       );
       expect(missed.changes).toEqual([]);
@@ -305,7 +283,6 @@ describe('pr-watch-evaluator', () => {
             check('ci', 'success', { url: `${RUN_1}/job/10` }),
           ],
         }),
-        [],
         START_MS + 30_000,
       );
       expect(finished.changes).toEqual([
@@ -324,7 +301,6 @@ describe('pr-watch-evaluator', () => {
             check('adv-lint', 'pending', { required: false }),
           ],
         }),
-        [],
         START_MS + 1_000,
       ).next;
 
@@ -336,7 +312,6 @@ describe('pr-watch-evaluator', () => {
             check('adv-lint', 'pending', { required: false }),
           ],
         }),
-        [],
         START_MS + 10_000,
       );
       expect(reqPassed.changes).toEqual([
@@ -353,7 +328,6 @@ describe('pr-watch-evaluator', () => {
             check('adv-lint', 'success', { required: false }),
           ],
         }),
-        [],
         START_MS + 20_000,
       );
       expect(advPassed.changes).toEqual([
@@ -372,7 +346,6 @@ describe('pr-watch-evaluator', () => {
             check('adv-extra', 'success', { required: false }),
           ],
         }),
-        [],
         START_MS + 30_000,
       );
       expect(churn.changes).toEqual([]);
@@ -382,7 +355,6 @@ describe('pr-watch-evaluator', () => {
       const passedOne = evaluatePrWatch(
         makeState({ awaitingBaseline: undefined }),
         makeDetail({ checks: [check('req-1', 'success', { required: true })] }),
-        [],
         START_MS + 1_000,
       ).next;
 
@@ -394,7 +366,6 @@ describe('pr-watch-evaluator', () => {
             check('req-2', 'success', { required: true }),
           ],
         }),
-        [],
         START_MS + 10_000,
       );
       expect(grew.changes).toEqual([
@@ -411,7 +382,6 @@ describe('pr-watch-evaluator', () => {
       const legacyReport = evaluatePrWatch(
         legacy,
         makeDetail({ checks: [check('req-1', 'success', { required: true })] }),
-        [],
         START_MS + 20_000,
       );
       expect(legacyReport.changes).toEqual([]);
@@ -423,7 +393,6 @@ describe('pr-watch-evaluator', () => {
       const first = evaluatePrWatch(
         makeState(),
         makeDetail({ checks: [] }),
-        [],
         START_MS,
       );
       expect(first.changes).toEqual([]);
@@ -433,7 +402,6 @@ describe('pr-watch-evaluator', () => {
       const before = evaluatePrWatch(
         first.next,
         makeDetail({ checks: [] }),
-        [],
         START_MS + PR_WATCH_NO_CHECKS_MS - 1_000,
       );
       expect(before.changes).toEqual([]);
@@ -442,7 +410,6 @@ describe('pr-watch-evaluator', () => {
       const timedOut = evaluatePrWatch(
         before.next,
         makeDetail({ checks: [] }),
-        [],
         START_MS + PR_WATCH_NO_CHECKS_MS,
       );
       expect(timedOut.changes).toEqual([{ kind: 'no-checks' }]);
@@ -453,7 +420,6 @@ describe('pr-watch-evaluator', () => {
       const after = evaluatePrWatch(
         timedOut.next,
         makeDetail({ checks: [] }),
-        [],
         START_MS + PR_WATCH_NO_CHECKS_MS + 60_000,
       );
       expect(after.changes).toEqual([]);
@@ -463,13 +429,11 @@ describe('pr-watch-evaluator', () => {
       const first = evaluatePrWatch(
         makeState(),
         makeDetail({ checks: [], checksAlwaysReport: false }),
-        [],
         START_MS,
       );
       const later = evaluatePrWatch(
         first.next,
         makeDetail({ checks: [], checksAlwaysReport: false }),
-        [],
         START_MS + PR_WATCH_NO_CHECKS_MS + 10_000,
       );
       expect(later.changes).toEqual([]);
@@ -482,113 +446,9 @@ describe('pr-watch-evaluator', () => {
       const legacyReport = evaluatePrWatch(
         legacy,
         makeDetail({ checks: [], checksAlwaysReport: true }),
-        [],
         START_MS + PR_WATCH_NO_CHECKS_MS * 2,
       );
       expect(legacyReport.changes).toEqual([]);
-    });
-  });
-
-  describe('remarks watermark, same-second dedup, edits, self-filter, and wake breaker', () => {
-    it('deduplicates same-second remarks by ID, tracks edits, filters self, and keeps watermark on null remarks', () => {
-      const base = evaluatePrWatch(
-        makeState(),
-        makeDetail({ viewer: 'my-bot', author: 'pr-author' }),
-        [],
-        START_MS,
-      ).next;
-
-      const t1 = '2026-12-16T00:01:00.000Z';
-      const firstBatch = evaluatePrWatch(
-        base,
-        makeDetail({ viewer: 'my-bot', author: 'pr-author' }),
-        [
-          remark('c1', t1, { author: 'pr-author' }),
-          remark('c-self', t1, { author: 'MY-BOT' }),
-        ],
-        Date.parse(t1) + 500,
-      );
-      expect(firstBatch.changes).toEqual([
-        {
-          kind: 'remarks',
-          remarks: [remark('c1', t1, { author: 'pr-author' })],
-        },
-      ]);
-      expect(firstBatch.next.remarksThrough).toBe(t1);
-      expect(firstBatch.next.remarkIds).toEqual(['c1']);
-
-      // Late-arriving comment stamped in the same second is still detected.
-      const sameSec = evaluatePrWatch(
-        firstBatch.next,
-        makeDetail({ viewer: 'my-bot', author: 'pr-author' }),
-        [
-          remark('c1', t1, { author: 'pr-author' }),
-          remark('c2', t1, { author: 'other' }),
-        ],
-        Date.parse(t1) + 2_000,
-      );
-      expect(sameSec.changes).toEqual([
-        { kind: 'remarks', remarks: [remark('c2', t1, { author: 'other' })] },
-      ]);
-      expect(sameSec.next.remarkIds).toEqual(['c1', 'c2']);
-
-      // Truncated/unreadable remarks (`null`) never advance watermark.
-      const truncated = evaluatePrWatch(
-        sameSec.next,
-        makeDetail({ viewer: 'my-bot', author: 'pr-author' }),
-        null,
-        Date.parse(t1) + 5_000,
-      );
-      expect(truncated.changes).toEqual([]);
-      expect(truncated.next.remarksThrough).toBe(t1);
-      expect(truncated.next.remarkIds).toEqual(['c1', 'c2']);
-
-      // Editing an earlier comment reports once.
-      const t2 = '2026-12-16T00:02:00.000Z';
-      const edited = evaluatePrWatch(
-        truncated.next,
-        makeDetail({ viewer: 'my-bot', author: 'pr-author' }),
-        [remark('c1', t1, { author: 'pr-author', editedAt: t2 })],
-        Date.parse(t2) + 1_000,
-      );
-      expect(edited.changes).toHaveLength(1);
-      expect(edited.next.remarksThrough).toBe(t2);
-      expect(edited.next.remarkIds).toEqual(['c1']);
-    });
-
-    it('trips exhausted at PR_WATCH_WAKE_LIMIT comment-only wakes and resets on non-comment progress or headMoved', () => {
-      let current = evaluatePrWatch(
-        makeState(),
-        makeDetail({ checks: [check('ci', 'pending')] }),
-        [],
-        START_MS,
-      ).next;
-
-      for (let i = 1; i <= PR_WATCH_WAKE_LIMIT; i += 1) {
-        const ts = new Date(START_MS + i * 10_000).toISOString();
-        const report = evaluatePrWatch(
-          current,
-          makeDetail({ checks: [check('ci', 'pending')] }),
-          [remark(`r${i}`, ts)],
-          START_MS + i * 10_000 + 500,
-        );
-        expect(report.next.wakes).toBe(i);
-        expect(report.exhausted).toBe(i === PR_WATCH_WAKE_LIMIT);
-        current = report.next;
-      }
-
-      // Check completion or head move resets wakes to 0.
-      const reset = evaluatePrWatch(
-        current,
-        makeDetail({
-          headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-          checks: [check('ci', 'pending')],
-        }),
-        [remark('r-after', new Date(START_MS + 999_000).toISOString())],
-        START_MS + 999_500,
-      );
-      expect(reset.next.wakes).toBe(0);
-      expect(reset.exhausted).toBe(false);
     });
   });
 
@@ -597,14 +457,12 @@ describe('pr-watch-evaluator', () => {
       const base = evaluatePrWatch(
         makeState(),
         makeDetail({ mergeable: 'mergeable' }),
-        [],
         START_MS,
       ).next;
 
       const conflict = evaluatePrWatch(
         base,
         makeDetail({ mergeable: 'conflicting' }),
-        [],
         START_MS + 10_000,
       );
       expect(conflict.changes).toEqual([{ kind: 'conflict' }]);
@@ -612,7 +470,6 @@ describe('pr-watch-evaluator', () => {
       const unknown = evaluatePrWatch(
         conflict.next,
         makeDetail({ mergeable: 'unknown' }),
-        [],
         START_MS + 20_000,
       );
       expect(unknown.changes).toEqual([]);
@@ -624,7 +481,6 @@ describe('pr-watch-evaluator', () => {
           headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
           mergeable: 'conflicting',
         }),
-        [],
         START_MS + 30_000,
       );
       expect(newHeadStillConflicting.changes).toEqual([{ kind: 'conflict' }]);
@@ -647,7 +503,6 @@ describe('pr-watch-evaluator', () => {
             reason: 'checks_failed',
           },
         }),
-        [],
         Date.parse('2026-12-16T00:05:10.000Z'),
       );
       expect(oldRemoval.changes).toEqual([]);
@@ -668,7 +523,6 @@ describe('pr-watch-evaluator', () => {
             reason: 'merge_conflict',
           },
         }),
-        [],
         Date.parse('2026-12-16T00:05:10.000Z'),
       );
       expect(sameSec.changes).toEqual([
@@ -685,7 +539,6 @@ describe('pr-watch-evaluator', () => {
             reason: 'merge_conflict',
           },
         }),
-        [],
         Date.parse('2026-12-16T00:05:20.000Z'),
       );
       expect(repeat.changes).toEqual([]);
@@ -699,7 +552,6 @@ describe('pr-watch-evaluator', () => {
             reason: 'MERGED',
           },
         }),
-        [],
         Date.parse('2026-12-16T00:06:05.000Z'),
       );
       expect(mergedOut.changes).toEqual([]);
@@ -709,20 +561,18 @@ describe('pr-watch-evaluator', () => {
       const base = evaluatePrWatch(
         makeState(),
         makeDetail({ checks: [check('ci', 'pending')] }),
-        [],
         START_MS,
       ).next;
       const merged = evaluatePrWatch(
         base,
         makeDetail({ state: 'merged' }),
-        [],
         START_MS + 10_000,
       );
       expect(merged.changes).toEqual([{ kind: 'merged' }]);
       expect(merged.next.checksPending).toBe(false);
     });
 
-    it('extracts canonical run key and truncates without splitting emoji surrogate pairs', () => {
+    it('extracts canonical run key', () => {
       expect(
         extractApprovalKey(
           check('Job A', 'action-required', {
@@ -733,11 +583,6 @@ describe('pr-watch-evaluator', () => {
       expect(extractApprovalKey(check('Plain Check', 'action-required'))).toBe(
         'Plain Check',
       );
-
-      // 'abc' (3 units) + '🚀' (2 units) = 5 units; cutting at 4 must keep 'abc' without lone surrogate.
-      const cut = truncatePrWatchSnippet('abc🚀def\u202ehidden', 4);
-      expect(cut).toBe('abc');
-      expect(truncatePrWatchSnippet('abc🚀def\u202ehidden', 5)).toBe('abc🚀');
     });
   });
 });

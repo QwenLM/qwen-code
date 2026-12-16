@@ -38,7 +38,6 @@ import {
 } from './pr-watch-config.js';
 import {
   PR_WATCH_MAX_CHECK_LIST,
-  PR_WATCH_MAX_REMARK_IDS,
   type PrWatchEvalState,
 } from './pr-watch-evaluator.js';
 
@@ -51,7 +50,6 @@ export interface PrWatchStoredFingerprint {
   observedAt: string;
   inFlight: boolean;
   remarksComplete: boolean;
-  headSha?: string;
 }
 
 export type PrWatchRoleGroup = 'review' | 'verify' | 'fix' | 'untyped';
@@ -511,9 +509,7 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
     return null;
   }
   const raw = value as Partial<PrWatchEvalState>;
-  if (!isTimestamp(raw.startedAt) || !isTimestamp(raw.remarksThrough)) {
-    return null;
-  }
+  if (!isTimestamp(raw.startedAt)) return null;
   if (raw.headSha !== undefined && !isNonEmptyString(raw.headSha)) return null;
   if (
     raw.awaitingBaseline !== undefined &&
@@ -530,17 +526,8 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
     raw.passedChecks,
     PR_WATCH_MAX_CHECK_LIST,
   );
-  const remarkIds = parseEvalStringList(raw.remarkIds, PR_WATCH_MAX_REMARK_IDS);
-  if (!failedChecks || !passedChecks || !remarkIds) return null;
+  if (!failedChecks || !passedChecks) return null;
   if (typeof raw.passed !== 'boolean' || typeof raw.conflicting !== 'boolean') {
-    return null;
-  }
-  if (
-    typeof raw.wakes !== 'number' ||
-    !Number.isInteger(raw.wakes) ||
-    raw.wakes < 0 ||
-    raw.wakes > 1000
-  ) {
     return null;
   }
   let owedChecks: string[] | undefined;
@@ -578,12 +565,6 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
     return null;
   }
   if (
-    raw.rebaseRequired !== undefined &&
-    typeof raw.rebaseRequired !== 'boolean'
-  ) {
-    return null;
-  }
-  if (
     raw.mergeQueueRemovalId !== undefined &&
     raw.mergeQueueRemovalId !== null &&
     !isSafeText(raw.mergeQueueRemovalId, 256)
@@ -610,16 +591,10 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
     ...(raw.checksAwaitedSince !== undefined
       ? { checksAwaitedSince: raw.checksAwaitedSince }
       : {}),
-    remarksThrough: raw.remarksThrough,
-    remarkIds,
     conflicting: raw.conflicting,
-    ...(raw.rebaseRequired !== undefined
-      ? { rebaseRequired: raw.rebaseRequired }
-      : {}),
     ...(raw.mergeQueueRemovalId !== undefined
       ? { mergeQueueRemovalId: raw.mergeQueueRemovalId }
       : {}),
-    wakes: raw.wakes,
   };
 }
 
@@ -639,14 +614,12 @@ function parseWatchFingerprint(
   ) {
     return null;
   }
-  if (raw.headSha !== undefined && !isNonEmptyString(raw.headSha)) return null;
   return {
     status: raw.status,
     remarks: raw.remarks,
     observedAt: raw.observedAt,
     inFlight: raw.inFlight,
     remarksComplete: raw.remarksComplete,
-    ...(raw.headSha !== undefined ? { headSha: raw.headSha } : {}),
   };
 }
 

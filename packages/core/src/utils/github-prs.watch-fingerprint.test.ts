@@ -185,7 +185,7 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
     expect(ghesResults.get(ghesUrl)?.kind).toBe('unsupported');
   });
 
-  it('requests isRequired, mergeQueueRemovals, and viewer on github.com batch views and tolerates viewer error', async () => {
+  it('requests isRequired and mergeQueueRemovals on github.com batch views', async () => {
     const queries: string[] = [];
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
@@ -195,7 +195,6 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
         null,
         JSON.stringify({
           data: {
-            viewer: null,
             repository: {
               pr0: {
                 url: 'https://github.com/o/r/pull/1',
@@ -210,7 +209,6 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
                 state: 'OPEN',
                 isCrossRepository: true,
                 headRepositoryOwner: { login: 'fork-user' },
-                author: { login: 'fork-user' },
                 mergeQueueRemovals: {
                   nodes: [
                     {
@@ -271,13 +269,6 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
               },
             },
           },
-          errors: [
-            {
-              path: ['viewer'],
-              type: 'FORBIDDEN',
-              message: 'Resource not accessible by integration',
-            },
-          ],
         }),
         '',
       );
@@ -291,6 +282,7 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
     );
     expect(queries[0]).toContain('isRequired(pullRequestNumber: 1)');
     expect(queries[0]).toContain('mergeQueueRemovals');
+    expect(queries[0]).not.toContain('viewer');
     const pr1 = results.get('https://github.com/o/r/pull/1');
     expect(pr1?.kind).toBe('ok');
     if (pr1?.kind === 'ok') {
@@ -415,6 +407,36 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
       ];
       expect(mergeWorkflowRunSupplements(base, result.supplements)).toEqual([
         ...base,
+        {
+          name: 'Queued Build',
+          status: 'pending',
+          url: 'https://github.com/o/r/actions/runs/99',
+        },
+        {
+          name: 'CI',
+          status: 'action-required',
+          url: 'https://github.com/o/r/actions/runs/77',
+        },
+      ]);
+
+      // A completed run with the same workflow name but a different run id
+      // must not hide a queued rerun or an approval-gated run.
+      const sameNameDifferentRun = [
+        {
+          name: 'Queued Build',
+          status: 'success' as const,
+          url: 'https://github.com/o/r/actions/runs/101/job/1',
+        },
+        {
+          name: 'CI',
+          status: 'success' as const,
+          url: 'https://github.com/o/r/actions/runs/100/job/1',
+        },
+      ];
+      expect(
+        mergeWorkflowRunSupplements(sameNameDifferentRun, result.supplements),
+      ).toEqual([
+        ...sameNameDifferentRun,
         {
           name: 'Queued Build',
           status: 'pending',

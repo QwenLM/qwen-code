@@ -5,15 +5,12 @@
  */
 
 /**
- * Pure PR watch state machine: evaluates one observed PR snapshot and optional
- * remarks list against the persisted watch baseline without I/O or wall-clock
- * access.
+ * Pure PR watch state machine: evaluates one observed PR snapshot against the
+ * persisted watch baseline without I/O or wall-clock access.
  */
 
-export const PR_WATCH_WAKE_LIMIT = 10;
 export const PR_WATCH_NO_CHECKS_MS = 15 * 60 * 1000;
 export const PR_WATCH_MAX_CHECK_LIST = 200;
-export const PR_WATCH_MAX_REMARK_IDS = 128;
 
 export type PrWatchCheckStatus =
   | 'success'
@@ -37,17 +34,6 @@ export interface PrWatchCheckEntry {
   placeholder?: boolean;
 }
 
-export interface PrWatchRemarkEntry {
-  id: string;
-  author?: string | null;
-  createdAt: string;
-  editedAt?: string | null;
-  body?: string;
-  kind?: 'issue-comment' | 'review' | 'review-thread';
-  path?: string | null;
-  reviewState?: string | null;
-}
-
 export interface PrWatchMergeQueueRemoval {
   id: string;
   removedAt: string;
@@ -66,27 +52,20 @@ export interface PrWatchEvalState {
   approvalAnnounced?: boolean;
   checksPending?: boolean;
   checksAwaitedSince?: string | null;
-  remarksThrough: string;
-  remarkIds: string[];
   conflicting: boolean;
-  rebaseRequired?: boolean;
   mergeQueueRemovalId?: string | null;
-  wakes: number;
 }
 
 export interface PrWatchEvalDetail {
   state: 'open' | 'merged' | 'closed';
   headSha?: string | null;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
-  rebaseRequired?: boolean;
   checks: readonly PrWatchCheckEntry[];
   /**
    * `undefined` means merge queue history was not queried (e.g. GHES host);
    * `null` means queried and no removal event exists.
    */
   mergeQueueRemoval?: PrWatchMergeQueueRemoval | null;
-  viewer?: string | null;
-  author?: string | null;
   /**
    * True when the host reliably reports all checks (so an empty list after
    * {@link PR_WATCH_NO_CHECKS_MS} is actionable).
@@ -99,9 +78,7 @@ export type PrWatchEvalChange =
   | { kind: 'checks-passed'; count: number; required: boolean }
   | { kind: 'checks-awaiting-approval'; checks: string[] }
   | { kind: 'no-checks' }
-  | { kind: 'remarks'; remarks: PrWatchRemarkEntry[] }
   | { kind: 'conflict' }
-  | { kind: 'rebase-required' }
   | { kind: 'merge-queue-removed'; reason: string | null }
   | { kind: 'merged' }
   | { kind: 'closed' };
@@ -109,7 +86,6 @@ export type PrWatchEvalChange =
 export interface PrWatchEvalReport {
   changes: PrWatchEvalChange[];
   next: PrWatchEvalState;
-  exhausted: boolean;
 }
 
 export interface CreatePrWatchEvalStateOptions {
@@ -171,35 +147,6 @@ function isAwaitingApprovalCheck(check: PrWatchCheckEntry): boolean {
 }
 
 /**
- * Truncates a snippet to at most `maxUnits` UTF-16 code units without
- * splitting an astral surrogate pair (e.g. emoji) and strips control/bidi
- * characters.
- */
-export function truncatePrWatchSnippet(raw: string, maxUnits: number): string {
-  const cleaned = Array.from(raw)
-    .filter((ch) => {
-      const code = ch.codePointAt(0) ?? 0;
-      if (code <= 31 || (code >= 127 && code <= 159)) return false;
-      if (code >= 0x200b && code <= 0x200f) return false;
-      if (code >= 0x202a && code <= 0x202e) return false;
-      if (code >= 0x2066 && code <= 0x2069) return false;
-      return code !== 0xfeff;
-    })
-    .join('')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (cleaned.length <= maxUnits) return cleaned;
-  let units = 0;
-  let end = 0;
-  for (const ch of cleaned) {
-    if (units + ch.length > maxUnits) break;
-    units += ch.length;
-    end += ch.length;
-  }
-  return cleaned.slice(0, end).trimEnd();
-}
-
-/**
  * Creates a fresh watch evaluator state, optionally inheriting already-reported
  * check/conflict/queue baselines from a prior `endedWatch` so re-watching a PR
  * does not replay stale alerts.
@@ -239,16 +186,10 @@ export function createPrWatchEvalState(
       ...(endedWatch.checksAwaitedSince !== undefined
         ? { checksAwaitedSince: endedWatch.checksAwaitedSince }
         : {}),
-      remarksThrough: startedAt,
-      remarkIds: [],
       conflicting: endedWatch.conflicting,
-      ...(endedWatch.rebaseRequired !== undefined
-        ? { rebaseRequired: endedWatch.rebaseRequired }
-        : {}),
       ...(endedWatch.mergeQueueRemovalId !== undefined
         ? { mergeQueueRemovalId: endedWatch.mergeQueueRemovalId }
         : {}),
-      wakes: 0,
     };
     return inherited;
   }
@@ -263,28 +204,17 @@ export function createPrWatchEvalState(
     ...(checksPendingAtStart !== undefined
       ? { checksPending: checksPendingAtStart }
       : {}),
-    remarksThrough: startedAt,
-    remarkIds: [],
     conflicting: false,
-    wakes: 0,
   };
-}
-
-function remarkActiveMs(remark: PrWatchRemarkEntry): number | undefined {
-  const raw = remark.editedAt ?? remark.createdAt;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 /**
  * Evaluates a single PR observation against `watch` and produces the list of
- * actionable changes, the updated state, and whether the pure-comment wake
- * circuit breaker tripped.
+ * actionable changes and the updated state.
  */
 export function evaluatePrWatch(
   watch: PrWatchEvalState,
   detail: PrWatchEvalDetail,
-  remarks: readonly PrWatchRemarkEntry[] | null,
   nowMs: number,
 ): PrWatchEvalReport {
   const changes: PrWatchEvalChange[] = [];
@@ -309,10 +239,9 @@ export function evaluatePrWatch(
       ...(nextHeadSha !== undefined ? { headSha: nextHeadSha } : {}),
       checksPending: false,
       checksAwaitedSince: null,
-      wakes: 0,
     };
     delete next.awaitingBaseline;
-    return { changes, next, exhausted: false };
+    return { changes, next };
   }
 
   const realChecks = detail.checks.filter(
@@ -396,9 +325,12 @@ export function evaluatePrWatch(
   const prevPassedChecks = headMoved ? [] : watch.passedChecks;
   const prevOwedChecks = headMoved ? undefined : watch.owedChecks;
 
+  const decisiveChecks = realChecks.filter(
+    (check) => check.status !== 'cancelled',
+  );
   const requiredChecks = realChecks.filter((check) => check.required === true);
   const hasRequired = requiredChecks.length > 0;
-  const gate = hasRequired ? requiredChecks : realChecks;
+  const gate = hasRequired ? requiredChecks : decisiveChecks;
 
   const passedNow =
     !unread &&
@@ -477,7 +409,7 @@ export function evaluatePrWatch(
         if (!checksBaseline && !anyOwedFailed) {
           changes.push({
             kind: 'checks-passed',
-            count: realChecks.length,
+            count: decisiveChecks.length,
             required: false,
           });
         }
@@ -518,7 +450,7 @@ export function evaluatePrWatch(
     nextChecksAwaitedSince = null;
   }
 
-  // 5. Conflict and rebase edge detection.
+  // 5. Conflict edge detection.
   const prevConflicting = headMoved ? false : watch.conflicting;
   const nextConflicting =
     detail.mergeable === 'conflicting'
@@ -528,15 +460,6 @@ export function evaluatePrWatch(
         : prevConflicting;
   if (!baselineAll && nextConflicting && !prevConflicting) {
     changes.push({ kind: 'conflict' });
-  }
-
-  const prevRebaseRequired = headMoved ? false : watch.rebaseRequired === true;
-  const nextRebaseRequired =
-    typeof detail.rebaseRequired === 'boolean'
-      ? detail.rebaseRequired
-      : prevRebaseRequired;
-  if (!baselineAll && nextRebaseRequired && !prevRebaseRequired) {
-    changes.push({ kind: 'rebase-required' });
   }
 
   // 6. Merge queue removal (ignores `reason === 'merged'`, floors first read
@@ -573,56 +496,7 @@ export function evaluatePrWatch(
     }
   }
 
-  // 7. Remarks watermark + same-second ID deduplication + self filtering.
-  let nextRemarksThrough = watch.remarksThrough;
-  let nextRemarkIds = [...watch.remarkIds];
-  if (remarks !== null) {
-    const selfLogin = (detail.viewer ?? detail.author)?.trim().toLowerCase();
-    const throughMs = Date.parse(watch.remarksThrough);
-    const seenAtWatermark = new Set(watch.remarkIds);
-    const fresh: Array<{ remark: PrWatchRemarkEntry; ms: number }> = [];
-    for (const remark of remarks) {
-      if (!remark.id) continue;
-      const authorLogin = remark.author?.trim().toLowerCase();
-      if (selfLogin && authorLogin === selfLogin) continue;
-      const ms = remarkActiveMs(remark);
-      if (ms === undefined) continue;
-      if (
-        !Number.isFinite(throughMs) ||
-        ms > throughMs ||
-        (ms === throughMs && !seenAtWatermark.has(remark.id))
-      ) {
-        fresh.push({ remark, ms });
-      }
-    }
-    if (fresh.length > 0) {
-      fresh.sort(
-        (a, b) => a.ms - b.ms || a.remark.id.localeCompare(b.remark.id),
-      );
-      changes.push({
-        kind: 'remarks',
-        remarks: fresh.map((entry) => entry.remark),
-      });
-      let maxMs = Number.isFinite(throughMs) ? throughMs : -Infinity;
-      for (const entry of fresh) {
-        if (entry.ms > maxMs) maxMs = entry.ms;
-      }
-      const atMax = fresh
-        .filter((entry) => entry.ms === maxMs)
-        .map((entry) => entry.remark.id);
-      if (!Number.isFinite(throughMs) || maxMs > throughMs) {
-        nextRemarksThrough = new Date(maxMs).toISOString();
-        nextRemarkIds = uniqBounded(atMax, PR_WATCH_MAX_REMARK_IDS);
-      } else {
-        nextRemarkIds = uniqBounded(
-          [...watch.remarkIds, ...atMax],
-          PR_WATCH_MAX_REMARK_IDS,
-        );
-      }
-    }
-  }
-
-  // 8. Baseline exit & `checksPending` calculation.
+  // 7. Baseline exit & `checksPending` calculation.
   // Only a read that cannot be trusted to show checks leaves the baseline open.
   let nextAwaitingBaseline = watch.awaitingBaseline;
   if (nextAwaitingBaseline !== undefined) {
@@ -639,13 +513,6 @@ export function evaluatePrWatch(
     nextAwaitingApproval.length > 0 ||
     realChecks.some(isPendingCheck) ||
     typeof nextChecksAwaitedSince === 'string';
-
-  // 9. Comment-only wake circuit breaker.
-  const commentsOnly =
-    changes.length > 0 && changes.every((change) => change.kind === 'remarks');
-  const progress = headMoved || (changes.length > 0 && !commentsOnly);
-  const nextWakes = progress ? 0 : commentsOnly ? watch.wakes + 1 : watch.wakes;
-  const exhausted = commentsOnly && nextWakes >= PR_WATCH_WAKE_LIMIT;
 
   const next: PrWatchEvalState = {
     startedAt: watch.startedAt,
@@ -665,15 +532,11 @@ export function evaluatePrWatch(
     ...(nextChecksAwaitedSince !== undefined
       ? { checksAwaitedSince: nextChecksAwaitedSince }
       : {}),
-    remarksThrough: nextRemarksThrough,
-    remarkIds: nextRemarkIds,
     conflicting: nextConflicting,
-    ...(nextRebaseRequired ? { rebaseRequired: true } : {}),
     ...(nextMergeQueueRemovalId !== undefined
       ? { mergeQueueRemovalId: nextMergeQueueRemovalId }
       : {}),
-    wakes: nextWakes,
   };
 
-  return { changes, next, exhausted };
+  return { changes, next };
 }

@@ -3234,6 +3234,36 @@ describe('GitHub PR comment activity', () => {
     });
   });
 
+  it('maps reviewDecision and preserves an explicit null decision', () => {
+    const withDecision = (reviewDecision: unknown) =>
+      parseGhPrCommentActivity(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                reviewDecision,
+                comments: { nodes: [] },
+                reviews: { nodes: [] },
+              },
+            },
+          },
+        }),
+      );
+
+    expect(withDecision('CHANGES_REQUESTED')).toEqual({
+      reviewDecision: 'changes_requested',
+    });
+    expect(withDecision('APPROVED')).toEqual({ reviewDecision: 'approved' });
+    expect(withDecision('REVIEW_REQUIRED')).toEqual({
+      reviewDecision: 'review_required',
+    });
+    expect(withDecision(null)).toEqual({ reviewDecision: null });
+    expect(withDecision('UNKNOWN_VALUE')).toEqual({ reviewDecision: null });
+    expect(parseGhPrCommentActivity(JSON.stringify(envelope([], [])))).toEqual(
+      {},
+    );
+  });
+
   it('ignores pending reviews, empty approvals, and malformed nodes', () => {
     const result = parseGhPrCommentActivity(
       JSON.stringify(

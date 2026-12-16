@@ -1582,10 +1582,6 @@ export interface GitHubPullRequestView {
   headRepositoryOwner?: string;
   /** Latest merge-queue removal event (`null` when queried and none exists). */
   mergeQueueRemoval?: GitHubPullRequestMergeQueueRemoval | null;
-  /** Authenticated viewer login when included in the GraphQL response. */
-  viewerLogin?: string;
-  /** PR author login when included in the GraphQL response. */
-  authorLogin?: string;
   /**
    * Present only when `statusCheckRollup` has exactly one failing latest entry,
    * no malformed entries were dropped, and that entry is a completed same-repo
@@ -1632,8 +1628,6 @@ interface GhPrViewEntry {
   isDraft?: unknown;
   isCrossRepository?: unknown;
   headRepositoryOwner?: { login?: unknown } | null;
-  author?: { login?: unknown } | null;
-  viewerLogin?: unknown;
   mergeQueueRemoval?: GitHubPullRequestMergeQueueRemoval | null;
   mergeable?: unknown;
   mergeStateStatus?: unknown;
@@ -1980,10 +1974,6 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   }
   const headRepoOwner = ghRefName(entry.headRepositoryOwner?.login);
   if (headRepoOwner !== undefined) view.headRepositoryOwner = headRepoOwner;
-  const authorLogin = ghRefName(entry.author?.login);
-  if (authorLogin !== undefined) view.authorLogin = authorLogin;
-  const viewerLogin = ghRefName(entry.viewerLogin);
-  if (viewerLogin !== undefined) view.viewerLogin = viewerLogin;
   if (entry.mergeQueueRemoval !== undefined) {
     view.mergeQueueRemoval = entry.mergeQueueRemoval;
   }
@@ -2555,9 +2545,6 @@ ${GH_PR_VIEW_BATCH_SCALAR_FIELDS}
   headRepositoryOwner {
     login
   }
-  author {
-    login
-  }
   mergeQueueRemovals: timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
     nodes {
       ... on RemovedFromMergeQueueEvent {
@@ -2628,6 +2615,7 @@ function parseMergeQueueRemoval(
       raw &&
       typeof raw.id === 'string' &&
       raw.id.length > 0 &&
+      raw.id.length <= 256 &&
       typeof raw.createdAt === 'string' &&
       Number.isFinite(Date.parse(raw.createdAt))
     ) {
@@ -2644,13 +2632,11 @@ function parseMergeQueueRemoval(
 function consumeViewPage(
   item: BatchItem,
   node: PageNode,
-  viewerLogin?: string,
 ): ViewResult | undefined {
   if (!item.first) {
     const mergeQueueRemoval = parseMergeQueueRemoval(node);
     item.first = {
       ...node,
-      ...(viewerLogin !== undefined ? { viewerLogin } : {}),
       ...(mergeQueueRemoval !== undefined ? { mergeQueueRemoval } : {}),
     };
   }
@@ -2730,11 +2716,9 @@ function batchQuery(items: BatchItem[], comments: boolean, githubCom: boolean) {
       : richView
         ? GH_PR_VIEW_BATCH_GITHUB_COM_FRAGMENT
         : GH_PR_VIEW_BATCH_FRAGMENT;
-  const viewerSelection =
-    richView && !isContinuation ? 'viewer { login } ' : '';
   return [
     '-f',
-    `query=query(${variables.join(', ')}) { ${viewerSelection}repository(owner: $owner, name: $repo) { ${aliases.join('\n')} } }${fragment ? `\n${fragment}` : ''}`,
+    `query=query(${variables.join(', ')}) { repository(owner: $owner, name: $repo) { ${aliases.join('\n')} } }${fragment ? `\n${fragment}` : ''}`,
     ...args,
   ];
 }
@@ -2749,7 +2733,6 @@ function batchEnvelope(stdout: string) {
   try {
     return JSON.parse(stdout) as {
       data?: {
-        viewer?: { login?: unknown } | null;
         repository?: Record<string, PageNode>;
       };
       errors?: BatchError[];
@@ -2772,11 +2755,7 @@ async function runGroupedBatch<T extends ViewResult | CommentResult>(
     env?: BatchEnv,
     options?: BatchOptions,
   ) => Promise<T>,
-  consume: (
-    item: BatchItem,
-    node: PageNode,
-    viewerLogin?: string,
-  ) => T | undefined,
+  consume: (item: BatchItem, node: PageNode) => T | undefined,
   failure: (error: BatchFailure) => T,
 ): Promise<Map<string, T>> {
   const size = comments
@@ -2893,14 +2872,10 @@ async function runGroupedBatch<T extends ViewResult | CommentResult>(
           isGitHubRateLimitMessage(String(envelope?.message ?? ''));
         if (throttled) limited.set(host, failed('API rate limit exceeded'));
         const repository = envelope?.data?.repository;
-        const viewerLogin = ghRefName(envelope?.data?.viewer?.login);
-        // Installation tokens may lack access to `viewer`; treat a viewer-only
-        // error as best-effort metadata omission rather than failing the batch.
         const globalError = errors.find(
           (e) =>
-            e.path?.[0] !== 'viewer' &&
-            (e.path?.[0] !== 'repository' ||
-              !pending.some((_, i) => e.path?.[1] === `pr${i}`)),
+            e.path?.[0] !== 'repository' ||
+            !pending.some((_, i) => e.path?.[1] === `pr${i}`),
         );
         if (
           !repository ||
@@ -2971,7 +2946,7 @@ async function runGroupedBatch<T extends ViewResult | CommentResult>(
             retry.push(item);
           } else {
             try {
-              const result = consume(item, node, viewerLogin);
+              const result = consume(item, node);
               if (result) put(item, result);
               else next.push(item);
             } catch {
@@ -3104,11 +3079,13 @@ export function mergeWorkflowRunSupplements(
   const out = baseEntries.map((entry) => ({ ...entry }));
   const presentKeys = new Set<string>();
   const finishedRunKeys = new Set<string>();
+  const pendingNames = new Set<string>();
   for (const entry of out) {
     const key = workflowRunIdentityKey(entry.url, entry.name);
     presentKeys.add(key);
-    presentKeys.add(`name:${entry.name.toLowerCase()}`);
-    if (entry.status !== 'pending' && entry.status !== 'action-required') {
+    if (entry.status === 'pending' || entry.status === 'action-required') {
+      pendingNames.add(entry.name.toLowerCase());
+    } else {
       finishedRunKeys.add(key);
     }
   }
@@ -3117,12 +3094,12 @@ export function mergeWorkflowRunSupplements(
     const key = workflowRunIdentityKey(run.url, run.name);
     if (
       presentKeys.has(key) ||
-      presentKeys.has(`name:${run.name.toLowerCase()}`)
+      (!run.url && pendingNames.has(run.name.toLowerCase()))
     ) {
       continue;
     }
     presentKeys.add(key);
-    presentKeys.add(`name:${run.name.toLowerCase()}`);
+    pendingNames.add(run.name.toLowerCase());
     out.push({ ...run });
   }
 
@@ -3947,7 +3924,8 @@ export async function fetchGitHubPullRequestFiles(
 // `latestOpinionatedReviews(last: 20)` reads active approver logins (~441 max
 // GraphQL nodes instead of 10,100). `body` is checked for emptiness in memory
 // only and is never returned or persisted.
-const GH_PR_COMMENT_ACTIVITY_FIELDS = `      comments(last: 1) {
+const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
+      comments(last: 1) {
         nodes { id createdAt author { login } }
       }
       reviews(last: 20) {
@@ -3988,6 +3966,8 @@ ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
 export interface GitHubPullRequestCommentActivity {
+  /** GitHub's review decision for the PR; `null` when reported as no decision. */
+  reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
@@ -4222,7 +4202,16 @@ function parseGhPrCommentActivityRecord(
     }
   }
 
+  const hasReviewDecision = Object.prototype.hasOwnProperty.call(
+    record,
+    'reviewDecision',
+  );
+  const reviewDecision = hasReviewDecision
+    ? mapReviewDecision(record['reviewDecision'])
+    : undefined;
+
   return {
+    ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
     ...(unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads }

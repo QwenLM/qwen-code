@@ -55,7 +55,7 @@ export const SESSION_PR_WATCH_EVENTS_ENV = 'QWEN_SESSION_PR_WATCH_EVENTS';
 export const SESSION_PR_WATCH_WAKE_DORMANT_ENV =
   'QWEN_SESSION_PR_WATCH_WAKE_DORMANT';
 
-/** The four transition types as the template-key vocabulary. */
+/** The transition types as the template-key vocabulary. */
 const ACTION_VOCABULARY: BoundActionKeyVocabulary = {
   isEventClass: (event) => PR_TRANSITION_TYPES.has(event as PrTransitionType),
   eventClassDescription: `a transition type (${[...PR_TRANSITION_TYPES].join(', ')})`,

@@ -57,6 +57,7 @@ import {
   prWatchFilePath,
   readPrWatchState,
   writePrWatchState,
+  PR_TRANSITION_TYPES,
   type PrTransitionType,
   type PrWatchIdentity,
   type PrWatchPendingEntry,
@@ -69,7 +70,6 @@ import {
   evaluatePrWatch,
   type PrWatchCheckEntry,
   type PrWatchEvalState,
-  type PrWatchRemarkEntry,
 } from './pr-watch-evaluator.js';
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { pullRequestKey } from './session-pr-url.js';
@@ -118,14 +118,14 @@ export interface PrWatchObservation {
   checkEntries?: readonly PrWatchCheckEntry[];
   /** Latest merge-queue removal event (`null` = queried and empty; `undefined` = not queried). */
   mergeQueueRemoval?: GitHubPullRequestMergeQueueRemoval | null;
-  /** Authenticated viewer login for self-remark filtering. */
-  viewerLogin?: string;
-  /** PR author login (fallback for self-remark filtering). */
-  authorLogin?: string;
   /** True when the host reliably reports checks (enables 15m `no_checks`). */
   checksAlwaysReport?: boolean;
-  /** Optional remarks list for direct pure-evaluator consumers. */
-  remarks?: readonly PrWatchRemarkEntry[] | null;
+  /**
+   * True for a partial listing observation (state/head/check aggregate only).
+   * The pure evaluator needs per-check detail and must not advance its state
+   * from a partial sample.
+   */
+  partial?: boolean;
   /**
    * Verified single GitHub Actions failure identity (including real
    * `runAttempt`) for cross-source deduplication of a new `ci_failure` edge.
@@ -260,14 +260,6 @@ const FAILING_CHECKS_IN_SUMMARY = 5;
  * design pins. Only the prose around them is localized — including
  * `state_change`, whose `PR …` wrapper is authored prose, not the token.
  */
-const LEGACY_DEFAULT_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
-  new Set<PrTransitionType>([
-    'ci_failure',
-    'merge_conflict',
-    'head_change',
-    'state_change',
-  ]);
-
 const PR_WATCH_SUMMARY_COPY: Readonly<
   Record<
     BoundPromptLanguage,
@@ -409,10 +401,7 @@ function seedEvalStateFromPrevious(
         : {}),
       checksPending: previous.checks === 'pending',
       checksAwaitedSince: null,
-      remarksThrough: previous.observedAt ?? detectedAt,
-      remarkIds: [],
       conflicting: previous.mergeable === 'conflicting',
-      wakes: 0,
     };
   }
   return createPrWatchEvalState({
@@ -570,32 +559,30 @@ export function detectPrTransitions(
 
   // Evaluate the pure watch state machine on every full observation so its
   // baseline advances even when optional transition types are not subscribed.
-  const prevEval = seedEvalStateFromPrevious(previous, detectedAt);
-  const detectedAtMs = Date.parse(detectedAt);
-  const evalReport = evaluatePrWatch(
-    prevEval,
-    {
-      state: observation.state,
-      headSha: observation.headSha,
-      mergeable: observation.mergeable ?? 'unknown',
-      checks: synthesizeCheckEntries(observation),
-      ...(observation.mergeQueueRemoval !== undefined
-        ? { mergeQueueRemoval: observation.mergeQueueRemoval }
-        : {}),
-      ...(observation.viewerLogin !== undefined
-        ? { viewer: observation.viewerLogin }
-        : {}),
-      ...(observation.authorLogin !== undefined
-        ? { author: observation.authorLogin }
-        : {}),
-      checksAlwaysReport:
-        observation.checksAlwaysReport ??
-        identity.host.toLowerCase() === 'github.com',
-    },
-    observation.remarks ?? null,
-    Number.isFinite(detectedAtMs) ? detectedAtMs : 0,
-  );
-  if (baselined) {
+  // A partial listing carries only the check aggregate (no per-check detail),
+  // so it must not drive the evaluator or emit its transitions.
+  let evalReport: ReturnType<typeof evaluatePrWatch> | undefined;
+  if (observation.partial !== true) {
+    const prevEval = seedEvalStateFromPrevious(previous, detectedAt);
+    const detectedAtMs = Date.parse(detectedAt);
+    evalReport = evaluatePrWatch(
+      prevEval,
+      {
+        state: observation.state,
+        headSha: observation.headSha,
+        mergeable: observation.mergeable ?? 'unknown',
+        checks: synthesizeCheckEntries(observation),
+        ...(observation.mergeQueueRemoval !== undefined
+          ? { mergeQueueRemoval: observation.mergeQueueRemoval }
+          : {}),
+        checksAlwaysReport:
+          observation.checksAlwaysReport ??
+          identity.host.toLowerCase() === 'github.com',
+      },
+      Number.isFinite(detectedAtMs) ? detectedAtMs : 0,
+    );
+  }
+  if (baselined && evalReport) {
     for (const change of evalReport.changes) {
       if (change.kind === 'checks-passed') {
         transitions.push({
@@ -635,6 +622,13 @@ export function detectPrTransitions(
           detectedAt,
         });
       } else if (change.kind === 'merge-queue-removed') {
+        const reason =
+          change.reason === null
+            ? null
+            : sanitizeBoundedText(
+                change.reason,
+                SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+              );
         transitions.push({
           type: 'merge_queue_removed',
           key: transitionKey(
@@ -643,7 +637,7 @@ export function detectPrTransitions(
             evalReport.next.mergeQueueRemovalId ?? observation.headSha,
             detectedAt,
           ),
-          summary: summaryCopy.mergeQueueRemoved(change.reason),
+          summary: summaryCopy.mergeQueueRemoved(reason || null),
           detectedAt,
         });
       }
@@ -653,8 +647,9 @@ export function detectPrTransitions(
   // An unsubscribed type is neither queued nor returned. `ciFired` and
   // `evalState` above are deliberately NOT filtered: an unsubscribed event
   // still records its baseline so subscribing later never replays stale edges.
-  // Absent `events` keeps the legacy four-type default for direct unit tests.
-  const effectiveEvents = events ?? LEGACY_DEFAULT_TRANSITION_TYPES;
+  // Absent `events` means every type (direct unit tests); production passes
+  // the effective per-host subscription set, which may be empty.
+  const effectiveEvents = events ?? PR_TRANSITION_TYPES;
   const subscribed = transitions.filter((transition) =>
     effectiveEvents.has(transition.type),
   );
@@ -916,9 +911,17 @@ export function detectPrTransitions(
     ...(persistedUnresolvedThreadsTruncated === true
       ? { unresolvedReviewThreadsTruncated: true }
       : {}),
-    evalState: evalReport.next,
+    ...(evalReport !== undefined
+      ? { evalState: evalReport.next }
+      : previous?.evalState !== undefined
+        ? { evalState: previous.evalState }
+        : {}),
     ...(observation.state === 'merged' || observation.state === 'closed'
-      ? { endedWatch: evalReport.next }
+      ? evalReport !== undefined
+        ? { endedWatch: evalReport.next }
+        : previous?.endedWatch !== undefined
+          ? { endedWatch: previous.endedWatch }
+          : {}
       : previous?.endedWatch !== undefined
         ? { endedWatch: previous.endedWatch }
         : {}),
@@ -1145,6 +1148,7 @@ interface ViewTarget {
 
 interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
+  reviewDecision?: SessionPrReviewDecision | null;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: boolean;
   reviewThreadsHasPreviousPage?: boolean;
@@ -1183,6 +1187,9 @@ function observationFromView(
     ...(commentActivity !== undefined
       ? {
           latestComment: commentActivity.latestComment,
+          ...(commentActivity.reviewDecision !== undefined
+            ? { reviewDecision: commentActivity.reviewDecision }
+            : {}),
           ...(commentActivity.unresolvedReviewThreads !== undefined
             ? {
                 unresolvedReviewThreads:
@@ -1216,12 +1223,6 @@ function observationFromView(
       : {}),
     ...(view.mergeQueueRemoval !== undefined
       ? { mergeQueueRemoval: view.mergeQueueRemoval }
-      : {}),
-    ...(view.viewerLogin !== undefined
-      ? { viewerLogin: view.viewerLogin }
-      : {}),
-    ...(view.authorLogin !== undefined
-      ? { authorLogin: view.authorLogin }
       : {}),
     ...(ciFailure !== undefined ? { ciFailure } : {}),
   };
@@ -1421,6 +1422,9 @@ export async function observeWorkspacePrBindings(
       }
       return {
         latestComment: commentResult.latestComment ?? null,
+        ...(commentResult.reviewDecision !== undefined
+          ? { reviewDecision: commentResult.reviewDecision }
+          : {}),
         ...(commentResult.unresolvedReviewThreads !== undefined
           ? {
               unresolvedReviewThreads: commentResult.unresolvedReviewThreads,
@@ -1792,7 +1796,6 @@ export async function observeWorkspacePrBindings(
                 : commentsSkipped === true
                   ? (previous?.watchFingerprint?.remarksComplete ?? true)
                   : commentsReadOk,
-            headSha: viewData.headSha,
           };
           detection.state.watchFingerprint = storedFp;
         }
@@ -1934,9 +1937,13 @@ export async function observeWorkspacePrBindings(
               fingerprint.inFlight ||
               previous.evalState?.checksPending === true,
             remarksComplete: normalizedThreads !== undefined,
-            ...(fingerprint.headSha ? { headSha: fingerprint.headSha } : {}),
           },
         };
+        if (commentActivity.reviewDecision === null) {
+          delete nextState.reviewDecision;
+        } else if (commentActivity.reviewDecision !== undefined) {
+          nextState.reviewDecision = commentActivity.reviewDecision;
+        }
         if (commentActivity.latestComment === null) {
           delete nextState.latestComment;
         } else {
@@ -2015,6 +2022,7 @@ export async function observeWorkspacePrBindings(
   const batchFingerprints = deps.viewWatchFingerprintsBatch;
   if (batchFingerprints && remaining.size > 0 && canStart()) {
     const probeRemaining = new Set<ViewTarget>();
+    const probeSelected = new Set<string>();
     for (const target of remaining) {
       if (probeRemaining.size >= PR_WATCH_VIEW_CAP) break;
       const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
@@ -2027,6 +2035,7 @@ export async function observeWorkspacePrBindings(
         remaining.delete(target);
         continue;
       }
+      probeSelected.add(target.key);
       probeRemaining.add(target);
     }
 
@@ -2106,13 +2115,11 @@ export async function observeWorkspacePrBindings(
         );
         if (!plan.detail && !plan.comments) {
           remaining.delete(target);
-          dispatched += 1;
           consumed += 1;
           deps.viewFailures?.delete(target.key);
           options.viewedThisTick?.add(target.key);
         } else if (!plan.detail && plan.comments && !isLinked) {
           remaining.delete(target);
-          dispatched += 1;
           commentsOnlyQueue.push({
             target,
             scopeKey,
@@ -2122,6 +2129,13 @@ export async function observeWorkspacePrBindings(
           skipCommentsForKey.add(target.key);
         }
       }
+    }
+
+    // Fingerprint responses already decided every selected target. Targets
+    // outside this tick's probe window stay in rotation for the next tick
+    // instead of falling through to full views.
+    for (const target of [...remaining]) {
+      if (!probeSelected.has(target.key)) remaining.delete(target);
     }
 
     // Serve comments-only PRs without spending a full PR view request,

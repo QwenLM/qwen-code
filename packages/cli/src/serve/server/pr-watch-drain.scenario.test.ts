@@ -220,6 +220,15 @@ function observe(
       watchDir,
       locks,
       allowedHosts: new Set(['github.com']),
+      // Pin the legacy transition vocabulary these drain mechanics scenarios
+      // exercise; the new informational types are covered elsewhere.
+      eventsForHost: () =>
+        new Set([
+          'ci_failure',
+          'merge_conflict',
+          'head_change',
+          'state_change',
+        ]),
       ...(language ? { language } : {}),
       log: (message) => logs.push(message),
     },
