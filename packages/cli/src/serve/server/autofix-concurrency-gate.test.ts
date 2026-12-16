@@ -915,4 +915,146 @@ describe('AutofixConcurrencyGate', () => {
     await r1.done;
     expect(gate.getSnapshot().collisionGroups![0]!.activePrKey).toBeNull();
   });
+
+  it('serializes a cluster when fresh detection changes its key while a member holds an older lease', async () => {
+    gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
+    const d1 = deferred();
+    const d3 = deferred();
+    let started3 = false;
+    gate.setCollisionGroups([
+      {
+        groupKey: 'hotspot:old',
+        prKeys: ['github.com/o/r#1', 'github.com/o/r#2'],
+        sharedFiles: ['src/A.ts'],
+        activePrKey: null,
+      },
+    ]);
+    const r1 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#1',
+        sessionId: 's1',
+        workspaceCwd: '/w1',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:old',
+      },
+      async () => {
+        await d1.promise;
+      },
+    );
+    expect(r1.status).toBe('started');
+    // #3 joins and shares a second hotspot file with #1, changing the cluster key.
+    gate.setCollisionGroups([
+      {
+        groupKey: 'hotspot:new',
+        prKeys: ['github.com/o/r#1', 'github.com/o/r#2', 'github.com/o/r#3'],
+        sharedFiles: ['src/A.ts', 'src/B.ts'],
+        activePrKey: null,
+      },
+    ]);
+    const r3 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#3',
+        sessionId: 's3',
+        workspaceCwd: '/w3',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:new',
+      },
+      async () => {
+        started3 = true;
+        await d3.promise;
+      },
+    );
+    expect(r3.status).toBe('queued');
+    // A disjoint cluster still uses the free global slot.
+    const r4 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#4',
+        sessionId: 's4',
+        workspaceCwd: '/w4',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:other',
+      },
+      async () => {},
+    );
+    expect(r4.status).toBe('started');
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#1',
+      'github.com/o/r#4',
+    ]);
+    d1.resolve();
+    await r1.done;
+    await Promise.resolve();
+    expect(started3).toBe(true);
+    expect(gate.getSnapshot().queued).toEqual([]);
+    d3.resolve();
+    await r3.done;
+  });
+
+  it('blocks a new cluster key when one of its members is already running without a collision key', async () => {
+    gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
+    const d1 = deferred();
+    const r1 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#1',
+        sessionId: 's1',
+        workspaceCwd: '/w1',
+        reason: 'ci_failure',
+      },
+      async () => {
+        await d1.promise;
+      },
+    );
+    expect(r1.status).toBe('started');
+    gate.setCollisionGroups([
+      {
+        groupKey: 'hotspot:joined',
+        prKeys: ['github.com/o/r#1', 'github.com/o/r#2'],
+        sharedFiles: ['src/A.ts'],
+        activePrKey: null,
+      },
+    ]);
+    const r2 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#2',
+        sessionId: 's2',
+        workspaceCwd: '/w2',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:joined',
+      },
+      async () => {},
+    );
+    expect(r2.status).toBe('queued');
+    expect(gate.getSnapshot().collisionGroups?.[0]?.activePrKey).toBe(
+      'github.com/o/r#1',
+    );
+    d1.resolve();
+    await r1.done;
+    await r2.done;
+  });
+
+  it('deduplicates duplicate collision group keys in setCollisionGroups', () => {
+    gate = new AutofixConcurrencyGate();
+    gate.setCollisionGroups([
+      {
+        groupKey: 'hotspot:dup',
+        prKeys: ['github.com/o/r#1'],
+        sharedFiles: ['a.ts'],
+        activePrKey: null,
+      },
+      {
+        groupKey: 'hotspot:dup',
+        prKeys: ['github.com/o/r#2'],
+        sharedFiles: ['b.ts'],
+        activePrKey: null,
+      },
+    ]);
+    expect(gate.getSnapshot().collisionGroups).toEqual([
+      {
+        groupKey: 'hotspot:dup',
+        prKeys: ['github.com/o/r#1'],
+        sharedFiles: ['a.ts'],
+        activePrKey: null,
+      },
+    ]);
+  });
 });

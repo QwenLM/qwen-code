@@ -248,8 +248,9 @@ function buildCollisionGroupKey(
   sortedSharedFileKeys: readonly string[],
 ): string {
   // Hash over the canonical shared hotspot file set rather than the member PR
-  // list so a newly arriving PR touching the same hotspot receives the same
-  // collisionGroupKey as an already-running PR lease.
+  // list so members of an unchanged cluster share a deterministic key. When
+  // membership changes alter the shared set (and thus the key), the
+  // concurrency gate also checks the latest configured group membership.
   const digest = createHash('sha256')
     .update(`${scopeKey}\0${sortedSharedFileKeys.join('\0')}`)
     .digest('hex')

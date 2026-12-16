@@ -212,7 +212,9 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
   /**
    * Replaces the latest detected hotspot collision group metadata surfaced in
    * `getSnapshot().collisionGroups` (with `activePrKey` resolved live from
-   * currently running leases).
+   * currently running leases). Busy-group checks also consult this membership,
+   * so callers must apply the latest detection result before enqueueing PRs
+   * whose collision-cluster key may have changed since an earlier tick.
    */
   setCollisionGroups(
     groups: readonly AutofixFleetCollisionGroupSummary[],
@@ -442,7 +444,19 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
   }
 
   private isCollisionGroupBusy(groupKey: string | undefined): boolean {
-    return groupKey !== undefined && this.activeCollisionGroups.has(groupKey);
+    if (groupKey === undefined) return false;
+    if (this.activeCollisionGroups.has(groupKey)) return true;
+    // A cluster's canonical shared-file set can change when other PRs arrive
+    // or finish, producing a fresh collisionGroupKey while a member still
+    // holds a lease under an older key. Treat the cluster as busy whenever any
+    // of its configured member PRs is currently running.
+    for (const group of this.configuredCollisionGroups) {
+      if (group.groupKey !== groupKey) continue;
+      for (const prKey of group.prKeys) {
+        if (this.running.has(prKey)) return true;
+      }
+    }
+    return false;
   }
 
   private buildCollisionGroupsSnapshot():

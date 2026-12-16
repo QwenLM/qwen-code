@@ -470,36 +470,6 @@ export function classifyExternalPrComment(
   }
 
   if (
-    isActionableTrustedBotReportComment(body, options.trustedBotReportMarkers)
-  ) {
-    if (alreadySeenRevision) {
-      return {
-        kind: 'ignore',
-        revision,
-        alreadySeenRevision,
-        reason: 'bot_report_seen',
-      };
-    }
-    return {
-      kind: 'actionable_bot_report',
-      revision,
-      alreadySeenRevision,
-      reason: 'trusted_bot_report',
-    };
-  }
-  if (
-    classifyBotIssueComment(body, options.trustedBotReportMarkers) ===
-    'placeholder'
-  ) {
-    return {
-      kind: 'ignore',
-      revision,
-      alreadySeenRevision,
-      reason: 'bot_placeholder',
-    };
-  }
-
-  if (
     headerBlocks.some((block) =>
       LIFECYCLE_OR_CLEAN_HEADER_PATTERNS.some((pattern) => pattern.test(block)),
     )

@@ -454,6 +454,35 @@ describe('classifyExternalPrComment', () => {
     expect(commentOnlyHtml.kind).toBe('ignore');
     expect(commentOnlyHtml.reason).toBe('empty_body');
   });
+
+  it('classifies trusted human comments as actionable_human even with trusted bot markers', () => {
+    const withBotMarker = classifyExternalPrComment(
+      {
+        id: 'IC_H5',
+        author: 'maintainer',
+        authorType: 'User',
+        authorAssociation: 'MEMBER',
+        updatedAt: '2026-12-15T02:10:00Z',
+        body: '<!-- qwen-verify-pr -->\n## Findings\n- FAIL: real human feedback',
+      },
+      { prAuthor: 'alice' },
+    );
+    expect(withBotMarker.kind).toBe('actionable_human');
+    expect(withBotMarker.reason).toBe('trusted_human');
+
+    const placeholderLike = classifyExternalPrComment(
+      {
+        id: 'IC_H6',
+        author: 'maintainer',
+        authorType: 'User',
+        authorAssociation: 'OWNER',
+        body: '<!-- qwen-triage:verify-state=running -->\nVerification is running...',
+      },
+      { prAuthor: 'alice' },
+    );
+    expect(placeholderLike.kind).toBe('actionable_human');
+    expect(placeholderLike.reason).toBe('trusted_human');
+  });
 });
 
 describe('hasObservedZeroToPositiveThreadTransition', () => {
