@@ -1612,6 +1612,11 @@ button.livePendingSession:hover {
   white-space: nowrap;
 }
 
+/* Let sidebarPulse's 18px box-shadow halo fade round past the 14px icon slot. */
+.sessionDetailsRow .sessionDetailsStatusDot {
+  overflow: visible;
+}
+
 /* Match the session-row badge text: neutral muted tone, not the global link
    blue — a blue/purple link would clash with the merged state icon's purple. */
 .sessionDetailsRow a {

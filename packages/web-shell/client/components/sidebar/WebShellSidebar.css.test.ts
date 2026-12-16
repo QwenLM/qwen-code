@@ -334,6 +334,17 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
+  it('keeps the popover status dot slot 14px wide without clipping its pulse halo', () => {
+    const dotSlot = declsOf('.sessionDetailsStatusDot');
+    expect(dotSlot.get('flex')).toBe('0 0 14px');
+    expect(dotSlot.get('width')).toBe('14px');
+    expect(dotSlot.get('height')).toBe('14px');
+    expect(declsOf('.sessionDetailsRow span').get('overflow')).toBe('hidden');
+    expect(
+      declsOf('.sessionDetailsRow .sessionDetailsStatusDot').get('overflow'),
+    ).toBe('visible');
+  });
+
   it('aligns top-level session text to the 30px workspace-name axis, indents depth-1 children with an ::after rail, and aligns trailing More buttons on touch', () => {
     // Top-level sessions share the 30px text axis with workspace folder names
     // (8px padding + 16px folder icon + 6px gap), with the status dot centered

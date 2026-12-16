@@ -2648,6 +2648,53 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تم رفض ${v?.['dismissed'] ?? 0} وفشل ${v?.['failed'] ?? 0}.`,
   'sidebar.sessionPrDismissReviewFailed': 'فشل رفض المراجعة.',
   'sidebar.sessionPrActionCancel': 'إلغاء',
+  'sidebar.sessionPrMerge': 'دمج…',
+  'sidebar.sessionPrMergeMenu': 'دمج / دمج تلقائي…',
+  'sidebar.sessionPrMergeFor': (v) => `دمج PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeTitle': (v) => `دمج PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeDesc':
+    'اختر طريقة دمج مسموح بها في المستودع لدمج طلب السحب أو إدارة الدمج التلقائي في GitHub.',
+  'sidebar.sessionPrMergeLoading': 'جارٍ تحميل حالة دمج طلب السحب…',
+  'sidebar.sessionPrMergeLoadFailed': 'تعذر تحميل حالة الدمج.',
+  'sidebar.sessionPrMergeRetry': 'إعادة المحاولة',
+  'sidebar.sessionPrMergeTerminal': 'تم دمج طلب السحب هذا أو إغلاقه بالفعل.',
+  'sidebar.sessionPrMergeMethodLabel': 'طريقة الدمج',
+  'sidebar.sessionPrMergeMethodSquash': 'ضغط ودمج (Squash)',
+  'sidebar.sessionPrMergeMethodMerge': 'إنشاء التزام دمج (Merge)',
+  'sidebar.sessionPrMergeMethodRebase': 'إعادة أساس ودمج (Rebase)',
+  'sidebar.sessionPrMergeNoMethodsAllowed':
+    'لا توجد طرق دمج مفعّلة في إعدادات هذا المستودع.',
+  'sidebar.sessionPrMergeDraftHint':
+    'لا يمكن دمج مسودات طلبات السحب أو تفعيل الدمج التلقائي لها قبل تجهيزها للمراجعة.',
+  'sidebar.sessionPrMergeConflictHint':
+    'يحتوي طلب السحب هذا على تعارضات دمج يجب حلها قبل الدمج.',
+  'sidebar.sessionPrMergeBlockedHint':
+    'لم تكتمل قواعد الدمج أو الفحوصات بعد. قد يرفض GitHub الدمج المباشر؛ يمكنك تفعيل الدمج التلقائي بدلاً من ذلك.',
+  'sidebar.sessionPrMergeHeadLabel': (v) => `الالتزام ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrMergeCommitTitleLabel': 'عنوان الالتزام (اختياري)',
+  'sidebar.sessionPrMergeCommitTitlePlaceholder':
+    'اتركه فارغاً لاستخدام الافتراضي في GitHub',
+  'sidebar.sessionPrMergeCommitMessageLabel': 'وصف الالتزام (اختياري)',
+  'sidebar.sessionPrMergeCommitMessagePlaceholder':
+    'رسالة التزام إضافية اختيارية…',
+  'sidebar.sessionPrMergeNow': 'دمج الآن',
+  'sidebar.sessionPrMerging': 'جارٍ الدمج…',
+  'sidebar.sessionPrMergeSucceeded': 'تم دمج طلب السحب.',
+  'sidebar.sessionPrMergeFailed': 'فشل دمج طلب السحب.',
+  'sidebar.sessionPrAutoMergeEnabledBadge': (v) =>
+    v?.['method']
+      ? `الدمج التلقائي مفعّل (${v?.['method']})`
+      : 'الدمج التلقائي مفعّل',
+  'sidebar.sessionPrAutoMergeEnable': 'تفعيل الدمج التلقائي',
+  'sidebar.sessionPrAutoMergeEnabling': 'جارٍ تفعيل الدمج التلقائي…',
+  'sidebar.sessionPrAutoMergeEnabledSucceeded': 'تم تفعيل الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeEnableFailed': 'فشل تفعيل الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeDisable': 'إيقاف الدمج التلقائي',
+  'sidebar.sessionPrAutoMergeDisabling': 'جارٍ الإيقاف…',
+  'sidebar.sessionPrAutoMergeDisabledSucceeded': 'تم إيقاف الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeDisableFailed': 'فشل إيقاف الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeUnavailableHint':
+    'الدمج التلقائي غير مفعّل في إعدادات هذا المستودع.',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `الفحوصات معلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -3567,6 +3614,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.unavailable': 'النماذج غير متاحة؛ سيُستخدم افتراضي الخدمة الخلفية.',
   'model.none': 'لا توجد نماذج متاحة',
   'model.select': 'اختيار النموذج',
+  'model.favorites': 'المفضلة',
+  'model.recent': 'المستخدمة مؤخرًا',
+  'model.pin': 'إضافة إلى المفضلة',
+  'model.unpin': 'إزالة من المفضلة',
+  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',

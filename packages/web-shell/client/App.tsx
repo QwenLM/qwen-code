@@ -285,6 +285,11 @@ import type {
 import { ChatSurface } from './chat-core/ChatSurface';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
+import {
+  modelRouteKeys,
+  modelShortcutKey,
+  recordModelSwitch,
+} from './components/model-shortcuts';
 import { reasoningPreviewSupports } from './components/use-composer-effort';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
@@ -5133,6 +5138,14 @@ export function App({
       activeWorkspaceCwd,
       workspace.baseUrl,
     ],
+  );
+  const modelRoutes = useMemo(
+    () => modelRouteKeys(connection.models),
+    [connection.models],
+  );
+  const modelShortcutsKey = useMemo(
+    () => modelShortcutKey(modelPickerScope),
+    [modelPickerScope],
   );
   // The chat header always answers "which workspace is this session in?": the
   // workspace's name when there is one, and nothing when the session lives
@@ -23140,10 +23153,16 @@ export function App({
                 return true;
               }
               const owner = sessionOwnerGuard.capture();
-              sessionActions.setModel(modelArg, {}).catch((error: unknown) => {
-                if (!owner.isCurrent()) return;
-                reportError(error, t('model.switch'));
-              });
+              sessionActions
+                .setModel(modelArg, {})
+                .then(() => {
+                  if (!owner.isCurrent()) return;
+                  recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
+                })
+                .catch((error: unknown) => {
+                  if (!owner.isCurrent()) return;
+                  reportError(error, t('model.switch'));
+                });
             } else {
               if (
                 isStandaloneModelPickerUnavailable({
@@ -24034,6 +24053,8 @@ export function App({
       reconcileCatalogRename,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
+      modelShortcutsKey,
+      modelRoutes,
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
@@ -25047,6 +25068,9 @@ export function App({
           ) {
             return false;
           }
+          if (!selection?.cancelPending) {
+            recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+          }
           return isQueuedModelSwitch(result) ? 'queued' : true;
         })
         .catch((error: unknown) => {
@@ -25059,7 +25083,15 @@ export function App({
           }
         });
     },
-    [reportError, sessionActions, sessionOwnerGuard, selectWelcomeModel, t],
+    [
+      reportError,
+      sessionActions,
+      sessionOwnerGuard,
+      selectWelcomeModel,
+      modelShortcutsKey,
+      modelRoutes,
+      t,
+    ],
   );
 
   const subscriptionModelRefreshes = useRef(new Map<string, string>());
@@ -31078,6 +31110,8 @@ export function App({
                               : undefined,
                           modelPickerScope,
                           ...(!managedMode ? modelScopeProps : {}),
+                          modelShortcutsKey,
+                          modelRoutes,
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,
