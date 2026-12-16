@@ -28780,11 +28780,21 @@ export function App({
                           : undefined
                       }
                       {...artifactsHeaderEntry}
+                      renderMobileAccess={
+                        hasLeadingQrAction
+                          ? (className, menu) => (
+                              <LocalControlQrButton
+                                key={menu ? 'menu' : 'inline'}
+                                className={className}
+                                onOpenSettings={handleOpenLocalControlSettings}
+                                menu={menu}
+                              />
+                            )
+                          : undefined
+                      }
                       renderLeadingAction={
-                        (compactShell && headerPrSession) || hasLeadingQrAction
+                        compactShell && headerPrSession
                           ? (actionClassName) => (
-                              <>
-                                {compactShell && headerPrSession ? (
                                   <SessionPrHeaderStatus
                                     key={headerPrSession.sessionId}
                                     session={headerPrSession}
@@ -28798,16 +28808,6 @@ export function App({
                                     prDetails={prDetails}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
-                                ) : null}
-                                {hasLeadingQrAction ? (
-                                  <LocalControlQrButton
-                                    onOpenSettings={
-                                      handleOpenLocalControlSettings
-                                    }
-                                    className={actionClassName}
-                                  />
-                                ) : null}
-                              </>
                             )
                           : undefined
                       }
