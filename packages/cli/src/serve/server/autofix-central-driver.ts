@@ -1309,7 +1309,12 @@ export class AutofixCentralDriver {
       }
 
       await delivery.settled;
-      if (delivery.failed?.()) return;
+      if (delivery.failed?.()) {
+        if (delivery.cancelled?.() !== true) {
+          this.deliveredFingerprints.delete(dedupeKey);
+        }
+        return;
+      }
       for (const key of event.batchKeys ?? [event.fingerprint]) {
         rememberBounded(
           this.deliveredFingerprints,
