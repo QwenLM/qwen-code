@@ -25,6 +25,27 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 
+const projectHooksApproval = vi.hoisted(() => ({ active: false }));
+vi.mock('./components/ProjectHooksApprovalCard.js', async () => {
+  const React = await import('react');
+  return {
+    ProjectHooksApprovalCard: ({
+      onActiveChange,
+    }: {
+      onActiveChange?: (active: boolean) => void;
+    }) => {
+      const active = projectHooksApproval.active;
+      React.useEffect(() => {
+        onActiveChange?.(active);
+        return () => {
+          if (active) onActiveChange?.(false);
+        };
+      }, [active, onActiveChange]);
+      return null;
+    },
+  };
+});
+
 function getAutoRecap(container: HTMLElement) {
   return container.querySelector('[data-web-shell-automatic-recap]');
 }
@@ -349,6 +370,35 @@ describe('App automatic recap', () => {
       testState.blocks = previousBlocks;
     }
     rerender();
+    await flush();
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('disables regeneration when the project hooks approval overlay is active', async () => {
+    const { recap, container, rerender } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+      await recap.promise;
+    });
+    const regenerate = () =>
+      getAutoRecap(container)?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Regenerate recap"]',
+      );
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+    projectHooksApproval.active = true;
+    try {
+      rerender();
+      await flush();
+      await flush();
+      expect(getAutoRecap(container)).not.toBeNull();
+      expect(regenerate()?.getAttribute('aria-disabled')).toBe('true');
+      act(() => regenerate()?.click());
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+    } finally {
+      projectHooksApproval.active = false;
+    }
+    rerender();
+    await flush();
     await flush();
     expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
   });
