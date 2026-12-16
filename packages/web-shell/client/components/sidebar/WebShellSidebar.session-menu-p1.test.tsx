@@ -1178,4 +1178,90 @@ describe('WebShellSidebar session menu P1', () => {
       archivedHost.remove();
     }
   });
+
+  it('normalizes an empty cwd to primary through the real row details tooltip', async () => {
+    const capabilities = {
+      qwenCodeVersion: 'test',
+      workspaceCwd: '/primary',
+      features: FULL_FEATURES,
+    };
+    connection.capabilities = capabilities;
+    connection.workspaceCwd = '/primary';
+    connection.sessionContext = { kind: 'workspace', cwd: '/primary' };
+    workspace.capabilities = capabilities;
+    active.sessions = [
+      makeSession('child-empty-cwd', {
+        displayName: 'Child without cwd',
+        workspaceCwd: '',
+        parentSessionId: 'parent-not-cached',
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await act(async () => flushSidebar());
+    let details: Element | null = null;
+    const row = findRow('Child without cwd');
+    await act(async () => {
+      fireEvent.pointerOver(row, { pointerType: 'mouse' });
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
+      await flushSidebar();
+    });
+    details = portalRoot.querySelector(
+      '[data-web-shell-session-details-content]',
+    );
+    expect(details).not.toBeNull();
+    expect(details!.querySelector('[title="/primary"]')).not.toBeNull();
+    const parentButton = details!.querySelector(
+      'button[data-web-shell-session-details-parent]',
+    );
+    expect(parentButton).not.toBeNull();
+    expect(parentButton!.textContent).toContain('Parent session');
+  });
+
+  it('normalizes an empty cwd to primary through the real details navigation', async () => {
+    const capabilities = {
+      qwenCodeVersion: 'test',
+      workspaceCwd: '/primary',
+      features: FULL_FEATURES,
+    };
+    connection.capabilities = capabilities;
+    connection.workspaceCwd = '/primary';
+    connection.sessionContext = { kind: 'workspace', cwd: '/primary' };
+    workspace.capabilities = capabilities;
+    connection.sessionId = 'child-empty-cwd';
+    loadSession.mockClear();
+    active.sessions = [
+      makeSession('child-empty-cwd', {
+        displayName: 'Child without cwd',
+        workspaceCwd: '',
+        parentSessionId: 'parent-not-cached',
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await act(async () => flushSidebar());
+    const menu = await openDesktopMenu('Child without cwd');
+    const detailsItem = Array.from(
+      menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent?.trim() === 'Session details')!;
+    expect(detailsItem).toBeDefined();
+    await act(async () => {
+      click(detailsItem);
+      await flushSidebar();
+    });
+    const parentButton = portalRoot.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-session-details-parent]',
+    );
+    expect(parentButton).not.toBeNull();
+    expect(parentButton!.textContent).toContain('Parent session');
+    loadSession.mockClear();
+    await act(async () => {
+      click(parentButton!);
+      await flushSidebar();
+    });
+    expect(loadSession).toHaveBeenCalledTimes(1);
+    expect(loadSession).toHaveBeenCalledWith('parent-not-cached', '/primary');
+  });
 });

@@ -51,6 +51,20 @@ test('resolveSuitePath maps Vitest suite names to repo-relative POSIX paths', ()
     ),
     'packages/cli/src/serve/server.test.ts',
   );
+  assert.equal(
+    resolveSuitePath(
+      'src/config.test.ts',
+      'integrations/external-context/junit.xml',
+    ),
+    'integrations/external-context/src/config.test.ts',
+  );
+  assert.equal(
+    resolveSuitePath(
+      'integrations/external-context/src/config.test.ts',
+      'integrations/external-context/junit.xml',
+    ),
+    'integrations/external-context/src/config.test.ts',
+  );
   // Package-local Vitest roots emit suite names relative to the package
   // directory; a package-local `scripts/` suite must stay under that package,
   // not resolve to a nonexistent repo-root scripts/ path.
@@ -264,6 +278,7 @@ test('discoverJunitFiles finds expected workspace junit.xml paths without traver
     mkdirSync(join(dir, 'packages/core'), { recursive: true });
     mkdirSync(join(dir, 'packages/channels/base'), { recursive: true });
     mkdirSync(join(dir, 'packages/cua-driver/typescript'), { recursive: true });
+    mkdirSync(join(dir, 'integrations/external-context'), { recursive: true });
     mkdirSync(join(dir, 'packages/core/node_modules/nested'), {
       recursive: true,
     });
@@ -277,11 +292,16 @@ test('discoverJunitFiles finds expected workspace junit.xml paths without traver
       '<testsuites/>',
     );
     writeFileSync(
+      join(dir, 'integrations/external-context/junit.xml'),
+      '<testsuites/>',
+    );
+    writeFileSync(
       join(dir, 'packages/core/node_modules/nested/junit.xml'),
       '<testsuites/>',
     );
 
     assert.deepEqual(discoverJunitFiles(dir), [
+      'integrations/external-context/junit.xml',
       'packages/channels/base/junit.xml',
       'packages/core/junit.xml',
       'packages/cua-driver/typescript/junit.xml',

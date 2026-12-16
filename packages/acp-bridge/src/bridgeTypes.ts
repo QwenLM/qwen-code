@@ -677,6 +677,8 @@ export const SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY =
   'qwen.session.startupSubscriptionModel';
 export const SESSION_MODEL_PERSIST_DEFAULT_META_KEY =
   'qwen.session.modelPersistDefault';
+export const SESSION_MODEL_SWITCH_ROUTE_META_KEY = 'qwenModelSwitchRoute';
+export const MODEL_SWITCH_GUARD_META_KEY = 'qwenModelSwitchGuard';
 
 export const CHANNEL_STARTUP_PROFILE_META_KEY =
   'qwen.daemon.channelStartupProfile';
@@ -1384,6 +1386,8 @@ export interface BridgeSessionSummary {
    */
   pendingInteractions?: BridgePendingInteraction[];
   isArchived?: boolean;
+  /** ISO 8601 timestamp when the session was archived; absent for active or pre-upgrade legacy archives. */
+  archivedAt?: string;
   isPinned?: boolean;
   pinnedAt?: string;
   groupId?: string | null;
