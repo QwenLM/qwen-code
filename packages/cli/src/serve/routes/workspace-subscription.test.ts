@@ -15,7 +15,10 @@ import {
   createWorkspaceGenerationGuard,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { SettingScope, loadSettings } from '../../config/settings.js';
+import {
+  SettingScope,
+  loadSettings,
+} from '@qwen-code/settings/config/settings.js';
 
 const mocks = vi.hoisted(() => ({
   userInfo: vi.fn(),
@@ -28,8 +31,9 @@ vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
     getModels = mocks.models;
   },
 }));
-vi.mock('../../config/settings.js', async (original) => {
-  const actual = await original<typeof import('../../config/settings.js')>();
+vi.mock('@qwen-code/settings/config/settings.js', async (original) => {
+  const actual =
+    await original<typeof import('@qwen-code/settings/config/settings.js')>();
   return {
     ...actual,
     loadSettings: (...args: unknown[]) => {
