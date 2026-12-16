@@ -270,9 +270,7 @@ describe('Strict HEAD verification', () => {
   );
 
   it('audits a repaired CI rerun and manual re-audit strictly', async () => {
-    const { pipeline, requests, state, run } = rig(async () =>
-      result(first, passed),
-    );
+    const { pipeline, run } = rig(async () => result(first, passed));
     pipeline.recordRepairDispatched({
       prKey,
       identity: pr,
@@ -282,8 +280,10 @@ describe('Strict HEAD verification', () => {
     expect(done.status).toBe('started');
     expect(done.state.auditedHeadSha).toBe(first);
 
-    requests.length = 0;
-    pipeline.triggerManualAudit({
+    const manual = rig(async ({ headSha }) =>
+      result(headSha, { ...passed, headSha }),
+    );
+    manual.pipeline.triggerManualAudit({
       prKey,
       identity: pr,
       headSha: first,
@@ -291,9 +291,9 @@ describe('Strict HEAD verification', () => {
       recipient,
       force: true,
     });
-    await pipeline.waitForIdle();
-    expect(requests.map((r) => r.stage)).toEqual(stages);
-    expect(state()).toMatchObject({
+    await manual.pipeline.waitForIdle();
+    expect(manual.requests.map((r) => r.stage)).toEqual(stages);
+    expect(manual.state()).toMatchObject({
       strict: true,
       phase: 'clean',
       realEnv: { status: 'passed' },
