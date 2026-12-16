@@ -1653,7 +1653,8 @@ export class ExtensionManager {
     const identifier = extensionIdentifier.toLowerCase();
     const matches = Object.entries(snapshot.extensions).filter(
       ([, policy]) =>
-        !policy.declarationOnly && policy.name.toLowerCase() === identifier,
+        (!policy.declarationOnly || policy.artifactGeneration !== undefined) &&
+        policy.name.toLowerCase() === identifier,
     );
     if (matches.length === 0) return undefined;
     const selectedId = this.extensionStore.getWorkspaceExtensionId(
@@ -4462,12 +4463,16 @@ export class ExtensionManager {
         if (result) return result;
       }
       if (!extension && stalePolicy) {
+        const destinationDirectory =
+          this.extensionStore.resolveArtifactDirectory(stalePolicy.policy);
+        const installMetadata = this.loadInstallMetadata(destinationDirectory);
         return await this.uninstallExtensionPolicy(
           { id: stalePolicy.id, name: stalePolicy.policy.name },
-          this.extensionStore.resolveArtifactDirectory(stalePolicy.policy),
+          destinationDirectory,
           false,
           currentDir,
           onCommitted,
+          installMetadata?.credentialPersistence === 'stored',
         );
       }
       const policy = extension
@@ -4550,7 +4555,12 @@ export class ExtensionManager {
     try {
       const snapshot = await this.extensionStore.readSnapshot();
       const policy = snapshot.extensions[extensionId];
-      if (!policy || policy.declarationOnly) return snapshot;
+      if (
+        !policy ||
+        (policy.declarationOnly && policy.artifactGeneration === undefined)
+      ) {
+        return snapshot;
+      }
       const currentDir = cwd ?? this.workspaceDir;
       const declaredName =
         !isUpdate && this.isWorkspaceTrusted
@@ -4615,7 +4625,9 @@ export class ExtensionManager {
       }
     }
     const pruned =
-      policy?.versionSlot && !isUpdate
+      policy?.versionSlot &&
+      !isUpdate &&
+      !(policy.declarationOnly && policy.artifactGeneration !== undefined)
         ? await this.pruneUnusedVersions({
             uninstall: { identity, workspacePath: workspaceDir },
           })

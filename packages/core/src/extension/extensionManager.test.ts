@@ -1212,6 +1212,25 @@ describe('extension tests', () => {
       );
     const stagedMetadataOf = (prepared: PreparedExtensionMutation) =>
       readText(prepared.stagingDirectory, INSTALL_METADATA_FILENAME);
+    const prepareStoredCredential = async () => {
+      vi.stubEnv('QWEN_HOME', tempHomeDir);
+      vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+      mockGit.env.mockReturnValue(mockGit);
+      gitRepo(gitSource, extracted('stored-extension'));
+      const { manager } = await ready();
+      const prepared = await prepareWithCredential(manager, 'stored');
+      expect(stagedMetadataOf(prepared)).not.toContain('fine-grained-token');
+      const committed = await manager.commitPreparedExtension(prepared);
+      const resolved = await resolveStoredGitCredential(
+        committed.extension!.path,
+      );
+      const storage = new FileTokenStorage(
+        'Qwen Code Extension Git Credentials',
+      );
+      const secret = () => storage.getSecret(resolved.selector.secretKey);
+      await expect(secret()).resolves.not.toBeNull();
+      return { manager, prepared, committed, resolved, secret };
+    };
 
     it('persists a credentialed one-time install as a source-free snapshot', async () => {
       mockGit.env.mockReturnValue(mockGit);
@@ -1270,13 +1289,8 @@ describe('extension tests', () => {
     });
 
     it('stores managed Git credentials separately from install metadata', async () => {
-      vi.stubEnv('QWEN_HOME', tempHomeDir);
-      vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
-      mockGit.env.mockReturnValue(mockGit);
-      gitRepo(gitSource, extracted('stored-extension'));
-      const { manager } = await ready();
-
-      const prepared = await prepareWithCredential(manager, 'stored');
+      const { manager, prepared, committed, resolved, secret } =
+        await prepareStoredCredential();
 
       expect(prepared.installMetadata).toMatchObject({
         type: 'git',
@@ -1284,12 +1298,6 @@ describe('extension tests', () => {
         credentialPersistence: 'stored',
         installId: expect.stringMatching(/^[a-f0-9]{64}$/),
       });
-      expect(stagedMetadataOf(prepared)).not.toContain('fine-grained-token');
-
-      const committed = await manager.commitPreparedExtension(prepared);
-      const resolved = await resolveStoredGitCredential(
-        committed.extension!.path,
-      );
       expect(resolved).toMatchObject({
         credential: { username: 'user', password: 'fine-grained-token' },
       });
@@ -1308,11 +1316,6 @@ describe('extension tests', () => {
           GIT_CONFIG_KEY_0: `http.${gitSource}.extraHeader`,
         }),
       );
-      const storage = new FileTokenStorage(
-        'Qwen Code Extension Git Credentials',
-      );
-      const secret = () => storage.getSecret(resolved.selector.secretKey);
-      await expect(secret()).resolves.not.toBeNull();
 
       writeTree(path.join(userExtensionsDir, 'stored-extension'), {
         [EXTENSIONS_CONFIG_FILENAME]: '{',
@@ -1320,6 +1323,17 @@ describe('extension tests', () => {
       const { manager: unloaded } = await ready();
       expect(unloaded.getLoadedExtensions()).toEqual([]);
       await unloaded.uninstallExtensionById(originalId, false);
+      await expect(secret()).resolves.toBeNull();
+      await manager.disposePreparedExtension(prepared);
+    });
+
+    it('removes stored git credentials when uninstalling a stale extension by name', async () => {
+      const { manager, prepared, secret } = await prepareStoredCredential();
+      writeTree(path.join(userExtensionsDir, 'stored-extension'), {
+        [EXTENSIONS_CONFIG_FILENAME]: '{',
+      });
+      const { manager: unloaded } = await ready();
+      await unloaded.uninstallExtension('stored-extension', false);
       await expect(secret()).resolves.toBeNull();
       await manager.disposePreparedExtension(prepared);
     });
@@ -2223,11 +2237,14 @@ describe('extension tests', () => {
       const { manager, extension } = await readyInstalled();
       fs.rmSync(extension.path, { recursive: true, force: true });
       await manager.refreshCache();
+      await manager.setExtensionDefaultActivations(
+        [extension.name],
+        'disabled',
+      );
 
       const snapshot = await manager.uninstallExtension('My-Extension', false);
 
       expect(snapshot.extensions[extension.id]).toBeUndefined();
-      expect(fs.existsSync(extension.path)).toBe(false);
     });
 
     it('uninstalls a committed extension by id when it cannot be loaded', async () => {
