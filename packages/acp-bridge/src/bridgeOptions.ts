@@ -784,6 +784,14 @@ export interface BridgeOptions {
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
+  onUpdateAutofixWatch?: (request: {
+    callerSessionId: string;
+    action: 'register' | 'disable';
+    prUrl: string;
+    task: string;
+    autonomous: boolean;
+    assertCallerPromptActive: () => void;
+  }) => Promise<void>;
   /** Handles one child-initiated Channel delivery attempt. The bridge
    * authenticates the session and publishes the sanitized result event. */
   onChannelDelivery?: ChannelDeliveryHandler;

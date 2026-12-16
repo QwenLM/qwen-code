@@ -4225,6 +4225,30 @@ export class Session implements SessionContext {
     if (process.env[QWEN_CODE_SERVE_ENV] !== '1') {
       return;
     }
+    this.config.updateAutofixWatch = async ({
+      action,
+      prUrl,
+      task,
+      autonomous,
+    }) => {
+      const promptId =
+        getInvocationContext()?.promptId ?? promptIdContext.getStore();
+      if (!promptId) throw new Error('No active prompt for Watch and Fix');
+      const result = await this.client.extMethod(
+        SERVE_CONTROL_EXT_METHODS.updateAutofixWatch,
+        {
+          callerSessionId: this.sessionId,
+          promptId,
+          action,
+          prUrl,
+          task,
+          autonomous,
+        },
+      );
+      if (result['ok'] !== true || result['task'] !== task) {
+        throw new Error('Invalid Watch and Fix acknowledgment');
+      }
+    };
     this.config.setCurrentSessionScheduledTaskCreator(async (req) => {
       let resp: Record<string, unknown>;
       try {
@@ -5430,6 +5454,7 @@ export class Session implements SessionContext {
     this.unsubscribeChatRecordingFailure = undefined;
     this.config.setSubSessionSpawner(undefined);
     this.config.setSubSessionQuerier(undefined);
+    this.config.updateAutofixWatch = undefined;
     this.config.setCurrentSessionScheduledTaskCreator(undefined);
     this.config
       .getWorkflowRunRegistry?.()

@@ -159,6 +159,51 @@ describe('composite round helpers and one-shot initial schedule', () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it('awaits native registration on start and resume, surfaces failure and disables only after cleanup', async () => {
+    vi.stubEnv('FAKE_HOST', 'github.com');
+    const updateAutofixWatch = vi.fn(async () => {});
+    const config = makeConfig({ updateAutofixWatch });
+    await prepare(config);
+    const task = 'feedc0ffee12';
+    const prUrl = 'https://github.com/o/r/pull/12';
+    const schedule = await invocation(
+      { command: 'schedule', pr: 12, every: 2 },
+      config,
+    ).execute(signal());
+    expect(JSON.parse(String(schedule.llmContent)).nativeRegistration).toEqual({
+      prUrl,
+      task,
+      sessionId: config.getSessionId(),
+    });
+    expect(updateAutofixWatch).toHaveBeenCalledWith({
+      action: 'register',
+      prUrl,
+      task,
+      autonomous: false,
+    });
+    updateAutofixWatch.mockRejectedValueOnce(new Error('owner conflict'));
+    const again = await invocation(
+      { command: 'schedule', pr: 12, again: true },
+      config,
+    ).execute(signal());
+    expect(again.error?.message).toContain('owner conflict');
+    expect(again.llmContent).not.toContain('nativeRegistration');
+    writeWatchState({ watch: { task }, sessionId: config.getSessionId() });
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse');
+    const cleanup = () =>
+      invocation({ command: 'cleanup', pr: 12 }, config).execute(signal());
+    expect((await cleanup()).error).toBeDefined();
+    expect(updateAutofixWatch).toHaveBeenCalledTimes(2);
+    vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+    expect((await cleanup()).error).toBeUndefined();
+    expect(updateAutofixWatch).toHaveBeenLastCalledWith({
+      action: 'disable',
+      prUrl,
+      task,
+      autonomous: false,
+    });
+  });
+
   it('validates round-begin and round-finish parameters and formats CLI arguments', () => {
     const plan = '/x/.qwen/tmp/autofix-pr-12-plan.json';
     expect(

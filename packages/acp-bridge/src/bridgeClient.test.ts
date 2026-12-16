@@ -107,6 +107,7 @@ function makeClient(
   currentSessionTask?: {
     resolveEntry: (sessionId?: string) => unknown;
     ownsSession?: (sessionId: string) => boolean;
+    updateWatch?: import('./bridgeOptions.js').BridgeOptions['onUpdateAutofixWatch'];
     handler: NonNullable<
       import('./bridgeOptions.js').BridgeOptions['onCreateCurrentSessionScheduledTask']
     >;
@@ -150,6 +151,15 @@ function makeClient(
     undefined,
     undefined,
     currentSessionTask?.handler,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    currentSessionTask?.updateWatch,
   );
 }
 
@@ -2230,14 +2240,59 @@ describe('BridgeClient — current-session scheduled-task dispatch', () => {
         cron: request.cron,
       }),
     );
+    const updateWatch = vi
+      .fn<
+        NonNullable<
+          import('./bridgeOptions.js').BridgeOptions['onUpdateAutofixWatch']
+        >
+      >()
+      .mockResolvedValue(undefined);
     const client = makeClient(undefined, undefined, {
       resolveEntry: (sessionId) =>
         sessionId === entry.sessionId ? entry : undefined,
       ownsSession,
       handler,
+      updateWatch,
     });
-    return { client, entry, handler };
+    return { client, entry, handler, updateWatch };
   }
+
+  it('binds native watch updates to the active caller without forwarding cron payloads', async () => {
+    const { client, entry, handler, updateWatch } = makeCurrentSessionClient();
+    const method = SERVE_CONTROL_EXT_METHODS.updateAutofixWatch;
+    const watch = {
+      action: 'register',
+      prUrl: 'https://github.com/o/r/pull/1',
+      task: 'feedc0ffee12',
+      autonomous: false,
+    };
+    const params = { ...request, ...watch };
+    await expect(
+      makeCurrentSessionClient({}, () => false).client.extMethod(
+        method,
+        params,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      client.extMethod(method, { ...params, promptId: 'stale' }),
+    ).rejects.toThrow();
+    await expect(
+      client.extMethod(method, { ...params, task: 'bad' }),
+    ).rejects.toThrow();
+    expect(updateWatch).not.toHaveBeenCalled();
+    await expect(client.extMethod(method, params)).resolves.toEqual({
+      ok: true,
+      task: watch.task,
+    });
+    expect(handler).not.toHaveBeenCalled();
+    expect(updateWatch).toHaveBeenCalledWith({
+      ...watch,
+      callerSessionId: entry.sessionId,
+      assertCallerPromptActive: expect.any(Function),
+    });
+    entry.promptActive = false;
+    expect(updateWatch.mock.calls[0]![0].assertCallerPromptActive).toThrow();
+  });
 
   it('forwards only the bridge-owned active prompt', async () => {
     const { client, handler } = makeCurrentSessionClient();

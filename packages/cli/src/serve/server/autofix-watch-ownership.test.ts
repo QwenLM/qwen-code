@@ -5,6 +5,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createAutofixWatchReconciler } from './autofix-watch-reconciler.js';
+import { listAutofixPrWatches } from '../routes/autofix-pr-watches.js';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -205,6 +208,135 @@ it.each([true, false])(
     expect(admit).toHaveBeenCalledTimes(1);
   },
 );
+
+it('reconstructs native ownership after restart without cron, respects the lease and stops', async () => {
+  const { input, gate, tick } = await fixture(false);
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  const registry = input.workspaceRegistry;
+  Object.assign(registry, {
+    list: () => [input.runtime],
+    getByWorkspaceId: () => input.runtime,
+    getEntryByWorkspaceId: registry.getEntryByWorkspaceCwd,
+  });
+  await registerAutofixWatch(input);
+  await tick();
+  const service = createAutofixWatchReconciler(registry, gate);
+  await service.reconcile();
+  const listing = await listAutofixPrWatches(dir);
+  const watch = listing.watches[0]!;
+  const evidence = () => service.evidence(watch, listing.root!);
+  expect(evidence()).toEqual({
+    status: 'present',
+    nativeWorkspaceId: 'ws',
+    lastCheck: expect.any(String),
+  });
+  expect(service.evidence({ ...watch, session: 'other' }, listing.root!)).toBe(
+    'unknown',
+  );
+  const lease = gate.enqueue(
+    {
+      prKey: 'github.com/example/fixture#42',
+      sessionId,
+      workspaceCwd: dir,
+      reason: 'start',
+    },
+    async () => {},
+  );
+  expect(evidence()).toBe('fixing');
+  await lease.done;
+  await disableAutofixWatch(input);
+  await service.reconcile();
+  expect(evidence()).toBe('completed');
+  await service.stop();
+});
+
+it('retains a first observed head change across the start lease and terminates on merge without waking', async () => {
+  const { input, tick, gate, driver, admit, idle } = await fixture();
+  await registerAutofixWatch(input);
+  let finish!: () => void;
+  const busy = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const start = gate.enqueue(
+    {
+      prKey: 'github.com/example/fixture#42',
+      sessionId,
+      workspaceCwd: dir,
+      reason: 'start',
+    },
+    () => busy,
+  );
+  await tick('b');
+  expect(admit).not.toHaveBeenCalled();
+  finish();
+  await start.done;
+  await tick('b');
+  await idle();
+  expect(admit).toHaveBeenCalledTimes(1);
+  await observeAutofixWatch(
+    driver,
+    input.runtime,
+    prUrl,
+    { state: 'merged', headSha: 'b'.repeat(40), checks: 'passing' },
+    Date.now() + 200000,
+  );
+  expect((await readAutofixWatch(pr))?.disabled).toBe(true);
+  expect(admit).toHaveBeenCalledTimes(1);
+});
+
+it('retries a failed native turn and does not acknowledge signals arriving during its successor', async () => {
+  const { input, tick, admit, idle } = await fixture();
+  await registerAutofixWatch(input);
+  let finish!: () => void;
+  const settled = new Promise<void>((done) => {
+    finish = done;
+  });
+  admit
+    .mockResolvedValueOnce({ failed: () => true })
+    .mockResolvedValueOnce({ settled });
+  await tick('b');
+  await idle();
+  await tick('b');
+  await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
+  expect(admit.mock.calls[1][3]).toBe(admit.mock.calls[0][3]);
+  await tick('c', 'c1');
+  finish();
+  await idle();
+  await tick('c', 'c1');
+  await idle();
+  expect(admit).toHaveBeenCalledTimes(3);
+  expect(admit.mock.calls[2][3]).not.toBe(admit.mock.calls[1][3]);
+});
+
+it('does not consume a pending edge when the owner is busy at admission', async () => {
+  const { input, tick, admit, idle } = await fixture();
+  await registerAutofixWatch(input);
+  await tick();
+  admit.mockRejectedValueOnce(new Error('busy'));
+  await tick('b');
+  await idle();
+  await tick('b');
+  await idle();
+  expect(admit).toHaveBeenCalledTimes(2);
+  await tick('b');
+  await idle();
+  expect(admit).toHaveBeenCalledTimes(2);
+});
+
+it('rechecks the prompt inside the serialization boundary before changing ownership', async () => {
+  const { input } = await fixture();
+  const cancelled = {
+    ...input,
+    assertCallerPromptActive: () => {
+      throw new Error('cancelled');
+    },
+  };
+  await expect(registerAutofixWatch(cancelled)).rejects.toThrow('cancelled');
+  expect(await readAutofixWatch(pr)).toBeUndefined();
+  await registerAutofixWatch(input);
+  await expect(disableAutofixWatch(cancelled)).rejects.toThrow('cancelled');
+  expect((await readAutofixWatch(pr))?.disabled).toBe(false);
+});
 
 it('accepts human-launched workspace children but not scheduled tasks', async () => {
   const { input } = await fixture();

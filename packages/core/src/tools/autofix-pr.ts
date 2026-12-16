@@ -54,6 +54,7 @@ import {
   grantInitialSchedule,
   grantUnattendedFixes,
   hasInitialSchedule,
+  readOwnedWatchState,
   recordConfirmedWatch,
   recordWatchTask,
   revokeUnattendedFixes,
@@ -1362,6 +1363,16 @@ class AutofixPrInvocation extends BaseToolInvocation<
         error: { message: misplaced, type: ToolErrorType.INVALID_TOOL_PARAMS },
       };
     }
+    const updateWatch = this.config.updateAutofixWatch;
+    // Cleanup removes the generation from disk even when it keeps the worktree.
+    const stopping =
+      updateWatch && this.params.command === 'cleanup'
+        ? readOwnedWatchState(
+            this.config.getTargetDir(),
+            this.params.pr!,
+            sessionId,
+          )
+        : undefined;
     const run = await runAutofixPrHelper(
       this.config,
       autofixPrArgs(this.params),
@@ -1407,7 +1418,66 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     }
     if (this.params.command === 'prepare') this.recordPrepared(sessionId, out);
-    if (this.params.command === 'schedule') this.recordTask(sessionId, out);
+    if (this.params.command === 'cleanup')
+      forgetConfirmedWatch(sessionId, this.params.pr!);
+    try {
+      if (this.params.command === 'schedule') {
+        if (updateWatch) {
+          const pr = this.params.pr!;
+          const prepared = preparedWatch(this.config, pr);
+          const printed = lastJsonLine(out) as
+            | Record<string, unknown>
+            | undefined;
+          const task = printed?.['task'];
+          if (
+            !prepared?.host ||
+            !prepared.authorCanPush ||
+            typeof task !== 'string' ||
+            !/^[a-f0-9]{12}$/.test(task)
+          ) {
+            throw new Error(
+              'Prepare this watch in the owning session before scheduling',
+            );
+          }
+          const prUrl = `https://${prepared.host}/${prepared.repo}/pull/${pr}`;
+          await updateWatch({
+            action: 'register',
+            prUrl,
+            task,
+            autonomous: prepared.autonomous === true,
+          });
+          this.recordTask(sessionId, out);
+          const receipt = JSON.stringify({
+            ...printed,
+            nativeRegistration: { prUrl, sessionId, task },
+          });
+          return { llmContent: receipt, returnDisplay: receipt };
+        }
+        this.recordTask(sessionId, out);
+      }
+      if (
+        updateWatch &&
+        stopping &&
+        typeof stopping.watch.task === 'string' &&
+        typeof stopping.host === 'string' &&
+        typeof stopping.owner === 'string' &&
+        typeof stopping.repo === 'string'
+      ) {
+        await updateWatch({
+          action: 'disable',
+          prUrl: `https://${stopping.host}/${stopping.owner}/${stopping.repo}/pull/${this.params.pr}`,
+          task: stopping.watch.task,
+          autonomous: false,
+        });
+      }
+    } catch (error) {
+      const message = `autofix-pr ${this.params.command} completed locally but the daemon did not confirm the watch update: ${getErrorMessage(error)}. Do not create a cron task or start a round.`;
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        error: { message, type: ToolErrorType.EXECUTION_FAILED },
+      };
+    }
     if (this.params.command === 'status' && !run.truncated) {
       const annotated = this.annotateStatus(out);
       return { llmContent: annotated, returnDisplay: annotated };
@@ -1415,9 +1485,6 @@ class AutofixPrInvocation extends BaseToolInvocation<
     if (this.params.command === 'round-begin' && !run.truncated) {
       const annotated = this.annotateRoundBegin(out);
       return { llmContent: annotated, returnDisplay: annotated };
-    }
-    if (this.params.command === 'cleanup') {
-      forgetConfirmedWatch(sessionId, this.params.pr!);
     }
     return { llmContent: out, returnDisplay: out };
   }

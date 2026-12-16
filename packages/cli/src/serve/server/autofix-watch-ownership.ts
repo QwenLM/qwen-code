@@ -149,6 +149,27 @@ async function binding(
   );
 }
 
+export async function confirmsAutofixOwner(
+  registry: WorkspaceRegistry,
+  runtime: WorkspaceRuntime,
+  state: PrWatchState,
+) {
+  const owner = state.autofix;
+  if (!owner || owner.disabled) return false;
+  const bound = await binding(runtime, owner.sessionId, state.pr);
+  if (
+    bound?.createdAt !== owner.boundAt ||
+    (bound.state && bound.state !== 'open')
+  )
+    return false;
+  assertRuntime(registry, runtime, owner.workspaceId);
+  const live = registry.resolveLiveSessionOwner(owner.sessionId);
+  return (
+    live.kind === 'not_found' ||
+    (live.kind === 'found' && live.runtime === runtime)
+  );
+}
+
 function watchPrompt(
   root: string,
   pr: PrWatchIdentity,
@@ -181,6 +202,7 @@ function watchPrompt(
     digest: createHash('sha256')
       .update(JSON.stringify([realpathSync(root), state.worktreePath, prompt]))
       .digest('hex'),
+    headSha: state.lastKnownHeadSha,
     pushed: state.pushedShas,
     posted: state.postedCommentIds,
   };
@@ -202,6 +224,7 @@ async function checkCron(runtime: WorkspaceRuntime, pr: PrWatchIdentity) {
 }
 
 interface Registration {
+  assertCallerPromptActive?: () => void;
   workspaceRegistry: WorkspaceRegistry;
   runtime: WorkspaceRuntime;
   sessionId: string;
@@ -232,7 +255,14 @@ export async function registerAutofixWatch(input: Registration) {
     requireMatch(bound && (!bound.state || bound.state === 'open'));
     await checkCron(runtime, pr);
     const root = liveOwner(workspaceRegistry, runtime, sessionId);
-    const { digest } = watchPrompt(root, pr, sessionId, task, autonomous);
+    const { digest, headSha } = watchPrompt(
+      root,
+      pr,
+      sessionId,
+      task,
+      autonomous,
+    );
+    input.assertCallerPromptActive?.();
     if (previous) {
       requireMatch(
         previous.workspaceId === runtime.workspaceId &&
@@ -250,6 +280,7 @@ export async function registerAutofixWatch(input: Registration) {
     }
     await writePrWatchState(intentDir(), pr, {
       pr,
+      headSha,
       lastBoundAt: new Date().toISOString(),
       autofix: {
         workspaceId: runtime.workspaceId,
@@ -277,6 +308,7 @@ export async function disableAutofixWatch(input: Registration) {
         state.autofix.sessionId === sessionId &&
         state.autofix.task === task,
     );
+    input.assertCallerPromptActive?.();
     state.autofix.disabled = true;
     await writePrWatchState(intentDir(), pr, state);
   });
@@ -292,7 +324,7 @@ interface Driver {
     prompt: string,
     key: string,
     guard: () => Promise<void>,
-  ) => Promise<{ settled?: Promise<void> }>;
+  ) => Promise<{ settled?: Promise<void>; failed?: () => boolean }>;
 }
 
 export async function observeAutofixWatch(
@@ -332,6 +364,13 @@ export async function observeAutofixWatch(
       new Date(startedAt).toISOString(),
     );
     state.autofix = owner;
+    if (state.state !== 'open') {
+      owner.disabled = true;
+      delete state.pending;
+      delete state.commentsChangedAt;
+      await writePrWatchState(intentDir(), pr, state);
+      return;
+    }
     state.commentsChangedAt = previous.commentsChangedAt;
     if (
       previous.headSha &&
@@ -368,9 +407,8 @@ export async function observeAutofixWatch(
             ? await driver.wake?.(runtime, sessionId)
             : undefined;
         if (live.kind === 'not_found' && wake?.kind !== 'restored') return;
-        let settled: Promise<void> | undefined;
         try {
-          await locked(pr, async () => {
+          const batch = await locked(pr, async () => {
             const current = await readIntent(pr);
             if (
               !current ||
@@ -408,18 +446,17 @@ export async function observeAutofixWatch(
                   !entry.headSha ||
                   !pushed.includes(entry.headSha),
               );
-            const key = `autofix:${task}:${current.observedAt}`;
-            delete current.pending;
-            delete current.commentsChangedAt;
-            if (current.state !== 'open') current.autofix.disabled = true;
-            await writePrWatchState(intentDir(), pr, current);
-            if (actionable)
-              settled = (
-                await driver.admit(
+            const keys = new Set(current.pending?.map((p) => p.key));
+            const comments = current.commentsChangedAt;
+            const digest = createHash('sha256')
+              .update(JSON.stringify([[...keys], comments]))
+              .digest('hex');
+            const receipt = actionable
+              ? await driver.admit(
                   runtime,
                   sessionId,
                   prompt,
-                  key,
+                  `autofix:${task}:${digest}`,
                   async () => {
                     requireMatch(
                       (await binding(runtime, sessionId, pr))?.createdAt ===
@@ -428,12 +465,32 @@ export async function observeAutofixWatch(
                     validate();
                   },
                 )
-              ).settled;
+              : undefined;
+            return { keys, comments, receipt };
+          });
+          if (!batch) return;
+          // Release the file lock during the turn so new observations can accumulate.
+          await batch.receipt?.settled;
+          if (batch.receipt?.failed?.()) return;
+          await locked(pr, async () => {
+            const latest = await readIntent(pr);
+            if (
+              !latest ||
+              latest.autofix.disabled ||
+              latest.autofix.task !== task
+            )
+              return;
+            latest.pending = latest.pending?.filter(
+              (p) => !batch.keys.has(p.key),
+            );
+            if (!latest.pending?.length) delete latest.pending;
+            if (latest.commentsChangedAt === batch.comments)
+              delete latest.commentsChangedAt;
+            await writePrWatchState(intentDir(), pr, latest);
           });
         } finally {
           if (wake?.kind === 'restored') await wake.release();
         }
-        await settled;
       },
     );
   });

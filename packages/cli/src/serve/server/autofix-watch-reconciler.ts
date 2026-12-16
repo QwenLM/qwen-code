@@ -10,8 +10,7 @@ import { runWithConcurrency } from '../concurrency.js';
 import {
   scanReconciliationWatches,
   type AutofixPrWatchesView,
-  type AutofixPrWatchView,
-  type WatchEvidence,
+  type ReadWatchEvidence,
 } from '../routes/autofix-pr-watches.js';
 import { prTaskIdentity } from '../routes/pr-link-lifecycle.js';
 import type {
@@ -19,6 +18,10 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { canonicalPrKey } from './autofix-central-driver.js';
+import {
+  confirmsAutofixOwner,
+  listAutofixWatchIntents,
+} from './autofix-watch-ownership.js';
 import type { AutofixPrFleetController } from './autofix-concurrency-gate.js';
 
 export interface WatchObservation {
@@ -28,6 +31,7 @@ export interface WatchObservation {
   workspaceId: string;
   sessionId: string;
   task: string;
+  nativeLastCheck?: string | null;
   authorized: boolean;
   ownerConfirmed: boolean;
   intent: 'active' | 'paused' | 'stopped' | 'unknown';
@@ -108,10 +112,43 @@ async function legacySnapshot(
   return rows;
 }
 
+async function watchSnapshot(registry: WorkspaceRegistry, signal: AbortSignal) {
+  const rows = await legacySnapshot(registry, signal);
+  // Native registrations are the shared observer's durable input, not cron jobs.
+  for (const state of await listAutofixWatchIntents(signal)) {
+    signal.throwIfAborted();
+    const owner = state.autofix!;
+    const runtime = registry.getByWorkspaceId(owner.workspaceId);
+    if (!runtime || !trusted(registry, runtime)) continue;
+    const confirmed = await confirmsAutofixOwner(
+      registry,
+      runtime,
+      state,
+    ).catch(() => false);
+    rows.push({
+      host: state.pr.host,
+      repo: state.pr.repo,
+      pr: state.pr.number,
+      workspaceId: owner.workspaceId,
+      sessionId: owner.sessionId,
+      task: owner.task,
+      authorized: !owner.disabled,
+      ownerConfirmed: confirmed,
+      intent: owner.disabled ? 'stopped' : confirmed ? 'active' : 'unknown',
+      prState: state.state ?? 'unknown',
+      job: confirmed ? 'present' : 'unknown',
+      round: 'unknown',
+      nativeLastCheck: state.observedAt ?? null,
+    });
+  }
+  return rows;
+}
+
 export function createAutofixWatchReconciler(
   registry: WorkspaceRegistry,
   fleet: Pick<AutofixPrFleetController, 'getSnapshot'>,
   recovery?: AutofixWatchRecovery,
+  nativeIntervalMs?: () => number | undefined,
 ) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -127,9 +164,8 @@ export function createAutofixWatchReconciler(
   };
   let observations = new Map<string, Observation>();
 
-  const evidence = (watch: AutofixPrWatchView, root: string): WatchEvidence => {
+  const evidence: ReadWatchEvidence = (watch, root) => {
     const snapshot = fleet.getSnapshot();
-    if (snapshot.paused) return 'paused';
     const item = observations.get(key(watch));
     if (
       !item ||
@@ -147,7 +183,7 @@ export function createAutofixWatchReconciler(
       row.prState === 'closed'
     )
       return 'completed';
-    if (row.intent === 'paused') return 'paused';
+    if (snapshot.paused || row.intent === 'paused') return 'paused';
     if (row.intent !== 'active') return 'unknown';
     if (
       row.round === 'fixing' ||
@@ -164,12 +200,24 @@ export function createAutofixWatchReconciler(
       )
     )
       return 'fixing';
+    if (
+      row.nativeLastCheck !== undefined &&
+      row.ownerConfirmed &&
+      row.authorized
+    ) {
+      return {
+        status: row.job,
+        nativeWorkspaceId: row.workspaceId,
+        lastCheck: row.nativeLastCheck,
+        intervalMs: nativeIntervalMs?.(),
+      };
+    }
     return row.job;
   };
 
   async function sweep() {
     const rows = await (recovery?.snapshot(signal) ??
-      legacySnapshot(registry, signal));
+      watchSnapshot(registry, signal));
     const unique = new Map<string, WatchObservation | null>();
     for (const row of rows) {
       const id = key(row);

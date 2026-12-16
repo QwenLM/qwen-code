@@ -1896,6 +1896,7 @@ export function startSessionPrRefreshTimer(deps: {
   trackBackgroundTask?: (name: string) => () => void;
 }):
   | {
+      readonly intervalMs: number;
       dispose(): void;
       stopWatch(): Promise<void>;
       whenIdle(): Promise<void>;
@@ -2307,6 +2308,7 @@ export function startSessionPrRefreshTimer(deps: {
   };
   return {
     dispose,
+    intervalMs,
     whenIdle(): Promise<void> {
       return tickIdle();
     },

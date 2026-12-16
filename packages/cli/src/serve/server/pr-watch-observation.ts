@@ -697,6 +697,7 @@ interface LinkedObservation {
 }
 
 export interface PrWatchObservationDeps {
+  nativeKeys?: ReadonlySet<string>;
   onAutofixObservation?: (
     url: string,
     observation: PrWatchObservation,
@@ -1345,6 +1346,7 @@ export async function observeWorkspacePrBindings(
       const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
       if (
         (options.viewedThisTick?.has(target.key) &&
+          !deps.nativeKeys?.has(target.key) &&
           !deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '')) ||
         (retry !== undefined && now() < retry) ||
         rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
@@ -1530,6 +1532,7 @@ export async function observeWorkspacePrBindings(
 }
 
 export interface PrWatchObservationTickDeps {
+  nativeIntents?: (signal: AbortSignal) => Promise<PrWatchState[]>;
   observeAutofix?: (
     runtime: WorkspaceRuntime,
     url: string,
@@ -1632,6 +1635,14 @@ export async function runPrWatchObservationTick(
   options.onClaimed?.();
   const deadline = options.deadline ?? now() + options.intervalMs / 2;
   const viewedThisTick = new Set<string>();
+  const intents = await deps
+    .nativeIntents?.(options.signal ?? new AbortController().signal)
+    .catch(() => {
+      log(
+        'Native watch inventory unavailable; retaining normal PR observation',
+      );
+      return [];
+    });
   const rateLimitedScopes = new Set<string>();
   const activeStateFiles = new Set<string>();
   let anyPartial = false;
@@ -1675,6 +1686,17 @@ export async function runPrWatchObservationTick(
       bindings,
       {
         linked,
+        nativeKeys: runtime.trusted
+          ? new Set(
+              intents
+                ?.filter(
+                  (s) =>
+                    s.autofix?.workspaceId === runtime.workspaceId &&
+                    !s.autofix.disabled,
+                )
+                .map((s) => prWatchFileKey(s.pr)),
+            )
+          : undefined,
         onAutofixObservation: runtime.trusted
           ? deps.observeAutofix?.bind(undefined, runtime)
           : undefined,

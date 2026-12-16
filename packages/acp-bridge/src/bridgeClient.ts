@@ -1160,6 +1160,7 @@ export class BridgeClient implements Client {
       timestamp: string,
     ) => void,
     private readonly onQuerySubSessions?: BridgeOptions['onQuerySubSessions'],
+    private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1851,6 +1852,54 @@ export class BridgeClient implements Client {
       method === SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask
     ) {
       return this.handleCreateCurrentSessionScheduledTask(params);
+    }
+    if (method === SERVE_CONTROL_EXT_METHODS.updateAutofixWatch) {
+      if (!this.onUpdateAutofixWatch) throw RequestError.methodNotFound(method);
+      const { callerSessionId, promptId, action, prUrl, task, autonomous } =
+        params;
+      if (
+        typeof callerSessionId !== 'string' ||
+        !callerSessionId ||
+        !this.ownsSession(callerSessionId) ||
+        typeof promptId !== 'string' ||
+        !promptId ||
+        (action !== 'register' && action !== 'disable') ||
+        typeof prUrl !== 'string' ||
+        !prUrl ||
+        prUrl.length > 2048 ||
+        typeof task !== 'string' ||
+        !/^[0-9a-f]{12}$/.test(task) ||
+        typeof autonomous !== 'boolean'
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid watch registration',
+        );
+      }
+      const entry = this.resolveEntry(callerSessionId);
+      const assertCallerPromptActive = () => {
+        if (
+          !entry ||
+          entry.sessionId !== callerSessionId ||
+          this.resolveEntry(callerSessionId) !== entry ||
+          !ownsActivePrompt(entry, promptId)
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'The caller session does not own the active prompt',
+          );
+        }
+      };
+      assertCallerPromptActive();
+      await this.onUpdateAutofixWatch({
+        callerSessionId,
+        action,
+        prUrl,
+        task,
+        autonomous,
+        assertCallerPromptActive,
+      });
+      return { ok: true, task };
     }
     if (method === SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext) {
       return this.handleLiveScreenContextCapture(params);

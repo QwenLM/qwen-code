@@ -14718,6 +14718,13 @@ export class Config {
 
   private currentSessionScheduledTaskCreator?: CurrentSessionScheduledTaskCreator;
 
+  updateAutofixWatch?: (request: {
+    action: 'register' | 'disable';
+    prUrl: string;
+    task: string;
+    autonomous: boolean;
+  }) => Promise<void>;
+
   /**
    * Wire the sub-session spawner used by the `create_sub_session` tool. Set by
    * the daemon/ACP session layer (which routes it to the bridge over

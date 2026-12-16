@@ -98,6 +98,29 @@ describe('autofix-pr watch routes activity projection', () => {
     expect((await scanReconciliationWatches(root)).watches).toEqual([]);
   });
 
+  it('uses native observations rather than a missing cron stamp without rewriting the clone cache', async () => {
+    mkdirSync(paths.worktreePath);
+    const app = express();
+    const lastCheck = new Date(Date.now() - 5 * 60_000).toISOString();
+    registerAutofixPrWatchesRoutes(app, {
+      boundWorkspace: root,
+      readWatchEvidence: () => ({
+        status: 'present',
+        nativeWorkspaceId: 'ws',
+        lastCheck,
+        intervalMs: 300_000,
+      }),
+    });
+    const res = await request(app).get('/autofix-pr/watches').expect(200);
+    expect(res.body.watches[0]).toMatchObject({
+      nativeWorkspaceId: 'ws',
+      lastCheck,
+      checkedRecently: true,
+      health: 'watching',
+    });
+    expect((await listAutofixPrWatches(root)).watches[0].lastCheck).toBeNull();
+  });
+
   it('refreshes health without mutating the cached listing or lastCheck', async () => {
     mkdirSync(paths.worktreePath);
     writeFileSync(paths.checkedPath, '');

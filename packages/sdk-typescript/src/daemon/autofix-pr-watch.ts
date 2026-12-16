@@ -34,6 +34,8 @@ export interface DaemonAutofixPrWatch {
   maxPushes: number;
   /** The session that owns the watch: maybe no session of this daemon. */
   session: string;
+  /** Workspace of the daemon-confirmed native owner of this session and task. */
+  nativeWorkspaceId?: string;
   preparedAt: string | null;
   /** The last run of the watch's own gate. */
   lastCheck: string | null;

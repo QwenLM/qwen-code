@@ -791,6 +791,120 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     },
   );
 
+  it.each(['stalled', 'degraded'] as const)(
+    'dispatches %s native recovery without a cron, without claiming success',
+    async (health) => {
+      const watch = makeWatch({
+        health,
+        stopped: null,
+        nativeWorkspaceId: 'ws-main',
+      });
+      await renderDialog(
+        makeCtx(
+          new Map([['', { available: true, root: '/repo', watches: [watch] }]]),
+          { fleet: makeFleet() },
+        ),
+      );
+      const resume = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Resume watch',
+      )!;
+      await act(async () => {
+        resume.click();
+      });
+      expect(dialogBaseProps.onRunPrompt.mock.calls).toEqual([
+        ['/autofix-pr resume 801', 'sess-801', '/repo'],
+      ]);
+      expect(dialogBaseProps.onStartWatch).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('Resume watch');
+    },
+  );
+
+  it.each(['same', 'different session', 'different clone'])(
+    'requires the native checkout to confirm the watch: %s',
+    async (caseName) => {
+      const watch = makeWatch({
+        nativeWorkspaceId: 'linked',
+        stopped: null,
+        health: 'stalled',
+      });
+      const linked =
+        caseName === 'different session'
+          ? { ...watch, session: 'other' }
+          : caseName === 'different clone'
+            ? { ...watch, nativeWorkspaceId: undefined }
+            : watch;
+      const lists = new Map([
+        ['', { available: true, root: '/repo', watches: [watch] }],
+        [
+          'linked',
+          {
+            available: true,
+            root: caseName === 'different clone' ? '/other' : '/repo',
+            watches: [linked],
+          },
+        ],
+      ]);
+      await renderDialog(makeCtx(lists, { fleet: makeFleet() }), {
+        workspaces: [
+          ...dialogBaseProps.workspaces,
+          {
+            ...dialogBaseProps.workspaces[0],
+            primary: false,
+            id: 'linked',
+            cwd: '/linked',
+          },
+        ],
+      });
+      const buttons = Array.from(container.querySelectorAll('button')).filter(
+        (b) => b.textContent === 'Resume watch',
+      );
+      if (caseName !== 'same') {
+        expect(buttons).toHaveLength(0);
+        return;
+      }
+      expect(buttons).toHaveLength(1);
+      await act(async () => {
+        buttons[0].click();
+      });
+      expect(dialogBaseProps.onRunPrompt.mock.calls).toEqual([
+        ['/autofix-pr resume 801', 'sess-801', '/linked'],
+      ]);
+    },
+  );
+
+  it.each([
+    'foreign workspace',
+    'duplicate',
+    'missing session',
+    'missing task',
+    'paused',
+    'stopped',
+    'wrong repo',
+    'healthy',
+  ])('does not offer native recovery for %s', async (reason) => {
+    const watch = makeWatch({
+      nativeWorkspaceId:
+        reason === 'foreign workspace' ? 'elsewhere' : 'ws-main',
+      health:
+        reason === 'paused'
+          ? 'paused'
+          : reason === 'healthy'
+            ? 'watching'
+            : 'stalled',
+      stopped: reason === 'stopped' ? 'closed' : null,
+      ...(reason === 'missing session' ? { session: ' ' } : {}),
+      ...(reason === 'missing task' ? { watch: null } : {}),
+      ...(reason === 'wrong repo' ? { repo: 'other/widgets' } : {}),
+    });
+    const watches = reason === 'duplicate' ? [watch, watch] : [watch];
+    await renderDialog(
+      makeCtx(new Map([['', { available: true, root: '/repo', watches }]]), {
+        fleet: makeFleet(),
+      }),
+    );
+    expect(container.textContent).not.toMatch(/Resume watch|Restart watch/);
+  });
+
   it.each([
     'wrong host',
     'duplicate task',

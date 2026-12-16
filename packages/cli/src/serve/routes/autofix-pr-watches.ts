@@ -574,7 +574,7 @@ function storeCachedCloneWatches(params: {
 export type AutofixPrWatchView = Omit<
   WatchStatus,
   'thisSession' | 'worktreePath' | 'gitTrusted' | 'worktreeWork' | 'pushTarget'
-> & { health?: WatchHealth };
+> & { health?: WatchHealth; nativeWorkspaceId?: string };
 
 type WatchHealth =
   | 'initializing'
@@ -593,7 +593,14 @@ export type WatchEvidence =
 export type ReadWatchEvidence = (
   watch: AutofixPrWatchView,
   root: string,
-) => WatchEvidence;
+) =>
+  | WatchEvidence
+  | {
+      status: WatchEvidence;
+      nativeWorkspaceId: string;
+      lastCheck: string | null;
+      intervalMs?: number;
+    };
 
 export function watchHealth(
   w: AutofixPrWatchView,
@@ -626,14 +633,25 @@ function withHealth(
   const now = Date.now();
   return {
     ...view,
-    watches: view.watches.map((w) => ({
-      ...w,
-      health: watchHealth(
-        w,
-        view.root && read ? read(w, view.root) : 'unknown',
-        now,
-      ),
-    })),
+    watches: view.watches.map((w) => {
+      const evidence = view.root && read ? read(w, view.root) : 'unknown';
+      if (typeof evidence === 'string')
+        return { ...w, health: watchHealth(w, evidence, now) };
+      const { lastCheck, nativeWorkspaceId, status } = evidence;
+      const age = lastCheck ? now - Date.parse(lastCheck) : NaN;
+      const schedule =
+        w.watch && evidence.intervalMs
+          ? { ...w.watch, every: evidence.intervalMs / 60_000 }
+          : w.watch;
+      const watch = {
+        ...w,
+        watch: schedule,
+        nativeWorkspaceId,
+        lastCheck,
+        checkedRecently: age >= 0 && age < (schedule?.every ?? 0) * 120_000,
+      };
+      return { ...watch, health: watchHealth(watch, status, now) };
+    }),
   };
 }
 

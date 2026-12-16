@@ -24,6 +24,7 @@ import { MAX_INSTRUCTIONS_CHARS } from '../../commands/autofix-pr/state.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
 import { canonicalPrKey } from '../server/autofix-central-driver.js';
+import { readAutofixWatch } from '../server/autofix-watch-ownership.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
@@ -396,15 +397,16 @@ export function registerAutofixPrSessionStartRoutes(
       const admission = await archiveCoordinator.runSharedMany(
         [sessionId],
         async () => {
-          // Synchronous guard + admission with no await between them so a
-          // closing generation or concurrent duplicate click cannot slip in.
-          assertCurrent?.();
-          const prKey = canonicalPrKey({
+          const pr = {
             host: new URL(urlInfo.prUrl).hostname.replace(/^www\./, ''),
             repo: `${urlInfo.owner}/${urlInfo.repo}`,
             number: urlInfo.prNumber,
-          });
-          const owner = gate.registeredOwner?.(prKey);
+          };
+          const prKey = canonicalPrKey(pr);
+          const native = await readAutofixWatch(pr);
+          assertCurrent?.();
+          const owner =
+            native && !native.disabled ? native : gate.registeredOwner?.(prKey);
           if (
             owner &&
             (owner.workspaceId !== runtime.workspaceId ||

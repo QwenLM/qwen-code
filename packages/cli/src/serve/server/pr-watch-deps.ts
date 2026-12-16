@@ -16,6 +16,7 @@ import {
 import { resolvePrRecipients } from './pr-watch-drain.js';
 import {
   observeAutofixWatch,
+  listAutofixWatchIntents,
   readAutofixWatch,
 } from './autofix-watch-ownership.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
@@ -496,8 +497,8 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
         );
         if (guard) await guard();
         runtime.generationGuard?.assertOpen();
-        if (assertCurrent) {
-          assertCurrent();
+        if (assertCurrent || guard) {
+          assertCurrent?.();
           const summary = runtime.bridge.getSessionSummary(sessionId);
           if (
             summary.hasActivePrompt ||
@@ -525,11 +526,12 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
                 requestedChannelPrompt: true,
               },
               idempotencyKey,
-              onTurnFailed: assertCurrent
-                ? () => {
-                    failed = true;
-                  }
-                : undefined,
+              onTurnFailed:
+                assertCurrent || guard
+                  ? () => {
+                      failed = true;
+                    }
+                  : undefined,
             }),
         );
         return {
@@ -587,6 +589,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
 
   const gate = centralDriver?.gate ?? sources.autofixGate;
   if (gate) {
+    watch.nativeIntents = listAutofixWatchIntents;
     watch.observeAutofix = (runtime, url, observation, startedAt) =>
       observeAutofixWatch(
         {

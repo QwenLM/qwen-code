@@ -10,7 +10,7 @@
 
 通过 `@qwen-code/sdk/daemon` 共享看守行类型。单查和批量列表都可带 `health`。在 `AutofixPrWatchesDialog` 与 `AutofixPrWatchSummary` 复用阶段标签、分组和 `lastCheck` 信息。`initializing`、`watching` 归正常，`fixing` 归修复，`stalled`、`degraded`、`needs_human`、`paused` 归需关注，`completed` 归结束。保留终态证据和旧版阶段说明，不按时间猜测新健康状态。覆盖五种语言。
 
-仅对中断或降级且能匹配任务、原工作区、原会话及一致 PR 身份的定时看守提供 `/autofix-pr resume <n>`。它用原选项请求确认，不按机群当前 Ask/Auto 偏好重新启动。等待期间防重复派发。无法核实时引导用户检查原会话，不替换会话或全局恢复。批量启动排除已带健康状态的看守。旧版已结束或未调度记录的显式重启仍为独立操作。
+仅对中断或降级且能匹配任务、原工作区、原会话及一致 PR 身份的定时看守提供 `/autofix-pr resume <n>`。原生看守不依赖 cron，但必须有 `nativeWorkspaceId` 且归属工作区列表确认同一代际。它用原选项请求确认，不按机群当前 Ask/Auto 偏好重新启动。等待期间防重复派发。无法核实时引导用户检查原会话，不替换会话或全局恢复。批量启动排除已带健康状态的看守。旧版已结束或未调度记录的显式重启仍为独立操作。
 
 ## 验证与限制
 

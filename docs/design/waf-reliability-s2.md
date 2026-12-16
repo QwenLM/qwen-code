@@ -14,7 +14,7 @@ A saved schedule can outlive its job. A first round can have no gate check. Neit
 
 ## Risks and integration
 
-S1 must supply authoritative snapshots including pause/stop, job identity, owner and PR state. S3 must atomically ensure registration or refuse stale input. These are injection boundaries, not new stores or locks. Restart loses local retry history; durable throttling and cross-process exclusion belong at that boundary. Unknown legacy entries cannot be safely restarted. Open question: which upstream service will supply fresh PR state without per-watch polling?
+The default snapshot also reads S1 intents. A native watch is the registration itself; the shared observer reads it again after restart. Never recreate authorization from missing cron data. Match the active PR binding and generation before projecting `nativeWorkspaceId` and the observer's `observedAt` as `lastCheck`. S3's shared lease takes precedence over stale timestamps. Stopped generations are terminal. Only an injected scheduler with independent evidence of a missing job can use the bounded repair path. Unknown legacy entries cannot be safely restarted.
 
 ## Acceptance
 
