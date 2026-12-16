@@ -248,7 +248,6 @@ async function streamGeneration(
         ...(thinkingOff && {
           thinkingConfig: { thinkingBudget: 0, includeThoughts: false },
         }),
-        temperature: 0.2,
       },
     },
     `${GENERATION_PROMPT_PREFIX}${requestId}`,
