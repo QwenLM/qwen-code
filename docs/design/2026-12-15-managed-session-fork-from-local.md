@@ -101,9 +101,9 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
   - If `fileSize > MAX_SOURCE_READ_BYTES`: reads a `32 KiB` head window (to
     recover early metadata such as `custom_title`, `gitBranch`, `cwd`, and the
     opening user objective), then jumps to `fileSize - MAX_SOURCE_READ_BYTES`
-    (discarding the partial leading line up to the first `\n`) to extract the
-    most recent turns. When the nominal tail start falls inside a line, it is
-    moved back to that line's start so the straddling line is parsed exactly
+    to extract the most recent turns. When the nominal tail start falls inside
+    a line, it is moved back to that line's start so the straddling line is
+    parsed exactly
     once by the tail pass (the tail read may extend beyond the nominal budget
     by up to that line's length, while memory stays bounded by the single-line
     cap). The head window is capped at the aligned tail start offset so the
