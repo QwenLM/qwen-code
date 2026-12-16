@@ -47,8 +47,8 @@ export function collectConfiguredProviderHealthTargets(
         healthUrl: model.healthUrl.trim(),
         authType,
         modelId: model.id,
-        ...(typeof model.baseUrl === 'string' && model.baseUrl.trim()
-          ? { baseUrl: model.baseUrl.trim() }
+        ...(typeof model.baseUrl === 'string' && model.baseUrl.length > 0
+          ? { baseUrl: model.baseUrl }
           : {}),
         ...(typeof apiKey === 'string' && apiKey.trim()
           ? { apiKey: apiKey.trim() }

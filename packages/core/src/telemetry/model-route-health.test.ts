@@ -39,6 +39,9 @@ describe('model-route-health', () => {
     );
     expect(routeA).not.toBe(routeB);
     expect(resolveModelRouteKey('openai', 'deepseek-v4.1-flash', '   ')).toBe(
+      getModelPreferenceKey('openai', 'deepseek-v4.1-flash', '   '),
+    );
+    expect(resolveModelRouteKey('openai', 'deepseek-v4.1-flash', '')).toBe(
       getModelPreferenceKey('openai', 'deepseek-v4.1-flash', undefined),
     );
   });
@@ -211,5 +214,41 @@ describe('model-route-health', () => {
       statusCode: 503,
       failureReason: 'unknown',
     });
+  });
+
+  it('ignores note-only payloads and non-positive throughput measurements', () => {
+    expect(
+      parseProviderModelHealthEntry({ modelId: 'note-only', note: 'hello' }),
+    ).toBeUndefined();
+    expect(
+      parseProviderModelHealthEntry({
+        modelId: 'zero-tps',
+        outputTokensPerSec: 0,
+        generationTokensPerSec: 0,
+      }),
+    ).toBeUndefined();
+
+    const zeroWithStatus = parseProviderModelHealthEntry({
+      modelId: 'zero-with-healthy',
+      status: 'healthy',
+      outputTokensPerSec: 0,
+    });
+    expect(zeroWithStatus?.status).toBe('healthy');
+    expect(zeroWithStatus?.outputTokensPerSec).toBeUndefined();
+
+    expect(
+      parseProviderModelHealthEntry({
+        modelId: 'overflow-tps',
+        outputTokensPerSec: 2_000_000_000,
+      }),
+    ).toBeUndefined();
+
+    const longKeyPayload = parseProviderModelHealthPayload({
+      routes: {
+        ['x'.repeat(600)]: { modelId: 'm', status: 'healthy' },
+      },
+    });
+    expect(longKeyPayload).toHaveLength(1);
+    expect(longKeyPayload[0]?.routeKey).toBeUndefined();
   });
 });

@@ -626,6 +626,7 @@ import {
   LOAD_REPLAY_PAGE_SIZE_META_KEY,
   LOAD_REPLAY_VERSION,
   MID_TURN_SEND_NOW_METHOD,
+  MODEL_ROUTE_HEALTH_META_KEY,
   PROMPT_CANCEL_METHOD,
   PROMPT_CANCEL_REASON_META_KEY,
   getPromptCancelAbortReason,
@@ -6034,15 +6035,20 @@ class QwenAgent implements Agent {
         activeWorkCategories ?? [],
       );
     }
+    const routeHealthRequested =
+      args._meta?.[MODEL_ROUTE_HEALTH_META_KEY] === 1 ||
+      args._meta?.[MODEL_ROUTE_HEALTH_META_KEY] === true;
     this.unsubscribeModelRouteHealth?.();
-    this.unsubscribeModelRouteHealth = subscribeModelRouteHealth((event) => {
-      void this.connection
-        .extNotification(
-          MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
-          event as unknown as Record<string, unknown>,
-        )
-        .catch(() => undefined);
-    });
+    this.unsubscribeModelRouteHealth = routeHealthRequested
+      ? subscribeModelRouteHealth((event) => {
+          void this.connection
+            .extNotification(
+              MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+              event as unknown as Record<string, unknown>,
+            )
+            .catch(() => undefined);
+        })
+      : undefined;
 
     const responseMeta: Record<string, unknown> = {
       ...(args._meta?.[SESSION_RETIREMENT_RECEIPT_META_KEY] === 1

@@ -97,6 +97,10 @@ const VALID_STATUSES = new Set<ModelRouteHealthStatus>([
 const MAX_NOTE_LENGTH = 160;
 const MAX_ERROR_MESSAGE_LENGTH = 160;
 const MAX_ERROR_TYPE_LENGTH = 80;
+const MAX_PROVIDER_TOKENS_PER_SEC = 1_000_000;
+const MAX_PROVIDER_LATENCY_MS = 86_400_000;
+const MAX_PROVIDER_COUNT = 1_000_000_000;
+const MAX_ROUTE_KEY_LENGTH = 512;
 
 export function subscribeModelRouteHealth(
   listener: ModelRouteHealthListener,
@@ -141,11 +145,7 @@ export function resolveModelRouteKey(
   modelId: string,
   baseUrl: string | undefined,
 ): string {
-  const normalizedBaseUrl =
-    typeof baseUrl === 'string' && baseUrl.trim().length > 0
-      ? baseUrl.trim()
-      : undefined;
-  return getModelPreferenceKey(authType, modelId, normalizedBaseUrl);
+  return getModelPreferenceKey(authType, modelId, baseUrl);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -155,8 +155,14 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
-function readFiniteNonNegativeNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+function readFiniteNonNegativeNumber(
+  value: unknown,
+  max = Number.POSITIVE_INFINITY,
+): number | undefined {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= max
     ? value
     : undefined;
 }
@@ -165,7 +171,8 @@ function readFinitePositiveInt(value: unknown): number | undefined {
   return typeof value === 'number' &&
     Number.isFinite(value) &&
     Number.isInteger(value) &&
-    value >= 0
+    value >= 0 &&
+    value <= MAX_PROVIDER_COUNT
     ? value
     : undefined;
 }
@@ -308,21 +315,32 @@ export function parseProviderModelHealthEntry(
   }
 
   const status = normalizeProviderStatus(source['status'] ?? source['state']);
-  const outputTokensPerSec = readFiniteNonNegativeNumber(
+  const rawOutputTokensPerSec = readFiniteNonNegativeNumber(
     source['outputTokensPerSec'] ??
       source['output_tokens_per_sec'] ??
       source['tokensPerSecond'] ??
       source['tokens_per_second'] ??
       source['tps'],
+    MAX_PROVIDER_TOKENS_PER_SEC,
   );
-  const generationTokensPerSec = readFiniteNonNegativeNumber(
+  const outputTokensPerSec =
+    rawOutputTokensPerSec !== undefined && rawOutputTokensPerSec > 0
+      ? rawOutputTokensPerSec
+      : undefined;
+  const rawGenerationTokensPerSec = readFiniteNonNegativeNumber(
     source['generationTokensPerSec'] ?? source['generation_tokens_per_sec'],
+    MAX_PROVIDER_TOKENS_PER_SEC,
   );
+  const generationTokensPerSec =
+    rawGenerationTokensPerSec !== undefined && rawGenerationTokensPerSec > 0
+      ? rawGenerationTokensPerSec
+      : undefined;
   const ttftP50Ms = readFiniteNonNegativeNumber(
     source['ttftP50Ms'] ??
       source['ttft_p50_ms'] ??
       source['ttftMs'] ??
       source['ttft_ms'],
+    MAX_PROVIDER_LATENCY_MS,
   );
   const rawErrorRate = readFiniteNonNegativeNumber(
     source['errorRate'] ?? source['error_rate'],
@@ -369,8 +387,7 @@ export function parseProviderModelHealthEntry(
     errorRate !== undefined ||
     requests !== undefined ||
     errors !== undefined ||
-    lastError !== undefined ||
-    note !== undefined;
+    lastError !== undefined;
   if (!hasSignal) {
     return undefined;
   }
@@ -432,7 +449,11 @@ export function parseProviderModelHealthPayload(
       ...(entryDefaults?.modelId ? { modelId: entryDefaults.modelId } : {}),
     });
     if (!parsed) return;
-    if (entryDefaults?.routeKey && !parsed.routeKey) {
+    if (
+      entryDefaults?.routeKey &&
+      !parsed.routeKey &&
+      entryDefaults.routeKey.length <= MAX_ROUTE_KEY_LENGTH
+    ) {
       parsed.routeKey = entryDefaults.routeKey;
     }
     results.push(parsed);

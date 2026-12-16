@@ -500,4 +500,81 @@ describe('ModelRouteHealthTracker', () => {
     expect(snap.routes.find((r) => r.routeKey === dupA)?.source).toBe('local');
     expect(snap.routes.find((r) => r.routeKey === dupB)?.source).toBe('local');
   });
+
+  it('derives provider status when explicit unknown or zero throughput is reported and never shadows local observations', () => {
+    const now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+    const routeKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://gw.example/v1',
+    );
+
+    // Explicit `unknown` status with a real throughput signal derives healthy.
+    tracker.ingestProviderReport(
+      {
+        routeKey,
+        authType: 'openai',
+        modelId: 'deepseek-v4.1-flash',
+        status: 'unknown',
+        outputTokensPerSec: 64,
+      },
+      now,
+    );
+    expect(tracker.snapshot().routes[0]).toMatchObject({
+      source: 'provider',
+      status: 'healthy',
+      outputTokensPerSec: 64,
+    });
+
+    // A provider entry reporting only status unknown yields to local observations.
+    tracker.ingestProviderReport(
+      {
+        routeKey,
+        authType: 'openai',
+        modelId: 'deepseek-v4.1-flash',
+        status: 'unknown',
+        note: 'no provider signal',
+      },
+      now,
+    );
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey,
+        sessionId: 'sess-local',
+        timestamp: now,
+        durationMs: 1000,
+        ttftMs: 250,
+        generationMs: 750,
+        outputTokens: 90,
+      }),
+    );
+    const fallback = tracker.snapshot().routes[0]!;
+    expect(fallback).toMatchObject({
+      source: 'local',
+      status: 'healthy',
+      outputTokensPerSec: 90,
+      provider: { source: 'provider', status: 'unknown' },
+    });
+
+    // Zero throughput passed directly is degraded, never healthy.
+    const zeroKey = resolveModelRouteKey(
+      'openai',
+      'zero-model',
+      'https://zero.example/v1',
+    );
+    tracker.ingestProviderReport(
+      {
+        routeKey: zeroKey,
+        authType: 'openai',
+        modelId: 'zero-model',
+        outputTokensPerSec: 0,
+      },
+      now,
+    );
+    expect(
+      tracker.snapshot().routes.find((r) => r.routeKey === zeroKey)?.status,
+    ).toBe('degraded');
+  });
 });

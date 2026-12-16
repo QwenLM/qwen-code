@@ -31,6 +31,7 @@ export const MAX_PROVIDER_HEALTH_TTL_MS = 30 * 60 * 1000;
 export const DEFAULT_HEALTH_URL_CACHE_MS = 30 * 1000;
 export const HEALTH_URL_FETCH_TIMEOUT_MS = 3_000;
 export const HEALTH_URL_MAX_BYTES = 256 * 1024;
+export const MAX_TRACKED_SESSIONS = 4096;
 export const MAX_SAMPLES_PER_ROUTE = 60;
 export const MAX_TRACKED_ROUTES = 256;
 export const MAX_PROVIDER_BATCH_ITEMS = 128;
@@ -223,7 +224,9 @@ async function defaultFetchHealthUrl(
 function deriveProviderStatus(
   report: ProviderModelHealthReport,
 ): ModelRouteHealthStatus {
-  if (report.status !== undefined) return report.status;
+  if (report.status !== undefined && report.status !== 'unknown') {
+    return report.status;
+  }
   if (
     (report.consecutiveErrors ?? 0) >= 2 ||
     (report.errorRate !== undefined && report.errorRate >= 0.5) ||
@@ -237,7 +240,6 @@ function deriveProviderStatus(
     (report.ttftP50Ms !== undefined &&
       report.ttftP50Ms >= SLOW_TTFT_DEGRADED_MS) ||
     (report.outputTokensPerSec !== undefined &&
-      report.outputTokensPerSec > 0 &&
       report.outputTokensPerSec < SLOW_OUTPUT_DEGRADED_TPS)
   ) {
     return 'degraded';
@@ -323,6 +325,14 @@ export class ModelRouteHealthTracker {
           routeKey: event.routeKey,
           at: timestamp,
         });
+      }
+      if (this.sessionLastRoute.size > MAX_TRACKED_SESSIONS) {
+        const cutoff = timestamp - this.activeSessionWindowMs;
+        for (const [sessionId, entry] of this.sessionLastRoute.entries()) {
+          if (entry.at < cutoff) {
+            this.sessionLastRoute.delete(sessionId);
+          }
+        }
       }
     }
   }
@@ -429,6 +439,12 @@ export class ModelRouteHealthTracker {
         group.push(target);
       } else {
         groupedByUrl.set(key, [target]);
+      }
+    }
+
+    for (const [url, entry] of this.healthUrlCache.entries()) {
+      if (!groupedByUrl.has(url) && !entry.inFlight) {
+        this.healthUrlCache.delete(url);
       }
     }
 
@@ -599,33 +615,39 @@ export class ModelRouteHealthTracker {
         providerEntry && providerEntry.expiresAt > currentNow
           ? providerEntry
           : undefined;
+      // A provider entry with status 'unknown' and no actionable metrics must
+      // not shadow useful local observations; fall back to local top-level.
+      const effectiveProvider =
+        activeProvider &&
+        (activeProvider.metrics.status !== 'unknown' || !localSummary)
+          ? activeProvider
+          : undefined;
 
       if (!localSummary && !activeProvider) {
         continue;
       }
 
       const authType =
-        activeProvider?.authType ?? localBucket?.authType ?? 'unknown';
+        effectiveProvider?.authType ?? localBucket?.authType ?? 'unknown';
       const modelId =
-        activeProvider?.modelId ?? localBucket?.modelId ?? routeKey;
+        effectiveProvider?.modelId ?? localBucket?.modelId ?? routeKey;
       const endpointHost =
         localBucket?.endpointHost ?? activeProvider?.endpointHost;
       const activeSessions = activeSessionsByRoute.get(routeKey) ?? 0;
 
-      if (activeProvider) {
+      if (effectiveProvider) {
         const recentLocalHardFault = this.hasRecentLocalHardFault(
           localSummary,
           currentNow,
         );
         const topStatus: ModelRouteHealthStatus = recentLocalHardFault
           ? 'unhealthy'
-          : activeProvider.metrics.status;
+          : effectiveProvider.metrics.status;
         const topLastError = recentLocalHardFault
           ? localSummary?.metrics.lastError
-          : (activeProvider.metrics.lastError ??
-            localSummary?.metrics.lastError);
+          : effectiveProvider.metrics.lastError;
         routes.push({
-          ...activeProvider.metrics,
+          ...effectiveProvider.metrics,
           status: topStatus,
           ...(topLastError ? { lastError: topLastError } : {}),
           routeKey,
@@ -637,7 +659,7 @@ export class ModelRouteHealthTracker {
             ? { lastSuccessAt: localSummary.lastSuccessAt }
             : {}),
           ...(recentLocalHardFault ? { localFaultOverride: true } : {}),
-          provider: activeProvider.metrics,
+          provider: effectiveProvider.metrics,
           ...(localSummary ? { local: localSummary.metrics } : {}),
         });
       } else if (localSummary) {
@@ -651,6 +673,7 @@ export class ModelRouteHealthTracker {
           ...(localSummary.lastSuccessAt !== undefined
             ? { lastSuccessAt: localSummary.lastSuccessAt }
             : {}),
+          ...(activeProvider ? { provider: activeProvider.metrics } : {}),
           local: localSummary.metrics,
         });
       }

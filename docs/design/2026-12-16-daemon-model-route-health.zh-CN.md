@@ -70,7 +70,7 @@
   - **Provider 数据接入与双源融合**：
     - 按 `routeKey`（以及未指定 `baseUrl` 时的 `(authType, modelId)` 兜底键）保存 Provider 直供快照，带有限 TTL（默认 `5 * 60_000 ms`，上限 `30 * 60_000 ms`）。
     - 当当前配置中存在模型 `healthUrl` 时，`refreshProviderHealthUrls()` 按唯一 URL 缓存（默认 `30_000 ms`，`?refresh=1` 可强制刷新）经 `fetchWithPolicy` 3 秒超时拉取；单个 URL 不可达不影响其余路由与本地观测。
-    - 融合视图：存在未过期 Provider 快照时顶层采用 `source: 'provider'`；若本机近 5 分钟内刚出现硬性账号故障（401/402/403/鉴权/配额/计费失败，或晚于最近一次本地成功的连续 `>= 2` 次失败），顶层 `status` 降为 `'unhealthy'` 并展示本地 `lastError`，同时完整保留 `provider` 与 `local` 子对象。
+    - 融合视图：存在未过期 Provider 快照时顶层采用 `source: 'provider'`；仅含说明文本或显式 `unknown` 状态的 Provider 条目会让位于本机观测，避免遮蔽有用的本地指标。若本机近 5 分钟内刚出现硬性账号故障（401/402/403/鉴权/配额/计费失败，或晚于最近一次本地成功的连续 `>= 2` 次失败），顶层 `status` 降为 `'unhealthy'` 并展示本地 `lastError`，同时完整保留 `provider` 与 `local` 子对象。
 - 路由（`packages/cli/src/serve/routes/daemon-model-health.ts`，归属分类：**process-global**）：
   - `GET /daemon/model-health`（支持 `?refresh=1` 强制刷新配置的 `healthUrl`）。
   - `POST /daemon/model-health/provider` 接收单条或 `{ routes: [...] }` 批量 Provider 健康上报（单次上限 128 条）。
