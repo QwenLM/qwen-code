@@ -114,7 +114,7 @@ import {
   SessionArtifactAuthorizationError,
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { MAX_WORKSPACE_PATH_LENGTH } from '../fs/paths.js';
 import {
   parseOptionalPositiveInteger,
@@ -131,7 +131,7 @@ import {
   normalizePermissionRules,
   PermissionRulesValidationError,
   readPermissionRuleSet,
-} from '../../config/permission-settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   isValidSessionId,

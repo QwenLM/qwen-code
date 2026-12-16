@@ -10,7 +10,7 @@ const stdioMocks = vi.hoisted(() => ({
   writeStderrLine: vi.fn(),
 }));
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: stdioMocks.writeStderrLine,
 }));
 

@@ -121,10 +121,10 @@ const setupGithubMocks = vi.hoisted(() => ({
   setupGithub: vi.fn(),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', async () => {
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', async () => {
   const actual = await vi.importActual<
-    typeof import('../../utils/stdioHelpers.js')
-  >('../../utils/stdioHelpers.js');
+    typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+  >('@qwen-code/serve/support/utils/stdioHelpers.js');
   return {
     ...actual,
     writeStderrLine: stdioMocks.writeStderrLine,

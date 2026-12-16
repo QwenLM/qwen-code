@@ -23,7 +23,7 @@ import {
   resolveReasoningForModel,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   applyReasoningSelection,
