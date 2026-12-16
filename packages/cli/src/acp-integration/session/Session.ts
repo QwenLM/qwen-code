@@ -549,6 +549,7 @@ import {
   settingExistsInScope,
 } from '../../config/settingsUtils.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
   recordDaemonSessionApprovalModeFromConfig,
@@ -5301,6 +5302,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    disposeSessionRecap(this);
     this.disposed = true;
     this.closing = true;
     this.followupAbort?.abort();

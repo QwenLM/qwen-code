@@ -705,8 +705,16 @@ async function readCallerSelection(
       ? option.currentValue
       : undefined;
   };
+  const modelServiceId = selected('model');
+  if (
+    modelServiceId === undefined ||
+    modelServiceId === null ||
+    (typeof modelServiceId === 'string' && !modelServiceId.trim())
+  ) {
+    return undefined;
+  }
   return parseSessionStartupConfig({
-    modelServiceId: selected('model'),
+    modelServiceId,
     reasoningEffort: selected('reasoning_effort'),
   });
 }
