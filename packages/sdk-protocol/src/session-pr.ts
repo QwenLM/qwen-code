@@ -7,10 +7,13 @@
 import type {
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrAutoMergeRequest,
   DaemonSessionPrBlockingReview,
   DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeInfo,
+  DaemonSessionPrMergeMethod,
 } from '@qwen-code/sdk/daemon/types';
 
 /** Upper bound for a bound PR URL; generous for enterprise hosts + long paths. */
@@ -294,5 +297,72 @@ export function isDaemonSessionPrBlockingReviewsResult(
         v['viewerLogin'].length <= 100 &&
         !hasControlCharacter(v['viewerLogin']))) &&
     (v['truncated'] === undefined || typeof v['truncated'] === 'boolean')
+  );
+}
+
+/** True for a supported GitHub pull request merge method literal. */
+export function isDaemonSessionPrMergeMethod(
+  value: unknown,
+): value is DaemonSessionPrMergeMethod {
+  return value === 'merge' || value === 'squash' || value === 'rebase';
+}
+
+function isDaemonSessionPrAutoMergeRequest(
+  value: unknown,
+): value is DaemonSessionPrAutoMergeRequest {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    (v['enabledAt'] === undefined || isTimestamp(v['enabledAt'])) &&
+    (v['mergeMethod'] === undefined ||
+      isDaemonSessionPrMergeMethod(v['mergeMethod'])) &&
+    (v['enabledBy'] === undefined ||
+      (typeof v['enabledBy'] === 'string' &&
+        v['enabledBy'].length > 0 &&
+        v['enabledBy'].length <= 100 &&
+        !hasControlCharacter(v['enabledBy'])))
+  );
+}
+
+/** Runtime guard for the live merge-info response body from the daemon. */
+export function isDaemonSessionPrMergeInfo(
+  value: unknown,
+): value is DaemonSessionPrMergeInfo {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  const state = v['state'];
+  const allowed = v['allowedMergeMethods'];
+  const autoMergeRequest = v['autoMergeRequest'];
+  return (
+    (state === 'open' || state === 'merged' || state === 'closed') &&
+    typeof v['isDraft'] === 'boolean' &&
+    typeof v['autoMergeAllowed'] === 'boolean' &&
+    Array.isArray(allowed) &&
+    allowed.length <= 3 &&
+    allowed.every(isDaemonSessionPrMergeMethod) &&
+    (autoMergeRequest === null ||
+      isDaemonSessionPrAutoMergeRequest(autoMergeRequest)) &&
+    (v['title'] === undefined ||
+      (typeof v['title'] === 'string' &&
+        v['title'].length <= 512 &&
+        !hasControlCharacter(v['title']))) &&
+    (v['headSha'] === undefined ||
+      (typeof v['headSha'] === 'string' &&
+        HEAD_SHA_PATTERN.test(v['headSha']))) &&
+    (v['headRefName'] === undefined || isRefName(v['headRefName'])) &&
+    (v['baseRefName'] === undefined || isRefName(v['baseRefName'])) &&
+    (v['mergeable'] === undefined ||
+      v['mergeable'] === 'mergeable' ||
+      v['mergeable'] === 'conflicting' ||
+      v['mergeable'] === 'unknown') &&
+    (v['mergeStateStatus'] === undefined ||
+      isDaemonSessionPrMergeStateStatus(v['mergeStateStatus'])) &&
+    (v['viewerCanMergeAsAdmin'] === undefined ||
+      typeof v['viewerCanMergeAsAdmin'] === 'boolean') &&
+    (v['viewerLogin'] === undefined ||
+      (typeof v['viewerLogin'] === 'string' &&
+        v['viewerLogin'].length > 0 &&
+        v['viewerLogin'].length <= 100 &&
+        !hasControlCharacter(v['viewerLogin'])))
   );
 }
