@@ -5,14 +5,17 @@
  */
 
 import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ManagedRuntimeLedger } from './managed-runtime-ledger.js';
 import {
   ManagedExtensionProcessOwners,
   admittedManagedExtensionProcessMode,
+  waitForManagedExtensionMembership,
 } from './managed-extension-process.js';
 
 // The Linux preread regressions below mock only the cgroup unit so a real
@@ -477,4 +480,82 @@ describe('ManagedExtensionProcessOwners', () => {
       }
     },
   );
+});
+
+describe('waitForManagedExtensionMembership', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function launcher() {
+    const fd3 = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      stdio: [null, null, null, fd3],
+      exitCode: null as number | null,
+      signalCode: null,
+    });
+    return { child, fd3, process: child as unknown as ChildProcess };
+  }
+
+  it('resolves on the joined proof without waiting for a timer', async () => {
+    // Only the overall bound is a timer, and it never advances here: a
+    // polling wait would never see the proof.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { fd3, process } = launcher();
+    const joined = waitForManagedExtensionMembership(process);
+    fd3.write('joined\n');
+    await expect(joined).resolves.toBeUndefined();
+  });
+
+  it('refuses a launcher that reports the cgroup unavailable', async () => {
+    const { fd3, process } = launcher();
+    const joined = waitForManagedExtensionMembership(process);
+    fd3.write('unavailable\n');
+    await expect(joined).rejects.toThrow(
+      'Extension process membership is unproven.',
+    );
+  });
+
+  it('refuses a launcher that exits without joining', async () => {
+    const { child, process } = launcher();
+    const joined = waitForManagedExtensionMembership(process);
+    child.exitCode = 1;
+    child.emit('exit', 1, null);
+    await expect(joined).rejects.toThrow(
+      'Extension process membership is unproven.',
+    );
+  });
+
+  it('accepts a proof read in the same turn as the exit', async () => {
+    const { child, fd3, process } = launcher();
+    const joined = waitForManagedExtensionMembership(process);
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    fd3.write('joined\n');
+    await expect(joined).resolves.toBeUndefined();
+  });
+
+  it('accepts a launcher that joined and exited before the wait began', async () => {
+    const { child, fd3, process } = launcher();
+    fd3.write('joined\n');
+    child.exitCode = 0;
+    await expect(
+      waitForManagedExtensionMembership(process),
+    ).resolves.toBeUndefined();
+  });
+
+  it('refuses a launcher that stays silent past the bound', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { process } = launcher();
+    const joined = waitForManagedExtensionMembership(process, 2_000);
+    let refused = false;
+    joined.catch(() => (refused = true));
+    vi.advanceTimersByTime(1_999);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(refused).toBe(false);
+    vi.advanceTimersByTime(1);
+    await expect(joined).rejects.toThrow(
+      'Extension process membership is unproven.',
+    );
+  });
 });

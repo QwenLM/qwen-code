@@ -42,6 +42,47 @@ export function admittedManagedExtensionProcessMode(
     : undefined;
 }
 
+/**
+ * Resolves once a cgroup launcher reports `joined` on fd 3, the moment the
+ * command it launches may receive its input. Refuses when the launcher reports
+ * `unavailable`, exits without joining, or stays silent for `timeoutMs`.
+ */
+export function waitForManagedExtensionMembership(
+  child: ChildProcess,
+  timeoutMs = 2_000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    let decided = false;
+    const decide = (joined: boolean) => {
+      if (decided) return;
+      decided = true;
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      if (joined) resolve();
+      else reject(new Error('Extension process membership is unproven.'));
+    };
+    const check = () => {
+      if (output.includes('joined\n')) decide(true);
+      else if (output.includes('unavailable\n')) decide(false);
+    };
+    // The exit can be handled before the read of fd 3 that became ready in
+    // the same loop turn, so the membership proof is checked once more after.
+    const onExit = () =>
+      setImmediate(() => {
+        check();
+        decide(false);
+      });
+    const timer = setTimeout(() => decide(false), timeoutMs);
+    child.stdio[3]?.on('data', (chunk: Buffer) => {
+      output += chunk.toString();
+      check();
+    });
+    child.once('exit', onExit);
+    if (child.exitCode !== null || child.signalCode !== null) onExit();
+  });
+}
+
 export interface ManagedExtensionProcessReceipt {
   readonly ownerId: string;
   readonly sessionId: string;
@@ -144,6 +185,7 @@ export class ManagedExtensionProcessOwners {
     readonly env: NodeJS.ProcessEnv;
     readonly cwd: string;
     readonly prereadOutput?: boolean;
+    readonly onSpawned?: () => void;
   }): Promise<{
     ownerId: string;
     child: ChildProcess;
@@ -237,27 +279,10 @@ export class ManagedExtensionProcessOwners {
     };
     this.owners.set(ownerId, owner);
     try {
+      input.onSpawned?.();
       await this.saveOwner(owner);
       if (unit) {
-        let joined = '';
-        child.stdio[3]?.on('data', (chunk: Buffer) => {
-          joined += chunk.toString();
-        });
-        for (
-          let attempt = 0;
-          attempt < 40 && !joined.includes('joined\n');
-          attempt++
-        ) {
-          if (
-            joined.includes('unavailable\n') ||
-            child.exitCode !== null ||
-            child.signalCode !== null
-          )
-            throw new Error('Extension process membership is unproven.');
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        if (!joined.includes('joined\n'))
-          throw new Error('Extension process membership is unproven.');
+        await waitForManagedExtensionMembership(child);
       } else {
         if (!child.pid) throw new Error('Extension process failed to start.');
         this.options.ledger!.addGroup({
