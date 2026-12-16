@@ -3278,6 +3278,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',
+  'queue.dragToReorder': 'Drag to reorder',
+  'queue.reorderFailed': 'Failed to reorder queued messages',
   'queue.footer':
     'Press ↑ to edit the latest queued message · Esc to clear queue',
   'queue.imageCount': (v) => `(+${v?.count ?? 0} images)`,
