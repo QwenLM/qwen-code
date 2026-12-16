@@ -826,6 +826,10 @@ export function AutofixPrWatchesDialog({
     return keys;
   }, [prGroups]);
 
+  useEffect(() => {
+    if (fleet.snapshot?.paused) setShowStartDialog(false);
+  }, [fleet.snapshot?.paused]);
+
   const handleWatchAll = useCallback(() => {
     if (fleet.snapshot?.paused) return;
     const requests: AutofixPrDirectStartRequest[] = batchTargets.map((item) => {
@@ -1083,6 +1087,7 @@ export function AutofixPrWatchesDialog({
               type="button"
               size="sm"
               variant="outline"
+              disabled={fleet.snapshot?.paused === true}
               onClick={() => setShowStartDialog(true)}
               data-testid="autofix-pr-add-watch"
             >
@@ -1350,11 +1355,18 @@ export function AutofixPrWatchesDialog({
                             outsideDaemon={!row.owner && elsewhere}
                             {...summaryActionProps}
                           />
-                          {recoverable && !canResume && (
-                            <div className={styles.hint}>
-                              {t('autofixPrWatches.manualRecovery')}
-                            </div>
-                          )}
+                          {recoverable &&
+                            !canResume &&
+                            !fleet.snapshot?.paused &&
+                            !classified?.isQueued &&
+                            !classified?.needsHumanCount &&
+                            (!classified?.fleetState ||
+                              classified.fleetState === 'idle' ||
+                              classified.fleetState === 'failed') && (
+                              <div className={styles.hint}>
+                                {t('autofixPrWatches.manualRecovery')}
+                              </div>
+                            )}
                           {!health &&
                             !recoverable &&
                             !row.owner &&
