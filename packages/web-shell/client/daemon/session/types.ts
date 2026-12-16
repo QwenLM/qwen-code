@@ -483,6 +483,7 @@ export interface DaemonModelInfo {
   id: string;
   baseModelId?: string;
   label: string;
+  description?: string;
   authType?: string;
   contextWindow?: number;
   modalities?: {

@@ -5,6 +5,7 @@
  */
 
 import type { DaemonWorkspaceProvidersStatus } from '@qwen-code/sdk/daemon';
+import type { DaemonReasoningControls } from '../daemon/session/types';
 
 export function isUnconfiguredWorkspace(
   providers: DaemonWorkspaceProvidersStatus | undefined,
@@ -80,6 +81,8 @@ export interface ComposerModelOption {
   channelKey?: string;
   id: string;
   label?: string;
+  description?: string;
+  reasoningPreview?: DaemonReasoningControls;
   tooltip?: string;
   disabled?: boolean;
 }
@@ -91,7 +94,7 @@ export interface ComposerModelOption {
 export function appendUnavailableComposerModels(
   available: readonly Pick<
     ComposerModelOption,
-    'id' | 'label' | 'channelKey'
+    'id' | 'label' | 'channelKey' | 'description' | 'reasoningPreview'
   >[],
   unavailable?: readonly { id: string; label?: string; tooltip?: string }[],
 ): ComposerModelOption[] {
@@ -104,6 +107,10 @@ export function appendUnavailableComposerModels(
       id: model.id,
       label: model.label,
       channelKey: model.channelKey,
+      ...(model.description ? { description: model.description } : {}),
+      ...(model.reasoningPreview
+        ? { reasoningPreview: model.reasoningPreview }
+        : {}),
     });
   }
   for (const model of unavailable ?? []) {

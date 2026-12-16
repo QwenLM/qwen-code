@@ -2190,6 +2190,10 @@ export function ChatPane({
         id: model.id,
         channelKey: model.channelKey,
         label: getModelDisplayName(model.label || model.id),
+        ...(model.description ? { description: model.description } : {}),
+        ...(model.reasoningPreview
+          ? { reasoningPreview: model.reasoningPreview }
+          : {}),
       })),
     [connection.models],
   );
