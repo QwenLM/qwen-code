@@ -405,10 +405,12 @@ async function withLedgerLock<T>(
   const lockPath = path.join(await fs.realpath(dir), path.basename(filePath));
   let compromised: Error | undefined;
   let acquiredLock = false;
-  // During acquisition proper-lockfile may remove a stale directory. Seal the
-  // next generation before removing it so any displaced holder stalled inside
-  // link() hits EEXIST (or lands below a newer snapshot) and future writers
-  // never append into the superseded generation.
+  // Removing the stale directory is what displaces its holder: until it is
+  // gone the holder still passes its lock identity check, so a takeover must
+  // not publish into the ledger first. Note the takeover here and seal once the
+  // new lock is held — a holder stalled inside link() still hits EEXIST, while
+  // one that has not read yet is stopped by the identity check.
+  let tookOverStaleLock = false;
   let mayRemove = () => true;
   const lockOptions: lockfile.LockOptions = {
     ...LOCK_OPTIONS,
@@ -417,14 +419,7 @@ async function withLedgerLock<T>(
       ...nodeFs,
       rmdir(targetDir: string, done: nodeFs.NoParamCallback) {
         if (!mayRemove()) return done(null);
-        if (!acquiredLock) {
-          try {
-            assertWriter?.();
-            sealNextGenerationSync(dir);
-          } catch (error) {
-            return done(error as NodeJS.ErrnoException);
-          }
-        }
+        if (!acquiredLock) tookOverStaleLock = true;
         nodeFs.rmdir(targetDir, done);
       },
       rmdirSync(targetDir: string) {
@@ -470,6 +465,10 @@ async function withLedgerLock<T>(
         current.birthtimeNs === acquired.birthtimeNs
       );
     };
+    if (tookOverStaleLock) {
+      assertWriter?.();
+      sealNextGenerationSync(dir);
+    }
     return await run(() => {
       assertWriter?.();
       if (compromised) throw compromised;
