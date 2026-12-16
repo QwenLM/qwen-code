@@ -49,7 +49,7 @@ vi.mock('./lib/paths.js', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   return { ...actual, worktreePath: csWorktreePathMock };
 });
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: csStdoutMock,
   writeStderrLine: csStdoutMock,
 }));
