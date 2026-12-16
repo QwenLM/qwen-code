@@ -606,3 +606,21 @@ describe('Composer shell alignment and compact icon contrast', () => {
     ]);
   });
 });
+
+describe('@-mention subtitle alignment', () => {
+  it('does not end-align the base subtitle while the compact overlay starts it', () => {
+    const base = entries((selector) => selector === '.atItemSubtitle');
+    expect(
+      base
+        .flatMap((entry) => entry.decls)
+        .some((decl) => decl.startsWith('justify-self:')),
+    ).toBe(false);
+    const compact = entries(
+      (selector) =>
+        selector === '.atPanel[data-web-shell-compact-overlay] .atItemSubtitle',
+    );
+    expect(compact.flatMap((entry) => entry.decls)).toContain(
+      'justify-self: start',
+    );
+  });
+});
