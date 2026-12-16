@@ -134,6 +134,60 @@ it('bounds the recent attempt-ID set per key', () => {
   });
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
 });
+it('keeps a newer sample when timestamps tie at the 20-sample cap', () => {
+  vi.useFakeTimers();
+  const channelKey = '9'.repeat(64);
+  const executionId = (i: number) => i.toString(16).padStart(36, '0');
+  const now = Date.now();
+  for (let i = 0; i < 20; i++) {
+    recordChannelSample({
+      channelKey,
+      executionId: executionId(i),
+      at: now,
+      success: false,
+    });
+  }
+  recordChannelSample({
+    channelKey,
+    executionId: executionId(20),
+    at: now,
+    success: true,
+  });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
+});
+it('rejects malformed channel keys and execution IDs', () => {
+  const channelKey = '7'.repeat(64);
+  for (const bad of [
+    { ...sample(1), channelKey: 'https://private' },
+    { ...sample(2), channelKey: 'A'.repeat(64) },
+    { ...sample(3), channelKey, executionId: 'not-an-attempt' },
+    { ...sample(4), channelKey, executionId: 'a'.repeat(40) },
+  ]) {
+    recordChannelSample(bad);
+  }
+  expect(channelHealth(channelKey)).toEqual({ count: 0 });
+});
+it('ignores channel samples carried by nested tool updates', () => {
+  const channelKey = '5'.repeat(64);
+  updateConnectionFromDaemonEvent(
+    {
+      id: 1,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'session_info_update',
+          _meta: {
+            modelChannel: { ...sample(1), channelKey },
+            parentToolCallId: 'tool-1',
+          },
+        },
+      },
+    } as DaemonEvent,
+    vi.fn(),
+  );
+  expect(channelHealth(channelKey)).toEqual({ count: 0 });
+});
 it('caps both dimensions and rejects raw channel metadata', () => {
   const channelKey = 'c'.repeat(64);
   for (let i = 0; i < 22; i++)

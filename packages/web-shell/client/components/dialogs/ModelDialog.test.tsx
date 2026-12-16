@@ -94,6 +94,26 @@ describe('ModelDialog current marker', () => {
     expect(marked[0].textContent).toContain('1.');
   });
 
+  it('labels same-name channels with their short key in the main dialog', () => {
+    const first = 'a'.repeat(64);
+    const second = 'b'.repeat(64);
+    mount(
+      <ModelDialog
+        onSelect={vi.fn()}
+        models={[
+          { id: 'studio', label: 'Studio', channelKey: first },
+          { id: 'studio', label: 'Studio', channelKey: second },
+          { id: 'other', label: 'Other', channelKey: 'https://private' },
+        ]}
+      />,
+    );
+    expect(
+      Array.from(container!.querySelectorAll('[data-model-channel-key]')).map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(['#aaaaaaaa', '#bbbbbbbb']);
+  });
+
   it('binds aria-selected to the current model, not the roving highlight', () => {
     const models = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
     mount(

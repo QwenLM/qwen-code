@@ -4043,10 +4043,14 @@ export const ZH: Messages = {
   'model.unpin': '取消收藏',
   'model.shortcuts': '快捷切换模型',
   'model.section': '模型',
-  'model.alias': '本地别名',
-  'model.samples': '样本不足',
-  'model.success': '成功率',
-  'model.ttft': (v) => `平均首 token ${v?.['ms']} 毫秒`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': '本地别名',
+        'model.samples': '样本不足',
+        'model.success': '成功率',
+        'model.ttft': (v) => `平均首 token ${v?.['ms']} 毫秒`,
+      }),
   'model.search': '搜索模型',
   'reasoning.options': '选项',
   'reasoning.thinking': '深度思考',

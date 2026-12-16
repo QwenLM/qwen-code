@@ -1615,6 +1615,10 @@ const MODEL_SHORTCUT_KEYS = [
   'model.pin',
   'model.unpin',
   'model.shortcuts',
+  'model.alias',
+  'model.samples',
+  'model.success',
+  'model.ttft',
 ] as const;
 
 describe('model shortcut catalog parity', () => {

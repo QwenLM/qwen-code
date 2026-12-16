@@ -6,6 +6,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { validChannelKey } from '../../utils/model-channel';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { dp } from './dialogStyles';
 import styles from './ModelDialog.module.css';
@@ -34,6 +35,7 @@ export interface ModelDialogModel {
   id: string;
   baseModelId?: string;
   label?: string;
+  channelKey?: string;
   authType?: string;
   contextWindow?: number;
   modalities?: {
@@ -232,6 +234,7 @@ export function ModelDialog({
           // highlight (which also lands on `currentIdx`, the first match).
           const isCurrent = index === currentIdx;
           const authType = getAuthType(model);
+          const channelKey = validChannelKey(model.channelKey);
           return (
             <div
               key={getModelKey(model)}
@@ -255,6 +258,11 @@ export function ModelDialog({
                 <span className={styles.provider}>[{authType}]</span>
               ) : null}
               <span className={styles.label}>{getModelName(model)}</span>
+              {channelKey ? (
+                <bdi className={styles.badge} data-model-channel-key="">
+                  #{channelKey.slice(0, 8)}
+                </bdi>
+              ) : null}
               {model.disabled ? (
                 <span className={styles.badge}>
                   {t('environment.unavailable')}

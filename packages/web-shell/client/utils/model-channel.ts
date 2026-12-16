@@ -128,7 +128,6 @@ export function recordChannelSample(raw: Record<string, unknown> | undefined) {
   samples.set(
     key,
     [
-      ...recent,
       {
         executionId,
         at,
@@ -136,6 +135,7 @@ export function recordChannelSample(raw: Record<string, unknown> | undefined) {
         success,
         ...(timing !== undefined ? { ttftMs: timing } : {}),
       },
+      ...recent,
     ]
       .sort((a, b) => b.receivedAt - a.receivedAt || b.at - a.at)
       .slice(0, 20),

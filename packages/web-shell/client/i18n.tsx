@@ -4265,10 +4265,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.unpin': 'Remove from favorites',
   'model.shortcuts': 'Model shortcuts',
   'model.section': 'Model',
-  'model.alias': 'Local alias',
-  'model.samples': 'Not enough samples',
-  'model.success': 'Success',
-  'model.ttft': (v) => `Avg TTFT ${v?.['ms']} ms`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': 'Local alias',
+        'model.samples': 'Not enough samples',
+        'model.success': 'Success',
+        'model.ttft': (v) => `Avg TTFT ${v?.['ms']} ms`,
+      }),
   'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',

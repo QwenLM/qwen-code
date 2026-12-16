@@ -244,6 +244,33 @@ it('resolves stable catalog keys across endpoint overrides and runtime routes', 
     ),
   ).toBe(explicitKey);
 
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      {
+        authType: 'openai',
+        baseUrl: 'https://runtime.example/v1',
+        apiKeyEnvKey: 'KEY',
+      },
+      [
+        {
+          authType: 'openai',
+          id: 'shared',
+          runtimeSnapshotId: 'runtime-snapshot',
+          isRuntimeModel: true,
+        },
+        ...routes,
+      ],
+      {
+        registryBaseUrl: null,
+        runtime: {
+          baseUrl: 'https://runtime.example/v1',
+          apiKeyEnvKey: 'KEY',
+        },
+      },
+    ),
+  ).toBe(implicitKey);
+
   const runtimeRoute = {
     authType: 'openai',
     id: 'runtime-model',
