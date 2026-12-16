@@ -27,12 +27,13 @@ type RouteEntry = readonly [HttpMethod, string, number, MutateMode, string];
 
 // Provenance: first derived from the pre-split monolith at ab4b5d675d7d, then
 // re-derived from the Express router stack after each main sync and extended
-// only by routes main added after that baseline (currently turn-chapter-title
-// and the three PR action routes from #20346: update-branch, blocking-reviews,
-// and reviews/:reviewId/dismiss, bringing the table to 135). It matches the
-// pre-split table on the routes that existed at the baseline, not row-for-row:
-// turn-chapter-title does not exist at ab4b5d675d7d. A green run proves
-// head == this fixture, not head == base.
+// only by routes main added after that baseline. The additions include
+// turn-chapter-title, the three PR action routes from #20346 (update-branch,
+// blocking-reviews, and reviews/:reviewId/dismiss), the four PR merge routes
+// from #20790, and mid-turn reordering from #20845. The 140-route fixture
+// matches the pre-split table on the routes that existed at the baseline,
+// not row-for-row: turn-chapter-title does not exist at ab4b5d675d7d.
+// A green run proves head == this fixture, not head == base.
 const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ['POST', '/session/:id/title/suggest', 2, 'strict', 'middleware|<anon>'],
   [
@@ -425,6 +426,34 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
     'middleware|<anon>',
   ],
   [
+    'GET',
+    '/workspaces/:workspace/session/:id/prs/:number/merge-info',
+    1,
+    'none',
+    '<anon>',
+  ],
+  [
+    'POST',
+    '/workspaces/:workspace/session/:id/prs/:number/merge',
+    2,
+    'strict',
+    'middleware|<anon>',
+  ],
+  [
+    'POST',
+    '/workspaces/:workspace/session/:id/prs/:number/auto-merge',
+    2,
+    'strict',
+    'middleware|<anon>',
+  ],
+  [
+    'POST',
+    '/workspaces/:workspace/session/:id/prs/:number/auto-merge/disable',
+    2,
+    'strict',
+    'middleware|<anon>',
+  ],
+  [
     'PATCH',
     '/workspaces/:workspace/session/:id/metadata',
     2,
@@ -542,6 +571,13 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   [
     'POST',
     '/session/:id/mid-turn-messages/send-now',
+    2,
+    'default',
+    'middleware|ownerMutableHandler',
+  ],
+  [
+    'POST',
+    '/session/:id/mid-turn-messages/reorder',
     2,
     'default',
     'middleware|ownerMutableHandler',
@@ -679,7 +715,7 @@ function deriveRouteTable(
 }
 
 describe('registerSessionRoutes route table parity', () => {
-  it('registers the exact 135 routes in order with matching handler counts and mutate guards', () => {
+  it('registers the exact 140 routes in order with matching handler counts and mutate guards', () => {
     const stack = routerStackOf(buildApp());
 
     // Every layer must be a route: middleware or a mounted Router would mean
