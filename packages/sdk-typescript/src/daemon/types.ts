@@ -4294,8 +4294,10 @@ export interface DaemonUsageHeatmapDay {
  */
 export interface DaemonUsageDashboard {
   generatedAt: string;
-  /** The window `summary` covers; the heatmap below is always ~6 months. */
+  /** The window `summary` covers unless a specific date is selected. */
   range: DaemonUsageRange;
+  /** Explicitly selected daemon-local day (YYYY-MM-DD), if requested. */
+  date?: string;
   summary: DaemonUsageDashboardTotals;
   /** Per-model token share for the range, sorted by tokens desc. */
   models: DaemonUsageModelShare[];
@@ -4303,6 +4305,8 @@ export interface DaemonUsageDashboard {
   skills: DaemonUsageSkillCall[];
   /** Per-day tokens + distinct active-session counts across the range window. */
   daily: DaemonUsageDailyPoint[];
+  /** Last 30 local days ending today, independent of date and range. */
+  recentDaily?: DaemonUsageDailyPoint[];
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, DaemonUsageHeatmapDay>;
   heatmapDays: number;

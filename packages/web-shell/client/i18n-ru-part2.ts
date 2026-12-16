@@ -894,6 +894,12 @@ export const RU_PART2: Record<
   'daemon.charts.tokens.help':
     'Входные (промпт) и выходные (completion) токены, отнесённые к ходам модели за окно — расход модели со временем.',
   'daemon.usage.today': 'Сегодня',
+  'daemon.usage.yesterday': 'Вчера',
+  'daemon.usage.date': 'Дата',
+  'daemon.usage.previousDay': 'Предыдущий день',
+  'daemon.usage.nextDay': 'Следующий день',
+  'daemon.usage.history': 'Расход по дням',
+  'daemon.usage.cache': 'Кэш',
   'daemon.usage.period7d': '7д',
   'daemon.usage.period30d': '30д',
   'daemon.usage.rangeWeek': 'Последние 7 дней',

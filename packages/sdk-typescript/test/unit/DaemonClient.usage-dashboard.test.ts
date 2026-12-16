@@ -39,6 +39,24 @@ describe('DaemonClient.usageDashboard', () => {
     );
   });
 
+  it('passes a local date without adding a range and returns recent usage', async () => {
+    const date = '2024-02-29';
+    const recentDaily = [{ date, tokens: 42, sessions: 1 }];
+    const fetch = vi.fn(async () => Response.json({ date, recentDaily }));
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      fetch,
+    });
+    const result = await client.usageDashboard({ date });
+    expect(fetch).toHaveBeenCalledWith(
+      'http://daemon/usage/dashboard?date=2024-02-29',
+      expect.any(Object),
+    );
+    expect(result.date).toBe(date);
+    expect(result.recentDaily).toEqual(recentDaily);
+  });
+
   it('uses a 60s default timeout that survives past the standard 30s fetch timeout', async () => {
     vi.useFakeTimers();
     try {

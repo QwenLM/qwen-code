@@ -22,7 +22,7 @@ let mockState: HookState = {
 };
 // Captures the options the tab passes to the hook, so we can assert the
 // selected range flows through (which is what drives the refetch).
-let lastUsageOpts: { range?: string } | undefined;
+let lastUsageOpts: { range?: string; date?: string } | undefined;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useUsageDashboard: (opts: { range?: string } = {}) => {
@@ -232,6 +232,102 @@ describe('UsageDashboardTab', () => {
     expect(after[1]!.getAttribute('aria-pressed')).toBe('true');
     expect(after[0]!.getAttribute('aria-pressed')).toBe('false');
     expect(lastUsageOpts?.range).toBe('week');
+  });
+
+  it('shows newest days first, including zeros, and reuses the selected day details', () => {
+    const recentDaily = Array.from({ length: 30 }, (_, i) => ({
+      date: `2026-06-${String(i + 1).padStart(2, '0')}`,
+      tokens: i === 28 ? 0 : 321,
+      sessions: i === 28 ? 0 : 8,
+    }));
+    const dashboard = makeDashboard({
+      recentDaily,
+      heatmap: { '2026-06-30': { tokens: 321, cacheReadRate: 0 } },
+    });
+    mockState = { dashboard, loading: false, error: null, reload };
+    renderTab();
+    const rows = () => container!.querySelectorAll('button time');
+    expect(rows()).toHaveLength(7);
+    expect(rows()[0]!.getAttribute('datetime')).toBe('2026-06-30');
+    expect(rows()[0]!.parentElement!.textContent).toContain('0%');
+    expect(rows()[1]!.parentElement!.textContent).toContain('00—');
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-expanded]')!
+        .click(),
+    );
+    expect(rows()).toHaveLength(30);
+    act(() => rows()[29]!.closest('button')!.click());
+    expect(lastUsageOpts).toMatchObject({ range: 'today', date: '2026-06-01' });
+    expect(container!.querySelector('header')!.textContent).toContain('Today');
+    mockState.dashboard = {
+      ...dashboard,
+      date: '2026-06-01',
+      summary: { ...dashboard.summary, totalTokens: 321 },
+      models: [{ ...dashboard.models[0], model: 'selected-model' }],
+      skills: [{ name: 'selected-skill', count: 2 }],
+    };
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <UsageDashboardTab />
+        </I18nProvider>,
+      );
+    });
+    expect(container!.querySelector('header')!.textContent).toContain(
+      '2026-06-01321',
+    );
+    expect(digits()).toMatch(/selected-model.*selected-skill.*Dailyusage/);
+    expect(rows()).toHaveLength(30);
+    act(() => segments()[1]!.click());
+    expect(lastUsageOpts?.date).toBeUndefined();
+    expect(lastUsageOpts?.range).toBe('week');
+  });
+
+  it('preserves daemon-local navigation across loading and failure', () => {
+    mockState = {
+      dashboard: makeDashboard({
+        recentDaily: [{ date: '2024-03-01', tokens: 0, sessions: 0 }],
+      }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Next day"]',
+    )!;
+    expect(next.disabled).toBe(true);
+    const input = container!.querySelector('input')!;
+    expect(input.min).toBe('2023-03-02');
+    expect(input.max).toBe('2024-03-01');
+    act(() =>
+      Array.from(container!.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Yesterday')!
+        .click(),
+    );
+    expect(lastUsageOpts?.date).toBe('2024-02-29');
+    for (const loading of [true, false]) {
+      mockState = {
+        dashboard: undefined,
+        loading,
+        error: loading ? null : new Error('failed'),
+        reload,
+      };
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <UsageDashboardTab />
+          </I18nProvider>,
+        );
+      });
+      expect(container!.querySelector('input')?.value).toBe('2024-02-29');
+    }
+    act(() => next.click());
+    expect(lastUsageOpts?.date).toBe('2024-03-01');
+    act(() => segments()[0]!.click());
+    expect(lastUsageOpts?.date).toBeUndefined();
+    expect(lastUsageOpts?.range).toBe('today');
   });
 
   it('labels the hero with the range the server echoed', () => {

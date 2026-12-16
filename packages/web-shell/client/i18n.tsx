@@ -1996,6 +1996,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.charts.tokens.help':
     'Input (prompt) and output (completion) tokens attributed to model turns per window — model spend over time.',
   'daemon.usage.today': 'Today',
+  'daemon.usage.yesterday': 'Yesterday',
+  'daemon.usage.date': 'Date',
+  'daemon.usage.previousDay': 'Previous day',
+  'daemon.usage.nextDay': 'Next day',
+  'daemon.usage.history': 'Daily usage',
+  'daemon.usage.cache': 'Cache',
   'daemon.usage.period7d': '7D',
   'daemon.usage.period30d': '30D',
   'daemon.usage.rangeWeek': 'Last 7 days',

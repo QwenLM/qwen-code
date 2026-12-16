@@ -1675,6 +1675,8 @@ export class DaemonClient {
   async usageDashboard(
     opts: {
       range?: DaemonUsageRange;
+      /** Daemon-local YYYY-MM-DD in the last 366 days. Omit range or use today. */
+      date?: string;
       heatmapDays?: number;
       refresh?: boolean;
       timeoutMs?: number;
@@ -1682,6 +1684,7 @@ export class DaemonClient {
   ): Promise<DaemonUsageDashboard> {
     const params = new URLSearchParams();
     if (opts.range !== undefined) params.set('range', opts.range);
+    if (opts.date !== undefined) params.set('date', opts.date);
     if (opts.heatmapDays !== undefined) {
       params.set('heatmapDays', String(opts.heatmapDays));
     }

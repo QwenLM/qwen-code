@@ -72,6 +72,19 @@ function parseRange(raw: unknown): UsageRange {
     : 'today';
 }
 
+function isUsageDate(date: unknown, now: number): date is string {
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return false;
+  }
+  const earliest = new Date(now);
+  earliest.setDate(earliest.getDate() - (MAX_HEATMAP_DAYS - 1));
+  return (
+    date >= localDateKey(earliest.getTime()) &&
+    date <= localDateKey(now) &&
+    localDateKey(Date.parse(`${date}T12:00:00`)) === date
+  );
+}
+
 /** Parse + clamp `?heatmapDays=`; anything invalid falls back to the default. */
 function parseHeatmapDays(raw: unknown): number {
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
@@ -198,17 +211,31 @@ export function registerUsageStatsRoutes(
   };
 
   app.get('/usage/dashboard', async (req, res) => {
-    const range = parseRange(req.query['range']);
+    const rawRange = req.query['range'];
+    const date = req.query['date'];
+    if (
+      date !== undefined &&
+      ((rawRange !== undefined && rawRange !== 'today') ||
+        !isUsageDate(date, Date.now()))
+    ) {
+      res.status(400).json({
+        error:
+          'Expected a local YYYY-MM-DD in the last 366 days with range=today or no range',
+        code: 'invalid_usage_date',
+      });
+      return;
+    }
+    const range = parseRange(rawRange);
     const heatmapDays = parseHeatmapDays(req.query['heatmapDays']);
     const forceRefresh = parseRefresh(req.query['refresh']);
     try {
       const entry = await getSourcesEntry(forceRefresh);
-      const cacheKey = `${localDateKey(Date.now())}\0${range}\0${heatmapDays}`;
+      const cacheKey = `${localDateKey(Date.now())}\0${range}\0${date ?? ''}\0${heatmapDays}`;
       let dashboard = entry.dashboards.get(cacheKey);
       if (!dashboard) {
         dashboard = buildUsageDashboard(
           entry.sources.records,
-          { range, heatmapDays },
+          { range, heatmapDays, date },
           entry.sources.ledgerDaily,
           entry.sources.runtimeScopes,
         );
