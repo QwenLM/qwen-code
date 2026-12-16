@@ -112,11 +112,11 @@ export function HourlyUsage({ hourly }: { hourly: Hourly }) {
         })}
       </div>
       <div className={styles.axis} aria-hidden="true" dir="ltr">
-        <span>00</span>
-        <span>06</span>
-        <span>12</span>
-        <span>18</span>
-        <span>23</span>
+        {[0, 6, 12, 18, 23].map((hour) => (
+          <span key={hour} style={{ gridColumn: hour + 1 }}>
+            {String(hour).padStart(2, '0')}
+          </span>
+        ))}
       </div>
       {!selection?.row && detail}
       <div className={styles.line}>

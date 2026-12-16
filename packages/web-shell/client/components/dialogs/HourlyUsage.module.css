@@ -1,5 +1,4 @@
-.line,
-.axis {
+.line {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -17,9 +16,17 @@
   text-transform: capitalize;
 }
 
-.chart {
+.chart,
+.axis {
   display: grid;
   grid-template-columns: repeat(24, minmax(0, 1fr));
+}
+
+.axis {
+  justify-items: center;
+}
+
+.chart {
   height: 76px;
 }
 
