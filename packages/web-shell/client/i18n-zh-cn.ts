@@ -40,6 +40,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markd
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_ZH } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
@@ -4633,8 +4634,16 @@ export const ZH: Messages = {
   'turn.executionSteps': (v) => `${v?.count ?? 0} 步`,
   'turn.toolCalls': (v) => `工具 ${v?.count ?? 0} 次`,
   'turn.thinkingCount': (v) => `思考 ${v?.count ?? 0} 次`,
-  'turn.stopped': '你已取消请求',
+  'turn.stopped': '你取消了请求',
   'turn.stoppedAfter': (v) => `你在 ${v?.duration ?? '0s'} 后取消了请求`,
+  'turn.stoppedNeutral': '请求已停止',
+  'turn.stoppedNeutralAfter': (v) => `请求在 ${v?.duration ?? '0s'} 后已停止`,
+  'turn.stoppedPermissionTimeout': '等待审批超时，请求已停止',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `等待审批超时，请求在 ${v?.duration ?? '0s'} 后已停止`,
+  'turn.stoppedQuestionTimeout': '等待回答超时，请求已停止',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `等待回答超时，请求在 ${v?.duration ?? '0s'} 后已停止`,
   'message.renderError': '此消息无法显示。',
   'tasks.title': '后台任务',
   'tasks.empty': '当前没有运行中的任务',
@@ -5620,6 +5629,7 @@ export const ZH: Messages = {
   ...OVERVIEW_MESSAGES_ZH,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S1_MESSAGES_ZH,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,
