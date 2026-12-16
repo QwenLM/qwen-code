@@ -2711,20 +2711,14 @@ export const ChatEditor = memo(
           !!core.atMenu,
         pickerContext,
       );
-    const modelSelectionDisabled = Boolean(
-      modelScope?.busy && !modelScope.pending,
-    );
+    const rowBlocked = Boolean(modelScope?.busy && !modelScope.pending);
     const { items: shortcutItems, shortcuts } = useModelShortcuts(
       onSelectModel ? modelShortcutsKey : undefined,
       availableModels,
       unavailableModels,
       modelRoutes,
     );
-    const modelItems = guardModelItems(
-      shortcutItems,
-      modelSelectionDisabled,
-      currentModel,
-    );
+    const modelItems = guardModelItems(shortcutItems, rowBlocked, currentModel);
     const { scopeControl, selectModel, pendingModel } = useModelScope(
       modelScope,
       modelPickerScope,
@@ -3072,7 +3066,7 @@ export const ChatEditor = memo(
     ) => {
       if (
         modelControlsDisabled ||
-        modelSelectionDisabled ||
+        rowBlocked ||
         choices.busy ||
         modelItems.some((item) => item.id === modelId && item.disabled)
       ) {
@@ -4803,9 +4797,7 @@ export const ChatEditor = memo(
           <ModelShortcuts
             items={shortcuts}
             activeId={currentModel}
-            disabled={
-              modelControlsDisabled || choices.busy || modelSelectionDisabled
-            }
+            disabled={modelControlsDisabled || choices.busy || rowBlocked}
             onSelect={(modelId) => handleModelSelect(modelId, 'shortcut')}
           />
         )}
