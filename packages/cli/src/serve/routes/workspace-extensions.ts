@@ -49,7 +49,7 @@ import express, {
   type Response,
 } from 'express';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   lookupSkillDisablement,
   resolveSkillSettings,

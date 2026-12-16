@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   isStreamingVoiceModel: vi.fn(),
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
 }));
 

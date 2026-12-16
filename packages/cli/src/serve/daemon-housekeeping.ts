@@ -36,7 +36,7 @@ import {
   runOpenAILogCleanup,
   type OpenAILogCleanupTarget,
 } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 

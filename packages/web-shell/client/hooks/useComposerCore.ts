@@ -4890,8 +4890,9 @@ export function useComposerCore(
           }
           if (cycleModeOnTabRef.current) {
             onCycleModeRef.current?.();
+            return true;
           }
-          return true;
+          return false;
         },
       },
       {

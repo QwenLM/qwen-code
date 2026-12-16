@@ -344,3 +344,16 @@ describe('Compact visual-viewport keyboard inset and usage bar contracts', () =>
     expect(singleTailRule!.get('flex')).toBe('1 1 0');
   });
 });
+
+describe('Scoped root font-scale contract', () => {
+  it('binds .app root font-size to the scale token so inherited shell text scales', () => {
+    const rules = findRules(appCss, '.app');
+    expect(rules.length).toBeGreaterThan(0);
+    expect(
+      rules.some(
+        (decls) =>
+          decls.get('font-size') === 'var(--web-shell-text-base, 14px)',
+      ),
+    ).toBe(true);
+  });
+});
