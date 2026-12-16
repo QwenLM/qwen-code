@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE,
   buildGitHubPullRequestWatchFingerprint,
   fetchGitHubPullRequestViewsBatch,
   fetchGitHubPullRequestWatchFingerprintsBatch,
@@ -18,6 +17,7 @@ import {
   mergeWorkflowRunSupplements,
   type GitHubPullRequestCheckEntry,
 } from './github-prs.js';
+import { extractAliasedNumbers } from '../test-utils/github-prs-batch-fixtures.js';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -119,7 +119,7 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
 
   it('batches 25 PRs into a single GraphQL fingerprint request on github.com and omits mergeQueueRemovals on GHES', async () => {
     const urls = Array.from(
-      { length: GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE },
+      { length: 25 },
       (_, i) => `https://github.com/o/r/pull/${i + 1}`,
     );
     const repoMap: Record<string, unknown> = {};
@@ -149,7 +149,8 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
     );
     expect(mockExecFile).toHaveBeenCalledTimes(1);
     expect(queries[0]).toContain('mergeQueueRemovals');
-    expect(results.size).toBe(GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE);
+    expect(extractAliasedNumbers(queries[0]!)).toHaveLength(25);
+    expect(results.size).toBe(25);
     expect(results.get(urls[0]!)?.kind).toBe('ok');
 
     // GHES omits mergeQueueRemovals and falls back to unsupported when older schema rejects fields.
@@ -282,6 +283,8 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
     );
     expect(queries[0]).toContain('isRequired(pullRequestNumber: 1)');
     expect(queries[0]).toContain('mergeQueueRemovals');
+    expect(queries[0]).toContain('isCrossRepository');
+    expect(queries[0]).toContain('headRepositoryOwner');
     expect(queries[0]).not.toContain('viewer');
     const pr1 = results.get('https://github.com/o/r/pull/1');
     expect(pr1?.kind).toBe('ok');

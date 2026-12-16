@@ -79,6 +79,7 @@
   - `remarksComplete` 为 `true` 且距 `watchFingerprint.observedAt` 未满 `PR_WATCH_FINGERPRINT_REREAD_MS`（30 分钟）。
 - 仅 `status` 变化时只拉 `batchView` 不重拉评论；仅 `remarks` 变化且详情干净时只拉 `batchComments`，且评论活动查询携带 `reviewDecision`，使仅评论体产生的评审决定变化无需完整 view 即可持久化。
 - 安静的指纹跳过不占用完整 view 的分发额度；探测窗口（30 个目标）之外的目标留在轮转中等待下一 tick，而不会退化为完整 view。
+- 在 `github.com` 上，即使单个 PR 的 view 分块也使用 rich GraphQL fragment（携带 `isRequired`、`isCrossRepository`/`headRepositoryOwner` 和 `mergeQueueRemovals`），不会回退到 `gh pr view --json`；GHES 与 `http:` 单 PR 分块保留旧回退以兼容旧 schema。
 - 旧 GHES 拒绝 `checkRunCountsByState` / `statusContextCountsByState` / `lastEditedAt` 时，指纹接口返回 `{ kind: 'unsupported' }`，观察循环无缝回退至 `batchView`。
 
 ## 4. 约束与风险
@@ -90,7 +91,7 @@
 ## 5. 验证计划与验收标准
 
 1. **纯评估器单测（`pr-watch-evaluator.test.ts`）**：覆盖静默基线、`checksPendingAtStart`、`placeholder` 未读防护、required vs advisory + `owedChecks`、`action-required` 保持与每 head 仅报一次、`CANCELLED` 不判失败、15 分钟 `no-checks` 超时与能力门控、冲突边沿、merge queue 踢出（忽略 `merged`、开前整秒下限、id 去重）以及 `endedWatch` 继承。
-2. **存储与配置单测（`pr-watch-store.test.ts`、`pr-watch-config.test.ts`）**：验证 `evalState`、`endedWatch`、`watchFingerprint`、`awaitingApprovalChecks` 与扩展后 `PR_TRANSITION_TYPES` 的持久化、边界校验与旧文件兼容性。
+2. **存储与配置单测（`pr-watch-store.test.ts`、`pr-watch-store.eval.test.ts`、`pr-watch-config.test.ts`）**：验证 `evalState`、`endedWatch`、`watchFingerprint`、`awaitingApprovalChecks` 与扩展后 `PR_TRANSITION_TYPES` 的持久化、边界校验与旧文件兼容性。
 3. **Core GitHub 单测（`github-prs.test.ts`）**：验证 `ACTION_REQUIRED` 映射为 `pending` + `awaitingApprovalChecks`（不进 `failingChecks`）、`CANCELLED` 仍被忽略、`isRequired` 与 `mergeQueueRemoval` 仅在 `github.com` 查询、GHES 省略与降级、`fetchGitHubWorkflowRunSupplements` 审批/占位/未完成 runs 补全，以及 `fetchGitHubPullRequestWatchFingerprintsBatch` 25 PR 单次批量查询与旧 GHES 降级。
 4. **观察与中央驱动单测（`pr-watch-observation*.test.ts`、`autofix-central-driver.test.ts`）**：验证 25 个安静 PR 仅发 1 次指纹查询而不发重 view/comment 查询、安静跳过不占用完整 view 额度也不对探测窗口外目标做完整 view、仅 status 变化跳过评论、仅 remarks 变化持久化 `reviewDecision`、30 分钟到期重读、`inFlight` 强制重读详情、新增事件按订阅触发，以及 `AutofixCentralDriver` 不为 `checks_awaiting_approval` / `checks_passed` / `no_checks` 起修复回合。
 5. **构建与静态检查**：`npm run build`、`NODE_OPTIONS=--max-old-space-size=8192 npm run typecheck`、schema 同步检查，以及 `packages/core`、`packages/settings`、`packages/cli` 相关单测全绿。

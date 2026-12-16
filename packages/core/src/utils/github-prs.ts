@@ -2817,11 +2817,18 @@ async function runGroupedBatch<T extends ViewResult | CommentResult>(
       ? { ...(env ?? process.env), GH_HOST: host }
       : env;
     const hostArgs = parsed.port ? [] : ['--hostname', host];
+    // Rich github.com views need the GraphQL fragment even for a one-PR
+    // chunk; `gh pr view --json` lacks isRequired, cross-repo metadata and
+    // merge-queue removals.
+    const richGithubView = !comments && isGithubComHost(host);
     for (let offset = 0; offset < items.length; offset += size) {
       let pending = items.slice(offset, offset + size);
       const retry: BatchItem[] = [];
       let timedOut = false;
-      if (pending.length === 1 || parsed.protocol === 'http:') {
+      if (
+        (pending.length === 1 && !richGithubView) ||
+        parsed.protocol === 'http:'
+      ) {
         retry.push(...pending);
         pending = [];
       }

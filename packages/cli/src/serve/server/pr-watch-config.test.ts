@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadServeFastPathSettings } from '../fast-path-settings.js';
 import {
   DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+  PR_TRANSITION_TYPES,
   prWatchChannelsSignature,
   resolveAutofixPrAuditConfig,
   resolveAutofixPrConfig,
@@ -682,5 +683,13 @@ describe('resolveAutofixPrConfig', () => {
     } finally {
       rmSync(wsDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('PR_TRANSITION_TYPES vocabulary', () => {
+  it('accepts every check-state and merge-queue transition in settings', () => {
+    const all = [...PR_TRANSITION_TYPES];
+    const config = resolveSessionPrWatchConfig({ events: all }, {});
+    expect([...config.events].sort()).toEqual([...all].sort());
   });
 });
