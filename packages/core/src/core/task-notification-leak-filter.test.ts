@@ -99,6 +99,32 @@ describe('TaskNotificationLeakFilter', () => {
       stripped: true,
     });
 
+    // A trailing backslash inside an open inline code span (e.g. a Windows
+    // path) is literal in CommonMark and must not escape the closing backtick.
+    const trailingBackslashCases = [
+      {
+        prose: 'Saved to `C:\\tmp\\` now.',
+        leak: '\n<task-notification>\n<status>completed</status>\n<summary>Done.</summary>\n</task-notification>',
+      },
+      {
+        prose: 'Use `abc\\` here.',
+        leak: '\n</status>\n<summary>Done.</summary>\n</task-notification>',
+      },
+      {
+        prose: 'Use ``abc\\`` here.',
+        leak: '\n<task-notification>\n<status>completed</status>\n</task-notification>',
+      },
+      {
+        prose: 'Use `line1\nline2\\` here.',
+        leak: '\n<task-notification>\n<status>completed</status>\n</task-notification>',
+      },
+    ];
+    for (const { prose, leak } of trailingBackslashCases) {
+      const text = prose + leak;
+      expect(run([text])).toEqual({ output: prose, stripped: true });
+      expect(run(byChar(text))).toEqual({ output: prose, stripped: true });
+    }
+
     const afterClosedFence =
       'Output:\n```txt\nok\n```\n' +
       '<task-notification>\n<status>completed</status>\n</task-notification>';
@@ -232,6 +258,83 @@ describe('TaskNotificationLeakFilter', () => {
       output: indentedAfterClosedFence,
       stripped: false,
     });
+
+    // CommonMark allows an indented code block after any non-paragraph block:
+    // Setext headings, thematic breaks, closed HTML blocks (types 1-5), link
+    // reference definitions, and blockquotes ending in a non-paragraph block.
+    const indentedXml =
+      '    <task-notification>\n' +
+      '    <status>completed</status>\n' +
+      '    </task-notification>';
+    const nonParagraphPredecessors = [
+      'Example\n=======',
+      'Example\n-------',
+      'Example\n=',
+      'Example\n-',
+      '---',
+      '***',
+      '___',
+      '- - -',
+      'Para\n***',
+      '<!-- note -->',
+      '<!--\nnote\n-->',
+      '<script>alert(1)</script>',
+      '<script>\nconst x = 1;\n</script>',
+      '<?php echo 1; ?>',
+      '<!DOCTYPE html>',
+      '<![CDATA[ok]]>',
+      '[x]: /y',
+      'Intro\n\n[x]: /y "title"',
+      '[x]:\n  /y',
+      '> # heading',
+    ];
+    for (const prefix of nonParagraphPredecessors) {
+      const codeSample = `${prefix}\n${indentedXml}`;
+      expect(run([codeSample])).toEqual({
+        output: codeSample,
+        stripped: false,
+      });
+      expect(run(byChar(codeSample))).toEqual({
+        output: codeSample,
+        stripped: false,
+      });
+
+      // Column-0 leaks after the same non-paragraph blocks are still stripped.
+      const unindentedLeak =
+        `${prefix}\n` +
+        '<task-notification>\n<status>completed</status>\n</task-notification>';
+      expect(run([unindentedLeak])).toEqual({
+        output: prefix,
+        stripped: true,
+      });
+      expect(run(byChar(unindentedLeak))).toEqual({
+        output: prefix,
+        stripped: true,
+      });
+    }
+
+    // Paragraph predecessors cannot be interrupted by an indented code block,
+    // so indented XML after them is still stripped.
+    const paragraphPredecessors = [
+      '#hashtag',
+      '####### not a heading',
+      'Intro\n\n=======',
+      'Intro\n\n--',
+      'Intro\n[x]: /y',
+      '[Note]: see below',
+      '> quoted paragraph',
+    ];
+    for (const prefix of paragraphPredecessors) {
+      const leakSample = `${prefix}\n${indentedXml}`;
+      expect(run([leakSample])).toEqual({
+        output: prefix,
+        stripped: true,
+      });
+      expect(run(byChar(leakSample))).toEqual({
+        output: prefix,
+        stripped: true,
+      });
+    }
   });
 
   it('matches closing tags case-insensitively without shifting offsets', () => {
@@ -293,5 +396,63 @@ describe('TaskNotificationLeakFilter', () => {
         oversized.slice(10000),
       ]),
     ).toEqual({ output: oversized, stripped: false });
+  });
+
+  it('handles repeated candidate-tag lines under the hold budget in linear time', () => {
+    const summaryLines = Array.from(
+      { length: 700 },
+      (_, i) => `<summary>Row ${i}</summary>\n`,
+    );
+    const whole = summaryLines.join('');
+
+    const startWhole = performance.now();
+    expect(run([whole])).toEqual({ output: whole, stripped: false });
+    const wholeMs = performance.now() - startWhole;
+
+    const startLineByLine = performance.now();
+    expect(run(summaryLines)).toEqual({ output: whole, stripped: false });
+    const lineByLineMs = performance.now() - startLineByLine;
+
+    const detailsList = ['<details>\n', ...summaryLines, '</details>'];
+    const startDetails = performance.now();
+    expect(run(detailsList)).toEqual({
+      output: detailsList.join(''),
+      stripped: false,
+    });
+    const detailsMs = performance.now() - startDetails;
+
+    // Previously 700 lines took >8 seconds (cubic). Linear execution stays
+    // well below 500 ms even on slow CI runners.
+    expect(wholeMs).toBeLessThan(500);
+    expect(lineByLineMs).toBeLessThan(500);
+    expect(detailsMs).toBeLessThan(500);
+
+    // Repeated benign `<summary>` lines (closed or unclosed) followed by a
+    // genuine leaked envelope must still preserve the prose and strip the leak.
+    const closedPlusLeak =
+      summaryLines.slice(0, 300).join('') +
+      '<task-notification>\n<status>completed</status>\n</task-notification>';
+    const expectedClosed = summaryLines.slice(0, 300).join('').slice(0, -1);
+    const startClosedLeak = performance.now();
+    expect(run([closedPlusLeak])).toEqual({
+      output: expectedClosed,
+      stripped: true,
+    });
+    expect(performance.now() - startClosedLeak).toBeLessThan(500);
+
+    const unclosedLines = Array.from(
+      { length: 300 },
+      (_, i) => `<summary>Unclosed row ${i}\n`,
+    );
+    const unclosedPlusLeak =
+      unclosedLines.join('') +
+      '<task-notification>\n<status>completed</status>\n</task-notification>';
+    const expectedUnclosed = unclosedLines.join('').slice(0, -1);
+    const startUnclosedLeak = performance.now();
+    expect(run([unclosedPlusLeak])).toEqual({
+      output: expectedUnclosed,
+      stripped: true,
+    });
+    expect(performance.now() - startUnclosedLeak).toBeLessThan(500);
   });
 });

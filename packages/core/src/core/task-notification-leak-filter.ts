@@ -60,12 +60,255 @@ const SINGLE_LINE_CHILD_TAGS = new Set([
 ]);
 
 const MAX_HOLD_CHARS = 16 * 1024;
+const MAX_LINE_CLASSIFY_CHARS = 4096;
+
+type HtmlBlockType = 1 | 2 | 3 | 4 | 5;
+
+type InvalidCandidateReason =
+  | 'unconditional'
+  | 'open-tag-single-line'
+  | 'nested-envelope'
+  | 'closing-child-after-envelope';
 
 type CandidateClassification =
   | { kind: 'prefix' }
   | { kind: 'complete' }
   | { kind: 'complete-line'; consumedBodyLength: number }
-  | { kind: 'invalid' };
+  | { kind: 'invalid'; failPos: number; reason: InvalidCandidateReason };
+
+interface CompletedLineState {
+  allowsIndentedCode: boolean;
+  nextInParagraph: 'none' | 'plain' | 'blockquote';
+  nextHtmlBlockType: HtmlBlockType | null;
+  nextLinkRefPending: boolean;
+}
+
+function isAtxHeading(content: string): boolean {
+  return /^#{1,6}(?:[ \t]|$)/.test(content);
+}
+
+function isSetextUnderline(content: string): boolean {
+  return /^(?:=+|-+)[ \t]*$/.test(content);
+}
+
+function isThematicBreak(content: string): boolean {
+  return /^(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/.test(content);
+}
+
+function detectHtmlBlockStart(content: string): HtmlBlockType | null {
+  if (!content.startsWith('<')) return null;
+  if (/^<(?:pre|script|style|textarea)(?:[ \t>]|$)/i.test(content)) return 1;
+  if (content.startsWith('<!--')) return 2;
+  if (content.startsWith('<?')) return 3;
+  if (content.startsWith('<![CDATA[')) return 5;
+  if (/^<![a-zA-Z]/.test(content)) return 4;
+  return null;
+}
+
+function matchesHtmlBlockEnd(type: HtmlBlockType, text: string): boolean {
+  switch (type) {
+    case 1:
+      return /<\/(?:pre|script|style|textarea)>/i.test(text);
+    case 2:
+      return text.includes('-->');
+    case 3:
+      return text.includes('?>');
+    case 4:
+      return text.includes('>');
+    case 5:
+      return text.includes(']]>');
+    default:
+      return false;
+  }
+}
+
+function parseLinkRefDestAndTitle(text: string, start: number): boolean {
+  let pos = start;
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
+    pos++;
+  }
+  if (pos >= text.length) return false;
+
+  // CommonMark §4.7 link destination: either `<...>` or balanced-paren token.
+  if (text[pos] === '<') {
+    pos++;
+    let closed = false;
+    while (pos < text.length) {
+      const ch = text[pos]!;
+      if (ch === '\\' && pos + 1 < text.length) {
+        pos += 2;
+        continue;
+      }
+      if (ch === '<') return false;
+      if (ch === '>') {
+        pos++;
+        closed = true;
+        break;
+      }
+      pos++;
+    }
+    if (!closed) return false;
+  } else {
+    const destStart = pos;
+    let parenDepth = 0;
+    while (pos < text.length) {
+      const code = text.charCodeAt(pos);
+      if (code <= 0x20 || code === 0x7f) break;
+      const ch = text[pos]!;
+      if (ch === '\\' && pos + 1 < text.length) {
+        pos += 2;
+        continue;
+      }
+      if (ch === '(') {
+        parenDepth++;
+        if (parenDepth > 32) return false;
+      } else if (ch === ')') {
+        if (parenDepth === 0) return false;
+        parenDepth--;
+      }
+      pos++;
+    }
+    if (pos === destStart || parenDepth !== 0) return false;
+  }
+
+  const afterDest = pos;
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
+    pos++;
+  }
+  if (pos === text.length) return true;
+  if (pos === afterDest) return false;
+
+  // Optional title separated by whitespace: "...", '...', or (...).
+  const opener = text[pos]!;
+  if (opener !== '"' && opener !== "'" && opener !== '(') return false;
+  const closer = opener === '(' ? ')' : opener;
+  pos++;
+  let titleClosed = false;
+  while (pos < text.length) {
+    const ch = text[pos]!;
+    if (ch === '\\' && pos + 1 < text.length) {
+      pos += 2;
+      continue;
+    }
+    if (opener === '(' && ch === '(') return false;
+    if (ch === closer) {
+      pos++;
+      titleClosed = true;
+      break;
+    }
+    pos++;
+  }
+  if (!titleClosed) return false;
+
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
+    pos++;
+  }
+  return pos === text.length;
+}
+
+function classifyLinkRefLine(
+  content: string,
+): 'complete' | 'need-dest' | 'none' {
+  if (!content.startsWith('[')) return 'none';
+  let pos = 1;
+  let hasNonSpace = false;
+  let labelLen = 0;
+  let closedLabel = false;
+  while (pos < content.length) {
+    const ch = content[pos]!;
+    if (ch === '\\' && pos + 1 < content.length) {
+      hasNonSpace = true;
+      labelLen += 2;
+      pos += 2;
+      if (labelLen > 999) return 'none';
+      continue;
+    }
+    if (ch === '[') return 'none';
+    if (ch === ']') {
+      closedLabel = true;
+      pos++;
+      break;
+    }
+    if (ch !== ' ' && ch !== '\t') {
+      hasNonSpace = true;
+    }
+    labelLen++;
+    if (labelLen > 999) return 'none';
+    pos++;
+  }
+  if (!closedLabel || !hasNonSpace || content[pos] !== ':') return 'none';
+  pos++;
+  while (
+    pos < content.length &&
+    (content[pos] === ' ' || content[pos] === '\t')
+  ) {
+    pos++;
+  }
+  if (pos === content.length) return 'need-dest';
+  return parseLinkRefDestAndTitle(content, pos) ? 'complete' : 'none';
+}
+
+function isLinkRefDestContinuation(line: string): boolean {
+  return parseLinkRefDestAndTitle(line, 0);
+}
+
+function stripLeadingUpToThreeSpaces(line: string): string {
+  let i = 0;
+  while (i < 3 && i < line.length && line[i] === ' ') {
+    i++;
+  }
+  return line.slice(i);
+}
+
+function stripBlockquotePrefix(content: string): string | null {
+  if (!content.startsWith('>')) return null;
+  let rest = content;
+  while (true) {
+    const trimmed = stripLeadingUpToThreeSpaces(rest);
+    if (!trimmed.startsWith('>')) break;
+    rest = trimmed.slice(1);
+    if (rest.startsWith(' ') || rest.startsWith('\t')) {
+      rest = rest.slice(1);
+    }
+  }
+  return rest;
+}
+
+function findLineBreakBefore(text: string, pos: number): number {
+  let i = pos - 1;
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t')) {
+    i--;
+  }
+  if (i < 0 || (text[i] !== '\n' && text[i] !== '\r')) {
+    return -1;
+  }
+  if (text[i] === '\n' && i > 0 && text[i - 1] === '\r') {
+    return i - 1;
+  }
+  return i;
+}
+
+function hasInteriorCandidateLine(
+  body: string,
+  fromIndex: number,
+  endIndex: number,
+): boolean {
+  let nl = body.indexOf('\n', fromIndex);
+  while (nl !== -1 && nl < endIndex) {
+    let cursor = nl + 1;
+    while (
+      cursor < endIndex &&
+      (body[cursor] === ' ' || body[cursor] === '\t')
+    ) {
+      cursor++;
+    }
+    if (cursor < endIndex && body[cursor] === '<') {
+      return true;
+    }
+    nl = body.indexOf('\n', cursor);
+  }
+  return false;
+}
 
 function isAllowedTagPrefix(
   partial: string,
@@ -122,15 +365,18 @@ function isAllowedTagPrefix(
   );
 }
 
-// `needle` must already be lowercase ASCII. Matching one character at a time
+// `needle` must already be lowercase ASCII. Matching one code unit at a time
 // keeps offsets in `text`; `text.toLowerCase()` would not, because lowercasing
 // can change length (`'İ'.toLowerCase()` is two code units).
 function indexOfLowerCase(text: string, needle: string, from: number): number {
-  const last = text.length - needle.length;
+  const needleLen = needle.length;
+  const last = text.length - needleLen;
   for (let i = from; i <= last; i++) {
     let matched = true;
-    for (let j = 0; j < needle.length; j++) {
-      if (text[i + j]!.toLowerCase() !== needle[j]) {
+    for (let j = 0; j < needleLen; j++) {
+      let code = text.charCodeAt(i + j);
+      if (code >= 65 && code <= 90) code += 32;
+      if (code !== needle.charCodeAt(j)) {
         matched = false;
         break;
       }
@@ -140,24 +386,43 @@ function indexOfLowerCase(text: string, needle: string, from: number): number {
   return -1;
 }
 
+function hasLineBreakBetween(
+  text: string,
+  start: number,
+  end: number,
+): boolean {
+  for (let i = start; i < end; i++) {
+    const ch = text[i];
+    if (ch === '\r' || ch === '\n') return true;
+  }
+  return false;
+}
+
 function findClosingTag(
   body: string,
   fromIndex: number,
+  scanFrom: number,
   tagName: string,
   singleLine: boolean,
-): { endIndex: number } | 'prefix' | 'invalid' {
+):
+  | { kind: 'found'; closeStart: number; endIndex: number }
+  | { kind: 'prefix'; resumeFrom: number }
+  | { kind: 'invalid' } {
   const prefix = `</${tagName}`;
-  let searchFrom = fromIndex;
+  let searchFrom = Math.max(fromIndex, scanFrom);
   while (searchFrom < body.length) {
     const closeStart = indexOfLowerCase(body, prefix, searchFrom);
     if (closeStart === -1) {
-      if (singleLine && /[\r\n]/.test(body.slice(fromIndex))) {
-        return 'invalid';
+      if (singleLine && hasLineBreakBetween(body, scanFrom, body.length)) {
+        return { kind: 'invalid' };
       }
-      return 'prefix';
+      return {
+        kind: 'prefix',
+        resumeFrom: Math.max(fromIndex, body.length - (prefix.length - 1)),
+      };
     }
-    if (singleLine && /[\r\n]/.test(body.slice(fromIndex, closeStart))) {
-      return 'invalid';
+    if (singleLine && hasLineBreakBetween(body, scanFrom, closeStart)) {
+      return { kind: 'invalid' };
     }
     let cursor = closeStart + prefix.length;
     while (
@@ -166,131 +431,18 @@ function findClosingTag(
     ) {
       cursor++;
     }
-    if (cursor === body.length) return 'prefix';
+    if (cursor === body.length) {
+      return { kind: 'prefix', resumeFrom: closeStart };
+    }
     if (body[cursor] === '>') {
-      return { endIndex: cursor + 1 };
+      return { kind: 'found', closeStart, endIndex: cursor + 1 };
     }
     searchFrom = closeStart + 2;
   }
-  return 'prefix';
-}
-
-function classifyCandidate(body: string): CandidateClassification {
-  let pos = 0;
-  let sawEnvelopeOpen = false;
-  let sawChildTag = false;
-  const openTags: string[] = [];
-
-  while (pos < body.length) {
-    if (openTags.length > 0) {
-      const current = openTags[openTags.length - 1]!;
-      const match = findClosingTag(
-        body,
-        pos,
-        current,
-        SINGLE_LINE_CHILD_TAGS.has(current),
-      );
-      if (match === 'invalid') return { kind: 'invalid' };
-      if (match === 'prefix') return { kind: 'prefix' };
-      openTags.pop();
-      pos = match.endIndex;
-      continue;
-    }
-
-    while (
-      pos < body.length &&
-      (body[pos] === ' ' ||
-        body[pos] === '\t' ||
-        body[pos] === '\r' ||
-        body[pos] === '\n')
-    ) {
-      pos++;
-    }
-    if (pos === body.length) return { kind: 'prefix' };
-    if (body[pos] !== '<') return { kind: 'invalid' };
-
-    const gt = body.indexOf('>', pos + 1);
-    const nextLt = body.indexOf('<', pos + 1);
-    const nextNl = body.indexOf('\n', pos + 1);
-    if (
-      gt === -1 ||
-      (nextLt !== -1 && nextLt < gt) ||
-      (nextNl !== -1 && nextNl < gt)
-    ) {
-      return isAllowedTagPrefix(body.slice(pos), pos === 0, sawEnvelopeOpen)
-        ? { kind: 'prefix' }
-        : { kind: 'invalid' };
-    }
-
-    const rawTag = body.slice(pos + 1, gt);
-    const tagMatch = /^(\/?)([a-zA-Z][a-zA-Z0-9_-]*)([\s\S]*)$/.exec(rawTag);
-    if (!tagMatch) return { kind: 'invalid' };
-
-    const isClosing = tagMatch[1] === '/';
-    const tagName = tagMatch[2]!.toLowerCase();
-    const rest = tagMatch[3]!;
-
-    if (isClosing && tagName === TASK_NOTIFICATION_TAG) {
-      // A lone closer with no envelope open and no child tag is far more likely
-      // a literal example in prose than a leak, so fail open on it.
-      if (!sawEnvelopeOpen && !sawChildTag) return { kind: 'invalid' };
-      if (!/^[ \t]*$/.test(rest)) return { kind: 'invalid' };
-      let tail = gt + 1;
-      while (
-        tail < body.length &&
-        (body[tail] === ' ' || body[tail] === '\t')
-      ) {
-        tail++;
-      }
-      if (tail === body.length) {
-        return { kind: 'complete' };
-      }
-      if (body[tail] === '\r' || body[tail] === '\n') {
-        return { kind: 'complete-line', consumedBodyLength: tail };
-      }
-      return { kind: 'invalid' };
-    }
-
-    if (!isClosing && tagName === TASK_NOTIFICATION_TAG) {
-      if (pos !== 0 || sawEnvelopeOpen || !/^[ \t]*$/.test(rest)) {
-        return { kind: 'invalid' };
-      }
-      sawEnvelopeOpen = true;
-      pos = gt + 1;
-      continue;
-    }
-
-    if (isClosing && TASK_NOTIFICATION_CHILD_TAGS.has(tagName)) {
-      if (sawEnvelopeOpen || !/^[ \t]*$/.test(rest)) {
-        return { kind: 'invalid' };
-      }
-      sawChildTag = true;
-      pos = gt + 1;
-      continue;
-    }
-
-    if (!isClosing && TASK_NOTIFICATION_CHILD_TAGS.has(tagName)) {
-      if (
-        rest.length > 0 &&
-        !rest.startsWith(' ') &&
-        !rest.startsWith('\t') &&
-        rest !== '/'
-      ) {
-        return { kind: 'invalid' };
-      }
-      sawChildTag = true;
-      const selfClosing = rest.trimEnd().endsWith('/');
-      if (!selfClosing) {
-        openTags.push(tagName);
-      }
-      pos = gt + 1;
-      continue;
-    }
-
-    return { kind: 'invalid' };
-  }
-
-  return { kind: 'prefix' };
+  return {
+    kind: 'prefix',
+    resumeFrom: Math.max(fromIndex, body.length - (prefix.length - 1)),
+  };
 }
 
 /**
@@ -304,10 +456,17 @@ export class TaskNotificationLeakFilter {
   private inlineCodeTicks = 0;
   private pendingTicks = 0;
   private inIndentedCodeBlock = false;
-  private currentLineIsHeading = false;
-  // CommonMark lets an indented code block follow a blank line, an ATX heading
-  // or a closed fenced code block, but never a paragraph line.
+  // CommonMark lets an indented code block follow any non-paragraph block
+  // (blank line, ATX/Setext heading, thematic break, closed fence, closed HTML
+  // block types 1-5, or link reference definition), never an open paragraph.
   private previousLineAllowsIndentedCode = true;
+  private inParagraph: 'none' | 'plain' | 'blockquote' = 'none';
+  private htmlBlockType: HtmlBlockType | null = null;
+  private linkRefPending = false;
+  private currentLineBuffer = '';
+  private currentLineHtmlStartType: HtmlBlockType | null = null;
+  private currentLineHtmlTail = '';
+  private currentLineClosedHtmlBlock = false;
   private escapeNext = false;
   private atLineStart = true;
   private currentLineBlank = true;
@@ -322,6 +481,14 @@ export class TaskNotificationLeakFilter {
   private pendingIsPostStrip = false;
   private pendingPrevAllowsIndentedCode = true;
   private pendingWasInIndentedCode = false;
+  private pendingGapLen = -1;
+  private parsePos = 0;
+  private parseSawEnvelopeOpen = false;
+  private parseSawChildTag = false;
+  private parseOpenTag: string | null = null;
+  private parseOpenTagLineStart = 0;
+  private parseOpenTagScanPos = 0;
+  private parseHasInteriorCandidate = false;
   private suppressUntilEnvelopeClose = false;
   private envelopeCloseTail = '';
   private hasVisibleEmittedText = false;
@@ -344,102 +511,322 @@ export class TaskNotificationLeakFilter {
     return this.process('', true);
   }
 
+  private resetParseState(): void {
+    this.pendingGapLen = -1;
+    this.parsePos = 0;
+    this.parseSawEnvelopeOpen = false;
+    this.parseSawChildTag = false;
+    this.parseOpenTag = null;
+    this.parseOpenTagLineStart = 0;
+    this.parseOpenTagScanPos = 0;
+    this.parseHasInteriorCandidate = false;
+  }
+
+  private startHold(
+    prevAllowsIndentedCode: boolean,
+    wasInIndentedCode: boolean,
+    isPostStrip = false,
+  ): void {
+    this.holding = true;
+    this.pending = '';
+    this.pendingIsPostStrip = isPostStrip;
+    this.pendingPrevAllowsIndentedCode = prevAllowsIndentedCode;
+    this.pendingWasInIndentedCode = wasInIndentedCode;
+    this.resetParseState();
+  }
+
+  private clearHold(): void {
+    this.pending = '';
+    this.holding = false;
+    this.pendingIsPostStrip = false;
+    this.resetParseState();
+  }
+
   private process(input: string, isFinal: boolean): string {
     let out = '';
     let remaining = input;
+    const unclosedAtEof = isFinal ? new Set<string>() : undefined;
 
-    while (remaining.length > 0) {
-      if (!this.holding) {
-        if (this.atLineStart && this.canStartHoldAtLineStart()) {
-          this.holding = true;
-          this.pending = '';
-          this.pendingIsPostStrip = false;
-          this.pendingPrevAllowsIndentedCode =
-            this.previousLineAllowsIndentedCode;
-          this.pendingWasInIndentedCode = this.inIndentedCodeBlock;
+    while (true) {
+      while (remaining.length > 0) {
+        if (!this.holding) {
+          if (this.atLineStart && this.canStartHoldAtLineStart()) {
+            this.startHold(
+              this.previousLineAllowsIndentedCode,
+              this.inIndentedCodeBlock,
+            );
+            continue;
+          }
+
+          const nlIdx = this.findNextLineBreak(remaining);
+          if (nlIdx === -1) {
+            out += this.emit(remaining);
+            remaining = '';
+            break;
+          }
+          if (nlIdx > 0) {
+            out += this.emit(remaining.slice(0, nlIdx));
+            remaining = remaining.slice(nlIdx);
+          }
+
+          if (this.canStartHoldAtLineBreak()) {
+            this.startHold(
+              this.computeCompletedLineState().allowsIndentedCode,
+              this.inIndentedCodeBlock,
+            );
+            continue;
+          }
+
+          out += this.emit(remaining[0]!);
+          remaining = remaining.slice(1);
           continue;
         }
 
-        const nlIdx = this.findNextLineBreak(remaining);
-        if (nlIdx === -1) {
-          out += this.emit(remaining);
-          remaining = '';
-          break;
-        }
-        if (nlIdx > 0) {
-          out += this.emit(remaining.slice(0, nlIdx));
-          remaining = remaining.slice(nlIdx);
-        }
+        // Feed at most one line at a time while holding so a single chunk
+        // containing a completed notification block followed by large prose
+        // behaves identically to finer-grained streaming chunks.
+        const nlIdx = remaining.indexOf('\n');
+        const sliceEnd = nlIdx === -1 ? remaining.length : nlIdx + 1;
+        const piece = remaining.slice(0, sliceEnd);
+        remaining = remaining.slice(sliceEnd);
+        this.pending += piece;
 
-        if (this.canStartHoldAtLineBreak()) {
-          this.holding = true;
-          this.pending = '';
-          this.pendingIsPostStrip = false;
-          this.pendingPrevAllowsIndentedCode =
-            this.currentLineBlank || this.currentLineIsHeading;
-          this.pendingWasInIndentedCode = this.inIndentedCodeBlock;
+        const step = this.evaluatePending(false, unclosedAtEof);
+        out += step.emitted;
+        if (step.reprocess.length > 0) {
+          remaining = step.reprocess + remaining;
+        }
+      }
+
+      if (isFinal && this.holding) {
+        const step = this.evaluatePending(true, unclosedAtEof);
+        out += step.emitted;
+        if (step.reprocess.length > 0) {
+          remaining = step.reprocess;
           continue;
         }
-
-        out += this.emit(remaining[0]!);
-        remaining = remaining.slice(1);
-        continue;
       }
 
-      // Feed at most one line at a time while holding so a single chunk
-      // containing a completed notification block followed by large prose
-      // behaves identically to finer-grained streaming chunks.
-      const nlIdx = remaining.indexOf('\n');
-      const sliceEnd = nlIdx === -1 ? remaining.length : nlIdx + 1;
-      const piece = remaining.slice(0, sliceEnd);
-      remaining = remaining.slice(sliceEnd);
-      this.pending += piece;
-
-      const step = this.evaluatePending(false);
-      out += step.emitted;
-      if (step.reprocess.length > 0) {
-        remaining = step.reprocess + remaining;
-      }
-    }
-
-    if (isFinal && this.holding) {
-      const step = this.evaluatePending(true);
-      out += step.emitted;
-      if (step.reprocess.length > 0) {
-        out += this.process(step.reprocess, true);
-      }
+      break;
     }
 
     return out;
   }
 
-  private evaluatePending(isFinal: boolean): {
+  private classifyPendingBody(
+    body: string,
+    unclosedAtEof?: Set<string>,
+  ): CandidateClassification {
+    while (this.parsePos < body.length) {
+      if (this.parseOpenTag !== null) {
+        const current = this.parseOpenTag;
+        if (unclosedAtEof?.has(current)) {
+          return {
+            kind: 'invalid',
+            failPos: this.parseOpenTagLineStart,
+            reason: 'open-tag-single-line',
+          };
+        }
+        const match = findClosingTag(
+          body,
+          this.parsePos,
+          this.parseOpenTagScanPos,
+          current,
+          SINGLE_LINE_CHILD_TAGS.has(current),
+        );
+        if (match.kind === 'invalid') {
+          return {
+            kind: 'invalid',
+            failPos: this.parseOpenTagLineStart,
+            reason: 'open-tag-single-line',
+          };
+        }
+        if (match.kind === 'prefix') {
+          this.parseOpenTagScanPos = match.resumeFrom;
+          return { kind: 'prefix' };
+        }
+        if (
+          !this.parseHasInteriorCandidate &&
+          hasInteriorCandidateLine(body, this.parsePos, match.closeStart)
+        ) {
+          this.parseHasInteriorCandidate = true;
+        }
+        this.parseOpenTag = null;
+        this.parsePos = match.endIndex;
+        this.parseOpenTagScanPos = match.endIndex;
+        continue;
+      }
+
+      while (
+        this.parsePos < body.length &&
+        (body[this.parsePos] === ' ' ||
+          body[this.parsePos] === '\t' ||
+          body[this.parsePos] === '\r' ||
+          body[this.parsePos] === '\n')
+      ) {
+        this.parsePos++;
+      }
+      if (this.parsePos === body.length) return { kind: 'prefix' };
+      if (body[this.parsePos] !== '<') {
+        return {
+          kind: 'invalid',
+          failPos: this.parsePos,
+          reason: 'unconditional',
+        };
+      }
+
+      const pos = this.parsePos;
+      const gt = body.indexOf('>', pos + 1);
+      const nextLt = body.indexOf('<', pos + 1);
+      const nextNl = body.indexOf('\n', pos + 1);
+      if (
+        gt === -1 ||
+        (nextLt !== -1 && nextLt < gt) ||
+        (nextNl !== -1 && nextNl < gt)
+      ) {
+        const partial = body.slice(pos);
+        if (isAllowedTagPrefix(partial, pos === 0, this.parseSawEnvelopeOpen)) {
+          return { kind: 'prefix' };
+        }
+        if (pos > 0 && isAllowedTagPrefix(partial, true, false)) {
+          return {
+            kind: 'invalid',
+            failPos: pos,
+            reason:
+              this.parseSawEnvelopeOpen && partial.startsWith('</')
+                ? 'closing-child-after-envelope'
+                : 'nested-envelope',
+          };
+        }
+        return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+      }
+
+      const rawTag = body.slice(pos + 1, gt);
+      const tagMatch = /^(\/?)([a-zA-Z][a-zA-Z0-9_-]*)([\s\S]*)$/.exec(rawTag);
+      if (!tagMatch) {
+        return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+      }
+
+      const isClosing = tagMatch[1] === '/';
+      const tagName = tagMatch[2]!.toLowerCase();
+      const rest = tagMatch[3]!;
+
+      if (isClosing && tagName === TASK_NOTIFICATION_TAG) {
+        // A lone closer with no envelope open and no child tag is far more likely
+        // a literal example in prose than a leak, so fail open on it.
+        if (!this.parseSawEnvelopeOpen && !this.parseSawChildTag) {
+          return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+        }
+        if (!/^[ \t]*$/.test(rest)) {
+          return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+        }
+        let tail = gt + 1;
+        while (
+          tail < body.length &&
+          (body[tail] === ' ' || body[tail] === '\t')
+        ) {
+          tail++;
+        }
+        if (tail === body.length) {
+          return { kind: 'complete' };
+        }
+        if (body[tail] === '\r' || body[tail] === '\n') {
+          return { kind: 'complete-line', consumedBodyLength: tail };
+        }
+        return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+      }
+
+      if (!isClosing && tagName === TASK_NOTIFICATION_TAG) {
+        if (!/^[ \t]*$/.test(rest)) {
+          return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+        }
+        if (pos !== 0 || this.parseSawEnvelopeOpen) {
+          return { kind: 'invalid', failPos: pos, reason: 'nested-envelope' };
+        }
+        this.parseSawEnvelopeOpen = true;
+        this.parsePos = gt + 1;
+        continue;
+      }
+
+      if (isClosing && TASK_NOTIFICATION_CHILD_TAGS.has(tagName)) {
+        if (!/^[ \t]*$/.test(rest)) {
+          return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+        }
+        if (this.parseSawEnvelopeOpen) {
+          return {
+            kind: 'invalid',
+            failPos: pos,
+            reason: 'closing-child-after-envelope',
+          };
+        }
+        this.parseSawChildTag = true;
+        this.parsePos = gt + 1;
+        continue;
+      }
+
+      if (!isClosing && TASK_NOTIFICATION_CHILD_TAGS.has(tagName)) {
+        if (
+          rest.length > 0 &&
+          !rest.startsWith(' ') &&
+          !rest.startsWith('\t') &&
+          rest !== '/'
+        ) {
+          return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+        }
+        this.parseSawChildTag = true;
+        const selfClosing = rest.trimEnd().endsWith('/');
+        if (!selfClosing) {
+          this.parseOpenTag = tagName;
+          this.parseOpenTagLineStart = pos;
+          this.parseOpenTagScanPos = gt + 1;
+        }
+        this.parsePos = gt + 1;
+        continue;
+      }
+
+      return { kind: 'invalid', failPos: pos, reason: 'unconditional' };
+    }
+
+    return { kind: 'prefix' };
+  }
+
+  private evaluatePending(
+    isFinal: boolean,
+    unclosedAtEof?: Set<string>,
+  ): {
     emitted: string;
     reprocess: string;
   } {
-    const gapMatch = /^[\r\n \t]*/.exec(this.pending);
-    const leadingGap = gapMatch ? gapMatch[0] : '';
-    const body = this.pending.slice(leadingGap.length);
-
-    if (leadingGap.length > MAX_HOLD_CHARS) {
-      return this.releaseOversizedPending(false);
-    }
-    if (!this.isLeadingGapEligible(leadingGap, body.length > 0)) {
-      return this.releasePending(leadingGap, body);
+    let leadingGap: string;
+    let body: string;
+    if (this.pendingGapLen !== -1) {
+      leadingGap = this.pending.slice(0, this.pendingGapLen);
+      body = this.pending.slice(this.pendingGapLen);
+    } else {
+      const gapMatch = /^[\r\n \t]*/.exec(this.pending);
+      leadingGap = gapMatch ? gapMatch[0] : '';
+      body = this.pending.slice(leadingGap.length);
+      if (leadingGap.length > MAX_HOLD_CHARS) {
+        return this.releaseOversizedPending(false);
+      }
+      if (!this.isLeadingGapEligible(leadingGap, body.length > 0)) {
+        return this.releasePending(leadingGap, body, isFinal);
+      }
+      if (body.length > 0) {
+        this.pendingGapLen = leadingGap.length;
+      }
     }
 
     if (body.length === 0) {
       if (isFinal) {
         const emitted = this.pendingIsPostStrip ? '' : this.emit(this.pending);
-        this.pending = '';
-        this.holding = false;
-        this.pendingIsPostStrip = false;
+        this.clearHold();
         return { emitted, reprocess: '' };
       }
       return { emitted: '', reprocess: '' };
     }
 
-    const classification = classifyCandidate(body);
+    const classification = this.classifyPendingBody(body, unclosedAtEof);
 
     if (classification.kind === 'complete-line') {
       const consumedTotal =
@@ -447,11 +834,7 @@ export class TaskNotificationLeakFilter {
       if (consumedTotal <= MAX_HOLD_CHARS) {
         this.strippedAny = true;
         const remainder = body.slice(classification.consumedBodyLength);
-        this.pending = '';
-        this.holding = true;
-        this.pendingIsPostStrip = true;
-        this.pendingPrevAllowsIndentedCode = false;
-        this.pendingWasInIndentedCode = false;
+        this.startHold(false, false, true);
         return { emitted: '', reprocess: remainder };
       }
       return this.releaseOversizedPending();
@@ -463,9 +846,7 @@ export class TaskNotificationLeakFilter {
       }
       if (isFinal) {
         this.strippedAny = true;
-        this.pending = '';
-        this.holding = false;
-        this.pendingIsPostStrip = false;
+        this.clearHold();
         return { emitted: '', reprocess: '' };
       }
       return { emitted: '', reprocess: '' };
@@ -476,12 +857,20 @@ export class TaskNotificationLeakFilter {
         return this.releaseOversizedPending();
       }
       if (isFinal) {
-        return this.releasePending(leadingGap, body);
+        if (this.parseOpenTag !== null) {
+          unclosedAtEof?.add(this.parseOpenTag);
+          return this.releasePending(leadingGap, body, true, {
+            kind: 'invalid',
+            failPos: this.parseOpenTagLineStart,
+            reason: 'open-tag-single-line',
+          });
+        }
+        return this.releasePending(leadingGap, body, true);
       }
       return { emitted: '', reprocess: '' };
     }
 
-    return this.releasePending(leadingGap, body);
+    return this.releasePending(leadingGap, body, isFinal, classification);
   }
 
   private releaseOversizedPending(waitForEnvelopeClose = true): {
@@ -489,9 +878,7 @@ export class TaskNotificationLeakFilter {
     reprocess: string;
   } {
     const raw = this.pending;
-    this.pending = '';
-    this.holding = false;
-    this.pendingIsPostStrip = false;
+    this.clearHold();
     if (waitForEnvelopeClose) {
       this.suppressUntilEnvelopeClose = true;
       this.envelopeCloseTail = '';
@@ -502,12 +889,14 @@ export class TaskNotificationLeakFilter {
   private releasePending(
     leadingGap: string,
     body: string,
+    isFinal: boolean,
+    invalid?: Extract<CandidateClassification, { kind: 'invalid' }>,
   ): { emitted: string; reprocess: string } {
     const dropPostStripLeadingGap =
       this.pendingIsPostStrip && !this.hasVisibleEmittedText;
-    this.pending = '';
-    this.holding = false;
-    this.pendingIsPostStrip = false;
+    const sawEnvelopeOpen = this.parseSawEnvelopeOpen;
+    const hasInteriorCandidate = this.parseHasInteriorCandidate;
+    this.clearHold();
 
     let emitted = '';
     if (leadingGap.length > 0) {
@@ -527,8 +916,44 @@ export class TaskNotificationLeakFilter {
       return { emitted, reprocess: '' };
     }
 
-    // Emit only the first line of `body` so any subsequent line in the same
-    // buffer gets a fresh line-start candidate check.
+    // At EOF, if no `</task-notification` appears anywhere in the remaining
+    // buffer, no suffix can ever complete an envelope or orphaned tail.
+    if (
+      isFinal &&
+      indexOfLowerCase(body, `</${TASK_NOTIFICATION_TAG}`, 0) === -1
+    ) {
+      emitted += this.emit(body);
+      return { emitted, reprocess: '' };
+    }
+
+    // When every tag before `failPos` was closed without skipping interior
+    // candidate lines, advance directly past the failing line (or up to a
+    // nested `<task-notification>` line) instead of re-parsing each earlier
+    // line from scratch.
+    if (invalid && !hasInteriorCandidate) {
+      if (
+        invalid.reason === 'unconditional' ||
+        invalid.reason === 'open-tag-single-line'
+      ) {
+        const failLineEnd = this.findNextLineBreak(body, invalid.failPos);
+        if (failLineEnd === -1) {
+          emitted += this.emit(body);
+          return { emitted, reprocess: '' };
+        }
+        emitted += this.emit(body.slice(0, failLineEnd));
+        return { emitted, reprocess: body.slice(failLineEnd) };
+      }
+      if (invalid.reason === 'nested-envelope' && !sawEnvelopeOpen) {
+        const breakBefore = findLineBreakBefore(body, invalid.failPos);
+        if (breakBefore > 0) {
+          emitted += this.emit(body.slice(0, breakBefore));
+          return { emitted, reprocess: body.slice(breakBefore) };
+        }
+      }
+    }
+
+    // Fallback: emit the first line of `body` so any subsequent line gets a
+    // fresh line-start candidate check.
     const nextBreak = this.findNextLineBreak(body);
     if (nextBreak === -1) {
       emitted += this.emit(body);
@@ -573,8 +998,8 @@ export class TaskNotificationLeakFilter {
     return true;
   }
 
-  private findNextLineBreak(text: string): number {
-    for (let i = 0; i < text.length; i++) {
+  private findNextLineBreak(text: string, from = 0): number {
+    for (let i = from; i < text.length; i++) {
       const ch = text[i];
       if (ch === '\r' || ch === '\n') return i;
     }
@@ -605,6 +1030,14 @@ export class TaskNotificationLeakFilter {
     );
   }
 
+  private willCloseFenceAtNewline(): boolean {
+    return (
+      this.fence !== null &&
+      (this.fenceLineState === 'run' || this.fenceLineState === 'trail') &&
+      this.fenceRunLen >= this.fence.length
+    );
+  }
+
   private willOpenFenceAtNewline(): boolean {
     return (
       this.fence === null &&
@@ -621,6 +1054,175 @@ export class TaskNotificationLeakFilter {
       return true;
     }
     return this.inlineCodeTicks !== this.pendingTicks;
+  }
+
+  private computeCompletedLineState(): CompletedLineState {
+    if (this.fence !== null) {
+      const closesFence = this.willCloseFenceAtNewline();
+      return {
+        allowsIndentedCode: closesFence,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+    if (this.willOpenFenceAtNewline()) {
+      return {
+        allowsIndentedCode: false,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+    if (this.inIndentedCodeBlock) {
+      return {
+        allowsIndentedCode: true,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+    if (this.currentLineBlank) {
+      return {
+        allowsIndentedCode: true,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+    if (this.htmlBlockType !== null) {
+      const closed =
+        this.currentLineClosedHtmlBlock ||
+        matchesHtmlBlockEnd(this.htmlBlockType, this.currentLineBuffer);
+      return {
+        allowsIndentedCode: closed,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: closed ? null : this.htmlBlockType,
+        nextLinkRefPending: false,
+      };
+    }
+
+    let effectiveInParagraph = this.inParagraph;
+    if (this.linkRefPending) {
+      if (isLinkRefDestContinuation(this.currentLineBuffer)) {
+        return {
+          allowsIndentedCode: true,
+          nextInParagraph: 'none',
+          nextHtmlBlockType: null,
+          nextLinkRefPending: false,
+        };
+      }
+      effectiveInParagraph = 'plain';
+    }
+
+    if (this.lineIndent >= 4) {
+      return {
+        allowsIndentedCode: false,
+        nextInParagraph:
+          effectiveInParagraph === 'blockquote' ? 'blockquote' : 'plain',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+
+    const content = stripLeadingUpToThreeSpaces(this.currentLineBuffer);
+    const bqInner = stripBlockquotePrefix(content);
+    if (bqInner !== null) {
+      const bqTrimmed = stripLeadingUpToThreeSpaces(bqInner);
+      if (
+        /^[ \t]*$/.test(bqTrimmed) ||
+        isAtxHeading(bqTrimmed) ||
+        isThematicBreak(bqTrimmed) ||
+        (effectiveInParagraph === 'blockquote' && isSetextUnderline(bqTrimmed))
+      ) {
+        return {
+          allowsIndentedCode: true,
+          nextInParagraph: 'none',
+          nextHtmlBlockType: null,
+          nextLinkRefPending: false,
+        };
+      }
+      const bqHtml = detectHtmlBlockStart(bqTrimmed);
+      if (bqHtml !== null && matchesHtmlBlockEnd(bqHtml, bqTrimmed)) {
+        return {
+          allowsIndentedCode: true,
+          nextInParagraph: 'none',
+          nextHtmlBlockType: null,
+          nextLinkRefPending: false,
+        };
+      }
+      return {
+        allowsIndentedCode: false,
+        nextInParagraph: 'blockquote',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+
+    if (isAtxHeading(content)) {
+      return {
+        allowsIndentedCode: true,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+    if (effectiveInParagraph === 'plain' && isSetextUnderline(content)) {
+      return {
+        allowsIndentedCode: true,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+    if (isThematicBreak(content)) {
+      return {
+        allowsIndentedCode: true,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: null,
+        nextLinkRefPending: false,
+      };
+    }
+    const htmlStart =
+      this.currentLineHtmlStartType ?? detectHtmlBlockStart(content);
+    if (htmlStart !== null) {
+      const closed =
+        this.currentLineClosedHtmlBlock ||
+        matchesHtmlBlockEnd(htmlStart, content);
+      return {
+        allowsIndentedCode: closed,
+        nextInParagraph: 'none',
+        nextHtmlBlockType: closed ? null : htmlStart,
+        nextLinkRefPending: false,
+      };
+    }
+    if (effectiveInParagraph === 'none' && content.startsWith('[')) {
+      const refKind = classifyLinkRefLine(content);
+      if (refKind === 'complete') {
+        return {
+          allowsIndentedCode: true,
+          nextInParagraph: 'none',
+          nextHtmlBlockType: null,
+          nextLinkRefPending: false,
+        };
+      }
+      if (refKind === 'need-dest') {
+        return {
+          allowsIndentedCode: false,
+          nextInParagraph: 'none',
+          nextHtmlBlockType: null,
+          nextLinkRefPending: true,
+        };
+      }
+    }
+
+    return {
+      allowsIndentedCode: false,
+      nextInParagraph:
+        effectiveInParagraph === 'blockquote' ? 'blockquote' : 'plain',
+      nextHtmlBlockType: null,
+      nextLinkRefPending: false,
+    };
   }
 
   private emit(text: string): string {
@@ -657,18 +1259,13 @@ export class TaskNotificationLeakFilter {
       if (ch === '\r') continue;
 
       if (ch === '\n') {
-        const closesFence =
-          this.fence !== null &&
-          (this.fenceLineState === 'run' || this.fenceLineState === 'trail') &&
-          this.fenceRunLen >= this.fence.length;
+        const lineState = this.computeCompletedLineState();
+        const closesFence = this.willCloseFenceAtNewline();
         if (this.fence !== null) {
           if (closesFence) {
             this.fence = null;
           }
-        } else if (
-          (this.fenceLineState === 'run' || this.fenceLineState === 'info') &&
-          this.fenceRunLen >= 3
-        ) {
+        } else if (this.willOpenFenceAtNewline()) {
           this.fence = {
             char: this.fenceRunChar!,
             length: this.fenceRunLen,
@@ -690,11 +1287,16 @@ export class TaskNotificationLeakFilter {
           }
         }
 
-        this.previousLineAllowsIndentedCode =
-          this.currentLineBlank || this.currentLineIsHeading || closesFence;
+        this.previousLineAllowsIndentedCode = lineState.allowsIndentedCode;
+        this.inParagraph = lineState.nextInParagraph;
+        this.htmlBlockType = lineState.nextHtmlBlockType;
+        this.linkRefPending = lineState.nextLinkRefPending;
+        this.currentLineBuffer = '';
+        this.currentLineHtmlStartType = null;
+        this.currentLineHtmlTail = '';
+        this.currentLineClosedHtmlBlock = false;
         this.atLineStart = true;
         this.currentLineBlank = true;
-        this.currentLineIsHeading = false;
         this.lineIndent = 0;
         this.escapeNext = false;
         this.fenceLineState = 'none';
@@ -703,17 +1305,50 @@ export class TaskNotificationLeakFilter {
         continue;
       }
 
+      if (this.fence === null && !this.inIndentedCodeBlock) {
+        if (this.currentLineBuffer.length < MAX_LINE_CLASSIFY_CHARS) {
+          this.currentLineBuffer += ch;
+          if (this.currentLineBuffer.length === MAX_LINE_CLASSIFY_CHARS) {
+            this.currentLineHtmlTail = this.currentLineBuffer.slice(-32);
+            if (this.htmlBlockType === null && this.lineIndent < 4) {
+              const startType = detectHtmlBlockStart(
+                stripLeadingUpToThreeSpaces(this.currentLineBuffer),
+              );
+              this.currentLineHtmlStartType = startType;
+              if (
+                startType !== null &&
+                matchesHtmlBlockEnd(startType, this.currentLineBuffer)
+              ) {
+                this.currentLineClosedHtmlBlock = true;
+              }
+            }
+          }
+        } else {
+          const activeHtmlType =
+            this.htmlBlockType ?? this.currentLineHtmlStartType;
+          if (activeHtmlType !== null && !this.currentLineClosedHtmlBlock) {
+            this.currentLineHtmlTail = (this.currentLineHtmlTail + ch).slice(
+              -32,
+            );
+            if (matchesHtmlBlockEnd(activeHtmlType, this.currentLineHtmlTail)) {
+              this.currentLineClosedHtmlBlock = true;
+            }
+          }
+        }
+      }
+
       if (this.escapeNext) {
         this.escapeNext = false;
         continue;
       }
       // Outside code a backslash escapes the next character, so `\` is a
-      // literal backtick rather than an inline-code delimiter. A pending tick
-      // run means a span is opening, where backslashes are literal.
+      // literal backtick rather than an inline-code delimiter. Inside an open
+      // inline code span or a pending tick run, backslashes are literal.
       if (
         ch === '\\' &&
         this.fence === null &&
         !this.inIndentedCodeBlock &&
+        this.inlineCodeTicks === 0 &&
         this.pendingTicks === 0
       ) {
         this.escapeNext = true;
@@ -741,7 +1376,6 @@ export class TaskNotificationLeakFilter {
             continue;
           }
           this.inIndentedCodeBlock = false;
-          this.currentLineIsHeading = ch === '#';
           if (this.inlineCodeTicks === 0 && (ch === '`' || ch === '~')) {
             this.fenceLineState = 'run';
             this.fenceRunChar = ch;

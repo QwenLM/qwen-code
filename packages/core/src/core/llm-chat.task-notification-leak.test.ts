@@ -8,7 +8,12 @@ import type { GenerateContentResponse, Part } from '@google/genai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import type { ChatRecordingService } from '../services/chatRecordingService.js';
-import { LlmChat, StreamEventType, type StreamEvent } from './llm-chat.js';
+import {
+  InvalidStreamError,
+  LlmChat,
+  StreamEventType,
+  type StreamEvent,
+} from './llm-chat.js';
 
 vi.mock('../services/sleepInhibitor.js', () => ({
   acquireSleepInhibitor: () => ({ release: () => {} }),
@@ -180,6 +185,9 @@ describe('LlmChat background task notification XML leak filtering (#20807)', () 
 
     expect(generateContentStream).toHaveBeenCalledTimes(1);
     expect(events.some((e) => e.type === StreamEventType.RETRY)).toBe(false);
+    // Middle notification-only chunk is suppressed rather than yielded empty.
+    const chunkEvents = events.filter((e) => e.type === StreamEventType.CHUNK);
+    expect(chunkEvents).toHaveLength(2);
     expect(streamedText).toBe('The background check has finished.');
     expect(chat.getHistory().at(-1)?.parts).toEqual([
       { text: 'The background check has finished.' },
@@ -298,6 +306,83 @@ describe('LlmChat background task notification XML leak filtering (#20807)', () 
     expect(recordAssistantTurn).toHaveBeenCalledTimes(1);
     expect(recordAssistantTurn.mock.calls[0]?.[0].message).toEqual([
       { text: 'Successful final response' },
+    ]);
+  });
+
+  it('throws InvalidStreamError(PROTOCOL_TAG_LEAK) when retries keep leaking notification-only XML', async () => {
+    vi.useFakeTimers();
+    const recordAssistantTurn = vi.fn();
+    const leakOnly = () =>
+      streamOf(
+        textChunk(
+          '<task-notification>\n<status>completed</status>\n' +
+            '<summary>Example task completed.</summary>\n</task-notification>',
+          'STOP',
+        ),
+      );
+    const generateContentStream = vi
+      .fn()
+      .mockImplementation(async () => leakOnly());
+
+    const chat = new LlmChat(
+      makeConfig(generateContentStream),
+      {},
+      [],
+      makeRecordingService(recordAssistantTurn),
+    );
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'test' },
+      'prompt-id-task-notification-only-exhausted',
+    );
+    let caught: unknown;
+    const drainPromise = (async () => {
+      try {
+        for await (const _event of stream) {
+          // drain until exhaustion
+        }
+      } catch (err) {
+        caught = err;
+      }
+    })();
+    await vi.runAllTimersAsync();
+    await drainPromise;
+
+    expect(caught).toBeInstanceOf(InvalidStreamError);
+    expect((caught as InvalidStreamError).type).toBe('PROTOCOL_TAG_LEAK');
+    expect(generateContentStream.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('preserves Setext-preceded indented code examples and strips leaks after trailing-backslash code spans', async () => {
+    const setextExample =
+      'Example\n=======\n' +
+      '    <task-notification>\n' +
+      '    <status>completed</status>\n' +
+      '    </task-notification>';
+    const preserved = await runChatTurn(
+      'prompt-id-task-notification-setext-indented',
+      streamOf(textChunk(setextExample, 'STOP')),
+    );
+    expect(preserved.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(preserved.streamedText).toBe(setextExample);
+    expect(preserved.chat.getHistory().at(-1)?.parts).toEqual([
+      { text: setextExample },
+    ]);
+
+    const afterWindowsPath = await runChatTurn(
+      'prompt-id-task-notification-escaped-close-tick',
+      streamOf(
+        textChunk('Saved to `C:\\tmp\\` now.\n'),
+        textChunk(
+          '<task-notification>\n<status>completed</status>\n</task-notification>',
+          'STOP',
+        ),
+      ),
+    );
+    expect(afterWindowsPath.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(afterWindowsPath.streamedText).toBe('Saved to `C:\\tmp\\` now.');
+    expect(afterWindowsPath.chat.getHistory().at(-1)?.parts).toEqual([
+      { text: 'Saved to `C:\\tmp\\` now.' },
     ]);
   });
 });
