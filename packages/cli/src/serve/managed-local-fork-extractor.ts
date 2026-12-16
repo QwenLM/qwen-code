@@ -1228,14 +1228,20 @@ export async function extractLocalSessionForkSummary(
         let cursor = tailStart;
         while (cursor > 0) {
           const start = Math.max(0, cursor - scan.length);
-          const { bytesRead } = await handle.read(
-            scan,
-            0,
-            cursor - start,
-            start,
-          );
-          if (bytesRead <= 0) break;
-          const nl = scan.subarray(0, bytesRead).lastIndexOf(0x0a);
+          const toRead = cursor - start;
+          let filled = 0;
+          while (filled < toRead) {
+            const { bytesRead } = await handle.read(
+              scan,
+              filled,
+              toRead - filled,
+              start + filled,
+            );
+            if (bytesRead <= 0) break;
+            filled += bytesRead;
+          }
+          if (filled <= 0) break;
+          const nl = scan.subarray(0, filled).lastIndexOf(0x0a);
           if (nl !== -1) {
             tailStart = start + nl + 1;
             break;

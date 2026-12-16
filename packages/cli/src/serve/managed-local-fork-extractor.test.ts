@@ -789,9 +789,22 @@ describe('managed-local-fork extractor', () => {
       subtype: 'custom_title',
       systemPayload: { title: 'Seam User' },
     })}\n`;
+    const previousLine = `${JSON.stringify({
+      type: 'user',
+      message: {
+        parts: [
+          {
+            text: 'PREVIOUS_CONTENT token=ghp_9876543210zyxwvutsrqponmlkji',
+          },
+        ],
+      },
+    })}\n`;
     const prefix =
       titleLine +
-      toolResultLineWithByteLength(3000 - Buffer.byteLength(titleLine));
+      toolResultLineWithByteLength(
+        3000 - Buffer.byteLength(titleLine) - Buffer.byteLength(previousLine),
+      ) +
+      previousLine;
     const userLine = `${JSON.stringify({
       type: 'user',
       message: {
@@ -803,13 +816,12 @@ describe('managed-local-fork extractor', () => {
       },
     })}\n`;
     const suffix = toolResultLineWithByteLength(4000);
+    const prefixBytes = Buffer.byteLength(prefix);
     const totalBytes =
-      Buffer.byteLength(prefix) +
-      Buffer.byteLength(userLine) +
-      Buffer.byteLength(suffix);
+      prefixBytes + Buffer.byteLength(userLine) + Buffer.byteLength(suffix);
     const seam = totalBytes - 4096;
-    expect(seam).toBeGreaterThan(3000);
-    expect(seam).toBeLessThan(3000 + Buffer.byteLength(userLine));
+    expect(seam).toBeGreaterThan(prefixBytes);
+    expect(seam).toBeLessThan(prefixBytes + Buffer.byteLength(userLine));
 
     await writeFile(filePath, prefix + userLine + suffix, 'utf8');
     const result = await extractLocalSessionForkSummary({
@@ -820,11 +832,34 @@ describe('managed-local-fork extractor', () => {
 
     expect(result.stats.sourceWindowed).toBe(true);
     expect(result.stats.scannedBytes).toBe(totalBytes);
-    expect(result.stats.redactedCount).toBe(1);
+    expect(result.stats.redactedCount).toBe(2);
     expect(result.stats.totalMessages).toBe(1);
     expect(result.handoffPrompt).toContain('SEAM_USER');
     expect(result.handoffPrompt).toContain('[REDACTED]');
-    expect(result.handoffPrompt).not.toContain('ghp_0123456789');
+    expect(result.handoffPrompt).not.toContain('ghp_');
+
+    const shortReadResult = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxSourceReadBytes: 4096,
+      openFile: async (transcriptPath) => {
+        const handle = await open(transcriptPath, 'r');
+        return {
+          read: (
+            buffer: Buffer,
+            offset: number,
+            length: number,
+            position: number | null,
+          ) => handle.read(buffer, offset, Math.min(length, 97), position),
+          stat: () => handle.stat(),
+          close: () => handle.close(),
+        } as unknown as Awaited<ReturnType<typeof open>>;
+      },
+    });
+    expect(shortReadResult.stats.scannedBytes).toBe(totalBytes);
+    expect(shortReadResult.stats.redactedCount).toBe(2);
+    expect(shortReadResult.stats.totalMessages).toBe(1);
+    expect(shortReadResult.handoffPrompt).toBe(result.handoffPrompt);
   });
 
   it('counts malformed and oversized seam lines once when the tail starts mid-line', async () => {
