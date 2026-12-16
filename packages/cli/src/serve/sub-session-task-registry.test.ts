@@ -409,6 +409,33 @@ describe('FileSubSessionTaskRegistry', () => {
     );
   });
 
+  it('rejects a valid-shaped parent file whose stored parent id differs from its filename', () => {
+    const writer = registry({ instanceId: 'instance-1' });
+    writer.registry.saveTasks('parent-1', [
+      makeTask({ recordId: 'record-1', status: 'completed', endTime: 2_000 }),
+    ]);
+    const file = fileFor(writer.registry, 'parent-1');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    raw['parentSessionId'] = 'parent-2';
+    fs.writeFileSync(file, JSON.stringify(raw));
+
+    const restarted = registry({ instanceId: 'instance-2' });
+    expect(restarted.registry.loadParent('parent-1')).toEqual({
+      tasks: [],
+      pendingNotifications: [],
+    });
+    expect(restarted.registry.loadParent('parent-2')).toEqual({
+      tasks: [],
+      pendingNotifications: [],
+    });
+    expect(
+      restarted.warnings.some((line) => line.includes('invalid sub-session')),
+    ).toBe(true);
+  });
+
   it('drops a pending notification whose target does not match its task and marks the row interrupted', () => {
     const writer = registry({ instanceId: 'instance-1' });
     const task = makeTask({
