@@ -367,7 +367,9 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
    终态——即使该 prompt 的入队记录已经滚出尾窗——避免阅读会话时重新复活），同时不伪造
    prompt 终态、不影响 `readPromptLedgerRecordsAsync` 消费方、不新增 sidecar 文件、
    也不冷加载 transcript（因此超过 1 GiB 索引上限的会话也能直接忽略）。只有水位线之后
-   新入队的 `promptId` 再次中断时，该会话才会重新出现在收件箱中。**该抑制与扫描其余部分
+   新入队的 `promptId` 再次中断时，该会话才会重新出现在收件箱中。最后一次活跃会话守卫与
+   同步的水位线追加在同一个事件循环轮次内完成，因此并发入队的 prompt 要么被守卫拦下，
+   要么把它的 `in_flight` 记录写在水位线之后。**该抑制与扫描其余部分
    一样，以同一个 64 KiB 分类尾窗为界**，并非绝对：扫描刻意保持单次读取，因此当继续使用
    该会话把水位线挤出该窗口后（按典型记录大小，带 `tailUuid` 的 UUID prompt id 记录约再产生
    260 个已结算 prompt，不带 `tailUuid` 约 330 个，即视记录大小约几百个），后续冷加载对账
@@ -435,6 +437,7 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
 2. 在扫描器用例旁单测忽略分类：水位线抑制可见 `promptId` 及迟到的对账终态；第二个
    水位线抑制两次水位线之间入队的 prompt；入队记录已滚出尾窗的终态在水位线仍在尾窗时
    保持抑制；更新的中断使会话重新浮现；水位线滚出尾窗后按文档所述的 64 KiB 边界失效；
+   超出 Date 范围的 `completed` 终态不覆盖更早的孤儿 `in_flight`；
    `lastActivityAt` 跟踪最新的未忽略记录（包含被覆盖的孤儿记录）。
 3. 路由测试扫描批量：1–20 个选择器、超限批量、未知 workspace、不受信任 workspace、
    runtime 不可用、逐成员失败、稳定排序、`sinceMs` 的钳制、归档排除、活动 prompt
@@ -449,9 +452,11 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
    （`workspace_not_found`、`untrusted_workspace`、`workspace_runtime_unavailable`、
    `daemon_draining`、`session_archiving`、`dismiss_failed`）；完整 10 成员批量与
    11 成员信封拒绝；重复成员；仅排队无活动 prompt 的摘要；不回落主 runtime 的 workspace
-   归属；归档锁等待前或等待期间 generation 关闭；watermark 追加发生在归档共享锁内；
-   拒绝软链与非普通文件 ledger；幂等重复忽略；请求中途断开；热缓存即时失效；以及更新的
-   中断重新浮现会话。
+   归属；归档锁等待前或等待期间 generation 关闭；没有当前 runtime generation 的条目；
+   watermark 追加发生在归档共享锁内；最后一次活跃守卫与水位线追加在同一个同步轮次内
+   完成，使排队的 prompt 入队记录落在水位线之后；大小写变体的 active/archived 双胞被
+   拒绝且不触碰任一侧 ledger；拒绝软链与非普通文件 ledger；幂等重复忽略；请求中途断开；
+   热缓存即时失效；以及更新的中断重新浮现会话。
 6. 端到端：启动真实 daemon，开始一轮，杀掉 daemon 进程，重启，查询恢复批量，继续
    一个会话，并断言其 transcript 出现新轮次。SIGKILL（`in_flight`）和 SIGTERM
    （`daemon_shutdown`）两种情形都已提交在

@@ -6,7 +6,7 @@
 
 import type { Application, RequestHandler } from 'express';
 import { z } from 'zod';
-import { appendPromptLedgerRecoveryDismissedAsync } from '@qwen-code/acp-bridge/promptLedger';
+import { appendPromptLedgerRecoveryDismissed } from '@qwen-code/acp-bridge/promptLedger';
 import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
@@ -286,7 +286,11 @@ export function registerRestartRecoveryDismissRoute(
           }
           controller.signal.throwIfAborted();
 
-          await appendPromptLedgerRecoveryDismissedAsync(ledgerPath);
+          // Keep the final liveness guard and the watermark append in one
+          // synchronous turn: prompt admission writes its in_flight record
+          // synchronously, so an admission can either trip the guard or land
+          // after the watermark, never between them.
+          appendPromptLedgerRecoveryDismissed(ledgerPath);
           notifyRestartRecoveryLedgerChanged(ledgerPath);
           return { ...base, status: 'dismissed' };
         };

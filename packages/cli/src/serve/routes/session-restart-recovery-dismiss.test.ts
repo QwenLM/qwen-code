@@ -40,6 +40,7 @@ import {
 } from '../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import { RestartRecoveryCache } from '../restart-recovery-cache.js';
+import { readRestartRecoveryState } from '../restart-recovery-scan.js';
 import { createVirtualSubagentSessionId } from '../virtual-subagent-sessions.js';
 import { registerSessionRoutes } from './session.js';
 
@@ -52,13 +53,11 @@ vi.mock('@qwen-code/acp-bridge/promptLedger', async (importOriginal) => {
     await importOriginal<typeof import('@qwen-code/acp-bridge/promptLedger')>();
   return {
     ...actual,
-    appendPromptLedgerRecoveryDismissedAsync: async (
-      ...args: Parameters<
-        typeof actual.appendPromptLedgerRecoveryDismissedAsync
-      >
+    appendPromptLedgerRecoveryDismissed: (
+      ...args: Parameters<typeof actual.appendPromptLedgerRecoveryDismissed>
     ) => {
       appendDismissObserver.onCall?.(args[0]);
-      return await actual.appendPromptLedgerRecoveryDismissedAsync(...args);
+      actual.appendPromptLedgerRecoveryDismissed(...args);
     },
   };
 });
@@ -109,6 +108,7 @@ interface Fixture {
       cwd?: string;
       sourceType?: string;
       tornTranscript?: boolean;
+      archiveState?: 'active' | 'archived';
     },
   ): void;
 }
@@ -207,10 +207,10 @@ function makeFixture(
     daemonLogError,
     seed(sessionId, records, seedOpts = {}) {
       const cwd = seedOpts.cwd ?? workspaceDir;
-      const transcriptPath = path.join(
-        path.dirname(sessionService.getPromptLedgerPath(sessionId)),
-        `${sessionId}.jsonl`,
+      const chatsDir = sessionService.getChatsDirForArchiveState(
+        seedOpts.archiveState ?? 'active',
       );
+      const transcriptPath = path.join(chatsDir, `${sessionId}.jsonl`);
       mkdirSync(path.dirname(transcriptPath), { recursive: true });
       if (seedOpts.sourceType !== undefined) {
         writeFileSync(
@@ -247,7 +247,7 @@ function makeFixture(
           : `${JSON.stringify(record)}\n`,
         { encoding: 'utf8', flag: 'a' },
       );
-      const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
+      const ledgerPath = path.join(chatsDir, `${sessionId}.ledger.jsonl`);
       for (const ledgerRecord of records) {
         appendPromptLedgerRecord(ledgerPath, ledgerRecord);
       }
@@ -586,7 +586,7 @@ describe('POST /sessions/recovery/dismiss', () => {
 
     // Swap/unlink inside the second getSessionSummary call (which runs inside
     // inspectRestartRecoverySession, after readRestartRecoveryState succeeds
-    // and before appendPromptLedgerRecoveryDismissedAsync opens for write).
+    // and before the watermark append opens for write).
     const callsBySession = new Map<string, number>();
     vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
       (id) => {
@@ -676,6 +676,36 @@ describe('POST /sessions/recovery/dismiss', () => {
       ],
     });
     expect(await readPromptLedgerEntriesAsync(ledgerPath)).toHaveLength(1);
+  });
+
+  it('returns workspace_runtime_unavailable when the workspace entry has no current generation', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
+    const entry = fixture.registry.getEntryByWorkspaceId(
+      fixture.runtime.workspaceId,
+    );
+    entry!.current = undefined;
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'error',
+      code: 'workspace_runtime_unavailable',
+    });
+    expect(fixture.runtime.bridge.getSessionSummary).not.toHaveBeenCalled();
+    expect(fixture.archiveRunShared).not.toHaveBeenCalled();
+    const entries = await readPromptLedgerEntriesAsync(ledgerPath);
+    expect(entries).toHaveLength(1);
+    expect(entries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(false);
   });
 
   it('synchronously invalidates unwatched warm recovery caches on dismiss', async () => {
@@ -854,6 +884,58 @@ describe('POST /sessions/recovery/dismiss', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps the final liveness guard and watermark append in one synchronous turn', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    const now = Date.now();
+    fixture.seed(sessionId, [inFlight('p1', now - 5000)]);
+    const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
+    const admittedAt = now - 1000;
+    let calls = 0;
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
+      (candidateId: string) => {
+        calls += 1;
+        if (calls === 3) {
+          // A prompt admission already queued on the event loop would write
+          // its in_flight record before an awaited watermark append; with the
+          // guard and append in one turn it can only land after the watermark.
+          queueMicrotask(() => {
+            appendPromptLedgerRecord(ledgerPath, inFlight('p2', admittedAt));
+          });
+        }
+        throw new SessionNotFoundError(candidateId);
+      },
+    );
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'dismissed',
+    });
+    const entries = await readPromptLedgerEntriesAsync(ledgerPath);
+    const watermarkIndex = entries.findIndex(
+      isPromptLedgerRecoveryDismissedRecord,
+    );
+    const admittedIndex = entries.findIndex(
+      (entry) =>
+        !isPromptLedgerRecoveryDismissedRecord(entry) &&
+        entry.promptId === 'p2',
+    );
+    expect(watermarkIndex).toBeGreaterThan(-1);
+    expect(admittedIndex).toBeGreaterThan(watermarkIndex);
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
+      kind: 'interrupted',
+      interruption: 'in_flight',
+      lastActivityAt: new Date(admittedAt).toISOString(),
+    });
+  });
+
   it('accepts the full 10-member dismissal batch', async () => {
     const fixture = makeFixture();
     const now = Date.now();
@@ -956,14 +1038,20 @@ describe('POST /sessions/recovery/dismiss', () => {
     expect(entries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(false);
   });
 
-  it('rejects a case-conflict session id without touching either ledger', async () => {
+  it('rejects an active/archived case-variant twin without touching either ledger', async () => {
     const fixture = makeFixture();
     const lowerSessionId = randomUUID().toLowerCase();
     const upperSessionId = lowerSessionId.toUpperCase();
     fixture.seed(lowerSessionId, [inFlight('p1', Date.now() - 1000)]);
-    fixture.seed(upperSessionId, []);
+    fixture.seed(upperSessionId, [inFlight('p2', Date.now() - 500)], {
+      archiveState: 'archived',
+    });
     const lowerLedgerPath =
       fixture.sessionService.getPromptLedgerPath(lowerSessionId);
+    const upperLedgerPath = path.join(
+      fixture.sessionService.getChatsDirForArchiveState('archived'),
+      `${upperSessionId}.ledger.jsonl`,
+    );
 
     const res = await request(fixture.app)
       .post('/sessions/recovery/dismiss')
@@ -982,11 +1070,11 @@ describe('POST /sessions/recovery/dismiss', () => {
       status: 'rejected',
       code: 'invalid_session_id',
     });
-    const lowerEntries = await readPromptLedgerEntriesAsync(lowerLedgerPath);
-    expect(lowerEntries).toHaveLength(1);
-    expect(lowerEntries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(
-      false,
-    );
+    for (const ledgerPath of [lowerLedgerPath, upperLedgerPath]) {
+      const entries = await readPromptLedgerEntriesAsync(ledgerPath);
+      expect(entries).toHaveLength(1);
+      expect(entries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(false);
+    }
   });
 
   it('dismisses with a case-variant session id using the canonical ledger path and invalidates the warm cache', async () => {

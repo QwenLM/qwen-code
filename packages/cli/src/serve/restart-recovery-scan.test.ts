@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   appendPromptLedgerRecord,
-  appendPromptLedgerRecoveryDismissedAsync,
+  appendPromptLedgerRecoveryDismissed,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
@@ -400,12 +400,25 @@ describe('readRestartRecoveryState', () => {
     );
   });
 
+  it('does not let an out-of-Date-range completed terminal supersede an earlier orphan in_flight', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'corrupt-completed-terminal', [
+      inFlight('p1', NOW - 3000),
+      inFlight('p2', NOW - 2000),
+      terminal('p2', 8.64e15 + 1, 'completed'),
+    ]);
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW - 3000, 'in_flight'),
+    );
+  });
+
   it('treats a dismissed interruption as settled and does not resurrect it on late reconciliation', async () => {
     const root = makeScanRoot();
     const inFlightLedger = writeLedger(root, 'dismissed-in-flight', [
       inFlight('p1', NOW - 4000),
     ]);
-    await appendPromptLedgerRecoveryDismissedAsync(inFlightLedger, NOW - 3000);
+    appendPromptLedgerRecoveryDismissed(inFlightLedger, NOW - 3000);
     expect(await readRestartRecoveryState(inFlightLedger)).toEqual({
       kind: 'settled',
     });
@@ -424,7 +437,7 @@ describe('readRestartRecoveryState', () => {
       inFlight('p1', NOW - 4000),
       terminal('p1', NOW - 3000, 'error', 'daemon_shutdown'),
     ]);
-    await appendPromptLedgerRecoveryDismissedAsync(shutdownLedger, NOW - 2000);
+    appendPromptLedgerRecoveryDismissed(shutdownLedger, NOW - 2000);
     expect(await readRestartRecoveryState(shutdownLedger)).toEqual({
       kind: 'settled',
     });
@@ -437,7 +450,7 @@ describe('readRestartRecoveryState', () => {
       // later prompt's lastActivityAt.
       inFlight('p1', NOW + 60_000),
     ]);
-    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 2000);
+    appendPromptLedgerRecoveryDismissed(ledgerPath, NOW - 2000);
     appendPromptLedgerRecord(ledgerPath, inFlight('p2', NOW - 1000));
 
     expect(await readRestartRecoveryState(ledgerPath)).toEqual(
@@ -450,9 +463,9 @@ describe('readRestartRecoveryState', () => {
     const ledgerPath = writeLedger(root, 'two-dismissal-watermarks', [
       inFlight('p1', NOW - 5000),
     ]);
-    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 4000);
+    appendPromptLedgerRecoveryDismissed(ledgerPath, NOW - 4000);
     appendPromptLedgerRecord(ledgerPath, inFlight('p2', NOW - 3000));
-    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 2000);
+    appendPromptLedgerRecoveryDismissed(ledgerPath, NOW - 2000);
 
     expect(await readRestartRecoveryState(ledgerPath)).toEqual({
       kind: 'settled',
@@ -464,7 +477,7 @@ describe('readRestartRecoveryState', () => {
     const ledgerPath = writeLedger(root, 'post-watermark-interruption', [
       inFlight('p1', NOW - 5000),
     ]);
-    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 4000);
+    appendPromptLedgerRecoveryDismissed(ledgerPath, NOW - 4000);
     appendPromptLedgerRecord(ledgerPath, inFlight('p2', NOW - 3000));
     appendPromptLedgerRecord(
       ledgerPath,
@@ -481,7 +494,7 @@ describe('readRestartRecoveryState', () => {
     const ledgerPath = writeLedger(root, 'post-watermark-completed', [
       inFlight('p1', NOW - 5000),
     ]);
-    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 4000);
+    appendPromptLedgerRecoveryDismissed(ledgerPath, NOW - 4000);
     appendPromptLedgerRecord(ledgerPath, inFlight('p2', NOW - 3000));
     appendPromptLedgerRecord(
       ledgerPath,
@@ -506,7 +519,7 @@ describe('readRestartRecoveryState', () => {
         terminal(id, NOW - 3000 + i, 'completed'),
       );
     }
-    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 1000);
+    appendPromptLedgerRecoveryDismissed(ledgerPath, NOW - 1000);
     appendPromptLedgerRecord(
       ledgerPath,
       terminal('p1', NOW - 500, 'interrupted', 'daemon_lost'),
@@ -536,7 +549,7 @@ describe('readRestartRecoveryState', () => {
     const ledgerPath = writeLedger(root, 'dismissal-tail-bound', [
       inFlight('p1', NOW - 5000),
     ]);
-    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 4000);
+    appendPromptLedgerRecoveryDismissed(ledgerPath, NOW - 4000);
 
     // While the watermark is inside the window a late reconciled terminal for
     // the dismissed prompt id stays suppressed.

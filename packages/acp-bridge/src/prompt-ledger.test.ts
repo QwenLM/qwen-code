@@ -27,7 +27,7 @@ import * as noFollowOpen from '@qwen-code/qwen-code-core/utils/no-follow-open.js
 import { UNVERIFIABLE_IDENTITY_CODE } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import {
   appendPromptLedgerRecord,
-  appendPromptLedgerRecoveryDismissedAsync,
+  appendPromptLedgerRecoveryDismissed,
   danglingInFlightPromptIds,
   isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
@@ -653,7 +653,7 @@ describe('readPromptLedgerRecordsAsync safety and cancellation', () => {
   });
 });
 
-describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsync', () => {
+describe('appendPromptLedgerRecoveryDismissed + readPromptLedgerEntriesAsync', () => {
   const ledgerPath = (name: string) =>
     path.join(tmpRoot, `${name}.ledger.jsonl`);
 
@@ -665,7 +665,7 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
       state: 'in_flight',
       at: 1000,
     });
-    await appendPromptLedgerRecoveryDismissedAsync(filePath, 2000);
+    appendPromptLedgerRecoveryDismissed(filePath, 2000);
 
     const entries = await readPromptLedgerEntriesAsync(filePath);
     expect(entries).toEqual([
@@ -694,7 +694,7 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
     });
     appendFileSync(filePath, '{"v":1,"promptId":"p2","state":"in_fl', 'utf8');
 
-    await appendPromptLedgerRecoveryDismissedAsync(filePath, 2000);
+    appendPromptLedgerRecoveryDismissed(filePath, 2000);
     const entries = await readPromptLedgerEntriesAsync(filePath);
     expect(entries).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
@@ -702,22 +702,22 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
     ]);
   });
 
-  it('refuses to create a missing file or append to non-regular targets', async () => {
+  it('refuses to create a missing file or append to non-regular targets', () => {
     const missingPath = ledgerPath('dismiss-missing');
-    await expect(
-      appendPromptLedgerRecoveryDismissedAsync(missingPath, 2000),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(() =>
+      appendPromptLedgerRecoveryDismissed(missingPath, 2000),
+    ).toThrow(expect.objectContaining({ code: 'ENOENT' }));
     expect(existsSync(missingPath)).toBe(false);
 
-    await expect(
-      appendPromptLedgerRecoveryDismissedAsync(missingPath, Number.NaN),
-    ).rejects.toThrow(RangeError);
+    expect(() =>
+      appendPromptLedgerRecoveryDismissed(missingPath, Number.NaN),
+    ).toThrow(RangeError);
 
     const dirPath = path.join(tmpRoot, 'dismiss-dir');
     mkdirSync(dirPath, { recursive: true });
-    await expect(
-      appendPromptLedgerRecoveryDismissedAsync(dirPath, 2000),
-    ).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(() => appendPromptLedgerRecoveryDismissed(dirPath, 2000)).toThrow(
+      expect.objectContaining({ code: 'EISDIR' }),
+    );
 
     if (process.platform === 'win32') return;
     const target = ledgerPath('dismiss-symlink-target');
@@ -730,9 +730,9 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
     const beforeTarget = readFileSync(target, 'utf8');
     const link = ledgerPath('dismiss-symlink');
     symlinkSync(target, link);
-    await expect(
-      appendPromptLedgerRecoveryDismissedAsync(link, 2000),
-    ).rejects.toMatchObject({ code: 'ELOOP' });
+    expect(() => appendPromptLedgerRecoveryDismissed(link, 2000)).toThrow(
+      expect.objectContaining({ code: 'ELOOP' }),
+    );
     expect(readFileSync(target, 'utf8')).toBe(beforeTarget);
 
     const fifoPath = ledgerPath('dismiss-fifo');
@@ -744,9 +744,9 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
       fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
     );
     try {
-      await expect(
-        appendPromptLedgerRecoveryDismissedAsync(fifoPath, 2000),
-      ).rejects.toMatchObject({ code: 'EINVAL' });
+      expect(() => appendPromptLedgerRecoveryDismissed(fifoPath, 2000)).toThrow(
+        expect.objectContaining({ code: 'EINVAL' }),
+      );
     } finally {
       closeSync(readerFd);
     }
@@ -781,28 +781,28 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
       const modified = {
         ...actual,
         constants: restConstants,
-        promises: {
-          ...actual.promises,
-          lstat: (async (
-            p: Parameters<typeof actual.promises.lstat>[0],
-            opts?: Parameters<typeof actual.promises.lstat>[1],
-          ) => {
-            const real = (await actual.promises.lstat(p, opts)) as BigIntStats;
-            if (mode === 'normal') return real;
-            const patched = Object.create(Object.getPrototypeOf(real));
-            Object.assign(patched, real, {
-              ino:
-                mode === 'zero-ino'
-                  ? typeof real.ino === 'bigint'
-                    ? 0n
-                    : 0
-                  : typeof real.ino === 'bigint'
-                    ? real.ino + 1n
-                    : real.ino + 1,
-            });
-            return patched;
-          }) as typeof actual.promises.lstat,
-        },
+        lstatSync: ((
+          p: Parameters<typeof actual.lstatSync>[0],
+          opts?: Parameters<typeof actual.lstatSync>[1],
+        ) => {
+          const real = actual.lstatSync(
+            p,
+            opts as never,
+          ) as unknown as BigIntStats;
+          if (mode === 'normal') return real;
+          const patched = Object.create(Object.getPrototypeOf(real));
+          Object.assign(patched, real, {
+            ino:
+              mode === 'zero-ino'
+                ? typeof real.ino === 'bigint'
+                  ? 0n
+                  : 0
+                : typeof real.ino === 'bigint'
+                  ? real.ino + 1n
+                  : real.ino + 1,
+          });
+          return patched;
+        }) as typeof actual.lstatSync,
       };
       return { ...modified, default: modified };
     });
@@ -812,7 +812,7 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
 
       // 1) Legitimate regular file appends cleanly via the lstat->open->fstat path.
       mode = 'normal';
-      await mod.appendPromptLedgerRecoveryDismissedAsync(regularPath, 2000);
+      mod.appendPromptLedgerRecoveryDismissed(regularPath, 2000);
       expect(await mod.readPromptLedgerEntriesAsync(regularPath)).toEqual([
         { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
         { v: 1, kind: 'recovery_dismissed', at: 2000 },
@@ -820,24 +820,24 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
 
       // 2) Symlink refuses with ELOOP without touching target.
       if (process.platform !== 'win32') {
-        await expect(
-          mod.appendPromptLedgerRecoveryDismissedAsync(symlinkPath, 2500),
-        ).rejects.toMatchObject({ code: 'ELOOP' });
+        expect(() =>
+          mod.appendPromptLedgerRecoveryDismissed(symlinkPath, 2500),
+        ).toThrow(expect.objectContaining({ code: 'ELOOP' }));
         expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
       }
 
       // 3) Volume reporting ino === 0n fails closed with EUNVERIFIABLE without writing.
       mode = 'zero-ino';
-      await expect(
-        mod.appendPromptLedgerRecoveryDismissedAsync(symlinkTarget, 3000),
-      ).rejects.toMatchObject({ code: UNVERIFIABLE_IDENTITY_CODE });
+      expect(() =>
+        mod.appendPromptLedgerRecoveryDismissed(symlinkTarget, 3000),
+      ).toThrow(expect.objectContaining({ code: UNVERIFIABLE_IDENTITY_CODE }));
       expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
 
       // 4) Path swapped between lstat and open fails closed with ELOOP without writing.
       mode = 'swap-ino';
-      await expect(
-        mod.appendPromptLedgerRecoveryDismissedAsync(symlinkTarget, 4000),
-      ).rejects.toMatchObject({ code: 'ELOOP' });
+      expect(() =>
+        mod.appendPromptLedgerRecoveryDismissed(symlinkTarget, 4000),
+      ).toThrow(expect.objectContaining({ code: 'ELOOP' }));
       expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
     } finally {
       vi.doUnmock('node:fs');

@@ -477,7 +477,10 @@ inFlight(p2), terminal(p2, cancelled)]`), and tail-truncated completions
    outcome, breaking `readPromptLedgerRecordsAsync`, creating a new sidecar
    file, or loading oversized transcripts (including transcripts above the 1 GiB
    index limit). Only brand-new prompt ids admitted after the watermark can
-   re-surface the session in the inbox. **Suppression is bounded by the same
+   re-surface the session in the inbox. The final live-session guard and the
+   synchronous watermark append run in one event-loop turn, so a concurrently
+   admitted prompt either trips the guard or writes its `in_flight` record
+   after the watermark. **Suppression is bounded by the same
    64 KiB classification tail as the rest of the scan**, not absolute: the scan
    is deliberately single-read, so once continued use of the session pushes the
    watermark out of that window (roughly 260 further settled prompts for records
@@ -575,9 +578,10 @@ inFlight(p2), terminal(p2, cancelled)]`), and tail-truncated completions
    second watermark suppressing a prompt admitted between the two; a terminal
    whose admission aged out of the tail staying suppressed while the watermark
    is in the tail; a newer interruption resurfacing the session; the
-   documented 64 KiB tail bound once the watermark leaves the tail; and
-   `lastActivityAt` tracking the newest undismissed record including a
-   superseded orphan.
+   documented 64 KiB tail bound once the watermark leaves the tail; an
+   out-of-Date-range `completed` terminal not superseding an earlier orphan
+   `in_flight`; and `lastActivityAt` tracking the newest undismissed record
+   including a superseded orphan.
 3. Route-test the scan batch: 1–20 selectors, an over-limit batch, unknown
    workspace, untrusted workspace, unavailable runtime, per-member failure,
    stable ordering, the clamp on `sinceMs`, archived exclusion, live-active
@@ -597,10 +601,14 @@ inFlight(p2), terminal(p2, cancelled)]`), and tail-truncated completions
    `session_archiving`, `dismiss_failed`); the full 10-member batch and
    11-member envelope rejection; duplicate members; queued-only active
    summaries; workspace ownership without primary fallback; a generation
-   closing before or while waiting for the archive lock; watermark append
-   inside the archive shared lock; symlink and non-regular ledger refusal;
-   idempotent repeat dismissal; mid-request disconnect; warm cache immediate
-   invalidation; and a newer interruption resurfacing the session.
+   closing before or while waiting for the archive lock; an entry with no
+   current runtime generation; watermark append inside the archive shared
+   lock; the final liveness guard and watermark append running in one
+   synchronous turn so a queued prompt admission lands after the watermark; a
+   case-variant active/archived twin rejected without touching either ledger;
+   symlink and non-regular ledger refusal; idempotent repeat dismissal;
+   mid-request disconnect; warm cache immediate invalidation; and a newer
+   interruption resurfacing the session.
 6. End-to-end: start a real daemon, start a turn, kill the daemon process,
    restart it, query the recovery batch, continue one session, and assert a new
    turn appears in its transcript. Both the SIGKILL (`in_flight`) and SIGTERM

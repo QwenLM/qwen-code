@@ -22,6 +22,10 @@ import {
 const LEDGER_TAIL_BYTES = 64 * 1024;
 const RECOVERY_SOURCE_TAIL_BYTES = 64 * 1024;
 const TERMINAL_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
+
+function isTimestampInDateRange(at: number): boolean {
+  return Number.isFinite(at) && Math.abs(at) <= 8.64e15;
+}
 const LIFECYCLE_INTERRUPTION_CODES = new Set([
   'daemon_shutdown',
   'daemon_lost',
@@ -174,8 +178,7 @@ export async function readRestartRecoveryState(
     const entry = entries[index]!;
     if (
       isPromptLedgerRecoveryDismissedRecord(entry) &&
-      Number.isFinite(entry.at) &&
-      Math.abs(entry.at) <= 8.64e15
+      isTimestampInDateRange(entry.at)
     ) {
       dismissedAtIndex = index;
       break;
@@ -199,7 +202,10 @@ export async function readRestartRecoveryState(
       if (!firstInFlightIndex.has(entry.promptId)) {
         firstInFlightIndex.set(entry.promptId, index);
       }
-    } else if (entry.terminal === 'completed') {
+    } else if (
+      entry.terminal === 'completed' &&
+      isTimestampInDateRange(entry.at)
+    ) {
       const admittedIndex = firstInFlightIndex.get(entry.promptId);
       if (
         admittedIndex !== undefined &&
@@ -222,7 +228,7 @@ export async function readRestartRecoveryState(
     if (dismissedPromptIds.has(entry.promptId)) continue;
     // `at` is only checked for finiteness by the ledger reader; a value
     // outside the Date range cannot produce an ISO timestamp.
-    if (!Number.isFinite(entry.at) || Math.abs(entry.at) > 8.64e15) {
+    if (!isTimestampInDateRange(entry.at)) {
       continue;
     }
     const terminalRecord = isPromptLedgerTerminalRecord(entry);

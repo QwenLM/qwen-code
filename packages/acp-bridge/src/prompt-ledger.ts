@@ -7,10 +7,12 @@
 import {
   appendFileSync,
   closeSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readSync,
   statSync,
+  writeSync,
   type Stats,
 } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
@@ -18,7 +20,8 @@ import * as path from 'node:path';
 import {
   isSameFileIdentity,
   openNoFollow,
-  openNoFollowWrite,
+  openSyncNoFollow,
+  openSyncNoFollowWrite,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 
@@ -214,32 +217,35 @@ function coercePromptLedgerEntry(
 /**
  * Append a `recovery_dismissed` watermark to an existing regular ledger file
  * without following symlinks, blocking on FIFOs, or creating missing files.
+ * Synchronous by design so a caller can run its final admission guard and the
+ * append in one event-loop turn, leaving no window for a prompt admission to
+ * land its `in_flight` record before the watermark.
  */
-export async function appendPromptLedgerRecoveryDismissedAsync(
+export function appendPromptLedgerRecoveryDismissed(
   filePath: string,
   at: number = Date.now(),
-): Promise<void> {
+): void {
   if (!Number.isFinite(at) || Math.abs(at) > 8.64e15) {
     throw new RangeError(`Invalid dismissal timestamp: ${String(at)}`);
   }
-  const handle = await openNoFollowWrite(filePath, {
+  const fd = openSyncNoFollowWrite(filePath, {
     access: 'append',
     createExclusive: false,
     nonBlocking: true,
   });
   let writeSucceeded = false;
   try {
-    const writeStat = await handle.stat({ bigint: true });
+    const writeStat = fstatSync(fd, { bigint: true });
     if (!writeStat.isFile()) {
       throw createNonRegularLedgerError(filePath, writeStat.isDirectory());
     }
 
     let needsSeal = false;
     if (writeStat.size > 0n) {
-      let readHandle: FileHandle | undefined;
+      let readFd: number | undefined;
       try {
-        readHandle = await openNoFollow(filePath, { nonBlocking: true });
-        const readStat = await readHandle.stat({ bigint: true });
+        readFd = openSyncNoFollow(filePath, { nonBlocking: true });
+        const readStat = fstatSync(readFd, { bigint: true });
         if (
           readStat.isFile() &&
           isSameFileIdentity(writeStat, readStat) &&
@@ -247,7 +253,8 @@ export async function appendPromptLedgerRecoveryDismissedAsync(
           readStat.size <= BigInt(Number.MAX_SAFE_INTEGER)
         ) {
           const lastByte = Buffer.alloc(1);
-          const { bytesRead } = await readHandle.read(
+          const bytesRead = readSync(
+            readFd,
             lastByte,
             0,
             1,
@@ -260,9 +267,13 @@ export async function appendPromptLedgerRecoveryDismissedAsync(
       } catch {
         needsSeal = true;
       } finally {
-        await readHandle?.close().catch(() => {
-          // Best-effort close on the auxiliary tail probe.
-        });
+        if (readFd !== undefined) {
+          try {
+            closeSync(readFd);
+          } catch {
+            // Best-effort close on the auxiliary tail probe.
+          }
+        }
       }
     }
 
@@ -277,7 +288,8 @@ export async function appendPromptLedgerRecoveryDismissedAsync(
     );
     let offset = 0;
     while (offset < payload.length) {
-      const { bytesWritten } = await handle.write(
+      const bytesWritten = writeSync(
+        fd,
         payload,
         offset,
         payload.length - offset,
@@ -290,11 +302,13 @@ export async function appendPromptLedgerRecoveryDismissedAsync(
     writeSucceeded = true;
   } finally {
     if (writeSucceeded) {
-      await handle.close();
+      closeSync(fd);
     } else {
-      await handle.close().catch(() => {
+      try {
+        closeSync(fd);
+      } catch {
         // Preserve the primary write or validation error.
-      });
+      }
     }
   }
 }
