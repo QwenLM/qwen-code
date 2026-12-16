@@ -619,7 +619,10 @@ describe('useContextUsageControls', () => {
       expect.any(AbortSignal),
     );
     expect(h.controls.compressing).toBe(true);
-    expect(h.controls.cancelCompress?.()).toBe(true);
+    act(() => {
+      expect(h.controls.cancelCompress?.()).toBe(true);
+    });
+    expect(h.controls.canCancel).toBe(false);
     expect(signal?.aborted).toBe(true);
     expect(h.controls.cancelCompress?.()).toBe(false);
     await act(async () => {
@@ -637,7 +640,10 @@ describe('useContextUsageControls', () => {
     act(() => {
       operation = h.controls.compress();
     });
-    expect(h.controls.cancelCompress?.()).toBe(true);
+    act(() => {
+      expect(h.controls.cancelCompress?.()).toBe(true);
+    });
+    expect(h.controls.canCancel).toBe(false);
     expect(h.cancel).toHaveBeenCalledOnce();
     expect(h.controls.cancelCompress?.()).toBe(false);
     await act(async () => {

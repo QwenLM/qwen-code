@@ -263,6 +263,14 @@ describe('web-shell i18n catalog', () => {
     ).toContain('設為 0 只關閉自動清掃，不禁止明確復原快照');
   });
 
+  it('localizes the font-scale controls in zh-TW through the shared catalog spread', () => {
+    expect(getTranslator('zh-TW')('fontScale.option.standard')).toBe('標準');
+    expect(getTranslator('zh-TW')('settings.label.ui.fontSize')).toBe(
+      '字體大小',
+    );
+    expect(getTranslator('zh-TW')('fontScale.groupLabel')).toBe('字體大小選項');
+  });
+
   it('labels the incremental session expansion with its count in both locales', () => {
     expect(getTranslator('en')('sidebar.showMoreSessions', { count: 10 })).toBe(
       'Show 10 more',

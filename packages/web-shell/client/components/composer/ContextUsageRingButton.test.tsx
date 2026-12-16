@@ -201,6 +201,9 @@ describe('ContextUsageRingButton', () => {
     expect(css).toContain(
       ':global([data-web-shell-mobile-composer]) .contextUsageBtn',
     );
+    expect(
+      topLevelDeclarationsFor(sheet, '.contextUsagePercentage')['font-size'],
+    ).toBe('var(--web-shell-text-xs, 12px)');
   });
 
   it('keeps the percentage visibility rule inside the 521px container query and the ChatEditor container', () => {
