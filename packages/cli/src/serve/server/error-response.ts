@@ -32,7 +32,7 @@ import {
   SessionStorageEntryError,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   AcpChildCapacityExceededError,
   BranchWhilePromptActiveError,
@@ -94,7 +94,10 @@ import {
   WorktreeResetUnsupportedError,
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
-import { WorktreeRestoreUnavailableError } from './worktree-restore-errors.js';
+import {
+  WorktreeRestoreIntegrityError,
+  WorktreeRestoreUnavailableError,
+} from './worktree-restore-errors.js';
 
 export type BridgeErrorContext = {
   route?: string;
@@ -798,6 +801,15 @@ export function sendBridgeError(
       error: err.message,
       code: err.code,
       ...(ctx?.sessionId === undefined ? {} : { sessionId: ctx.sessionId }),
+    });
+    return;
+  }
+  if (err instanceof WorktreeRestoreIntegrityError) {
+    res.status(409).json({
+      error: err.message,
+      code: err.code,
+      sessionId: err.sessionId,
+      ...(err.path === undefined ? {} : { path: err.path }),
     });
     return;
   }

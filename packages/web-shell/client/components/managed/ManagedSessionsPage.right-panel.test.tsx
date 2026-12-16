@@ -115,6 +115,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
   let container: HTMLDivElement;
 
   beforeEach(() => {
+    window.localStorage.clear();
     mocks.onToolResultOpen = undefined;
     stubMatchMedia(true);
     container = document.createElement('div');
@@ -182,7 +183,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(dockedAside).toBeTruthy();
     expect(dockedAside?.className).not.toContain('panelDrawer');
     const grid = dockedAside!.parentElement as HTMLElement;
-    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
+    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,500px)');
 
     // Open the wide task panel: it owns the 360px dock column, so the right
     // panel must float as a drawer instead of double-docking.
@@ -199,7 +200,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(floatingAside?.className).toContain('panelDrawer');
     expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
     expect(grid.style.gridTemplateColumns).toContain('360px');
-    expect(grid.style.gridTemplateColumns).not.toContain('minmax(320px,420px)');
+    expect(grid.style.gridTemplateColumns).not.toContain('minmax(320px,500px)');
 
     // Closing the task panel hands the dock column back to the right panel
     // without stealing focus from the tasks button back to the sessions nav.
@@ -213,7 +214,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     );
     expect(restoredAside).toBeTruthy();
     expect(restoredAside?.className).not.toContain('panelDrawer');
-    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
+    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,500px)');
     expect(document.activeElement).toBe(tasksButton);
   });
 
@@ -249,7 +250,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     // Gateway renders no sidebar grid child, so the docked template must carry
     // only two tracks; a three-track template crushes the chat to 180-240px.
     expect(grid.style.gridTemplateColumns).toBe(
-      'minmax(0,1fr) minmax(320px,420px)',
+      'minmax(0,1fr) minmax(320px,500px)',
     );
     expect(grid.children.length).toBe(2);
   });
@@ -293,7 +294,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(aside).toBeTruthy();
     expect(aside?.className).not.toContain('panelDrawer');
     const grid = aside!.parentElement as HTMLElement;
-    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
+    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,500px)');
   });
 
   it('omits inline dock grid columns below the 1001px dock breakpoint and restores drawer focus to the opener', async () => {

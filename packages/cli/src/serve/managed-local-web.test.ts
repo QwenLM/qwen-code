@@ -139,6 +139,7 @@ describe('Managed local front door', () => {
       actorId: 'owner',
       productScope: 'local:installation-1',
       agentId: 'qwen-code',
+      dataDirectory: directory,
       modelPresets: [{ agentId: 'agent_local', label: 'Local model' }],
     };
   }
@@ -825,5 +826,74 @@ describe('Managed local front door', () => {
       for (const socket of tracked) socket.destroy();
       await new Promise<void>((resolve) => front.close(() => resolve()));
     }
+  });
+
+  it('gates managed local-assets routes behind the front-door bearer', async () => {
+    const priorQwenHome = process.env['QWEN_HOME'];
+    const priorHome = process.env['HOME'];
+    process.env['QWEN_HOME'] = directory;
+    process.env['HOME'] = directory;
+    try {
+      const unauthenticated = await fetch(
+        `${web!.url}/managed/local-assets?workspaceId=ws-1`,
+      );
+      expect(unauthenticated.status).toBe(401);
+      const authenticated = await get('/managed/local-assets?workspaceId=ws-1');
+      expect(authenticated.status).toBe(200);
+      expect(authenticated.headers.get('cache-control')).toBe('no-store');
+      const body = (await authenticated.json()) as {
+        v: number;
+        workspaceId: string;
+        skills: unknown[];
+        mcpServers: unknown[];
+        hooks: unknown[];
+      };
+      expect(body).toMatchObject({
+        v: 1,
+        workspaceId: 'ws-1',
+        skills: [],
+        mcpServers: [],
+        hooks: [],
+      });
+    } finally {
+      if (priorQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = priorQwenHome;
+      if (priorHome === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = priorHome;
+    }
+  });
+
+  it('forwards W3C trace headers and request ID to Java and echoes X-Trace-Id back', async () => {
+    const traceparent =
+      '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'vendor=webshell';
+    let forwardedHeaders: Record<string, string | string[] | undefined> = {};
+    handler = (request, response) => {
+      forwardedHeaders = request.headers;
+      response.setHeader('content-type', 'application/json');
+      response.setHeader('x-request-id', 'req-echo-1');
+      response.setHeader('x-trace-id', '4bf92f3577b34da6a3ce929d0e0e4736');
+      response.end(JSON.stringify({ ok: true }));
+    };
+
+    const res = await get('/api/agent/web-shell/v1/sessions/list', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        traceparent,
+        tracestate,
+        'x-request-id': 'req-in-1',
+      },
+      body: '{}',
+    });
+
+    expect(res.status).toBe(200);
+    expect(forwardedHeaders['traceparent']).toBe(traceparent);
+    expect(forwardedHeaders['tracestate']).toBe(tracestate);
+    expect(forwardedHeaders['x-request-id']).toBe('req-in-1');
+    expect(res.headers.get('x-request-id')).toBe('req-echo-1');
+    expect(res.headers.get('x-trace-id')).toBe(
+      '4bf92f3577b34da6a3ce929d0e0e4736',
+    );
   });
 });

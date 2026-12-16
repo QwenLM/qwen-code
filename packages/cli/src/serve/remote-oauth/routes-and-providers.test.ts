@@ -219,6 +219,7 @@ async function mountTestDaemon(params: {
   listenerKind?: 'primary' | 'remote-access';
   oidcAllowedSubjects?: string[];
   oidcAllowedEmails?: string[];
+  bind?: string;
 }) {
   const app = express();
   app.use(express.json());
@@ -282,7 +283,7 @@ async function mountTestDaemon(params: {
     trustedLoopbackMode: false,
   });
 
-  installRemoteSelfOriginMiddleware(app, '0.0.0.0', credentials);
+  installRemoteSelfOriginMiddleware(app, params.bind ?? '0.0.0.0', credentials);
   app.use(denyBrowserOriginCors);
   registerRemoteOAuthPreAuthRoutes(app, runtime, {
     daemonLog: {
@@ -672,6 +673,65 @@ describe('remote OAuth end-to-end HTTP flows and security guards', () => {
       headers: { Cookie: `qwen_session=${cookieValue}` },
     });
     expect(cookieRes.status).toBe(200);
+  });
+
+  it('keeps the gate closed on an OAuth-only daemon without a static bearer token', async () => {
+    const idp = await createFakeOAuthEcosystem();
+    const daemon = await mountTestDaemon({ idpOrigin: idp.idpOrigin });
+
+    const unauthenticated = await fetch(`${daemon.daemonOrigin}/protected`);
+    expect(unauthenticated.status).toBe(401);
+
+    const { cookieValue } = daemon.runtime.sessionStore.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '424242',
+      displayName: '@alice',
+    });
+    const authenticated = await fetch(`${daemon.daemonOrigin}/protected`, {
+      headers: { Cookie: `qwen_session=${cookieValue}` },
+    });
+    expect(authenticated.status).toBe(200);
+  });
+
+  it('activates same-origin verification for a loopback bind behind a trusted HTTPS origin', async () => {
+    const idp = await createFakeOAuthEcosystem();
+    const daemon = await mountTestDaemon({
+      idpOrigin: idp.idpOrigin,
+      token: 'static-bearer-token',
+      publicOriginOverride: 'https://daemon.example',
+      bind: '127.0.0.1',
+    });
+
+    const { cookieValue } = daemon.runtime.sessionStore.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '424242',
+      displayName: '@alice',
+    });
+    const cookie = `__Host-qwen_session=${cookieValue}`;
+
+    const trusted = await fetch(`${daemon.daemonOrigin}/protected-mutation`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie,
+        Origin: 'https://daemon.example',
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    expect(trusted.status).toBe(200);
+
+    const crossSite = await fetch(`${daemon.daemonOrigin}/protected-mutation`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie,
+        Origin: 'https://evil.example',
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    expect(crossSite.status).toBe(403);
   });
 
   it('scopes OAuth routes and cookies strictly to the primary listener', async () => {

@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   currentAuthType: undefined as string | undefined,
   envAuthType: undefined as string | undefined,
 }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,
@@ -28,7 +28,7 @@ vi.mock('../config/settings.js', () => ({
 vi.mock('../config/config.js', () => ({
   loadCliConfig: mocks.loadCliConfig,
 }));
-vi.mock('../utils/modelConfigUtils.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/modelConfigUtils.js', () => ({
   getAuthTypeFromEnv: () => mocks.envAuthType,
 }));
 vi.mock('../config/auth.js', () => ({

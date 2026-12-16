@@ -35,7 +35,7 @@ vi.mock('./pidfile.js', () => ({
   readServiceInfo: mockReadServiceInfo,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
 }));

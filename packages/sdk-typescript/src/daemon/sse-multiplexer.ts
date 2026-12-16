@@ -5,6 +5,7 @@
  */
 
 import { composeAbortSignals, isRecord } from './acpTransportUtils.js';
+import { discardResponseBody } from './client-utils.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import {
   DaemonTransportClosedError,
@@ -14,6 +15,7 @@ import { isEventStreamContentType, parseNamedSseStream } from './sse.js';
 import type { DaemonEvent } from './types.js';
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
+const UNSUBSCRIBE_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_QUEUED = 256;
 const SSE_STREAM_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MUX_PATH = '/events/multiplex';
@@ -126,11 +128,7 @@ export async function assertEventStream(
 ): Promise<ReadableStream<Uint8Array>> {
   const ct = res.headers.get('content-type') ?? '';
   if (!isEventStreamContentType(ct)) {
-    try {
-      await res.body?.cancel();
-    } catch {
-      /* ignore */
-    }
+    await discardResponseBody(res);
     throw new DaemonHttpError(
       res.status,
       ct,
@@ -212,15 +210,29 @@ export function createRestSseMultiplexer(
   /** Drop a local subscription and best-effort detach it server-side. */
   const drop = (s: MuxStream, subId: string) => {
     s.subs.delete(subId);
-    unsub(s, subId);
+    void unsub(s, subId);
   };
 
-  const unsub = (s: MuxStream, subId: string) => {
+  const unsub = async (s: MuxStream, subId: string) => {
     if (s.closed) return;
-    void fetchFn(`${subBaseUrl(s)}/${encodeURIComponent(subId)}`, {
-      method: 'DELETE',
-      headers: authHeaders({ [MUX_TOKEN_HEADER]: s.token }),
-    }).catch(() => {});
+    // The caller may already be aborted. Give the DELETE its own deadline.
+    const ctrl = new AbortController();
+    const timer = startConnectTimer(ctrl, UNSUBSCRIBE_TIMEOUT_MS);
+    try {
+      const res = await fetchFn(
+        `${subBaseUrl(s)}/${encodeURIComponent(subId)}`,
+        {
+          method: 'DELETE',
+          headers: authHeaders({ [MUX_TOKEN_HEADER]: s.token }),
+          signal: ctrl.signal,
+        },
+      );
+      await discardResponseBody(res);
+    } catch {
+      // A failed detach must not interrupt other subscriptions.
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   const closeStream = (cancelled = false) => {
@@ -231,7 +243,7 @@ export function createRestSseMultiplexer(
     stream = undefined;
     if (s && !s.closed) {
       if (s.pendingPosts > 0) {
-        for (const id of s.subs.keys()) unsub(s, id);
+        for (const id of s.subs.keys()) void unsub(s, id);
       }
       // Idle cleanup after source_complete must not suppress buffered events.
       s.cancelled = cancelled;
@@ -284,7 +296,7 @@ export function createRestSseMultiplexer(
             wakeSub(sub);
             continue;
           }
-          unsub(s, subId);
+          void unsub(s, subId);
           finishSub(sub, new Error('Session event queue overflow'));
         } else if (type !== 'mux_subscription_closed') {
           continue;
@@ -613,7 +625,7 @@ export function createRestSseMultiplexer(
       if (isIdle(s) && isPageHidden()) {
         closeStream();
       } else {
-        if (stillOpen) unsub(s, sub.id);
+        if (stillOpen) void unsub(s, sub.id);
         scheduleIdle(s);
       }
     }

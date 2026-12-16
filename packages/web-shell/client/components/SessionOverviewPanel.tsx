@@ -5,6 +5,14 @@
  */
 
 import {
+  buildDaemonResourceHeadroom,
+  type DaemonResourceSnapshots,
+} from './sidebar/daemon-resource-headroom';
+import {
+  DaemonResourcePills,
+  type DaemonResourceInspectTarget,
+} from './sidebar/DaemonResourcePills';
+import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
 } from '../daemon/availability-context.js';
@@ -94,11 +102,8 @@ import {
   type BindSessionPrPayload,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
-import {
-  SESSION_PR_REFRESH_FEATURE,
-  createSessionPrRefreshAction,
-  resolveSessionPrWorkspaceScope,
-} from './sidebar/session-pr-refresh';
+import { resolveParentNavigationWorkspaceFacts } from './sidebar/SessionTreeControls';
+import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
 import { isAbsolutePath } from './sidebar/WorkspaceSection';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -153,6 +158,14 @@ import {
   OverviewMobileProgressStrip,
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
+import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
+import { OverviewWithSideSession } from './overview/OverviewSplitShell';
+import {
+  OVERVIEW_COMPACT_COLUMN_VISIBILITY,
+  OVERVIEW_FULL_COLUMN_VISIBILITY,
+} from './overview/overview-side-session-model';
+import type { OverviewSideSessionHost } from './overview/overview-side-session-types';
+import { useOverviewSideSession } from './overview/use-overview-side-session';
 import {
   useOverviewManagedFleet,
   type SessionOverviewManagedProps,
@@ -227,17 +240,7 @@ function colorDotClass(
   }
 }
 
-function SessionOverviewPanelInner({
-  onOpenSession,
-  onOpenSplit,
-  onCurrentSessionRemoved,
-  includeOtherWorkspaces,
-  workspaceCwd,
-  manageLiveState,
-  onLiveStateWorkspaceCwdsChange,
-  hostLiveStateWorkspaceCwds,
-  managedFleet,
-}: {
+interface SessionOverviewPanelProps {
   onOpenSession: (
     sessionId: string,
     workspaceCwd?: string,
@@ -248,14 +251,40 @@ function SessionOverviewPanelInner({
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
   ) => Promise<boolean | void> | boolean | void;
-  includeOtherWorkspaces: boolean;
+  includeOtherWorkspaces?: boolean;
   workspaceCwd?: string;
-  manageLiveState: boolean;
+  manageLiveState?: boolean;
   onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
   hostLiveStateWorkspaceCwds?: readonly string[];
+  sideSessionHost?: OverviewSideSessionHost;
   managedFleet?: SessionOverviewManagedProps;
+  resourceHealth?: DaemonResourceSnapshots;
+  onInspectDaemonResource?: (target: DaemonResourceInspectTarget) => void;
+}
+
+function SessionOverviewPanelInner({
+  onOpenSession,
+  onOpenSplit,
+  onCurrentSessionRemoved,
+  includeOtherWorkspaces,
+  workspaceCwd,
+  manageLiveState,
+  onLiveStateWorkspaceCwdsChange,
+  hostLiveStateWorkspaceCwds,
+  sideSessionHost,
+  managedFleet,
+  resourceHealth,
+  onInspectDaemonResource,
+}: SessionOverviewPanelProps & {
+  includeOtherWorkspaces: boolean;
+  manageLiveState: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const resourceHeadroom = useMemo(
+    () =>
+      resourceHealth ? buildDaemonResourceHeadroom(resourceHealth) : undefined,
+    [resourceHealth],
+  );
   const generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
   const connection = useConnection();
   const connectionRef = useRef(connection);
@@ -286,10 +315,8 @@ function SessionOverviewPanelInner({
     false;
   const sessionArchiveEnabled =
     connection.capabilities?.features?.includes('session_archive') ?? false;
-  const sessionPrRefreshEnabled =
-    (
-      connection.capabilities?.features ?? workspace.capabilities?.features
-    )?.includes(SESSION_PR_REFRESH_FEATURE) ?? false;
+  const sessionPrCapabilityFeatures =
+    connection.capabilities?.features ?? workspace.capabilities?.features;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -305,16 +332,16 @@ function SessionOverviewPanelInner({
     ) ?? false;
   const registeredWorkspaces =
     connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces;
-  const workspaceCatalogAdvertised =
-    connection.capabilities?.workspaces !== undefined ||
-    workspace.capabilities?.workspaces !== undefined;
   // Prefer the explicitly registered primary. `workspaceCwd` is the legacy
   // single-workspace fallback when the daemon does not advertise a catalog.
-  const primaryCwd =
-    registeredWorkspaces?.find((entry) => entry.primary)?.cwd ??
-    workspace.capabilities?.workspaceCwd ??
-    connection.capabilities?.workspaceCwd ??
-    connection.workspaceCwd;
+  const { workspaceCatalogAdvertised, primaryWorkspaceCwd: primaryCwd } =
+    resolveParentNavigationWorkspaceFacts({
+      workspaces: registeredWorkspaces,
+      workspaceCapabilities: workspace.capabilities,
+      connectionCapabilities: connection.capabilities,
+      connectionWorkspaceCwd:
+        connection.capabilities?.workspaceCwd ?? connection.workspaceCwd,
+    });
   const currentWorkspaceCwd =
     connection.workspaceCwd || workspaceCwd || primaryCwd;
 
@@ -649,6 +676,16 @@ function SessionOverviewPanelInner({
       fallbackStatusSessions,
     ],
   );
+  const sideSession = useOverviewSideSession({
+    host: sideSessionHost,
+    cards,
+    lockedWorkspaceCwd: workspaceCwd,
+  });
+  const {
+    clearIfRemoved: clearRemovedSideSession,
+    closeSideSession,
+    tryOpenInSidePane,
+  } = sideSession;
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -790,6 +827,11 @@ function SessionOverviewPanelInner({
     reload: reloadManaged,
     filterCounts,
   } = managed;
+  // The managed-only tab hides the local queue, so a side pane pinned to a
+  // local row would keep navigating rows the user cannot see.
+  useEffect(() => {
+    if (managed.providerFilter === 'managed') closeSideSession();
+  }, [managed.providerFilter, closeSideSession]);
   const filteredCards = useMemo(
     () =>
       searchedCards.filter((card) => matchesOverviewFilter(card, statusFilter)),
@@ -817,6 +859,21 @@ function SessionOverviewPanelInner({
     (card: SessionCard, click = false) => {
       const identity = getSessionIdentity(card);
       const isStandaloneCard = Boolean(openSessionContext(card));
+      const prBindings = createSessionPrWorkspaceBindings({
+        sessionId: card.sessionId,
+        sessionWorkspaceCwd: card.workspaceCwd,
+        workspaces: registeredWorkspaces,
+        primaryWorkspaceCwd: primaryCwd,
+        features: sessionPrCapabilityFeatures,
+        standalone: isStandaloneCard,
+        client: workspace.client,
+        refreshWorkspace: async (cwd) => {
+          sessionCatalogController.refreshWorkspace(cwd);
+          const targetReload =
+            cwd === (workspaceCwd || primaryCwd) ? reload : reloadOther;
+          await Promise.resolve(targetReload()).catch(() => undefined);
+        },
+      });
       return {
         openOnClick: click,
         ownerToken: sessionDetailsOwner,
@@ -852,25 +909,8 @@ function SessionOverviewPanelInner({
               (entry) => entry.cwd === card.workspaceCwd && !entry.trusted,
             ),
           ),
-        onRefreshPr: createSessionPrRefreshAction(
-          {
-            scope: resolveSessionPrWorkspaceScope({
-              sessionWorkspaceCwd: card.workspaceCwd,
-              workspaces: registeredWorkspaces,
-              primaryWorkspaceCwd: primaryCwd,
-            }),
-            client: workspace.client,
-            sessionPrRefreshEnabled,
-            standalone: isStandaloneCard,
-            refreshWorkspace: async (cwd) => {
-              sessionCatalogController.refreshWorkspace(cwd);
-              const targetReload =
-                cwd === (workspaceCwd || primaryCwd) ? reload : reloadOther;
-              await Promise.resolve(targetReload()).catch(() => undefined);
-            },
-          },
-          card.sessionId,
-        ),
+        onRefreshPr: prBindings.onRefreshPr,
+        prActions: prBindings.prActions,
         label: card.label,
         time: card.updatedAt ? formatRelativeTime(card.updatedAt, t) : '',
         completedUnread: false,
@@ -884,7 +924,7 @@ function SessionOverviewPanelInner({
       sessionByIdentity,
       sessionCatalogController,
       sessionDetailsOwner,
-      sessionPrRefreshEnabled,
+      sessionPrCapabilityFeatures,
       t,
       workspace.client,
       workspaceCwd,
@@ -1359,9 +1399,25 @@ function SessionOverviewPanelInner({
     ],
   );
 
+  const openSessionFullScreen = useCallback(
+    (card: SessionCard) => {
+      closeSideSession();
+      onOpenSession(
+        card.sessionId,
+        card.workspaceCwd,
+        openSessionContext(card),
+      );
+    },
+    [closeSideSession, onOpenSession],
+  );
+
   const openSession = useCallback(
     (card: SessionCard) => {
       if (card.worktree?.worktreeRemoved === undefined) {
+        const hostScrollTop = panelRef.current?.parentElement?.scrollTop ?? 0;
+        if (tryOpenInSidePane(card, hostScrollTop)) {
+          return;
+        }
         onOpenSession(
           card.sessionId,
           card.workspaceCwd,
@@ -1375,7 +1431,13 @@ function SessionOverviewPanelInner({
       }
       restoreWorktree(card);
     },
-    [onOpenSession, restoreWorktree, restoreWorktreeEnabled, t],
+    [
+      onOpenSession,
+      restoreWorktree,
+      restoreWorktreeEnabled,
+      t,
+      tryOpenInSidePane,
+    ],
   );
 
   const startRename = useCallback((card: SessionCard) => {
@@ -1619,6 +1681,7 @@ function SessionOverviewPanelInner({
       void (async () => {
         try {
           const result = await mutateCards(cards, 'archive');
+          clearRemovedSideSession(result.succeededIdentities);
           const current = cards.find(
             (card) =>
               isCurrentCard(card) &&
@@ -1649,6 +1712,7 @@ function SessionOverviewPanelInner({
       isCurrentCard,
       mutateCards,
       onCurrentSessionRemoved,
+      clearRemovedSideSession,
       reloadData,
       t,
     ],
@@ -1670,6 +1734,7 @@ function SessionOverviewPanelInner({
     void (async () => {
       try {
         const result = await mutateCards(cards, 'delete');
+        clearRemovedSideSession(result.succeededIdentities);
         const current = cards.find(
           (card) =>
             isCurrentCard(card) &&
@@ -1699,6 +1764,7 @@ function SessionOverviewPanelInner({
     deleteTarget,
     isCurrentCard,
     mutateCards,
+    clearRemovedSideSession,
     onCurrentSessionRemoved,
     reloadData,
     t,
@@ -1733,7 +1799,9 @@ function SessionOverviewPanelInner({
             cancelSession:
               typeof workspace.client?.cancel === 'function'
                 ? (sessionId, clientId) =>
-                    workspace.client.cancel(sessionId, clientId)
+                    workspace.client.cancel(sessionId, clientId, {
+                      cancelReason: 'user',
+                    })
                 : undefined,
             releaseSession:
               typeof actions.releaseSession === 'function'
@@ -2049,6 +2117,11 @@ function SessionOverviewPanelInner({
                         type="button"
                         className="inline-block w-fit min-w-0 max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-start text-sm leading-5 text-current"
                         data-web-shell-session-title
+                        aria-current={
+                          sideSession.activeIdentity === identity
+                            ? 'true'
+                            : undefined
+                        }
                         onClick={(event) => {
                           event.stopPropagation();
                           if (
@@ -2169,8 +2242,12 @@ function SessionOverviewPanelInner({
         },
         meta: {
           fixed: 'left',
-          fixedEdge: true,
-          width: 260,
+          // Compact mode hides the right edge column, so this shadow spacer
+          // would sit at the table's end and add 30px of scroll width; 220px
+          // also keeps the compact minimum width under the narrowest split
+          // shell's 290px table container.
+          fixedEdge: !sideSession.sideBySideActive,
+          width: sideSession.sideBySideActive ? 220 : 260,
           fluidWeight: 80,
           truncate: (row) => editingIdentity !== getSessionIdentity(row.card),
         } satisfies DataTableColumnMeta<OverviewDisplayRow>,
@@ -2460,6 +2537,8 @@ function SessionOverviewPanelInner({
       selectedIdentityCount,
       sessionMetadataEnabled,
       sessionDetailsProps,
+      sideSession.activeIdentity,
+      sideSession.sideBySideActive,
       startBindPr,
       startRename,
       t,
@@ -2467,10 +2546,14 @@ function SessionOverviewPanelInner({
     ],
   );
 
+  const columnVisibility = sideSession.sideBySideActive
+    ? OVERVIEW_COMPACT_COLUMN_VISIBILITY
+    : OVERVIEW_FULL_COLUMN_VISIBILITY;
+
   const table = useReactTable({
     data: displayRows,
     columns,
-    state: { sorting, pagination, rowSelection },
+    state: { sorting, pagination, rowSelection, columnVisibility },
     onSortingChange: setSorting,
     onPaginationChange: setPagination,
     onRowSelectionChange: setRowSelection,
@@ -2575,7 +2658,13 @@ function SessionOverviewPanelInner({
     const table = tableViewport.querySelector('[data-slot="table"]');
     if (table) observer.observe(table);
     return () => observer.disconnect();
-  }, [managed.providerFilter, displayRows.length, pagination.pageSize]);
+  }, [
+    managed.providerFilter,
+    displayRows.length,
+    pagination.pageSize,
+    sideSession.sideBySideActive,
+    sideSession.sideOpen,
+  ]);
 
   const workspaceFilterLabel =
     excludedWorkspaceCwds.size === 0
@@ -2685,30 +2774,45 @@ function SessionOverviewPanelInner({
           </PopoverContent>
         </Popover>
       )}
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="ms-auto"
-        disabled={refreshing}
-        onClick={refresh}
-      >
-        {refreshing ? (
-          <Spinner data-icon="inline-start" />
-        ) : (
-          <RefreshCwIcon data-icon="inline-start" />
+      <div className="ms-auto flex flex-wrap items-center gap-2">
+        {resourceHeadroom?.hasAny && onInspectDaemonResource && (
+          <DaemonResourcePills
+            headroom={resourceHeadroom}
+            language={language}
+            variant="toolbar"
+            onInspect={onInspectDaemonResource}
+          />
         )}
-        {t('sessionsOverview.refresh')}
-      </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={refreshing}
+          onClick={refresh}
+        >
+          {refreshing ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <RefreshCwIcon data-icon="inline-start" />
+          )}
+          {t('sessionsOverview.refresh')}
+        </Button>
+      </div>
     </div>
   );
 
-  return (
+  const overviewContent = (
     <div
       ref={panelRef}
       tabIndex={-1}
-      className={styles.panel}
+      className={cx(
+        styles.panel,
+        sideSession.sideBySideActive && styles.compactQueue,
+      )}
       data-web-shell-session-panel
+      data-web-shell-overview-compact={
+        sideSession.sideBySideActive ? 'true' : undefined
+      }
       onMouseDownCapture={(event) => {
         const target = event.target as HTMLElement;
         if (
@@ -2761,18 +2865,26 @@ function SessionOverviewPanelInner({
           ))}
         </div>
         {managed.providerFilter !== 'managed' && (
-          <Button
-            type="button"
-            size="sm"
-            variant={groupByParent ? 'secondary' : 'outline'}
-            aria-pressed={groupByParent}
-            title={t('sessionsOverview.groupByParentHint')}
-            data-web-shell-overview-group-toggle
-            onClick={toggleGroupByParent}
-          >
-            <LayersIcon data-icon="inline-start" />
-            {t('sessionsOverview.groupByParent')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant={groupByParent ? 'secondary' : 'outline'}
+              aria-pressed={groupByParent}
+              title={t('sessionsOverview.groupByParentHint')}
+              data-web-shell-overview-group-toggle
+              onClick={toggleGroupByParent}
+            >
+              <LayersIcon data-icon="inline-start" />
+              {t('sessionsOverview.groupByParent')}
+            </Button>
+            {sideSession.supported && (
+              <OverviewSidePanelToggle
+                enabled={sideSession.sidePanelEnabled}
+                onToggle={sideSession.toggleSidePanelEnabled}
+              />
+            )}
+          </div>
         )}
       </div>
 
@@ -2811,16 +2923,26 @@ function SessionOverviewPanelInner({
             <DataTable
               table={table}
               emptyContent={
-                cards.length > 0
-                  ? t('sessionsOverview.noData')
-                  : loading
+                <span className={styles.emptyMessage}>
+                  {loading
                     ? t('sessionsOverview.loading')
                     : error
                       ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
-                      : t('sessionsOverview.empty')
+                      : cards.length ||
+                          searchQuery.trim() ||
+                          statusFilter !== 'all' ||
+                          excludedWorkspaceCwds.size
+                        ? t('sessionsOverview.noData')
+                        : t('sessionsOverview.empty')}
+                </span>
               }
               className={styles.tableViewport}
-              rowClassName="cursor-pointer"
+              rowClassName={(row) =>
+                cx(
+                  'cursor-pointer',
+                  sideSession.activeIdentity === row.id && styles.activeRow,
+                )
+              }
               onRowClick={(row) => {
                 if (editingCard || window.getSelection()?.isCollapsed === false)
                   return;
@@ -3146,6 +3268,22 @@ function SessionOverviewPanelInner({
       )}
     </div>
   );
+
+  return (
+    <OverviewWithSideSession
+      sideSession={sideSession}
+      host={sideSessionHost}
+      displayRows={displayRows}
+      sessionByIdentity={sessionByIdentity}
+      registeredWorkspaces={registeredWorkspaces}
+      scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
+      panelRef={panelRef}
+      onOpenFullScreen={openSessionFullScreen}
+      onOpenInNewTab={openInNewTab}
+    >
+      {overviewContent}
+    </OverviewWithSideSession>
+  );
 }
 
 /**
@@ -3153,33 +3291,10 @@ function SessionOverviewPanelInner({
  * render throw to the panel, mirroring DaemonStatusDialog.
  */
 export function SessionOverviewPanel({
-  onOpenSession,
-  onOpenSplit,
-  onCurrentSessionRemoved,
   includeOtherWorkspaces = true,
-  workspaceCwd,
   manageLiveState = true,
-  onLiveStateWorkspaceCwdsChange,
-  hostLiveStateWorkspaceCwds,
-  managedFleet,
-}: {
-  onOpenSession: (
-    sessionId: string,
-    workspaceCwd?: string,
-    sessionContext?: DaemonProductSessionContext,
-    restoredSession?: DaemonSessionClient,
-  ) => void;
-  onOpenSplit?: (sessionIds: string[]) => void;
-  onCurrentSessionRemoved?: (
-    session: SessionIdentity,
-  ) => Promise<boolean | void> | boolean | void;
-  includeOtherWorkspaces?: boolean;
-  workspaceCwd?: string;
-  manageLiveState?: boolean;
-  onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
-  hostLiveStateWorkspaceCwds?: readonly string[];
-  managedFleet?: SessionOverviewManagedProps;
-}) {
+  ...rest
+}: SessionOverviewPanelProps) {
   const { t } = useI18n();
   return (
     <ErrorBoundary
@@ -3193,15 +3308,9 @@ export function SessionOverviewPanel({
       )}
     >
       <SessionOverviewPanelInner
-        onOpenSession={onOpenSession}
-        onOpenSplit={onOpenSplit}
-        onCurrentSessionRemoved={onCurrentSessionRemoved}
+        {...rest}
         includeOtherWorkspaces={includeOtherWorkspaces}
-        workspaceCwd={workspaceCwd}
         manageLiveState={manageLiveState}
-        onLiveStateWorkspaceCwdsChange={onLiveStateWorkspaceCwdsChange}
-        hostLiveStateWorkspaceCwds={hostLiveStateWorkspaceCwds}
-        managedFleet={managedFleet}
       />
     </ErrorBoundary>
   );

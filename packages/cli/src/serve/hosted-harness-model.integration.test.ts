@@ -460,6 +460,35 @@ it('retains real provider reasoning Parts for the next no-tool request', async (
   });
 });
 
+it('streams real provider reasoning chunks before answer text via textDeltas', async () => {
+  const events: Array<{ kind: 'thought' | 'text'; value: string }> = [];
+  const textDeltas = {
+    thought: vi.fn(async (value: string) => {
+      events.push({ kind: 'thought', value });
+    }),
+    delta: vi.fn(async (value: string) => {
+      events.push({ kind: 'text', value });
+    }),
+    flush: vi.fn(async () => undefined),
+    retract: vi.fn(async () => undefined),
+  };
+  await expect(
+    runHostedHarnessTextTurn({
+      sessionId: randomUUID(),
+      cwd: root,
+      history: [],
+      prompt: 'CURRENT_PROMPT',
+      promptId: randomUUID(),
+      signal: AbortSignal.timeout(15_000),
+      textDeltas,
+    }),
+  ).resolves.toMatchObject({ text: 'HOSTED_TEXT_OK' });
+  expect(events).toEqual([
+    { kind: 'thought', value: 'HOSTED_REASONING_OK' },
+    { kind: 'text', value: 'HOSTED_TEXT_OK' },
+  ]);
+});
+
 it.each([
   [
     'unanswered turn',

@@ -279,12 +279,11 @@ When two Skills share a name, the first one found wins: project, then personal (
 
 ### Listing tier and context cost
 
-By default (`skills.listing: 'names'`) the session-start skill listing carries
-only skill **names**, keeping the resident context small; the model reads a
-skill's full description on demand through the Skill tool's `query` parameter
-(`select:<name>` or keywords) before choosing. Set
-[`skills.listing`](../configuration/settings#skills) to `'full'` to restore the
-previous name-plus-description listing (requires a restart). Skills enabled
+By default (`skills.listing: 'full'`), the model sees skill names and
+descriptions at the start of a session. To reduce context usage, set
+[`skills.listing`](../configuration/settings#skills) to `'names'` and restart.
+The model then sees only names and can request descriptions through the Skill
+tool's `query` parameter (`select:<name>` or keywords). Skills enabled
 mid-session or activated by file access always announce their full description
 regardless of tier.
 

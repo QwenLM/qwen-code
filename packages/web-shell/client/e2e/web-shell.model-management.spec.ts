@@ -20,8 +20,10 @@ async function openHarness(
   page: Page,
   testInfo: TestInfo,
   policy: { allowAdd?: boolean; allowDelete?: boolean } = {},
+  supportedCommands?: Record<string, unknown>,
 ) {
   const scenario = createWebShellDaemonScenario();
+  if (supportedCommands) scenario.supportedCommands = supportedCommands;
   scenario.providers.providers.push({
     kind: 'model_provider',
     status: 'ok',
@@ -198,6 +200,66 @@ for (const allowAdd of [true, false]) {
     }
   });
 }
+test('config provisioning writes respect allowAdd=false @smoke', async ({
+  page,
+}, testInfo) => {
+  const daemon = await openHarness(
+    page,
+    testInfo,
+    { allowAdd: false },
+    {
+      availableCommands: [
+        {
+          name: 'auth',
+          description: 'Connect an LLM provider',
+          source: 'builtin-command',
+          altNames: ['connect', 'login'],
+        },
+        {
+          name: 'config',
+          description: 'Get or set any setting by dot-path key',
+          source: 'builtin-command',
+        },
+      ],
+    },
+  );
+  await fillComposer(page, '/');
+  const menu = page.locator('[data-web-shell-slash-menu]');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByText('/config', { exact: true })).toHaveCount(1);
+  await expect(menu.getByText('/auth', { exact: true })).toHaveCount(0);
+
+  for (const blocked of [
+    '/config model.name=unlisted-model',
+    '/config model.baseUrl=http://127.0.0.1:18345/injected/v1',
+    '/config security.auth.baseUrl=http://127.0.0.1:18345/injected/v1',
+    '/config security.auth.useExternal',
+  ]) {
+    await submitLocalCommand(page, blocked);
+    await expect(
+      page.getByText('Adding models is disabled by the host.').first(),
+    ).toBeVisible();
+  }
+  // Positive controls: read-only /config reaches the daemon immediately and an
+  // unrelated /config write is accepted into the queue, while none of the
+  // refused provisioning commands were dispatched.
+  await submitLocalCommand(page, '/config model.name');
+  await expect
+    .poll(() =>
+      daemon
+        .promptRequests()
+        .some(({ body }) =>
+          JSON.stringify(body).includes('/config model.name'),
+        ),
+    )
+    .toBe(true);
+  expect(daemon.promptRequests()).toHaveLength(1);
+  expect(JSON.stringify(daemon.promptRequests()[0]?.body)).not.toContain(
+    'unlisted-model',
+  );
+  await submitLocalCommand(page, '/config general.vimMode=true');
+  await expect(page.getByText('/config general.vimMode=true')).toBeVisible();
+});
 test('closing add permission dismisses an open provider dialog @smoke', async ({
   page,
 }, testInfo) => {

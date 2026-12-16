@@ -722,7 +722,7 @@ describe('WebShellSidebar bind PR', () => {
     ).toBeUndefined();
     const startItem = menuItem(prMenu, 'Watch and fix PR #101 in this session');
     const watchItem = menuItem(prMenu, 'PR #102 watch (Watching)');
-    const resumeItem = menuItem(prMenu, 'Resume autofix PR #103');
+    const resumeItem = menuItem(prMenu, 'Resume watch on PR #103');
     expect(startItem).not.toBeUndefined();
     expect(watchItem).not.toBeUndefined();
     expect(resumeItem).not.toBeUndefined();
@@ -745,7 +745,7 @@ describe('WebShellSidebar bind PR', () => {
 
     menu = await openSessionMenu();
     prMenu = await openPrSubmenu(menu);
-    act(() => click(menuItem(prMenu, 'Resume autofix PR #103')!));
+    act(() => click(menuItem(prMenu, 'Resume watch on PR #103')!));
     await flushSidebar();
     // Resume carries its own copy: a refused resume must not read as "start failed".
     expect(startInSession).toHaveBeenLastCalledWith({
@@ -1005,7 +1005,7 @@ describe('WebShellSidebar bind PR', () => {
     // Watch state is clone-scoped. These watches live in /tmp/second while the
     // session sits in /tmp/project, so resuming or restarting them here would
     // silently no-op; the items are withheld instead.
-    expect(menuItem(menu, 'Resume autofix PR #201')).toBeUndefined();
+    expect(menuItem(menu, 'Resume watch on PR #201')).toBeUndefined();
     expect(
       menuItem(menu, 'Watch and fix PR #202 in this session'),
     ).toBeUndefined();
@@ -1267,7 +1267,7 @@ describe('WebShellSidebar bind PR', () => {
     expect(
       menuItem(menu, 'Watch and fix PR #208 in this session'),
     ).toBeUndefined();
-    expect(menuItem(menu, 'Resume autofix PR #208')).toBeUndefined();
+    expect(menuItem(menu, 'Resume watch on PR #208')).toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
 
     // Positive control lives in the owner cases above (the ended-watch restarts
@@ -1504,8 +1504,8 @@ describe('WebShellSidebar bind PR', () => {
     expect(
       menuItem(menu, 'Watch and fix PR #213 in this session'),
     ).toBeUndefined();
-    expect(menuItem(menu, 'Resume autofix PR #212')).toBeUndefined();
-    expect(menuItem(menu, 'Resume autofix PR #213')).toBeUndefined();
+    expect(menuItem(menu, 'Resume watch on PR #212')).toBeUndefined();
+    expect(menuItem(menu, 'Resume watch on PR #213')).toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
   });
 
