@@ -497,10 +497,61 @@ describe('App.module.css theme contrast (WCAG 2.1 AA >= 4.5:1)', () => {
   });
 });
 
+describe('expanded tool card surface steps against its nested code block', () => {
+  const TOOL_CHROME_CSS = readFileSync(
+    fileURLToPath(
+      new URL(
+        '../components/messages/tools/ToolChrome.module.css',
+        import.meta.url,
+      ),
+    ),
+    'utf8',
+  );
+
+  it('lights the card on --card while the payload code block stays --secondary', () => {
+    const light = buildThemeTokens('light', APP_CSS);
+    const card = resolveColor('var(--tool-card-bg)', light);
+    const code = resolveColor('var(--secondary)', light);
+    expect(card).toEqual(resolveColor('var(--card)', light));
+    // The whole point of the token: a visible fill step between the card and
+    // the code block it wraps, not just a hairline border.
+    expect(contrastRatio(card, code)).toBeGreaterThan(1.1);
+    expect(
+      pairContrast(light, '--muted-foreground', '--tool-card-bg'),
+    ).toBeGreaterThanOrEqual(4.5);
+    // DialogShell portals outside the app root and never defines --card itself,
+    // so the mirror must still resolve to the same white the app card uses.
+    const dialogLight = buildThemeTokens('light', DIALOG_SHELL_CSS);
+    const dialogCard = resolveColor('var(--tool-card-bg)', dialogLight);
+    // oklch(1 0 0) round-trips to 254.99999999999997, so compare with tolerance.
+    for (const channel of ['r', 'g', 'b'] as const) {
+      expect(dialogCard[channel]).toBeCloseTo(card[channel], 5);
+    }
+    expect(dialogCard.a).toBe(card.a);
+  });
+
+  it('leaves dark on the --secondary fallback and keeps the fallback wired', () => {
+    const dark = buildThemeTokens('dark', APP_CSS);
+    expect(dark.has('--tool-card-bg')).toBe(false);
+    const expandedCard = postcss
+      .parse(TOOL_CHROME_CSS)
+      .nodes.find(
+        (node): node is postcss.Rule =>
+          node.type === 'rule' && node.selector === '.expandedCard',
+      );
+    const background = expandedCard?.nodes.find(
+      (node): node is postcss.Declaration =>
+        node.type === 'decl' && node.prop === 'background',
+    );
+    expect(background?.value).toBe('var(--tool-card-bg, var(--secondary))');
+  });
+});
+
 describe('DialogShell.module.css theme contrast and parity with App.module.css', () => {
   const sharedTokens = [
     '--background',
     '--foreground',
+    '--tool-card-bg',
     '--muted',
     '--muted-foreground',
     '--secondary',

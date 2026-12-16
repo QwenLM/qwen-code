@@ -212,6 +212,7 @@ export function useComposerVoiceBridge({
     setLiveVoiceOpen,
     liveVoiceSupported,
     setLiveVoiceSupported,
+    liveVoiceActive,
     setLiveVoiceActive,
     voiceAvailable,
     setVoiceAvailable,

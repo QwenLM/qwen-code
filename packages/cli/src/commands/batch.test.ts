@@ -39,7 +39,7 @@ vi.mock('@qwen-code/serve/support/utils/modelConfigUtils.js', () => ({
   resolveCliGenerationConfig: mockResolve,
 }));
 vi.mock('./channel/proxy.js', () => ({ resolveProxy: mockResolveProxy }));
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe: mockIgnoreBrokenPipe,
   writeStderrLine: mockWriteStderrLine,
   writeStdoutLine: vi.fn(),

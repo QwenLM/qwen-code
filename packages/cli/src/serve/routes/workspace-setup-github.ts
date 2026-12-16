@@ -22,7 +22,7 @@ import {
 } from '@qwen-code/settings/config/settings.js';
 import { getWorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import { applyReadHeaders } from './workspace-file-read.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   isGenerationClosedError,
   sendGenerationClosedError,
