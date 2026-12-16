@@ -17822,6 +17822,7 @@ export function App({
       );
     } else if (!isDesktopShell() && subscriptionDraftModelRef.current) {
       setPendingModel(connectionRef.current.currentModel ?? '');
+      explicitWelcomeSelection.current = undefined;
     }
   }, [subscriptionDraft, selectSubscriptionDraftModel, setPendingModel]);
 
@@ -18748,9 +18749,14 @@ export function App({
         }
         // The composer picker fires for its checked row too; re-selecting
         // the draft's own workspace changes nothing and must keep an armed
-        // intent. Compared before the ref is overwritten below. `undefined`
-        // is the primary selection on both sides.
-        const sameTarget = workspaceCwd === selectedWorkspaceCwdRef.current;
+        // intent. Compared before the ref is overwritten below; `undefined`
+        // and the primary cwd identify the same primary selection.
+        const selectedCwd = selectedWorkspaceCwdRef.current;
+        const currentTargetCwd =
+          selectedCwd === undefined || selectedCwd === primaryCwd
+            ? primaryCwd
+            : selectedCwd;
+        const sameTarget = targetCwd === currentTargetCwd;
         const changingTarget =
           !sameTarget ||
           pendingSessionContextRef.current?.kind === 'standalone';
@@ -28367,14 +28373,19 @@ export function App({
                   selectedWorkspaceCwd={selectedWorkspaceCwd}
                   onSelectWorkspace={(workspaceCwd) => {
                     splitClassificationGenerationRef.current += 1;
+                    const primaryWorkspaceCwd = workspacesRef.current.find(
+                      (entry) => entry.primary && entry.trusted !== false,
+                    )?.cwd;
                     const targetWorkspaceCwd =
-                      workspaceCwd ??
-                      workspacesRef.current.find(
-                        (entry) =>
-                          entry.primary && entry.trusted !== false,
-                      )?.cwd;
+                      workspaceCwd ?? primaryWorkspaceCwd;
+                    const selectedCwd = selectedWorkspaceCwdRef.current;
+                    const currentTargetCwd =
+                      selectedCwd === undefined ||
+                      selectedCwd === primaryWorkspaceCwd
+                        ? primaryWorkspaceCwd
+                        : selectedCwd;
                     const sameTarget =
-                      workspaceCwd === selectedWorkspaceCwdRef.current;
+                      targetWorkspaceCwd === currentTargetCwd;
                     const changingTarget =
                       !sameTarget ||
                       pendingSessionContextRef.current?.kind === 'standalone';

@@ -212,3 +212,101 @@ it('drops an explicit welcome pick when the draft switches to another workspace'
   expect(options.startupConfig).toBeUndefined();
   expect(options).not.toHaveProperty('modelServiceId');
 });
+
+it('keeps an explicit welcome pick when re-selecting the primary workspace', async () => {
+  mockSessionActions.createSession.mockReset();
+  mockSessionActions.createSession.mockImplementation(async () => {
+    mockConnection.sessionId = 'session-created';
+    return { sessionId: 'session-created', startupConfigApplied: true };
+  });
+  mockSessionActions.sendPrompt.mockClear();
+  mockConnection.sessionId = undefined;
+  mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+  mockConnection.capabilities = {
+    qwenCodeVersion: 'test',
+    features: ['session_startup_config'],
+  };
+  mockConnection.currentModel = 'alpha(openai)';
+  mockConnection.models = [{ id: 'alpha(openai)', label: 'Alpha' }];
+  mockConnection.providers = {
+    v: 1,
+    workspaceCwd: '/tmp/project',
+    initialized: true,
+    current: { modelId: 'alpha(openai)' },
+    providers: [],
+  };
+  mockWorkspace.capabilities = {
+    features: [],
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+    ],
+  } as typeof mockWorkspace.capabilities;
+  renderApp({ initialSelectedWorkspaceCwd: '/tmp/project' });
+  await flush();
+  act(() => testState.latestChatEditorProps?.onSelectModel?.('alpha(openai)'));
+  await act(async () => {
+    testState.latestChatEditorProps?.onSelectWorkspace?.(undefined);
+    await Promise.resolve();
+  });
+  await flush();
+  await act(async () => {
+    testState.latestChatEditorProps?.onSubmit('first prompt');
+    await vi.waitFor(() =>
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce(),
+    );
+  });
+  const options = mockSessionActions.createSession.mock.calls[0][0];
+  expect(options.startupConfig).toEqual({ modelServiceId: 'alpha(openai)' });
+  expect(options).not.toHaveProperty('modelServiceId');
+});
+
+it('drops a stale subscription draft pick when the draft is withdrawn', async () => {
+  mockSessionActions.createSession.mockReset();
+  mockSessionActions.createSession.mockImplementation(async () => {
+    mockConnection.sessionId = 'session-created';
+    return { sessionId: 'session-created', startupConfigApplied: true };
+  });
+  mockSessionActions.sendPrompt.mockClear();
+  mockConnection.sessionId = undefined;
+  mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+  mockConnection.capabilities = {
+    qwenCodeVersion: 'test',
+    features: ['session_startup_config'],
+  };
+  mockConnection.currentModel = 'qwen3.8-max(qwen-subscription)';
+  mockConnection.models = [
+    {
+      id: 'qwen3.8-max(qwen-subscription)',
+      label: 'Qwen 3.8 Max',
+    },
+  ];
+  mockConnection.providers = {
+    v: 1,
+    workspaceCwd: '/tmp/project',
+    initialized: true,
+    current: { modelId: 'qwen3.8-max(qwen-subscription)' },
+    providers: [],
+  };
+  mockWorkspace.capabilities = {
+    features: [],
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+    ],
+  } as typeof mockWorkspace.capabilities;
+  const { rerender } = renderApp({
+    initialSelectedWorkspaceCwd: '/tmp/project',
+    subscriptionDraft: { modelId: 'qwen3.8-max' },
+  });
+  await flush();
+  rerender({ initialSelectedWorkspaceCwd: '/tmp/project' });
+  await flush();
+  await act(async () => {
+    testState.latestChatEditorProps?.onSubmit('first prompt');
+    await vi.waitFor(() =>
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce(),
+    );
+  });
+  const options = mockSessionActions.createSession.mock.calls[0][0];
+  expect(options.startupConfig).toBeUndefined();
+  expect(options).not.toHaveProperty('modelServiceId');
+});
