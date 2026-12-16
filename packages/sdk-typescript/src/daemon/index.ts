@@ -811,6 +811,12 @@ export type {
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';
 export type {
+  AutofixFleetAuditEntry,
+  AutofixFleetAuditTriggerResponse,
+  AutofixFleetCollisionGroupSummary,
+  PrWatchAuditPhase,
+} from './autofix-fleet-types.js';
+export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
   DaemonSessionSearchStreamHit,

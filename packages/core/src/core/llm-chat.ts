@@ -5344,13 +5344,16 @@ export class LlmChat {
                     continue;
                   }
 
+                  const detailSuffix = reactiveInfo.apiErrorDetail
+                    ? ` (${reactiveInfo.apiErrorDetail})`
+                    : '';
                   debugLogger.warn(
                     requestPayloadOverflow.isTooLarge
                       ? `Reactive compression did not recover request ` +
                           `payload overflow: ` +
-                          `status=${reactiveInfo.compressionStatus}.`
+                          `status=${reactiveInfo.compressionStatus}${detailSuffix}.`
                       : `Reactive compression did not recover context ` +
-                          `overflow: status=${reactiveInfo.compressionStatus}.`,
+                          `overflow: status=${reactiveInfo.compressionStatus}${detailSuffix}.`,
                   );
                   if (
                     isCompressionFailureStatus(reactiveInfo.compressionStatus)

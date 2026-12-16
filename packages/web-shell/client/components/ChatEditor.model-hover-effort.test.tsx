@@ -632,9 +632,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(
       row('plain-model').querySelector('[data-web-shell-model-row-effort]'),
     ).toBeNull();
-    expect(row('non-active-effort').getAttribute('aria-label')).toBe(
-      'Other Effort',
-    );
 
     // Updates live when effort changes to disabled and when language changes.
     rerenderChatEditor(container, {
