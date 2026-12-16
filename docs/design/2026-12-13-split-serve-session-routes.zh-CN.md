@@ -15,7 +15,7 @@
 
 由于大量 daemon 会话功能与修复 PR 都会改动此文件，它会持续膨胀。在本设计启动时生效的静态清单守卫下，上限只降不升，日常 PR 频繁在 `Lint & Static` 撞门禁，被迫反复做零星应急抽离（例如 `#20305` 及随后补导入的 `#20290`）。上游其后已用 diff-scoped 守卫取代该清单（`#20461`），改为按 PR 增量计费；本设计要解决的结构问题不变。
 
-与此同时，`packages/cli/src/serve/server.ts` 自身也是 4,961 行、紧贴 5,000 行硬上限，因此也无法承接这些注册。「不得上移」这条约束记录在 `routes/session.ts` 的注册现场（`registerSessionTitleSuggestionRoutes` 调用上方）；`server.ts` 写的是与之互补的规则——它保持为中间件顺序的装配点。
+与此同时，`packages/cli/src/serve/server.ts` 自身在声明基线时为 4,961 行，按上述基线统计紧贴 5,000 行硬上限，因此也无法承接这些注册。「不得上移」这条约束记录在 `routes/session.ts` 的注册现场（`registerSessionTitleSuggestionRoutes` 调用上方）；`server.ts` 写的是与之互补的规则——它保持为中间件顺序的装配点。
 
 ## 目标与非目标
 

@@ -15,7 +15,7 @@
 
 Because every session-related daemon PR touches this file, routine bugfixes and features keep growing it. Under the static-manifest guard that governed this work when it started, ceilings only moved downward, so unrelated PRs repeatedly hit the gate in `Lint & Static` and forced emergency piecemeal extractions (such as `#20305` and the follow-up import fix `#20290`). Upstream has since replaced that manifest with a diff-scoped guard (`#20461`), which budgets per-PR growth instead; the structural problem this design addresses is unchanged.
 
-At the same time, `packages/cli/src/serve/server.ts` is itself a 4,961-line module just under the 5,000-line hard limit, so it cannot absorb the registrations either. The prohibition on moving them up is recorded at the registration site in `routes/session.ts`, above the `registerSessionTitleSuggestionRoutes` call; `server.ts` states the complementary rule that it stays the assembly point for middleware order.
+At the same time, `packages/cli/src/serve/server.ts` is itself a 4,961-line module at the declared baseline, just under the 5,000-line hard limit when counted there, so it cannot absorb the registrations either. The prohibition on moving them up is recorded at the registration site in `routes/session.ts`, above the `registerSessionTitleSuggestionRoutes` call; `server.ts` states the complementary rule that it stays the assembly point for middleware order.
 
 ## Goals and non-goals
 
