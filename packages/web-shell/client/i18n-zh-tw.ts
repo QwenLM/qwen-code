@@ -12,6 +12,7 @@
 // The transcript build stubs this module. Exported HTML therefore falls back
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
+import { followupRecapMessages } from './followup-recap-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
@@ -4106,11 +4107,15 @@ export const ZH_TW: Record<string, MessageValue> = {
   'reasoning.thinking': '思考',
   'reasoning.thinkingOff': '思考已關閉',
   'reasoning.effort': '思考強度',
+  'reasoning.effort.none': '關閉',
+  'reasoning.effort.default': '開啟',
   'reasoning.effort.low': '低',
   'reasoning.effort.medium': '中',
   'reasoning.effort.high': '高',
   'reasoning.effort.xhigh': '極高',
   'reasoning.effort.max': '最高',
+  'reasoning.effort.hint':
+    '開啟後模型會先進行深度思考再作答；選擇「關閉」可加快回應。',
   'reasoning.updateFailed': '更新思考選項失敗',
   'model.setFast': '設定 Fast Model',
   'model.setCompaction': '設定壓縮模型',
@@ -6808,10 +6813,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     '對話結束後顯示可選反饋對話方塊，幫助改進 Qwen 表現。',
   'settings.label.ui.enableFollowupSuggestions': '啟用後續建議',
   'settings.description.ui.enableFollowupSuggestions':
-    '任務完成後顯示上下文相關的後續建議。按 Tab 或右方向鍵插入，按 Enter 接受並提交。',
+    followupRecapMessages['zh-TW'].enabled,
   'settings.label.ui.followupSuggestionCount': '後續建議條數',
   'settings.description.ui.followupSuggestionCount':
-    '每次回答後產生的可點擊後續問題數量。1 保留輸入框內的一條建議；2-3 改為在最新回答下方顯示可點擊列表。',
+    followupRecapMessages['zh-TW'].count,
   'settings.label.ui.compactMode': '緊湊模式',
   'settings.description.ui.compactMode':
     '已退役：緊湊檢視在 TUI 和 Web Shell 中都始終開啟。保留此鍵是為了讓既有設定檔案不再出現告警。',

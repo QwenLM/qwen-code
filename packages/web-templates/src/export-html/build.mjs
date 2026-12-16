@@ -390,7 +390,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // interactive catalogs remain transcript-stubbed (their new splitView.* keys
 // are absent from transcript.js), the third-party input mix is unchanged and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_315;
+// Merging the model-hover-effort branch on top of that baseline measures
+// 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
+// keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
+// inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
+// same 713 / 1,713 margins.
+// Merging model-hover-effort (2,159,505) and Split View slice 2 onto the
+// shared tree measures 2,159,661 injected JS bytes on local Node 22.23.4 x64
+// (component CSS 1,993,022, separate). The Split View slice 2 interactive
+// catalogs remain transcript-stubbed, third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_661;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
