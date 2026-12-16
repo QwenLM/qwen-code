@@ -54,7 +54,7 @@
    - `compactDiskSpaceForHealth` 保持 `diskSpace.mounts` 只留非 `ok` 挂载点，同时只要存在已采样挂载点，便从完整列表推导并保留 `diskSpace.headroom`。
 3. **`GET /daemon/status?detail=health`**：
    - 在 `runtime` 下新增 `hostMemory?: DaemonHostMemorySnapshot`，与 `loadAdmission`、`diskSpace` 并列。
-   - 正常态整体响应体继续远低于 `1,500` 字节上限。
+   - 正常态整体响应体保持在 `1,500` 字节预算内（Linux 稳态约 1.45 KB；线上浮点按精度收窄：`loadRatio` 保留 3 位小数、`eventLoopLagP99Ms` 保留 1 位小数、磁盘余量占比保留 4 位小数，避免采样浮点噪声撑大响应体）。
    - 通过 `createManagedHostMemorySource` 同时接入运行时与 bootstrap 状态路由，在应用排空阶段统一 `dispose()`。
 
 ### Web Shell（`packages/web-shell`）

@@ -49,7 +49,7 @@ export function resolveSidebarResourceSummary(input: {
   readonly language: WebShellLanguage;
 }): {
   readonly hasStrips: boolean;
-  /** True when a non-overload health strip needs the extra rail slot. */
+  /** True when a non-overload health strip is shown in the rail. */
   readonly hasRailAlert: boolean;
   /** Exact number of strips rendered in compact rail mode (0–3). */
   readonly railStripCount: number;
@@ -267,7 +267,7 @@ export function SidebarHealthStrips({
           type="button"
           className={styles.overloadStrip}
           data-web-shell-overload-strip
-          title={compactRail ? overloadAriaLabel : overloadDetail}
+          title={!showLabel ? overloadAriaLabel : overloadDetail}
           aria-label={overloadAriaLabel}
           onClick={onInspectOverload}
         >
@@ -325,7 +325,7 @@ export function SidebarHealthStrips({
           }
           data-web-shell-disk-strip
           data-level={diskSummary.level}
-          title={compactRail ? diskAriaLabel : diskSummary.detail}
+          title={!showLabel ? diskAriaLabel : diskSummary.detail}
           aria-label={diskAriaLabel}
           onClick={onInspectDiskSpace}
         >

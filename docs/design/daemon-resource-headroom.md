@@ -108,7 +108,10 @@ memory heuristics.
 3. **`GET /daemon/status?detail=health`**:
    - Adds `runtime.hostMemory?: DaemonHostMemorySnapshot` alongside
      `runtime.loadAdmission` and `runtime.diskSpace`.
-   - Keeps total healthy payload well below the `1,500`-byte budget.
+   - Keeps total healthy payload within the `1,500`-byte budget (roughly
+     1.45 KB steady state on Linux; wire floats are bounded — `loadRatio` to 3
+     decimals, `eventLoopLagP99Ms` to 1 decimal, and disk headroom ratios to 4
+     decimals — so sampling noise cannot inflate the envelope).
    - Wired on both runtime and bootstrap status routes via
      `createManagedHostMemorySource`, disposed cleanly on app drain.
 

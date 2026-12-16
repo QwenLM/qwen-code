@@ -153,6 +153,60 @@ describe('host-memory-monitor', () => {
     expect(buildHostMemoryIssue(snap)).toBeUndefined();
   });
 
+  it('uses the budget denominator rather than host total on non-Linux daemon-tree fallback', async () => {
+    const monitor = createHostMemoryMonitor({
+      autoStart: false,
+      platform: 'darwin',
+      totalmem: () => 64 * GiB,
+      getDaemonTreeRssBytes: () => 2 * GiB,
+      getBudgetTotalBytes: () => 8 * GiB,
+      now: () => 41_000,
+    });
+    disposers.push(() => monitor.dispose());
+
+    const snap = await monitor.refresh();
+    expect(snap).toMatchObject({
+      source: 'daemon_tree',
+      scope: 'daemon_tree',
+      usedBytes: 2 * GiB,
+      totalBytes: 8 * GiB,
+      availableBytes: 6 * GiB,
+      usedRatio: 0.25,
+      level: 'ok',
+    });
+  });
+
+  it('falls back to /proc/meminfo when cgroup files are malformed or report the v1 unlimited sentinel', async () => {
+    const meminfo =
+      'MemTotal:       16777216 kB\nMemAvailable:    4194304 kB\n';
+    const readMalformedV2 = async (p: string): Promise<string> => {
+      if (p === '/sys/fs/cgroup/memory.max') return 'not-a-number\n';
+      if (p === '/sys/fs/cgroup/memory/memory.limit_in_bytes') {
+        return '9223372036854771712\n'; // v1 "unlimited" sentinel
+      }
+      if (p === '/proc/meminfo') return meminfo;
+      throw new Error('ENOENT');
+    };
+    const monitor = createHostMemoryMonitor({
+      autoStart: false,
+      platform: 'linux',
+      totalmem: () => 16 * GiB,
+      readFile: readMalformedV2,
+      now: () => 42_000,
+    });
+    disposers.push(() => monitor.dispose());
+
+    const snap = await monitor.refresh();
+    expect(snap).toMatchObject({
+      source: 'meminfo',
+      scope: 'host',
+      totalBytes: 16 * GiB,
+      availableBytes: 4 * GiB,
+      usedBytes: 12 * GiB,
+      usedRatio: 0.75,
+    });
+  });
+
   it('applies hysteresis on enter/exit transitions across warning and critical', () => {
     const t = {
       warnEnter: 0.85,
