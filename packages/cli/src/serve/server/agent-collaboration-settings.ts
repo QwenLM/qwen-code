@@ -11,7 +11,7 @@ import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debug
 import {
   getHomeEnvFallbackPaths,
   preResolveHomeEnvOverrides,
-} from '../../config/environment.js';
+} from '@qwen-code/settings/config/environment.js';
 import { getOperatorSettingsPaths } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import {
   getSystemDefaultsPath,
@@ -20,8 +20,8 @@ import {
   loadSettings,
   readGlobalSettingsLayersSnapshot,
   type GlobalSettingsLayersSnapshot,
-} from '../../config/settings.js';
-import { getTrustedFoldersPath } from '../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/settings.js';
+import { getTrustedFoldersPath } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   realpathOr,
   setBoundedLru,

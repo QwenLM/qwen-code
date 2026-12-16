@@ -35,7 +35,7 @@ import {
   SessionExecutionEngineError,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { ACP_EVENT_LOOP_STALL_RESTART_MS } from '@qwen-code/channel-base';
-import { getDefaultReasoningConfig } from './model-configuration.js';
+import { getDefaultReasoningConfig } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
@@ -142,10 +142,15 @@ const { mockRunManagedAutoMemoryDream, mockRunManagedRememberByAgent } =
 const { mockExecuteGeneration } = vi.hoisted(() => ({
   mockExecuteGeneration: vi.fn(),
 }));
-vi.mock('./generation.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./generation.js')>()),
-  executeGeneration: mockExecuteGeneration,
-}));
+vi.mock(
+  '@qwen-code/serve/support/acp-integration/generation.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/acp-integration/generation.js')
+    >()),
+    executeGeneration: mockExecuteGeneration,
+  }),
+);
 
 const { mockDebugLogger } = vi.hoisted(() => ({
   mockDebugLogger: {
@@ -1106,7 +1111,7 @@ vi.mock('./runtimeOutputDirContext.js', () => ({
 vi.mock('./service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
-vi.mock('../config/settings.js', () => {
+vi.mock('@qwen-code/settings/config/settings.js', () => {
   const loadSettings = vi.fn();
   return {
     getOperatorTrustSettings: (settings: LoadedSettings) => {
@@ -1114,7 +1119,7 @@ vi.mock('../config/settings.js', () => {
       for (const scope of ['SystemDefaults', 'User', 'System']) {
         enabled =
           settings.forScope?.(
-            scope as import('../config/settings.js').SettingScope,
+            scope as import('@qwen-code/settings/config/settings.js').SettingScope,
           )?.settings.security?.folderTrust?.enabled ?? enabled;
       }
       return { security: { folderTrust: { enabled } } };
@@ -1130,7 +1135,7 @@ const userSettingsPath = '/home/test/.qwen/settings.json';
 // Passthrough: the real cache would serve the first mockReturnValue to every
 // later same-cwd call, breaking tests that re-point loadSettings per call.
 vi.mock('../config/settings-cache.js', async () => {
-  const settings = await import('../config/settings.js');
+  const settings = await import('@qwen-code/settings/config/settings.js');
   return {
     loadSettingsCached: (
       cwd: string,
@@ -1148,7 +1153,7 @@ vi.mock('../config/settings-cache.js', async () => {
     },
   };
 });
-vi.mock('../config/loadedSettingsAdapter.js', () => ({
+vi.mock('@qwen-code/serve/support/config/loadedSettingsAdapter.js', () => ({
   createLoadedSettingsAdapter: vi.fn((settings: unknown) => {
     (settings as Record<string, unknown>)['getValue'] = vi.fn();
     return settings;
@@ -1287,7 +1292,7 @@ import {
   createManagedExternalToolGuard,
   UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
 } from './acpAgent.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import type { CliArgs } from '../config/config.js';
 import {
@@ -1376,15 +1381,15 @@ import {
   readSettingsSnapshot,
   reloadEnvironment,
   SettingScope,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { runWithAcpRuntimeOutputDir } from './runtimeOutputDirContext.js';
-import { resetTrustedFoldersForTesting } from '../config/trustedFolders.js';
+import { resetTrustedFoldersForTesting } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   MAX_PERMISSION_RULE_LENGTH,
   MAX_PERMISSION_RULES_COUNT,
-} from '../config/permission-settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
 import { loadCliConfig, SessionIdConflictError } from '../config/config.js';
-import { createLoadedSettingsAdapter } from '../config/loadedSettingsAdapter.js';
+import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { AcpFileSystemService } from './service/filesystem.js';
 import {
   Session,
@@ -8607,8 +8612,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await realFsPromises.writeFile(invalidFile, invalidContents);
       await realFsPromises.writeFile(backupFile, previousBackup);
       const actualSettings = await vi.importActual<
-        typeof import('../config/settings.js')
-      >('../config/settings.js');
+        typeof import('@qwen-code/settings/config/settings.js')
+      >('@qwen-code/settings/config/settings.js');
       vi.mocked(loadSettings).mockImplementation(actualSettings.loadSettings);
       vi.mocked(readSettingsSnapshot).mockImplementation(
         actualSettings.readSettingsSnapshot,

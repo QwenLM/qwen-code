@@ -15,7 +15,7 @@ import * as serverModule from './server.js';
 import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
 import { makeRuntimeBridge } from './runtime-bridge-test-fixture.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
-import { evaluateDaemonWorkspaceTrust } from '../config/daemon-trust-policy.js';
+import { evaluateDaemonWorkspaceTrust } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import { createWorkspaceGenerationGuard } from './workspace-registry.js';
 import * as trustReconcilerModule from './workspace-trust-reconciler.js';
 

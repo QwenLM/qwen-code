@@ -55,8 +55,11 @@ import { randomUUID } from 'node:crypto';
 import './server.js';
 import './core-runtime.js';
 import './workspace-service/index.js';
-import { SETTINGS_VERSION, SETTINGS_VERSION_KEY } from '../config/settings.js';
-import { resetTrustedFoldersForTesting } from '../config/trustedFolders.js';
+import {
+  SETTINGS_VERSION,
+  SETTINGS_VERSION_KEY,
+} from '@qwen-code/settings/config/settings.js';
+import { resetTrustedFoldersForTesting } from '@qwen-code/settings/config/trustedFolders.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
 import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
 import * as workspaceSkillsStatus from './workspace-skills-status.js';
@@ -64,7 +67,7 @@ import * as workspaceProvidersStatus from './workspace-providers-status.js';
 import * as daemonStatusProvider from './daemon-status-provider.js';
 import * as statCacheUtils from './stat-cache-utils.js';
 import * as worktreeRetention from './server/worktree-retention.js';
-import { resetHomeEnvBootstrapForTesting } from '../config/environment.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/environment.js';
 import { runQwenServe } from './run-qwen-serve.js';
 
 function createDeferred<T = void>() {

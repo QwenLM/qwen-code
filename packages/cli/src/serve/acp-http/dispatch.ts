@@ -131,8 +131,8 @@ import {
   normalizePermissionRules,
   PermissionRulesValidationError,
   readPermissionRuleSet,
-} from '../../config/permission-settings.js';
-import { loadSettings } from '../../config/settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   isValidSessionId,
   normalizeSessionIdForLookup,

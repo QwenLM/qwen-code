@@ -15,9 +15,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
-import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
-import { loadSettings, SETTINGS_VERSION } from '../../config/settings.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/environment.js';
 import * as operatorSettings from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import {
+  loadSettings,
+  SETTINGS_VERSION,
+} from '@qwen-code/settings/config/settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
 import * as statCacheUtils from '../stat-cache-utils.js';
 import {
@@ -37,9 +40,11 @@ const globalLayersCapture = vi.hoisted(() => ({
 // Count captures without replacing them: the reader only takes the snapshot
 // path when its loader is the real `loadSettings`, so the wrapper must keep
 // every other export (including that identity) intact.
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(actual.loadSettings),

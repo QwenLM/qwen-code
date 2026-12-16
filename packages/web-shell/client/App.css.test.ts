@@ -100,6 +100,36 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     );
   });
 
+  it('scopes the visualViewport inset to the outer .chatPane and clears nested .chatPane padding', () => {
+    const outer = findRules(appCss, '.app[data-compact-sidebar] .chatPane');
+    expect(
+      outer.some((decls) =>
+        decls
+          .get('padding-bottom')
+          ?.includes('--web-shell-visual-viewport-inset-bottom'),
+      ),
+    ).toBe(true);
+    const outerOccluded = findRules(
+      appCss,
+      '.app[data-visual-viewport-occluded] .chatPane',
+    );
+    expect(outerOccluded.length).toBeGreaterThan(0);
+    const nested = findRules(
+      appCss,
+      '.app[data-compact-sidebar] .chatPane .chatPane',
+    );
+    expect(nested.some((decls) => decls.get('padding-bottom') === '0')).toBe(
+      true,
+    );
+    const nestedOccluded = findRules(
+      appCss,
+      '.app[data-visual-viewport-occluded] .chatPane .chatPane',
+    );
+    expect(
+      nestedOccluded.some((decls) => decls.get('padding-bottom') === '0'),
+    ).toBe(true);
+  });
+
   it('keeps .chatPane relative with inline-size containment and .content with inline-size containment', () => {
     const chatPaneRules = findRules(appCss, '.chatPane');
     expect(chatPaneRules).toHaveLength(1);
@@ -294,5 +324,18 @@ describe('Collapsed composer FAB contract', () => {
     expect(stackedBtwRule!.get('padding-bottom')).toContain(
       '--web-shell-collapsed-scroll-clearance',
     );
+  });
+});
+
+describe('Scoped root font-scale contract', () => {
+  it('binds .app root font-size to the scale token so inherited shell text scales', () => {
+    const rules = findRules(appCss, '.app');
+    expect(rules.length).toBeGreaterThan(0);
+    expect(
+      rules.some(
+        (decls) =>
+          decls.get('font-size') === 'var(--web-shell-text-base, 14px)',
+      ),
+    ).toBe(true);
   });
 });

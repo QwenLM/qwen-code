@@ -39,7 +39,7 @@ import {
 import type {
   GlobalSettingsLayersSnapshot,
   LoadedSettings,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 

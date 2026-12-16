@@ -30,7 +30,7 @@ vi.mock('node:os', async (importOriginal) => {
   };
 });
 
-vi.mock('./trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi
     .fn()
     .mockReturnValue({ isTrusted: true, source: 'file' }),
@@ -49,7 +49,7 @@ import {
 } from 'vitest';
 import * as fs from 'node:fs';
 import stripJsonComments from 'strip-json-comments';
-import { isWorkspaceTrusted } from './trustedFolders.js';
+import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   loadSettings,
   readGlobalSettingsLayersSnapshot,
