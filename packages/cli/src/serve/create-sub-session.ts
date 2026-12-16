@@ -2131,7 +2131,6 @@ export function createSubSessionLauncher(
         }
         let startupConfig;
         if (
-          !byPerson &&
           !isScheduledTaskRunSource(info) &&
           !info.model?.trim() &&
           opts.modelPolicyEnv &&
@@ -3313,7 +3312,7 @@ export function createSubSessionLauncher(
     try {
       return await target.launcher.launchForRemoteCaller(local, {
         approvalMode: callerApproval.mode,
-        ...(!local.model?.trim() && !local.sessionId && !byPerson
+        ...(!local.model?.trim() && !local.sessionId
           ? {
               resolveParentModelChannel: async () => {
                 if (!opts.modelPolicyEnv) return undefined;

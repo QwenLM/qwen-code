@@ -74,9 +74,13 @@ function setup(subSessionModel?: string) {
     userSettings,
     workspaceSettings: { serve: { newSessionModel: pin, subSessionModel } },
   });
-  const fake = makeFakeBridge({ events: (id) => [turnComplete(id)] });
+  const fake = makeFakeBridge({
+    events: (id) => [turnComplete(id)],
+    canAcceptBackgroundNotifications: true,
+  });
   vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
     state: { models },
+    canAcceptBackgroundNotifications: true,
   } as never);
   const launcher = createSubSessionLauncher({
     getBridge: () => fake.bridge,
@@ -198,6 +202,20 @@ describe('workspace session model policy', () => {
       launcher.stop();
     },
   );
+  it('applies the child policy to person sends that create a sub-session', async () => {
+    const { launcher, fake } = setup(pin);
+    const launched = await launcher.launchForPerson({
+      callerSessionId: 'parent',
+      prompt: 'task',
+    });
+    expect(fake.spawns[0]).toMatchObject({
+      startupConfig: { modelServiceId: 'chat(openai)' },
+      sourceType: 'workspace_send',
+    });
+    expect(fake.spawns[0]).not.toHaveProperty('modelServiceId');
+    expect(launched.sessionId).toBeTruthy();
+    launcher.stop();
+  });
   it('keeps session creation on the agent default when settings cannot be read', async () => {
     const { launcher, fake } = setup();
     vi.mocked(loadSettings).mockImplementationOnce(() => {
@@ -309,7 +327,7 @@ describe('workspace session model policy', () => {
       expect.objectContaining({ tolerateUnsupportedVersion: true }),
     );
   });
-  it('binds channel identity to effective endpoint overrides', () => {
+  it('binds channel identity to effective endpoint overrides', async () => {
     const noBaseUrl = {
       merged: {
         security: { auth: { selectedType: 'openai' } },
@@ -384,11 +402,65 @@ describe('workspace session model policy', () => {
         option.label.includes('qwen-oauth'),
       ),
     ).toBe(true);
+    const qwenWithBaseUrl = {
+      merged: {
+        security: {
+          auth: {
+            selectedType: 'qwen-oauth',
+            baseUrl: 'https://gateway.example/v1',
+          },
+        },
+        modelProviders: {},
+      },
+      workspace: { settings: {} },
+    } as never;
+    const qwenOption = policyOptions(qwenOauth, primary, {}).find((option) =>
+      option.label.includes('qwen-oauth'),
+    );
+    expect(
+      policyOptions(qwenWithBaseUrl, primary, {}).find((option) =>
+        option.label.includes('qwen-oauth'),
+      )?.value,
+    ).toBe(qwenOption?.value);
     expect(
       policyOptions(noBaseUrl, primary, {}).some((option) =>
         option.label.includes('qwen-oauth'),
       ),
     ).toBe(false);
+    const duplicateRoutes = {
+      merged: {
+        security: { auth: { selectedType: 'openai' } },
+        modelProviders: {
+          openai: [
+            { id: 'chat', name: 'A', envKey: 'LOCAL_KEY' },
+            {
+              id: 'chat',
+              name: 'B',
+              baseUrl: 'https://api.openai.com/v1',
+              envKey: 'LOCAL_KEY',
+            },
+          ],
+        },
+      },
+      workspace: { settings: {} },
+    } as never;
+    const duplicateOptions = policyOptions(duplicateRoutes, primary, {});
+    const duplicate = duplicateOptions.find((option) =>
+      option.label.includes('openai'),
+    );
+    expect(duplicate).toBeDefined();
+    expect(
+      duplicateOptions.filter((option) => option.value === duplicate!.value),
+    ).toHaveLength(1);
+    vi.mocked(loadSettings).mockReturnValue({
+      ...duplicateRoutes,
+      workspace: {
+        settings: { serve: { newSessionModel: duplicate!.value } },
+      },
+    } as never);
+    expect(await resolveSessionModelPolicy('/target', {})).toEqual({
+      modelServiceId: expect.any(String),
+    });
   });
   it('leaves explicit child selectors on the legacy path under a stale policy', async () => {
     const { launcher, fake } = setup('stale');
@@ -477,6 +549,7 @@ describe('workspace session model policy', () => {
     const lazyResolver = vi.fn().mockResolvedValue(pin);
     await inherit.launcher.launchForRemoteCaller(info, {
       ...remoteCaller,
+      byPerson: true,
       resolveParentModelChannel: lazyResolver,
     });
     expect(lazyResolver).toHaveBeenCalledOnce();

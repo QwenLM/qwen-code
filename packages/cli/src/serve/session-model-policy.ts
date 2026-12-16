@@ -37,11 +37,21 @@ function sameOrCompatibleAuthType(
   selected: string | undefined,
   authType: string,
 ): boolean {
-  if (!selected) return true;
+  if (!selected) return false;
   if (selected === authType) return true;
   return (
     (selected === 'openai' || selected === 'openai-responses') &&
     (authType === 'openai' || authType === 'openai-responses')
+  );
+}
+
+function currentAuthType(
+  loaded: Snapshot,
+  environment: Readonly<NodeJS.ProcessEnv>,
+) {
+  return (
+    loaded.merged.security?.auth?.selectedType ??
+    getAuthTypeFromEnv({ ...environment })
   );
 }
 
@@ -69,7 +79,12 @@ function effectiveChannelBaseUrl(
   if (
     auth?.baseUrl &&
     auth.baseUrl.trim() !== '' &&
-    sameOrCompatibleAuthType(auth.selectedType, model.authType)
+    model.authType !== AuthType.QWEN_OAUTH &&
+    model.authType !== AuthType.QWEN_SUBSCRIPTION &&
+    sameOrCompatibleAuthType(
+      currentAuthType(loaded, environment),
+      model.authType,
+    )
   ) {
     return sanitizeProviderBaseUrl(auth.baseUrl);
   }
@@ -150,9 +165,7 @@ function catalog(
     modelProvidersConfig: merged.modelProviders,
     providerProtocolConfig: merged.providerProtocol,
   });
-  const currentAuthType =
-    merged.security?.auth?.selectedType ??
-    getAuthTypeFromEnv({ ...environment });
+  const currentAuth = currentAuthType(loaded, environment);
   const discovered = config.getSubscriptionModelIds();
   return filterModelEntriesForDisplay(
     buildAcpModelOptions(config.getAllConfiguredModels()),
@@ -162,9 +175,8 @@ function catalog(
         !model.isRuntimeModel &&
         !model.visionOnly &&
         (model.authType !== AuthType.QWEN_OAUTH ||
-          currentAuthType === AuthType.QWEN_OAUTH) &&
+          currentAuth === AuthType.QWEN_OAUTH) &&
         (model.authType !== AuthType.QWEN_SUBSCRIPTION ||
-          !discovered ||
           discovered.includes(model.id)),
     )
     .map(({ model, modelId }) => {
@@ -208,9 +220,11 @@ export function policyOptions(
     options.push({ value: 'inherit', label: 'Parent’s current model' });
   try {
     const rows = catalog(loaded, environment);
+    const seenValues = new Set<string>();
     for (const { value, label } of rows) {
-      if (rows.filter((row) => row.value === value).length === 1)
-        options.push({ value, label });
+      if (seenValues.has(value)) continue;
+      seenValues.add(value);
+      options.push({ value, label });
     }
   } catch {
     // A broken provider catalog must not block resetting a stale policy.
@@ -272,7 +286,7 @@ export async function resolveSessionModelPolicy(
     const matches = catalog(loaded, environment).filter(
       (row) => row.value === value,
     );
-    if (matches.length === 1) return { modelServiceId: matches[0]!.modelId };
+    if (matches.length > 0) return { modelServiceId: matches[0]!.modelId };
   } catch {
     // Do not expose provider configuration through a delegation error.
   }
