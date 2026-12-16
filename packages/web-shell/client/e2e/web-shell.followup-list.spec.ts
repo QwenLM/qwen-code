@@ -158,8 +158,12 @@ test('@smoke touch textarea backend keeps drafts and fills without sending', asy
   expect(await readDraft()).toBe('keep this draft');
   expect(await group.count()).toBe(1);
   await editor.fill('');
+  await editor.blur();
+  await page.locator('[data-web-shell-mobile-collapse-composer]').click();
+  await expect(editor).toBeHidden();
   await body.click();
   await expect(group).toHaveCount(0);
+  await expect(editor).toBeVisible();
   await expect(editor).toBeFocused();
   expect(await readDraft()).toBe('Compare costs');
   expect(daemon.promptRequests()).toHaveLength(1);

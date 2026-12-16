@@ -5892,6 +5892,16 @@ export function useComposerCore(
           }
         }
         el?.focus();
+        if (el && document.activeElement !== el) {
+          const focusWhenVisible = () => {
+            if (el.isConnected) el.focus();
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(focusWhenVisible);
+          } else {
+            window.setTimeout(focusWhenVisible, 0);
+          }
+        }
         return;
       }
       const view = viewRef.current;
