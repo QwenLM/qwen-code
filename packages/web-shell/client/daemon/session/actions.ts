@@ -81,6 +81,7 @@ import {
   mapReasoningControls,
   mapSessionContextReasoning,
   mapSupportedCommands,
+  mergeModelMetadata,
   reconcileContextUsageSnapshot,
   resolveSwitchDisplayNameHint,
   selectGoalState,
@@ -2623,7 +2624,13 @@ export function createDaemonSessionActions({
         ) {
           throw new Error('Unable to read the refreshed session model list.');
         }
-        const models = refreshed ?? { models: [] };
+        const providerModels = mapProviderStatus(providers).models;
+        const models = refreshed
+          ? {
+              ...refreshed,
+              models: mergeModelMetadata(refreshed.models, providerModels),
+            }
+          : { models: [] };
         const currentModel =
           readOnly ||
           models.models.some((model) => model.id === refreshed?.currentModel)
@@ -2962,6 +2969,19 @@ export function createDaemonSessionActions({
             return {
               ...current,
               reasoning: nextReasoning,
+              ...(canPersist &&
+              result.persisted &&
+              sourceModel &&
+              nextReasoning &&
+              current.models?.some((model) => model.id === sourceModel)
+                ? {
+                    models: current.models.map((model) =>
+                      model.id === sourceModel
+                        ? { ...model, reasoningPreview: nextReasoning }
+                        : model,
+                    ),
+                  }
+                : {}),
               providers:
                 canPersist && result.persisted
                   ? withPersistedReasoningPreview(
