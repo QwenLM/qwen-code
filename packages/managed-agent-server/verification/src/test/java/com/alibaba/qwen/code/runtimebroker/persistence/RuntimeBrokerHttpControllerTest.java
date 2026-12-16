@@ -432,7 +432,9 @@ public class RuntimeBrokerHttpControllerTest {
                     "runtimeSessionId", runtimeId, "receipt", receipt));
             assertEquals(200, ackedPub.statusCode(), ackedPub.body());
             assertTrue(JSON.parseObject(ackedPub.body()).getBooleanValue("acknowledged"));
-            assertEquals(1, pubAcker.transport.v3Acknowledgements.get());
+            // External developer placement uses the broker-pull lane, so cold-replica
+            // acknowledgement verifies the saved receipt without calling worker acknowledgeV3.
+            assertEquals(0, pubAcker.transport.v3Acknowledgements.get());
 
             // 4. Local Tool v3 acknowledgeExecution on a cold replica.
             ToolExecutionRecord preparedLocalV3 = original.service.prepareExecution("harness", runtimeId, "local-v3",
@@ -704,7 +706,8 @@ public class RuntimeBrokerHttpControllerTest {
 
             @Override
             public Map<String, Object> finished(ToolExecutionRecord execution) {
-                return Map.of("executionStatus", "success", "responseParts", List.of());
+                return Map.of("executionStatus", "success", "responseParts", List.of(),
+                        "capture", Map.of("captureStatus", "complete"));
             }
 
             @Override
