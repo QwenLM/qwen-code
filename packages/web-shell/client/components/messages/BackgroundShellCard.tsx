@@ -16,13 +16,16 @@ import { useSharedNow } from '../../hooks/useSharedNow';
 import { formatRuntime } from '../../utils/formatRuntime';
 import { formatShellTaskSummary } from '../composer/composerTaskHelpers';
 import { sanitizeControlChars } from './toolFormatting';
-import { parseBackgroundShellMeta } from './backgroundShellMeta';
+import {
+  isBackgroundShellBannerLine,
+  isBackgroundShellOutputFileLine,
+  isBackgroundShellPidLine,
+  parseBackgroundShellMeta,
+} from './backgroundShellMeta';
 import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import styles from './BackgroundShellCard.module.css';
 
-const OUTPUT_BANNER_RE =
-  /^Background shell(?:\s+\S+)?\s+started(?:\s+\(pid\s+\d+\))?\.$/i;
 const OUTPUT_PROMOTED_RE = /^Promoted to background:\s+bg_[\w-]+$/i;
 const OUTPUT_CLI_NOISE_PATTERNS: readonly RegExp[] = [
   /^To inspect:\s+`?\/tasks`?\s.*\b(?:directly|captured output)\.$/i,
@@ -35,21 +38,18 @@ const OUTPUT_CLI_NOISE_PATTERNS: readonly RegExp[] = [
   /^↓ \+$/,
 ];
 const OUTPUT_ID_RE = /^id:\s*(\S+)\s*$/;
-const OUTPUT_PID_RE = /^pid:\s*(\d+)\s*$/;
-const OUTPUT_FILE_RE =
-  /^(?:output file|Output snapshot at promote time saved to):\s*(.+)$/i;
 const OUTPUT_STATUS_FILE_RE = /^status file:\s*(.+)$/i;
 
 const isCliNoiseLine = (line: string): boolean =>
   OUTPUT_CLI_NOISE_PATTERNS.some((pattern) => pattern.test(line));
 
 const isEnvelopeLine = (line: string): boolean =>
-  OUTPUT_BANNER_RE.test(line) ||
+  isBackgroundShellBannerLine(line) ||
   OUTPUT_PROMOTED_RE.test(line) ||
   isCliNoiseLine(line) ||
   Boolean(OUTPUT_ID_RE.exec(line)) ||
-  OUTPUT_PID_RE.test(line) ||
-  OUTPUT_FILE_RE.test(line) ||
+  isBackgroundShellPidLine(line) ||
+  isBackgroundShellOutputFileLine(line) ||
   OUTPUT_STATUS_FILE_RE.test(line);
 
 export function filterBackgroundShellOutput(
@@ -70,7 +70,7 @@ export function filterBackgroundShellOutput(
       continue;
     }
     if (
-      OUTPUT_BANNER_RE.test(line) ||
+      isBackgroundShellBannerLine(line) ||
       OUTPUT_PROMOTED_RE.test(line) ||
       isCliNoiseLine(line)
     ) {
@@ -83,8 +83,8 @@ export function filterBackgroundShellOutput(
         continue;
       }
       if (
-        OUTPUT_PID_RE.test(line) ||
-        OUTPUT_FILE_RE.test(line) ||
+        isBackgroundShellPidLine(line) ||
+        isBackgroundShellOutputFileLine(line) ||
         OUTPUT_STATUS_FILE_RE.test(line)
       ) {
         continue;

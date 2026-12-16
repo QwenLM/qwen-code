@@ -13,11 +13,23 @@ export interface BackgroundShellMeta {
   outputFile?: string;
 }
 
-const STARTED_PID_RE = /^Background shell\s+\S+\s+started\s*\(pid\s+(\d+)\)/i;
-const LEGACY_HEADER_RE = /^Background shell started\b/i;
-const PID_LINE_RE = /^pid:\s*(\d+)/im;
+const STARTED_BANNER_RE =
+  /^Background shell(?:\s+(\S+))?\s+started\b(?:\s*\(pid\s+(\d+)\))?/i;
+const PID_LINE_RE = /^pid:\s*(\d+)\s*$/im;
 const OUTPUT_FILE_LINE_RE =
   /^(?:output file|Output snapshot[^:\n]*):\s*(.+)$/im;
+
+export function isBackgroundShellBannerLine(line: string): boolean {
+  return STARTED_BANNER_RE.test(line);
+}
+
+export function isBackgroundShellPidLine(line: string): boolean {
+  return PID_LINE_RE.test(line);
+}
+
+export function isBackgroundShellOutputFileLine(line: string): boolean {
+  return OUTPUT_FILE_LINE_RE.test(line);
+}
 
 export function parseBackgroundShellMeta(
   tool: ACPToolCall,
@@ -25,10 +37,9 @@ export function parseBackgroundShellMeta(
   const taskId = backgroundShellTaskId(tool);
   if (!taskId) return undefined;
   const raw = typeof tool.rawOutput === 'string' ? tool.rawOutput.trim() : '';
-  const legacy = LEGACY_HEADER_RE.test(raw);
-  const pid =
-    STARTED_PID_RE.exec(raw)?.[1] ??
-    (legacy ? PID_LINE_RE.exec(raw)?.[1] : undefined);
+  const banner = STARTED_BANNER_RE.exec(raw);
+  const legacy = Boolean(banner && !banner[1]);
+  const pid = banner?.[2] ?? (legacy ? PID_LINE_RE.exec(raw)?.[1] : undefined);
   const outputFile = legacy
     ? OUTPUT_FILE_LINE_RE.exec(raw)?.[1]?.trim()
     : undefined;

@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionAgentTaskStatus } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
+import { ServiceAvailabilityContext } from '../../utils/service-availability';
 
 const {
   connection,
@@ -171,11 +172,31 @@ afterEach(() => {
   workspaceClient.resolveSubagentSession.mockReset();
 });
 
+function createAvailabilityController(initial: 'available' | 'unavailable') {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    assertAvailable: () => {},
+    getGeneration: () => 0,
+    reportFailure: () => {},
+    set: (next: 'available' | 'unavailable') => {
+      state = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 async function renderDetail(options: {
   hostSessionId?: string;
   agentTasks?: DaemonSessionAgentTaskStatus[];
   onLocateToolCall?: (toolCallId: string, parentSessionId: string) => void;
   onCancelAgentTask?: (taskId: string) => Promise<void>;
+  availability?: ReturnType<typeof createAvailabilityController>;
 }) {
   if (!container) {
     container = document.createElement('div');
@@ -185,21 +206,23 @@ async function renderDetail(options: {
   await act(async () => {
     root!.render(
       <I18nProvider language="en">
-        <SubagentDetailHostProvider
-          value={{
-            sessionId: options.hostSessionId ?? 'parent-session',
-            agentTasks: options.agentTasks ?? [],
-            onLocateToolCall: options.onLocateToolCall,
-            onCancelAgentTask: options.onCancelAgentTask,
-          }}
-        >
-          <SubagentDetail
-            sessionId="parent-session"
-            rootToolCallId="agent-1"
-            initialRootTool={makeRootTool()}
-            workspaceCwd="/work/project"
-          />
-        </SubagentDetailHostProvider>
+        <ServiceAvailabilityContext.Provider value={options.availability}>
+          <SubagentDetailHostProvider
+            value={{
+              sessionId: options.hostSessionId ?? 'parent-session',
+              agentTasks: options.agentTasks ?? [],
+              onLocateToolCall: options.onLocateToolCall,
+              onCancelAgentTask: options.onCancelAgentTask,
+            }}
+          >
+            <SubagentDetail
+              sessionId="parent-session"
+              rootToolCallId="agent-1"
+              initialRootTool={makeRootTool()}
+              workspaceCwd="/work/project"
+            />
+          </SubagentDetailHostProvider>
+        </ServiceAvailabilityContext.Provider>
       </I18nProvider>,
     );
     await Promise.resolve();
@@ -364,6 +387,51 @@ describe('SubagentDetail overview host integration', () => {
     expect(
       workspaceClient.resolveSubagentSession.mock.calls.length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('defers a host-task refresh requested during an availability gap until recovery', async () => {
+    const availability = createAvailabilityController('available');
+    const pausedTask = makeAgentTask();
+    workspaceClient.resolveSubagentSession
+      .mockResolvedValueOnce({
+        sessionId: 'subagent.cGFyZW50.task-paused',
+        taskId: 'task-paused',
+        status: 'paused',
+        title: 'Explore',
+      })
+      .mockResolvedValue({
+        sessionId: 'subagent.cGFyZW50.task-paused',
+        taskId: 'task-paused',
+        status: 'running',
+        title: 'Explore',
+      });
+
+    const view = await renderDetail({ agentTasks: [pausedTask], availability });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(1);
+    expect(
+      view.querySelector('[data-testid="subagent-paused-callout"]'),
+    ).not.toBeNull();
+
+    act(() => availability.set('unavailable'));
+    const runningTask = makeAgentTask({
+      status: 'running',
+      resumeBlockedReason: undefined,
+    });
+    await renderDetail({ agentTasks: [runningTask], availability });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(1);
+    expect(
+      view.querySelector('[data-testid="subagent-paused-callout"]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      availability.set('available');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(2);
+    expect(
+      view.querySelector('[data-testid="subagent-paused-callout"]'),
+    ).toBeNull();
   });
 
   it('queues a follow-up resolve when host task status changes while a resolve is already in flight', async () => {

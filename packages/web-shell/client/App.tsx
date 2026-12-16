@@ -24352,6 +24352,13 @@ export function App({
     },
     [expandMobileComposerIfCollapsed],
   );
+  const handleCancelComposerTask = useCallback(
+    (task: ComposerChipTask) =>
+      cancelComposerTask(sessionActions, task, () =>
+        setBackgroundTasksRefreshTrigger((v) => v + 1),
+      ),
+    [sessionActions],
+  );
   const handleCanScrollToBottomChange = useCallback(
     (canScrollToBottom: boolean) => {
       setCanScrollMessageListToBottom(canScrollToBottom);
@@ -27400,13 +27407,10 @@ export function App({
           >
           <ArrowKeyHistoryProvider disabledByHost={disableArrowKeyHistory}>
           <BackgroundStatusHost
-            agentTasks={environmentAgentTasks}
-            getMessages={getLatestMessages}
-            messageListRef={messageListRef}
-            revealStore={toolRevealStore}
+            agentTasks={environmentAgentTasks} getMessages={getLatestMessages}
+            messageListRef={messageListRef} revealStore={toolRevealStore}
             setTasksRefresh={setBackgroundTasksRefreshTrigger}
-            onOpenShell={openShellPanel}
-          >
+            onOpenShell={openShellPanel}>
         <div
           ref={appRootRef}
           className={appClassName}
@@ -30349,9 +30353,7 @@ export function App({
                             const messageList = (
                               <SessionDetailsHost
                                 tasks={sessionTasks}
-                                monitorDetailsSupported={
-                                  monitorDetailsSupported
-                                }
+                                monitorDetailsSupported={monitorDetailsSupported}
                                 onOpenMonitor={openMonitorPanelFromTool}
                                 onOpenShell={handleOpenShellDetails}
                               >
@@ -30804,7 +30806,7 @@ export function App({
                               onSelectTask={openComposerTask}
                               isTaskOpen={isComposerTaskOpen}
                               onExplainTask={explainComposerTask}
-                              onCancelTask={(task) => cancelComposerTask(sessionActions, task, () => setBackgroundTasksRefreshTrigger((v) => v + 1))}
+                              onCancelTask={handleCancelComposerTask}
                               mainPromptIdle={!sessionHasActivePrompt && streamingState === 'idle'}
                               onReturnToInput={handleReturnToEditor}
                               activeScheduledCount={

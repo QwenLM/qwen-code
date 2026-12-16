@@ -399,11 +399,11 @@ export function SubagentDetail({
     setResolution(undefined);
     setLoadError(false);
     const refresh = async () => {
-      if (
-        inFlight ||
-        (availability && availability.getSnapshot() !== 'available')
-      )
+      if (inFlight) return;
+      if (availability && availability.getSnapshot() !== 'available') {
+        refreshOnRecovery = true;
         return;
+      }
       inFlight = true;
       try {
         const resolved = await workspace.client.resolveSubagentSession(
@@ -465,9 +465,16 @@ export function SubagentDetail({
       if (available === wasAvailable) return;
       wasAvailable = available;
       if (refreshTimer) clearTimeout(refreshTimer);
-      if (available && (!hasResolved || lastResolvedRunning)) {
-        if (inFlight) refreshOnRecovery = true;
-        else void refresh();
+      if (
+        available &&
+        (refreshOnRecovery || !hasResolved || lastResolvedRunning)
+      ) {
+        if (inFlight) {
+          refreshOnRecovery = true;
+        } else {
+          refreshOnRecovery = false;
+          void refresh();
+        }
       }
     });
     void refresh();

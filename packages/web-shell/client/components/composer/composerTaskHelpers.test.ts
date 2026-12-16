@@ -109,6 +109,9 @@ describe('composerTaskHelpers', () => {
     expect(formatShellTaskSummary('cd /tmp & node bg.mjs\nwait')).toBe(
       'cd /tmp & node bg.mjs',
     );
+    expect(formatShellTaskSummary('cd /tmp && echo "$(date)"')).toBe(
+      'echo "$(date)"',
+    );
   });
 
   it('fails closed to the whole command for grouping, loops, and line continuations it cannot model', () => {
@@ -123,6 +126,24 @@ describe('composerTaskHelpers', () => {
     );
     expect(formatShellTaskSummary('npm run build \\\n -- --watch')).toBe(
       'npm run build -- --watch',
+    );
+    expect(formatShellTaskSummary('echo "$(sh -c "a; b")"')).toBe(
+      'echo "$(sh -c "a; b")"',
+    );
+    expect(formatShellTaskSummary('echo "$(sh -c "a && b")"')).toBe(
+      'echo "$(sh -c "a && b")"',
+    );
+    expect(formatShellTaskSummary('echo "$(date "+%Y")"')).toBe(
+      'echo "$(date "+%Y")"',
+    );
+    expect(formatShellTaskSummary('echo "$(sh -c \'echo "a; b"\')"')).toBe(
+      'echo "$(sh -c \'echo "a; b"\')"',
+    );
+    expect(formatShellTaskSummary('echo "${x:-"a; b"}"')).toBe(
+      'echo "${x:-"a; b"}"',
+    );
+    expect(formatShellTaskSummary('echo "`sh -c "a; b"`"')).toBe(
+      'echo "`sh -c "a; b"`"',
     );
   });
 

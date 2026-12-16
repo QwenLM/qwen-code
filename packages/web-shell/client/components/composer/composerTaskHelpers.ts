@@ -207,6 +207,62 @@ function hasUnmodeledShellSyntax(line: string): boolean {
             j += 2;
             continue;
           }
+          if (
+            quote === '"' &&
+            (line[j] === '`' ||
+              (line[j] === '$' && (line[j + 1] === '(' || line[j + 1] === '{')))
+          ) {
+            const openBacktick = line[j] === '`';
+            const openDelim = openBacktick ? '`' : line[j + 1]!;
+            const closeDelim = openBacktick
+              ? '`'
+              : openDelim === '('
+                ? ')'
+                : '}';
+            let depth = 1;
+            let innerQuote: '"' | "'" | '`' | null = null;
+            let nestedDoubleQuote = false;
+            let k = openBacktick ? j + 1 : j + 2;
+            while (k < line.length && depth > 0) {
+              const current = line[k]!;
+              if (openBacktick) {
+                if (current === '\\') {
+                  k += 2;
+                  continue;
+                }
+                if (current === '"') nestedDoubleQuote = true;
+                if (current === '`') depth -= 1;
+                k += 1;
+                continue;
+              }
+              if (innerQuote) {
+                if (innerQuote === '"' && current === '\\') {
+                  k += 2;
+                  continue;
+                }
+                if (current === '"') nestedDoubleQuote = true;
+                if (current === innerQuote) innerQuote = null;
+                k += 1;
+                continue;
+              }
+              if (current === '\\') {
+                k += 2;
+                continue;
+              }
+              if (current === '"' || current === "'" || current === '`') {
+                if (current === '"') nestedDoubleQuote = true;
+                innerQuote = current;
+                k += 1;
+                continue;
+              }
+              if (current === openDelim) depth += 1;
+              else if (current === closeDelim) depth -= 1;
+              k += 1;
+            }
+            if (depth !== 0 || nestedDoubleQuote) return true;
+            j = k;
+            continue;
+          }
           if (line[j] === quote) {
             closed = true;
             j += 1;
