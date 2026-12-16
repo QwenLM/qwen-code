@@ -253,6 +253,8 @@ import {
   withSessionWorkflowWriteLock,
 } from './routes/workspace-settings.js';
 import { registerWorkspaceDirectoriesRoutes } from './routes/workspace-directories.js';
+import { registerWorkspaceHooksRoutes } from './routes/workspace-hooks.js';
+import { createSettingsBroadcaster } from './settings-broadcast.js';
 import { registerUserLanguageRoutes } from './routes/user-language.js';
 import {
   getActiveSseCount,
@@ -2921,6 +2923,7 @@ export function createServeApp(
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !trusted,
       workspaceTrusted: trusted,
+      preserveInvalidWorkspaceSettings: true,
     });
     const scope =
       writeScope ?? getModelProvidersOwnerScope(settings) ?? SettingScope.User;
@@ -3425,17 +3428,25 @@ export function createServeApp(
       }),
   });
 
+  const hooksWriteAvailable = Boolean(
+    deps.persistSetting &&
+      deps.persistSettings &&
+      !opts.experimentalPairedEngines,
+  );
   registerWorkspaceDiagnosticStatusRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
     workspace: primaryWorkspace,
     mutate,
     sendBridgeError,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
+    hooksWriteAvailable,
   });
   registerWorkspaceQualifiedDiagnosticStatusRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
+    hooksWriteAvailable,
   });
 
   serveAppLifecycle.addAppDrain(
@@ -3574,43 +3585,12 @@ export function createServeApp(
     }
   ).workspaceRuntimeRemoval = deps.workspaceRuntimeRemoval;
 
-  const broadcastSettingsChanged = (
-    key: string,
-    value: unknown,
-    scope: string,
-    clientId: string | undefined,
-  ) => {
-    invalidateServeFeaturesCache();
-    const event = {
-      type: 'settings_changed',
-      data: { key, value, scope },
-    } as const;
-    const publish = (
-      bridge: AcpSessionBridge,
-      workspace: string,
-      originatorClientId?: string,
-    ) => {
-      try {
-        bridge.publishWorkspaceEvent({
-          ...event,
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
-      } catch (err) {
-        writeStderrLine(
-          `qwen serve: settings_changed broadcast to workspace ${workspace} failed: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    };
-
-    publish(primaryBridge, primaryBoundWorkspace, clientId);
-    if (scope !== 'user') return;
-    for (const runtime of workspaceRegistry.listAll()) {
-      if (runtime.primary) continue;
-      publish(runtime.bridge, runtime.workspaceCwd);
-    }
-  };
+  const broadcastSettingsChanged = createSettingsBroadcaster({
+    primaryBridge,
+    primaryBoundWorkspace,
+    workspaceRegistry,
+    invalidateServeFeaturesCache,
+  });
 
   if (deps.persistSetting) {
     const persist = deps.persistSetting;
@@ -3685,6 +3665,18 @@ export function createServeApp(
       persistSettings: deps.persistSettings,
       invalidateServeFeaturesCache,
     });
+    if (deps.persistSettings && !opts.experimentalPairedEngines) {
+      registerWorkspaceHooksRoutes(app, {
+        boundWorkspace: primaryBoundWorkspace,
+        isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+        primaryBridge,
+        workspaceRegistry,
+        mutate,
+        safeBody,
+        persistSettings: deps.persistSettings,
+        captureGenerationAssertion: capturePrimaryGenerationAssertion,
+      });
+    }
     // Experimental paired engines put managed sessions on a second ACP child
     // this workspace-scoped mutation cannot reach; omit the route (and the
     // capability below) rather than apply it to one engine only.
