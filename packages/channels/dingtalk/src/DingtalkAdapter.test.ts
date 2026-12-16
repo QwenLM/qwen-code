@@ -7037,6 +7037,36 @@ describe('DingtalkChannel quoted media', () => {
       },
       'Deploy status\nOK',
     ],
+    [
+      'interactiveCard',
+      {
+        cardContent: JSON.stringify([
+          { elementType: 'TEXT', value: 'Parsed JSON card' },
+        ]),
+      },
+      'Parsed JSON card',
+    ],
+    [
+      'interactiveCard',
+      {
+        cardContent: {
+          elementType: 'BOX',
+          children: { elementType: 'TEXT', value: 'Single child' },
+        },
+      },
+      'Single child',
+    ],
+    [
+      'interactiveCard',
+      {
+        cardContent: [
+          { elementType: 'TEXT', value: '   ' },
+          { elementType: 'TEXT', value: 42 },
+          { elementType: 'TEXT', value: ' kept ' },
+        ],
+      },
+      'kept',
+    ],
   ])(
     'preserves quoted %s content',
     async (msgType, content, referencedText) => {
@@ -7048,6 +7078,73 @@ describe('DingtalkChannel quoted media', () => {
       expect(channel.handleInbound).toHaveBeenCalledWith(
         expect.objectContaining({ text: 'inspect this', referencedText }),
       );
+    },
+  );
+
+  it('announces truncation when a quoted interactive card exceeds the node cap', async () => {
+    const cardContent: unknown[] = [
+      { elementType: 'TEXT', value: 'Visible head' },
+    ];
+    for (let index = 0; index < 1100; index++) {
+      cardContent.push({ elementType: 'BUTTON' });
+    }
+    const channel = createChannel();
+    replyToMedia(channel, 'interactiveCard', { cardContent });
+    await vi.waitFor(() =>
+      expect(channel.handleInbound).toHaveBeenCalledOnce(),
+    );
+    expect(channel.handleInbound).toHaveBeenCalledWith(
+      expect.objectContaining({
+        referencedText: 'Visible head\n[more card content not shown]',
+      }),
+    );
+  });
+
+  it('caps a quoted interactive card within the quote budget with an announcement', async () => {
+    const channel = createChannel();
+    replyToMedia(channel, 'interactiveCard', {
+      cardContent: [{ elementType: 'TEXT', value: 'a'.repeat(600) }],
+    });
+    await vi.waitFor(() =>
+      expect(channel.handleInbound).toHaveBeenCalledOnce(),
+    );
+    const referenced = vi.mocked(channel.handleInbound).mock.calls[0]![0]
+      .referencedText!;
+    expect(Array.from(referenced).length).toBeLessThanOrEqual(500);
+    expect(referenced).toContain('more characters not shown');
+  });
+
+  it.each([
+    ['{not json', 'cardContent is not valid JSON'],
+    [{ elementType: 'BUTTON' }, 'no readable TEXT elements'],
+  ])(
+    'warns when a quoted interactive card yields no readable text (%s)',
+    async (cardContent, reason) => {
+      const channel = createChannel();
+      const stderr = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      try {
+        replyToMedia(channel, 'interactiveCard', { cardContent });
+        await vi.waitFor(() =>
+          expect(channel.handleInbound).toHaveBeenCalledOnce(),
+        );
+        expect(channel.handleInbound).toHaveBeenCalledWith(
+          expect.objectContaining({ text: 'inspect this' }),
+        );
+        const envelope = vi.mocked(channel.handleInbound).mock.calls[0]![0];
+        expect(envelope.referencedText).toBeUndefined();
+        const logged = stderr.mock.calls
+          .map((call) => String(call[0]))
+          .join('');
+        expect(logged).toContain(
+          'interactive card quote had no readable content',
+        );
+        expect(logged).toContain(reason);
+        expect(logged).toContain('content keys: cardContent');
+      } finally {
+        stderr.mockRestore();
+      }
     },
   );
 

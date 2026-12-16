@@ -177,19 +177,56 @@ function richTextPartType(part: DingTalkRichTextPart): string {
   return part.type || part.msgType || 'text';
 }
 
-function collectInteractiveCardText(value: unknown): string {
+const MAX_INTERACTIVE_CARD_NODES = 1000;
+const MAX_QUOTED_CARD_CHARS = 500;
+
+interface CollectedCardText {
+  text: string;
+  emptyReason?: string;
+}
+
+function capQuotedCardText(text: string, nodeCapHit: boolean): string {
+  const chars = Array.from(text);
+  if (!nodeCapHit && chars.length <= MAX_QUOTED_CARD_CHARS) return text;
+  if (nodeCapHit) {
+    const marker = '\n[more card content not shown]';
+    const keep = Math.max(0, MAX_QUOTED_CARD_CHARS - Array.from(marker).length);
+    return chars.slice(0, keep).join('') + marker;
+  }
+  let keep = Math.max(0, MAX_QUOTED_CARD_CHARS - 64);
+  let marker = '';
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const remaining = chars.length - keep;
+    if (remaining <= 0) return chars.join('');
+    marker = `\n[${remaining} more characters not shown]`;
+    const nextKeep = Math.max(
+      0,
+      MAX_QUOTED_CARD_CHARS - Array.from(marker).length,
+    );
+    if (nextKeep === keep) break;
+    keep = nextKeep;
+  }
+  return chars.slice(0, keep).join('') + marker;
+}
+
+function collectInteractiveCardText(value: unknown): CollectedCardText {
   let root = value;
   if (typeof root === 'string') {
     try {
       root = JSON.parse(root);
     } catch {
-      return '';
+      return { text: '', emptyReason: 'cardContent is not valid JSON' };
     }
   }
   const parts: string[] = [];
   const stack: unknown[] = [root];
   let visited = 0;
-  while (stack.length > 0 && visited < 1000) {
+  let nodeCapHit = false;
+  while (stack.length > 0) {
+    if (visited >= MAX_INTERACTIVE_CARD_NODES) {
+      nodeCapHit = true;
+      break;
+    }
     const node = stack.pop();
     visited += 1;
     if (!node || typeof node !== 'object') continue;
@@ -214,7 +251,16 @@ function collectInteractiveCardText(value: unknown): string {
       stack.push(children);
     }
   }
-  return parts.join('\n').trim();
+  const text = parts.join('\n').trim();
+  if (!text) {
+    return {
+      text: '',
+      emptyReason: nodeCapHit
+        ? 'card truncated before any TEXT element'
+        : 'no readable TEXT elements',
+    };
+  }
+  return { text: capQuotedCardText(text, nodeCapHit) };
 }
 
 function parseJsonArray(value: unknown): unknown[] | undefined {
@@ -3433,6 +3479,16 @@ export class DingtalkChannel extends ChannelBase {
     );
   }
 
+  private warnEmptyCardQuote(
+    content: DingTalkMessageContent | undefined,
+    reason: string,
+  ): void {
+    process.stderr.write(
+      `[DingTalk:${this.name}] interactive card quote had no readable content ` +
+        `(${sanitizeLogText(reason, 80)}, content keys: ${sanitizeLogText(describeChatRecordKeys(content), 200)})\n`,
+    );
+  }
+
   /**
    * Build a text summary from a repliedMsg, handling text, richText, chat
    * records, and media message types with placeholders.
@@ -3452,8 +3508,12 @@ export class DingtalkChannel extends ChannelBase {
     }
 
     if (msgType === 'interactiveCard') {
-      const cardText = collectInteractiveCardText(content?.cardContent);
-      if (cardText) return cardText;
+      const card = collectInteractiveCardText(content?.cardContent);
+      if (card.text) return card.text;
+      this.warnEmptyCardQuote(
+        content,
+        card.emptyReason ?? 'no readable TEXT elements',
+      );
     }
 
     // RichText: concatenate text parts, placeholder for images
