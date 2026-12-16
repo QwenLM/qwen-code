@@ -12,6 +12,15 @@ export default defineConfig({
     // Core is read from source, as in packages/cli/vitest.config.ts, so these
     // tests need no build.
     alias: [
+      // A named core subpath cannot be derived from its specifier, so it is
+      // matched ahead of the wildcard, as in packages/cli/vitest.config.ts.
+      {
+        find: '@qwen-code/qwen-code-core/conversationsRuntimeMarker',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/conversations-runtime-marker.ts',
+        ),
+      },
       {
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,

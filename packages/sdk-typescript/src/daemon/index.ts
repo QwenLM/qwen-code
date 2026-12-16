@@ -5,6 +5,10 @@
  */
 
 export type {
+  DaemonCleanupLastRunSummary,
+  DaemonCleanupSnapshot,
+} from './cleanup-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
@@ -289,6 +293,12 @@ export {
   requireWorkspaceCwd,
 } from './types.js';
 export type { DaemonStatusRequestOptions } from './query-suffixes.js';
+export type {
+  DaemonHooksStateUpdateRequest,
+  DaemonHooksStateUpdateResult,
+  DaemonHookDeleteRequest,
+  DaemonHookDeleteResult,
+} from './hooks-management-types.js';
 export type {
   DaemonAgentChangedData,
   DaemonAgentChangedEvent,
@@ -631,6 +641,7 @@ export type {
   DaemonGitHubPullRequestChecks,
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestsQuery,
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
