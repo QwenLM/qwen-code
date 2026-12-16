@@ -25,6 +25,7 @@ import {
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
+  PromptCacheSharingParameters,
 } from '../contentGenerator.js';
 import {
   clampReasoningEffort,
@@ -768,7 +769,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
   }
 
   private async buildRequest(
-    request: GenerateContentParameters,
+    request: PromptCacheSharingParameters,
   ): Promise<MessageCreateParamsWithThinking> {
     const sampling = this.buildSamplingParameters(request);
     // Normalize reasoning.effort once per request (clamps DeepSeek-only
@@ -897,6 +898,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
         // ensureLeadingAssistantThinking's doc in the converter.
         ensureLeadingAssistantThinking: thinking?.type === 'enabled',
         enableCacheControl,
+        promptCacheSystemOnly: request.promptCacheSystemOnly === true,
         useGlobalCacheScope,
         cacheRetention,
         cacheRetentionByBlock,
