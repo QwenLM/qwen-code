@@ -1788,10 +1788,7 @@ async function followSentTurn(
         finishWith({ result: resultText(), stopReason: 'shutdown' });
         return terminal!;
       }
-      if (!waiting && !turnSettled) {
-        phase = 'idle';
-        clearBudgetTimer();
-        budgetRemainingMs = idleTimeoutMs;
+      if (!waiting && !turnSettled && budgetTimer === undefined) {
         armBudgetTimer();
       }
       try {
@@ -1830,7 +1827,7 @@ async function followSentTurn(
         return terminal!;
       }
 
-      clearBudgetTimer();
+      pauseBudgetTimer();
       setTracking('lost-contact');
       if (reconnectIndex >= reconnectDelays.length) {
         const outcome = turnOutcomeNow();
@@ -4185,12 +4182,14 @@ export function createSubSessionLauncher(
           'A sub-session on another daemon requires a workspace there.',
         );
       }
-      return runOnLinkedDaemon(
-        local,
-        { daemon, workspace, workspaceGeneration },
-        { requiresYolo, requiresAutoMode },
-        report,
-        byPerson,
+      return trackLaunch(
+        runOnLinkedDaemon(
+          local,
+          { daemon, workspace, workspaceGeneration },
+          { requiresYolo, requiresAutoMode },
+          report,
+          byPerson,
+        ),
       );
     }
     if (workspace === undefined)
@@ -4474,7 +4473,7 @@ export function createSubSessionLauncher(
             );
           });
       };
-      streamLinkedLaunch(
+      const stream = streamLinkedLaunch(
         link,
         request,
         (event) => {
@@ -4588,6 +4587,7 @@ export function createSubSessionLauncher(
           },
         )
         .finally(releaseSlot);
+      trackBackgroundWork(stream);
     });
   };
 
