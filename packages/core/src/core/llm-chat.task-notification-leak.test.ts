@@ -385,4 +385,44 @@ describe('LlmChat background task notification XML leak filtering (#20807)', () 
       { text: 'Saved to `C:\\tmp\\` now.' },
     ]);
   });
+
+  it('preserves indented code examples after nested blockquote and list blocks', async () => {
+    const envelope =
+      '    <task-notification>\n' +
+      '    <status>completed</status>\n' +
+      '    <summary>Example task completed.</summary>\n' +
+      '    </task-notification>';
+    const cases = [
+      {
+        promptId: 'prompt-id-task-notification-blockquote-fence',
+        text: `> \`\`\`txt\n> ok\n> \`\`\`\n${envelope}`,
+      },
+      {
+        promptId: 'prompt-id-task-notification-list-fence',
+        text:
+          '- ```txt\n  ok\n  ```\n' +
+          envelope
+            .split('\n')
+            .map((line) => `  ${line}`)
+            .join('\n'),
+      },
+      {
+        promptId: 'prompt-id-task-notification-multiline-link-ref',
+        text: `[x]: /u\n  "title"\n${envelope}`,
+      },
+    ];
+    for (const { promptId, text } of cases) {
+      const result = await runChatTurn(
+        promptId,
+        streamOf(textChunk(text, 'STOP')),
+      );
+      expect(result.generateContentStream).toHaveBeenCalledTimes(1);
+      expect(result.streamedText).toBe(text);
+      expect(result.chat.getHistory().at(-1)?.parts).toEqual([{ text }]);
+      expect(result.recordAssistantTurn).toHaveBeenCalledTimes(1);
+      expect(result.recordAssistantTurn.mock.calls[0]?.[0].message).toEqual([
+        { text },
+      ]);
+    }
+  });
 });

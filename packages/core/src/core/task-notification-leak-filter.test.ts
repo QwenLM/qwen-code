@@ -286,7 +286,18 @@ describe('TaskNotificationLeakFilter', () => {
       '[x]: /y',
       'Intro\n\n[x]: /y "title"',
       '[x]:\n  /y',
+      '[x]: /u\n  "t"',
+      '[x]:\n  /u\n  "t"',
       '> # heading',
+      '> ```\n> x\n> ```',
+      '> ~~~\n> x\n> ~~~',
+      '> [x]: /y',
+      '> [x]:\n> /y',
+      '> <!--\n> x\n> -->',
+      '> <script>\n> x\n> </script>',
+      '> <pre>',
+      '> </code>',
+      '> <!DOCTYPE unterminated',
     ];
     for (const prefix of nonParagraphPredecessors) {
       const codeSample = `${prefix}\n${indentedXml}`;
@@ -312,6 +323,57 @@ describe('TaskNotificationLeakFilter', () => {
         stripped: true,
       });
     }
+
+    // A blockquote ending with an unclosed fence closes both containers at
+    // the next non-quoted line, so the following indented line is code.
+    const unclosedBlockquoteFence = `> \`\`\`\n> x\n${indentedXml}`;
+    expect(run([unclosedBlockquoteFence])).toEqual({
+      output: unclosedBlockquoteFence,
+      stripped: false,
+    });
+    expect(run(byChar(unclosedBlockquoteFence))).toEqual({
+      output: unclosedBlockquoteFence,
+      stripped: false,
+    });
+
+    // Non-paragraph blocks nested inside list items allow indented code at
+    // the item's content indentation.
+    const listIndentedXml = indentedXml
+      .split('\n')
+      .map((line) => `  ${line}`)
+      .join('\n');
+    const listContainerPredecessors = [
+      '- ```\n  x\n  ```',
+      '- ~~~\n  x\n  ~~~',
+      '- <pre>\n  x\n  </pre>',
+      '> - ```\n>   x\n>   ```',
+      '> > ```\n> > x\n> > ```',
+    ];
+    for (const prefix of listContainerPredecessors) {
+      const codeSample = `${prefix}\n${listIndentedXml}`;
+      expect(run([codeSample])).toEqual({
+        output: codeSample,
+        stripped: false,
+      });
+      expect(run(byChar(codeSample))).toEqual({
+        output: codeSample,
+        stripped: false,
+      });
+    }
+
+    // A fence line indented into a paragraph continuation is literal text,
+    // not a fence that suppresses stripping of later lines.
+    const indentedFenceInParagraph =
+      'a\n    ```\n    x\n    ```\n' +
+      '<task-notification>\n<status>completed</status>\n</task-notification>';
+    expect(run([indentedFenceInParagraph])).toEqual({
+      output: 'a\n    ```\n    x\n    ```',
+      stripped: true,
+    });
+    expect(run(byChar(indentedFenceInParagraph))).toEqual({
+      output: 'a\n    ```\n    x\n    ```',
+      stripped: true,
+    });
 
     // Paragraph predecessors cannot be interrupted by an indented code block,
     // so indented XML after them is still stripped.

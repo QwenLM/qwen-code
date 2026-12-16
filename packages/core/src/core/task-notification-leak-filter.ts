@@ -76,11 +76,28 @@ type CandidateClassification =
   | { kind: 'complete-line'; consumedBodyLength: number }
   | { kind: 'invalid'; failPos: number; reason: InvalidCandidateReason };
 
+interface ContainerFrame {
+  type: 'blockquote' | 'list';
+  contentCol: number;
+}
+
+interface ParsedContainerLine {
+  frames: ContainerFrame[];
+  rest: string;
+  closed: boolean;
+  opened: boolean;
+}
+
 interface CompletedLineState {
   allowsIndentedCode: boolean;
-  nextInParagraph: 'none' | 'plain' | 'blockquote';
-  nextHtmlBlockType: HtmlBlockType | null;
-  nextLinkRefPending: boolean;
+  inParagraph: boolean;
+  htmlBlockType: HtmlBlockType | null;
+  linkRefPending: boolean;
+  linkRefTitlePending: boolean;
+  fence: { char: '`' | '~'; length: number } | null;
+  inIndentedCodeBlock: boolean;
+  inlineCodeTicks: number;
+  containers: ContainerFrame[];
 }
 
 function isAtxHeading(content: string): boolean {
@@ -122,64 +139,9 @@ function matchesHtmlBlockEnd(type: HtmlBlockType, text: string): boolean {
   }
 }
 
-function parseLinkRefDestAndTitle(text: string, start: number): boolean {
+function parseLinkTitle(text: string, start: number): boolean {
   let pos = start;
-  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
-    pos++;
-  }
-  if (pos >= text.length) return false;
-
-  // CommonMark §4.7 link destination: either `<...>` or balanced-paren token.
-  if (text[pos] === '<') {
-    pos++;
-    let closed = false;
-    while (pos < text.length) {
-      const ch = text[pos]!;
-      if (ch === '\\' && pos + 1 < text.length) {
-        pos += 2;
-        continue;
-      }
-      if (ch === '<') return false;
-      if (ch === '>') {
-        pos++;
-        closed = true;
-        break;
-      }
-      pos++;
-    }
-    if (!closed) return false;
-  } else {
-    const destStart = pos;
-    let parenDepth = 0;
-    while (pos < text.length) {
-      const code = text.charCodeAt(pos);
-      if (code <= 0x20 || code === 0x7f) break;
-      const ch = text[pos]!;
-      if (ch === '\\' && pos + 1 < text.length) {
-        pos += 2;
-        continue;
-      }
-      if (ch === '(') {
-        parenDepth++;
-        if (parenDepth > 32) return false;
-      } else if (ch === ')') {
-        if (parenDepth === 0) return false;
-        parenDepth--;
-      }
-      pos++;
-    }
-    if (pos === destStart || parenDepth !== 0) return false;
-  }
-
-  const afterDest = pos;
-  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
-    pos++;
-  }
-  if (pos === text.length) return true;
-  if (pos === afterDest) return false;
-
-  // Optional title separated by whitespace: "...", '...', or (...).
-  const opener = text[pos]!;
+  const opener = text[pos];
   if (opener !== '"' && opener !== "'" && opener !== '(') return false;
   const closer = opener === '(' ? ')' : opener;
   pos++;
@@ -199,16 +161,76 @@ function parseLinkRefDestAndTitle(text: string, start: number): boolean {
     pos++;
   }
   if (!titleClosed) return false;
-
   while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
     pos++;
   }
   return pos === text.length;
 }
 
+function parseLinkRefDestAndTitleKind(
+  text: string,
+  start: number,
+): 'none' | 'dest-only' | 'complete' {
+  let pos = start;
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
+    pos++;
+  }
+  if (pos >= text.length) return 'none';
+
+  // CommonMark §4.7 link destination: either `<...>` or balanced-paren token.
+  if (text[pos] === '<') {
+    pos++;
+    let closed = false;
+    while (pos < text.length) {
+      const ch = text[pos]!;
+      if (ch === '\\' && pos + 1 < text.length) {
+        pos += 2;
+        continue;
+      }
+      if (ch === '<') return 'none';
+      if (ch === '>') {
+        pos++;
+        closed = true;
+        break;
+      }
+      pos++;
+    }
+    if (!closed) return 'none';
+  } else {
+    const destStart = pos;
+    let parenDepth = 0;
+    while (pos < text.length) {
+      const code = text.charCodeAt(pos);
+      if (code <= 0x20 || code === 0x7f) break;
+      const ch = text[pos]!;
+      if (ch === '\\' && pos + 1 < text.length) {
+        pos += 2;
+        continue;
+      }
+      if (ch === '(') {
+        parenDepth++;
+        if (parenDepth > 32) return 'none';
+      } else if (ch === ')') {
+        if (parenDepth === 0) return 'none';
+        parenDepth--;
+      }
+      pos++;
+    }
+    if (pos === destStart || parenDepth !== 0) return 'none';
+  }
+
+  const afterDest = pos;
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
+    pos++;
+  }
+  if (pos === text.length) return 'dest-only';
+  if (pos === afterDest) return 'none';
+  return parseLinkTitle(text, pos) ? 'complete' : 'none';
+}
+
 function classifyLinkRefLine(
   content: string,
-): 'complete' | 'need-dest' | 'none' {
+): 'complete-title' | 'complete-dest' | 'need-dest' | 'none' {
   if (!content.startsWith('[')) return 'none';
   let pos = 1;
   let hasNonSpace = false;
@@ -245,11 +267,16 @@ function classifyLinkRefLine(
     pos++;
   }
   if (pos === content.length) return 'need-dest';
-  return parseLinkRefDestAndTitle(content, pos) ? 'complete' : 'none';
+  const kind = parseLinkRefDestAndTitleKind(content, pos);
+  if (kind === 'none') return 'none';
+  return kind === 'dest-only' ? 'complete-dest' : 'complete-title';
 }
 
-function isLinkRefDestContinuation(line: string): boolean {
-  return parseLinkRefDestAndTitle(line, 0);
+function isLinkRefDestContinuation(
+  line: string,
+): 'none' | 'dest-only' | 'complete' {
+  if (line.startsWith('    ') || line.startsWith('\t')) return 'none';
+  return parseLinkRefDestAndTitleKind(line, 0);
 }
 
 function stripLeadingUpToThreeSpaces(line: string): string {
@@ -260,18 +287,236 @@ function stripLeadingUpToThreeSpaces(line: string): string {
   return line.slice(i);
 }
 
-function stripBlockquotePrefix(content: string): string | null {
-  if (!content.startsWith('>')) return null;
-  let rest = content;
-  while (true) {
-    const trimmed = stripLeadingUpToThreeSpaces(rest);
-    if (!trimmed.startsWith('>')) break;
-    rest = trimmed.slice(1);
-    if (rest.startsWith(' ') || rest.startsWith('\t')) {
-      rest = rest.slice(1);
+function matchOpeningFence(
+  content: string,
+): { char: '`' | '~'; length: number } | null {
+  const match = /^(`{3,}|~{3,})(.*)$/.exec(content);
+  if (!match) return null;
+  const marker = match[1]!;
+  const char = marker[0] as '`' | '~';
+  if (char === '`' && match[2]!.includes('`')) return null;
+  return { char, length: marker.length };
+}
+
+function isClosingFenceLine(
+  content: string,
+  fence: { char: '`' | '~'; length: number },
+): boolean {
+  const trimmed = stripLeadingUpToThreeSpaces(content);
+  if (!trimmed.startsWith(fence.char)) return false;
+  let run = 0;
+  while (run < trimmed.length && trimmed[run] === fence.char) run++;
+  if (run < fence.length) return false;
+  for (let i = run; i < trimmed.length; i++) {
+    if (trimmed[i] !== ' ' && trimmed[i] !== '\t') return false;
+  }
+  return true;
+}
+
+function hasFourColumnIndent(line: string): boolean {
+  let col = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === ' ') {
+      col++;
+    } else if (ch === '\t') {
+      col += 4 - (col % 4);
+    } else {
+      return col >= 4;
+    }
+    if (col >= 4) return true;
+  }
+  return false;
+}
+
+function scanInlineTicks(text: string, openTicks: number): number {
+  let ticks = openTicks;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '\\' && ticks === 0) {
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let end = i;
+      while (end < text.length && text[end] === '`') end++;
+      const run = end - i;
+      if (ticks === 0) {
+        ticks = run;
+      } else if (ticks === run) {
+        ticks = 0;
+      }
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return ticks;
+}
+
+function advanceSpaceChar(
+  line: string,
+  pos: number,
+  col: number,
+): { pos: number; col: number } {
+  if (line[pos] === '\t') {
+    return { pos: pos + 1, col: col + (4 - (col % 4)) };
+  }
+  return { pos: pos + 1, col: col + 1 };
+}
+
+function skipUpToThreeSpaces(
+  line: string,
+  pos: number,
+  col: number,
+): { pos: number; col: number } {
+  let p = pos;
+  let c = col;
+  while (p < line.length) {
+    const ch = line[p]!;
+    if (ch === ' ' && c - col < 3) {
+      p++;
+      c++;
+    } else if (ch === '\t') {
+      const next = c + 4 - (c % 4);
+      if (next - col > 3) break;
+      p++;
+      c = next;
+    } else {
+      break;
     }
   }
-  return rest;
+  return { pos: p, col: c };
+}
+
+function parseContainerLine(
+  line: string,
+  previous: ContainerFrame[],
+  paragraphOpen: boolean,
+): ParsedContainerLine {
+  let pos = 0;
+  let col = 0;
+  const matched: ContainerFrame[] = [];
+  let closed = false;
+
+  for (const frame of previous) {
+    if (frame.type === 'blockquote') {
+      const spaced = skipUpToThreeSpaces(line, pos, col);
+      if (line[spaced.pos] === '>') {
+        let p = spaced.pos + 1;
+        let c = spaced.col + 1;
+        if (line[p] === ' ' || line[p] === '\t') {
+          const moved = advanceSpaceChar(line, p, c);
+          p = moved.pos;
+          c = moved.col;
+        }
+        pos = p;
+        col = c;
+        matched.push(frame);
+        continue;
+      }
+      closed = true;
+      break;
+    }
+    if (/^[ \t]*$/.test(line.slice(pos))) {
+      matched.push(frame);
+      continue;
+    }
+    let leadEnd = pos;
+    let leadCol = col;
+    while (leadEnd < line.length) {
+      if (line[leadEnd] === ' ' || line[leadEnd] === '\t') {
+        const moved = advanceSpaceChar(line, leadEnd, leadCol);
+        leadEnd = moved.pos;
+        leadCol = moved.col;
+      } else {
+        break;
+      }
+    }
+    if (leadCol >= frame.contentCol) {
+      let p = pos;
+      let c = col;
+      while (p < line.length && c < frame.contentCol) {
+        const moved = advanceSpaceChar(line, p, c);
+        p = moved.pos;
+        c = moved.col;
+      }
+      pos = p;
+      col = c;
+      matched.push(frame);
+      continue;
+    }
+    closed = true;
+    break;
+  }
+  if (matched.length < previous.length) closed = true;
+
+  const frames = [...matched];
+  let opened = false;
+  while (!/^[ \t]*$/.test(line.slice(pos))) {
+    const spaced = skipUpToThreeSpaces(line, pos, col);
+    let p = spaced.pos;
+    let c = spaced.col;
+    if (line[p] === '>') {
+      p++;
+      c++;
+      if (line[p] === ' ' || line[p] === '\t') {
+        const moved = advanceSpaceChar(line, p, c);
+        p = moved.pos;
+        c = moved.col;
+      }
+      frames.push({ type: 'blockquote', contentCol: c });
+      pos = p;
+      col = c;
+      opened = true;
+      continue;
+    }
+    const remainder = line.slice(p);
+    if (isThematicBreak(remainder)) break;
+    if (paragraphOpen && isSetextUnderline(remainder)) break;
+    const bullet = /^[-+*](?=[ \t]|$)/.exec(remainder);
+    const ordered = /^\d{1,9}[.)](?=[ \t]|$)/.exec(remainder);
+    const markerLen = bullet ? 1 : ordered ? ordered[0].length : 0;
+    if (markerLen === 0) break;
+    for (let i = 0; i < markerLen; i++) {
+      p++;
+      c++;
+    }
+    const afterMarkerPos = p;
+    const afterMarkerCol = c;
+    let wsPos = p;
+    let wsCol = c;
+    while (wsPos < line.length) {
+      if (line[wsPos] === ' ' || line[wsPos] === '\t') {
+        const moved = advanceSpaceChar(line, wsPos, wsCol);
+        wsPos = moved.pos;
+        wsCol = moved.col;
+      } else {
+        break;
+      }
+    }
+    const wsCols = wsCol - afterMarkerCol;
+    if (wsPos >= line.length) {
+      p = wsPos;
+      c = wsCol;
+    } else if (wsCols >= 1 && wsCols <= 4) {
+      p = wsPos;
+      c = wsCol;
+    } else if (wsCols > 4) {
+      const moved = advanceSpaceChar(line, afterMarkerPos, afterMarkerCol);
+      p = moved.pos;
+      c = moved.col;
+    } else {
+      break;
+    }
+    frames.push({ type: 'list', contentCol: c });
+    pos = p;
+    col = c;
+    opened = true;
+  }
+
+  return { frames, rest: line.slice(pos), closed, opened };
 }
 
 function findLineBreakBefore(text: string, pos: number): number {
@@ -454,27 +699,20 @@ function findClosingTag(
 export class TaskNotificationLeakFilter {
   private fence: { char: '`' | '~'; length: number } | null = null;
   private inlineCodeTicks = 0;
-  private pendingTicks = 0;
   private inIndentedCodeBlock = false;
   // CommonMark lets an indented code block follow any non-paragraph block
   // (blank line, ATX/Setext heading, thematic break, closed fence, closed HTML
   // block types 1-5, or link reference definition), never an open paragraph.
   private previousLineAllowsIndentedCode = true;
-  private inParagraph: 'none' | 'plain' | 'blockquote' = 'none';
+  private inParagraph = false;
   private htmlBlockType: HtmlBlockType | null = null;
   private linkRefPending = false;
+  private linkRefTitlePending = false;
+  private containers: ContainerFrame[] = [];
   private currentLineBuffer = '';
-  private currentLineHtmlStartType: HtmlBlockType | null = null;
-  private currentLineHtmlTail = '';
-  private currentLineClosedHtmlBlock = false;
-  private escapeNext = false;
+  private currentLineOverflowTail = '';
   private atLineStart = true;
-  private currentLineBlank = true;
   private lineIndent = 0;
-  private fenceLineState: 'none' | 'run' | 'info' | 'trail' | 'invalid' =
-    'none';
-  private fenceRunChar: '`' | '~' | null = null;
-  private fenceRunLen = 0;
 
   private holding = true;
   private pending = '';
@@ -569,10 +807,18 @@ export class TaskNotificationLeakFilter {
             remaining = remaining.slice(nlIdx);
           }
 
-          if (this.canStartHoldAtLineBreak()) {
+          const nextLineState = this.computeCompletedLineState();
+          const closingTopLevelFence =
+            this.fence !== null && this.containers.length === 0;
+          if (
+            !this.suppressUntilEnvelopeClose &&
+            !closingTopLevelFence &&
+            nextLineState.fence === null &&
+            nextLineState.inlineCodeTicks === 0
+          ) {
             this.startHold(
-              this.computeCompletedLineState().allowsIndentedCode,
-              this.inIndentedCodeBlock,
+              nextLineState.allowsIndentedCode,
+              nextLineState.inIndentedCodeBlock,
             );
             continue;
           }
@@ -1016,212 +1262,323 @@ export class TaskNotificationLeakFilter {
     return (
       !this.suppressUntilEnvelopeClose &&
       this.fence === null &&
-      this.inlineCodeTicks === 0 &&
-      this.pendingTicks === 0
+      this.inlineCodeTicks === 0
     );
   }
 
-  private canStartHoldAtLineBreak(): boolean {
-    return (
-      !this.suppressUntilEnvelopeClose &&
-      this.fence === null &&
-      !this.willOpenFenceAtNewline() &&
-      !this.isInlineCodeOpenAtNewline()
+  private computeCompletedLineState(
+    rawLine = this.currentLineBuffer,
+    overflowTail = this.currentLineOverflowTail,
+  ): CompletedLineState {
+    const parsed = parseContainerLine(
+      rawLine,
+      this.containers,
+      this.inParagraph,
     );
-  }
+    let fence = this.fence;
+    let htmlBlockType = this.htmlBlockType;
+    let inIndentedCodeBlock = this.inIndentedCodeBlock;
+    let inParagraph = this.inParagraph;
+    let linkRefPending = this.linkRefPending;
+    let linkRefTitlePending = this.linkRefTitlePending;
+    let inlineCodeTicks = this.inlineCodeTicks;
+    let allowsIndentedCode = this.previousLineAllowsIndentedCode;
 
-  private willCloseFenceAtNewline(): boolean {
-    return (
-      this.fence !== null &&
-      (this.fenceLineState === 'run' || this.fenceLineState === 'trail') &&
-      this.fenceRunLen >= this.fence.length
-    );
-  }
-
-  private willOpenFenceAtNewline(): boolean {
-    return (
-      this.fence === null &&
-      (this.fenceLineState === 'run' || this.fenceLineState === 'info') &&
-      this.fenceRunLen >= 3
-    );
-  }
-
-  private isInlineCodeOpenAtNewline(): boolean {
-    if (this.pendingTicks === 0) {
-      return this.inlineCodeTicks !== 0;
+    if (parsed.closed) {
+      const exitAllows =
+        fence !== null ||
+        htmlBlockType !== null ||
+        inIndentedCodeBlock ||
+        (!inParagraph && !linkRefPending);
+      allowsIndentedCode = exitAllows;
+      inParagraph = !exitAllows;
+      fence = null;
+      htmlBlockType = null;
+      inIndentedCodeBlock = false;
+      linkRefPending = false;
+      linkRefTitlePending = false;
+      inlineCodeTicks = 0;
     }
-    if (this.inlineCodeTicks === 0) {
-      return true;
+    if (parsed.opened) {
+      fence = null;
+      htmlBlockType = null;
+      inIndentedCodeBlock = false;
+      inParagraph = false;
+      linkRefPending = false;
+      linkRefTitlePending = false;
+      inlineCodeTicks = 0;
+      allowsIndentedCode = true;
     }
-    return this.inlineCodeTicks !== this.pendingTicks;
-  }
 
-  private computeCompletedLineState(): CompletedLineState {
-    if (this.fence !== null) {
-      const closesFence = this.willCloseFenceAtNewline();
-      return {
-        allowsIndentedCode: closesFence,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
-      };
-    }
-    if (this.willOpenFenceAtNewline()) {
+    const inner = parsed.rest;
+    const innerBlank = /^[ \t]*$/.test(inner);
+    const content = stripLeadingUpToThreeSpaces(inner);
+    const indented = hasFourColumnIndent(inner);
+
+    if (fence !== null) {
+      if (isClosingFenceLine(inner, fence)) {
+        return {
+          allowsIndentedCode: true,
+          inParagraph: false,
+          htmlBlockType: null,
+          linkRefPending: false,
+          linkRefTitlePending: false,
+          fence: null,
+          inIndentedCodeBlock: false,
+          inlineCodeTicks: 0,
+          containers: parsed.frames,
+        };
+      }
       return {
         allowsIndentedCode: false,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
+        inParagraph: false,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: 0,
+        containers: parsed.frames,
       };
     }
-    if (this.inIndentedCodeBlock) {
+
+    if (inIndentedCodeBlock) {
+      if (innerBlank || indented) {
+        return {
+          allowsIndentedCode: true,
+          inParagraph: false,
+          htmlBlockType: null,
+          linkRefPending: false,
+          linkRefTitlePending: false,
+          fence: null,
+          inIndentedCodeBlock: true,
+          inlineCodeTicks: innerBlank ? 0 : inlineCodeTicks,
+          containers: parsed.frames,
+        };
+      }
+      inIndentedCodeBlock = false;
+      inParagraph = false;
+    }
+
+    if (innerBlank) {
       return {
         allowsIndentedCode: true,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
+        inParagraph: false,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: 0,
+        containers: parsed.frames,
       };
     }
-    if (this.currentLineBlank) {
-      return {
-        allowsIndentedCode: true,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
-      };
-    }
-    if (this.htmlBlockType !== null) {
+
+    if (htmlBlockType !== null) {
       const closed =
-        this.currentLineClosedHtmlBlock ||
-        matchesHtmlBlockEnd(this.htmlBlockType, this.currentLineBuffer);
+        matchesHtmlBlockEnd(htmlBlockType, content) ||
+        (overflowTail.length > 0 &&
+          matchesHtmlBlockEnd(htmlBlockType, overflowTail));
       return {
-        allowsIndentedCode: closed,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: closed ? null : this.htmlBlockType,
-        nextLinkRefPending: false,
+        allowsIndentedCode: closed || parsed.frames.length > 0,
+        inParagraph: false,
+        htmlBlockType: closed ? null : htmlBlockType,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
+        containers: parsed.frames,
       };
     }
 
-    let effectiveInParagraph = this.inParagraph;
-    if (this.linkRefPending) {
-      if (isLinkRefDestContinuation(this.currentLineBuffer)) {
+    if (indented) {
+      if (allowsIndentedCode) {
         return {
           allowsIndentedCode: true,
-          nextInParagraph: 'none',
-          nextHtmlBlockType: null,
-          nextLinkRefPending: false,
-        };
-      }
-      effectiveInParagraph = 'plain';
-    }
-
-    if (this.lineIndent >= 4) {
-      return {
-        allowsIndentedCode: false,
-        nextInParagraph:
-          effectiveInParagraph === 'blockquote' ? 'blockquote' : 'plain',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
-      };
-    }
-
-    const content = stripLeadingUpToThreeSpaces(this.currentLineBuffer);
-    const bqInner = stripBlockquotePrefix(content);
-    if (bqInner !== null) {
-      const bqTrimmed = stripLeadingUpToThreeSpaces(bqInner);
-      if (
-        /^[ \t]*$/.test(bqTrimmed) ||
-        isAtxHeading(bqTrimmed) ||
-        isThematicBreak(bqTrimmed) ||
-        (effectiveInParagraph === 'blockquote' && isSetextUnderline(bqTrimmed))
-      ) {
-        return {
-          allowsIndentedCode: true,
-          nextInParagraph: 'none',
-          nextHtmlBlockType: null,
-          nextLinkRefPending: false,
-        };
-      }
-      const bqHtml = detectHtmlBlockStart(bqTrimmed);
-      if (bqHtml !== null && matchesHtmlBlockEnd(bqHtml, bqTrimmed)) {
-        return {
-          allowsIndentedCode: true,
-          nextInParagraph: 'none',
-          nextHtmlBlockType: null,
-          nextLinkRefPending: false,
+          inParagraph: false,
+          htmlBlockType: null,
+          linkRefPending: false,
+          linkRefTitlePending: false,
+          fence: null,
+          inIndentedCodeBlock: true,
+          inlineCodeTicks: 0,
+          containers: parsed.frames,
         };
       }
       return {
         allowsIndentedCode: false,
-        nextInParagraph: 'blockquote',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
+        inParagraph: true,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
+        containers: parsed.frames,
+      };
+    }
+
+    if (linkRefTitlePending && parseLinkTitle(content, 0)) {
+      return {
+        allowsIndentedCode: true,
+        inParagraph: false,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: 0,
+        containers: parsed.frames,
+      };
+    }
+    linkRefTitlePending = false;
+
+    if (linkRefPending) {
+      const refKind = isLinkRefDestContinuation(inner);
+      if (refKind !== 'none') {
+        return {
+          allowsIndentedCode: true,
+          inParagraph: false,
+          htmlBlockType: null,
+          linkRefPending: false,
+          linkRefTitlePending: refKind === 'dest-only',
+          fence: null,
+          inIndentedCodeBlock: false,
+          inlineCodeTicks: 0,
+          containers: parsed.frames,
+        };
+      }
+      linkRefPending = false;
+      inParagraph = true;
+      allowsIndentedCode = false;
+    }
+
+    const openingFence = matchOpeningFence(content);
+    if (openingFence !== null) {
+      return {
+        allowsIndentedCode: false,
+        inParagraph: false,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: openingFence,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: 0,
+        containers: parsed.frames,
       };
     }
 
     if (isAtxHeading(content)) {
       return {
         allowsIndentedCode: true,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
+        inParagraph: false,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
+        containers: parsed.frames,
       };
     }
-    if (effectiveInParagraph === 'plain' && isSetextUnderline(content)) {
+    if (inParagraph && isSetextUnderline(content)) {
       return {
         allowsIndentedCode: true,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
+        inParagraph: false,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
+        containers: parsed.frames,
       };
     }
     if (isThematicBreak(content)) {
       return {
         allowsIndentedCode: true,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: null,
-        nextLinkRefPending: false,
+        inParagraph: false,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
+        containers: parsed.frames,
       };
     }
-    const htmlStart =
-      this.currentLineHtmlStartType ?? detectHtmlBlockStart(content);
+    const htmlStart = detectHtmlBlockStart(content);
     if (htmlStart !== null) {
       const closed =
-        this.currentLineClosedHtmlBlock ||
-        matchesHtmlBlockEnd(htmlStart, content);
+        matchesHtmlBlockEnd(htmlStart, content) ||
+        (overflowTail.length > 0 &&
+          matchesHtmlBlockEnd(htmlStart, overflowTail));
       return {
-        allowsIndentedCode: closed,
-        nextInParagraph: 'none',
-        nextHtmlBlockType: closed ? null : htmlStart,
-        nextLinkRefPending: false,
+        allowsIndentedCode: closed || parsed.frames.length > 0,
+        inParagraph: false,
+        htmlBlockType: closed ? null : htmlStart,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
+        containers: parsed.frames,
       };
     }
-    if (effectiveInParagraph === 'none' && content.startsWith('[')) {
+    if (/^<\/[a-zA-Z][a-zA-Z0-9-]*[ \t]*>[ \t]*$/.test(content)) {
+      return {
+        allowsIndentedCode: true,
+        inParagraph: false,
+        htmlBlockType: null,
+        linkRefPending: false,
+        linkRefTitlePending: false,
+        fence: null,
+        inIndentedCodeBlock: false,
+        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
+        containers: parsed.frames,
+      };
+    }
+    if (!inParagraph && content.startsWith('[')) {
       const refKind = classifyLinkRefLine(content);
-      if (refKind === 'complete') {
+      if (refKind === 'complete-title' || refKind === 'complete-dest') {
         return {
           allowsIndentedCode: true,
-          nextInParagraph: 'none',
-          nextHtmlBlockType: null,
-          nextLinkRefPending: false,
+          inParagraph: false,
+          htmlBlockType: null,
+          linkRefPending: false,
+          linkRefTitlePending: refKind === 'complete-dest',
+          fence: null,
+          inIndentedCodeBlock: false,
+          inlineCodeTicks: 0,
+          containers: parsed.frames,
         };
       }
       if (refKind === 'need-dest') {
         return {
           allowsIndentedCode: false,
-          nextInParagraph: 'none',
-          nextHtmlBlockType: null,
-          nextLinkRefPending: true,
+          inParagraph: false,
+          htmlBlockType: null,
+          linkRefPending: true,
+          linkRefTitlePending: false,
+          fence: null,
+          inIndentedCodeBlock: false,
+          inlineCodeTicks: 0,
+          containers: parsed.frames,
         };
       }
     }
 
     return {
       allowsIndentedCode: false,
-      nextInParagraph:
-        effectiveInParagraph === 'blockquote' ? 'blockquote' : 'plain',
-      nextHtmlBlockType: null,
-      nextLinkRefPending: false,
+      inParagraph: true,
+      htmlBlockType: null,
+      linkRefPending: false,
+      linkRefTitlePending: false,
+      fence: null,
+      inIndentedCodeBlock: false,
+      inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
+      containers: parsed.frames,
     };
   }
 
@@ -1243,115 +1600,41 @@ export class TaskNotificationLeakFilter {
     return text;
   }
 
-  private flushPendingTicks(): void {
-    if (this.pendingTicks === 0) return;
-    if (this.inlineCodeTicks === 0) {
-      this.inlineCodeTicks = this.pendingTicks;
-    } else if (this.inlineCodeTicks === this.pendingTicks) {
-      this.inlineCodeTicks = 0;
-    }
-    this.pendingTicks = 0;
-  }
-
   private observeEmitted(text: string): void {
     for (let i = 0; i < text.length; i++) {
       const ch = text[i]!;
       if (ch === '\r') continue;
 
       if (ch === '\n') {
-        const lineState = this.computeCompletedLineState();
-        const closesFence = this.willCloseFenceAtNewline();
-        if (this.fence !== null) {
-          if (closesFence) {
-            this.fence = null;
-          }
-        } else if (this.willOpenFenceAtNewline()) {
-          this.fence = {
-            char: this.fenceRunChar!,
-            length: this.fenceRunLen,
-          };
-          this.inlineCodeTicks = 0;
-          this.pendingTicks = 0;
-          this.inIndentedCodeBlock = false;
-        } else {
-          if (
-            this.fenceRunChar === '`' &&
-            this.fenceRunLen > 0 &&
-            this.fenceLineState === 'run'
-          ) {
-            this.pendingTicks += this.fenceRunLen;
-          }
-          this.flushPendingTicks();
-          if (this.currentLineBlank) {
-            this.inlineCodeTicks = 0;
-          }
-        }
-
-        this.previousLineAllowsIndentedCode = lineState.allowsIndentedCode;
-        this.inParagraph = lineState.nextInParagraph;
-        this.htmlBlockType = lineState.nextHtmlBlockType;
-        this.linkRefPending = lineState.nextLinkRefPending;
+        const next = this.computeCompletedLineState(
+          this.currentLineBuffer,
+          this.currentLineOverflowTail,
+        );
+        this.previousLineAllowsIndentedCode = next.allowsIndentedCode;
+        this.inParagraph = next.inParagraph;
+        this.htmlBlockType = next.htmlBlockType;
+        this.linkRefPending = next.linkRefPending;
+        this.linkRefTitlePending = next.linkRefTitlePending;
+        this.fence = next.fence;
+        this.inIndentedCodeBlock = next.inIndentedCodeBlock;
+        this.inlineCodeTicks = next.inlineCodeTicks;
+        this.containers = next.containers;
         this.currentLineBuffer = '';
-        this.currentLineHtmlStartType = null;
-        this.currentLineHtmlTail = '';
-        this.currentLineClosedHtmlBlock = false;
+        this.currentLineOverflowTail = '';
         this.atLineStart = true;
-        this.currentLineBlank = true;
         this.lineIndent = 0;
-        this.escapeNext = false;
-        this.fenceLineState = 'none';
-        this.fenceRunChar = null;
-        this.fenceRunLen = 0;
         continue;
       }
 
-      if (this.fence === null && !this.inIndentedCodeBlock) {
-        if (this.currentLineBuffer.length < MAX_LINE_CLASSIFY_CHARS) {
-          this.currentLineBuffer += ch;
-          if (this.currentLineBuffer.length === MAX_LINE_CLASSIFY_CHARS) {
-            this.currentLineHtmlTail = this.currentLineBuffer.slice(-32);
-            if (this.htmlBlockType === null && this.lineIndent < 4) {
-              const startType = detectHtmlBlockStart(
-                stripLeadingUpToThreeSpaces(this.currentLineBuffer),
-              );
-              this.currentLineHtmlStartType = startType;
-              if (
-                startType !== null &&
-                matchesHtmlBlockEnd(startType, this.currentLineBuffer)
-              ) {
-                this.currentLineClosedHtmlBlock = true;
-              }
-            }
-          }
-        } else {
-          const activeHtmlType =
-            this.htmlBlockType ?? this.currentLineHtmlStartType;
-          if (activeHtmlType !== null && !this.currentLineClosedHtmlBlock) {
-            this.currentLineHtmlTail = (this.currentLineHtmlTail + ch).slice(
-              -32,
-            );
-            if (matchesHtmlBlockEnd(activeHtmlType, this.currentLineHtmlTail)) {
-              this.currentLineClosedHtmlBlock = true;
-            }
-          }
+      if (this.currentLineBuffer.length < MAX_LINE_CLASSIFY_CHARS) {
+        this.currentLineBuffer += ch;
+        if (this.currentLineBuffer.length === MAX_LINE_CLASSIFY_CHARS) {
+          this.currentLineOverflowTail = this.currentLineBuffer.slice(-32);
         }
-      }
-
-      if (this.escapeNext) {
-        this.escapeNext = false;
-        continue;
-      }
-      // Outside code a backslash escapes the next character, so `\` is a
-      // literal backtick rather than an inline-code delimiter. Inside an open
-      // inline code span or a pending tick run, backslashes are literal.
-      if (
-        ch === '\\' &&
-        this.fence === null &&
-        !this.inIndentedCodeBlock &&
-        this.inlineCodeTicks === 0 &&
-        this.pendingTicks === 0
-      ) {
-        this.escapeNext = true;
+      } else {
+        this.currentLineOverflowTail = (
+          this.currentLineOverflowTail + ch
+        ).slice(-32);
       }
 
       if (this.atLineStart) {
@@ -1362,93 +1645,7 @@ export class TaskNotificationLeakFilter {
           );
           continue;
         }
-
         this.atLineStart = false;
-        this.currentLineBlank = false;
-
-        if (this.fence === null) {
-          if (
-            this.lineIndent >= 4 &&
-            (this.previousLineAllowsIndentedCode || this.inIndentedCodeBlock)
-          ) {
-            this.inIndentedCodeBlock = true;
-            this.fenceLineState = 'invalid';
-            continue;
-          }
-          this.inIndentedCodeBlock = false;
-          if (this.inlineCodeTicks === 0 && (ch === '`' || ch === '~')) {
-            this.fenceLineState = 'run';
-            this.fenceRunChar = ch;
-            this.fenceRunLen = 1;
-            continue;
-          }
-          this.fenceLineState = 'invalid';
-          if (ch === '`') {
-            this.pendingTicks++;
-          } else {
-            this.flushPendingTicks();
-          }
-          continue;
-        }
-
-        if (this.lineIndent < 4 && ch === this.fence.char) {
-          this.fenceLineState = 'run';
-          this.fenceRunChar = ch;
-          this.fenceRunLen = 1;
-        } else {
-          this.fenceLineState = 'invalid';
-        }
-        continue;
-      }
-
-      if (this.fence !== null) {
-        if (this.fenceLineState === 'run') {
-          if (ch === this.fence.char) {
-            this.fenceRunLen++;
-          } else if (ch === ' ' || ch === '\t') {
-            this.fenceLineState = 'trail';
-          } else {
-            this.fenceLineState = 'invalid';
-          }
-        } else if (this.fenceLineState === 'trail') {
-          if (ch !== ' ' && ch !== '\t') {
-            this.fenceLineState = 'invalid';
-          }
-        }
-        continue;
-      }
-
-      if (this.inIndentedCodeBlock) {
-        continue;
-      }
-
-      if (this.fenceLineState === 'run') {
-        if (ch === this.fenceRunChar) {
-          this.fenceRunLen++;
-          continue;
-        }
-        if (this.fenceRunLen >= 3) {
-          this.fenceLineState = 'info';
-          continue;
-        }
-        this.fenceLineState = 'invalid';
-        if (this.fenceRunChar === '`') {
-          this.pendingTicks = this.fenceRunLen;
-          this.flushPendingTicks();
-        }
-      } else if (this.fenceLineState === 'info') {
-        if (this.fenceRunChar === '`' && ch === '`') {
-          this.fenceLineState = 'invalid';
-          this.inlineCodeTicks = this.fenceRunLen;
-          this.pendingTicks = 1;
-        }
-        continue;
-      }
-
-      if (ch === '`') {
-        this.pendingTicks++;
-      } else {
-        this.flushPendingTicks();
       }
     }
   }
