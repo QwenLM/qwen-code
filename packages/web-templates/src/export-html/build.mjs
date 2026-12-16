@@ -446,7 +446,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
 // validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_587;
+// Merging main 304ac586d181 (#20623 workspace PR entries, refresh/error
+// recovery and mobile layout, #20886 serve user guide split, #20809
+// external-records persistence, #20907 web fetch system prompt, #20896 daemon
+// response/SSE unsubscribe) on top of both rows above measures 2,159,119
+// injected JS bytes on Node 22.23.4 x64 (component CSS 1,992,742, separate;
+// transcript lib rebuilt on this merged tree): +1,532 JS over the 2,157,587
+// row above, with this PR's discussion feature and CommonMark parser fixes
+// included; main alone was not re-measured. Both sides' ledger rows are kept.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_119;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
