@@ -72,9 +72,21 @@ function sameFingerprint(
   );
 }
 
+interface VerifiedMaterialized {
+  readonly integrity: string;
+  readonly statDigest: string;
+}
+
+const MAX_VERIFIED_MATERIALIZED = 512;
+const RACY_STAT_WINDOW_NS = 100_000_000n;
+
 export class ManagedExtensionCache {
   private readonly verifiedArchives = new Map<string, ArchiveFingerprint>();
   private readonly verifiedTemplates = new Map<string, VerifiedTemplate>();
+  private readonly verifiedMaterialized = new Map<
+    string,
+    VerifiedMaterialized
+  >();
   private readonly templateInFlight = new Map<
     string,
     Promise<VerifiedTemplate>
@@ -394,6 +406,7 @@ export class ManagedExtensionCache {
       await this.verifyMaterialized(digest, directory);
       return;
     } catch {
+      this.verifiedMaterialized.delete(directory);
       // Only explicit preparation repairs assets; ordinary tool reads only verify.
     }
     const fresh = await this.materialize(digest);
@@ -410,6 +423,7 @@ export class ManagedExtensionCache {
       await moveIfPresent(`${directory}.integrity`, `${quarantine}.integrity`);
       await fs.rename(fresh, directory);
       await fs.rename(`${fresh}.integrity`, `${directory}.integrity`);
+      this.verifiedMaterialized.delete(directory);
       await this.verifyMaterialized(digest, directory);
       await fs.rm(quarantine, { recursive: true, force: true });
       await fs.rm(`${quarantine}.integrity`, { force: true });
@@ -429,8 +443,74 @@ export class ManagedExtensionCache {
     if (!(await fs.lstat(directory)).isDirectory())
       throw new Error('Extension cache root is unsafe.');
     const expected = await fs.readFile(`${directory}.integrity`, 'utf8');
-    if ((await this.treeDigest(directory)) !== expected)
+    const { statDigest, maxTimestampNs } = await this.treeStatDigest(directory);
+    const cached = this.verifiedMaterialized.get(directory);
+    if (
+      cached &&
+      cached.integrity === expected &&
+      cached.statDigest === statDigest
+    ) {
+      return;
+    }
+    if ((await this.treeDigest(directory)) !== expected) {
+      this.verifiedMaterialized.delete(directory);
       throw new Error('Extension package assets drifted.');
+    }
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    if (nowNs - maxTimestampNs >= RACY_STAT_WINDOW_NS) {
+      if (
+        this.verifiedMaterialized.size >= MAX_VERIFIED_MATERIALIZED &&
+        !this.verifiedMaterialized.has(directory)
+      ) {
+        const oldest = this.verifiedMaterialized.keys().next().value;
+        if (oldest !== undefined) this.verifiedMaterialized.delete(oldest);
+      }
+      this.verifiedMaterialized.set(directory, {
+        integrity: expected,
+        statDigest,
+      });
+    }
+  }
+
+  private async treeStatDigest(
+    directory: string,
+  ): Promise<{ statDigest: string; maxTimestampNs: bigint }> {
+    const hash = createHash('sha256');
+    let maxTimestampNs = 0n;
+    const visit = async (relative: string): Promise<void> => {
+      const entries = await fs.readdir(path.join(directory, relative), {
+        withFileTypes: true,
+      });
+      for (const entry of entries.sort((a, b) =>
+        a.name.localeCompare(b.name, 'en'),
+      )) {
+        const child = path.posix.join(relative, entry.name);
+        if (!entry.isDirectory() && !entry.isFile())
+          throw new Error('Extension assets contain an unsafe entry.');
+        const fullPath = path.join(directory, child);
+        const stat = await fs.lstat(fullPath, { bigint: true });
+        if (
+          entry.isDirectory() !== stat.isDirectory() ||
+          entry.isFile() !== stat.isFile()
+        )
+          throw new Error('Extension assets contain an unsafe entry.');
+        if (stat.mtimeNs > maxTimestampNs) maxTimestampNs = stat.mtimeNs;
+        if (stat.ctimeNs > maxTimestampNs) maxTimestampNs = stat.ctimeNs;
+        hash.update(
+          JSON.stringify([
+            child,
+            entry.isDirectory() ? 'directory' : 'file',
+            stat.ino.toString(),
+            stat.size.toString(),
+            stat.mtimeNs.toString(),
+            stat.ctimeNs.toString(),
+          ]),
+        );
+        if (entry.isDirectory()) await visit(child);
+      }
+    };
+    await visit('');
+    return { statDigest: hash.digest('hex'), maxTimestampNs };
   }
 
   private async treeDigest(directory: string): Promise<string> {

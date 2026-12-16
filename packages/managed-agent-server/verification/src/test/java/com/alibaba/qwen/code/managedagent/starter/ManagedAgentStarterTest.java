@@ -8,6 +8,7 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.web.bind.annotation.RestController;
@@ -57,6 +58,35 @@ class ManagedAgentStarterTest {
                 .withPropertyValues(
                         "qwen.managed-agent.enabled=true",
                         "qwen.managed-agent.datasource.url=" + url())
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(ManagedAgentService.class)).isNotNull();
+                });
+    }
+
+    @Test
+    void servletHostWithRuntimeBrokerBootsWithoutTerminalBean() {
+        new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        ManagedAgentAutoConfiguration.class,
+                        JacksonAutoConfiguration.class,
+                        TaskSchedulingAutoConfiguration.class))
+                .withPropertyValues(
+                        "qwen.managed-agent.enabled=true",
+                        "qwen.managed-agent.datasource.url=" + url(),
+                        "qwen.managed-agent.runtime-broker.enabled=true",
+                        "qwen.managed-agent.runtime-broker.provisioner=static",
+                        "qwen.managed-agent.runtime-broker.isolation-class=workspace",
+                        "qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
+                        "qwen.managed-agent.runtime-broker.workspace-id=ws-1",
+                        "qwen.managed-agent.runtime-broker.workspace-generation=1",
+                        "qwen.managed-agent.runtime-broker.workspace-cwd=/tmp",
+                        "qwen.managed-agent.runtime-broker.static-endpoint=http://127.0.0.1:9",
+                        "qwen.managed-agent.runtime-broker.static-token=tok",
+                        "qwen.managed-agent.runtime-broker.token=broker-tok",
+                        "qwen.managed-agent.harness.capability-digest=cap-1",
+                        "qwen.managed-agent.runtime-broker.credential-key-id=k1",
+                        "qwen.managed-agent.runtime-broker.credential-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(ManagedAgentService.class)).isNotNull();

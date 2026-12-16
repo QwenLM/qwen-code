@@ -607,8 +607,8 @@ class ManagedDeliverableApiIntegrationTest {
                 .andExpect(jsonPath("$.deliverable.sha256").value(sha256))
                 .andExpect(jsonPath("$.deliverable.can_read_content")
                         .value(true));
-        assertThat(objectStore.pathPutCount).isEqualTo(1);
-        assertThat(objectStore.byteArrayPutCount).isZero();
+        assertThat(objectStore.byteArrayPutCount).isEqualTo(1);
+        assertThat(objectStore.pathPutCount).isZero();
         final String uploadedHtmlId = htmlId;
         assertThat(objectStore.storedKeys()).singleElement()
                 .satisfies(key -> assertThat(key)
@@ -741,7 +741,8 @@ class ManagedDeliverableApiIntegrationTest {
                 .andExpect(jsonPath("$.deliverable.turn_attributions[1].turn_id").value("turn-2"))
                 .andExpect(jsonPath("$.deliverable.turn_attributions[1].action").value("updated"))
                 .andExpect(jsonPath("$.deliverable.turn_attributions[1].revision").value(2));
-        assertThat(objectStore.pathPutCount).isEqualTo(2);
+        assertThat(objectStore.byteArrayPutCount).isEqualTo(2);
+        assertThat(objectStore.pathPutCount).isZero();
         assertThat(objectStore.storedKeys()).singleElement()
                 .satisfies(key -> assertThat(key)
                         .startsWith("managed-deliverables/")
@@ -1565,6 +1566,9 @@ class ManagedDeliverableApiIntegrationTest {
             byteArrayPutCount++;
             if (data.putIfAbsent(key, bytes.clone()) != null) {
                 throw new IllegalStateException("Key already exists: " + key);
+            }
+            if (onPathPut != null) {
+                onPathPut.run();
             }
         }
 

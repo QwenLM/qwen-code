@@ -47,6 +47,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -529,6 +530,41 @@ public final class JdbcRuntimeBindingRepository
     @Override
     public List<RuntimeBindingRecord> findByStorage(String tenantId, String storageId, String afterBindingId, int limit) {
         return JdbcRepositorySupport.read(dataSource, connection -> findByStorage(connection, tenantId, storageId, afterBindingId, limit));
+    }
+
+    @Override
+    public Optional<RuntimeBindingRecord> findActiveByLeaseId(String tenantId, String storageId, String leaseId) {
+        if (tenantId == null || storageId == null || leaseId == null) {
+            return Optional.empty();
+        }
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("SELECT " + BINDING_COLUMNS
+                    + " FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ?"
+                    + " AND (runtime_lease_id = ? OR runtime_lease_id IS NULL)"
+                    + " AND binding_state NOT IN ('FAILED','RELEASED')"
+                    + " AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048))"
+                    + " AND CAST(storage_id AS BINARY(2048)) = CAST(? AS BINARY(2048))")) {
+                JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
+                JdbcRepositorySupport.setIdentity(statement, 2, storageId);
+                JdbcRepositorySupport.setIdentity(statement, 3, leaseId);
+                JdbcRepositorySupport.setIdentity(statement, 4, tenantId);
+                JdbcRepositorySupport.setIdentity(statement, 5, storageId);
+                RuntimeBindingRecord match = null;
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        RuntimeBindingRecord r = mapBinding(rows);
+                        if ((r.getLease() != null && leaseId.equals(r.getLease().getLeaseId()))
+                                || (r.getProvisionSeed() != null && leaseId.equals(r.getProvisionSeed().getLeaseId()))) {
+                            if (match != null) {
+                                return Optional.empty();
+                            }
+                            match = r;
+                        }
+                    }
+                }
+                return Optional.ofNullable(match);
+            }
+        });
     }
 
     /** Read the registered storage's original generations on the caller's placement transaction. */

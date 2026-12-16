@@ -393,6 +393,11 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                 + lease.getRuntimeInstanceId() + ":" + lease.getLeaseId() + ":" + lease.getEpoch();
     }
 
+    /** Records extension digests already verified present on a prewarmed worker binding. */
+    public void recordPrewarmedDigests(RuntimeBindingRecord binding, Collection<String> digests) {
+        recordConfirmedDigests(extensionCacheKey(binding), digests);
+    }
+
     private void recordConfirmedDigests(String bindingKey, Collection<String> digests) {
         if (bindingKey == null || digests == null || digests.isEmpty()) {
             return;
