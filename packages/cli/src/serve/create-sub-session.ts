@@ -36,16 +36,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  sep,
-} from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { basename } from 'node:path';
 import type { DaemonSubSessionSendResult } from '@qwen-code/sdk/daemon';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -67,10 +59,8 @@ import {
   createWorktreeSession,
   readWorktreeSessionStrict,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import {
-  extractWorktreeFromPath,
-  InvalidWorktreeRootError,
-} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import { classifyRecordedSubSessionCwd } from './sub-session-worktree-cwd.js';
 import {
   createWorktreeSessionMarkerExclusive,
   GitWorktreeService,
@@ -2157,77 +2147,12 @@ export function createSubSessionLauncher(
         'active',
       );
       if (recordedCwd !== undefined) {
-        let recordedInWorktree = false;
-        let invalidWorktreeRoot = false;
-        const resolvedBound = resolve(boundWorkspace);
-        const resolvedRecorded = resolve(recordedCwd);
-        if (resolvedRecorded !== resolvedBound) {
-          try {
-            let worktreePath: string | undefined;
-            try {
-              worktreePath =
-                extractWorktreeFromPath(
-                  recordedCwd,
-                  worktreeRoot,
-                  boundWorkspace,
-                )?.worktreePath ??
-                extractWorktreeFromPath(recordedCwd, worktreeRoot)
-                  ?.worktreePath;
-            } catch (error) {
-              if (!(error instanceof InvalidWorktreeRootError)) throw error;
-              invalidWorktreeRoot = true;
-            }
-            let recordedInSubmodule = false;
-            if (!worktreePath) {
-              let cursor = resolvedRecorded;
-              while (true) {
-                try {
-                  const gitEntry = join(cursor, '.git');
-                  if (lstatSync(gitEntry).isFile()) {
-                    const gitdir = /^gitdir:\s*(.+)\s*$/m
-                      .exec(readFileSync(gitEntry, 'utf8'))?.[1]
-                      ?.trim();
-                    if (
-                      gitdir &&
-                      /(?:^|[\\/])worktrees[\\/][^\\/]+$/.test(gitdir)
-                    ) {
-                      worktreePath = cursor;
-                      break;
-                    }
-                    if (
-                      gitdir &&
-                      /(?:^|[\\/])modules[\\/][^\\/]+$/.test(gitdir)
-                    ) {
-                      recordedInSubmodule = true;
-                      break;
-                    }
-                  }
-                } catch (error) {
-                  const code = (error as NodeJS.ErrnoException).code;
-                  if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-                }
-                const parent = dirname(cursor);
-                if (parent === cursor) break;
-                cursor = parent;
-              }
-            }
-            if (worktreePath) {
-              const resolvedWorktree = resolve(worktreePath);
-              const rel = relative(resolvedWorktree, resolvedBound);
-              const boundInsideWorktree =
-                rel === '' ||
-                (rel !== '..' &&
-                  !rel.startsWith(`..${sep}`) &&
-                  !isAbsolute(rel));
-              recordedInWorktree =
-                resolvedWorktree !== resolvedBound && !boundInsideWorktree;
-            } else if (invalidWorktreeRoot && !recordedInSubmodule) {
-              recordedInWorktree = true;
-            }
-          } catch {
-            recordedInWorktree = true;
-          }
-        }
+        const { recordedInWorktree, invalidWorktreeRoot } =
+          classifyRecordedSubSessionCwd(
+            recordedCwd,
+            boundWorkspace,
+            worktreeRoot,
+          );
         if (recordedInWorktree) {
           if (invalidWorktreeRoot) {
             throw new InvalidWorktreeRootError(
