@@ -32,6 +32,26 @@ export interface ComposerWorkspaceSelectorInput {
   onOpenExistingWorkspace: () => void;
 }
 
+export function resolveComposerWorkspaceTarget(
+  selectedWorkspaceCwd: string | undefined,
+  workspaceCwd: string | undefined,
+  workspaces: readonly {
+    cwd: string;
+    primary?: boolean;
+    trusted?: boolean;
+  }[],
+): { targetCwd: string | undefined; sameTarget: boolean } {
+  const primaryCwd = workspaces.find(
+    (entry) => entry.primary && entry.trusted !== false,
+  )?.cwd;
+  const targetCwd = workspaceCwd ?? primaryCwd;
+  const currentCwd =
+    selectedWorkspaceCwd === undefined || selectedWorkspaceCwd === primaryCwd
+      ? primaryCwd
+      : selectedWorkspaceCwd;
+  return { targetCwd, sameTarget: targetCwd === currentCwd };
+}
+
 /**
  * The composer picker and the narrow mobile header render the same workspace
  * selector, so both consume this one prop bundle.

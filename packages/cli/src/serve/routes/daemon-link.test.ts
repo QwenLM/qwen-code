@@ -435,6 +435,7 @@ describe('POST /daemon-link/sub-sessions', () => {
     ['too_many', 429],
     ['parent_not_persisted', 503],
     ['approval_mode_incompatible', 400],
+    ['model_policy_rejected', 400],
   ] as const)(
     'answers a launcher refusal %s with %i before the stream opens',
     async (code, status) => {

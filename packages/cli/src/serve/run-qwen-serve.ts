@@ -6221,6 +6221,9 @@ async function runQwenServeImpl(
     // wired on the daemon-created bridge — an injected `deps.bridge` (embed/test)
     // brings its own options.
     const subSessionLauncher = createSubSessionLauncher({
+      modelPolicyEnv: readSshWorkspace(boundWorkspace)
+        ? undefined
+        : runtimeEffectiveEnv,
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
       boundWorkspace,
@@ -6902,6 +6905,9 @@ async function runQwenServeImpl(
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
       const secondarySubSessionLauncher = createSubSessionLauncher({
+        modelPolicyEnv: readSshWorkspace(workspaceInput.cwd)
+          ? undefined
+          : secondaryEnv.effectiveEnv,
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         boundWorkspace: workspaceInput.cwd,
@@ -7641,6 +7647,10 @@ async function runQwenServeImpl(
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
       const wsSubSessionLauncher = createSubSessionLauncher({
+        modelPolicyEnv:
+          provenance === 'live-conversation' || readSshWorkspace(cwd)
+            ? undefined
+            : wsEnv.effectiveEnv,
         getBridge: () => wsBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         getWorktreeRoot: () =>
