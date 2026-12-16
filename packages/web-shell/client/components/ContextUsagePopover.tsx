@@ -101,7 +101,7 @@ export function ContextUsagePopover({
       !controls?.canCompress &&
       !onOpenDetails &&
       !onShowSnapshot &&
-      !instructionsOpen
+      !(instructionsOpen && controls?.supportsCustomInstructions)
     )
       return false;
     cancelOpen();

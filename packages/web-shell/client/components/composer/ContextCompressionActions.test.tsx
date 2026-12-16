@@ -365,6 +365,26 @@ describe('ContextCompressionActions', () => {
     expect(h.textarea!.value).toBe('keep the API notes');
   });
 
+  it('keeps focus inside the form on submit-button click and returns it to the toggle on success', async () => {
+    const deferred = Promise.withResolvers<CompressOutcome>();
+    const compress = vi.fn().mockReturnValue(deferred.promise);
+    const h = await mount({ supportsCustomInstructions: true, compress });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    const submit = h.button('Compress with instructions') as HTMLButtonElement;
+    await act(async () => submit.focus());
+    expect(document.activeElement).toBe(submit);
+    await act(async () => submit.click());
+    expect(submit.disabled).toBe(true);
+    expect(document.activeElement).toBe(h.textarea);
+    await act(async () => {
+      deferred.resolve('completed');
+      await deferred.promise;
+    });
+    expect(h.textarea).toBeNull();
+    expect(document.activeElement).toBe(h.toggle);
+  });
+
   it.each([
     'failed',
     'cancelled',

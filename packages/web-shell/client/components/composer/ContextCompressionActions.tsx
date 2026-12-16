@@ -56,6 +56,7 @@ export function ContextCompressionActions({
   const mounted = useRef(true);
   const formRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const activeElement = () => {
     const doc = formRef.current?.ownerDocument ?? document;
@@ -97,6 +98,7 @@ export function ContextCompressionActions({
       return;
     }
     const submitted = trimmedInstructions;
+    if (activeElement() === submitRef.current) inputRef.current?.focus();
     setSubmitting(true);
     try {
       let outcome: CompressOutcome | void;
@@ -283,6 +285,7 @@ export function ContextCompressionActions({
               )}
               <div className={styles.instructionsSubmitRow}>
                 <Button
+                  ref={submitRef}
                   type="button"
                   variant="outline"
                   size="sm"

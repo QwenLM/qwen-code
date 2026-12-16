@@ -423,6 +423,20 @@ describe('ContextUsagePopover', () => {
     expect(document.activeElement?.textContent).toBe('Hide focus instructions');
   });
 
+  it('does not enter actions from a retained form after custom instructions become unsupported', async () => {
+    const h = await mount({ withDetails: false, withSnapshot: false });
+    await h.update({ supportsCustomInstructions: true });
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    await act(async () => instructionsToggle(h.card!).click());
+    key(h.card!, 'Escape');
+    await advance(1);
+    expect(h.card).toBeNull();
+    await h.update({ canCompress: false, supportsCustomInstructions: false });
+    expect(key(h.trigger, 'ArrowDown').defaultPrevented).toBe(false);
+    expect(h.card).toBeNull();
+  });
+
   it('enters snapshot-only popovers with the keyboard when compression is unavailable', async () => {
     const h = await mount({ withDetails: false });
     await h.update({ canCompress: false });
