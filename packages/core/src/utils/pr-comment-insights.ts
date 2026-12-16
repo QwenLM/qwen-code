@@ -99,7 +99,7 @@ const BR_TAG_RE = /<br\s*\/?>/gi;
 // not splice into one line; inline tags are removed without a boundary. The
 // tag scan strips every other tag, so nothing leaks verbatim.
 const BLOCK_HTML_TAG_NAMES =
-  'address|article|aside|blockquote|br|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|main|menu|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul';
+  'address|article|aside|blockquote|br|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|listing|main|menu|nav|ol|plaintext|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul';
 const BLOCK_HTML_TAG_TEST_RE = new RegExp(
   `^</?(?:${BLOCK_HTML_TAG_NAMES})\\b`,
   'i',
@@ -1307,6 +1307,49 @@ interface InlineDetailsContext {
   state: DetailsScanState;
   summaryFallbacks: SummaryFallback[];
   whitespacePreserveDepth?: number;
+  openBlockTags?: string[];
+}
+
+function shouldBreakInlineBlockTag(
+  raw: string,
+  openBlockTags: string[],
+): boolean {
+  const masked = maskNonContent(raw, { htmlOnly: true, dropMasked: true });
+  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>/g;
+  let shouldBreak = false;
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(masked)) !== null) {
+    const tag = match[0];
+    const name = match[1]!.toLowerCase();
+    const isClosing = tag.startsWith('</');
+    if (name === 'details' || name === 'summary') continue;
+    if (name === 'br') {
+      if (!isClosing) shouldBreak = true;
+      continue;
+    }
+    if (!BLOCK_HTML_TAG_SET.has(name)) continue;
+    if (isClosing) {
+      if (name === 'p') {
+        shouldBreak = true;
+        const pIndex = openBlockTags.lastIndexOf('p');
+        if (pIndex !== -1) openBlockTags.length = pIndex;
+        continue;
+      }
+      const index = openBlockTags.lastIndexOf(name);
+      if (index !== -1) {
+        openBlockTags.length = index;
+        shouldBreak = true;
+      }
+      continue;
+    }
+    if (P_CLOSING_START_TAG_SET.has(name)) {
+      const pIndex = openBlockTags.lastIndexOf('p');
+      if (pIndex !== -1) openBlockTags.length = pIndex;
+    }
+    if (!VOID_HTML_TAG_SET.has(name)) openBlockTags.push(name);
+    shouldBreak = true;
+  }
+  return shouldBreak;
 }
 
 function adjustWhitespacePreserveDepth(
@@ -1632,6 +1675,7 @@ function extractInlineTokensText(
   let summaryCaptureDepth = 0;
   let capturedSummary = '';
   const localWhitespace = { depth: 0 };
+  const openBlockTags = details ? (details.openBlockTags ??= []) : [];
   for (const token of tokens) {
     if (token.type === 'html') {
       const htmlRaw = (token as Tokens.HTML).raw;
@@ -1646,7 +1690,11 @@ function extractInlineTokensText(
         rawTextSkip = rawTextOpen[1]!;
         continue;
       }
-      adjustWhitespacePreserveDepth(htmlRaw, details, localWhitespace);
+      adjustWhitespacePreserveDepth(
+        maskNonContent(htmlRaw, { htmlOnly: true, dropMasked: true }),
+        details,
+        localWhitespace,
+      );
     } else if (rawTextSkip !== null) {
       continue;
     }
@@ -1688,8 +1736,9 @@ function extractInlineTokensText(
         BR_TAG_RE.lastIndex = 0;
         if (
           lineBreak ||
-          (BLOCK_HTML_TAG_TEST_RE.test(htmlRaw) &&
-            (blockBoundaries || !/^<\/?(?:details|summary)\b/i.test(htmlRaw)))
+          (blockBoundaries
+            ? BLOCK_HTML_TAG_TEST_RE.test(htmlRaw)
+            : shouldBreakInlineBlockTag(htmlRaw, openBlockTags))
         ) {
           out += '\n';
         }
@@ -1802,8 +1851,9 @@ function extractInlineTokensText(
         BR_TAG_RE.lastIndex = 0;
         if (
           lineBreak ||
-          (BLOCK_HTML_TAG_TEST_RE.test(htmlRaw) &&
-            (blockBoundaries || !/^<\/?(?:details|summary)\b/i.test(htmlRaw)))
+          (blockBoundaries
+            ? BLOCK_HTML_TAG_TEST_RE.test(htmlRaw)
+            : shouldBreakInlineBlockTag(htmlRaw, openBlockTags))
         ) {
           out += '\n';
         }

@@ -1085,4 +1085,32 @@ describe('extractCommentExcerpt rendered semantics', () => {
       ),
     ).toBe('Fix this please');
   });
+
+  it('ignores stray closing block tags and whitespace tags inside comments or attributes', () => {
+    for (const body of [
+      'Hello </div> world',
+      'Hello </section> world',
+      'Before </h1> x after',
+      'Before </ul> x after',
+    ]) {
+      expect(extractCommentExcerpt(body)).toBe(
+        body.startsWith('Hello') ? 'Hello world' : 'Before x after',
+      );
+    }
+    expect(extractCommentExcerpt('Hello </p> world')).toBe('Hello');
+    expect(extractCommentExcerpt('Hello <!-- <pre> -->\nworld')).toBe(
+      'Hello world',
+    );
+    expect(
+      extractCommentExcerpt('Hello <span title="<pre>">x</span>\nworld'),
+    ).toBe('Hello x world');
+    expect(
+      extractCommentExcerpt('Start <listing>Line one\nLine two</listing> tail'),
+    ).toBe('Start');
+    expect(
+      extractCommentExcerpt(
+        'Start <plaintext>Line one\nLine two</plaintext> tail',
+      ),
+    ).toBe('Start');
+  });
 });
