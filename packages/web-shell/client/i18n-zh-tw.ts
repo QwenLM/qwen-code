@@ -33,6 +33,7 @@ import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-m
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
+import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 
 type MessageValue =
@@ -7435,6 +7436,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,

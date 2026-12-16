@@ -18,7 +18,7 @@ import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js
 import {
   getSubscriptionModelConfig,
   buildSubscriptionModelProviders,
-} from '../../config/subscription-model-persistence.js';
+} from '@qwen-code/serve/support/config/subscription-model-persistence.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   SettingScope,

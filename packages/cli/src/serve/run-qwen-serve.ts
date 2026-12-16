@@ -240,7 +240,7 @@ import type { RequestedSessionIdAdmission } from './session-id-admission.js';
 import type {
   DaemonTrustPolicySnapshot,
   DaemonWorkspaceTrustDecision,
-} from '../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import type {
   WorkflowTrustAdmission,
   WorkflowTrustPolicyPublication,
@@ -1664,7 +1664,7 @@ type SettingsRuntime = typeof import('@qwen-code/settings/config/settings.js');
 type EnvironmentRuntime =
   typeof import('@qwen-code/settings/config/environment.js');
 type LoadedSettingsAdapterRuntime =
-  typeof import('../config/loadedSettingsAdapter.js');
+  typeof import('@qwen-code/serve/support/config/loadedSettingsAdapter.js');
 type TrustedFoldersRuntime =
   typeof import('@qwen-code/settings/config/trustedFolders.js');
 type ChannelServicePidfile = {
@@ -1929,7 +1929,7 @@ function loadSettingsRuntimeModules(): Promise<{
   settingsRuntimePromise ??= Promise.all([
     import('@qwen-code/settings/config/settings.js'),
     import('@qwen-code/settings/config/environment.js'),
-    import('../config/loadedSettingsAdapter.js'),
+    import('@qwen-code/serve/support/config/loadedSettingsAdapter.js'),
     import('@qwen-code/settings/config/trustedFolders.js'),
   ]).then(([settings, environment, loadedSettingsAdapter, trustedFolders]) => ({
     settings,
@@ -4960,7 +4960,7 @@ async function runQwenServeImpl(
 
   const readBootWorkspaceTrust = async (
     settingsRuntime: Awaited<ReturnType<typeof loadSettingsRuntimeModules>>,
-    trustPolicy: typeof import('../config/daemon-trust-policy.js'),
+    trustPolicy: typeof import('@qwen-code/serve/support/config/daemon-trust-policy.js'),
   ) => {
     settingsRuntime.environment.preResolveHomeEnvOverrides();
     const bootTrustSnapshot = await trustPolicy.readDaemonTrustPolicySnapshot();
@@ -4994,7 +4994,7 @@ async function runQwenServeImpl(
       loadCoreRuntime(),
       loadSettingsRuntimeModules(),
       cliVersionPromise,
-      import('../config/daemon-trust-policy.js'),
+      import('@qwen-code/serve/support/config/daemon-trust-policy.js'),
       import('./workflow-ancestor-trust.js'),
       getGitAvailability(),
     ]);
@@ -8782,7 +8782,7 @@ async function runQwenServeImpl(
                 fresh,
               );
             const { getAuthTypeFromEnv } = await import(
-              '../utils/modelConfigUtils.js'
+              '@qwen-code/serve/support/utils/modelConfigUtils.js'
             );
             const hasConversationAuth =
               adapter.getValue('security.auth.selectedType') ||
@@ -9161,7 +9161,9 @@ async function runQwenServeImpl(
         { createDaemonTrustPolicyMonitor },
       ] = await Promise.all([
         import('./workspace-trust-reconciler.js'),
-        import('../config/daemon-trust-policy-monitor.js'),
+        import(
+          '@qwen-code/serve/support/config/daemon-trust-policy-monitor.js'
+        ),
       ]);
       const materializationFor = (
         entry: import('./workspace-registry.js').WorkspaceEntry,
@@ -9406,7 +9408,7 @@ async function runQwenServeImpl(
       if (deps.bridge && !deps.bridge.generateWorkspaceContent) return false;
       return (bootstrapWorkspaceGenerationOptions ??= Promise.all([
         loadSettingsRuntimeModules(),
-        import('../config/daemon-trust-policy.js'),
+        import('@qwen-code/serve/support/config/daemon-trust-policy.js'),
       ])
         .then(async ([settingsRuntime, trustPolicy]) => {
           const { trustedWorkspace } = await readBootWorkspaceTrust(
@@ -9497,7 +9499,7 @@ async function runQwenServeImpl(
     | Awaited<ReturnType<typeof loadSettingsRuntimeModules>>
     | undefined;
   let channelValidationTrustPolicy:
-    | typeof import('../config/daemon-trust-policy.js')
+    | typeof import('@qwen-code/serve/support/config/daemon-trust-policy.js')
     | undefined;
   let channelValidationTrustSnapshot: DaemonTrustPolicySnapshot | undefined;
   const resolveChannelWorkspaceGroupsAtListen = ():
@@ -9634,7 +9636,7 @@ async function runQwenServeImpl(
     try {
       channelValidationSettingsRuntime = await loadSettingsRuntimeModules();
       channelValidationTrustPolicy = await import(
-        '../config/daemon-trust-policy.js'
+        '@qwen-code/serve/support/config/daemon-trust-policy.js'
       );
       channelValidationTrustSnapshot =
         await channelValidationTrustPolicy.readDaemonTrustPolicySnapshot();
