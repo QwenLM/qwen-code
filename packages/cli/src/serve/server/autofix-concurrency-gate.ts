@@ -263,6 +263,7 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
         collisionGroupKey: latestGroupKey,
       };
     }
+    this.pump();
   }
 
   isPaused(): boolean {
