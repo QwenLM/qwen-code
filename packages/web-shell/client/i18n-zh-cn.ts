@@ -37,6 +37,7 @@ import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
@@ -5626,6 +5627,7 @@ export const ZH: Messages = {
   ...SPREADSHEET_MESSAGES_ZH,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH,

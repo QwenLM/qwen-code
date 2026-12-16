@@ -170,6 +170,7 @@ import type {
   PendingQuestion,
 } from '../chat-core/contract';
 import { ChatSurface } from '../chat-core/ChatSurface';
+import { TranscriptTooLargeNotice } from './TranscriptTooLargeNotice';
 import { useDaemonChatControllerFromState } from '../daemon/useDaemonChatController';
 import type { MessageListHandle } from './MessageList';
 import { StreamingStatus } from './StreamingStatus';
@@ -2707,31 +2708,36 @@ export function ChatPane({
         </header>
       )}
 
-      {connection.error && (
-        <div className={styles.connectionError} role="alert">
-          <span className={styles.connectionErrorText}>
-            {t('splitView.paneConnectionError')}: {connection.error}
-          </span>
-          {reportedSessionId && (
-            <button
-              type="button"
-              className={styles.connectionRetryButton}
-              onClick={handleReconnect}
-              disabled={reconnecting || connection.status === 'connecting'}
-              data-testid="pane-reconnect"
-            >
-              <RefreshCwIcon size={12} aria-hidden="true" />
-              <span>
-                {t(
-                  reconnecting || connection.status === 'connecting'
-                    ? 'splitView.paneReconnecting'
-                    : 'splitView.paneReconnect',
-                )}
-              </span>
-            </button>
-          )}
-        </div>
+      {connection.transcriptTooLarge && (
+        <TranscriptTooLargeNotice connection={connection} readOnly={readOnly} />
       )}
+
+      {connection.error &&
+        (!connection.transcriptTooLarge || connection.errorStatus !== 413) && (
+          <div className={styles.connectionError} role="alert">
+            <span className={styles.connectionErrorText}>
+              {t('splitView.paneConnectionError')}: {connection.error}
+            </span>
+            {reportedSessionId && (
+              <button
+                type="button"
+                className={styles.connectionRetryButton}
+                onClick={handleReconnect}
+                disabled={reconnecting || connection.status === 'connecting'}
+                data-testid="pane-reconnect"
+              >
+                <RefreshCwIcon size={12} aria-hidden="true" />
+                <span>
+                  {t(
+                    reconnecting || connection.status === 'connecting'
+                      ? 'splitView.paneReconnecting'
+                      : 'splitView.paneReconnect',
+                  )}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
       <OptionalMonitorDetailsProvider
         enabled={monitorDetailsSupported}

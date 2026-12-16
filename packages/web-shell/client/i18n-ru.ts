@@ -33,6 +33,7 @@ import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_RU } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
@@ -94,6 +95,7 @@ export const RU: Messages = {
   ...SPREADSHEET_MESSAGES_RU,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
   ...OVERVIEW_MESSAGES_RU,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_RU,
   ...DAEMON_OPS_MESSAGES_RU,
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,

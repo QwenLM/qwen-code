@@ -469,6 +469,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/overview/overview-messages.transcript-stub.ts',
     ],
     [
+      './client/components/transcript-too-large-messages.ts',
+      './client/components/transcript-too-large-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/workspaces/workspace-removal-messages.ts',
       './client/components/workspaces/workspace-removal-messages.transcript-stub.ts',
     ],
