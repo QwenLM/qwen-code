@@ -273,6 +273,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   turn_skill_session_effects_check: { since: 'v1' },
   turn_extension_store_lease: { since: 'v1' },
   session_retire_if_idle: { since: 'v1' },
+  // Lossless compaction of a historical transcript that outgrew the index cap:
+  // `POST /session/:id/compact` and its workspace-qualified twin.
+  session_transcript_compact: { since: 'v1' },
   // Qualified-only deletion of regular files in trusted local workspaces.
   workspace_file_delete: { since: 'v1' },
   workspace_directory_create: { since: 'v1' },
@@ -433,13 +436,17 @@ export const SERVE_CAPABILITY_REGISTRY = {
   workspace_mcp_restart: { since: 'v1' },
   // Daemon hosts `POST /session/:id/recap`, which
   // generates a one-sentence "where did I leave off" summary by
-  // running `generateSessionRecap` (`core/services/sessionRecap.ts`) as
+  // running `SessionRecapGenerator` (`core/services/sessionRecap.ts`) as
   // a side-query against the fast model. Non-strict mutation gate —
   // posture mirrors `/session/:id/prompt` (token cost, not state
   // mutation). The route returns `{sessionId, recap}` where `recap`
   // may be `null` for too-short histories or transient model failures
-  // (best-effort, never throws). SDK helper: `DaemonClient.recapSession`.
+  // (best-effort, never throws), plus optional `outcome` and
+  // `contentVersion`. `session_recap_cached` advertises automatic reuse by
+  // content version and concurrent generation coalescing. SDK helper:
+  // `DaemonClient.recapSession`.
   session_recap: { since: 'v1' },
+  session_recap_cached: { since: 'v1' },
   // Daemon hosts `POST /session/:id/title/suggest`,
   // `POST /workspaces/:workspace/session/:id/title/suggest`, and
   // `POST /standalone/sessions/:id/title/suggest` to generate a suggested
