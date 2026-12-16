@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import { formatDuration } from '../messages/StatsMessage';
 import { DiffView } from '../messages/tools/DiffView';
 import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
@@ -470,7 +471,10 @@ function rowContent(
       return {
         status: 'cancelled',
         facts: [
-          { label: t('trajectory.inspector.reason'), value: block.reason },
+          {
+            label: t('trajectory.inspector.reason'),
+            value: formatPromptCancelledText(block.reason, block.elapsedMs, t),
+          },
         ],
         sections: [],
       };
