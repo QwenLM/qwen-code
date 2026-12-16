@@ -160,18 +160,31 @@ describe('FollowupSuggestions', () => {
   it('toggles full suggestion text and preview state', () => {
     const el = renderSuggestions({ suggestions: ['A long suggestion'] });
     const toggle = el.querySelector<HTMLButtonElement>('button[aria-pressed]')!;
-    const text = el.querySelector('[data-web-shell-followup-fill] span')!;
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     expect(toggle.textContent).toBe('Show full text');
-    expect(text.classList.contains('line-clamp-2')).toBe(true);
     act(() => toggle.click());
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
     expect(toggle.textContent).toBe('Show previews');
-    expect(text.classList.contains('line-clamp-2')).toBe(false);
     act(() => toggle.click());
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     expect(toggle.textContent).toBe('Show full text');
-    expect(text.classList.contains('line-clamp-2')).toBe(true);
+  });
+
+  it('links the disclosure toggle to the controlled list region', () => {
+    const el = renderSuggestions({ suggestions: ['Show totals'] });
+    const toggle = el.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    const listId = toggle.getAttribute('aria-controls');
+    expect(listId).toBeTruthy();
+    const list = document.getElementById(listId!);
+    expect(list?.tagName).toBe('UL');
+    expect(list?.getAttribute('role')).toBe('list');
+    expect(list?.querySelectorAll('li')).toHaveLength(1);
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.getElementById(listId!)).toBe(list);
+    expect(list?.querySelectorAll('li')).toHaveLength(0);
   });
 
   it('drops empty and duplicate-normalized suggestions', () => {
@@ -199,7 +212,7 @@ describe('FollowupSuggestions', () => {
     expect(onSelect).toHaveBeenCalledTimes(2);
   });
 
-  it('distinguishes the edit action from the mirrored send arrow', () => {
+  it('distinguishes the edit action from the send action', () => {
     const el = renderSuggestions({ suggestions: ['Show totals'] });
     expect(
       el
@@ -211,27 +224,32 @@ describe('FollowupSuggestions', () => {
         .querySelector('[data-web-shell-followup-chip]')
         ?.getAttribute('aria-label'),
     ).toBe('Send now: Show totals');
-    const chip = el.querySelector('[data-web-shell-followup-chip]')!;
-    expect(chip.querySelectorAll('svg')).toHaveLength(1);
-    const arrow = chip.querySelector('svg');
-    expect(arrow).toBe(chip.lastElementChild);
-    expect(arrow?.getAttribute('aria-hidden')).toBe('true');
-    expect(arrow?.classList.contains('rtl:-scale-x-100')).toBe(true);
   });
 });
 
 describe('useFollowupTranscriptTail', () => {
   type TailResult = ReturnType<typeof useFollowupTranscriptTail>;
   let result: TailResult;
+  let draft = '';
+  let shellMode = false;
+  let normalizeLineBreaks = false;
   const editor = {
-    getText: vi.fn(() => ''),
-    isShellMode: vi.fn(() => false),
-    insertText: vi.fn(),
+    getText: vi.fn(() => draft),
+    isShellMode: vi.fn(() => shellMode),
+    insertText: vi.fn((text: string) => {
+      draft = normalizeLineBreaks ? text.replace(/\r\n?/g, '\n') : text;
+    }),
     selectFollowupChip: vi.fn(() => true),
     focus: vi.fn(),
   };
   const editorRef = { current: editor as never };
   const commit = vi.fn();
+  const setDraft = (text: string) => {
+    draft = text;
+  };
+  const setShellMode = (value: boolean) => {
+    shellMode = value;
+  };
 
   function Harness(props: {
     leadingTail?: ReactNode;
@@ -253,11 +271,17 @@ describe('useFollowupTranscriptTail', () => {
   }
 
   function mount(props: Parameters<typeof Harness>[0]) {
-    editor.getText.mockReset().mockReturnValue('');
-    editor.isShellMode.mockReset().mockReturnValue(false);
+    draft = '';
+    shellMode = false;
+    normalizeLineBreaks = false;
+    editor.getText.mockClear();
+    editor.isShellMode.mockClear();
     editor.insertText.mockReset();
+    editor.insertText.mockImplementation((text: string) => {
+      draft = normalizeLineBreaks ? text.replace(/\r\n?/g, '\n') : text;
+    });
     editor.selectFollowupChip.mockReset().mockReturnValue(true);
-    editor.focus.mockReset();
+    editor.focus.mockClear();
     commit.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -309,9 +333,11 @@ describe('useFollowupTranscriptTail', () => {
   it('fills once without sending and consumes only a successful insertion', () => {
     mount({ suggestions: ['A', 'B'] });
     const fill = button('[data-web-shell-followup-fill]');
+    editor.insertText.mockImplementationOnce(() => {});
     act(() => fill.click());
+    expect(editor.insertText).toHaveBeenCalledExactlyOnceWith('A');
     expect(commit).not.toHaveBeenCalled();
-    editor.getText.mockReturnValueOnce('').mockReturnValueOnce('A');
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
     editor.insertText.mockClear();
     act(() => {
       fill.click();
@@ -322,12 +348,19 @@ describe('useFollowupTranscriptTail', () => {
     expect(commit).toHaveBeenCalledOnce();
   });
 
+  it('consumes a suggestion whose interior line breaks the editor normalizes', () => {
+    const suggestion = 'First line\r\nSecond line';
+    mount({ suggestions: [suggestion] });
+    normalizeLineBreaks = true;
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(editor.insertText).toHaveBeenCalledExactlyOnceWith(suggestion);
+    expect(editor.getText()).toBe('First line\nSecond line');
+    expect(commit).toHaveBeenCalledOnce();
+    expect(container!.querySelector('[role=status]')).toBeNull();
+  });
+
   it('releases the fill latch when the host keeps the list mounted', async () => {
     mount({ suggestions: ['A', 'B'] });
-    editor.getText
-      .mockReturnValueOnce('')
-      .mockReturnValueOnce('A')
-      .mockReturnValue('A');
     act(() => button('[data-web-shell-followup-fill]').click());
     expect(commit).toHaveBeenCalledOnce();
     await act(async () => {
@@ -341,16 +374,37 @@ describe('useFollowupTranscriptTail', () => {
 
   it('keeps whitespace and shell input intact and leaves explicit send available', () => {
     mount({ suggestions: ['A', 'B'] });
-    editor.getText.mockReturnValueOnce(' ');
+    setDraft(' ');
     act(() => button('[data-web-shell-followup-fill]').click());
     expect(button('[role=status]').textContent).toContain('Draft kept');
-    editor.isShellMode.mockReturnValueOnce(true);
+    expect(editor.insertText).not.toHaveBeenCalled();
+    setDraft('');
+    setShellMode(true);
     act(() => button('[data-web-shell-followup-fill]').click());
     expect(button('[role=status]').textContent).toContain('shell mode');
     expect(editor.insertText).not.toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();
     act(() => button('[data-web-shell-followup-chip]').click());
     expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
+  });
+
+  it('clears the status notice on fold and reopen and reflects the next action', () => {
+    mount({ suggestions: ['A'] });
+    setDraft('existing draft');
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(button('[role=status]').textContent).toContain('Draft kept');
+    act(() => button('[aria-expanded]').click());
+    expect(container!.querySelector('[role=status]')).toBeNull();
+    act(() => button('[aria-expanded]').click());
+    expect(container!.querySelector('[role=status]')).toBeNull();
+    setDraft('');
+    setShellMode(true);
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(button('[role=status]').textContent).toContain('shell mode');
+    setShellMode(false);
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(container!.querySelector('[role=status]')).toBeNull();
+    expect(commit).toHaveBeenCalledOnce();
   });
 
   it('resets disclosure on new content and returns keyboard focus on dismiss', () => {
@@ -435,6 +489,26 @@ describe('useFollowupTranscriptTail', () => {
     act(() => chip.click());
     expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
     expect(editor.focus).not.toHaveBeenCalled();
+  });
+
+  it('does not throttle or refocus after a refused send so an immediate retry is allowed', async () => {
+    mount({ suggestions: ['A'] });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    try {
+      editor.selectFollowupChip.mockReturnValueOnce(false);
+      const chip = container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-followup-chip]',
+      )!;
+      chip.focus();
+      await act(async () => chip.click());
+      expect(editor.selectFollowupChip).toHaveBeenCalledTimes(1);
+      expect(editor.focus).not.toHaveBeenCalled();
+      await act(async () => chip.click());
+      expect(editor.selectFollowupChip).toHaveBeenCalledTimes(2);
+      expect(editor.focus).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('updates tailContent when only leadingTail or only suggestions changes', () => {

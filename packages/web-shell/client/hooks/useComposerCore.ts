@@ -6527,7 +6527,7 @@ export function useComposerCore(
           );
         }
       };
-      const accepted = onSubmitRef.current(text, undefined, undefined, () => {
+      const commitIfDraftUnchanged = () => {
         recordHistory();
         if (
           !composerMountedRef.current ||
@@ -6540,8 +6540,20 @@ export function useComposerCore(
         if (currentDraft !== undefined && currentDraft !== draftAtSubmit)
           return;
         commitAccepted();
+      };
+      let acceptedDuringSubmit = false;
+      let settled = false;
+      const accepted = onSubmitRef.current(text, undefined, undefined, () => {
+        if (settled) {
+          commitIfDraftUnchanged();
+          return;
+        }
+        acceptedDuringSubmit = true;
       });
-      if (accepted !== false) recordHistory();
+      settled = true;
+      if (accepted === false) return false;
+      if (acceptedDuringSubmit) commitIfDraftUnchanged();
+      recordHistory();
       return true;
     },
     [isTouchComposer, submitGuardsBlock],

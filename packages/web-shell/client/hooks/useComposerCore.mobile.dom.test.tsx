@@ -1909,6 +1909,39 @@ describe('touch editing-row keys', () => {
     });
 
     expect(commitAccepted).toHaveBeenCalledOnce();
+    expect(localStorage.getItem('qwen-web-shell-history')).toContain(
+      'suggested text',
+    );
+  });
+
+  it('returns false for a refused follow-up chip without recording history or committing', async () => {
+    mockTouchDevice();
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        _commitAccepted?: () => void,
+      ) => {
+        _commitAccepted?.();
+        return false;
+      },
+    );
+    await mount({ sessionId: 'chip-refused', onSubmit });
+    const commitAccepted = vi.fn();
+    let submitted = true;
+
+    act(() => {
+      submitted = latest!.selectFollowupChip(
+        'refused suggestion',
+        commitAccepted,
+      );
+    });
+
+    expect(submitted).toBe(false);
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(commitAccepted).not.toHaveBeenCalled();
+    expect(localStorage.getItem('qwen-web-shell-history')).toBeNull();
   });
 
   it('preserves staged file and image attachments across selectFollowupChip without forwarding them', async () => {

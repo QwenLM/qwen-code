@@ -8,6 +8,8 @@ import { ChevronDownIcon, PencilIcon, SendIcon, XIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
+  useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -40,6 +42,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
 }: FollowupSuggestionsProps) {
   const { t, language } = useI18n();
   const labels = followupListMessages[language];
+  const listId = useId();
   const [open, setOpen] = useState(true);
   const [full, setFull] = useState(false);
   const [notice, setNotice] = useState<'kept' | 'shell'>();
@@ -56,6 +59,14 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
     }
     return out;
   }, [suggestions]);
+  const listKey = useMemo(
+    () => items.map((item) => item.key).join('\u0000'),
+    [items],
+  );
+
+  useEffect(() => {
+    setNotice(undefined);
+  }, [listKey]);
 
   if (items.length === 0) return null;
 
@@ -64,8 +75,11 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
     if (!editor || firingRef.current) return;
     if (editor.isShellMode()) return setNotice('shell');
     if (editor.getText()) return setNotice('kept');
+    setNotice(undefined);
     editor.insertText(text);
-    if (editor.getText() === text) {
+    // CodeMirror normalizes line breaks on insert, so compare the same
+    // normalized key the list uses rather than the raw suggestion text.
+    if (followupKey(editor.getText()) === followupKey(text)) {
       firingRef.current = true;
       try {
         onCommitFollowup();
@@ -84,6 +98,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
     try {
       if (onSelect(text) === true) {
         lastSend.current = now;
+        setNotice(undefined);
         if (focused) editorRef.current?.focus();
       }
     } finally {
@@ -108,7 +123,11 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
           className={control}
           disabled={disabled}
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          aria-controls={listId}
+          onClick={() => {
+            setOpen(!open);
+            setNotice(undefined);
+          }}
         >
           <ChevronDownIcon
             aria-hidden="true"
@@ -145,54 +164,55 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
           <XIcon aria-hidden="true" />
         </Button>
       </div>
-      {open && (
-        <>
-          {notice && (
-            <p role="status" className="px-2 text-sm">
-              {labels[notice]}
-            </p>
-          )}
-          <ul role="list" className="m-0 flex list-none flex-col gap-1 p-0">
-            {items.map(({ key, text }) => (
-              <li key={key} className="flex min-w-0 items-start gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={disabled}
-                  title={labels.fill}
-                  aria-label={`${labels.fill}: ${text}`}
-                  data-web-shell-followup-fill
-                  className={`${control} flex-1 justify-start text-start font-normal`}
-                  onClick={() => fill(text)}
-                >
-                  <PencilIcon aria-hidden="true" />
-                  <span
-                    className={`min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] ${full ? '' : 'line-clamp-2'}`}
-                  >
-                    {text}
-                  </span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={disabled}
-                  title={labels.send}
-                  aria-label={`${labels.send}: ${text}`}
-                  data-web-shell-followup-chip
-                  className="size-[44px] cursor-pointer"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) =>
-                    send(text, event.currentTarget.matches(':focus'))
-                  }
-                >
-                  <span className="sr-only">{text}</span>
-                  <SendIcon aria-hidden="true" className="rtl:-scale-x-100" />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </>
+      {open && notice && (
+        <p role="status" className="px-2 text-sm">
+          {labels[notice]}
+        </p>
       )}
+      <ul
+        id={listId}
+        role="list"
+        className={open ? 'm-0 flex list-none flex-col gap-1 p-0' : 'hidden'}
+      >
+        {open &&
+          items.map(({ key, text }) => (
+            <li key={key} className="flex min-w-0 items-start gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={disabled}
+                title={labels.fill}
+                aria-label={`${labels.fill}: ${text}`}
+                data-web-shell-followup-fill
+                className={`${control} flex-1 justify-start text-start font-normal`}
+                onClick={() => fill(text)}
+              >
+                <PencilIcon aria-hidden="true" />
+                <span
+                  className={`min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] ${full ? '' : 'line-clamp-2'}`}
+                >
+                  {text}
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={disabled}
+                title={labels.send}
+                aria-label={`${labels.send}: ${text}`}
+                data-web-shell-followup-chip
+                className="size-[44px] cursor-pointer"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) =>
+                  send(text, event.currentTarget.matches(':focus'))
+                }
+              >
+                <span className="sr-only">{text}</span>
+                <SendIcon aria-hidden="true" className="rtl:-scale-x-100" />
+              </Button>
+            </li>
+          ))}
+      </ul>
     </div>
   );
 });
