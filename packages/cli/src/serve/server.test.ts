@@ -941,6 +941,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_mid_turn_message_mutation',
   'session_mid_turn_message_query',
   'session_mid_turn_send_now',
+  'session_mid_turn_reorder',
   'session_async_user_questions',
   'session_cancel',
   'session_events',
@@ -3413,6 +3414,7 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       });
       return removeMidTurnImpl(sessionId, messageId, context);
     },
+    reorderMidTurnMessages: vi.fn(() => ({ reordered: true })),
     sendMidTurnMessagesNow(sessionId, context) {
       sendMidTurnNowCalls.push({
         sessionId,
@@ -14564,6 +14566,32 @@ describe('createServeApp', () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ requested: false });
+    });
+  });
+
+  describe('POST /session/:id/mid-turn-messages/reorder', () => {
+    it.each([
+      {},
+      { messageId: 'a', targetId: '', position: 'after' },
+      { messageId: 'a', targetId: 'a', position: 'before' },
+      { messageId: 'a'.repeat(129), targetId: 'b', position: 'after' },
+      { messageId: 'a', targetId: 2, position: 'after' },
+      { messageId: 'a', targetId: 'b' },
+      { messageId: 'a', targetId: 'b', position: 'above' },
+    ])('rejects an invalid move %j before mutation', async (body) => {
+      const bridge = fakeBridge();
+      const app = createServeApp(
+        { ...baseOpts, token: 'secret', workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      await request(app)
+        .post('/session/s-1/mid-turn-messages/reorder')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .send(body)
+        .expect(400);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
     });
   });
 

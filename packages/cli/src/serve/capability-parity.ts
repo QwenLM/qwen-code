@@ -163,6 +163,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
     'Managed consumes queued guidance automatically at safe model boundaries',
   ),
+  session_mid_turn_reorder: NO_MANAGED_EQUIVALENT(
+    'Managed does not support reordering queued guidance',
+  ),
   session_async_user_questions: NO_MANAGED_EQUIVALENT(
     'The interactive daemon supports question cards with mid-turn replies',
   ),
