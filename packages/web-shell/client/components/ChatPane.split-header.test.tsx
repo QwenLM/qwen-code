@@ -397,9 +397,9 @@ describe('ChatPane split header and reconnect', () => {
     expect(reconnect().textContent).toContain('Reconnecting…');
     // Disabling the focused button (and later unmounting the banner) must not
     // drop focus to <body>: it is parked on the pane instead.
-    expect(document.activeElement).toBe(
-      container!.querySelector('[data-testid="chat-pane"]'),
-    );
+    const pane = container!.querySelector('[data-testid="chat-pane"]');
+    expect(pane?.hasAttribute('data-web-shell-chat-pane')).toBe(true);
+    expect(document.activeElement).toBe(pane);
 
     // A second click while in-flight (even dispatched directly bypassing native
     // disabled filtering) must not race a duplicate loadSession call.
