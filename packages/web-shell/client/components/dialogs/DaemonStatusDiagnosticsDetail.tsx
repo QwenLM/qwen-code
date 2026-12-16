@@ -118,7 +118,7 @@ export function LogsAndStartupCard({
   const hasDropped = droppedRecords > 0 || droppedBytes > 0;
 
   return (
-    <Card title={title} dataSection="logs">
+    <Card title={title}>
       {daemon.logHealth !== undefined && (
         <Row
           label={t('daemon.full.logs.health')}

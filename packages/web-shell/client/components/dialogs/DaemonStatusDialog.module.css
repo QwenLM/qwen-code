@@ -984,6 +984,14 @@
   gap: 12px;
 }
 
+.diagnosticsSection {
+  min-width: 0;
+}
+
+.diagnosticsSection:empty {
+  display: none;
+}
+
 .connectionToggleRow {
   margin-top: 8px;
   display: flex;

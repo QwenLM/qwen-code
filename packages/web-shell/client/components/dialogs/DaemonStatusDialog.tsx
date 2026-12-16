@@ -2636,7 +2636,12 @@ function DaemonStatusDialogInner({
                   the operator at "Failed to load diagnostics" after the summary
                   issue told them to inspect full status. Full-only rows keep
                   their own undefined guards. */}
-              <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
+              <div
+                className={styles.diagnosticsSection}
+                data-daemon-section="logs"
+              >
+                <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
+              </div>
               {fullReport?.full ? (
                 <DaemonStatusDiagnosticsDetail
                   report={fullReport}
