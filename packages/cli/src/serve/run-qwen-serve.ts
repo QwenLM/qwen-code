@@ -9991,6 +9991,7 @@ async function runQwenServeImpl(
             async ({
               handoffLiveDiscoveryOwner,
               LiveDiscoveryOwnerActiveError,
+              LiveDiscoveryPermanentError,
               LiveDiscoveryPublicationError,
               removeLiveDiscoveryFile,
               writeLiveDiscoveryFile,
@@ -10015,6 +10016,7 @@ async function runQwenServeImpl(
                 pid: process.pid,
                 instanceNonce,
               };
+              const warnedPermanentLiveDiscovery = new Set<string>();
               attemptPendingLiveDiscovery = async () => {
                 const targets = [...pendingLiveDiscoveryBaseDirs];
                 const published: Array<{
@@ -10079,6 +10081,16 @@ async function runQwenServeImpl(
                       }
                       return;
                     }
+                    if (err instanceof LiveDiscoveryPermanentError) {
+                      if (!warnedPermanentLiveDiscovery.has(runtimeBaseDir)) {
+                        warnedPermanentLiveDiscovery.add(runtimeBaseDir);
+                        daemonLog.warn(
+                          `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`,
+                        );
+                      }
+                      pendingLiveDiscoveryBaseDirs.delete(runtimeBaseDir);
+                      continue;
+                    }
                     daemonLog.warn(
                       `failed to publish Live Host discovery at ${runtimeBaseDir}: ${
                         err instanceof Error ? err.message : String(err)
@@ -10090,6 +10102,7 @@ async function runQwenServeImpl(
                 for (const owner of published) {
                   pendingLiveDiscoveryBaseDirs.delete(owner.runtimeBaseDir);
                   warnedLiveDiscoveryOwners.delete(owner.runtimeBaseDir);
+                  warnedPermanentLiveDiscovery.delete(owner.runtimeBaseDir);
                   rememberLiveDiscoveryOwner(owner);
                 }
               };
