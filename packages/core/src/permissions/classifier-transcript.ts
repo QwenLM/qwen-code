@@ -55,9 +55,7 @@ export interface PendingAction {
   /**
    * The scheduler's id for this call. History is read after the model turn
    * that issued the call was recorded, so the `functionCall` carrying this
-   * id is the pending call itself, not an action that already ran. Its
-   * sibling calls have not run either: a batch runs only after every call
-   * in it is decided.
+   * id is the pending call itself, not an action that already ran.
    */
   callId?: string;
 }
@@ -66,11 +64,14 @@ export interface PendingAction {
 const PRIOR_ACTION_LABEL = 'Prior action';
 
 /**
- * Label of the other calls of the pending call's model turn. They have not
- * run, and they run in the same batch as the pending call, so they stay in
- * the transcript as part of what it does, labelled as not run.
+ * Label of the other calls of the pending call's model turn. They stay in the
+ * transcript as part of what the pending call does. The label names who
+ * issued them and says nothing about whether they ran: the history cannot
+ * tell, and the executors differ. The core scheduler decides every call of a
+ * batch before running any; ACP runs each non-Agent call before deciding the
+ * next, and its result reaches the history only with the next send.
  */
-export const SAME_TURN_ACTION_LABEL = 'Requested in the same turn, not run yet';
+export const SAME_TURN_ACTION_LABEL = 'Called by the agent in the same turn';
 
 /**
  * Index range in `messages` of the model turn that issued the pending call:
@@ -153,9 +154,9 @@ export const MAX_HISTORICAL_ACTIONS_TOTAL_CHARS = 40_000;
  *   found by `pendingAction.callId`, is left out: it is listed once, as the
  *   call to classify. The other calls of the turn that issued it are
  *   labelled {@link SAME_TURN_ACTION_LABEL} rather than `Prior action`:
- *   none of them has run, but they run in the same batch, so they are part
- *   of what the pending call does (a script written by a sibling call is
- *   what the pending call runs).
+ *   they are part of what the pending call does (a script written by a
+ *   sibling call is what the pending call runs), and whether one of them has
+ *   run depends on the executor, which the history does not show.
  * - Strips model text parts (anti-self-injection).
  * - Strips tool result parts (anti-untrusted-content-injection).
  * - Truncates to the most recent {@link MAX_TRANSCRIPT_MESSAGES} messages

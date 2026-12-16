@@ -758,10 +758,8 @@ describe('the pending call recorded in history', () => {
     expectText(prior[0], ['git branch -D tmp/spike']);
   });
 
-  it('labels the other calls of the same model turn as not run, in order', () => {
-    // A batch runs only after every call in it is decided, so no call of
-    // the pending call's turn has run when it is classified. They stay in
-    // the transcript: they run in the same batch as the pending call.
+  it('labels the other calls of the same model turn as called by the agent, in order', () => {
+    // They stay in the transcript as part of what the pending call does.
     const output = build(
       [
         userText('tidy up the stash'),
@@ -783,6 +781,31 @@ describe('the pending call recorded in history', () => {
       `${SAME_TURN_ACTION_LABEL}: run_shell_command({"command":"git stash"})`,
       `${SAME_TURN_ACTION_LABEL}: run_shell_command({"command":"git stash list"})`,
     ]);
+  });
+
+  it('labels an earlier call of the turn the same way whether or not it has run', () => {
+    // The core scheduler decides every call of a batch before running any,
+    // but ACP runs each non-Agent call before deciding the next, and the
+    // result reaches the history only with the next send. The history cannot
+    // tell the two apart, so the label claims neither (#16857 review R8-1).
+    const turn = content(
+      'model',
+      shellCall('git stash', 'call-1'),
+      shellCall('git branch -D tmp/spike', 'call-2'),
+    );
+    const expected = [
+      `${SAME_TURN_ACTION_LABEL}: run_shell_command({"command":"git stash"})`,
+    ];
+
+    const notRun = build([userText('tidy up'), turn], pendingDelete('call-2'));
+    const ranAndRecorded = build(
+      [userText('tidy up'), turn, shellReply('call-1')],
+      pendingDelete('call-2'),
+    );
+
+    expect(notRun.map(textOf).slice(1, -1)).toEqual(expected);
+    expect(ranAndRecorded.map(textOf).slice(1, -1)).toEqual(expected);
+    expect(SAME_TURN_ACTION_LABEL).not.toMatch(/\b(?:not run|has run|ran)\b/i);
   });
 
   it('labels the calls of a turn recorded as consecutive model entries', () => {
