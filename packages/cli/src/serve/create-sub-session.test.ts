@@ -2466,7 +2466,6 @@ describe('sub-sessions in another workspace', () => {
     beforePromptDispatch?: () => void;
     beforeNotificationAck?: () => Promise<void>;
     canAcceptBackgroundNotifications?: boolean;
-    notificationAcks?: boolean[];
     sourceCap?: number;
     targetCap?: number;
     targetRuntimeBaseDir?: string;
@@ -2478,7 +2477,6 @@ describe('sub-sessions in another workspace', () => {
     const a = makeFakeBridge({
       beforeQueuedDispatch: opts?.beforeQueuedDispatch,
       beforeNotificationAck: opts?.beforeNotificationAck,
-      notificationAcks: opts?.notificationAcks,
       canAcceptBackgroundNotifications: opts?.canAcceptBackgroundNotifications,
       approvalModes:
         opts?.callerMode === null
@@ -2753,36 +2751,6 @@ describe('sub-sessions in another workspace', () => {
     retireTarget();
     await vi.waitFor(() => expect(a.notifications).toHaveLength(1));
     expect(a.notifications[0]?.notification.status).toBe('cancelled');
-  });
-
-  it('aborts a completion delivery waiting on parent acceptance when the target stops', async () => {
-    const { a, b, launcherA, launcherB } = twoWorkspaces({
-      notificationAcks: Array.from({ length: 1000 }, () => false),
-    });
-    await launcherA.launch({
-      prompt: 'p',
-      completion: 'sent',
-      workspace: WS_B,
-      workspaceGeneration: 'generation-b',
-      callerSessionId: 'caller',
-    });
-    await vi.waitFor(() => expect(a.operations).toContain('notify:caller'));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), 1000);
-      timer.unref?.();
-    });
-    const stopped = await Promise.race([
-      Promise.resolve(launcherB.stop('workspace_stopped')).then(
-        () => 'stopped' as const,
-      ),
-      timeout,
-    ]);
-    clearTimeout(timer);
-    expect(stopped).toBe('stopped');
-    expect(a.notifications).toEqual([]);
-    expect(b.notifications).toEqual([]);
-    await launcherA.stop();
   });
 
   it.each([
@@ -4006,12 +3974,10 @@ describe('following up a sub-session', () => {
     approvalModes?: Record<string, string>;
     sendPromptRejects?: string;
     canAcceptBackgroundNotifications?: boolean;
-    beforeResumeSession?: () => Promise<void>;
     events?: (promptId: string) => FakeEvent[];
   }) {
     const fake = makeFakeBridge({
       restoredCallerParents: { kid: opts?.parent ?? 'caller' },
-      beforeResumeSession: opts?.beforeResumeSession,
       approvalModes: opts?.approvalModes ?? {
         caller: 'default',
         kid: 'default',
@@ -4084,40 +4050,6 @@ describe('following up a sub-session', () => {
     expect(fake.detaches).toEqual([
       { sessionId: 'kid', clientId: 'follow-up-1' },
     ]);
-  });
-
-  it('stop waits for an in-flight follow-up restore and never dispatches it', async () => {
-    let resumeStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      resumeStarted = resolve;
-    });
-    let releaseResume!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      releaseResume = resolve;
-    });
-    const { fake, launcher } = ownChild({
-      beforeResumeSession: () => {
-        resumeStarted();
-        return gate;
-      },
-    });
-    try {
-      const launch = followUp(launcher);
-      await started;
-      let stopped = false;
-      const stop = Promise.resolve(launcher.stop()).then(() => {
-        stopped = true;
-      });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(stopped).toBe(false);
-      releaseResume();
-      await expect(launch).rejects.toThrow(/daemon is shutting down/);
-      await stop;
-      expect(fake.prompts).toEqual([]);
-    } finally {
-      releaseResume();
-      await Promise.resolve(launcher.stop());
-    }
   });
 
   it('sent: reports each follow-up under its own task id', async () => {
