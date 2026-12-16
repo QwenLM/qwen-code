@@ -356,7 +356,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // table-value-format module) measures 2,153,787 injected JS bytes on Node
 // 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
 // with the same 713 / 1,713 margins so the hard ceiling clears.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_787;
+// Merging main 137bcffea6b9 (#20790 session PR merge/auto-merge, #20743 inbox
+// follow-ups, #20588 output speed, #20781 composer model/effort selection and
+// other web-shell drift) measures 2,154,702 injected JS bytes (component CSS
+// 1,984,223), +915 over the 2,153,787 row above. All of that growth is main's
+// own: this branch's new Web Shell messages are transcript-stubbed and absent
+// from dist/transcript.js (0 renderer-JS bytes), and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track to the actual merged measurement with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_154_702;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
