@@ -153,9 +153,24 @@ import type {
   DaemonWorkspaceGitStatus,
   DaemonWorkspaceSkillsStatus,
   GoalSnapshotV2,
+  PromptContentBlock,
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
 
+import {
+  CANCELLED_TURN_SETTLE_TIMEOUT_MS,
+  resolveComposerScopeKey,
+  settlesCancelledPrompt,
+  type CancelledPromptTakeBack,
+  type CancelledRetryOwner,
+  type CancelledRetryRestoreResult,
+  type CancelledRetryState,
+  type FailedPrompt,
+  type FailedPromptRetry,
+  type InFlightPrompt,
+  type TranscriptTurnErrorIdentity,
+  type TranscriptUserMessageIdentity,
+} from './utils/prompt-retry-state';
 import { isGoalGateBlocked as isGoalGateBlockedFor } from './utils/goalGate';
 import { cancelledTurnProducedNothing } from './utils/cancelledTurn';
 import {
@@ -984,114 +999,6 @@ interface OptimisticUserMessage {
   owner: CancelledRetryOwner;
 }
 
-interface FailedPrompt {
-  sessionId: string;
-  messageId: string;
-  identity: TranscriptUserMessageIdentity;
-  previousIdentity?: TranscriptUserMessageIdentity;
-  text: string;
-  images?: PromptImage[];
-  files?: PromptFile[];
-  inputAnnotations?: DaemonInputAnnotation[];
-  idempotencyKey?: string;
-  reason?: 'failed' | 'uncertain';
-  owner: CancelledRetryOwner;
-}
-
-interface TranscriptUserMessageIdentity {
-  block: DaemonTranscriptBlock;
-}
-
-interface InFlightPrompt {
-  block: DaemonTranscriptBlock;
-  text: string;
-  images?: PromptImage[];
-  files?: PromptFile[];
-  inputAnnotations?: DaemonInputAnnotation[];
-  /** The daemon's id for the prompt, known once it is admitted. */
-  promptId?: string;
-}
-
-/**
- * A prompt this tab cancelled and may take back once the daemon reports the
- * turn as ended. Nothing is decided before that: output the turn produced
- * before the cancel landed can still be on its way when the cancel returns.
- * The turn is recognised by the prompt's id, or — when the cancel cut the
- * admission response short — as the next turn of this client's to settle.
- */
-interface CancelledPromptTakeBack {
-  prompt: InFlightPrompt;
-  promptId: string | undefined;
-  clientId: string | undefined;
-  sessionId: string | undefined;
-  owner: DaemonSessionOwnerSnapshot;
-  historyComplete: boolean;
-  requestedAt: number;
-}
-
-function settlesCancelledPrompt(
-  event: { promptId: string; originatorClientId?: string },
-  takeBack: CancelledPromptTakeBack,
-): boolean {
-  if (takeBack.promptId !== undefined) {
-    return event.promptId === takeBack.promptId;
-  }
-  return (
-    takeBack.clientId !== undefined &&
-    event.originatorClientId === takeBack.clientId
-  );
-}
-
-/** Longest a cancelled turn may take to settle before its take-back lapses. */
-const CANCELLED_TURN_SETTLE_TIMEOUT_MS = 10_000;
-
-interface TranscriptTurnErrorIdentity {
-  block: DaemonTranscriptBlock;
-}
-
-interface FailedPromptRetry {
-  sessionId: string;
-  messageId: string;
-  startedAt: number;
-  admitted: boolean;
-  settled: boolean;
-  owner: CancelledRetryOwner;
-  transcriptIdentity:
-    | { kind: 'failed-prompt'; identity: TranscriptUserMessageIdentity }
-    | { kind: 'turn-error'; identity: TranscriptTurnErrorIdentity };
-}
-
-type CancelledRetryState =
-  | {
-      kind: 'failed-prompt';
-      attemptId: number;
-      failed: FailedPrompt;
-    }
-  | {
-      kind: 'turn-error';
-      attemptId: number;
-      errorId: string;
-      identity: TranscriptTurnErrorIdentity;
-      text: string;
-      images?: PromptImage[];
-      files?: PromptFile[];
-      inputAnnotations?: DaemonInputAnnotation[];
-      idempotencyKey?: string;
-      suppressInputHistory?: boolean;
-      previousRetriedTurnErrorId: string | null;
-      previousShowRetryHint: boolean;
-    };
-
-type CancelledRetryRestoreResult = 'restored' | 'pending' | 'invalid';
-
-interface CancelledRetryOwner {
-  sessionId?: string;
-  workspaceCwd?: string;
-  sessionKey?: string;
-  sourceVersion: number;
-  snapshot: DaemonSessionOwnerSnapshot;
-}
-
 function retryOwnerMatchesCurrent(
   owner: CancelledRetryOwner,
   sessionId: string | undefined,
@@ -1555,6 +1462,13 @@ export interface WebShellProps {
   composerVariant?: 'default' | 'simple';
   /** Show the composer focus glow and typing animation. Defaults to false; pass true to enable. */
   composerGlowEnabled?: boolean;
+  /**
+   * Explicit storage scope key for composer drafts and input history.
+   * Useful when embedding multiple standalone shells on the same origin so
+   * drafts do not collide under `'standalone'`. Falls back to the default
+   * `'standalone'` / `'live'` / workspace scoping when omitted.
+   */
+  composerScopeKey?: string;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
   disableArrowKeyHistory?: boolean;
   /** Optionally filter main-model entries without changing shared defaults. */
@@ -1857,6 +1771,7 @@ type PendingReasoningIntent = {
 
 const emptyComposerApi: WebShellComposerApi = {
   focus: () => {},
+  getText: () => '',
   insertText: () => {},
   setText: () => {},
   saveCurrentDraftToHistory: () => {},
@@ -3772,6 +3687,7 @@ export function App({
   allowedApprovalModes: allowedApprovalModesProp,
   composerVariant = 'default',
   composerGlowEnabled,
+  composerScopeKey,
   disableArrowKeyHistory,
   mainModelFilter,
   compactComposerOverlays = false,
@@ -3908,6 +3824,7 @@ export function App({
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
     approval: supportsApproval,
+    tasks: supportsTasks,
     compressContext: backendCompressContext,
   } = resolvedBackendCaps;
   const primaryContextControlsRef = useRef<ContextUsageControls | undefined>(
@@ -3933,8 +3850,12 @@ export function App({
   const emptyStateRightPanelItems = rightPanelItems.filter((item) =>
     EMPTY_STATE_RIGHT_PANEL_ITEMS.includes(item),
   );
-  const environmentPanelItems =
-    environmentPanel?.items ?? DEFAULT_ENVIRONMENT_PANEL_ITEMS;
+  const environmentPanelItems = useMemo(() => {
+    const items = environmentPanel?.items ?? DEFAULT_ENVIRONMENT_PANEL_ITEMS;
+    return supportsTasks
+      ? items
+      : items.filter((item) => item !== 'backgroundTasks');
+  }, [environmentPanel?.items, supportsTasks]);
   // The environment panel is only reachable through the chat header toggle,
   // so its sections replace the composer git entry (and give background
   // agents a home, which the composer task chips rely on) only when that
@@ -4654,6 +4575,7 @@ export function App({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const monitorDetailsSupported =
+    supportsTasks &&
     connection.capabilities?.features.includes(
       SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
     ) === true;
@@ -7604,6 +7526,9 @@ export function App({
             }
           : undefined;
       }
+      if (sourceSessionId === connection.sessionId && !supportsTasks) {
+        return undefined;
+      }
       const snapshot =
         sourceSessionId === connection.sessionId
           ? await sessionActions.getTasks({ silent: true })
@@ -7631,7 +7556,13 @@ export function App({
           }
         : undefined;
     },
-    [connection.sessionId, sessionActions, workspace.client, workspaceActions],
+    [
+      connection.sessionId,
+      sessionActions,
+      supportsTasks,
+      workspace.client,
+      workspaceActions,
+    ],
   );
   const hydratePendingArtifactPanelTab = useCallback(
     async (tab: Extract<ArtifactPanelTab, { kind: 'pending' }> | undefined) => {
@@ -8300,11 +8231,13 @@ export function App({
     }
     let cancelled = false;
     const restore = async () => {
-      const needsTasks = persisted?.tabs.some(
-        (tab) =>
-          (tab.kind === 'monitor' || tab.kind === 'shell') &&
-          (!tab.sessionId || tab.sessionId === connection.sessionId),
-      );
+      const needsTasks =
+        supportsTasks &&
+        persisted?.tabs.some(
+          (tab) =>
+            (tab.kind === 'monitor' || tab.kind === 'shell') &&
+            (!tab.sessionId || tab.sessionId === connection.sessionId),
+        );
       const taskSnapshot = needsTasks
         ? await sessionActions.getTasks({ silent: true }).catch(() => null)
         : undefined;
@@ -8728,6 +8661,7 @@ export function App({
     hydratePendingArtifactPanelTab,
     hydrateRestoredAttachmentTab,
     panelStateKey,
+    supportsTasks,
     resetEmptyArtifactPanel,
     restoreScheduledTaskFromLiveSource,
     rightPanelItems,
@@ -9765,7 +9699,7 @@ export function App({
     connection.sessionId,
     taskActivityKey,
     taskActivityActive,
-    connection.status === 'connected',
+    supportsTasks && connection.status === 'connected',
     backgroundTasksRefreshTrigger,
     workflowsEnabled,
     sessionScheduledTasks.syncSessionTasks,
@@ -9776,6 +9710,7 @@ export function App({
   const subSessions = useEnvironmentSubSessions({
     connection,
     refreshKey: subSessionTasksRefresh,
+    tasksSupported: supportsTasks,
     lockedWorkspaceCwd,
     workspaceCwd: activeWorkspaceCwd ?? connection.workspaceCwd,
     logicalSessionKey,
@@ -10047,7 +9982,7 @@ export function App({
   const openMonitorPanelFromTool = useCallback(
     async (tool: ACPToolCall): Promise<boolean> => {
       const sessionId = monitorDetailsSessionIdRef.current;
-      if (!sessionId) return false;
+      if (!supportsTasks || !sessionId) return false;
       const owner = sessionOwnerGuard.capture();
       try {
         const snapshot = await sessionActions.getTasks();
@@ -10067,7 +10002,7 @@ export function App({
         return false;
       }
     },
-    [openMonitorPanel, sessionActions, sessionOwnerGuard],
+    [openMonitorPanel, sessionActions, sessionOwnerGuard, supportsTasks],
   );
   useEffect(() => {
     const monitors = new Map(
@@ -10386,6 +10321,9 @@ export function App({
   const lastSubmittedPromptRef = useRef<string>('');
   const lastSubmittedImagesRef = useRef<PromptImage[] | undefined>(undefined);
   const lastSubmittedFilesRef = useRef<PromptFile[] | undefined>(undefined);
+  const lastSubmittedExtraBlocksRef = useRef<PromptContentBlock[] | undefined>(
+    undefined,
+  );
   const lastSubmittedInputAnnotationsRef = useRef<
     DaemonInputAnnotation[] | undefined
   >(undefined);
@@ -10408,6 +10346,7 @@ export function App({
     text: string;
     images?: PromptImage[];
     files?: PromptFile[];
+    extraBlocks?: PromptContentBlock[];
     inputAnnotations?: DaemonInputAnnotation[];
     suppressInputHistory?: boolean;
     owner: CancelledRetryOwner;
@@ -10420,6 +10359,7 @@ export function App({
     lastSubmittedSuppressInputHistoryRef.current = false;
     lastSubmittedImagesRef.current = undefined;
     lastSubmittedFilesRef.current = undefined;
+    lastSubmittedExtraBlocksRef.current = undefined;
     lastSubmittedInputAnnotationsRef.current = undefined;
     retryableTurnErrorIdRef.current = null;
     retryableTurnErrorIdentityRef.current = undefined;
@@ -10461,6 +10401,7 @@ export function App({
       lastSubmittedPromptRef.current = failedRetry.text;
       lastSubmittedImagesRef.current = failedRetry.images;
       lastSubmittedFilesRef.current = failedRetry.files;
+      lastSubmittedExtraBlocksRef.current = failedRetry.extraBlocks;
       lastSubmittedInputAnnotationsRef.current = failedRetry.inputAnnotations;
       lastSubmittedSuppressInputHistoryRef.current =
         failedRetry.suppressInputHistory === true;
@@ -10540,6 +10481,7 @@ export function App({
     lastSubmittedSuppressInputHistoryRef.current = false;
     lastSubmittedImagesRef.current = undefined;
     lastSubmittedFilesRef.current = undefined;
+    lastSubmittedExtraBlocksRef.current = undefined;
     lastSubmittedInputAnnotationsRef.current = undefined;
     lastSubmittedSourceVersionRef.current = -1;
     retryableTurnErrorIdRef.current = null;
@@ -10637,6 +10579,7 @@ export function App({
       lastSubmittedPromptRef.current = state.text;
       lastSubmittedImagesRef.current = state.images;
       lastSubmittedFilesRef.current = state.files;
+      lastSubmittedExtraBlocksRef.current = state.extraBlocks;
       lastSubmittedInputAnnotationsRef.current = state.inputAnnotations;
       lastSubmittedSuppressInputHistoryRef.current =
         state.suppressInputHistory === true;
@@ -14452,6 +14395,7 @@ export function App({
         skipSubmitBefore?: boolean;
         submittedPrompt?: string;
         suppressInputHistory?: boolean;
+        extraBlocks?: readonly PromptContentBlock[];
         inputAnnotations?: DaemonInputAnnotation[];
         clearComposerOnPromptStart?: boolean;
         commitComposerAccepted?: ComposerSubmitCommit;
@@ -14505,6 +14449,10 @@ export function App({
       let preparedInputAnnotations = opts?.inputAnnotations
         ? [...opts.inputAnnotations]
         : [];
+      let preparedExtraBlocks: PromptContentBlock[] | undefined =
+        opts?.extraBlocks && opts.extraBlocks.length > 0
+          ? [...opts.extraBlocks]
+          : undefined;
       let promptPreparationOwner: symbol | undefined;
       const startPreparing = () => {
         promptPreparationOwner ??= beginPromptPreparation();
@@ -14588,9 +14536,13 @@ export function App({
               preparedPrompt,
               preparedInputAnnotations,
               prepared,
+              preparedExtraBlocks,
             );
             preparedPrompt = resolved.prompt;
             preparedInputAnnotations = [...(resolved.inputAnnotations ?? [])];
+            preparedExtraBlocks = resolved.extraBlocks
+              ? [...resolved.extraBlocks]
+              : undefined;
           }
           if (!admissionSourceIsCurrent()) {
             restoreCancelledSubmitState();
@@ -14631,7 +14583,8 @@ export function App({
       if (
         !preparedPrompt.trim() &&
         (images?.length ?? 0) === 0 &&
-        (files?.length ?? 0) === 0
+        (files?.length ?? 0) === 0 &&
+        (preparedExtraBlocks?.length ?? 0) === 0
       ) {
         restoreCancelledSubmitState();
         return;
@@ -14643,6 +14596,7 @@ export function App({
       opts?.onPreparedSubmit?.({
         prompt: preparedPrompt,
         inputAnnotations: preparedInputAnnotations,
+        ...(preparedExtraBlocks ? { extraBlocks: preparedExtraBlocks } : {}),
       });
       if (!hasAsyncPreflight && shouldShowPreparing) {
         startPreparing();
@@ -14793,6 +14747,9 @@ export function App({
                 : {}),
               images,
               files,
+              ...(preparedExtraBlocks
+                ? { extraBlocks: preparedExtraBlocks }
+                : {}),
               inputAnnotations:
                 preparedInputAnnotations.length > 0
                   ? preparedInputAnnotations
@@ -14882,6 +14839,7 @@ export function App({
         lastSubmittedPromptRef.current = preparedPrompt;
         lastSubmittedImagesRef.current = images;
         lastSubmittedFilesRef.current = files;
+        lastSubmittedExtraBlocksRef.current = preparedExtraBlocks;
         lastSubmittedInputAnnotationsRef.current =
           preparedInputAnnotations.length > 0
             ? preparedInputAnnotations
@@ -14959,6 +14917,7 @@ export function App({
           text: preparedPrompt,
           images,
           files,
+          extraBlocks: preparedExtraBlocks,
           inputAnnotations: preparedInputAnnotations,
         };
         inFlightPromptRef.current = inFlightPrompt;
@@ -14993,6 +14952,7 @@ export function App({
         ...(opts?.source ? { source: opts.source } : {}),
         images,
         files,
+        ...(preparedExtraBlocks ? { extraBlocks: preparedExtraBlocks } : {}),
         inputAnnotations:
           preparedInputAnnotations.length > 0
             ? preparedInputAnnotations
@@ -15036,7 +14996,8 @@ export function App({
         sessionIdAfterEnsure &&
         (preparedPrompt.trim() ||
           (images?.length ?? 0) > 0 ||
-          (files?.length ?? 0) > 0)
+          (files?.length ?? 0) > 0 ||
+          (preparedExtraBlocks?.length ?? 0) > 0)
       ) {
         dispatchSessionChangeRef.current?.({
           type: 'submit',
@@ -15558,6 +15519,7 @@ export function App({
       bindBlockId: failed.messageId,
       skipPrepareSubmit: true,
       idempotencyKey: retryIdempotencyKey,
+      ...(failed.extraBlocks ? { extraBlocks: failed.extraBlocks } : {}),
       inputAnnotations: failed.inputAnnotations,
       ...(lastSubmittedSuppressInputHistoryRef.current &&
       lastSubmittedPromptRef.current === failed.text &&
@@ -15842,13 +15804,18 @@ export function App({
         if (
           !prepared.prompt.trim() &&
           (images?.length ?? 0) === 0 &&
-          (files?.length ?? 0) === 0
+          (files?.length ?? 0) === 0 &&
+          (prepared.extraBlocks?.length ?? 0) === 0
         ) {
           return false;
         }
         const annotations =
           prepared.inputAnnotations && prepared.inputAnnotations.length > 0
             ? [...prepared.inputAnnotations]
+            : undefined;
+        const extraBlocks =
+          prepared.extraBlocks && prepared.extraBlocks.length > 0
+            ? [...prepared.extraBlocks]
             : undefined;
         const result = rawEnqueuePrompt(
           prepared.prompt,
@@ -15858,6 +15825,7 @@ export function App({
           annotations,
           undefined,
           submittedPrompt,
+          extraBlocks,
         );
         if (result !== false) {
           clearFollowup();
@@ -15873,7 +15841,8 @@ export function App({
           sessionId &&
           (prepared.prompt.trim() ||
             (images?.length ?? 0) > 0 ||
-            (files?.length ?? 0) > 0)
+            (files?.length ?? 0) > 0 ||
+            (extraBlocks?.length ?? 0) > 0)
         ) {
           dispatchSessionChangeRef.current?.({
             type: 'submit',
@@ -15915,6 +15884,7 @@ export function App({
         void (async () => {
           let preparedPrompt = text;
           let preparedInputAnnotations = normalizedInputAnnotations;
+          let preparedExtraBlocks: PromptContentBlock[] | undefined;
           try {
             if (prepare) {
               const prepared = await prepare({
@@ -15926,9 +15896,13 @@ export function App({
                 preparedPrompt,
                 preparedInputAnnotations,
                 prepared,
+                preparedExtraBlocks,
               );
               preparedPrompt = resolved.prompt;
               preparedInputAnnotations = [...(resolved.inputAnnotations ?? [])];
+              preparedExtraBlocks = resolved.extraBlocks
+                ? [...resolved.extraBlocks]
+                : undefined;
             }
             if (!submissionOwnerIsCurrent()) return;
             if (submitBefore) {
@@ -15942,6 +15916,9 @@ export function App({
               {
                 prompt: preparedPrompt,
                 inputAnnotations: preparedInputAnnotations,
+                ...(preparedExtraBlocks
+                  ? { extraBlocks: preparedExtraBlocks }
+                  : {}),
               },
               sourceSessionId,
               sourceWorkspaceCwd,
@@ -17663,12 +17640,14 @@ export function App({
         composerSourceVersionRef.current &&
       (lastSubmittedPromptRef.current.length > 0 ||
         (lastSubmittedImagesRef.current?.length ?? 0) > 0 ||
-        (lastSubmittedFilesRef.current?.length ?? 0) > 0);
+        (lastSubmittedFilesRef.current?.length ?? 0) > 0 ||
+        (lastSubmittedExtraBlocksRef.current?.length ?? 0) > 0);
     if (retryableTurnError && previousIdentity && !identityMatches) {
       lastSubmittedPromptRef.current = '';
       lastSubmittedSuppressInputHistoryRef.current = false;
       lastSubmittedImagesRef.current = undefined;
       lastSubmittedFilesRef.current = undefined;
+      lastSubmittedExtraBlocksRef.current = undefined;
       lastSubmittedInputAnnotationsRef.current = undefined;
       lastSubmittedSourceVersionRef.current = -1;
       retryableTurnErrorIdentityRef.current = undefined;
@@ -21449,6 +21428,7 @@ export function App({
       workflowToolUseId?: string,
       hadToolMessage = false,
     ) => {
+      if (!supportsTasks) return;
       if (!requireActiveSessionForLocalCommand()) return;
       const owner = sessionOwnerGuard.capture();
       const requestId = ++tasksPanelRequestIdRef.current;
@@ -21490,6 +21470,7 @@ export function App({
       requireActiveSessionForLocalCommand,
       sessionActions,
       sessionOwnerGuard,
+      supportsTasks,
       workflowsEnabled,
     ],
   );
@@ -21650,11 +21631,16 @@ export function App({
     }
   }, [mainView, sessionWorkflowEnabled, sessionWorkflowSettingsResolved]);
   const openEnvironmentTasksPanel = useCallback(() => {
+    if (!supportsTasks) return;
     if (!requireActiveSessionForLocalCommand()) return;
     setEnvironmentPanelOpen(true);
     persistEnvironmentPanelOpen(true);
     setBackgroundTasksRefreshTrigger((value) => value + 1);
-  }, [persistEnvironmentPanelOpen, requireActiveSessionForLocalCommand]);
+  }, [
+    persistEnvironmentPanelOpen,
+    requireActiveSessionForLocalCommand,
+    supportsTasks,
+  ]);
   const openEnvironmentTask = useCallback(
     (task: DaemonSessionTaskWithWorkflowStatus) => {
       if (task.kind === 'monitor' || task.kind === 'shell') {
@@ -22201,6 +22187,9 @@ export function App({
               text: preparedEdit.prompt,
               images,
               files,
+              extraBlocks: preparedEdit.extraBlocks
+                ? [...preparedEdit.extraBlocks]
+                : undefined,
               inputAnnotations: preparedEdit.inputAnnotations
                 ? [...preparedEdit.inputAnnotations]
                 : undefined,
@@ -22542,6 +22531,7 @@ export function App({
         let optimisticUserMessage: OptimisticUserMessage | undefined;
         let submittedPromptText = promptText;
         let submittedInputAnnotations = sendOptions.inputAnnotations;
+        let submittedExtraBlocks: PromptContentBlock[] | undefined;
         let admitted = false;
         let admissionStarted = false;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
@@ -22564,6 +22554,9 @@ export function App({
                 !recovering && clearComposerOnPromptStart,
               ...(recovering
                 ? {
+                    ...(submittedExtraBlocks
+                      ? { extraBlocks: submittedExtraBlocks }
+                      : {}),
                     inputAnnotations: submittedInputAnnotations,
                     skipPrepareSubmit: true,
                     skipSubmitBefore: true,
@@ -22586,6 +22579,9 @@ export function App({
                 const annotations = prepared.inputAnnotations ?? [];
                 submittedInputAnnotations =
                   annotations.length > 0 ? [...annotations] : undefined;
+                const extraBlocks = prepared.extraBlocks ?? [];
+                submittedExtraBlocks =
+                  extraBlocks.length > 0 ? [...extraBlocks] : undefined;
               },
               commitComposerAccepted:
                 !recovering && clearComposerOnPromptStart
@@ -22660,6 +22656,7 @@ export function App({
                 text: submittedPromptText,
                 images: promptImages,
                 files: promptFiles,
+                extraBlocks: submittedExtraBlocks,
                 inputAnnotations: submittedInputAnnotations,
                 idempotencyKey: submissionIdempotencyKey,
                 reason: admissionUncertain ? 'uncertain' : 'failed',
@@ -24401,7 +24398,8 @@ export function App({
       connectionRef.current.sessionId &&
       (lastSubmittedPromptRef.current ||
         (lastSubmittedImagesRef.current?.length ?? 0) > 0 ||
-        (lastSubmittedFilesRef.current?.length ?? 0) > 0)
+        (lastSubmittedFilesRef.current?.length ?? 0) > 0 ||
+        (lastSubmittedExtraBlocksRef.current?.length ?? 0) > 0)
     ) {
       const savedRetryErrorIdentity = retryableTurnErrorIdentityRef.current;
       const currentRetryError = getRetryableTurnError(
@@ -24416,6 +24414,7 @@ export function App({
         lastSubmittedSuppressInputHistoryRef.current = false;
         lastSubmittedImagesRef.current = undefined;
         lastSubmittedFilesRef.current = undefined;
+        lastSubmittedExtraBlocksRef.current = undefined;
         lastSubmittedInputAnnotationsRef.current = undefined;
         lastSubmittedSourceVersionRef.current = -1;
         retryableTurnErrorIdRef.current = null;
@@ -24435,6 +24434,7 @@ export function App({
       }
       const retryImages = lastSubmittedImagesRef.current;
       const retryFiles = lastSubmittedFilesRef.current;
+      const retryExtraBlocks = lastSubmittedExtraBlocksRef.current;
       const retryInputAnnotations = lastSubmittedInputAnnotationsRef.current;
       const retrySuppressInputHistory =
         lastSubmittedSuppressInputHistoryRef.current;
@@ -24475,6 +24475,7 @@ export function App({
         optimisticUserMessage: false,
         retry: true,
         idempotencyKey: retryIdempotencyKey,
+        ...(retryExtraBlocks ? { extraBlocks: retryExtraBlocks } : {}),
         inputAnnotations: retryInputAnnotations,
         ...(retrySuppressInputHistory ? { suppressInputHistory: true } : {}),
         onAdmissionStarted: () => {
@@ -24501,6 +24502,7 @@ export function App({
             text: retryText,
             images: retryImages,
             files: retryFiles,
+            extraBlocks: retryExtraBlocks,
             inputAnnotations: retryInputAnnotations,
             idempotencyKey: retryIdempotencyKey,
             suppressInputHistory: retrySuppressInputHistory,
@@ -24524,6 +24526,7 @@ export function App({
               text: retryText,
               images: retryImages,
               files: retryFiles,
+              extraBlocks: retryExtraBlocks,
               inputAnnotations: retryInputAnnotations,
               idempotencyKey: retryIdempotencyKey,
               suppressInputHistory: retrySuppressInputHistory,
@@ -24546,6 +24549,7 @@ export function App({
               text: retryText,
               images: retryImages,
               files: retryFiles,
+              extraBlocks: retryExtraBlocks,
               inputAnnotations: retryInputAnnotations,
               idempotencyKey: retryIdempotencyKey,
               suppressInputHistory: retrySuppressInputHistory,
@@ -24564,6 +24568,7 @@ export function App({
                 text: retryText,
                 images: retryImages,
                 files: retryFiles,
+                extraBlocks: retryExtraBlocks,
                 inputAnnotations: retryInputAnnotations,
                 suppressInputHistory: retrySuppressInputHistory,
                 owner: retryOwner,
@@ -30546,7 +30551,9 @@ export function App({
                               sessionWorkflowEnabled && showFloatingTodos
                                 ? floatingTodosUseSessionWorkflow
                                   ? openWorkflowInspector
-                                  : openTasksPanel
+                                  : supportsTasks
+                                    ? openTasksPanel
+                                    : undefined
                                 : undefined
                             }
                           />
@@ -30962,16 +30969,16 @@ export function App({
                         composerSubmitBlocked={sessionWriteBlocked}
                         commands={commands}
                         atWorkspaceCwd={composerWorkspaceCwd}
-                        composerScopeKey={
-                          effectiveSessionContext?.kind === 'standalone'
-                            ? 'standalone'
-                            : effectiveSessionContext?.kind === 'live'
-                              ? 'live'
-                              : undefined
-                        }
+                        composerScopeKey={resolveComposerScopeKey(
+                          composerScopeKey,
+                          effectiveSessionContext,
+                        )}
                         workspaceFeaturesEnabled={workspaceContextActive}
                         visibleToolbarActions={visibleComposerToolbarActions}
                         composerProps={{
+                          ...(effectiveSessionContext?.kind === 'standalone'
+                            ? { disableLegacyHistoryFallback: true }
+                            : {}),
                           addMenuScopeKey: composerMenuScopeKey,
                           liveVoicePortalContainer:
                             collapsedComposerVoice.liveVoicePortalContainer,

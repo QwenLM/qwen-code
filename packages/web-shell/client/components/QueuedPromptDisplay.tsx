@@ -6,7 +6,10 @@
 
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
-import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonInputAnnotation,
+  PromptContentBlock,
+} from '@qwen-code/sdk/daemon';
 import { GripVerticalIcon } from 'lucide-react';
 import { Fragment, type PointerEvent, useState } from 'react';
 import deleteIconUrl from '../assets/icons/delete.svg';
@@ -132,6 +135,7 @@ export interface QueuedPrompt {
   text: string;
   images?: PromptImage[];
   files?: PromptFile[];
+  extraBlocks?: PromptContentBlock[];
   inputAnnotations?: DaemonInputAnnotation[];
   onComplete?: () => void;
   onAdmitted?: () => void;

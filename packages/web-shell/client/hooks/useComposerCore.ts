@@ -5845,8 +5845,23 @@ export function useComposerCore(
             setMobileText(nextText);
           } else {
             const current = mobileTextRef.current;
-            const start = el ? el.selectionStart : current.length;
-            const end = el ? el.selectionEnd : current.length;
+            const position = options?.position ?? 'cursor';
+            const start =
+              position === 'start'
+                ? 0
+                : position === 'end'
+                  ? current.length
+                  : el
+                    ? el.selectionStart
+                    : current.length;
+            const end =
+              position === 'start'
+                ? 0
+                : position === 'end'
+                  ? current.length
+                  : el
+                    ? el.selectionEnd
+                    : current.length;
             caret = start + text.length;
             nextText = current.slice(0, start) + text + current.slice(end);
             setMobileText(nextText);
@@ -5890,32 +5905,42 @@ export function useComposerCore(
         view.focus();
         return;
       }
+      const position = options?.position ?? 'cursor';
       const selection = view.state.selection.main;
+      const insertFrom =
+        position === 'start'
+          ? 0
+          : position === 'end'
+            ? view.state.doc.length
+            : selection.from;
+      const insertTo =
+        position === 'start'
+          ? 0
+          : position === 'end'
+            ? view.state.doc.length
+            : selection.to;
       let insert = text;
       let skipInsert = false;
       let caretOverride: number | null = null;
       const openAtMenu = text === '@';
       let openSlashMenu = text === '/';
       if (text === '/') {
-        const line = view.state.doc.lineAt(selection.head);
+        const line = view.state.doc.lineAt(insertFrom);
         if (line.text.startsWith('/')) {
           skipInsert = true;
-        } else if (view.state.doc.length > 0) {
+        } else if (view.state.doc.length > 0 && position === 'cursor') {
           skipInsert = true;
           openSlashMenu = false;
         }
       } else if (text === '@') {
         const before =
-          selection.from > 0
-            ? view.state.doc.sliceString(selection.from - 1, selection.from)
+          insertFrom > 0
+            ? view.state.doc.sliceString(insertFrom - 1, insertFrom)
             : '';
-        const after = view.state.doc.sliceString(
-          selection.from,
-          selection.from + 1,
-        );
+        const after = view.state.doc.sliceString(insertFrom, insertFrom + 1);
         if (after === '@') {
           skipInsert = true;
-          caretOverride = selection.from + 1;
+          caretOverride = insertFrom + 1;
         } else if (before === '@') {
           skipInsert = true;
         } else if (before && !/\s/.test(before)) {
@@ -5924,12 +5949,12 @@ export function useComposerCore(
       }
       if (!skipInsert) {
         view.dispatch({
-          changes: { from: selection.from, to: selection.to, insert },
-          selection: { anchor: selection.from + insert.length },
+          changes: { from: insertFrom, to: insertTo, insert },
+          selection: { anchor: insertFrom + insert.length },
           scrollIntoView: true,
         });
         if (openAtMenu) {
-          autoTriggerRef.current = { text: insert, from: selection.from };
+          autoTriggerRef.current = { text: insert, from: insertFrom };
         }
       } else if (caretOverride !== null) {
         view.dispatch({

@@ -449,6 +449,7 @@ export function ChatPane({
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
     approval: supportsApproval,
+    tasks: supportsTasks,
     compressContext: backendCompressContext,
   } = backendCaps;
   // The submit callback is built before the pane's own controls exist, so it
@@ -511,7 +512,7 @@ export function ChatPane({
     connection.sessionId,
     taskActivityKey,
     taskActivityActive,
-    connection.status === 'connected',
+    supportsTasks && connection.status === 'connected',
     0,
     workflowsEnabled,
   );
@@ -597,13 +598,15 @@ export function ChatPane({
   const monitorSessionIdRef = useRef(connection.sessionId);
   monitorSessionIdRef.current = connection.sessionId;
   const monitorDetailsSupported =
+    supportsTasks &&
     connection.capabilities?.features.includes(
       SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
-    ) === true && onOpenMonitor !== undefined;
+    ) === true &&
+    onOpenMonitor !== undefined;
   const openMonitorDetails = useCallback(
     async (tool: ACPToolCall): Promise<boolean> => {
       const sessionId = monitorSessionIdRef.current;
-      if (!sessionId || !onOpenMonitor) return false;
+      if (!supportsTasks || !sessionId || !onOpenMonitor) return false;
       try {
         const snapshot = await actions.getTasks();
         if (
@@ -620,7 +623,7 @@ export function ChatPane({
         return false;
       }
     },
-    [actions, onOpenMonitor],
+    [actions, onOpenMonitor, supportsTasks],
   );
   useEffect(() => {
     const sessionId = connection.sessionId;

@@ -72,6 +72,7 @@ import {
   useSessionReading,
   type SessionReading,
 } from './session-reading';
+import { useTranscriptBottomScrollSettle } from './message-list-restore-scroll';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
 import type { MessageDeletionControls } from '../hooks/useMessageDeletion';
@@ -4509,10 +4510,6 @@ export const MessageList = memo(
     const pendingNewUserSmoothScroll = useRef(false);
     const prevLoadingTranscript = useRef(loadingTranscript);
     const pendingTranscriptBottomScroll = useRef(Boolean(loadingTranscript));
-    const transcriptBottomScrollFrame = useRef<number | undefined>(undefined);
-    const transcriptBottomScrollSettleFrame = useRef<number | undefined>(
-      undefined,
-    );
     const prevBottomOverlayInset = useRef(bottomOverlayInset);
     const prevActiveExecutionKey = useRef<string | null>(null);
     const prevCatchingUp: MutableRefObject<boolean | undefined> =
@@ -4573,10 +4570,14 @@ export const MessageList = memo(
       setSuppressOlderHistoryLoadingStatus,
     ] = useState(false);
 
+    const pendingScrollRef = useRef<LocateFlashTarget | null>(null);
+    const cancelBottomScrollRef = useRef<() => void>(() => {});
+
     // Shared subset of the per-session reset performed by the render-phase
     // session switch below and the /clear effect; each caller keeps its
     // remaining resets at the call site.
     const resetSessionScopedViewState = useCallback(() => {
+      cancelBottomScrollRef.current();
       if (pendingFollowRecheckFrame.current !== undefined) {
         window.cancelAnimationFrame(pendingFollowRecheckFrame.current);
         pendingFollowRecheckFrame.current = undefined;
@@ -5087,14 +5088,6 @@ export const MessageList = memo(
           window.cancelAnimationFrame(olderHistoryTopCheckFrame.current);
         }
         cancelTranscriptReload();
-        if (transcriptBottomScrollFrame.current !== undefined) {
-          window.cancelAnimationFrame(transcriptBottomScrollFrame.current);
-        }
-        if (transcriptBottomScrollSettleFrame.current !== undefined) {
-          window.cancelAnimationFrame(
-            transcriptBottomScrollSettleFrame.current,
-          );
-        }
       },
       [cancelTranscriptReload],
     );
@@ -5382,11 +5375,25 @@ export const MessageList = memo(
       [discardOlderHistoryAnchor, scrollToBottom, setShouldFollow],
     );
 
+    const {
+      cancel: cancelTranscriptBottomScrollFrames,
+      schedule: scheduleTranscriptBottomScrollSettle,
+    } = useTranscriptBottomScrollSettle({
+      catchingUpRef,
+      followPausedByUserRef,
+      hasPendingScroll: () => pendingScrollRef.current !== null,
+      setShouldFollow,
+      scrollToBottom,
+    });
+    cancelBottomScrollRef.current = cancelTranscriptBottomScrollFrames;
+
     const pauseForReading = useCallback(() => {
+      cancelTranscriptBottomScrollFrames();
       pendingTranscriptBottomScroll.current = false;
+      initialBottomFollowPending.current = false;
       followPausedByUserRef.current = true;
       setShouldFollow(false);
-    }, [setShouldFollow]);
+    }, [cancelTranscriptBottomScrollFrames, setShouldFollow]);
     const initialReading = useSessionReading(
       sessionReading,
       containerRef,
@@ -5745,6 +5752,9 @@ export const MessageList = memo(
         // target sits near the bottom, and the next streaming height change
         // would pull the viewport back to the tail. An instant (non-smooth)
         // scroll keeps that cooldown window short and deterministic.
+        cancelTranscriptBottomScrollFrames();
+        pendingTranscriptBottomScroll.current = false;
+        initialBottomFollowPending.current = false;
         followPausedByUserRef.current = true;
         setShouldFollow(false);
         scrollCooldownCount.current += 1;
@@ -5782,6 +5792,7 @@ export const MessageList = memo(
         flashMessage(target, getItemKey(rowIndex), gen, userGen);
       },
       [
+        cancelTranscriptBottomScrollFrames,
         useVirtualScroll,
         virtualizer,
         getItemKey,
@@ -5813,8 +5824,6 @@ export const MessageList = memo(
 
     // A scroll target that currently sits inside a collapsed turn: expand the
     // turn, then finish the scroll once its rows materialize in `visibleItems`.
-    const pendingScrollRef = useRef<LocateFlashTarget | null>(null);
-
     const scrollToMessage = useCallback(
       (
         messageId: string,
@@ -5847,6 +5856,11 @@ export const MessageList = memo(
           displayItems,
         );
         if (collapsedBgGroupId) {
+          cancelTranscriptBottomScrollFrames();
+          pendingTranscriptBottomScroll.current = false;
+          initialBottomFollowPending.current = false;
+          followPausedByUserRef.current = true;
+          setShouldFollow(false);
           pendingScrollRef.current = target;
           setBackgroundRoundOverrides((prev) => {
             if (prev.get(collapsedBgGroupId) === true) return prev;
@@ -5882,6 +5896,11 @@ export const MessageList = memo(
                 ))),
         );
         if (hiddenByRound) return false;
+        cancelTranscriptBottomScrollFrames();
+        pendingTranscriptBottomScroll.current = false;
+        initialBottomFollowPending.current = false;
+        followPausedByUserRef.current = true;
+        setShouldFollow(false);
         pendingScrollRef.current = target;
         setCollapseOverrides((prev) => {
           if (prev.get(turnId) === true) return prev;
@@ -5891,7 +5910,7 @@ export const MessageList = memo(
         });
         return true;
       },
-      [],
+      [cancelTranscriptBottomScrollFrames, setShouldFollow],
     );
 
     useImperativeHandle(
@@ -6539,52 +6558,44 @@ export const MessageList = memo(
       if (
         prevCatchingUp.current &&
         !catchingUp &&
-        !followPausedByUserRef.current
+        !followPausedByUserRef.current &&
+        pendingScrollRef.current === null
       ) {
         setShouldFollow(true);
         scrollToBottom('auto');
+        scheduleTranscriptBottomScrollSettle();
       }
       prevCatchingUp.current = catchingUp;
-    }, [catchingUp, scrollToBottom, setShouldFollow]);
+    }, [
+      catchingUp,
+      scheduleTranscriptBottomScrollSettle,
+      scrollToBottom,
+      setShouldFollow,
+    ]);
 
     useLayoutEffect(() => {
       if (loadingTranscript) {
         pendingTranscriptBottomScroll.current = true;
+        if (pendingScrollRef.current === null) {
+          followPausedByUserRef.current = false;
+        }
         return;
       }
       if (!pendingTranscriptBottomScroll.current) return;
       if (catchingUp || messages.length === 0) return;
 
       pendingTranscriptBottomScroll.current = false;
-      followPausedByUserRef.current = false;
+      if (followPausedByUserRef.current || pendingScrollRef.current !== null) {
+        return;
+      }
       setShouldFollow(true);
-      pendingScrollRef.current = null;
-
-      if (transcriptBottomScrollFrame.current !== undefined) {
-        window.cancelAnimationFrame(transcriptBottomScrollFrame.current);
-      }
-      if (transcriptBottomScrollSettleFrame.current !== undefined) {
-        window.cancelAnimationFrame(transcriptBottomScrollSettleFrame.current);
-      }
-      const scrollIfStillFollowing = () => {
-        if (catchingUpRef.current || followPausedByUserRef.current) return;
-        setShouldFollow(true);
-        scrollToBottom('auto');
-      };
-
-      transcriptBottomScrollFrame.current = window.requestAnimationFrame(() => {
-        transcriptBottomScrollFrame.current = undefined;
-        scrollIfStillFollowing();
-        transcriptBottomScrollSettleFrame.current =
-          window.requestAnimationFrame(() => {
-            transcriptBottomScrollSettleFrame.current = undefined;
-            scrollIfStillFollowing();
-          });
-      });
+      scrollToBottom('auto');
+      scheduleTranscriptBottomScrollSettle();
     }, [
       catchingUp,
       loadingTranscript,
       messages.length,
+      scheduleTranscriptBottomScrollSettle,
       scrollToBottom,
       setShouldFollow,
     ]);
@@ -7049,10 +7060,14 @@ export const MessageList = memo(
         isNewUserMessage ||
         !followPausedByUserRef.current
       ) {
+        if (isInitialContent && pendingScrollRef.current !== null) return;
         if (!followPausedByUserRef.current) {
           setShouldFollow(true);
         }
         scrollToBottom('auto');
+        if (isInitialContent && !followPausedByUserRef.current) {
+          scheduleTranscriptBottomScrollSettle();
+        }
         pendingNewUserSmoothScroll.current = false;
       }
     }, [
@@ -7060,6 +7075,7 @@ export const MessageList = memo(
       totalCount,
       catchingUp,
       messages.length,
+      scheduleTranscriptBottomScrollSettle,
       scrollToBottom,
       setShouldFollow,
     ]);

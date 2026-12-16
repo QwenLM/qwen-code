@@ -23,6 +23,7 @@ import type {
   DaemonSessionArtifact,
   DaemonSessionAttachmentReference,
   DaemonSessionPrInfo,
+  PromptContentBlock,
   SessionSource,
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
@@ -358,6 +359,11 @@ export interface UserMessageContentRenderInfo {
 export interface WebShellPreparedSubmit {
   prompt: string;
   inputAnnotations?: readonly DaemonInputAnnotation[];
+  /**
+   * Optional extra content blocks (such as `resource_link` entries) to append
+   * to `PromptRequest.prompt` alongside the prepared text and attachments.
+   */
+  extraBlocks?: readonly PromptContentBlock[];
 }
 
 export interface WebShellSubmitSnapshot {
@@ -601,6 +607,12 @@ export interface WebShellComposerTagOptions {
 
 export interface WebShellComposerTextOptions {
   mode?: 'append' | 'replace';
+  /**
+   * Insertion target when `mode` is not `'replace'`. Defaults to `'cursor'`
+   * (inserts at the current selection). `'start'` prepends at offset 0 and
+   * `'end'` appends at the end of the document, preserving inline tags.
+   */
+  position?: 'cursor' | 'start' | 'end';
 }
 
 export interface WebShellComposerInput {
@@ -687,6 +699,7 @@ export interface WebShellComposerApi {
   /** Prepare this composer's session without submitting a prompt. */
   ensureSession?(): Promise<string>;
   focus?(): void;
+  getText(): string;
   insertText(text: string, options?: WebShellComposerTextOptions): void;
   setText(text: string): void;
   /** Saves the current nonblank prompt text to Input history without sending it. */
@@ -844,6 +857,8 @@ export interface WebShellBackendCapabilities {
   plan?: boolean;
   /** Whether the session backend supports approval mode changes and `/approval-mode`. Defaults to `true`. */
   approval?: boolean;
+  /** Whether the session backend supports background task queries and `/tasks`. Defaults to `true`. */
+  tasks?: boolean;
   /**
    * Whether Web Shell should itself query context usage on connect and after
    * each settled turn. Only backends that expose `getContextUsage` without
@@ -866,6 +881,7 @@ export interface ResolvedWebShellBackendCapabilities {
   contextUsage: boolean;
   plan: boolean;
   approval: boolean;
+  tasks: boolean;
   contextUsageSync: boolean;
   compressContext?: WebShellBackendCapabilities['compressContext'];
 }
@@ -878,6 +894,7 @@ export function resolveWebShellBackendCapabilities(
     contextUsage,
     plan: capabilities?.plan ?? true,
     approval: capabilities?.approval ?? true,
+    tasks: capabilities?.tasks ?? true,
     contextUsageSync: capabilities?.contextUsageSync ?? false,
     ...(contextUsage && capabilities?.compressContext
       ? { compressContext: capabilities.compressContext }
