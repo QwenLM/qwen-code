@@ -382,7 +382,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
 // validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_587;
+// Merging main 34a1c49a609e on top of the Web Shell model-scope slice (four
+// model.* keys in the transcript-inlined EN and ZH-CN catalogs, with the
+// slice's component modules staying out of the document entry) measures
+// 2,159,734 injected JS bytes on Node 22.23.4 x64 (component CSS 1,992,678).
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track to the merged measurement with
+// the same 713 / 1,713 margins so the hard ceiling clears.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_734;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
