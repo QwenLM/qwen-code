@@ -24,6 +24,10 @@ import { ResourceRegistry } from '../resources/resource-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MCPServerStatus, updateMCPServerStatus } from './mcp-client.js';
+import {
+  removeMCPServerStatus,
+  setMCPServerExpandedSecrets,
+} from './mcp-status.js';
 import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import {
@@ -912,6 +916,29 @@ describe('McpTransportPool', () => {
       expect(c).toBeDefined();
     });
 
+    it('redacts expanded secrets from pool spawn failure debug logs', async () => {
+      const secret = 'pool-spawn-failure-secret';
+      const stub = createDebugLogger('test') as unknown as { error: Mock };
+      stub.error.mockClear();
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const mocked = mockMcpSuccess();
+        mocked.connect.mockRejectedValueOnce(
+          new Error(`boom argv=--key=${secret}`),
+        );
+        const pool = mkPool();
+        const cfg = new MCPServerConfig('node');
+        await expect(acquire(pool, 'srv', cfg, 's1')).rejects.toThrow(/boom/);
+        const logs = stub.error.mock.calls
+          .map((args) => args.map(String).join(' '))
+          .join('\n');
+        expect(logs).not.toContain(secret);
+        expect(logs).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
+    });
+
     // F2 (#4175 follow-up — W133-a / W134 PR B): self-heal observability.
     // W133-a threads the upstream `McpClient.onerror` cause into the
     // silent-drop 'failed' event's `lastError`; W134 surfaces orphan-process
@@ -960,6 +987,21 @@ describe('McpTransportPool', () => {
       expect(failed.event?.lastError).toBe(
         'transport disconnected (silent transport drop)',
       );
+    });
+
+    it('redacts expanded secrets from the silent-drop failed event lastError', async () => {
+      const secret = 'pool-failed-event-secret';
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const { mocked, conn } = await acquireOne();
+        const failed = captureFailed(conn);
+        sdkOnError(mocked, new Error(`EPIPE argv=--key=${secret}`));
+        expect(failed.event).toBeDefined();
+        expect(failed.event?.lastError).not.toContain(secret);
+        expect(failed.event?.lastError).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
     });
 
     const OBSERVABILITY = 'silent-drop sweep observability';
@@ -1090,6 +1132,31 @@ describe('McpTransportPool', () => {
       expect(results).toHaveLength(1);
       expect(results[0].restarted).toBe(true);
       expect(results[0].entryIndex).toBe(0);
+    });
+
+    it('redacts expanded secrets from restart failure logs and results', async () => {
+      const secret = 'pool-restart-failure-secret';
+      const stub = createDebugLogger('test') as unknown as { error: Mock };
+      stub.error.mockClear();
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const { mocked, pool } = await acquireOne();
+        mocked.connect.mockRejectedValueOnce(
+          new Error(`restart argv=--key=${secret}`),
+        );
+        const results = await pool.restartByName('srv');
+        expect(results).toHaveLength(1);
+        expect(results[0].restarted).toBe(false);
+        expect(results[0].reason).not.toContain(secret);
+        expect(results[0].reason).toContain('[redacted]');
+        const logs = stub.error.mock.calls
+          .map((args) => args.map(String).join(' '))
+          .join('\n');
+        expect(logs).not.toContain(secret);
+        expect(logs).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
     });
 
     it('re-arms drain timer when restarting an idle entry (W85/W106)', async () => {

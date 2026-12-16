@@ -975,7 +975,7 @@ export class McpClient {
           );
         } catch (error) {
           debugLogger.debug(
-            `Could not terminate MCP session for server '${this.serverName}' during disconnect (continuing): ${getErrorMessage(error)}`,
+            `Could not terminate MCP session for server '${this.serverName}' during disconnect (continuing): ${redactMcpServerError(this.serverName, getErrorMessage(error))}`,
           );
         }
       }
@@ -1288,7 +1288,7 @@ export async function probeMcpServerForOAuth(
       }
     } catch (fetchError) {
       debugLogger.debug(
-        `Failed to probe MCP server for OAuth challenge: ${getErrorMessage(fetchError)}`,
+        `Failed to probe MCP server for OAuth challenge: ${redactMcpServerError(mcpServerName, getErrorMessage(fetchError))}`,
       );
     }
 
@@ -1325,7 +1325,11 @@ async function handleAutomaticOAuth(
       oauthConfig = await retryWithBackoff(
         () => OAuthUtils.discoverOAuthConfig(resourceMetadataUri),
         `${mcpServerName}/oauth-discovery`,
-        { maxRetries: 1 },
+        {
+          maxRetries: 1,
+          redactErrorMessage: (message) =>
+            redactMcpServerError(mcpServerName, message),
+        },
       );
     } else if (hasNetworkTransport(mcpServerConfig)) {
       // Fallback: try to discover OAuth config from the base URL
@@ -1336,7 +1340,11 @@ async function handleAutomaticOAuth(
       oauthConfig = await retryWithBackoff(
         () => OAuthUtils.discoverOAuthConfig(baseUrl),
         `${mcpServerName}/oauth-discovery`,
-        { maxRetries: 1 },
+        {
+          maxRetries: 1,
+          redactErrorMessage: (message) =>
+            redactMcpServerError(mcpServerName, message),
+        },
       );
     }
 
@@ -1373,7 +1381,7 @@ async function handleAutomaticOAuth(
     return true;
   } catch (error) {
     debugLogger.error(
-      `Failed to handle automatic OAuth for server '${mcpServerName}': ${getErrorMessage(error)}`,
+      `Failed to handle automatic OAuth for server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
     );
     return false;
   }
@@ -1537,7 +1545,7 @@ async function createTransportWithOAuth(
     return null;
   } catch (error) {
     debugLogger.error(
-      `Failed to create OAuth transport for server '${mcpServerName}': ${getErrorMessage(error)}`,
+      `Failed to create OAuth transport for server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
     );
     return null;
   }
@@ -1958,6 +1966,10 @@ async function discoverToolsWithMetadata(
     const tool = await retryWithBackoff(
       () => mcpCallableTool.tool(),
       `${mcpServerName}/tools/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     if (!Array.isArray(tool.functionDeclarations)) {
@@ -2066,7 +2078,7 @@ async function discoverToolsWithMetadata(
         debugLogger.error(
           `Error discovering tool: '${
             funcDecl.name
-          }' from MCP server '${mcpServerName}': ${(error as Error).message}`,
+          }' from MCP server '${mcpServerName}': ${redactMcpServerError(mcpServerName, (error as Error).message)}`,
         );
       }
     }
@@ -2081,8 +2093,9 @@ async function discoverToolsWithMetadata(
   } catch (error) {
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering tools from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering tools from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2281,14 +2294,20 @@ async function collectPages<T>(
         page = await retryWithBackoff(
           () => fetchPage(pageCursor, signal),
           `${mcpServerName}/${method}`,
-          { signal },
+          {
+            signal,
+            redactErrorMessage: (message) =>
+              redactMcpServerError(mcpServerName, message),
+          },
         );
       }
     } catch (error) {
       // The first page keeps the caller's error handling; a later page
       // failing must not discard the pages already listed.
       if (cursor === undefined) throw error;
-      stop(`failed on a later page (${getErrorMessage(error)})`);
+      stop(
+        `failed on a later page (${redactMcpServerError(mcpServerName, getErrorMessage(error))})`,
+      );
       break;
     }
     const next = page.nextCursor;
@@ -2377,6 +2396,10 @@ export async function listMcpPrompts(
               options?.deadline,
             ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     return response.prompts.map((prompt) => ({
@@ -2390,8 +2413,9 @@ export async function listMcpPrompts(
     // Don't log an error if the method is not found, which is a common case.
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering prompts from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering prompts from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2456,8 +2480,9 @@ export async function invokeMcpPrompt(
   } catch (error) {
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error invoking prompt '${promptName}' from ${mcpServerName} ${promptParams}: ${getErrorMessage(
-          error,
+        `Error invoking prompt '${promptName}' from ${mcpServerName} ${promptParams}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2510,6 +2535,10 @@ export async function listMcpResources(
               options?.deadline,
             ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     return response.resources.map((resource) => ({
@@ -2522,8 +2551,9 @@ export async function listMcpResources(
     // servers).
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering resources from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering resources from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2602,7 +2632,7 @@ export async function connectToMcpServer(
       );
     } catch (error) {
       debugLogger.warn(
-        `Failed to pre-read stored OAuth credentials for SSE server '${mcpServerName}': ${getErrorMessage(error)}`,
+        `Failed to pre-read stored OAuth credentials for SSE server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
       );
     }
   }
@@ -2653,7 +2683,7 @@ export async function connectToMcpServer(
           credentials = await tokenStorage.getCredentials(mcpServerName);
         } catch (credentialError) {
           debugLogger.error(
-            `Failed to re-read stored OAuth credentials for SSE server '${mcpServerName}' after 401: ${getErrorMessage(credentialError)}`,
+            `Failed to re-read stored OAuth credentials for SSE server '${mcpServerName}' after 401: ${redactMcpServerError(mcpServerName, getErrorMessage(credentialError))}`,
           );
         }
         let tokenState: SseOAuth401TokenState =
@@ -2669,7 +2699,7 @@ export async function connectToMcpServer(
               : 'unusable';
           } catch (tokenError) {
             debugLogger.error(
-              `Failed to validate stored OAuth token for SSE server '${mcpServerName}': ${getErrorMessage(tokenError)}`,
+              `Failed to validate stored OAuth token for SSE server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(tokenError))}`,
             );
             tokenState = 'unusable';
           }
@@ -2745,8 +2775,9 @@ export async function connectToMcpServer(
                   unlistenDirectories?.();
                   unlistenDirectories = undefined;
                   debugLogger.error(
-                    `Failed to connect with OAuth token: ${getErrorMessage(
-                      retryError,
+                    `Failed to connect with OAuth token: ${redactMcpServerError(
+                      mcpServerName,
+                      getErrorMessage(retryError),
                     )}`,
                   );
                   throw retryError;
@@ -2805,13 +2836,17 @@ export async function connectToMcpServer(
             oauthConfig = await retryWithBackoff(
               () => OAuthUtils.discoverOAuthConfig(baseUrl),
               `${mcpServerName}/oauth-discovery`,
-              { maxRetries: 1 },
+              {
+                maxRetries: 1,
+                redactErrorMessage: (message) =>
+                  redactMcpServerError(mcpServerName, message),
+              },
             );
           } catch (discoveryError) {
             const oauthMessage =
               `OAuth discovery failed for server '${mcpServerName}'. ` +
               getMcpOAuthDialogInstruction('authenticate', mcpServerName) +
-              ` Original error: ${getErrorMessage(discoveryError)}`;
+              ` Original error: ${redactMcpServerError(mcpServerName, getErrorMessage(discoveryError))}`;
             debugLogger.error(oauthMessage);
             throw new Error(oauthMessage, { cause: discoveryError });
           }
@@ -2888,8 +2923,9 @@ export async function connectToMcpServer(
                     unlistenDirectories?.();
                     unlistenDirectories = undefined;
                     debugLogger.error(
-                      `Failed to connect with OAuth token: ${getErrorMessage(
-                        retryError,
+                      `Failed to connect with OAuth token: ${redactMcpServerError(
+                        mcpServerName,
+                        getErrorMessage(retryError),
                       )}`,
                     );
                     throw retryError;

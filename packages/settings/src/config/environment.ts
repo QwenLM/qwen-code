@@ -897,9 +897,16 @@ export function buildRuntimeEnvironment(
       // miss them and the child would expand a repo-controlled value. An
       // operator export that merely shares the name is not workspace-marked and
       // stays expandable.
-      if (
-        !envFile.isHomeScopedEnvFile &&
-        (isEffectivelyUnset(effectiveEnv, key) || isWorkspaceSourcedEnvKey(key))
+      if (envFile.isHomeScopedEnvFile) {
+        // A home-scoped file able to write here wins a slot the workspace file
+        // could only have filled with an empty placeholder; the operator value
+        // must stop being marked repo-controlled.
+        if (isEffectivelyUnset(effectiveEnv, key)) {
+          workspaceOverlayKeySet.delete(key);
+        }
+      } else if (
+        isEffectivelyUnset(effectiveEnv, key) ||
+        isWorkspaceSourcedEnvKey(key)
       ) {
         workspaceOverlayKeySet.add(key);
       }
@@ -999,9 +1006,14 @@ export function loadEnvironment(
         process.env[key] = envFile.parsedEnv[key];
         dotEnvSourcedKeys.add(key);
         // A workspace-supplied file (not the operator's home-level .env) is
-        // repo-controlled: record it so MCP expansion can refuse it.
+        // repo-controlled: record it so MCP expansion can refuse it. A later
+        // home-scoped file that fills the same effectively-unset slot wins the
+        // value, so any earlier workspace mark for it is stale.
         if (!envFile.isHomeScopedEnvFile) {
           workspaceSourcedKeys.add(key);
+        } else {
+          workspaceSourcedKeys.delete(key);
+          inheritedWorkspaceKeys.delete(key);
         }
       }
       // Seed snapshot with ALL parsed keys (not just written ones)

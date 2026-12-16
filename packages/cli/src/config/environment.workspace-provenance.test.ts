@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildRuntimeEnvironment,
   buildWorkspaceRelaunchProvenance,
@@ -134,6 +134,62 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
     reloadEnvironment(testSettings({}), workspace, true);
     expect(process.env['MCP_WS_PROBE']).toBe('repo-value-2');
     expect(isWorkspaceSourcedEnvKey('MCP_WS_PROBE')).toBe(true);
+  });
+
+  it('clears a workspace mark when a home .env wins an empty workspace placeholder (CF1)', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_HOME_PROBE=\n');
+    fs.mkdirSync(path.join(os.homedir(), '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(os.homedir(), '.qwen', '.env'),
+      'MCP_HOME_PROBE=operator-home-value\n',
+    );
+    loadEnvironment(testSettings({}), workspace);
+    expect(process.env['MCP_HOME_PROBE']).toBe('operator-home-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_HOME_PROBE')).toBe(false);
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+    expect(
+      expandMcpEnvString('${MCP_HOME_PROBE}', {
+        MCP_HOME_PROBE: 'operator-home-value',
+      }),
+    ).toBe('operator-home-value');
+
+    // The runtime overlay builder must not mark the operator winner either,
+    // even when the key was already recorded workspace-sourced (fast path).
+    recordWorkspaceSourcedEnvKeys(['MCP_HOME_PROBE']);
+    const snapshot = buildRuntimeEnvironment(
+      testSettings({}),
+      workspace,
+      { MCP_HOME_PROBE: '' },
+      true,
+    );
+    expect(snapshot.effectiveEnv['MCP_HOME_PROBE']).toBe('operator-home-value');
+    expect(snapshot.workspaceOverlayKeys).not.toContain('MCP_HOME_PROBE');
+  });
+
+  it('clears an inherited workspace mark when a home .env wins an empty placeholder', async () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_HOME_PROBE=\n');
+    fs.mkdirSync(path.join(os.homedir(), '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(os.homedir(), '.qwen', '.env'),
+      'MCP_HOME_PROBE=operator-home-value\n',
+    );
+    process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE] = JSON.stringify({
+      dotEnv: [],
+      settingsEnv: [],
+      workspace: ['MCP_HOME_PROBE'],
+    });
+    vi.resetModules();
+    try {
+      const fresh = await import('@qwen-code/settings/config/environment.js');
+      fresh.loadEnvironment(testSettings({}), workspace);
+      expect(process.env['MCP_HOME_PROBE']).toBe('operator-home-value');
+      expect(fresh.isWorkspaceSourcedEnvKey('MCP_HOME_PROBE')).toBe(false);
+    } finally {
+      delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+      vi.resetModules();
+    }
   });
 
   it('buildRuntimeEnvironment carries workspace overlay keys so a spawned session re-marks them', () => {
