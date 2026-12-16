@@ -69,7 +69,8 @@ export function ManagedSessionNavigationRow({
             <span
               className={`${styles.sessionStatusDot} ${styles.sessionStatusDotRunning}`}
               data-web-shell-session-running
-              aria-hidden="true"
+              role="status"
+              aria-label={t('sidebar.running')}
             />
           )
         }
@@ -90,13 +91,6 @@ export function ManagedSessionNavigationRow({
             } as CSSProperties
           }
         >
-          {running && (
-            <span
-              className={styles.sessionLoading}
-              role="status"
-              aria-label={t('sidebar.running')}
-            />
-          )}
           {actions && <SessionActionsSlot>{actions}</SessionActionsSlot>}
         </div>
       </SessionRow>

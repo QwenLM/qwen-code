@@ -13,6 +13,7 @@ import {
   useSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
 import { TOUCH_SIDEBAR_MEDIA_QUERY } from './use-touch-sidebar-actions';
+import styles from './WebShellSidebar.module.css';
 
 const mocks = createSidebarMocks({
   colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
@@ -262,6 +263,42 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       ),
     ).toBeNull();
   });
+
+  it.each([true, false])(
+    'prioritizes attention over concurrent work (approval=%s)',
+    async (approval) => {
+      setTouchMedia(true);
+      active.sessions = [
+        makeSession('waiting', {
+          displayName: 'Waiting row',
+          hasActivePrompt: true,
+          hasRunningBackgroundTasks: true,
+          isWaitingForPermission: approval,
+          isWaitingForUserQuestion: true,
+        }),
+      ];
+      active.data = active.sessions;
+      renderSidebar({ mobileOpen: true, layout: 'rail', containerWidth: 390 });
+      await flushSidebar();
+      const row = sessionRow('Waiting row')!;
+      const dots = row.querySelectorAll(`.${styles.sessionStatusDot}`);
+      expect(dots).toHaveLength(1);
+      expect(
+        dots[0]?.classList.contains(
+          approval ? styles.sessionApprovalDot : styles.sessionQuestionDot,
+        ),
+      ).toBe(true);
+      expect(
+        dots[0]?.classList.contains(styles.sessionConcurrentBackground),
+      ).toBe(true);
+      expect(
+        row
+          .querySelector(`.${styles.sessionAttention}`)
+          ?.getAttribute('aria-label'),
+      ).toBe(dots[0]?.getAttribute('title'));
+      expect(row.querySelector(`.${styles.sessionLoading}`)).toBeNull();
+    },
+  );
 
   it('switches navigation at the host boundary without losing status or custom actions', async () => {
     active.sessions[0]!.isWaitingForPermission = true;
