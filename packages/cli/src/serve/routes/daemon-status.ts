@@ -6,7 +6,7 @@
 
 import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import type { Application } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type {

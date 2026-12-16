@@ -123,7 +123,7 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   isValidSessionId,
   normalizeSessionIdForLookup,

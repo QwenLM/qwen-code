@@ -17,13 +17,18 @@ import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { setLanguageAsync, getCurrentLanguage } from '../../i18n/index.js';
 import { updateOutputLanguageFile } from '../../i18n/languageUtils.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../utils/stdioHelpers.js')>();
-  return { ...actual, writeStderrLine: vi.fn() };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+      >();
+    return { ...actual, writeStderrLine: vi.fn() };
+  },
+);
 
 vi.mock('../../i18n/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../i18n/index.js')>();
