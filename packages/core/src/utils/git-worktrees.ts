@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { runGit, runGitCapture, streamGitRecords } from './git-branches.js';
-import { openNoFollow, openSyncNoFollow } from './no-follow-open.js';
+import { openNoFollow } from './no-follow-open.js';
 import { NO_EXEC_CONFIG } from './gitUtils.js';
 
 export interface GitWorktreeEntry {
@@ -69,12 +69,6 @@ function openPointer(file: string): Promise<fsPromises.FileHandle> {
     : fsPromises.open(file, POINTER_OPEN_FLAGS);
 }
 
-function openPointerSync(file: string): number {
-  return NO_FOLLOW === undefined
-    ? openSyncNoFollow(file)
-    : fs.openSync(file, POINTER_OPEN_FLAGS);
-}
-
 /** How much of a repository-written pointer file is worth reading. */
 const GITDIR_POINTER_MAX_BYTES = 8192;
 
@@ -102,6 +96,25 @@ export function realpathOrSelf(target: string): string {
 }
 
 /**
+ * Async counterpart of {@link realpathOrSelf}. Uses `fs.realpath` (rather than
+ * `fs.promises.realpath`, which delegates to the native OS realpath) so caller
+ * casing is preserved on case-insensitive volumes while keeping FS I/O off the
+ * event loop thread.
+ */
+export async function realpathOrSelfAsync(target: string): Promise<string> {
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      fs.realpath(target, (err, resolved) => {
+        if (err) reject(err);
+        else resolve(resolved);
+      });
+    });
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+/**
  * `target` as the platform spells it, or `target` if it cannot be resolved.
  *
  * Unlike {@link realpathOrSelf} this asks the filesystem for the name it
@@ -115,6 +128,23 @@ export function realpathOnDiskOrSelf(target: string): string {
     return fs.realpathSync.native(target);
   } catch {
     return realpathOrSelf(target);
+  }
+}
+
+/**
+ * Async counterpart of {@link realpathOnDiskOrSelf}. `fs.promises.realpath`
+ * invokes the native OS realpath binding on the libuv thread pool (equivalent
+ * to `fs.realpathSync.native`), whereas {@link realpathOrSelfAsync} uses
+ * callback `fs.realpath` (Node's JS symlink walker, preserving caller casing).
+ * Falls back to caller-cased resolution on error, matching the sync helper.
+ */
+export async function realpathOnDiskOrSelfAsync(
+  target: string,
+): Promise<string> {
+  try {
+    return await fs.promises.realpath(target);
+  } catch {
+    return realpathOrSelfAsync(target);
   }
 }
 
@@ -166,9 +196,10 @@ async function readGitdirPointerAnswer(
     // happened to use: a relative pointer resolved against `/tmp/x` answers
     // with a path git never wrote, and the worktree it names is usually gone
     // — so nothing further can resolve it back.
+    const realAdminDir = await realpathOrSelfAsync(adminEntryDir);
     return {
-      at: realpathOrSelf(
-        path.dirname(path.resolve(realpathOrSelf(adminEntryDir), raw)),
+      at: await realpathOrSelfAsync(
+        path.dirname(path.resolve(realAdminDir, raw)),
       ),
     };
   } catch (err) {
@@ -317,41 +348,95 @@ export async function commitIsReachable(
  * one, which would take every properly mapped submodule beside it down with
  * the error.
  */
+const MAX_INFLIGHT_SUBMODULE_PROBES = 8;
+
 export async function worktreeHoldsSubmodules(
   worktreePath: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<NestedRepositoryAnswer> {
-  let answer: NestedRepositoryAnswer = 'absent';
+  const state: { answer: NestedRepositoryAnswer } = { answer: 'absent' };
+  const queued: string[] = [];
+  const active = new Set<Promise<void>>();
+  const stopStream = new AbortController();
+
+  const pump = (): void => {
+    while (
+      state.answer !== 'present' &&
+      active.size < MAX_INFLIGHT_SUBMODULE_PROBES &&
+      queued.length > 0
+    ) {
+      const candidate = queued.shift()!;
+      const task = pathHoldsRepositoryAsync(candidate)
+        .then((res) => {
+          state.answer = weightier(state.answer, res);
+          if (state.answer === 'present') {
+            queued.length = 0;
+            stopStream.abort();
+          }
+        })
+        .catch(() => {
+          state.answer = weightier(state.answer, 'unknown');
+        })
+        .finally(() => {
+          active.delete(task);
+          pump();
+        });
+      active.add(task);
+    }
+  };
+
   // Streamed, not buffered: the index is as large as the repository, and a
   // buffered read of a monorepo's index fails. Records stay bytes until a
   // path is taken out of one, because git writes paths as the bytes they are
   // and a decoded-then-split stream loses the ones that are not UTF-8.
-  await streamGitRecords(
-    worktreePath,
-    [...NO_EXEC_CONFIG, 'ls-files', '--stage', '-z'],
-    (record) => {
-      // `<mode> <sha> <stage>\t<path>`; gitlinks are mode 160000.
-      if (!record.subarray(0, GITLINK_MODE.length).equals(GITLINK_MODE)) {
-        return false;
-      }
-      const tab = record.indexOf(0x09);
-      if (tab === -1) return false;
-      const bytes = record.subarray(tab + 1);
-      const name = bytes.toString('utf8');
-      // A path that does not survive decoding names some other directory,
-      // so what is at its real path cannot be looked at — and a look that
-      // could not happen is not a look that found nothing.
-      answer = Buffer.from(name, 'utf8').equals(bytes)
-        ? weightier(
-            answer,
-            pathHoldsRepository(path.resolve(worktreePath, name)),
-          )
-        : weightier(answer, 'unknown');
-      return answer === 'present';
-    },
-    env,
-  );
-  return answer;
+  try {
+    await streamGitRecords(
+      worktreePath,
+      [...NO_EXEC_CONFIG, 'ls-files', '--stage', '-z'],
+      (record) => {
+        if (state.answer === 'present') return true;
+        // `<mode> <sha> <stage>\t<path>`; gitlinks are mode 160000.
+        if (!record.subarray(0, GITLINK_MODE.length).equals(GITLINK_MODE)) {
+          return false;
+        }
+        const tab = record.indexOf(0x09);
+        if (tab === -1) return false;
+        const bytes = record.subarray(tab + 1);
+        const name = bytes.toString('utf8');
+        // A path that does not survive decoding names some other directory,
+        // so what is at its real path cannot be looked at — and a look that
+        // could not happen is not a look that found nothing.
+        if (Buffer.from(name, 'utf8').equals(bytes)) {
+          queued.push(path.resolve(worktreePath, name));
+          pump();
+        } else {
+          state.answer = weightier(state.answer, 'unknown');
+        }
+        return state.answer === 'present';
+      },
+      env,
+      { signal: stopStream.signal },
+    );
+  } catch (err) {
+    // Wait for any already-launched probes to settle before deciding whether
+    // a late git failure should surface: if an earlier gitlink already proved
+    // 'present', keep that definitive answer.
+    while (active.size > 0 && state.answer !== 'present') {
+      await Promise.race(active);
+    }
+    if (state.answer !== 'present') {
+      throw err;
+    }
+    return state.answer;
+  }
+
+  while (active.size > 0 || (queued.length > 0 && state.answer !== 'present')) {
+    pump();
+    if (active.size > 0) {
+      await Promise.race(active);
+    }
+  }
+  return state.answer;
 }
 
 /** `ls-files --stage` begins a gitlink's record with its mode. */
@@ -406,7 +491,7 @@ export async function dryRunGitWorktreePrune(
       continue;
     }
     const entryPath = path.join(admin, id);
-    if (isSymlink(entryPath)) {
+    if (await isSymlinkAsync(entryPath)) {
       // An admin entry that is a link is not one git made, and prune
       // follows a link to a directory and empties whatever it names — which
       // can be anywhere on disk. So it is counted and never attributed: a
@@ -421,7 +506,7 @@ export async function dryRunGitWorktreePrune(
     }
     let dir;
     try {
-      dir = fs.statSync(entryPath);
+      dir = await fsPromises.stat(entryPath);
     } catch {
       // Anything that cannot be looked at stays a registration.
       entries.push({ id, worktreePath: null });
@@ -432,7 +517,9 @@ export async function dryRunGitWorktreePrune(
     // reflog, so it is litter in the same sense a stray file is. One that has
     // lost only its `gitdir` still holds the commits this exists to protect.
     try {
-      if (fs.readdirSync(path.join(admin, id)).length === 0) continue;
+      if ((await fsPromises.readdir(path.join(admin, id))).length === 0) {
+        continue;
+      }
     } catch {
       // Unreadable: treated as a registration, which fails closed.
     }
@@ -455,51 +542,59 @@ function saysNothingIsThere(err: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
-function isSymlink(target: string): boolean {
+async function isSymlinkAsync(target: string): Promise<boolean> {
   try {
-    return fs.lstatSync(target).isSymbolicLink();
+    return (await fsPromises.lstat(target)).isSymbolicLink();
   } catch {
     return false;
   }
 }
 
 /** What stat says about `target`, with "cannot look" kept apart from "no". */
-function lookAt(target: string): fs.Stats | 'absent' | 'unknown' {
+async function lookAtAsync(
+  target: string,
+): Promise<fs.Stats | 'absent' | 'unknown'> {
   try {
-    return fs.statSync(target);
+    return await fsPromises.stat(target);
   } catch (err) {
     return saysNothingIsThere(err) ? 'absent' : 'unknown';
   }
 }
 
 /** Whether `<admin>/<id>/modules` holds a repository, not merely exists. */
-function adminEntryHoldsModules(adminEntryDir: string): NestedRepositoryAnswer {
+async function adminEntryHoldsModulesAsync(
+  adminEntryDir: string,
+): Promise<NestedRepositoryAnswer> {
   const modules = path.join(adminEntryDir, 'modules');
-  const entry = lookAt(modules);
+  const entry = await lookAtAsync(modules);
   if (typeof entry === 'string') return entry;
   if (!entry.isDirectory()) return 'absent';
   try {
     // git refuses a removal on the directory's mere existence, but an empty
     // one holds nothing to lose, and warning about it would name a loss that
     // cannot happen.
-    return fs.readdirSync(modules).length > 0 ? 'present' : 'absent';
+    return (await fsPromises.readdir(modules)).length > 0
+      ? 'present'
+      : 'absent';
   } catch {
     return 'unknown';
   }
 }
 
 /** Whether `<at>` holds a repository of its own, rather than any `.git`. */
-function pathHoldsRepository(at: string): NestedRepositoryAnswer {
-  const dot = lookAt(path.join(at, '.git'));
+async function pathHoldsRepositoryAsync(
+  at: string,
+): Promise<NestedRepositoryAnswer> {
+  const dot = await lookAtAsync(path.join(at, '.git'));
   if (typeof dot === 'string') return dot;
   if (dot.isDirectory()) {
     // An empty `.git` directory, or a directory of unrelated files, is not
     // a repository — and calling it one puts a sentence about a loss in
     // front of git's own, more exact, refusal.
-    const head = lookAt(path.join(at, '.git', 'HEAD'));
+    const head = await lookAtAsync(path.join(at, '.git', 'HEAD'));
     return typeof head === 'string' ? head : 'present';
   }
-  return gitfileAnswer(at);
+  return gitfileAnswerAsync(at);
 }
 
 /**
@@ -531,11 +626,13 @@ export async function worktreeAdminHoldsModules(
   const commonDir = (
     await runGit(cwd, [...NO_EXEC_CONFIG, 'rev-parse', '--git-common-dir'], env)
   ).trim();
-  const admin = realpathOrSelf(path.resolve(cwd, commonDir, 'worktrees'));
-  const wanted = realpathOrSelf(worktreePath);
+  const [admin, wanted] = await Promise.all([
+    realpathOrSelfAsync(path.resolve(cwd, commonDir, 'worktrees')),
+    realpathOrSelfAsync(worktreePath),
+  ]);
   let ids: string[];
   try {
-    ids = fs.readdirSync(admin);
+    ids = await fsPromises.readdir(admin);
   } catch (err) {
     return saysNothingIsThere(err) ? 'absent' : 'unknown';
   }
@@ -543,7 +640,8 @@ export async function worktreeAdminHoldsModules(
   const found: string[] = [];
   let doubt = false;
   for (const id of ids) {
-    const back = await readGitdirPointerAnswer(path.join(admin, id));
+    const entryDir = path.join(admin, id);
+    const back = await readGitdirPointerAnswer(entryDir);
     // No pointer at all: git cannot have listed this worktree through it.
     if (back === 'missing') continue;
     if (back === 'unreadable') {
@@ -554,20 +652,20 @@ export async function worktreeAdminHoldsModules(
       // read: that is the entry git validates and acts on. Without that —
       // no checkout left, or two entries naming the same path — git picks
       // by directory order, and the unreadable one may be its pick.
-      if (adminEntryHoldsModules(path.join(admin, id)) !== 'absent') {
+      if ((await adminEntryHoldsModulesAsync(entryDir)) !== 'absent') {
         doubt = true;
       }
       continue;
     }
     if (back.at !== wanted) continue;
-    found.push(realpathOrSelf(path.join(admin, id)));
+    found.push(await realpathOrSelfAsync(entryDir));
     // Any of them may be the one holding it: a first match without `modules`
     // answering for the rest would miss the repository behind it.
-    answer = weightier(answer, adminEntryHoldsModules(path.join(admin, id)));
+    answer = weightier(answer, await adminEntryHoldsModulesAsync(entryDir));
     if (answer === 'present') return answer;
   }
   if (!doubt) return answer;
-  const own = gitfileTarget(worktreePath);
+  const own = await gitfileTargetAsync(worktreePath);
   return own !== null && found.includes(own)
     ? answer
     : weightier(answer, 'unknown');
@@ -578,29 +676,26 @@ export async function worktreeAdminHoldsModules(
  * gitfile this will read. Opened like every pointer here: without following
  * a link or waiting on a FIFO, and never past the bound.
  */
-function gitfileTarget(worktreePath: string): string | null {
-  let fd: number | undefined;
+async function gitfileTargetAsync(
+  worktreePath: string,
+): Promise<string | null> {
+  let handle: fsPromises.FileHandle | undefined;
   try {
-    fd = openPointerSync(path.join(worktreePath, '.git'));
-    const stat = fs.fstatSync(fd);
+    handle = await openPointer(path.join(worktreePath, '.git'));
+    const stat = await handle.stat();
     if (!stat.isFile() || stat.size > GITDIR_POINTER_MAX_BYTES) return null;
     const buffer = Buffer.alloc(stat.size);
-    const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
-    const raw = buffer.toString('utf8', 0, read).replace(/\s+$/, '');
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const raw = buffer.toString('utf8', 0, bytesRead).replace(/\s+$/, '');
     if (!raw.startsWith('gitdir: ')) return null;
-    return realpathOrSelf(
-      path.resolve(realpathOrSelf(worktreePath), raw.slice('gitdir: '.length)),
+    const realWorktree = await realpathOrSelfAsync(worktreePath);
+    return await realpathOrSelfAsync(
+      path.resolve(realWorktree, raw.slice('gitdir: '.length)),
     );
   } catch {
     return null;
   } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Already gone.
-      }
-    }
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -613,29 +708,23 @@ function gitfileTarget(worktreePath: string): string | null {
  * hold that thread — and so every workspace and every session — until
  * somebody wrote to it.
  */
-function gitfileAnswer(at: string): NestedRepositoryAnswer {
-  let fd: number | undefined;
+async function gitfileAnswerAsync(at: string): Promise<NestedRepositoryAnswer> {
+  let handle: fsPromises.FileHandle | undefined;
   try {
-    fd = openPointerSync(path.join(at, '.git'));
-    const stat = fs.fstatSync(fd);
+    handle = await openPointer(path.join(at, '.git'));
+    const stat = await handle.stat();
     // A FIFO, a socket: not a repository, and nothing that holds one.
     if (!stat.isFile()) return 'absent';
     if (stat.size > GITDIR_POINTER_MAX_BYTES) return 'unknown';
     const buffer = Buffer.alloc(stat.size);
-    const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
-    return buffer.toString('utf8', 0, read).startsWith('gitdir: ')
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.toString('utf8', 0, bytesRead).startsWith('gitdir: ')
       ? 'present'
       : 'absent';
   } catch (err) {
     return saysNothingIsThere(err) ? 'absent' : 'unknown';
   } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Already gone.
-      }
-    }
+    await handle?.close().catch(() => {});
   }
 }
 

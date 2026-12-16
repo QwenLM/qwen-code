@@ -4,6 +4,17 @@
   gap: 12px;
 }
 
+.platformHeaderText {
+  min-width: 0;
+  flex: 1;
+}
+
+/* Clears the absolutely positioned dialog close button (top-2 end-2). */
+.fullscreenToggle {
+  margin-inline-end: 2rem;
+  flex: 0 0 auto;
+}
+
 .platformMark {
   display: inline-flex;
   width: 42px;
@@ -25,14 +36,27 @@
   gap: 0;
 }
 
+.formFullscreen {
+  flex: 1;
+}
+
 .body {
+  /* Contain the absolutely positioned native selects that Radix renders in forms. */
+  position: relative;
   display: flex;
+  /* Let the dialog scroll before a short viewport squeezes the fields away. */
+  min-height: 8rem;
   max-height: min(66vh, 650px);
   flex-direction: column;
   gap: 22px;
   overflow-y: auto;
   padding-block: 4px 8px;
   padding-inline: 1px;
+}
+
+.bodyFullscreen {
+  max-height: none;
+  flex: 1;
 }
 
 .section {
@@ -102,7 +126,7 @@
   font: inherit;
   letter-spacing: inherit;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
 }
 
 .advancedChevron {
@@ -116,7 +140,7 @@
 }
 
 .advancedBadge {
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -233,10 +257,44 @@
   gap: 3px;
 }
 
+.recordRowHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .recordLabel {
   font-size: 12px;
   font-weight: 500;
+  font-family: ui-monospace, monospace;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.recordDescription {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.recordEmpty {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.recordOption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recordOptionDescription {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 .secretState {
@@ -444,4 +502,53 @@
   .optionRow {
     transition: none;
   }
+}
+
+.weixinPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.weixinStatusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.weixinStatusLabel {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.weixinStatusMeta {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.weixinHint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.weixinLink {
+  color: var(--foreground);
+  font-size: 12px;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.weixinActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

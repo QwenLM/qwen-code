@@ -1220,20 +1220,32 @@ describe('endpoint identity', () => {
 });
 
 describe('checkReadiness', () => {
-  it('probes the Batch route and shows what a run would freeze', async () => {
+  it.each(['max_tokens', 'max_completion_tokens', 'max_new_tokens'])(
+    'probes the Batch route and shows the frozen %s output budget',
+    async (budgetKey) => {
+      const h = (harness = setup());
+      const probe = vi.fn(async () => undefined);
+      h.deps.api = { ...h.api, probe };
+      h.deps.ep = {
+        ...h.deps.ep,
+        generationConfig: { samplingParams: { [budgetKey]: 2048 } },
+      };
+      await checkReadiness(h.deps);
+      expect(probe).toHaveBeenCalledWith(h.deps.ep);
+      const text = h.out.join('\n');
+      expect(text).toMatch(/ready: fake accepts Batch requests/);
+      expect(text).toMatch(
+        /thinking: provider default, max output 2048 tokens/,
+      );
+      expect(text).toMatch(/no unit prices/);
+    },
+  );
+
+  it('reports the provider default when no output budget is configured', async () => {
     const h = (harness = setup());
-    const probe = vi.fn(async () => undefined);
-    h.deps.api = { ...h.api, probe };
-    h.deps.ep = {
-      ...h.deps.ep,
-      generationConfig: { samplingParams: { max_tokens: 2048 } },
-    };
+    h.deps.api = { ...h.api, probe: vi.fn(async () => undefined) };
     await checkReadiness(h.deps);
-    expect(probe).toHaveBeenCalledWith(h.deps.ep);
-    const text = h.out.join('\n');
-    expect(text).toMatch(/ready: fake accepts Batch requests/);
-    expect(text).toMatch(/thinking: provider default, max output 2048 tokens/);
-    expect(text).toMatch(/no unit prices/);
+    expect(h.out.join('\n')).toContain('max output provider default');
   });
 
   it('fails before any preparation when the route is unusable', async () => {
@@ -1797,6 +1809,30 @@ describe('maxCostUsd against the worst case (#12707 thinking note)', () => {
     await expect(runPlan(h.deps, h.planPath)).rejects.toThrow(
       /no finite output bound/,
     );
+    expect(h.api.uploadJsonl).not.toHaveBeenCalled();
+  });
+
+  it('names the tiered set and the remedy for a tiered task that cannot bound thinking', async () => {
+    // A flash task is in the tiered set, so its thinking_budget is dropped and
+    // turning thinking off is the only remedy. Pin both halves of the guidance
+    // so the wording cannot drift back to naming a single family.
+    const h = (harness = setup({ maxCostUsd: 1, maxOutputTokens: 100 }));
+    h.deps.env = { ...h.deps.env, ...prices };
+    h.deps.ep = {
+      ...h.deps.ep,
+      model: 'qwen3.8-flash',
+      generationConfig: {
+        extra_body: { enable_thinking: true, thinking_budget: 100000 },
+      },
+    };
+    const message = await runPlan(h.deps, h.planPath).then(
+      () => '',
+      (err: unknown) => String((err as Error).message),
+    );
+    expect(message).toContain(
+      'ignored on the tiered-effort Qwen families — turn thinking off there instead',
+    );
+    expect(message).not.toContain('qwen3.8-max');
     expect(h.api.uploadJsonl).not.toHaveBeenCalled();
   });
 

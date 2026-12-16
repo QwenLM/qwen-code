@@ -132,6 +132,7 @@ const createUIState = (overrides: Partial<UIState> = {}): UIState =>
     auth: {
       authError: null,
       isAuthDialogOpen: false,
+      isAuthDialogDismissible: false,
       isAuthenticating: false,
       pendingAuthType: undefined,
       externalAuthState: null,
@@ -167,7 +168,6 @@ const createUIState = (overrides: Partial<UIState> = {}): UIState =>
     providerUpdateRequest: undefined,
     settingInputRequests: [],
     pluginChoiceRequests: [],
-    loopDetectionConfirmationRequest: null,
     memoryFileCount: 0,
     streamingState: StreamingState.Idle,
     initError: null,

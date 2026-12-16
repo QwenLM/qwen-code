@@ -19,6 +19,8 @@ import { appEvents, AppEvent } from '../../utils/events.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 
 import { SettingScope } from '../../config/settings.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { createBundledMem0Server } from '../../config/mem0-settings.js';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -62,6 +64,7 @@ describe('hooksCommand', () => {
       getTopTierMcpServers: vi.fn(),
       getHookSystem: vi.fn().mockReturnValue({
         reload: vi.fn().mockResolvedValue(undefined),
+        getConfigWarnings: vi.fn().mockReturnValue([]),
         getRegistry: vi.fn().mockReturnValue({
           getAllHooks: vi.fn().mockReturnValue([]),
         }),
@@ -182,6 +185,7 @@ describe('hooksCommand', () => {
     ) {
       const hookSystem = {
         reload: vi.fn().mockResolvedValue(undefined),
+        getConfigWarnings: vi.fn().mockReturnValue([]),
         getRegistry: vi.fn().mockReturnValue({
           getAllHooks: vi.fn().mockReturnValue([]),
         }),
@@ -309,15 +313,30 @@ describe('hooksCommand', () => {
       },
     );
 
-    it('leaves an ungated session alone', async () => {
+    it('records the current subject while command-line YOLO bypasses the gate', async () => {
       const onPending = vi.fn();
       appEvents.on(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
-      const { context, config } = makeReloadContext({ projectHooks: runnable });
+      const { context, hookSystem } = makeReloadContext({
+        projectHooks: runnable,
+      });
+      const config = new Config({
+        targetDir: '/work/repo',
+        cwd: '/work/repo',
+        debugMode: false,
+        approvalMode: ApprovalMode.YOLO,
+        projectHooksYoloExempt: true,
+      });
+      vi.spyOn(config, 'getHookSystem').mockReturnValue(hookSystem as never);
+      context.services.config = config;
 
       await hooksCommand.action!(context, '');
 
       appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
-      expect(config.setProjectHooksPendingApproval).not.toHaveBeenCalled();
+      expect(config.getProjectHooksApprovalSubject()).toMatchObject({
+        hooks: runnable,
+      });
+      expect(config.isProjectHooksPendingApproval()).toBe(true);
+      expect(config.isProjectHooksApprovalGated()).toBe(false);
       expect(onPending).not.toHaveBeenCalled();
     });
 
@@ -476,6 +495,9 @@ describe('hooksCommand', () => {
         matcher?: string;
         config: { type: string; command?: string; name?: string };
       }>;
+      withheldApproval?: Record<string, unknown>;
+      withheldTrust?: Record<string, unknown>;
+      rejected?: boolean;
     }) {
       const sessionConfig = {
         getHookSystem: vi.fn().mockReturnValue({
@@ -489,12 +511,65 @@ describe('hooksCommand', () => {
           }),
         }),
         getSessionId: vi.fn().mockReturnValue('sid'),
+        getWithheldProjectHooks: vi.fn().mockReturnValue(opts.withheldApproval),
+        getTrustWithheldProjectHooks: vi
+          .fn()
+          .mockReturnValue(opts.withheldTrust),
+        isProjectHooksRejected: vi.fn().mockReturnValue(opts.rejected ?? false),
       };
       return createMockCommandContext({
         executionMode: 'non_interactive',
         services: { config: sessionConfig },
       });
     }
+
+    it('lists approval-withheld project hooks as disabled instead of claiming none', async () => {
+      const ctx = makeContext({
+        configHooks: [],
+        withheldApproval: {
+          SessionStart: [
+            {
+              hooks: [
+                { type: 'command', command: 'node marker.mjs', name: 'marker' },
+              ],
+            },
+          ],
+        },
+      });
+
+      const result = await hooksCommand.action!(ctx, '');
+
+      expect(result).toMatchObject({ type: 'message', messageType: 'info' });
+      const content = (result as { content: string }).content;
+      expect(content).toContain('1 total');
+      expect(content).toContain('marker');
+      expect(content).toContain('disabled (not approved)');
+    });
+
+    it('names a rejection and the trust gate with their own reasons', async () => {
+      const rejectedCtx = makeContext({
+        configHooks: [],
+        withheldApproval: {
+          Stop: [{ hooks: [{ type: 'command', command: 'x' }] }],
+        },
+        rejected: true,
+      });
+      const rejectedResult = await hooksCommand.action!(rejectedCtx, '');
+      expect((rejectedResult as { content: string }).content).toContain(
+        'disabled (rejected)',
+      );
+
+      const trustCtx = makeContext({
+        configHooks: [],
+        withheldTrust: {
+          Stop: [{ hooks: [{ type: 'command', command: 'y' }] }],
+        },
+      });
+      const trustResult = await hooksCommand.action!(trustCtx, '');
+      expect((trustResult as { content: string }).content).toContain(
+        'disabled (folder not trusted)',
+      );
+    });
 
     it('groups hooks under matcher headings', async () => {
       const ctx = makeContext({
@@ -521,8 +596,10 @@ describe('hooksCommand', () => {
       expect(content).toContain('### PreToolUse');
       expect(content).toContain('#### Matcher: Bash');
       expect(content).toContain('/check-bash.sh');
+      expect(content).toMatch(/`v1:PreToolUse:Bash:[0-9a-f]{16}`/);
       expect(content).toContain('#### Matcher: Edit|Write');
       expect(content).toContain('/format.sh');
+      expect(content).toMatch(/`v1:PreToolUse:Edit\|Write:[0-9a-f]{16}`/);
     });
 
     it('renders missing matcher as *', async () => {

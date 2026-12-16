@@ -34,6 +34,8 @@ import {
   type ToolResultDisplay,
 } from '../../tools/tools.js';
 import { AsyncMessageQueue } from '../../utils/asyncMessageQueue.js';
+import { createUserPromptSubmitContextPart } from '../../hooks/user-prompt-submit-context.js';
+import { stripAnsiAndControl } from '../../utils/textUtils.js';
 import {
   AgentTerminateMode,
   AgentStatus,
@@ -42,6 +44,7 @@ import {
   type AgentMessage,
 } from './agent-types.js';
 import type { LoopType } from '../../telemetry/types.js';
+import { describeAgentTerminateReason } from './terminate-reason.js';
 
 const debugLogger = createDebugLogger('AGENT_INTERACTIVE');
 
@@ -57,7 +60,10 @@ const debugLogger = createDebugLogger('AGENT_INTERACTIVE');
 export class AgentInteractive {
   readonly config: AgentInteractiveConfig;
   private readonly core: AgentCore;
-  private readonly queue = new AsyncMessageQueue<string>();
+  private readonly queue = new AsyncMessageQueue<{
+    message: string;
+    source?: 'user';
+  }>();
 
   /**
    * This agent's nesting depth, captured from the spawner's ambient frame at
@@ -144,7 +150,7 @@ export class AgentInteractive {
     }
 
     if (this.config.initialTask) {
-      this.queue.enqueue(this.config.initialTask);
+      this.queue.enqueue({ message: this.config.initialTask });
       this.executionPromise = this.startRunLoop();
     }
   }
@@ -167,11 +173,10 @@ export class AgentInteractive {
   private async runLoopInner(): Promise<void> {
     this.processing = true;
     try {
-      let message = this.queue.dequeue();
-      while (message !== null && !this.masterAbortController.signal.aborted) {
-        this.addMessage('user', message);
-        await this.runOneRound(message);
-        message = this.queue.dequeue();
+      let entry = this.queue.dequeue();
+      while (entry !== null && !this.masterAbortController.signal.aborted) {
+        await this.runOneRound(entry.message, entry.source);
+        entry = this.queue.dequeue();
       }
 
       if (this.masterAbortController.signal.aborted) {
@@ -208,7 +213,7 @@ export class AgentInteractive {
    * Run a single reasoning round for one message.
    * Creates a per-round AbortController so cancellation is scoped.
    */
-  private async runOneRound(message: string): Promise<void> {
+  private async runOneRound(message: string, source?: 'user'): Promise<void> {
     if (!this.chat) return;
 
     this.setStatus(AgentStatus.RUNNING);
@@ -219,9 +224,30 @@ export class AgentInteractive {
     );
 
     try {
-      const initialMessages = [
-        { role: 'user' as const, parts: [{ text: message }] },
-      ];
+      const parts = [{ text: message }];
+      if (source === 'user') {
+        const hooks = this.core.runtimeContext.getHookSystem();
+        if (hooks?.hasHooksForEvent('UserPromptSubmit')) {
+          const output = await hooks
+            .getEventHandler()
+            .firePortableSubagentPrompt(
+              message,
+              this.roundAbortController.signal,
+            );
+          if (this.roundAbortController.signal.aborted) return;
+          if (output?.isBlockingDecision()) {
+            this.addMessage(
+              'info',
+              stripAnsiAndControl(output.getEffectiveReason()),
+            );
+            return;
+          }
+          const context = output?.getAdditionalContext();
+          if (context) parts.push(createUserPromptSubmitContextPart(context));
+        }
+      }
+      this.addMessage('user', message);
+      const initialMessages = [{ role: 'user' as const, parts }];
 
       const result = await this.core.runReasoningLoop(
         this.chat,
@@ -241,11 +267,18 @@ export class AgentInteractive {
         result.terminateMode !== AgentTerminateMode.GOAL
       ) {
         const msg = terminateModeMessage(result.terminateMode, result.loopType);
+        const hookNotice =
+          result.terminateMode === AgentTerminateMode.HOOK_STOPPED
+            ? stripAnsiAndControl(result.text.replace(/\s+/g, ' ')).trim()
+            : undefined;
         if (msg) {
-          this.addMessage('info', msg.text, { metadata: { level: msg.level } });
+          this.addMessage('info', hookNotice || msg.text, {
+            metadata: { level: msg.level },
+          });
         }
-        this.lastRoundError = result.loopType
-          ? `Terminated: ${result.terminateMode} (${result.loopType})`
+        const detail = hookNotice || result.loopType;
+        this.lastRoundError = detail
+          ? `Terminated: ${result.terminateMode} (${detail})`
           : `Terminated: ${result.terminateMode}`;
       }
     } catch (err) {
@@ -318,8 +351,8 @@ export class AgentInteractive {
   /**
    * Enqueue a message for the agent to process.
    */
-  enqueueMessage(message: string): void {
-    this.queue.enqueue(message);
+  enqueueMessage(message: string, source?: 'user'): void {
+    this.queue.enqueue({ message, source });
     if (!this.processing) {
       this.executionPromise = this.startRunLoop();
     }
@@ -514,40 +547,41 @@ export class AgentInteractive {
   }
 }
 
+// Total on purpose: a new AgentTerminateMode has to pick a severity here,
+// or `tsc` fails. `null` means "worded nowhere, or reported elsewhere" —
+// GOAL never reaches this function, and a level on CANCELLED would
+// double-report what cancelCurrentRound() already warned about.
+const TERMINATE_MODE_LEVEL: Record<
+  AgentTerminateMode,
+  'warning' | 'error' | null
+> = {
+  [AgentTerminateMode.MAX_TURNS]: 'warning',
+  [AgentTerminateMode.TIMEOUT]: 'warning',
+  [AgentTerminateMode.ERROR]: 'error',
+  [AgentTerminateMode.LOOP_DETECTED]: 'error',
+  [AgentTerminateMode.GOAL]: null,
+  [AgentTerminateMode.CANCELLED]: null,
+  [AgentTerminateMode.SHUTDOWN]: null,
+  [AgentTerminateMode.HOOK_STOPPED]: 'warning',
+};
+
 /**
  * Map a non-GOAL terminate mode to a visible status message for the UI,
- * or return null to suppress the message entirely.
+ * or return null to suppress the message entirely. The wording is shared
+ * with the non-interactive callers; only the severity is decided here.
  *
- * CANCELLED is suppressed here because cancelCurrentRound() already emits
- * its own warning. SHUTDOWN is suppressed as a normal lifecycle end.
+ * CANCELLED and SHUTDOWN have no wording, so they stay suppressed:
+ * cancelCurrentRound() already emits its own warning, and SHUTDOWN is a
+ * normal lifecycle end.
  */
 function terminateModeMessage(
   mode: AgentTerminateMode,
   loopType?: LoopType | null,
 ): { text: string; level: 'info' | 'warning' | 'error' } | null {
-  switch (mode) {
-    case AgentTerminateMode.MAX_TURNS:
-      return {
-        text: 'Agent stopped: maximum turns reached.',
-        level: 'warning',
-      };
-    case AgentTerminateMode.TIMEOUT:
-      return { text: 'Agent stopped: time limit reached.', level: 'warning' };
-    case AgentTerminateMode.ERROR:
-      return { text: 'Agent stopped due to an error.', level: 'error' };
-    case AgentTerminateMode.LOOP_DETECTED:
-      return {
-        // Name the exact detector so a stop is attributable (issue #9450)
-        // instead of collapsing every loop type into one generic label.
-        text: loopType
-          ? `Agent stopped: duplicate tool-call loop detected (${loopType}).`
-          : 'Agent stopped: duplicate tool-call loop detected.',
-        level: 'error',
-      };
-    case AgentTerminateMode.CANCELLED:
-    case AgentTerminateMode.SHUTDOWN:
-      return null;
-    default:
-      return null;
-  }
+  const text = describeAgentTerminateReason(mode, loopType);
+  const level = TERMINATE_MODE_LEVEL[mode];
+  // Wording and severity live in different files; a mode missing either
+  // stays silent rather than being guessed at.
+  if (!text || !level) return null;
+  return { text, level };
 }

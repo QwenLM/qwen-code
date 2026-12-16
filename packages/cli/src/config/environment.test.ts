@@ -14,9 +14,11 @@ import {
   hasLoadedEnvironmentValues,
   isFileSourcedEnvKey,
   loadEnvironment,
+  preResolveHomeEnvOverrides,
   readProjectEnvFiles,
   reloadEnvironment,
   resetEnvironmentTrackingForTesting,
+  resetHomeEnvBootstrapForTesting,
   SETTINGS_DIRECTORY_NAME,
 } from './environment.js';
 import {
@@ -24,10 +26,7 @@ import {
   LoadedHookApprovals,
   type ProjectHooksApproval,
 } from './hook-approvals.js';
-import {
-  ENV_ACP_REPEATED_TOOL_FAILURE_GUARD,
-  PRIVATE_RELAUNCH_ENV_PROVENANCE,
-} from './shared-env-keys.js';
+import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from './shared-env-keys.js';
 import {
   NPM_RUNTIME_CONTEXT,
   RELAUNCH_SUPERVISED_ENV,
@@ -117,10 +116,11 @@ const TRACKED_ENV = [
   RELAUNCH_SUPERVISED_ENV,
   NPM_RUNTIME_CONTEXT,
   NPM_RUNTIME_CONTEXT.toLowerCase(),
-  ENV_ACP_REPEATED_TOOL_FAILURE_GUARD,
   'QWEN_CODE_PENDING_COMPILE_CACHE',
   'QWEN_CODE_TRUSTED_FOLDERS_PATH',
   'QWEN_RUNTIME_DIR',
+  'QWEN_CONVERSATIONS_DIR',
+  'qwen_conversations_dir',
   'QWEN_SERVE_MAX_WORKSPACES',
   'QWEN_SERVER_TOKEN',
   'qwen_server_token',
@@ -137,6 +137,7 @@ const TRACKED_ENV = [
   'QWEN_SANDBOX_NET',
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
+  'OPENAI_WIRE_API',
   'DASHSCOPE_PROXY_BASE_URL',
   'QWEN_TEST_PROVIDER_KEY',
   'DEMO_VAR',
@@ -271,6 +272,42 @@ describe('operator container requirement across environment reload', () => {
         expect(stderr).toHaveBeenCalledWith(
           expect.stringContaining(
             `cannot set ${spelling}; ignored. Set verifyPr.assetsBranch at user scope in settings.json, or export it in the launch environment.`,
+          ),
+        );
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+    'qwen_code_enable_event_bus_agent_loop',
+  ])(
+    'warns when settings.env tries to set a loop-rollout switch as %s',
+    (spelling) => {
+      // The merged settings.env map cannot tell an operator entry from a
+      // workspace one, so the switch is dropped at every settings scope; the
+      // diagnostic must name the spelling actually written (the gate folds
+      // case) and the channel that works.
+      resetEnvironmentTrackingForTesting();
+      const workspace = makeWorkspace();
+      const settingsFile = path.join(os.homedir(), '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+      fs.writeFileSync(
+        settingsFile,
+        JSON.stringify({ env: { [spelling]: '1' } }),
+      );
+      const settings = testSettings(
+        JSON.parse(fs.readFileSync(settingsFile, 'utf8')),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        loadEnvironment(settings, workspace);
+        expect(process.env[spelling.toUpperCase()]).toBeUndefined();
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `cannot set ${spelling}; ignored. Export it in the launch environment instead.`,
           ),
         );
       } finally {
@@ -776,6 +813,138 @@ describe('daemon registration capacity environment', () => {
   );
 });
 
+describe('PR watch operator-only environment overrides', () => {
+  it.each([
+    'QWEN_SESSION_PR_WATCH_EVENTS',
+    'QWEN_SESSION_PR_WATCH_WAKE_DORMANT',
+  ])('refuses %s from a project .env and .qwen/.env', (key) => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), `${key}=from-project\n`);
+    fs.mkdirSync(path.join(workspace, SETTINGS_DIRECTORY_NAME), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(workspace, SETTINGS_DIRECTORY_NAME, '.env'),
+      `${key}=from-qwen-dir\n`,
+    );
+    delete process.env[key];
+    loadEnvironment(testSettings({}), workspace);
+    expect(process.env[key]).toBeUndefined();
+    reloadEnvironment(testSettings({}), workspace);
+    expect(process.env[key]).toBeUndefined();
+  });
+
+  it('still applies the override from a home .env', () => {
+    const homeEnv = path.join(os.homedir(), '.env');
+    const previous = fs.existsSync(homeEnv)
+      ? fs.readFileSync(homeEnv, 'utf-8')
+      : undefined;
+    try {
+      fs.writeFileSync(homeEnv, 'QWEN_SESSION_PR_WATCH_EVENTS=head_change\n');
+      delete process.env['QWEN_SESSION_PR_WATCH_EVENTS'];
+      loadEnvironment(testSettings({}), makeWorkspace());
+      expect(process.env['QWEN_SESSION_PR_WATCH_EVENTS']).toBe('head_change');
+    } finally {
+      if (previous === undefined) fs.rmSync(homeEnv, { force: true });
+      else fs.writeFileSync(homeEnv, previous);
+      delete process.env['QWEN_SESSION_PR_WATCH_EVENTS'];
+    }
+  });
+});
+
+describe('Conversations root environment', () => {
+  beforeEach(() => {
+    resetHomeEnvBootstrapForTesting();
+    resetEnvironmentTrackingForTesting();
+  });
+
+  afterEach(() => {
+    resetHomeEnvBootstrapForTesting();
+    resetEnvironmentTrackingForTesting();
+  });
+
+  it.each(['.env', '.qwen/.env'])(
+    'rejects root selection from project %s and settings.env',
+    (file) => {
+      const workspace = makeWorkspace();
+      const envPath = path.join(workspace, file);
+      fs.mkdirSync(path.dirname(envPath), { recursive: true });
+      fs.writeFileSync(
+        envPath,
+        'QWEN_CONVERSATIONS_DIR=/project/root\nqwen_conversations_dir=/project/lowercase\nRUNTIME_DOTENV=loaded\n',
+      );
+      const settings = testSettings({
+        env: {
+          QWEN_CONVERSATIONS_DIR: '/settings/root',
+          qwen_conversations_dir: '/settings/lowercase',
+          RUNTIME_SETTINGS: 'loaded',
+        },
+      });
+      loadEnvironment(settings, workspace);
+      expect(process.env['QWEN_CONVERSATIONS_DIR']).toBeUndefined();
+      expect(process.env['qwen_conversations_dir']).toBeUndefined();
+      expect(process.env['RUNTIME_DOTENV']).toBe('loaded');
+      expect(process.env['RUNTIME_SETTINGS']).toBe('loaded');
+      const snapshot = buildRuntimeEnvironment(settings, workspace, {});
+      expect(snapshot.effectiveEnv['QWEN_CONVERSATIONS_DIR']).toBeUndefined();
+      expect(snapshot.effectiveEnv['qwen_conversations_dir']).toBeUndefined();
+    },
+  );
+
+  it.each(['', '/persistent/Qwen Conversations '])(
+    'preserves a user .env root %j despite a project .env',
+    (root) => {
+      const workspace = makeWorkspace();
+      const qwenHome = path.join(os.homedir(), '.qwen');
+      fs.mkdirSync(qwenHome, { recursive: true });
+      fs.writeFileSync(
+        path.join(qwenHome, '.env'),
+        `QWEN_CONVERSATIONS_DIR=${JSON.stringify(root)}\n`,
+      );
+      fs.writeFileSync(
+        path.join(workspace, '.env'),
+        'QWEN_CONVERSATIONS_DIR=/project/root\nRUNTIME_DOTENV=loaded\n',
+      );
+      preResolveHomeEnvOverrides();
+      expect(process.env['QWEN_CONVERSATIONS_DIR']).toBe(root);
+      loadEnvironment(testSettings({}), workspace);
+      expect(process.env['QWEN_CONVERSATIONS_DIR']).toBe(root);
+      expect(process.env['RUNTIME_DOTENV']).toBe('loaded');
+    },
+  );
+
+  it('does not replace an explicit empty launch value with user .env', () => {
+    const workspace = makeWorkspace();
+    process.env['QWEN_CONVERSATIONS_DIR'] = '';
+    fs.writeFileSync(
+      path.join(os.homedir(), '.env'),
+      'QWEN_CONVERSATIONS_DIR=/home/root\n',
+    );
+    preResolveHomeEnvOverrides();
+    loadEnvironment(testSettings({}), workspace);
+    expect(process.env['QWEN_CONVERSATIONS_DIR']).toBe('');
+  });
+
+  it('keeps the initial root when user .env is reloaded', () => {
+    const workspace = makeWorkspace();
+    const envPath = path.join(os.homedir(), '.env');
+    fs.writeFileSync(envPath, 'QWEN_CONVERSATIONS_DIR=/initial/root\n');
+    loadEnvironment(testSettings({}), workspace);
+    expect(process.env['QWEN_CONVERSATIONS_DIR']).toBe('/initial/root');
+    fs.writeFileSync(envPath, 'QWEN_CONVERSATIONS_DIR=/changed/root\n');
+    const settings = testSettings({
+      env: { QWEN_CONVERSATIONS_DIR: '/settings/root' },
+    });
+    reloadEnvironment(settings, workspace);
+    expect(process.env['QWEN_CONVERSATIONS_DIR']).toBe('/initial/root');
+    expect(
+      buildRuntimeEnvironment(settings, workspace, {
+        QWEN_CONVERSATIONS_DIR: '/initial/root',
+      }).effectiveEnv['QWEN_CONVERSATIONS_DIR'],
+    ).toBe('/initial/root');
+  });
+});
+
 describe('buildRuntimeEnvironment', () => {
   it.each([false, true])(
     'stops at a symlinked home (home env: %s)',
@@ -827,7 +996,6 @@ describe('buildRuntimeEnvironment', () => {
         'NPM_CONFIG_NODE_OPTIONS=--require ./bad.js',
         'QWEN_SERVER_TOKEN=dotenv-token',
         'QWEN_HOME=/tmp/ignored-qwen-home',
-        `${ENV_ACP_REPEATED_TOOL_FAILURE_GUARD}=enforce`,
         '',
       ].join('\n'),
     );
@@ -850,7 +1018,6 @@ describe('buildRuntimeEnvironment', () => {
           // line pins the settings.env gate in buildRuntimeEnvironment.
           NPM_CONFIG_NODE_OPTIONS: '--require ./bad.js',
           QWEN_RUNTIME_DIR: '/tmp/ignored-runtime-dir',
-          [ENV_ACP_REPEATED_TOOL_FAILURE_GUARD]: 'warn',
         },
       }),
       workspace,
@@ -872,9 +1039,6 @@ describe('buildRuntimeEnvironment', () => {
     expect(snapshot.effectiveEnv['QWEN_SERVER_TOKEN']).toBeUndefined();
     expect(snapshot.effectiveEnv['QWEN_HOME']).toBeUndefined();
     expect(snapshot.effectiveEnv['QWEN_RUNTIME_DIR']).toBeUndefined();
-    expect(
-      snapshot.effectiveEnv[ENV_ACP_REPEATED_TOOL_FAILURE_GUARD],
-    ).toBeUndefined();
     expect(snapshot.overlayKeys).toEqual([
       'RUNTIME_DOTENV',
       'RUNTIME_EMPTY',
@@ -1073,7 +1237,6 @@ describe('loadEnvironment', () => {
           BASH_ENV: '/tmp/bad-profile',
           NODE_OPTIONS: '--require ./bad.js',
           QWEN_SERVER_TOKEN: 'bad-token',
-          [ENV_ACP_REPEATED_TOOL_FAILURE_GUARD]: 'enforce',
         },
       }),
       workspace,
@@ -1083,7 +1246,6 @@ describe('loadEnvironment', () => {
     expect(process.env['BASH_ENV']).toBeUndefined();
     expect(process.env['NODE_OPTIONS']).toBeUndefined();
     expect(process.env['QWEN_SERVER_TOKEN']).toBeUndefined();
-    expect(process.env[ENV_ACP_REPEATED_TOOL_FAILURE_GUARD]).toBeUndefined();
   });
 
   // Regression for #8653: the daemon scrubs loader vars from process.env,
@@ -2118,11 +2280,12 @@ describe('hasLoadedEnvironmentValues', () => {
     fs.mkdirSync(path.dirname(envFile), { recursive: true });
     fs.writeFileSync(
       envFile,
-      'OPENAI_API_KEY=sk-file\nOPENAI_BASE_URL=https://api.example/v1\n',
+      'OPENAI_API_KEY=sk-file\nOPENAI_BASE_URL=https://api.example/v1\nOPENAI_WIRE_API=responses\n',
     );
     loadEnvironment(testSettings({}), workspace);
 
     expect(process.env['OPENAI_API_KEY']).toBe('sk-file');
+    expect(process.env['OPENAI_WIRE_API']).toBe('responses');
     expect(hasLoadedEnvironmentValues()).toBe(false);
   });
 

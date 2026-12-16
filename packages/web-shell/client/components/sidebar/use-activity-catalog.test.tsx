@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonEvent } from '@qwen-code/sdk/daemon';
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import type {
   SessionCatalogSnapshot,
   SessionCatalogQuery,
@@ -13,10 +14,12 @@ import {
   activityPreview,
   useActivityCatalog,
 } from './use-activity-catalog';
+import { ActivityPreviewTooLargeError } from './activity-preview';
 
 const fixtures = vi.hoisted(() => ({
   snapshots: [] as SessionCatalogSnapshot[],
   queries: [] as readonly SessionCatalogQuery[],
+  pollIntervals: [] as Array<number | undefined>,
   byCursor: undefined as Map<string, SessionCatalogSnapshot> | undefined,
   patch: vi.fn(),
   invalidate: vi.fn(),
@@ -26,8 +29,17 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQueries: (
     _client: unknown,
     queries: readonly SessionCatalogQuery[],
+    options?: {
+      pollIntervalMs?: number;
+      pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
+    },
   ) => {
     fixtures.queries = queries;
+    fixtures.pollIntervals = queries.map((query, index) =>
+      options?.pollQueries?.(query, index) === false
+        ? undefined
+        : options?.pollIntervalMs,
+    );
     return fixtures.byCursor
       ? queries.map(
           (query) => fixtures.byCursor!.get(query.options.cursor ?? '')!,
@@ -103,6 +115,7 @@ describe('activity controller', () => {
   const onArchivedCurrent = vi.fn();
   let currentKey: string | undefined;
   let open = true;
+  let liveStateEnabled = true;
   const client = {
     workspaceByCwd: vi.fn(() => ({
       updateSessionOrganization: organizationWrite,
@@ -111,21 +124,22 @@ describe('activity controller', () => {
       getSessionTranscriptPage: vi.fn().mockResolvedValue({ events: [] }),
     })),
   } as unknown as DaemonClient;
-  function Harness() {
+  function Harness({ sortBy }: { sortBy?: 'createdAt' }) {
     controller = useActivityCatalog({
       client,
       workspaceCwds: ['/work'],
       enabled: true,
       open,
-      liveStateEnabled: true,
+      liveStateEnabled,
+      sortBy,
       currentKey,
       onArchivedCurrent,
     });
     return null;
   }
-  const render = async () => {
+  const render = async (sortBy?: 'createdAt') => {
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Harness sortBy={sortBy} />);
     });
   };
   beforeEach(() => {
@@ -145,7 +159,9 @@ describe('activity controller', () => {
     ];
     currentKey = activityKey('/work', 'one');
     open = true;
+    liveStateEnabled = true;
     fixtures.byCursor = undefined;
+    fixtures.pollIntervals = [];
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -165,6 +181,38 @@ describe('activity controller', () => {
       session: { sessionId: 'one', workspaceCwd: '/work', updatedAt: stamp },
     });
   });
+
+  it('classifies a capped transcript preview as non-retryable', async () => {
+    const page = vi.fn();
+    const settle = (promise: Promise<string | undefined>) =>
+      promise.catch((error: unknown) => error);
+    const preview = () =>
+      settle(controller.loadPreview(controller.entries[0]!));
+    // clearAllMocks() keeps implementations and restoreAllMocks() only undoes
+    // spyOn spies, so restore the describe-scoped mock before leaving.
+    const workspaceByCwd = client.workspaceByCwd;
+    client.workspaceByCwd = vi.fn(() => ({
+      updateSessionOrganization: organizationWrite,
+      archiveSessionsData: archived,
+      unarchiveSessionsData: vi.fn(),
+      getSessionTranscriptPage: page,
+    })) as unknown as typeof client.workspaceByCwd;
+    try {
+      await render();
+      page.mockRejectedValueOnce(
+        new DaemonHttpError(413, { code: 'transcript_too_large' }, 'too large'),
+      );
+      expect(await preview()).toBeInstanceOf(ActivityPreviewTooLargeError);
+      const offline = new DaemonHttpError(503, {}, 'offline');
+      page.mockRejectedValueOnce(offline);
+      // Pin the identity: a swallowed failure that resolves undefined must not
+      // pass the old not-instance assertion and silently lose the retry path.
+      expect(await preview()).toBe(offline);
+    } finally {
+      client.workspaceByCwd = workspaceByCwd;
+    }
+  });
+
   it('replaces obsolete cursor chains and releases extra pages on close', async () => {
     fixtures.byCursor = new Map([
       [
@@ -178,25 +226,98 @@ describe('activity controller', () => {
       ['a', { loading: false, stale: false, page: { sessions: [] } }],
       ['b', { loading: false, stale: false, page: { sessions: [] } }],
     ]);
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'a',
+    ]);
+    expect(fixtures.queries.map((query) => query.options.sortBy)).toEqual([
+      'createdAt',
+      'createdAt',
     ]);
     fixtures.byCursor.set('', {
       loading: false,
       stale: false,
       page: { sessions: [], nextCursor: 'b' },
     });
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'b',
     ]);
     open = false;
-    await render();
+    await render('createdAt');
     expect(fixtures.queries).toHaveLength(1);
   });
+  it('polls root queries without polling healthy historical pages', async () => {
+    liveStateEnabled = false;
+    fixtures.byCursor = new Map([
+      [
+        '',
+        {
+          loading: false,
+          stale: false,
+          page: { sessions: [], nextCursor: 'a' },
+        },
+      ],
+      ['a', { loading: false, stale: false, page: { sessions: [] } }],
+    ]);
+    await render();
+    expect(fixtures.pollIntervals).toEqual([30_000, undefined]);
+  });
+
+  it.each(['error', 'truncated', 'liveMergeFailed'] as const)(
+    'retries a failed extra cursor page immediately: %s',
+    async (failure) => {
+      const failedPage: SessionCatalogSnapshot =
+        failure === 'error'
+          ? {
+              loading: false,
+              stale: true,
+              error: new Error('offline'),
+            }
+          : {
+              loading: false,
+              stale: true,
+              page: {
+                sessions: [],
+                ...(failure === 'truncated'
+                  ? { truncated: true }
+                  : { liveMergeFailed: true }),
+              },
+            };
+      fixtures.byCursor = new Map([
+        [
+          '',
+          {
+            loading: false,
+            stale: false,
+            page: { sessions: [], nextCursor: 'a' },
+          },
+        ],
+        [
+          'a',
+          {
+            loading: false,
+            stale: false,
+            page: { sessions: [], nextCursor: 'b' },
+          },
+        ],
+        ['b', failedPage],
+      ]);
+      await render();
+      const failedQuery = fixtures.queries.find(
+        (query) => query.options.cursor === 'b',
+      );
+      expect(failedQuery).toBeDefined();
+      await act(async () => controller.retry());
+      expect(fixtures.reload).toHaveBeenCalledTimes(2);
+      expect(fixtures.reload).toHaveBeenCalledWith(failedQuery, {
+        interactive: true,
+      });
+    },
+  );
+
   it('retries unavailable catalogs without writing session organization', async () => {
     fixtures.snapshots[0] = {
       ...fixtures.snapshots[0]!,

@@ -12,6 +12,7 @@ import {
   extractJsonStringField,
   extractLastJsonStringField,
   extractLastJsonStringFields,
+  isManagedFirstRecord,
   LITE_READ_BUF_SIZE,
   extractJsonStringFieldFromLastMatchingLine,
   readLastMatchingLineFieldSync,
@@ -820,4 +821,39 @@ describe('sessionStorageUtils when O_NOFOLLOW is unavailable (Windows flag set)'
           ).toEqual(pair()),
       ),
   );
+});
+
+describe('isManagedFirstRecord', () => {
+  it('detects legacy managed header subtype and managed owner records', () => {
+    expect(isManagedFirstRecord({ subtype: 'managed_session_header_v1' })).toBe(
+      true,
+    );
+    expect(
+      isManagedFirstRecord({
+        type: 'system',
+        subtype: 'managed_session_header_v1',
+      }),
+    ).toBe(true);
+    expect(
+      isManagedFirstRecord({
+        type: 'system',
+        subtype: 'session_execution_engine',
+        systemPayload: { engine: 'managed' },
+      }),
+    ).toBe(true);
+  });
+
+  it('returns false for non-managed records and non-objects', () => {
+    expect(
+      isManagedFirstRecord({
+        type: 'system',
+        subtype: 'session_execution_engine',
+        systemPayload: { engine: 'legacy' },
+      }),
+    ).toBe(false);
+    expect(isManagedFirstRecord({ type: 'user', message: 'hi' })).toBe(false);
+    expect(isManagedFirstRecord(null)).toBe(false);
+    expect(isManagedFirstRecord(undefined)).toBe(false);
+    expect(isManagedFirstRecord('managed_session_header_v1')).toBe(false);
+  });
 });

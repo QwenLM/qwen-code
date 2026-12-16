@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFile } from 'node:fs/promises';
 import type {
   Content,
   GenerateContentConfig,
@@ -14,6 +13,10 @@ import type {
 import type { Config } from '../config/config.js';
 import { DEFAULT_QWEN_MODEL } from './default-qwen-model.js';
 import { SchemaValidator } from './schemaValidator.js';
+import {
+  formatOutputLanguageInstruction,
+  readOutputLanguagePreference,
+} from './side-query-output-language.js';
 
 export interface SideQueryJsonOptions<TResponse> {
   contents: Content[];
@@ -115,6 +118,8 @@ export interface SideQueryTextOptions {
    * the full rationale. Defaults to `false`.
    */
   stream?: boolean;
+  /** See {@link GenerateTextOptions.promptCacheSystemOnly}. */
+  promptCacheSystemOnly?: boolean;
   validate?: (text: string) => string | null;
   /**
    * Fail (throw) instead of silently falling back to the main generator when a
@@ -156,26 +161,6 @@ function applyThinkingDefault(
       ? { includeThoughts: false, ...thinkingOverride }
       : { includeThoughts: false },
   };
-}
-
-async function getOutputLanguageInstruction(
-  config: Config,
-): Promise<string | undefined> {
-  const outputLanguageFilePath = config.getOutputLanguageFilePath?.();
-  if (!outputLanguageFilePath) return undefined;
-
-  try {
-    const preference = (await readFile(outputLanguageFilePath, 'utf8')).trim();
-    if (!preference) return undefined;
-
-    return [
-      'Follow the user-visible output language preference below for this side query.',
-      'This preference overrides any earlier language-selection rule in this system instruction.',
-      preference,
-    ].join('\n\n');
-  } catch {
-    return undefined;
-  }
 }
 
 function appendSystemInstruction(
@@ -227,12 +212,12 @@ export async function runSideQuery<TResponse>(
   const model = resolveDefaultModel(config, options.model);
   const promptId = options.promptId ?? buildDefaultPromptId(options.purpose);
   const requestConfig = applyThinkingDefault(options.config);
-  const outputLanguageInstruction = options.skipOutputLanguagePreference
+  const outputLanguagePreference = options.skipOutputLanguagePreference
     ? undefined
-    : await getOutputLanguageInstruction(config);
+    : await readOutputLanguagePreference(config.getOutputLanguageFilePath?.());
   const systemInstruction = appendSystemInstruction(
     options.systemInstruction,
-    outputLanguageInstruction,
+    formatOutputLanguageInstruction(outputLanguagePreference),
   );
 
   if (isJsonOptions(options)) {
@@ -276,6 +261,7 @@ export async function runSideQuery<TResponse>(
       maxAttempts: options.maxAttempts,
     }),
     ...(options.stream !== undefined && { stream: options.stream }),
+    ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
     ...(options.failClosed !== undefined && { failClosed: options.failClosed }),
   });
 

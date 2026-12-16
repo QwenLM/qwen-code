@@ -12,46 +12,59 @@
  * here with plain functions over `Config` / `LoadedSettings`:
  *
  *  - model list entries + the ModelDialog selection pipeline
- *    (`applyModelSelection`): mode-specific validation, the runtime
- *    switch/setter (`Config.switchModel`, setFastModel/setVisionModel/
- *    setCompactionModel/setImageModel), and persistence only after the
- *    runtime change succeeded;
+ *    (`applyModelSelection`): mode-specific validation, persistence, and the
+ *    runtime switch/setter (`Config.switchModel`, setFastModel/setVisionModel/
+ *    setCompactionModel/setImageModel);
  *  - permission rules / workspace directories (+ mutation handlers),
  *  - MCP server inventory,
  *  - extension rows,
  *  - theme selection (useThemeCommand parity).
  */
 
-import { buildModelIdContext } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import {
+  buildModelIdContext,
+  resolveModelId,
+} from '@qwen-code/qwen-code-core/utils/modelId.js';
+import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
+import { subscriptionErrorMessage } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
+import {
+  persistSubscriptionModel,
+  prepareSubscriptionModelPersistence,
+} from '../../config/subscription-model-persistence.js';
 import {
   checkAdvisorModelAvailability,
   isAdvisorModelEligible,
 } from '../../config/advisor-model.js';
 import process from 'node:process';
 import { EventEmitter } from 'node:events';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import {
-  AuthType,
-  checkForExtensionUpdate,
   ExtensionUpdateState,
+  SettingScope as CoreSettingScope,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import {
   getMCPServerStatus,
-  isGatedMcpScope,
-  isImageCapable,
-  isImageGenerationCapable,
-  logModelSlashCommand,
-  matchesAnyServerPattern,
-  MCPOAuthProvider,
-  MCPOAuthTokenStorage,
-  mcpServerRequiresOAuth,
   MCPServerStatus,
-  ModelSlashCommandEvent,
+  removeMCPServerStatus,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  isGatedMcpScope,
+  matchesAnyServerPattern,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { isImageCapable } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
+import { logModelSlashCommand } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  MCPOAuthProvider,
   OAUTH_AUTH_URL_EVENT,
   OAUTH_DISPLAY_MESSAGE_EVENT,
-  parseVisionModelSetting,
-  redactUrlCredentials,
-  removeMCPServerStatus,
-  resolveModelId,
-  SettingScope as CoreSettingScope,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
+import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { ModelSlashCommandEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { parseVisionModelSetting } from '@qwen-code/qwen-code-core/config/config.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import type {
   Config,
   ContentGeneratorConfig,
@@ -62,10 +75,16 @@ import type {
 import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
+import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
+import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
 import { extensionComponentsSummary } from '../../services/extension-components-summary.js';
 import { publicProviderBaseUrl } from '../../utils/acpModelUtils.js';
+import {
+  filterModelEntriesForDisplay,
+  sortModelEntriesForDisplay,
+} from '../../utils/model-display-order.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { getToolInvalidReasons, isToolValid } from '../components/mcp/utils.js';
 import { themeManager, AUTO_THEME_NAME } from '../themes/theme-manager.js';
@@ -74,6 +93,7 @@ import { getActiveOpenTuiTheme } from './theme-parity.js';
 import {
   isSelectableVoiceModel,
   formatUnsupportedVoiceModelMessage,
+  getVoiceModelSelector,
 } from '../voice/voice-model.js';
 import {
   ADVISOR_OFF_OPTION,
@@ -118,9 +138,11 @@ function advisorSelector(
 export function buildModelEntries(
   config: Config | null | undefined,
   mode: ModelDialogMode,
+  subscriptionSignedIn?: boolean,
 ): OpenTuiModelEntry[] {
   const allModels = config?.getAllConfiguredModels?.() ?? [];
   const authType = config?.getAuthType?.();
+  const scene = mode === 'primary' || mode === 'advisor' ? undefined : mode;
   const entries: OpenTuiModelEntry[] =
     mode === 'advisor'
       ? [
@@ -135,6 +157,17 @@ export function buildModelEntries(
         ]
       : [];
   for (const model of allModels) {
+    if (model.authType === AuthType.QWEN_SUBSCRIPTION) {
+      const discovered = config?.getSubscriptionModelIds?.(scene);
+      if (discovered && !discovered.includes(model.id)) continue;
+    }
+    if (
+      model.authType === AuthType.QWEN_SUBSCRIPTION &&
+      (scene
+        ? !model.subscriptionScenes?.includes(scene)
+        : model.subscriptionChatModel === false)
+    )
+      continue;
     if (
       mode === 'advisor' &&
       (!isAdvisorModelEligible(model, true) ||
@@ -184,7 +217,10 @@ export function buildModelEntries(
     // ink folds the runtime / discontinued markers into the row description as
     // well as its title, so a runtime model with no description of its own still
     // gets an explanatory line under the title.
-    let description = model.description ?? '';
+    let description =
+      model.authType === AuthType.QWEN_SUBSCRIPTION
+        ? ''
+        : (model.description ?? '');
     if (isRuntime) {
       description = description ? `${description} (Runtime)` : 'Runtime model';
     }
@@ -209,7 +245,26 @@ export function buildModelEntries(
       model,
     });
   }
-  return entries;
+  const visibleEntries = filterModelEntriesForDisplay(
+    entries,
+    subscriptionSignedIn,
+  );
+  const sceneIds = scene ? config?.getSubscriptionModelIds?.(scene) : undefined;
+  if (sceneIds) {
+    const sortedSubscription = visibleEntries
+      .filter((entry) => entry.authType === AuthType.QWEN_SUBSCRIPTION)
+      .sort(
+        (a, b) => sceneIds.indexOf(a.modelId) - sceneIds.indexOf(b.modelId),
+      );
+    let index = 0;
+    for (let i = 0; i < visibleEntries.length; i++) {
+      if (visibleEntries[i].authType === AuthType.QWEN_SUBSCRIPTION)
+        visibleEntries[i] = sortedSubscription[index++];
+    }
+  }
+  return mode === 'primary'
+    ? sortModelEntriesForDisplay(visibleEntries)
+    : visibleEntries;
 }
 
 /** Parity of ModelDialog's `resolvePersistScope`. */
@@ -345,13 +400,17 @@ export function computeModelDialogInitialKey(params: {
   const selectorAuth = resolved.authType
     ? String(resolved.authType)
     : undefined;
-  const match = entries.find((entry) => {
+  const matches = entries.filter((entry) => {
     if (entry.modelId !== selectorModelId) return false;
     if (selectorAuth && entry.authType !== selectorAuth) return false;
     if (parsed.baseUrl && entry.baseUrl !== parsed.baseUrl) return false;
     return true;
   });
-  return match?.key ?? entries.find((e) => e.modelId === selectorModelId)?.key;
+  if (mode === 'voice')
+    return matches.length === 1 ? matches[0].key : undefined;
+  return (
+    matches[0]?.key ?? entries.find((e) => e.modelId === selectorModelId)?.key
+  );
 }
 
 function persistScopeSuffix(persistScope?: 'workspace' | 'user'): string {
@@ -425,8 +484,17 @@ export async function applyModelSelection(
     if (selector && !checkAdvisorModelAvailability(config, selector).available)
       return { ok: false, error: t('Selected Advisor model is unavailable.') };
     try {
+      if (selector)
+        prepareSubscriptionModelPersistence(
+          settings,
+          config,
+          selector,
+          SettingScope.User,
+        );
       if ((await config.setAdvisorModel(selector)) === false)
         return { ok: false, error: t('Advisor configuration is unavailable.') };
+      if (selector)
+        persistSubscriptionModel(settings, config, selector, SettingScope.User);
       settings.setValue(SettingScope.User, 'advisorModel', selector ?? '');
       return {
         ok: true,
@@ -443,30 +511,20 @@ export async function applyModelSelection(
     if (!selectedEntry?.model) {
       return { ok: false, error: t('Selected voice model is unavailable.') };
     }
-    const voiceModel = selectedEntry.model.id;
+    const voiceModel = getVoiceModelSelector(selectedEntry.model);
     if (!isSelectableVoiceModel(selectedEntry.model)) {
       return {
         ok: false,
         error: formatUnsupportedVoiceModelMessage(voiceModel),
       };
     }
-    const matchingEntries = entries.filter(
-      (entry) => entry.model?.id === voiceModel,
-    );
-    if (matchingEntries.length > 1) {
-      return {
-        ok: false,
-        error: t(
-          "Voice model '{{model}}' is configured more than once. Remove duplicate model ids before selecting it for voice transcription.",
-          { model: voiceModel },
-        ),
-      };
-    }
     const scope = resolveModelPersistScope(settings, persistScope);
-    settings.setValue(scope, 'voiceModel', voiceModel);
+    const persisted = shareableAuxSelector(voiceModel, scope);
+    if (config) persistSubscriptionModel(settings, config, persisted, scope);
+    settings.setValue(scope, 'voiceModel', persisted);
     return {
       ok: true,
-      message: `${t('Voice Model')}: ${voiceModel}${scopeSuffix}`,
+      message: `${t('Voice Model')}: ${persisted.split('\0')[0]}${scopeSuffix}${endpointNotSavedNote(voiceModel, persisted)}`,
     };
   }
 
@@ -477,13 +535,15 @@ export async function applyModelSelection(
   // providers bind the selected provider's credentials.
   if (mode === 'fast') {
     const fastModel = encodeAuxModelSelector(selectionKey);
-    // Sync the runtime Config so forked agents pick up the change immediately.
-    config?.setFastModel?.(fastModel);
     const scope = resolveModelPersistScope(settings, persistScope);
     // The shareable workspace file only ever receives a provably public
     // endpoint; this session's in-memory pin keeps the picked row.
     const persistedFastModel = shareableAuxSelector(fastModel, scope);
+    if (config)
+      persistSubscriptionModel(settings, config, persistedFastModel, scope);
     settings.setValue(scope, 'fastModel', persistedFastModel);
+    // Sync the runtime Config so forked agents pick up the change immediately.
+    config?.setFastModel?.(fastModel);
     return {
       ok: true,
       message: `${t('Fast Model')}: ${persistedFastModel.split('\0')[0]}${scopeSuffix}${endpointNotSavedNote(fastModel, persistedFastModel)}`,
@@ -508,10 +568,11 @@ export async function applyModelSelection(
         ),
       };
     }
+    const scope = resolveModelPersistScope(settings, persistScope);
+    if (config) persistSubscriptionModel(settings, config, visionModel, scope);
+    settings.setValue(scope, 'visionModel', visionModel);
     // Sync runtime Config so the vision bridge picks it up without a restart.
     config?.setVisionModel?.(visionModel);
-    const scope = resolveModelPersistScope(settings, persistScope);
-    settings.setValue(scope, 'visionModel', visionModel);
     // Honor the pin even if the model isn't image-capable, but warn — the
     // bridge will send images to it.
     const visionWarning =
@@ -532,14 +593,21 @@ export async function applyModelSelection(
       };
     }
     const compactionModelId = encodeAuxModelSelector(selectionKey);
-    // Sync runtime Config so the compression service picks it up immediately.
-    config.setCompactionModel(compactionModelId);
     const scope = resolveModelPersistScope(settings, persistScope);
     const persistedCompactionModel = shareableAuxSelector(
       compactionModelId,
       scope,
     );
+    if (config)
+      persistSubscriptionModel(
+        settings,
+        config,
+        persistedCompactionModel,
+        scope,
+      );
     settings.setValue(scope, 'compactionModel', persistedCompactionModel);
+    // Sync the runtime Config so the compression service picks it up immediately.
+    config.setCompactionModel(compactionModelId);
     return {
       ok: true,
       message: `${t('Compaction Model')}: ${persistedCompactionModel.split('\0')[0]}${scopeSuffix}${endpointNotSavedNote(compactionModelId, persistedCompactionModel)}`,
@@ -550,7 +618,10 @@ export async function applyModelSelection(
     if (!selectedEntry || !config) {
       return { ok: false, error: t('Selected image model is unavailable.') };
     }
-    const imageModel = encodeVisionModelSelector(selectionKey);
+    const imageModel =
+      selectedEntry.authType === AuthType.QWEN_SUBSCRIPTION
+        ? `${AuthType.QWEN_SUBSCRIPTION}:${selectedEntry.modelId}`
+        : encodeVisionModelSelector(selectionKey);
     const imageModelDisplay =
       parseVisionModelSetting(imageModel)?.selector ?? imageModel;
     if (!config.resolveImageGenerationModel?.(imageModel)) {
@@ -562,8 +633,10 @@ export async function applyModelSelection(
         ),
       };
     }
-    await config.setImageModel(imageModel);
     const scope = resolveModelPersistScope(settings, persistScope);
+    prepareSubscriptionModelPersistence(settings, config, imageModel, scope);
+    await config.setImageModel(imageModel);
+    if (config) persistSubscriptionModel(settings, config, imageModel, scope);
     settings.setValue(scope, 'imageModel', imageModel);
     return {
       ok: true,
@@ -615,7 +688,13 @@ export async function applyModelSelection(
 
   let after: ContentGeneratorConfig | undefined;
   try {
-    await config.switchModel(selectedAuthType, modelId, {
+    prepareSubscriptionModelPersistence(
+      settings,
+      config,
+      `${selectedAuthType}:${modelId}${selectedBaseUrl ? `\0${selectedBaseUrl}` : ''}`,
+      resolveModelPersistScope(settings, persistScope),
+    );
+    await switchPrimaryModel(config, settings, selectedAuthType, modelId, {
       ...(selectedAuthType !== authType &&
       selectedAuthType === AuthType.QWEN_OAUTH
         ? { requireCachedCredentials: true }
@@ -627,6 +706,9 @@ export async function applyModelSelection(
     }
     after = config.getContentGeneratorConfig?.();
   } catch (e) {
+    if (e instanceof SubscriptionOAuthError) {
+      return { ok: false, error: t(subscriptionErrorMessage(e)) };
+    }
     const baseErrorMessage = e instanceof Error ? e.message : String(e);
     // Use parsed modelId for display to avoid showing raw selection key
     // (which contains invisible \0 separator between modelId and baseUrl).
@@ -651,6 +733,13 @@ export async function applyModelSelection(
 
   // Persist only after the runtime switch succeeded.
   const scope = resolveModelPersistScope(settings, persistScope);
+  if (effectiveAuthType)
+    persistSubscriptionModel(
+      settings,
+      config,
+      `${effectiveAuthType}:${effectiveModelId}`,
+      scope,
+    );
   settings.setValue(scope, 'model.name', effectiveModelId);
   settings.setValue(scope, 'model.baseUrl', effectiveBaseUrl ?? '');
   if (effectiveAuthType) {
@@ -662,13 +751,15 @@ export async function applyModelSelection(
   return {
     ok: true,
     message:
-      `authType: ${effectiveAuthType ?? `(${t('none')})`}` +
-      `\n` +
-      `Using ${isRuntime ? 'runtime ' : ''}model: ${effectiveModelId}${scopeSuffix}` +
-      `\n` +
-      `Base URL: ${baseUrl}` +
-      `\n` +
-      `API key: ${maskedKey}`,
+      effectiveAuthType === AuthType.QWEN_SUBSCRIPTION
+        ? t('Model: {{model}}', { model: effectiveModelId }) + scopeSuffix
+        : `authType: ${effectiveAuthType ?? `(${t('none')})`}` +
+          `\n` +
+          `Using ${isRuntime ? 'runtime ' : ''}model: ${effectiveModelId}${scopeSuffix}` +
+          `\n` +
+          `Base URL: ${baseUrl}` +
+          `\n` +
+          `API key: ${maskedKey}`,
   };
 }
 
@@ -844,7 +935,8 @@ export function buildMcpServers(
   const resourceRegistry = config?.getResourceRegistry?.();
   const infos: McpServerInfo[] = [];
   for (const [name, serverConfig] of Object.entries(servers)) {
-    const typedConfig = serverConfig as {
+    const displayConfig = getDisplayMcpServerConfig(config, name, serverConfig);
+    const typedConfig = displayConfig as {
       extensionName?: string;
       scope?: string;
       command?: string;

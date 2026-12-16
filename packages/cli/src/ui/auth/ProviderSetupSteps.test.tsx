@@ -27,10 +27,25 @@ type UseKeypressMockOptions = { isActive: boolean };
 
 const discoverProviderModelsMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  discoverProviderModels: discoverProviderModelsMock,
-}));
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { AuthEvent } = await import(
+    '@qwen-code/qwen-code-core/telemetry/types.js'
+  );
+  const { getErrorMessage } = await import(
+    '@qwen-code/qwen-code-core/utils/errors.js'
+  );
+  const { logAuth } = await import(
+    '@qwen-code/qwen-code-core/telemetry/loggers.js'
+  );
+  return {
+    ...(await import('@qwen-code/qwen-code-core/providers/index.js')),
+    AuthEvent,
+    ...(await import('@qwen-code/qwen-code-core/utils/auth-type.js')),
+    getErrorMessage,
+    logAuth,
+    discoverProviderModels: discoverProviderModelsMock,
+  };
+});
 vi.mock('../hooks/useKeypress.js');
 
 let activeKeypressHandlers: KeypressHandler[] = [];
@@ -525,7 +540,78 @@ describe('ProviderSetupSteps', () => {
       apiKey: 'secret-key',
       staticModels: flow.state.provider?.models,
       signal: expect.any(AbortSignal),
+      protocol: 'openai',
     });
+    unmount();
+  });
+
+  it.each([
+    [AuthType.USE_OPENAI, 'chat-completions', 'openai'],
+    [AuthType.USE_OPENAI, 'responses', 'openai-responses'],
+    [AuthType.USE_ANTHROPIC, 'chat-completions', 'anthropic'],
+  ] as const)(
+    'discovers custom %s %s models',
+    (protocol, wireApi, expected) => {
+      discoverProviderModelsMock.mockReturnValue(new Promise(() => {}));
+      const flow = createCustomModelIdsFlow();
+      flow.state.provider = customProvider;
+      flow.state.protocol = protocol;
+      flow.state.wireApi = wireApi;
+      const { lastFrame, unmount } = renderWithProviders(
+        <ProviderSetupSteps flow={flow} />,
+      );
+      expect(lastFrame()).toContain('Loading models from provider…');
+      expect(discoverProviderModelsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ protocol: expected, maxRedirects: 0 }),
+      );
+      unmount();
+    },
+  );
+
+  it('restores saved custom selections in the discovered candidate rows', async () => {
+    discoverProviderModelsMock.mockResolvedValue([
+      { id: 'model-a' },
+      { id: 'new-model' },
+    ]);
+    const submitModelIds = vi.fn();
+    const flow = createCustomModelIdsFlow({
+      modelIds: 'model-a, unlisted',
+      submitModelIds,
+    });
+    flow.state.provider = customProvider;
+    const { lastFrame, unmount } = renderWithProviders(
+      <ProviderSetupSteps flow={flow} />,
+    );
+    await act(async () => {});
+    expect(lastFrame()).toMatch(/◉\uFE0E\s+model-a/);
+    expect(lastFrame()).toMatch(/○\uFE0E\s+new-model/);
+    expect(lastFrame()).toContain('unlisted');
+    await act(async () => {
+      pressLatestKey('tab', '\t');
+    });
+    await act(async () => {
+      pressLatestKey('tab', '\t');
+    });
+    await act(async () => {
+      pressLatestKey('space', ' ');
+    });
+    expect(lastFrame()).toMatch(/○\uFE0E\s+model-a/);
+    pressKey('return', '\r');
+    expect(submitModelIds).toHaveBeenCalledWith({
+      modelIds: ['unlisted'],
+    });
+    unmount();
+  });
+
+  it('keeps custom Gemini model entry manual', () => {
+    const flow = createCustomModelIdsFlow();
+    flow.state.provider = customProvider;
+    flow.state.protocol = AuthType.USE_GEMINI;
+    const { lastFrame, unmount } = renderWithProviders(
+      <ProviderSetupSteps flow={flow} />,
+    );
+    expect(lastFrame()).toContain('Enter model IDs separated by commas.');
+    expect(discoverProviderModelsMock).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -784,6 +870,26 @@ describe('ProviderSetupSteps', () => {
     expect(submitModelIds).toHaveBeenCalledWith({
       modelIds: ['MiniMax-M3', 'MiniMax-M4', 'custom-model'],
     });
+    unmount();
+  });
+
+  it('explains unavailable custom discovery and keeps manual submission usable', async () => {
+    discoverProviderModelsMock.mockResolvedValue(null);
+    const submitModelIds = vi.fn();
+    const flow = createCustomModelIdsFlow({
+      modelIds: 'manual-model',
+      submitModelIds,
+    });
+    flow.state.provider = customProvider;
+    const { lastFrame, unmount } = renderWithProviders(
+      <ProviderSetupSteps flow={flow} />,
+    );
+    await act(async () => {});
+    expect(lastFrame()).toContain(
+      'Could not list models. Enter model IDs manually.',
+    );
+    pressKey('return', '\r');
+    expect(submitModelIds).toHaveBeenCalled();
     unmount();
   });
 

@@ -5,6 +5,7 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { getCliNodeExecutable } from '../utils/nodeRuntime.js';
 import {
   ClientSideConnection,
   ndJsonStream,
@@ -40,6 +41,7 @@ import type { ChildProcess, SpawnOptions } from 'child_process';
 import { execFile, spawn } from 'child_process';
 import { Readable, Writable } from 'node:stream';
 import * as fs from 'node:fs';
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AcpFileHandler } from './acpFileHandler.js';
 import { ACP_ERROR_CODES } from '../constants/acpSchema.js';
 import type { PromptSubmissionOptions } from '../types/connectionTypes.js';
@@ -107,7 +109,7 @@ export class AcpConnection {
       env['https_proxy'] = proxyUrl;
     }
 
-    const spawnCommand: string = process.execPath;
+    const spawnCommand: string = getCliNodeExecutable(workingDir);
     const spawnArgs: string[] = [
       cliEntryPath,
       '--acp',
@@ -613,7 +615,7 @@ export class AcpConnection {
   }
 
   async listSessions(options?: {
-    cursor?: number;
+    cursor?: number | string;
     size?: number;
   }): Promise<ListSessionsResponse> {
     const conn = this.ensureConnection();
@@ -737,6 +739,9 @@ export class AcpConnection {
     const res = await conn.unstable_setSessionModel({
       sessionId: this.sessionId,
       modelId,
+      _meta: {
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+      },
     });
     logger.log('[ACP] set_model response:', res);
     return res;

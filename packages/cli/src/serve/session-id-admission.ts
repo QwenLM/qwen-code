@@ -4,16 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  SessionIdCaseConflictError,
-  SessionService,
-} from '@qwen-code/qwen-code-core';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { access } from 'node:fs/promises';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
 } from './acp-session-bridge.js';
-import { normalizeSessionIdForLookup } from '../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import type { SessionArchiveCoordinator } from './server/session-archive.js';
 
 export interface RequestedSessionIdTarget {

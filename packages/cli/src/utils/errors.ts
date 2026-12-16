@@ -4,21 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SubscriptionQuotaTranslator } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { JsonFormatter } from '@qwen-code/qwen-code-core/output/json-formatter.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import {
-  OutputFormat,
-  JsonFormatter,
-  parseAndFormatApiError,
   FatalTurnLimitedError,
   FatalCancellationError,
   FatalBudgetExceededError,
-  ToolErrorType,
-  createDebugLogger,
-  stripAnsiAndControl,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
 import { writeStderrLine } from './stdioHelpers.js';
+
+export { getErrorMessage };
 
 const debugLogger = createDebugLogger('CLI_ERRORS');
 
@@ -42,36 +46,6 @@ export class AlreadyReportedError extends Error {
     this.name = 'AlreadyReportedError';
     this.exitCode = exitCode;
   }
-}
-
-export function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  // Handle objects with message property (error-like objects)
-  if (
-    error !== null &&
-    typeof error === 'object' &&
-    'message' in error &&
-    typeof (error as { message: unknown }).message === 'string'
-  ) {
-    return (error as { message: string }).message;
-  }
-
-  // Handle plain objects by stringifying them
-  if (error !== null && typeof error === 'object') {
-    try {
-      const stringified = JSON.stringify(error);
-      // JSON.stringify can return undefined for objects with toJSON() returning undefined
-      return stringified ?? String(error);
-    } catch {
-      // If JSON.stringify fails (circular reference, etc.), fall back to String
-      return String(error);
-    }
-  }
-
-  return String(error);
 }
 
 interface ErrorWithCode extends Error {
@@ -121,9 +95,13 @@ function getNumericExitCode(errorCode: string | number): number {
 // caller's process.exit fires.
 let exiting = false;
 
-async function exitAfterCleanup(code: number): Promise<never> {
+async function exitAfterCleanup(
+  code: number,
+  onExitCommitted?: () => void,
+): Promise<never> {
   if (exiting) return new Promise<never>(() => {});
   exiting = true;
+  onExitCommitted?.();
   await runExitCleanup();
   // `return` so process.exit's `never` narrows the function's terminating
   // statement — without it TS reports "function returning 'never' cannot
@@ -145,6 +123,7 @@ export async function handleError(
   error: unknown,
   config: Config,
   customErrorCode?: string | number,
+  translate?: SubscriptionQuotaTranslator,
 ): Promise<never> {
   // Producers that already reported a formatted message (see
   // AlreadyReportedError above) should not be reprinted or reformatted here.
@@ -166,6 +145,7 @@ export async function handleError(
   const errorMessage = parseAndFormatApiError(
     error,
     config.getContentGeneratorConfig()?.authType,
+    translate,
   );
 
   if (config.getOutputFormat() === OutputFormat.JSON) {
@@ -262,7 +242,10 @@ export function handleToolError(
 /**
  * Handles cancellation/abort signals consistently.
  */
-export async function handleCancellationError(config: Config): Promise<never> {
+export async function handleCancellationError(
+  config: Config,
+  onExitCommitted?: () => void,
+): Promise<never> {
   const cancellationError = new FatalCancellationError('Operation cancelled.');
 
   if (config.getOutputFormat() === OutputFormat.JSON) {
@@ -276,7 +259,7 @@ export async function handleCancellationError(config: Config): Promise<never> {
   } else {
     writeStderrLine(cancellationError.message);
   }
-  return exitAfterCleanup(cancellationError.exitCode);
+  return exitAfterCleanup(cancellationError.exitCode, onExitCommitted);
 }
 
 /**
@@ -331,6 +314,7 @@ export async function handleMaxTurnsExceededError(
 export async function handleBudgetExceededError(
   config: Config,
   exceeded: BudgetExceeded,
+  onExitCommitted?: () => void,
 ): Promise<never> {
   const fatal = new FatalBudgetExceededError(exceeded.message);
   if (config.getOutputFormat() === OutputFormat.JSON) {
@@ -339,5 +323,5 @@ export async function handleBudgetExceededError(
   } else {
     writeStderrLine(fatal.message);
   }
-  return exitAfterCleanup(fatal.exitCode);
+  return exitAfterCleanup(fatal.exitCode, onExitCommitted);
 }

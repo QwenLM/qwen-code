@@ -40,7 +40,10 @@ vi.mock('./oauth-token-storage.js', () => {
 });
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'node:fs';
 import * as http from 'node:http';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type {
   MCPOAuthConfig,
@@ -227,9 +230,17 @@ describe('MCPOAuthProvider', () => {
   const authenticate = (config = mockConfig, mcpServerUrl?: string) =>
     new MCPOAuthProvider().authenticate('test-server', config, mcpServerUrl);
 
+  let tempQwenHome: string;
+  let previousQwenHome: string | undefined;
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockOpenBrowserSecurely.mockClear();
+    previousQwenHome = process.env['QWEN_HOME'];
+    tempQwenHome = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-oauth-provider-test-'),
+    );
+    process.env['QWEN_HOME'] = tempQwenHome;
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -257,6 +268,12 @@ describe('MCPOAuthProvider', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    if (previousQwenHome === undefined) {
+      delete process.env['QWEN_HOME'];
+    } else {
+      process.env['QWEN_HOME'] = previousQwenHome;
+    }
+    fs.rmSync(tempQwenHome, { recursive: true, force: true });
   });
 
   describe('authenticate', () => {
@@ -885,7 +902,7 @@ describe('MCPOAuthProvider', () => {
       vi.mocked(tokenStorage.deleteCredentials).mockResolvedValue(undefined);
       mockFetch.mockResolvedValueOnce(
         formResponse(
-          'error=invalid_request&error_description=Invalid refresh token',
+          'error=invalid_grant&error_description=Invalid refresh token',
           400,
         ),
       );

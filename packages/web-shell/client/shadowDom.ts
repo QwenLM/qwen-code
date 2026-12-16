@@ -146,7 +146,12 @@ export function installWebShellShadowStyles(
             owned: ownedPackageSheet,
           });
       }
+      let released = false;
       return () => {
+        // The ref count is per install, so a second call would release a
+        // sibling install's reference and strip a still-mounted shell.
+        if (released) return;
+        released = true;
         const installed = packageSheet
           ? adoptedPackageSheets.get(shadowRoot)
           : undefined;
@@ -163,14 +168,18 @@ export function installWebShellShadowStyles(
   } catch {
     // Fall back to style elements in browsers without constructable sheets.
   }
+  const firstChild = shadowRoot.firstChild;
   const elements = styles.map((css) => {
     const style = shadowRoot.ownerDocument.createElement('style');
     style.dataset.qwenWebShellShadow = '';
     style.textContent = css;
-    shadowRoot.appendChild(style);
+    shadowRoot.insertBefore(style, firstChild);
     return style;
   });
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
     for (const style of elements) style.remove();
   };
 }

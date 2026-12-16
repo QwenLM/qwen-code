@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { buildTimeline } from '../../trajectory/buildTimeline';
 import { buildTrajectory } from '../../trajectory/buildTrajectory';
 import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
 import type { TrajectoryExecutionRow } from '../../trajectory/project-trajectory-executions';
@@ -144,6 +145,87 @@ it('shows input and output together without tabs', async () => {
   expect(fact(container, 'Tool')?.textContent).toBe('read_file');
 });
 
+it('keeps search inputs and explicit null in raw JSON alongside the parallel group', async () => {
+  const row = tool({ path: '/src', pattern: 'needle' }, null, 'grep_search');
+  row.timing = { startedAt: 100, durationMs: 1000 };
+  const other = {
+    ...tool({}, undefined),
+    key: 'tool:2',
+    timing: { startedAt: 600, durationMs: 1500 },
+  };
+  other.block.toolCallId = 'call_2';
+  const { container } = await mount({ row, rows: [row, other] });
+  expect(fact(container, 'Path')?.textContent).toBe('/src');
+  expect(fact(container, 'Search pattern')?.textContent).toBe('needle');
+  expect(fact(container, 'Group wall time')?.textContent).toMatch(/^2(\.0)?s$/);
+  expect(section(container, 'parallel')?.textContent).toContain('call_2');
+  expect(section(container, 'raw')?.textContent).toContain('"rawOutput": null');
+});
+
+it('puts an edit diff ahead of raw arguments and reports an unavailable chat target', async () => {
+  const row = tool(
+    { file_path: 'x', old_string: 'before', new_string: 'after' },
+    undefined,
+    'edit',
+  );
+  const { container } = await mount({ row, onLocateChat: () => false });
+  expect(section(container, 'input')?.tagName).toBe('DETAILS');
+  expect(section(container, 'output')?.textContent).toContain('after');
+  expect(section(container, 'raw')?.textContent).toContain('old_string');
+  const jump = [...container.querySelectorAll('button')].find(
+    (b) => b.textContent === 'Show in chat',
+  );
+  // The transcript answers after a layout pass, so the notice follows it.
+  await act(async () => {
+    jump!.click();
+    await Promise.resolve();
+  });
+  expect(container.textContent).toContain('No unique match');
+});
+
+it('keeps an unreported token side distinct from a measured zero', async () => {
+  const { container } = await mount({
+    row: request({
+      usage: { inputTokens: 1000, outputTokens: 0 },
+      missingUsage: 'output',
+    }),
+  });
+  expect(container.textContent).toContain('1.0k in · — cached · — out');
+  expect(container.textContent).not.toContain('0 out');
+});
+
+it('ignores a locate answer meant for an earlier record or jump', async () => {
+  const previous = { ...tool({}, undefined), key: 'tool:previous' };
+  const latest = { ...tool({}, undefined), key: 'tool:latest' };
+  let finishFirst!: (found: boolean) => void;
+  const { container, update } = await mount({
+    row: previous,
+    onLocateChat: (row) =>
+      row.key === previous.key
+        ? new Promise<boolean>((resolve) => {
+            finishFirst = resolve;
+          })
+        : false,
+  });
+  const jump = () =>
+    [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Show in chat',
+    )!;
+  await act(async () => jump().click());
+  await update({ row: latest, onLocateChat: () => false });
+  await act(async () => {
+    jump().click();
+    await Promise.resolve();
+  });
+  expect(container.textContent).toContain('No unique match');
+  await act(async () => {
+    finishFirst(true);
+    await Promise.resolve();
+  });
+  // The older success must not clear the newer record's failure notice.
+  expect(container.textContent).toContain('No unique match');
+});
+
 it('reads a shell call as its command and output', async () => {
   const container = await render(
     tool({ command: 'ls -la', description: 'List' }, 'total 0\n', 'Shell'),
@@ -188,6 +270,37 @@ it('shows request timing and tokens without adding cached tokens twice', async (
   );
   expect(container.textContent).not.toContain('140');
   expect(fact(container, 'Model')?.textContent).toBe('qwen-test');
+});
+
+it('uses the recorded first visible offset for the marker and generating time', async () => {
+  const entries = projectTrajectoryWindow([
+    {
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: {
+            timing: {
+              kind: 'request',
+              startedAt: 1_760_000_000_000,
+              durationMs: 1600,
+              ttftMs: 800,
+              firstVisibleOffsetMs: 1000,
+            },
+          },
+        },
+      },
+    },
+  ]);
+  const trajectory = buildTrajectory(entries);
+  const row = trajectory.rows[0]!;
+  const container = await render(row);
+  expect(fact(container, 'First token')?.textContent).toBe(
+    '800ms · 600ms generating',
+  );
+  expect(buildTimeline(trajectory)?.spans[0]?.ttftEnd).toBe(1000);
 });
 
 it('marks timing that was not recorded instead of leaving it out', async () => {
@@ -404,6 +517,19 @@ it('describes a turn with its counts and prompt', async () => {
   expect(fact(container, 'Tools')?.textContent).toBe('4');
   expect(fact(container, 'Model time')?.textContent).toBe('—');
   expect(section(container, 'text')?.textContent).toContain('fix it');
+});
+
+it('renders exec input as JavaScript code instead of JSON', async () => {
+  const source = 'const x = 1;\ntext(x);';
+  const container = await render(tool({ source }, 'done', 'exec'));
+  const input = section(container, 'input')!;
+  expect(
+    [...input.querySelectorAll('[class*="codeBlockLang"]')].map(
+      (label) => label.textContent,
+    ),
+  ).toEqual(['javascript']);
+  expect(input.querySelector('pre code')?.textContent).toBe(source);
+  expect(input.textContent).not.toContain('"source"');
 });
 
 const execution = (

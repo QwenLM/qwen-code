@@ -4,22 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { CommandModule } from 'yargs';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
-
-const debugLogger = createDebugLogger('HOOKS_UI');
+import { commandMetadata } from './command-metadata.js';
+import type { Argv, CommandModule } from 'yargs';
+import { listCommand } from './hooks/list.js';
+import { doctorCommand } from './hooks/doctor.js';
+import { disableCommand, enableCommand } from './hooks/toggle.js';
+import { removeCommand } from './hooks/remove.js';
 
 export const hooksCommand: CommandModule = {
-  command: 'hooks',
-  aliases: ['hook'],
-  describe: 'Manage Qwen Code hooks (use /hooks in interactive mode).',
-  builder: (yargs) => yargs.version(false).help(false),
-  handler: () => {
-    // In CLI mode, this command is not interactive.
-    // Users should use /hooks in interactive mode for the full UI experience.
-    debugLogger.debug(
-      'Use /hooks in interactive mode to manage hooks with the UI.',
-    );
-    process.exit(0);
-  },
+  ...commandMetadata.hooks,
+  builder: (yargs: Argv) =>
+    yargs
+      .command(listCommand)
+      .command(doctorCommand)
+      .command(disableCommand)
+      .command(enableCommand)
+      .command(removeCommand)
+      .demandCommand(1, 'You need at least one command before continuing.')
+      .version(false),
+  // demandCommand(1) requires a subcommand; yargs shows help without one.
+  handler: () => {},
 };

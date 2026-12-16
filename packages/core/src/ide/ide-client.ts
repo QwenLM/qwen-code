@@ -19,9 +19,7 @@ import {
 import { getIdeProcessInfo } from './process-utils.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { IDE_REQUEST_TIMEOUT_MS } from './constants.js';
@@ -51,15 +49,9 @@ export enum IDEConnectionStatus {
   Connecting = 'connecting',
 }
 
-type StdioConfig = {
-  command: string;
-  args: string[];
-};
-
 type ConnectionConfig = {
   port?: string;
   authToken?: string;
-  stdio?: StdioConfig;
 };
 
 type IdeConnectionConfig = ConnectionConfig & {
@@ -73,11 +65,6 @@ type ParsedConnectionLockFile = {
   fullPath: string;
   mtimeMs: number;
   parsed: IdeConnectionConfig;
-};
-
-type LegacyConnectionConfigResult = {
-  config: IdeConnectionConfig;
-  source: 'pid' | 'env-port';
 };
 
 function getRealPath(path: string): string {
@@ -122,7 +109,7 @@ export class IdeClient {
       IdeClient.instancePromise = (async () => {
         const client = new IdeClient();
         // The process walk spawns `ps` per ancestor. Only VS Code terminals
-        // need it (detectIde and legacy pid-file discovery), so skip it elsewhere.
+        // need it (detectIde), so skip it elsewhere.
         if (process.env['TERM_PROGRAM'] === 'vscode') {
           client.ideProcessInfo = await getIdeProcessInfo();
         }
@@ -169,9 +156,9 @@ export class IdeClient {
     if (this.connectionConfig?.authToken) {
       this.authToken = this.connectionConfig.authToken;
     }
+    const envWorkspacePath = process.env['QWEN_CODE_IDE_WORKSPACE_PATH'];
     const workspacePath =
-      this.connectionConfig?.workspacePath ??
-      process.env['QWEN_CODE_IDE_WORKSPACE_PATH'];
+      this.connectionConfig?.workspacePath ?? envWorkspacePath;
 
     const { isValid, error } = IdeClient.validateWorkspacePath(
       workspacePath,
@@ -183,40 +170,32 @@ export class IdeClient {
       return;
     }
 
-    if (this.connectionConfig) {
-      if (this.connectionConfig.port) {
-        const connected = await this.establishHttpConnection(
-          this.connectionConfig.port,
-        );
-        if (connected) {
-          return;
-        }
-        const fallbackConnected = await this.tryFallbackPorts();
-        if (fallbackConnected) {
-          return;
-        }
-      }
-      if (this.connectionConfig.stdio) {
-        const connected = await this.establishStdioConnection(
-          this.connectionConfig.stdio,
-        );
-        if (connected) {
-          return;
-        }
-      }
-    }
-
-    const portFromEnv = this.getPortFromEnv();
-    if (portFromEnv && !this.workspaceRejectedPorts.has(portFromEnv)) {
-      const connected = await this.establishHttpConnection(portFromEnv);
+    if (this.connectionConfig?.port) {
+      const connected = await this.establishHttpConnection(
+        this.connectionConfig.port,
+        workspacePath,
+      );
       if (connected) {
+        return;
+      }
+      const fallbackConnected = await this.tryFallbackPorts();
+      if (fallbackConnected) {
         return;
       }
     }
 
-    const stdioConfigFromEnv = this.getStdioConfigFromEnv();
-    if (stdioConfigFromEnv) {
-      const connected = await this.establishStdioConnection(stdioConfigFromEnv);
+    const envConnectionWorkspacePath = IdeClient.validateWorkspacePath(
+      envWorkspacePath,
+      process.cwd(),
+    ).isValid
+      ? envWorkspacePath
+      : undefined;
+    const portFromEnv = this.getPortFromEnv();
+    if (portFromEnv && !this.workspaceRejectedPorts.has(portFromEnv)) {
+      const connected = await this.establishHttpConnection(
+        portFromEnv,
+        envConnectionWorkspacePath,
+      );
       if (connected) {
         return;
       }
@@ -607,35 +586,6 @@ export class IdeClient {
     return port;
   }
 
-  private getStdioConfigFromEnv(): StdioConfig | undefined {
-    const command = process.env['QWEN_CODE_IDE_SERVER_STDIO_COMMAND'];
-    if (!command) {
-      return undefined;
-    }
-
-    const argsStr = process.env['QWEN_CODE_IDE_SERVER_STDIO_ARGS'];
-    let args: string[] = [];
-    if (argsStr) {
-      try {
-        const parsedArgs = JSON.parse(argsStr);
-        if (Array.isArray(parsedArgs)) {
-          args = parsedArgs;
-        } else {
-          debugLogger.error(
-            'QWEN_CODE_IDE_SERVER_STDIO_ARGS must be a JSON array string.',
-          );
-        }
-      } catch (e) {
-        debugLogger.error(
-          'Failed to parse QWEN_CODE_IDE_SERVER_STDIO_ARGS:',
-          e,
-        );
-      }
-    }
-
-    return { command, args };
-  }
-
   private async getConnectionConfigFromFile(): Promise<
     IdeConnectionConfig | undefined
   > {
@@ -657,26 +607,8 @@ export class IdeClient {
           `Ignoring IDE env lock file: workspace "${config.workspacePath}" does not match cwd "${cwd}".`,
         );
       } catch (_) {
-        // Fall through to legacy discovery.
+        // Fall through to scanning the global IDE lock directory.
       }
-    }
-
-    // Legacy discovery for VSCode extension < v0.5.1.
-    const legacyResult = await this.getLegacyConnectionConfig(portFromEnv);
-    if (legacyResult) {
-      const legacyConfig = legacyResult.config;
-      if (IdeClient.matchesCurrentWorkspace(legacyConfig, cwd)) {
-        return legacyConfig;
-      }
-      if (legacyConfig.port) {
-        this.workspaceRejectedPorts.add(legacyConfig.port);
-      }
-      if (legacyResult.source === 'env-port' && portFromEnv) {
-        this.workspaceRejectedPorts.add(portFromEnv);
-      }
-      debugLogger.debug(
-        `Ignoring legacy IDE connection config: workspace "${legacyConfig.workspacePath}" does not match cwd "${cwd}".`,
-      );
     }
 
     const ideDir = Storage.getGlobalIdeDir();
@@ -692,48 +624,6 @@ export class IdeClient {
         this.workspaceRejectedPorts.add(config.port);
       }
     }
-    return undefined;
-  }
-
-  // Legacy connection files were written in the global temp directory.
-  private async getLegacyConnectionConfig(
-    portFromEnv?: string,
-  ): Promise<LegacyConnectionConfigResult | undefined> {
-    if (this.ideProcessInfo) {
-      try {
-        const portFile = path.join(
-          os.tmpdir(),
-          `qwen-code-ide-server-${this.ideProcessInfo.pid}.json`,
-        );
-        const portFileContents = await fs.promises.readFile(portFile, 'utf8');
-        return {
-          config: JSON.parse(portFileContents) as IdeConnectionConfig,
-          source: 'pid',
-        };
-      } catch (_) {
-        // For older/newer extension versions, the file name matches the pattern
-        // /^qwen-code-ide-server-${pid}-\d+\.json$/. If multiple IDE
-        // windows are open, multiple files matching the pattern are expected to
-        // exist.
-      }
-    }
-
-    if (portFromEnv) {
-      try {
-        const portFile = path.join(
-          os.tmpdir(),
-          `qwen-code-ide-server-${portFromEnv}.json`,
-        );
-        const portFileContents = await fs.promises.readFile(portFile, 'utf8');
-        return {
-          config: JSON.parse(portFileContents) as IdeConnectionConfig,
-          source: 'env-port',
-        };
-      } catch (_) {
-        // Ignore and fall through.
-      }
-    }
-
     return undefined;
   }
 
@@ -881,7 +771,10 @@ export class IdeClient {
       if (config.authToken) {
         this.authToken = config.authToken;
       }
-      const connected = await this.establishHttpConnection(port);
+      const connected = await this.establishHttpConnection(
+        port,
+        config.workspacePath,
+      );
       if (connected) {
         this.connectionConfig = config;
         return true;
@@ -931,15 +824,26 @@ export class IdeClient {
     };
   }
 
-  private registerClientHandlers() {
+  private registerClientHandlers(workspacePath: string | undefined) {
     if (!this.client) {
       return;
     }
 
+    const realpath = fs.realpathSync.native ?? fs.realpathSync;
+    const workspaceRoots =
+      workspacePath === undefined
+        ? undefined
+        : IdeClient.parseWorkspacePathEnv(workspacePath).flatMap((root) => {
+            try {
+              return [realpath(root)];
+            } catch {
+              return [];
+            }
+          });
     this.client.setNotificationHandler(
       IdeContextNotificationSchema,
       (notification) => {
-        ideContextStore.set(notification.params);
+        ideContextStore.set(notification.params, workspaceRoots);
         const isTrusted = notification.params.workspaceState?.isTrusted;
         if (isTrusted !== undefined) {
           for (const listener of this.trustChangeListeners) {
@@ -1008,11 +912,18 @@ export class IdeClient {
     );
   }
 
-  private async establishHttpConnection(port: string): Promise<boolean> {
+  private async establishHttpConnection(
+    port: string,
+    workspacePath: string | undefined,
+  ): Promise<boolean> {
     // Always try localhost first. This covers the most common scenarios:
     // non-container environments, and code-server where the extension runs
     // inside the same container as the CLI.
-    const connected = await this.tryHttpConnect(port, LOCAL_HOST);
+    const connected = await this.tryHttpConnect(
+      port,
+      LOCAL_HOST,
+      workspacePath,
+    );
     if (connected) {
       return true;
     }
@@ -1025,13 +936,17 @@ export class IdeClient {
       debugLogger.debug(
         `Connection to ${LOCAL_HOST}:${port} failed, retrying with ${CONTAINER_HOST}`,
       );
-      return this.tryHttpConnect(port, CONTAINER_HOST);
+      return this.tryHttpConnect(port, CONTAINER_HOST, workspacePath);
     }
 
     return false;
   }
 
-  private async tryHttpConnect(port: string, host: string): Promise<boolean> {
+  private async tryHttpConnect(
+    port: string,
+    host: string,
+    workspacePath: string | undefined,
+  ): Promise<boolean> {
     let transport: StreamableHTTPClientTransport | undefined;
     try {
       debugLogger.debug(
@@ -1055,49 +970,15 @@ export class IdeClient {
         },
       );
 
-      this.registerClientHandlers();
+      this.registerClientHandlers(workspacePath);
 
       await this.client.connect(transport);
-      this.registerClientHandlers();
+      this.registerClientHandlers(workspacePath);
       await this.discoverTools();
       this.setState(IDEConnectionStatus.Connected);
       return true;
     } catch (error) {
       debugLogger.debug(`HTTP connection to ${host}:${port} failed:`, error);
-      if (transport) {
-        try {
-          await transport.close();
-        } catch (closeError) {
-          debugLogger.debug('Failed to close transport:', closeError);
-        }
-      }
-      return false;
-    }
-  }
-
-  private async establishStdioConnection({
-    command,
-    args,
-  }: StdioConfig): Promise<boolean> {
-    let transport: StdioClientTransport | undefined;
-    try {
-      debugLogger.debug('Attempting to connect to IDE via stdio');
-      this.client = new Client({
-        name: 'stdio-client',
-        // TODO(#3487): use the CLI version here.
-        version: '1.0.0',
-      });
-
-      transport = new StdioClientTransport({
-        command,
-        args,
-      });
-      await this.client.connect(transport);
-      this.registerClientHandlers();
-      await this.discoverTools();
-      this.setState(IDEConnectionStatus.Connected);
-      return true;
-    } catch (_error) {
       if (transport) {
         try {
           await transport.close();

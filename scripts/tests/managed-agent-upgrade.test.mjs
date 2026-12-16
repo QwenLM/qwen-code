@@ -55,6 +55,14 @@ import {
 
 const SERVER = 'qwen-managed-agent-server';
 const HARNESS = 'qwen-hosted-harness';
+const VERIFY_TURN = [
+  'verify',
+  '--tenant',
+  'acme',
+  '--actor',
+  'alice',
+  '--turn',
+];
 const RESOLVER =
   '-Dloader.main=com.alibaba.qwen.code.managedagent.preflight.ResolvedConfiguration';
 
@@ -321,10 +329,24 @@ test('refuses only the URLs fetch refuses', async () => {
     ],
     ['//svc:s3cret@cp.example.com:8443', '//***@cp.example.com:8443'],
     ['http://a:b@c@127.0.0.1:70000/x', 'http://***@127.0.0.1:70000/x'],
-    // An empty user name parses, and leaves nothing to hide.
-    ['http://@127.0.0.1:4170', 'http://@127.0.0.1:4170'],
+    // A password that starts with digits does parse, as a port, with the
+    // rest of it in the path, the query or the fragment.
+    [
+      'http://svc:2024#s3cret@harness.internal:4170',
+      'http://***@harness.internal:4170',
+    ],
+    [
+      'https://svc:12/s3cret@cp.example.com:8443',
+      'https://***@cp.example.com:8443',
+    ],
+    [
+      'http://svc:2024?s3cret@cp.example.com:8443/x',
+      'http://***@cp.example.com:8443/x',
+    ],
+    // So an @ anywhere hides all before it, an empty user name's too.
+    ['http://@127.0.0.1:4170', 'http://***@127.0.0.1:4170'],
+    ['http://127.0.0.1:8080/a@b?c=d@e', 'http://***@e'],
     ['http://127.0.0.1:6000', 'http://127.0.0.1:6000'],
-    ['http://127.0.0.1:8080/a@b?c=d@e', 'http://127.0.0.1:8080/a@b?c=d@e'],
     ['proxy.test:8443', 'proxy.test:8443'],
     ['http://[fe80::1%eth0]:8080', 'http://[fe80::1%eth0]:8080'],
   ]) {
@@ -370,18 +392,22 @@ function zip(entries) {
   const locals = [];
   const centrals = [];
   let offset = 0;
-  for (const [index, [name, text]] of entries.entries()) {
+  // An entry may name its method, and carry an extra field in its local
+  // header only, as archivers that add timestamps or alignment do.
+  for (const [index, [name, text, forced, extra = '']] of entries.entries()) {
     const data = Buffer.from(text);
-    // Alternate the two methods a jar uses.
-    const method = index % 2 === 0 ? 8 : 0;
+    // Alternate the two methods a jar uses, unless the entry names one.
+    const method = forced ?? (index % 2 === 0 ? 8 : 0);
     const body = method === 8 ? deflateRawSync(data) : data;
     const nameBytes = Buffer.from(name);
+    const extraBytes = Buffer.from(extra);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(method, 8);
     local.writeUInt32LE(body.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(nameBytes.length, 26);
+    local.writeUInt16LE(extraBytes.length, 28);
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(method, 10);
@@ -389,9 +415,9 @@ function zip(entries) {
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(nameBytes.length, 28);
     central.writeUInt32LE(offset, 42);
-    locals.push(local, nameBytes, body);
+    locals.push(local, nameBytes, extraBytes, body);
     centrals.push(central, nameBytes);
-    offset += 30 + nameBytes.length + body.length;
+    offset += 30 + nameBytes.length + extraBytes.length + body.length;
   }
   const directory = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
@@ -403,9 +429,23 @@ function zip(entries) {
   return Buffer.concat([...locals, directory, end]);
 }
 
+// A jar whose scripts live in the nested jar of a module, stored as Spring
+// Boot stores one, as the server ships them since its split into modules.
+function moduleJar(scripts) {
+  return zip([
+    ['BOOT-INF/classes/application.yml', 'server: {}\n'],
+    ['BOOT-INF/lib/qwencode-sdk.jar', zip([['A.class', 'x']]), 0],
+    [
+      'BOOT-INF/lib/qwen-managed-agent-persistence.jar',
+      zip(Object.entries(scripts)),
+      0,
+    ],
+  ]);
+}
+
 async function writeDistribution(
   root,
-  { version, scripts = BASELINE, files = {} },
+  { version, scripts = BASELINE, files = {}, nested = false },
 ) {
   const contents = {
     'manifest.json': `${JSON.stringify(
@@ -425,13 +465,15 @@ async function writeDistribution(
     )}\n`,
     'bin/qwen-managed-agent-server': '#!/usr/bin/env sh\n',
     'config/application.example.yml': 'template\n',
-    'lib/server.jar': zip([
-      ['BOOT-INF/classes/application.yml', 'server: {}\n'],
-      ...Object.entries(scripts).map(([name, text]) => [
-        `BOOT-INF/classes/${name}`,
-        text,
-      ]),
-    ]),
+    'lib/server.jar': nested
+      ? moduleJar(scripts)
+      : zip([
+          ['BOOT-INF/classes/application.yml', 'server: {}\n'],
+          ...Object.entries(scripts).map(([name, text]) => [
+            `BOOT-INF/classes/${name}`,
+            text,
+          ]),
+        ]),
     'systemd/qwen-managed-agent-server.service': '[Service]\n',
     'systemd/qwen-hosted-harness.service': '[Service]\n',
     ...files,
@@ -469,6 +511,7 @@ async function rig(t, overrides = {}) {
   await writeDistribution(current, {
     version: '0.1.0',
     scripts: overrides.installedScripts,
+    nested: overrides.installedNested,
   });
   await writeFile(path.join(current, 'config/application.yml'), 'key: x\n', {
     mode: 0o600,
@@ -477,6 +520,7 @@ async function rig(t, overrides = {}) {
     version: overrides.version ?? '0.2.0',
     scripts: overrides.scripts,
     files: overrides.files,
+    nested: overrides.nested,
   });
   // As root extracts it with umask 077.
   await chmod(path.join(distribution, 'lib/server.jar'), 0o600);
@@ -786,10 +830,6 @@ async function rig(t, overrides = {}) {
             environment.get('QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER') ?? '',
           serverUrl: serverBaseUrl(environment),
           healthUrl: `${serverBaseUrl(environment)}/actuator/health`,
-          harnessBaseUrl:
-            environment.get('QWEN_MANAGED_AGENT_HARNESS_BASE_URL') ??
-            'http://127.0.0.1:4170',
-          harnessOrigin: 'true',
           ...host.resolved,
         };
         return {
@@ -879,6 +919,144 @@ test('reads the Flyway scripts out of a jar by content', async (t) => {
     'db/managed-schema/R__view.sql': sha256('create view;\n'),
     'db/managed-schema/U2__undo.sql': sha256('drop table b;\n'),
   });
+});
+
+test('reads the Flyway scripts out of the nested jar of a module', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'qwen-upgrade-jar-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const jar = path.join(root, 'server.jar');
+  const module = zip([
+    ['META-INF/MANIFEST.MF', 'Manifest-Version: 1.0\n'],
+    ['db/managed-schema/V2__more.sql', 'create table b;\n'],
+    ['db/managed-schema/V3__upper.SQL', 'insert;\n'],
+    ['db/managed-schema/README.md', 'not a script'],
+    // Only the nested jar's root is on the classpath.
+    ['BOOT-INF/classes/db/managed-schema/V8__deep.sql', 'ignored'],
+  ]);
+  await writeFile(
+    jar,
+    zip([
+      ['BOOT-INF/classes/db/managed-schema/V1__base.sql', 'create table a;\n'],
+      ['BOOT-INF/lib/qwen-managed-agent-persistence.jar', module, 0],
+      ['BOOT-INF/lib/library.jar', zip([['org/A.class', 'x']]), 0],
+      // Spring Boot loads no compressed nested jar, and nothing elsewhere.
+      [
+        'BOOT-INF/lib/deflated.jar',
+        zip([['db/managed-schema/V9__deflated.sql', 'ignored']]),
+        8,
+      ],
+      ['lib/other.jar', zip([['db/managed-schema/V10__x.sql', 'ignored']]), 0],
+    ]),
+  );
+  assert.deepEqual(Object.fromEntries(await migrationScripts(jar)), {
+    'db/managed-schema/V1__base.sql': sha256('create table a;\n'),
+    'db/managed-schema/V2__more.sql': sha256('create table b;\n'),
+    'db/managed-schema/V3__upper.SQL': sha256('insert;\n'),
+  });
+
+  // A local header may carry an extra field the central directory does not:
+  // each entry's data, and a nested jar's start, lie past it.
+  const pad = 'UT\u0005\u0000\u0001abcd';
+  await writeFile(
+    jar,
+    zip([
+      [
+        'BOOT-INF/classes/db/managed-schema/V1__base.sql',
+        'create table a;\n',
+        8,
+        pad,
+      ],
+      [
+        'BOOT-INF/lib/qwen-managed-agent-persistence.jar',
+        zip([
+          ['db/managed-schema/V2__more.sql', 'create table b;\n', 0, pad],
+          ['db/managed-schema/V3__more.sql', 'create table c;\n', 8, pad],
+        ]),
+        0,
+        pad,
+      ],
+    ]),
+  );
+  assert.deepEqual(Object.fromEntries(await migrationScripts(jar)), {
+    'db/managed-schema/V1__base.sql': sha256('create table a;\n'),
+    'db/managed-schema/V2__more.sql': sha256('create table b;\n'),
+    'db/managed-schema/V3__more.sql': sha256('create table c;\n'),
+  });
+
+  // One path shipped twice is one script when the copies match, and a
+  // misread when they do not.
+  const twice = (text) =>
+    zip([
+      ['BOOT-INF/classes/db/managed-schema/V1__base.sql', 'create table a;\n'],
+      [
+        'BOOT-INF/lib/qwen-managed-agent-persistence.jar',
+        zip([['db/managed-schema/V1__base.sql', text]]),
+        0,
+      ],
+    ]);
+  await writeFile(jar, twice('create table a;\n'));
+  assert.deepEqual(Object.fromEntries(await migrationScripts(jar)), {
+    'db/managed-schema/V1__base.sql': sha256('create table a;\n'),
+  });
+  await writeFile(jar, twice('create table b;\n'));
+  await assert.rejects(
+    migrationScripts(jar),
+    /^Error: .*server\.jar ships two different copies of db\/managed-schema\/V1__base\.sql, in BOOT-INF\/classes and in BOOT-INF\/lib\/qwen-managed-agent-persistence\.jar$/,
+  );
+  // The same holds for modules, and the error names the module that shipped
+  // the path first, past a matching copy in another.
+  const inModules = (text) =>
+    zip([
+      [
+        'BOOT-INF/lib/qwen-managed-agent-persistence.jar',
+        zip([['db/managed-schema/V1__base.sql', 'create table a;\n']]),
+        0,
+      ],
+      [
+        'BOOT-INF/lib/library.jar',
+        zip([
+          ['org/A.class', 'x'],
+          ['db/managed-schema/V1__base.sql', 'create table a;\n'],
+        ]),
+        0,
+      ],
+      [
+        'BOOT-INF/lib/qwen-managed-agent-adapters.jar',
+        zip([
+          ['db/managed-schema/V2__more.sql', 'create table b;\n'],
+          ['db/managed-schema/V1__base.sql', text, 8],
+        ]),
+        0,
+      ],
+    ]);
+  await writeFile(jar, inModules('create table a;\n'));
+  assert.deepEqual(Object.fromEntries(await migrationScripts(jar)), {
+    'db/managed-schema/V1__base.sql': sha256('create table a;\n'),
+    'db/managed-schema/V2__more.sql': sha256('create table b;\n'),
+  });
+  await writeFile(jar, inModules('create table c;\n'));
+  await assert.rejects(
+    migrationScripts(jar),
+    /^Error: .*server\.jar ships two different copies of db\/managed-schema\/V1__base\.sql, in BOOT-INF\/lib\/qwen-managed-agent-persistence\.jar and in BOOT-INF\/lib\/qwen-managed-agent-adapters\.jar$/,
+  );
+
+  // A nested jar that is none, or whose directory runs past its end, is a
+  // misread, not a module without scripts.
+  await writeFile(jar, zip([['BOOT-INF/lib/broken.jar', 'not a jar', 0]]));
+  await assert.rejects(
+    migrationScripts(jar),
+    /^Error: BOOT-INF\/lib\/broken\.jar in .*server\.jar is not a zip archive$/,
+  );
+  const past = Buffer.from(module);
+  past.writeUInt32LE(past.length, past.length - 22 + 16);
+  await writeFile(
+    jar,
+    zip([['BOOT-INF/lib/qwen-managed-agent-persistence.jar', past, 0]]),
+  );
+  await assert.rejects(
+    migrationScripts(jar),
+    /^Error: BOOT-INF\/lib\/qwen-managed-agent-persistence\.jar in .*server\.jar ends early$/,
+  );
 });
 
 test('check keeps the releases outside the distribution', async (t) => {
@@ -1076,6 +1254,31 @@ test('check refuses what the new release cannot replace', async (t) => {
       'database',
       /^WARN cannot compare the Flyway scripts \(.*server.jar is not a zip archive\)/,
     ],
+    // Since the server's split into modules its scripts ship in the nested
+    // jar of one: moved there unchanged, they are the scripts the database ran.
+    [
+      { nested: true },
+      'database',
+      /^PASS the 1 Flyway script\(s\) did not change$/,
+    ],
+    [
+      {
+        installedNested: true,
+        nested: true,
+        scripts: { ...BASELINE, 'db/managed-schema/V2__more.sql': 'b;\n' },
+      },
+      'database',
+      /^WARN start applies V2__more.sql; only the database backup undoes it/,
+    ],
+    [
+      {
+        installedNested: true,
+        nested: true,
+        scripts: { 'db/managed-schema/V1__managed_schema.sql': 'changed;\n' },
+      },
+      'database',
+      /^FAIL this release changed or removed V1__managed_schema.sql/,
+    ],
     [
       { harnessEnv: ['QWEN_HOSTED_HARNESS_BROKER_ARGS=--x'] },
       'harness-env',
@@ -1158,7 +1361,7 @@ test('the Broker settings change after backup and before start', async (t) => {
   assert.equal(await host.upgrade('start'), 1);
   assert.match(
     host.output.join('\n'),
-    /start refused: both .* set the Broker token/,
+    /start refused: both .* set the Broker token, which this release refuses/,
   );
   assert.ok(
     host.calls.every(
@@ -2208,7 +2411,9 @@ test('verify says what the health endpoint answered instead of UP', async (t) =>
 });
 
 test('verify runs the online preflight and reads the API', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   assert.equal(await host.upgrade('verify'), 1);
   assert.match(host.output.join('\n'), /not running; run start first/);
@@ -2240,12 +2445,21 @@ test('verify runs the online preflight and reads the API', async (t) => {
           ],
         };
   };
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  const requestCount = host.requests.length;
+  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 2);
+  assert.equal(
+    host.output.at(-1),
+    '--turn needs --actor <id> to create a Session in open auth mode.',
+  );
+  assert.equal(host.requests.length, requestCount);
+
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   const rows = rowsOf(host.output);
   assert.equal(rows.session, 'PASS read Session s/1 and 2 item(s)');
   assert.match(rows.turn, /^PASS Session s2 ended with turn.completed/);
   const create = host.requests.find(({ init }) => init.method === 'POST');
   assert.equal(create.init.headers['X-Qwen-Tenant-Id'], 'acme');
+  assert.equal(create.init.headers['X-Actor'], 'alice');
   assert.match(create.init.headers['Idempotency-Key'], /^upgrade-verify-/);
   // The public API keeps no other metadata yet; the title names the Session.
   assert.deepEqual(JSON.parse(create.init.body), {
@@ -2263,7 +2477,7 @@ test('verify runs the online preflight and reads the API', async (t) => {
   host.responses['GET /v1/agents/sessions/s2/events'] = () => ({
     data: [{ sequence: 3, type: 'turn.failed', terminal: true }],
   });
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 1);
   assert.match(
     rowsOf(host.output).turn,
     /^FAIL Session s2 ended with turn.failed/,
@@ -2278,7 +2492,7 @@ test('verify runs the online preflight and reads the API', async (t) => {
       : { data: [{ sequence: '5', type: 'turn.completed', terminal: true }] };
   };
   host.requests = [];
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   assert.ok(
     host.requests.some(({ url }) =>
       url.endsWith('/v1/agents/sessions/s2/events?after=4&limit=100'),
@@ -2309,7 +2523,7 @@ test('verify runs the online preflight and reads the API', async (t) => {
       : { data: [{ sequence: 5, type: 'turn.completed', terminal: true }] };
   };
   host.requests = [];
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   assert.deepEqual(
     host.requests
       .map(({ url }) => /\/s2\/events\?after=([^&]*)/.exec(url)?.[1])
@@ -2321,17 +2535,15 @@ test('verify runs the online preflight and reads the API', async (t) => {
 test('start and verify reach the listeners the server resolves', async (t) => {
   const { host, target } = await backedUp(t);
   assert.equal(await host.upgrade('install', '--backup', target), 0);
-  // The server port, a management port and the Harness URL set in a
-  // configuration file, which server.env does not show.
+  // The server port and management port set in a configuration file, which
+  // server.env does not show.
   host.resolved = {
     serverUrl: 'http://127.0.0.1:9090',
     healthUrl: 'http://127.0.0.1:9091/manage/actuator/health',
-    harnessBaseUrl: 'http://127.0.0.1:4171',
   };
   host.responses['GET /manage/actuator/health'] = { status: 'UP' };
   const urls = () => [...new Set(host.requests.map(({ url }) => url))];
   assert.equal(await host.upgrade('start'), 0);
-  assert.deepEqual([...new Set(host.connections)], ['127.0.0.1:4171']);
   assert.deepEqual(urls(), ['http://127.0.0.1:9091/manage/actuator/health']);
   assert.ok(
     host.output.includes(
@@ -2358,41 +2570,51 @@ test('start and verify reach the listeners the server resolves', async (t) => {
     'http://127.0.0.1:9090/v1/agents/sessions/s1/items?limit=20',
   ]);
 
-  // --server-url names the control plane, and the Harness stays where the
-  // configuration puts it.
+  // --server-url names the control plane. An @ its path holds is written %40,
+  // since a bare one cannot be told from the rest of a password, and is
+  // dialled as given.
   await host.stop();
-  host.connections = [];
   host.requests = [];
-  host.responses['GET /actuator/health'] = { status: 'UP' };
+  host.responses['GET /prefix%40acme/actuator/health'] = { status: 'UP' };
   assert.equal(
-    await host.upgrade('start', '--server-url', 'http://proxy.test:8443/'),
+    await host.upgrade(
+      'start',
+      '--server-url',
+      'http://proxy.test:8443/prefix%40acme/',
+    ),
     0,
   );
-  assert.deepEqual([...new Set(host.connections)], ['127.0.0.1:4171']);
-  assert.deepEqual(urls(), ['http://proxy.test:8443/actuator/health']);
+  assert.deepEqual(urls(), [
+    'http://proxy.test:8443/prefix%40acme/actuator/health',
+  ]);
   host.requests = [];
+  host.responses['GET /prefix%40acme/v1/agents/sessions'] = {
+    data: [{ id: 's1' }],
+  };
+  host.responses['GET /prefix%40acme/v1/agents/sessions/s1'] = { id: 's1' };
+  host.responses['GET /prefix%40acme/v1/agents/sessions/s1/items'] = {
+    data: [],
+  };
   assert.equal(
     await host.upgrade(
       'verify',
       '--tenant',
       'acme',
       '--server-url',
-      'http://proxy.test:8443',
+      'http://proxy.test:8443/prefix%40acme',
     ),
     0,
   );
   assert.deepEqual(urls(), [
-    'http://proxy.test:8443/actuator/health',
-    'http://proxy.test:8443/v1/agents/sessions?limit=1',
-    'http://proxy.test:8443/v1/agents/sessions/s1',
-    'http://proxy.test:8443/v1/agents/sessions/s1/items?limit=20',
+    'http://proxy.test:8443/prefix%40acme/actuator/health',
+    'http://proxy.test:8443/prefix%40acme/v1/agents/sessions?limit=1',
+    'http://proxy.test:8443/prefix%40acme/v1/agents/sessions/s1',
+    'http://proxy.test:8443/prefix%40acme/v1/agents/sessions/s1/items?limit=20',
   ]);
 });
 
 test('start and verify use server.env when the configuration does not resolve', async (t) => {
-  const { host, target } = await backedUp(t, {
-    serverEnv: ['QWEN_MANAGED_AGENT_HARNESS_BASE_URL=http://127.0.0.1:4172'],
-  });
+  const { host, target } = await backedUp(t);
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.resolveFailure = 'cannot resolve the server configuration: refused';
   host.responses['GET /actuator/health'] = { status: 'UP' };
@@ -2402,25 +2624,26 @@ test('start and verify use server.env when the configuration does not resolve', 
       "Cannot resolve the server's listeners: cannot resolve the server configuration: refused; using the URLs server.env names, or pass --server-url.",
     ),
   );
-  assert.deepEqual([...new Set(host.connections)], ['127.0.0.1:4172']);
   assert.deepEqual(
     [...new Set(host.requests.map(({ url }) => url))],
     ['http://127.0.0.1:18080/actuator/health'],
   );
-  // --server-url leaves nothing to fall back to but the Harness.
+  // --server-url leaves nothing for start to resolve.
   await host.stop();
-  host.connections = [];
+  host.services = [];
   assert.equal(
     await host.upgrade('start', '--server-url', 'http://127.0.0.1:18081'),
     0,
   );
-  assert.ok(
-    host.output.includes(
-      "Cannot resolve the server's listeners: cannot resolve the server configuration: refused; using the Harness URL server.env names.",
-    ),
+  assert.ok(!host.output.some((line) => line.startsWith('Cannot resolve')));
+  assert.ok(!host.services.some(({ args }) => args.includes(RESOLVER)));
+  // An empty one is refused, as check refuses it, rather than dropped.
+  assert.equal(await host.upgrade('verify', '--server-url', ''), 1);
+  assert.equal(
+    host.output.at(-1),
+    'verify refused: --server-url "" is not a URL.',
   );
-  assert.deepEqual([...new Set(host.connections)], ['127.0.0.1:4172']);
-  // verify reaches no Harness, so it has nothing to resolve.
+  // verify has nothing to resolve when --server-url is passed.
   host.services = [];
   assert.equal(
     await host.upgrade('verify', '--server-url', 'http://127.0.0.1:18081'),
@@ -2433,41 +2656,13 @@ test('start and verify use server.env when the configuration does not resolve', 
     'PASS http://127.0.0.1:18081/actuator/health is UP',
   );
 
-  // Without the resolver's verdict, start still refuses what the server
-  // refuses wherever it reads the value, since a pool would drop every
-  // member over it, and leaves the rest to the preflight.
   await host.stop();
-  const env = path.join(host.etc, 'server.env');
-  const base = await readFile(env, 'utf8');
-  for (const harnessUrl of [
-    'http://127.0.0.1:4172/?tenant=acme',
-    'http://svc:s3cret@127.0.0.1:4172',
-  ]) {
-    await writeFile(
-      env,
-      `${base}QWEN_MANAGED_AGENT_HARNESS_BASE_URL=${harnessUrl}\n`,
-    );
-    assert.equal(await host.upgrade('start'), 1, harnessUrl);
-    assert.match(
-      host.output.at(-1),
-      /^start refused: The control plane reaches qwen-hosted-harness at .*, which carries (a query or a fragment|a user name or password); correct/,
-    );
-    assert.ok(!host.output.join('\n').includes('s3cret'), harnessUrl);
-    assert.ok(!host.output.includes(`Starting ${HARNESS}`), harnessUrl);
-  }
-  await writeFile(
-    env,
-    `${base}QWEN_MANAGED_AGENT_HARNESS_BASE_URL=http://qwen_harness:4172\n`,
-  );
-  host.preflightStatus = 1;
-  assert.equal(await host.upgrade('start'), 1);
-  assert.ok(host.output.includes(`Starting ${HARNESS}`));
+  assert.equal(await host.upgrade('start', '--server-url', ''), 1);
   assert.equal(
     host.output.at(-1),
-    `start refused: The preflight failed, so ${SERVER} stays stopped; fix its FAIL rows and run start again.`,
+    'start refused: --server-url "" is not a URL.',
   );
-  host.preflightStatus = 0;
-  await writeFile(env, base);
+  assert.ok(!host.output.includes(`Starting ${HARNESS}`));
 
   // An address from server.env that no URL can carry is refused as well.
   await host.stop();
@@ -2481,6 +2676,44 @@ test('start and verify use server.env when the configuration does not resolve', 
     host.output.join('\n'),
     /start refused: The server's configuration puts the health endpoint at "http:\/\/\[fe80::1%eth0\]:18080\/actuator\/health", which is not a URL: a URL cannot carry an IPv6 zone\./,
   );
+});
+
+test('refusals neutralize the DEL and C1 bytes JSON leaves in a quoted value', async (t) => {
+  const { host, target } = await backedUp(t);
+  assert.equal(await host.upgrade('install', '--backup', target), 0);
+  host.services = [];
+  // eslint-disable-next-line no-control-regex -- detecting surviving control bytes is the assertion
+  const control = /[\u0000-\u001F\u007F-\u009F]/;
+  // U+009B is an 8-bit CSI introducer, so \u009b2K would erase the row;
+  // U+0085 would split it.
+  for (const [setup, args, shown] of [
+    [
+      () => (host.resolved = {}),
+      ['--server-url', 'http://127.0.0.1:18080/x\u009b2K\u0085y?q=1'],
+      '--server-url "http://127.0.0.1:18080/x\uFFFD2K\uFFFDy?q=1" carries a query',
+    ],
+    [
+      () => (host.resolved = {}),
+      ['--server-url', 'http://127.0.0.1:6000/x\u009b2K'],
+      '--server-url "http://127.0.0.1:6000/x\uFFFD2K" is on port 6000',
+    ],
+    [
+      () =>
+        (host.resolved = {
+          healthUrl: 'http://127.0.0.1:6000/x\u009b2K/actuator/health',
+        }),
+      [],
+      'puts the health endpoint at "http://127.0.0.1:6000/x\uFFFD2K/actuator/health", which is on port 6000',
+    ],
+  ]) {
+    setup();
+    assert.equal(await host.upgrade('start', ...args), 1, shown);
+    assert.ok(host.output.at(-1).includes(shown), host.output.at(-1));
+    assert.ok(
+      !host.output.some((line) => control.test(line)),
+      JSON.stringify(host.output),
+    );
+  }
 });
 
 test('start refuses listeners it cannot reach before it starts anything', async (t) => {
@@ -2500,93 +2733,6 @@ test('start refuses listeners it cannot reach before it starts anything', async 
     host.output.join('\n'),
     /gives the health endpoint no fixed port/,
   );
-  host.resolved = { harnessBaseUrl: '' };
-  assert.equal(await host.upgrade('start'), 1);
-  assert.match(
-    host.output.join('\n'),
-    /start refused: The control plane reaches qwen-hosted-harness at "", which is not a URL; correct qwen\.managed-agent\.harness\.base-url\./,
-  );
-  host.resolved = { harnessBaseUrl: 'proxy.test:4170' };
-  assert.equal(await host.upgrade('start'), 1);
-  assert.match(
-    host.output.join('\n'),
-    /start refused: The control plane reaches qwen-hosted-harness at "proxy\.test:4170", which is not an http or https URL; correct qwen\.managed-agent\.harness\.base-url\./,
-  );
-  // The Harness URL gets the same zone explanation --server-url gets: a
-  // link-local address that still looks well formed must say why it is refused.
-  host.resolved = { harnessBaseUrl: 'http://[fe80::1%eth0]:4170' };
-  assert.equal(await host.upgrade('start'), 1);
-  assert.match(
-    host.output.join('\n'),
-    /start refused: The control plane reaches qwen-hosted-harness at "http:\/\/\[fe80::1%eth0\]:4170", which is not a URL: a URL cannot carry an IPv6 zone; correct qwen\.managed-agent\.harness\.base-url\./,
-  );
-  // The preflight takes only an http(s) origin, so whatever else it would
-  // fail after the Harness restarts is refused first, credentials masked:
-  // the resolver passes on its verdict, and the refusal words it.
-  for (const [harnessBaseUrl, shown, reason] of [
-    [
-      'http://127.0.0.1:4170/?tenant=acme',
-      'http://127.0.0.1:4170/?tenant=acme',
-      'carries a query or a fragment',
-    ],
-    [
-      'http://127.0.0.1:4170/?',
-      'http://127.0.0.1:4170/?',
-      'carries a query or a fragment',
-    ],
-    [
-      'http://127.0.0.1:4170#x',
-      'http://127.0.0.1:4170#x',
-      'carries a query or a fragment',
-    ],
-    [
-      'http://svc:s3cret@127.0.0.1:4170',
-      'http://***@127.0.0.1:4170/',
-      'carries a user name or password',
-    ],
-    [
-      'ftp://deploy:s3cret@harness.internal:4170',
-      'ftp://***@harness.internal:4170/',
-      'is not an http or https URL',
-    ],
-  ]) {
-    host.resolved = { harnessBaseUrl, harnessOrigin: 'false' };
-    assert.equal(await host.upgrade('start'), 1, harnessBaseUrl);
-    assert.equal(
-      host.output.at(-1),
-      `start refused: The control plane reaches qwen-hosted-harness at ${JSON.stringify(shown)}, which ${reason}; correct qwen.managed-agent.harness.base-url.`,
-    );
-    // Each run prints afresh, so each is searched for the password.
-    assert.ok(!host.output.join('\n').includes('s3cret'), harnessBaseUrl);
-  }
-  // Past those, the preflight's own verdict, which the resolver passes on:
-  // java.net.URI reads no host in a name with an underscore, and an empty
-  // user name or padding fails there too. A Harness an earlier start left
-  // running is not restarted for a URL the preflight would fail.
-  Object.assign(host.units[HARNESS], {
-    ActiveState: 'active',
-    SubState: 'running',
-  });
-  const entered = host.units[HARNESS].ActiveEnterTimestampMonotonic;
-  for (const harnessBaseUrl of [
-    'http://qwen_harness:4170',
-    'http://@127.0.0.1:4170',
-    // The resolver prints the value as the server parses it, padding and all.
-    ' http://127.0.0.1:4170 ',
-  ]) {
-    host.resolved = { harnessBaseUrl, harnessOrigin: 'false' };
-    assert.equal(await host.upgrade('start'), 1, harnessBaseUrl);
-    assert.equal(
-      host.output.at(-1),
-      `start refused: The control plane reaches qwen-hosted-harness at ${JSON.stringify(harnessBaseUrl)}, which the server does not take as an http or https base URL, reading it untrimmed as java.net.URI does; correct qwen.managed-agent.harness.base-url.`,
-    );
-    assert.ok(!host.output.some((line) => line.startsWith('Restarting')));
-  }
-  assert.equal(host.units[HARNESS].ActiveEnterTimestampMonotonic, entered);
-  Object.assign(host.units[HARNESS], {
-    ActiveState: 'inactive',
-    SubState: 'dead',
-  });
   // A link-local listener keeps its zone, which no URL can carry.
   const zoned = 'http://[fe80:0:0:0:0:0:0:1%1]';
   host.resolved = {
@@ -2634,7 +2780,10 @@ test('start refuses listeners it cannot reach before it starts anything', async 
     /puts the health endpoint at "http:\/\/127\.0\.0\.1:6000\/actuator\/health", which is on port 6000, so fetch refuses to dial it\. Bind it where fetch can reach it, or pass --server-url/,
   );
   host.resolved = {};
+  host.responses['GET /actuator/health'] = { status: 'UP' };
+  host.requests = [];
   for (const [serverUrl, refusal, shown = serverUrl.replace(/\/$/, '')] of [
+    ['', 'is not a URL'],
     ['proxy.test:8443', 'is not an http or https URL'],
     [
       'http://admin:secret@127.0.0.1:18080',
@@ -2669,6 +2818,13 @@ test('start refuses listeners it cannot reach before it starts anything', async 
       'http://proxy.test:8443#ingress',
       'carries a query or a fragment, where the /actuator/health and API paths appended to it would land',
     ],
+    // A password that starts with digits parses as a port, with the rest of
+    // it in the fragment.
+    [
+      'http://admin:2024#secret@127.0.0.1:18080',
+      'carries a query or a fragment, where the /actuator/health and API paths appended to it would land',
+      'http://***@127.0.0.1:18080',
+    ],
   ]) {
     assert.equal(await host.upgrade('start', '--server-url', serverUrl), 1);
     assert.ok(
@@ -2683,6 +2839,7 @@ test('start refuses listeners it cannot reach before it starts anything', async 
       host.output.join('\n'),
     );
   }
+  assert.deepEqual(host.requests, []);
   assert.equal(host.units[HARNESS].ActiveState, 'inactive');
   assert.equal(host.units[SERVER].ActiveState, 'inactive');
   assert.ok(host.services.every(({ args }) => args.includes(RESOLVER)));
@@ -2699,37 +2856,6 @@ test('start refuses listeners it cannot reach before it starts anything', async 
     host.output.join('\n'),
     /verify refused: The server's configuration gives the health endpoint no fixed port/,
   );
-});
-
-test('start asks nothing of a Harness URL the server does not read', async (t) => {
-  const { host, target } = await backedUp(t);
-  assert.equal(await host.upgrade('install', '--backup', target), 0);
-  host.responses['GET /actuator/health'] = { status: 'UP' };
-  // Disabled, the Harness row skips before it reads the value, and the server
-  // never dials it; start still waits for the Harness there.
-  for (const [harnessBaseUrl, address] of [
-    [' http://127.0.0.1:4170 ', '127.0.0.1:4170'],
-    ['http://qwen_harness:4170', 'qwen_harness:4170'],
-    ['http://127.0.0.1:4170/?tenant=acme', '127.0.0.1:4170'],
-    ['http://svc:s3cret@127.0.0.1:4170', '127.0.0.1:4170'],
-  ]) {
-    await host.stop();
-    host.connections = [];
-    host.resolved = { harnessBaseUrl, harnessOrigin: 'skip' };
-    assert.equal(await host.upgrade('start'), 0, harnessBaseUrl);
-    assert.ok(host.output.includes(`Starting ${HARNESS}`), harnessBaseUrl);
-    assert.deepEqual([...new Set(host.connections)], [address]);
-    assert.ok(!host.output.join('\n').includes('s3cret'), harnessBaseUrl);
-  }
-  // It has to name a host start can wait on all the same.
-  await host.stop();
-  host.resolved = { harnessBaseUrl: 'proxy.test:4170', harnessOrigin: 'skip' };
-  assert.equal(await host.upgrade('start'), 1);
-  assert.equal(
-    host.output.at(-1),
-    'start refused: The control plane reaches qwen-hosted-harness at "proxy.test:4170", which is not an http or https URL; correct qwen.managed-agent.harness.base-url.',
-  );
-  assert.equal(host.units[HARNESS].ActiveState, 'inactive');
 });
 
 test('start dials only the health endpoint, and verify reads the API only with --tenant', async (t) => {
@@ -2887,6 +3013,257 @@ test('health reports neutralize terminal control bytes from the endpoint', async
     host.output.at(-1),
     /… \(100000 characters\)\) and keeps running/,
   );
+
+  // A status of 0, false or an empty string is a status all the same, which
+  // a test of its truth would drop; a null one, like none, names nothing.
+  for (const [status, shown] of [
+    [0, ', status 0'],
+    [false, ', status false'],
+    ['', ', status ""'],
+    [null, ''],
+  ]) {
+    host.responses['GET /actuator/health'] = { status };
+    assert.equal(await host.upgrade('verify'), 1);
+    assert.equal(
+      rowsOf(host.output).health,
+      `FAIL http://127.0.0.1:18080/actuator/health is not UP: HTTP 200${shown}`,
+      JSON.stringify(status),
+    );
+  }
+
+  // The health URL comes from the configuration or the command line, not
+  // the endpoint, but a control byte in it would split the row all the same.
+  assert.equal(
+    await host.upgrade(
+      'verify',
+      '--server-url',
+      'http://127.0.0.1:18080/x\u001b[2K\u0085y',
+    ),
+    1,
+  );
+  const shown = rowsOf(host.output).health;
+  assert.ok(
+    shown.startsWith(
+      'FAIL http://127.0.0.1:18080/x\uFFFD[2K\uFFFDy/actuator/health is not UP: ',
+    ),
+    shown,
+  );
+  // eslint-disable-next-line no-control-regex -- detecting surviving control bytes is the assertion
+  const control = /[\u0000-\u001F\u007F-\u009F]/;
+  assert.ok(
+    !host.output.some((line) => control.test(line)),
+    JSON.stringify(host.output),
+  );
+  // start prints it in each of its outcomes.
+  const steered = 'http://127.0.0.1:18080/x\u001b[2K\u0085y';
+  const flat = 'http:\\/\\/127\\.0\\.0\\.1:18080\\/x\uFFFD\\[2K\uFFFDy';
+  for (const [answer, outcome] of [
+    [
+      { status: 'UP' },
+      `is UP at ${flat}\\/actuator\\/health; its API is at ${flat}\\. Run verify`,
+    ],
+    [
+      { status: 'DOWN' },
+      `did not report UP at ${flat}\\/actuator\\/health within 2s`,
+    ],
+    [
+      () => {
+        host.units[SERVER].ActiveState = 'failed';
+        return { status: 'DOWN' };
+      },
+      `exited before it reported UP at ${flat}\\/actuator\\/health, and is stopped now`,
+    ],
+  ]) {
+    assert.equal(await host.upgrade('stop'), 0);
+    host.responses[`GET ${new URL(`${steered}/actuator/health`).pathname}`] =
+      answer;
+    await host.upgrade('start', '--server-url', steered, '--timeout', '2');
+    assert.match(host.output.at(-1), new RegExp(outcome));
+    assert.ok(
+      !host.output.some((line) => control.test(line)),
+      JSON.stringify(host.output),
+    );
+  }
+});
+
+test('no report prints a password a URL carries', async (t) => {
+  const { host, target } = await backedUp(t);
+  assert.equal(await host.upgrade('install', '--backup', target), 0);
+  // An @ the configuration puts in the path: every outcome masks up to it.
+  host.resolved = {
+    serverUrl: 'http://127.0.0.1:18080/s3cret@b',
+    healthUrl: 'http://127.0.0.1:18080/s3cret@b/actuator/health',
+  };
+  for (const [answer, outcome] of [
+    [
+      { status: 'UP' },
+      'is UP at http://***@b/actuator/health; its API is at http://***@b. Run verify',
+    ],
+    [
+      { status: 'DOWN' },
+      'did not report UP at http://***@b/actuator/health within 2s',
+    ],
+    [
+      () => {
+        host.units[SERVER].ActiveState = 'failed';
+        return { status: 'DOWN' };
+      },
+      'exited before it reported UP at http://***@b/actuator/health, and is stopped now',
+    ],
+  ]) {
+    await host.upgrade('stop');
+    host.responses['GET /s3cret@b/actuator/health'] = answer;
+    await host.upgrade('start', '--timeout', '2');
+    assert.ok(host.output.at(-1).includes(outcome), host.output.at(-1));
+    assert.ok(
+      !host.output.join('\n').includes('s3cret'),
+      JSON.stringify(host.output),
+    );
+  }
+  await host.upgrade('stop');
+  host.responses['GET /s3cret@b/actuator/health'] = { status: 'UP' };
+  assert.equal(await host.upgrade('start', '--timeout', '2'), 0);
+  assert.equal(await host.upgrade('verify'), 0);
+  assert.equal(
+    rowsOf(host.output).health,
+    'PASS http://***@b/actuator/health is UP',
+  );
+  host.responses['GET /s3cret@b/actuator/health'] = { status: 'DOWN' };
+  assert.equal(await host.upgrade('verify'), 1);
+  assert.equal(
+    rowsOf(host.output).health,
+    'FAIL http://***@b/actuator/health is not UP: HTTP 200, status DOWN',
+  );
+  // A --server-url with an @ left after the URL parser has read no user
+  // information is the rest of a password that starts with digits: the
+  // parser reads host svc, port 12, so the phase would dial the wrong host
+  // and print the password. Each phase refuses it before it dials.
+  host.resolved = {};
+  for (const phase of ['verify', 'start']) {
+    if (phase === 'start') {
+      await host.upgrade('stop');
+    }
+    assert.equal(
+      await host.upgrade(
+        phase,
+        '--server-url',
+        'https://svc:12/s3cret@cp.example.com:8443',
+      ),
+      1,
+    );
+    assert.equal(
+      host.output.at(-1),
+      `${phase} refused: --server-url "https://***@cp.example.com:8443" carries an @, as a user name or password would before its host; write an @ in a path as %40.`,
+    );
+    assert.ok(!host.output.join('\n').includes('s3cret'), phase);
+    assert.equal(
+      host.requests.filter((request) => request.url.includes('svc')).length,
+      0,
+    );
+  }
+});
+
+test('check judges the --server-url its plan repeats', async (t) => {
+  const host = await rig(t);
+  assert.equal(await host.upgrade('--help'), 0);
+  assert.match(
+    host.output.join('\n'),
+    /--server-url <url>\s+start, verify: control-plane URL \(default: the listener\s+the server's configuration resolves to\); check refuses\s+a URL they would refuse, as its plan repeats it/,
+  );
+  for (const [serverUrl, shown, reason] of [
+    [
+      'https://ops:s3cret@cp.example.com',
+      'https://***@cp.example.com/',
+      'carries a user name or password, so fetch refuses it',
+    ],
+    [
+      'https://svc:12/s3cret@cp.example.com',
+      'https://***@cp.example.com',
+      'carries an @, as a user name or password would before its host; write an @ in a path as %40',
+    ],
+    // What --server-url "https://$HOST" leaves with HOST unset, which the
+    // option parser strips to https:, though https:/actuator/health parses.
+    ['https://', 'https:', 'is not a URL'],
+    // And --server-url "$CONTROL_PLANE", which start and verify would
+    // otherwise drop for the configured URL.
+    ['', '', 'is not a URL'],
+  ]) {
+    assert.equal(await host.check('--server-url', serverUrl), 1);
+    assert.equal(
+      host.output.at(-1),
+      `check refused: --server-url "${shown}" ${reason}.`,
+    );
+    assert.ok(!host.output.join('\n').includes('s3cret'), serverUrl);
+  }
+  assert.equal(
+    await host.check('--server-url', 'https://cp.example.com:8443'),
+    0,
+  );
+  const plan = host.output.slice(host.output.indexOf('Plan:')).join('\n');
+  assert.ok(
+    plan.includes(' start --server-url https://cp.example.com:8443\n'),
+    plan,
+  );
+  // A control character in a value the plan repeats reaches the terminal as
+  // an escape, which the shell reads back as the value, a digit after it
+  // included, which ksh would read on with a \x escape.
+  const releases = `${host.root}/rel\u001b[2K'\u009b\\x\t9b\u001b1`;
+  assert.equal(await host.check('--releases', releases), 0);
+  const printed = host.output.slice(host.output.indexOf('Plan:')).join('\n');
+  assert.ok(
+    // eslint-disable-next-line no-control-regex -- matching control bytes is the point
+    !/[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/.test(printed),
+    printed,
+  );
+  const word = printed.match(/ stop --releases (\S+)/)[1];
+  assert.equal(
+    word,
+    `$'${host.root}/rel\\033[2K\\'\\302\\233\\\\x\\0119b\\0331'`,
+  );
+  // As each of the shells that read $'...' and are here reads it back.
+  for (const shell of ['bash', 'zsh', 'ksh']) {
+    const echoed = spawnSync(shell, ['-c', `printf %s ${word}`], {
+      encoding: 'utf8',
+    });
+    if (echoed.error?.code === 'ENOENT' && shell !== 'bash') {
+      continue;
+    }
+    assert.equal(echoed.stdout, releases, shell);
+  }
+});
+
+test('check layout rows neutralize control bytes without shortening paths', async (t) => {
+  const host = await rig(t);
+  // eslint-disable-next-line no-control-regex -- detecting surviving control bytes is the assertion
+  const control = /[\u0000-\u001F\u007F-\u009F]/;
+  const releases = `${host.root}/${'release-'.repeat(30)}\u001b[2K\u009b`;
+  assert.ok(releases.length > 200);
+  assert.equal(await host.check('--releases', releases), 0);
+  assert.ok(
+    !host.output.some((line) => control.test(line)),
+    JSON.stringify(host.output),
+  );
+  const shownReleases = releases.split(control).join('\uFFFD');
+  assert.equal(
+    rowsOf(host.output).layout,
+    `PASS install moves ${host.current} to ${path.join(shownReleases, '0.1.0')} and links it to ${path.join(shownReleases, '0.2.0')}`,
+  );
+});
+
+test('check runtime-state rows neutralize control bytes', async (t) => {
+  const host = await rig(t);
+  // eslint-disable-next-line no-control-regex -- detecting surviving control bytes is the assertion
+  const control = /[\u0000-\u001F\u007F-\u009F]/;
+  const runtimeState = `${host.root}/${'state-'.repeat(40)}\u001b[2K\u009b`;
+  assert.equal(await host.check('--runtime-state', runtimeState), 1);
+  assert.ok(
+    !host.output.some((line) => control.test(line)),
+    JSON.stringify(host.output),
+  );
+  assert.equal(
+    rowsOf(host.output)['runtime-state'],
+    `FAIL ${runtimeState.split(control).join('\uFFFD')} is not a directory`,
+  );
 });
 
 test('verify sanitizes a malicious health body over a real socket', async (t) => {
@@ -2934,7 +3311,9 @@ test('verify sanitizes a malicious health body over a real socket', async (t) =>
 });
 
 test('verify says why an API read failed, in text the endpoint cannot steer', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);
@@ -3020,7 +3399,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   host.responses[`GET /v1/agents/sessions/${id}/events`] = {
     data: [{ sequence: 1, type: `turn.completed${steer}`, terminal: true }],
   };
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   const rows = rowsOf(host.output);
   for (const name of ['session', 'turn']) {
     assert.ok(rows[name].startsWith('PASS '), rows[name]);
@@ -3030,7 +3409,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   host.responses[`GET /v1/agents/sessions/${id}/events`] = {
     data: [{ sequence: 2, type: `turn.failed${steer}`, terminal: true }],
   };
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 1);
   const turn = rowsOf(host.output).turn;
   assert.ok(turn.startsWith('FAIL Session x'), turn);
   assert.ok(!control.test(turn), JSON.stringify(turn));
@@ -3061,7 +3440,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   ]) {
     host.responses['GET /v1/agents/sessions'] = { data: [{ id: value }] };
     host.responses['POST /v1/agents/sessions'] = { id: value };
-    assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+    assert.equal(await host.upgrade(...VERIFY_TURN), 1);
     const typed = rowsOf(host.output);
     for (const name of ['session', 'turn']) {
       assert.equal(
@@ -3076,7 +3455,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
     host.responses['GET /v1/agents/sessions/s1/events'] = {
       data: [null, { sequence: value, type: value, terminal: true }],
     };
-    assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+    assert.equal(await host.upgrade(...VERIFY_TURN), 1);
     assert.equal(
       rowsOf(host.output).turn,
       `FAIL Session s1 ended with ${shown}`,
@@ -3107,7 +3486,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   ]) {
     host.responses['GET /v1/agents/sessions/s1/items'] = { data };
     host.responses['GET /v1/agents/sessions/s1/events'] = { data };
-    assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+    assert.equal(await host.upgrade(...VERIFY_TURN), 1);
     const listless = rowsOf(host.output);
     assert.equal(
       listless.session,
@@ -3134,9 +3513,10 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
       `FAIL GET /v1/agents/sessions?limit=1 answered no data list (${shown})`,
     );
   }
-  // An id a route cannot carry as one segment: fetch resolves the dots, and
-  // an empty one would read the list.
-  for (const id of ['', '.', '..']) {
+  // An id a route cannot carry as one segment: fetch resolves the dots, an
+  // empty one would read the list, and a lone surrogate has no UTF-8 to
+  // percent-encode.
+  for (const id of ['', '.', '..', '\uD800', 's\uDFFF1']) {
     host.responses['GET /v1/agents/sessions'] = { data: [{ id }] };
     assert.equal(await host.upgrade('verify', '--tenant', 'acme'), 1);
     assert.equal(
@@ -3144,23 +3524,24 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
       `FAIL the API answered a Session whose id ${JSON.stringify(id)} names no route`,
     );
   }
+  // The id is the endpoint's, so its echo is neutralized and bounded as
+  // other endpoint text is: JSON escapes the lone surrogate but leaves the
+  // CSI introducer U+009B.
+  host.responses['GET /v1/agents/sessions'] = {
+    data: [{ id: `\u009b2K${'a'.repeat(300)}\uD800` }],
+  };
+  assert.equal(await host.upgrade('verify', '--tenant', 'acme'), 1);
+  assert.equal(
+    rowsOf(host.output).session,
+    `FAIL the API answered a Session whose id "\uFFFD2K${'a'.repeat(196)}… (311 characters) names no route`,
+  );
   // An event ends the turn only when the API marks it terminal.
   host.responses['GET /v1/agents/sessions'] = { data: [{ id: 's1' }] };
   host.responses['POST /v1/agents/sessions'] = { id: 's1' };
   host.responses['GET /v1/agents/sessions/s1/events'] = {
     data: [{ sequence: 1, type: 'turn.completed', terminal: 'false' }],
   };
-  assert.equal(
-    await host.upgrade(
-      'verify',
-      '--tenant',
-      'acme',
-      '--turn',
-      '--timeout',
-      '3',
-    ),
-    1,
-  );
+  assert.equal(await host.upgrade(...VERIFY_TURN, '--timeout', '3'), 1);
   assert.equal(
     rowsOf(host.output).turn,
     'FAIL Session s1: no terminal event within 3s',
@@ -3212,6 +3593,7 @@ test('verify leaves signed APIs to the ingress', async (t) => {
     rowsOf(host.output).turn,
     'SKIP no Turn without the Session read above',
   );
+  assert.ok(!host.requests.some(({ url }) => url.includes('/v1/')));
   // verify reads no API under signed auth, so an API port fetch would refuse
   // is no reason to refuse it; the health endpoint is checked all the same.
   host.resolved = {
@@ -3969,7 +4351,9 @@ test('check refuses a new script Flyway would not run', async (t) => {
 });
 
 test('verify bounds every request and retries a poll the restart failed', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);
@@ -3999,7 +4383,7 @@ test('verify bounds every request and retries a poll the restart failed', async 
     return fetch(url, init);
   };
   host.requests = [];
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   assert.match(
     rowsOf(host.output).turn,
     /^PASS Session s2 ended with turn.completed/,
@@ -4015,7 +4399,7 @@ test('verify bounds every request and retries a poll the restart failed', async 
   host.system.fetch = fetch;
   delete host.responses['GET /v1/agents/sessions/s2/events'];
   const polled = host.requests.length;
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 1);
   assert.match(
     rowsOf(host.output).turn,
     /^FAIL Session s2: GET .*events.*: 404 missing/,
@@ -4036,17 +4420,7 @@ test('verify bounds every request and retries a poll the restart failed', async 
           json: async () => ({ error: { message: 'dependency_unavailable' } }),
         }
       : fetch(url, init);
-  assert.equal(
-    await host.upgrade(
-      'verify',
-      '--tenant',
-      'acme',
-      '--turn',
-      '--timeout',
-      '3',
-    ),
-    1,
-  );
+  assert.equal(await host.upgrade(...VERIFY_TURN, '--timeout', '3'), 1);
   assert.equal(
     rowsOf(host.output).turn,
     'FAIL Session s2: no terminal event within 3s; the last poll failed: GET /v1/agents/sessions/s2/events?after=0&limit=100: 503 dependency_unavailable',
@@ -4056,17 +4430,7 @@ test('verify bounds every request and retries a poll the restart failed', async 
   // A control plane that accepts and never answers ends at --timeout.
   host.hang = true;
   const started = Date.now();
-  assert.equal(
-    await host.upgrade(
-      'verify',
-      '--tenant',
-      'acme',
-      '--turn',
-      '--timeout',
-      '1',
-    ),
-    1,
-  );
+  assert.equal(await host.upgrade(...VERIFY_TURN, '--timeout', '1'), 1);
   assert.ok(Date.now() - started < 8000, `${Date.now() - started}ms`);
   const rows = rowsOf(host.output);
   assert.match(
@@ -4182,7 +4546,9 @@ test('verify takes the auth mode from the configuration the server resolves', as
 });
 
 test('verify fails a read whose body breaks off after a success status', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);
@@ -4229,7 +4595,7 @@ test('verify fails a read whose body breaks off after a success status', async (
   );
   // A poll whose body breaks off once is polled again.
   breakOff('/events', 1);
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   assert.match(
     rowsOf(host.output).turn,
     /^PASS Session s2 ended with turn.completed/,

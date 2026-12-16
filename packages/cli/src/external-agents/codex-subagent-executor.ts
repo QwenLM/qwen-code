@@ -7,7 +7,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
-import { sanitizeChildEnv } from '@qwen-code/qwen-code-core';
+import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   AgentEventEmitter,

@@ -14,7 +14,7 @@ import {
 } from './local-process-runtime-activator.js';
 import { ProcessRegistry } from '@qwen-code/acp-bridge';
 import type { WorkspaceRuntime } from './workspace-registry.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 const fixture = `
 process.on('message', b => {

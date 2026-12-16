@@ -13,7 +13,7 @@ import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileW
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { ensureAuthenticated, gh, setGhHost } from '../review/lib/gh.js';
+import { ensureLocalAuth, ghAsync, setGhHost } from '../review/lib/gh.js';
 import {
   assertWatching,
   NO_FOLLOW,
@@ -21,12 +21,23 @@ import {
   taskArg,
   assertPositiveInteger,
   autofixPrPaths,
+  isRegularFile,
+  readRegularFile,
   resolveWatchRoot,
   requireState,
 } from './state.js';
 import { assertNoFixInFlight } from './fix.js';
+import { AutofixPrRefusal } from './refusal.js';
 
 const FAILED_JOB_CONCLUSIONS = new Set(['failure', 'timed_out']);
+const POSITIVE_INT_RE = /^[1-9]\d*$/;
+
+/** Max failed jobs fetched concurrently so large runs finish faster without
+ * triggering GitHub secondary rate limits. */
+export const CI_LOG_CONCURRENCY = 4;
+
+/** Upper bound on `--job-ids` accepted for direct log fetches. */
+export const MAX_DIRECT_JOB_IDS = 100;
 
 /**
  * The lines the log file keeps of one job's log: its last `limit` lines up
@@ -50,99 +61,301 @@ export function tailJob(name: string, log: string, limit: number): string[] {
 }
 
 /**
+ * A job id both entry points accept. `assertPositiveInteger` only checks
+ * `Number.isInteger`, so an oversized token would round to a different id
+ * (or to exponent form in the URL) here while `autofix_pr` refuses it.
+ */
+function assertJobId(value: number, shown: string, what: string): void {
+  assertPositiveInteger(value, what);
+  if (!Number.isSafeInteger(value)) {
+    throw new TypeError(`${what} must be positive integers, got ${shown}`);
+  }
+}
+
+/**
+ * Tokenize `--job-ids` (comma-separated or repeated) into numbers, then let
+ * `normalizeJobIds` be the single authority for validation, order-preserving
+ * dedupe and the cap — so the flag path and the tool's `job_ids` path cannot
+ * drift apart.
+ */
+export function parseJobIdsOption(raw: unknown): number[] | undefined {
+  if (raw === undefined) return undefined;
+  const items = Array.isArray(raw) ? raw : [raw];
+  const values: number[] = [];
+  for (const entry of items) {
+    if (typeof entry === 'number') {
+      values.push(entry);
+      continue;
+    }
+    if (typeof entry !== 'string') {
+      throw new TypeError(
+        `--job-ids must be positive integers, got ${String(entry)}`,
+      );
+    }
+    // `--job-ids=` with nothing after it means "no ids", the same as omitting
+    // the flag: fall back to the run listing rather than refuse the round.
+    // A blank token INSIDE a non-blank list is still a malformed list.
+    if (entry.trim() === '') continue;
+    for (const rawToken of entry.split(',')) {
+      const token = rawToken.trim();
+      if (!POSITIVE_INT_RE.test(token)) {
+        throw new TypeError(
+          `--job-ids must be positive integers, got ${JSON.stringify(entry)}`,
+        );
+      }
+      values.push(Number(token));
+    }
+  }
+  const normalized = normalizeJobIds(values);
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+/**
+ * The one validation pipeline for job ids, reached by both `--job-ids` and the
+ * tool's `job_ids`. The message names no flag: a programmatic caller never
+ * passed one.
+ */
+function normalizeJobIds(jobIds: readonly number[] | undefined): number[] {
+  if (!jobIds || jobIds.length === 0) return [];
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const id of jobIds) {
+    assertJobId(id, String(id), 'job id');
+    if (!seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  if (result.length > MAX_DIRECT_JOB_IDS) {
+    throw new TypeError(
+      `job ids accepts at most ${MAX_DIRECT_JOB_IDS} job ids, got ${result.length}`,
+    );
+  }
+  return result;
+}
+
+/** Resolve human-readable check names for direct `--job-ids` from the round's
+ * prepared snapshot when present for the same head and run. */
+function snapshotJobNamesForRun(
+  snapshotPath: string,
+  headSha: string,
+  runId: number,
+): Map<number, string> {
+  const names = new Map<number, string>();
+  try {
+    // The read sits inside the advisory block: `readRegularFile` throws on a
+    // descriptor swapped for a FIFO or symlink between the check and the
+    // open, and losing the names must not cost the round its log.
+    if (!isRegularFile(snapshotPath)) return names;
+    const raw = readRegularFile(snapshotPath);
+    if (!raw) return names;
+    const parsed = JSON.parse(raw) as {
+      headSha?: unknown;
+      events?: unknown;
+    };
+    if (parsed.headSha !== headSha || !Array.isArray(parsed.events)) {
+      return names;
+    }
+    for (const event of parsed.events) {
+      if (
+        typeof event === 'object' &&
+        event !== null &&
+        (event as { type?: unknown }).type === 'ci_failed' &&
+        (event as { runId?: unknown }).runId === runId &&
+        typeof (event as { jobId?: unknown }).jobId === 'number' &&
+        typeof (event as { check?: unknown }).check === 'string' &&
+        (event as { check: string }).check.length > 0
+      ) {
+        names.set(
+          (event as { jobId: number }).jobId,
+          (event as { check: string }).check,
+        );
+      }
+    }
+  } catch {
+    // Snapshot names are advisory; fall back to `job-<id>`.
+  }
+  return names;
+}
+
+/**
  * One job's log. `gh run view --log-failed` (and `--job`) refuses any run
  * still in progress, while `snapshot` reports a failed job as soon as it
  * fails; the REST endpoint serves a finished job's log either way.
  */
-function jobLog(repo: string, jobId: number): string {
+async function jobLogAsync(
+  repo: string,
+  jobId: number,
+  deadline: number,
+): Promise<string> {
   const path = `repos/${repo}/actions/jobs/${jobId}/logs`;
+  const firstRemaining = deadline - Date.now();
+  if (firstRemaining <= 0) {
+    throw Object.assign(new Error('gh timed out'), { code: 'ETIMEDOUT' });
+  }
   let log: string;
   try {
     // Newer gh refuses to print a response with terminal escape sequences
     // without this flag; older gh has neither the check nor the flag.
-    log = gh('api', '--allow-escape-sequences', path);
+    log = await ghAsync(['api', '--allow-escape-sequences', path], {
+      timeoutMs: firstRemaining,
+    });
   } catch (err) {
     if (
       !String((err as { stderr?: unknown }).stderr).includes('unknown flag')
     ) {
       throw err;
     }
-    log = gh('api', path);
+    const retryRemaining = deadline - Date.now();
+    if (retryRemaining <= 0) {
+      throw Object.assign(new Error('gh timed out'), { code: 'ETIMEDOUT' });
+    }
+    log = await ghAsync(['api', path], { timeoutMs: retryRemaining });
   }
   return stripVTControlCharacters(log);
 }
 
 /** How long `ci-log` spends downloading, inside the shell tool's ten
  * minutes: the jobs left after it are listed, their logs not read. */
-const CI_LOG_BUDGET_MS = 8 * 60_000;
+export const CI_LOG_BUDGET_MS = 8 * 60_000;
 
-export function runCiLog(
+export const DEFAULT_CI_LOG_LINES = 200;
+
+export interface CiLogOutcome {
+  path: string;
+  jobs: string[];
+  unavailableJobs: string[];
+}
+
+export async function fetchCiLog(
   prNumber: number,
   runId: number,
-  limit: number,
+  limit: number = DEFAULT_CI_LOG_LINES,
   task?: string,
-): void {
+  jobIds?: readonly number[],
+  deadlineMs?: number,
+): Promise<CiLogOutcome> {
   // `slice(-0)` and `slice(NaN)` both keep the whole log.
   assertPositiveInteger(limit, '--lines');
   assertPositiveInteger(runId, 'run id');
+  const directJobIds = normalizeJobIds(jobIds);
   const root = resolveWatchRoot(prNumber);
   const paths = autofixPrPaths(root, prNumber);
   const state = requireState(paths.statePath, prNumber);
   assertWatching(state, task);
   assertNoFixInFlight(paths, prNumber);
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
   // From the start: listing the jobs of a large run takes its time too.
-  const deadline = Date.now() + CI_LOG_BUDGET_MS;
+  const deadline = deadlineMs ?? Date.now() + CI_LOG_BUDGET_MS;
   const repo = `${state.owner}/${state.repo}`;
-  // Only finished failures: a job still running may yet pass, and its log is
-  // not complete.
-  const failed = gh(
-    'api',
-    '--paginate',
-    // Pages of 30, gh's own: GitHub answers a page of 100 jobs of a large
-    // re-run run with a 502 after ten seconds, every time.
-    `repos/${repo}/actions/runs/${runId}/jobs?per_page=30`,
-    '--jq',
-    '.jobs[] | select(.status == "completed") | {id, name, conclusion}',
-  )
-    .split('\n')
-    .filter((line) => line !== '')
-    .map(
-      (line) =>
-        JSON.parse(line) as { id: number; name: string; conclusion: string },
-    )
-    .filter((job) => FAILED_JOB_CONCLUSIONS.has(job.conclusion));
-  if (failed.length === 0) {
-    // An empty file would read as "the log says nothing".
-    throw new Error(
-      `run ${runId} has no finished job that failed or timed out: its failed jobs are still running, or it failed before any job started.`,
+
+  let failed: Array<{ id: number; name: string }>;
+  if (directJobIds.length > 0) {
+    const names = snapshotJobNamesForRun(
+      paths.snapshotPath,
+      state.lastKnownHeadSha,
+      runId,
     );
-  }
-  // Each log is cut to the lines kept as soon as it arrives: a run's many
-  // large logs are not all held at once.
-  const parts: string[] = [];
-  for (const job of failed) {
-    let log: string;
-    if (Date.now() > deadline) {
-      log = 'log unavailable: ci-log ran out of time; the jobs above were read';
-    } else {
-      // One log that cannot be read must not cost the others.
-      try {
-        log = jobLog(repo, job.id);
-      } catch (err) {
-        const reason = String(
-          (err as { stderr?: unknown }).stderr || (err as Error).message,
-        )
-          .trim()
-          .split('\n')[0];
-        log = `log unavailable: ${reason}`;
-      }
+    failed = directJobIds.map((id) => ({
+      id,
+      name: names.get(id) ?? `job-${id}`,
+    }));
+  } else {
+    // Only finished failures: a job still running may yet pass, and its log is
+    // not complete. The listing shares the fetch budget: a composite helper
+    // that spent its call on earlier stages must not pay a full listing here.
+    failed = (
+      await ghAsync(
+        [
+          'api',
+          '--paginate',
+          // Pages of 30, gh's own: GitHub answers a page of 100 jobs of a large
+          // re-run run with a 502 after ten seconds, every time.
+          `repos/${repo}/actions/runs/${runId}/jobs?per_page=30`,
+          '--jq',
+          '.jobs[] | select(.status == "completed") | {id, name, conclusion}',
+        ],
+        { timeoutMs: Math.max(1_000, deadline - Date.now()) },
+      )
+    )
+      .split('\n')
+      .filter((line) => line !== '')
+      .map(
+        (line) =>
+          JSON.parse(line) as { id: number; name: string; conclusion: string },
+      )
+      .filter((job) => FAILED_JOB_CONCLUSIONS.has(job.conclusion));
+    if (failed.length === 0) {
+      // An empty file would read as "the log says nothing".
+      throw new AutofixPrRefusal(
+        'no_failed_job',
+        `run ${runId} has no finished job that failed or timed out: its failed jobs are still running, or it failed before any job started.`,
+      );
     }
-    for (const line of tailJob(job.name, log, limit)) parts.push(line);
+  }
+
+  // Download logs with bounded concurrency; each log is cut to its kept lines
+  // as soon as it arrives so large logs are not all retained at once, and
+  // results are assembled in the original job order.
+  const tailedByIndex = new Array<string[]>(failed.length);
+  const unavailableByIndex = new Array<boolean>(failed.length).fill(false);
+  let nextIndex = 0;
+  const workerCount = Math.min(CI_LOG_CONCURRENCY, failed.length);
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= failed.length) return;
+      const job = failed[idx]!;
+      let log: string;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        log =
+          'log unavailable: ci-log ran out of time; the jobs above were read';
+        unavailableByIndex[idx] = true;
+      } else {
+        // One log that cannot be read must not cost the others.
+        try {
+          const fetched = await jobLogAsync(repo, job.id, deadline);
+          if (fetched.trim() === '') {
+            log =
+              'log unavailable: empty log (job may still be running or produced no output)';
+            unavailableByIndex[idx] = true;
+          } else {
+            log = fetched;
+          }
+        } catch (err) {
+          unavailableByIndex[idx] = true;
+          const timedOut =
+            (err as { killed?: boolean }).killed === true ||
+            (err as { code?: unknown }).code === 'ETIMEDOUT';
+          if (timedOut) {
+            log =
+              'log unavailable: ci-log ran out of time; the jobs above were read';
+          } else {
+            const reason = String(
+              (err as { stderr?: unknown }).stderr || (err as Error).message,
+            )
+              .trim()
+              .split('\n')[0];
+            log = `log unavailable: ${reason}`;
+          }
+        }
+      }
+      tailedByIndex[idx] = tailJob(job.name, log, limit);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+  const parts: string[] = [];
+  for (const jobLines of tailedByIndex) {
+    for (const line of jobLines) parts.push(line);
   }
   const text = `${parts.join('\n')}\n`;
   const jobs = failed.map((job) => job.name);
+  const unavailableJobs = failed
+    .filter((_, idx) => unavailableByIndex[idx])
+    .map((job) => job.name);
   const path = join(
     root,
     '.qwen',
@@ -150,6 +363,17 @@ export function runCiLog(
     `autofix-pr-${prNumber}-ci-${runId}.log`,
   );
   atomicWriteFileSync(path, text, NO_FOLLOW);
+  return { path, jobs, unavailableJobs };
+}
+
+export async function runCiLog(
+  prNumber: number,
+  runId: number,
+  limit: number,
+  task?: string,
+  jobIds?: readonly number[],
+): Promise<void> {
+  const { path, jobs } = await fetchCiLog(prNumber, runId, limit, task, jobIds);
   writeStdoutLine(JSON.stringify({ path, jobs }));
 }
 
@@ -169,18 +393,24 @@ export const ciLogCommand: CommandModule = {
         demandOption: true,
         describe: 'Workflow run id (the `runId` of a `ci_failed` event)',
       })
+      .option('job-ids', {
+        type: 'string',
+        describe:
+          'Comma-separated failed Actions job ids (`ci_failed.jobId`) to fetch directly without paginating every job of the run',
+      })
       .option('lines', {
         type: 'number',
         default: 200,
         describe: 'Lines to keep from the end of each failed job',
       })
       .option('task', TASK_OPTION),
-  handler: (argv) => {
-    runCiLog(
+  handler: async (argv) => {
+    await runCiLog(
       Number(argv['pr']),
       Number(argv['run-id']),
       Number(argv['lines']),
       taskArg(argv),
+      parseJobIdsOption(argv['job-ids']),
     );
   },
 };

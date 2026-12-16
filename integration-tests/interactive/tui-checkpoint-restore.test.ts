@@ -22,6 +22,7 @@ import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import { startFakeOpenAIServer, fakeToolCall } from '../fake-openai-server.js';
 import { pickE2eRenderer, resolveE2eCliCommand } from '../renderer-matrix.js';
 import { createUntil } from './wait.js';
+import { listFiles } from './list-files.js';
 import {
   InteractiveSession,
   sendAboutUntilRendered,
@@ -104,15 +105,8 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
       }>;
     };
   };
-  const files = (directory: string): string[] =>
-    existsSync(directory)
-      ? readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-          const file = join(directory, entry.name);
-          return entry.isDirectory() ? files(file) : [file];
-        })
-      : [];
   const journals = (): Journal[] =>
-    files(runtimeDir)
+    listFiles(runtimeDir)
       .filter((file) => file.endsWith('.jsonl'))
       .flatMap((file) => {
         const raw = readFileSync(file, 'utf8');
@@ -506,8 +500,8 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
     }
     facts.realPostToolHookEvents = observedHooks;
     json(join(evidence, 'real-post-tool-hook-events.json'), observedHooks);
-    expect(JSON.stringify(restoredToolResults[0].content)).toContain(
-      JSON.stringify(edited).slice(1, -1),
+    expect(JSON.stringify(restoredToolResults[0].content)).not.toContain(
+      'Showing lines',
     );
     expect(JSON.stringify(messages)).not.toContain(
       'Tool execution result was not recorded',
@@ -605,6 +599,26 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
     );
     expect(coldToolResults).toHaveLength(1);
     expect(coldToolResults[0].content).toEqual(restoredToolResults[0].content);
+    // The edited bytes live in the original tool-call arguments; slim success
+    // results must remain paired with that call through both restore paths.
+    for (const wire of [messages, coldMessages]) {
+      const calls = (
+        wire as Array<{
+          role?: string;
+          tool_calls?: Array<{
+            id: string;
+            function: { name: string; arguments: string };
+          }>;
+        }>
+      )
+        .filter((message) => message.role === 'assistant')
+        .flatMap((message) => message.tool_calls ?? [])
+        .filter((call) => call.id === originalEditId);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].function.name).toBe('edit');
+      expect(JSON.parse(calls[0].function.arguments)).toEqual(editArgs);
+    }
+
     expect(
       JSON.stringify(coldToolResults[0].content).split(newMarker),
     ).toHaveLength(2);
@@ -717,7 +731,7 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
         readFileSync(join(hookState, 'events.jsonl')),
       );
     json(join(evidence, 'closing-journal.json'), journals());
-    for (const [index, path] of files(runtimeDir)
+    for (const [index, path] of listFiles(runtimeDir)
       .filter((path) => path.endsWith('.jsonl'))
       .entries())
       writeFileSync(

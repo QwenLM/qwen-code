@@ -6,7 +6,8 @@
 
 // `qwen autofix-pr cleanup`: end a watch. The worktree, its branch and the
 // state file go away together, unless the worktree or the branch still holds
-// work the PR does not have; then all three stay so the user can pick it up.
+// work the PR does not have, or another checkout has the branch; then all
+// three stay so the user can pick it up.
 
 import type { CommandModule } from 'yargs';
 import {
@@ -36,11 +37,15 @@ import {
   withWatchLock,
   writeState,
   type AutofixPrPaths,
+  type AutofixPrSavedWatchOptions,
   type AutofixPrState,
 } from './state.js';
+import { appendActivity } from './activity.js';
 import { assertNoFixInFlight } from './fix.js';
 import {
+  branchHolder,
   checkoutHoldsWork,
+  freeing,
   remoteRef,
   untrustedCheckoutGit,
   untrustedGitfile,
@@ -169,8 +174,14 @@ export function runCleanup(
   let state: AutofixPrState | null;
   try {
     state = readState(paths.statePath);
+    if (state && state.prNumber !== prNumber) {
+      throw new Error(
+        `PR #${prNumber}'s state file (${paths.statePath}) records PR #${state.prNumber}; delete ${paths.statePath} or run \`qwen autofix-pr cleanup ${prNumber} --force\` to remove only PR #${prNumber}'s watch files.`,
+      );
+    }
   } catch (err) {
-    // An unreadable state file must not pin the watch: --force discards it.
+    // An unreadable or PR-mismatched state file must not pin the watch:
+    // --force removes only this PR's watch files without reading the state.
     if (!force) throw err;
     state = null;
   }
@@ -271,6 +282,64 @@ export function runCleanup(
   }
   if (state && !force) assertStoppable(state);
 
+  // The watch has ended all the same when all three are kept. A round of it
+  // that still runs — a fire queued before its task was deleted, a second
+  // process of the session — is refused by its helpers, or it would discard
+  // what is kept; and `resume` does not start its task again. A start does.
+  const endKept = (reason: string) => {
+    if (!state) return;
+    withWatchLock(paths, prNumber, () => {
+      const current = readState(paths.statePath);
+      if (!current) return;
+      // Taken over meanwhile: the watch is the new owner's, and goes on.
+      if (!force) assertStoppable(current);
+      assertNoFixInFlight(paths, prNumber);
+      const { watch: endedWatch, ...rest } = current;
+      const savedWatch: AutofixPrSavedWatchOptions | undefined = endedWatch
+        ? {
+            every: endedWatch.every,
+            reply: endedWatch.reply,
+            ...(endedWatch.resolve !== undefined
+              ? { resolve: endedWatch.resolve }
+              : {}),
+            instructions: endedWatch.instructions,
+          }
+        : current.lastWatch;
+      // Ended under this session, as a stop of its own would. Preserve the
+      // user's restart settings apart from the ended task id.
+      writeState(paths.statePath, {
+        ...rest,
+        ...(savedWatch ? { lastWatch: savedWatch } : {}),
+        sessionId: currentSessionId(),
+        ...(!current.ended
+          ? { activity: appendActivity(current.activity, 'stopped') }
+          : {}),
+        ended: { at: new Date().toISOString(), reason },
+      });
+      // Its gate answers `watch_ended` from now on and checks nothing,
+      // so no check of it may look recent.
+      rmSync(paths.checkedPath, { force: true });
+    });
+  };
+
+  // A branch another checkout has is one git refuses to delete, --force or
+  // not, and the worktree would be gone before git said so: all three stay
+  // until that checkout lets the branch go.
+  const holder = branchHolder(root, paths.worktreePath, paths.branch);
+  if (holder) {
+    const reason = `${paths.branch} is checked out in ${holder.path}`;
+    endKept(reason);
+    writeStdoutLine(
+      JSON.stringify({
+        removed: false,
+        worktreePath: paths.worktreePath,
+        heldBy: holder.path,
+        reason: `kept because ${reason}${freeing(holder, root)}; then run \`qwen autofix-pr cleanup ${prNumber}\` again`,
+      }),
+    );
+    return;
+  }
+
   if (!force) {
     const reason = unsavedWork(
       paths,
@@ -279,29 +348,7 @@ export function runCleanup(
       state ? trustAnchor(state) : repoRoot(),
     );
     if (reason) {
-      // The watch has ended all the same. A round of it that still runs —
-      // a fire queued before its task was deleted, a second process of the
-      // session — is refused by its helpers, or it would discard what is
-      // kept; and `resume` does not start its task again. A start does.
-      if (state) {
-        withWatchLock(paths, prNumber, () => {
-          const current = readState(paths.statePath);
-          if (!current) return;
-          // Taken over meanwhile: the watch is the new owner's, and goes on.
-          assertStoppable(current);
-          assertNoFixInFlight(paths, prNumber);
-          const { watch: _ended, ...rest } = current;
-          // Ended under this session, as a stop of its own would.
-          writeState(paths.statePath, {
-            ...rest,
-            sessionId: currentSessionId(),
-            ended: { at: new Date().toISOString(), reason },
-          });
-          // Its gate answers `watch_ended` from now on and checks nothing,
-          // so no check of it may look recent.
-          rmSync(paths.checkedPath, { force: true });
-        });
-      }
+      endKept(reason);
       writeStdoutLine(
         JSON.stringify({
           removed: false,
@@ -325,6 +372,9 @@ export function runCleanup(
     // it to.
     if (refExists(`refs/heads/${paths.branch}`)) {
       git('branch', '-D', paths.branch);
+    }
+    if (refExists(paths.headRef)) {
+      gitOpt('update-ref', '-d', paths.headRef);
     }
     return removeWatchFiles(watch);
   };

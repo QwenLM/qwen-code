@@ -8,6 +8,7 @@ import type { Trajectory, TrajectoryRow } from './types';
 
 export interface TrajectoryFilter {
   query: string;
+  slow?: 5 | 10 | 30 | 'ttft';
   type: 'all' | TrajectoryRow['kind'];
   status: 'all' | 'success' | 'error' | 'cancelled' | 'running' | 'unknown';
 }
@@ -18,6 +19,8 @@ export interface TrajectorySearchIndex {
     kind: TrajectoryRow['kind'];
     status?: Exclude<TrajectoryFilter['status'], 'all'>;
     fields: string[];
+    durationMs?: number;
+    ttftMs?: number;
   }>;
   truncatedCount: number;
 }
@@ -243,6 +246,11 @@ export function buildTrajectorySearchIndex(
       key: row.key,
       kind: row.kind,
       status: executionStatus(row),
+      durationMs:
+        row.kind === 'request' || row.kind === 'tool'
+          ? row.timing?.durationMs
+          : undefined,
+      ttftMs: row.kind === 'request' ? row.timing.ttftMs : undefined,
       fields,
     };
   });
@@ -259,6 +267,13 @@ export function filterTrajectory(
       (row) =>
         (filter.type === 'all' || row.kind === filter.type) &&
         (filter.status === 'all' || row.status === filter.status) &&
+        (filter.slow === undefined ||
+          (filter.slow === 'ttft'
+            ? row.ttftMs !== undefined &&
+              row.ttftMs > 2000 &&
+              row.ttftMs <= (row.durationMs ?? 0)
+            : row.durationMs !== undefined &&
+              row.durationMs >= filter.slow * 1000)) &&
         (!query || row.fields.some((field) => field.includes(query))),
     )
     .map((row) => row.key);
