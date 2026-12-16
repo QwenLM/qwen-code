@@ -26,6 +26,7 @@ import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
@@ -2645,10 +2646,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.detailedRows': '詳細（雙行）',
   'sidebar.sortBy': '排序方式',
   'sidebar.sortActivity': '最近活動',
+  'sidebar.sortArchived': '歸檔時間',
   'sidebar.sortUpdated': '更新時間',
   'sidebar.sortQuestion': '最後提問時間',
   'sidebar.sortCreated': '建立時間',
   'sidebar.sortAlphabetical': '按名稱排序',
+  'sidebar.archivedAtLabel': (v) => `歸檔於 ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.updatedAtLabel': (v) => `更新於 ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.createdAtLabel': (v) => `建立於 ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.lastQuestionAtLabel': (v) =>
+    `最後提問於 ${v?.['time'] ?? ''}`.trim(),
   'sidebar.workspaceFilter': '工作區',
   'sidebar.allWorkspaces': '全部工作區',
   'sidebar.filterAll': '全部',
@@ -7408,6 +7415,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...OAUTH_SESSION_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
