@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DaemonHttpError,
   type DaemonDiskSpaceSnapshot,
+  type DaemonHostMemorySnapshot,
   type DaemonStatusHealthReport,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
@@ -41,6 +42,8 @@ export interface DaemonHealthSummary {
   loadAdmission:
     | NonNullable<DaemonStatusReport['runtime']['loadAdmission']>
     | undefined;
+  /** Latest fresh enabled `runtime.hostMemory` reading, or `undefined` when unavailable/errored. */
+  hostMemory: DaemonHostMemorySnapshot | undefined;
   /** Latest fresh enabled `runtime.diskSpace` reading, or `undefined` when unavailable/errored. */
   diskSpace: DaemonDiskSpaceSnapshot | undefined;
   /** True iff the latest fresh summary reports `loadAdmission.overloaded === true`. */
@@ -187,7 +190,11 @@ export function useDaemonHealthSummary(options: {
   // A daemon (or a test fixture) may answer with an envelope carrying no
   // `runtime` block at all; guard the nested read so a partial payload degrades
   // to "no reading" instead of throwing the App into its root ErrorBoundary.
-  const loadAdmission = report?.runtime?.loadAdmission;
+  const rawLoadAdmission = report?.runtime?.loadAdmission;
+  const loadAdmission = fresh ? rawLoadAdmission : undefined;
+  const rawHostMemory = report?.runtime?.hostMemory;
+  const hostMemory =
+    fresh && rawHostMemory?.enabled === true ? rawHostMemory : undefined;
   const rawDiskSpace = report?.runtime?.diskSpace;
   const diskSpace =
     fresh && rawDiskSpace?.enabled === true ? rawDiskSpace : undefined;
@@ -197,6 +204,7 @@ export function useDaemonHealthSummary(options: {
     issueCount:
       fresh && Array.isArray(report.issues) ? report.issues.length : 0,
     loadAdmission,
+    hostMemory,
     diskSpace,
     pollOverloaded: fresh && loadAdmission?.overloaded === true,
     syncSummary,

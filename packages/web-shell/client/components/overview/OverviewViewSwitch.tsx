@@ -38,7 +38,6 @@ export function OverviewViewSwitch({
       size="sm"
       spacing={0}
       aria-label={t('sessionsOverview.viewMode')}
-      className="ms-auto"
       data-testid="overview-view-switch"
     >
       <ToggleGroupItem
