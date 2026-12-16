@@ -417,6 +417,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_last_user_prompt_sort',
       'session_recency_sort',
       'session_created_at_sort',
+      'session_archived_at_sort',
       'session_catalog_batch',
       'session_info',
       'session_source_metadata',
