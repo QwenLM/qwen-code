@@ -119,7 +119,11 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { useModelShortcuts, type ModelShortcutItem } from './model-shortcuts';
-import { ModelShortcutRow, ModelShortcuts } from './ModelShortcuts';
+import {
+  ModelShortcutRow,
+  ModelShortcutRows,
+  ModelShortcuts,
+} from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -1131,108 +1135,83 @@ function ToolbarPopover({
       className={styles.modelPickerContent}
     />
   );
-  const dropdownItems = (() => {
-    const favorites = visibleItems.filter(
-      (item) => item.section === 'model.favorites',
-    );
-    const recents = visibleItems.filter(
-      (item) => item.section === 'model.recent',
-    );
-    const rest = visibleItems.filter(
-      (item) =>
-        item.section !== 'model.favorites' && item.section !== 'model.recent',
-    );
-    const showRecentChoices = !searchQuery && recentChoices;
-    const hasRecentSection = Boolean(showRecentChoices) || recents.length > 0;
-    const renderItem = (
-      item: DropdownItem & ModelShortcutItem,
-      previous?: DropdownItem & ModelShortcutItem,
-    ) => (
-      <ModelShortcutRow
-        key={JSON.stringify([scopeKey, item.id])}
+  const renderDropdownItem = (item: DropdownItem, previous?: DropdownItem) => (
+    <ModelShortcutRow
+      key={JSON.stringify([scopeKey, item.id])}
+      item={item}
+      previous={previous}
+      mobile={mobileSheet}
+    >
+      <ToolbarDropdownRow
         item={item}
-        previous={previous}
-        mobile={mobileSheet}
-      >
-        <ToolbarDropdownRow
-          item={item}
-          activeId={activeId}
-          hasRichItems={hasRichItems}
-          hasCheckItems={hasCheckItems}
-          onSelect={(id) => {
-            selectionRef.current = true;
-            if (mobileSheet && !modePopover) {
-              setSearchQuery('');
-              sheetFooterRef.current?.focus();
-              onSelect(id, 'sheet');
-              return;
-            }
-            onSelect(id);
-          }}
-          itemTooltipMount={itemTooltipMount}
-          itemTooltipSide={mobileSheet ? 'top' : undefined}
-          modelPicker={modelPicker}
-          pickerContext={pickerContext}
-          overlayRoot={overlayRoot}
-        />
-      </ModelShortcutRow>
-    );
-    return (
-      <div
-        className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
-      >
-        {modelRefresh?.refresh && modelRefresh.error && (
-          <div className="flex shrink-0 items-center gap-2 px-2 [overflow-wrap:anywhere]">
-            <ModelRefreshError state={modelRefresh} />
-            <Button
-              size="sm"
-              variant="outline"
-              data-web-shell-model-sheet-retry={mobileSheet ? '' : undefined}
-              onClick={() => void modelRefresh.refresh?.()}
-            >
-              {t('common.retry')}
-            </Button>
+        activeId={activeId}
+        hasRichItems={hasRichItems}
+        hasCheckItems={hasCheckItems}
+        onSelect={(id) => {
+          selectionRef.current = true;
+          if (mobileSheet && !modePopover) {
+            setSearchQuery('');
+            sheetFooterRef.current?.focus();
+            onSelect(id, 'sheet');
+            return;
+          }
+          onSelect(id);
+        }}
+        itemTooltipMount={itemTooltipMount}
+        itemTooltipSide={mobileSheet ? 'top' : undefined}
+        modelPicker={modelPicker}
+        pickerContext={pickerContext}
+        overlayRoot={overlayRoot}
+      />
+    </ModelShortcutRow>
+  );
+  const dropdownItems = (
+    <div
+      className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
+    >
+      {modelRefresh?.refresh && modelRefresh.error && (
+        <div className="flex shrink-0 items-center gap-2 px-2 [overflow-wrap:anywhere]">
+          <ModelRefreshError state={modelRefresh} />
+          <Button
+            size="sm"
+            variant="outline"
+            data-web-shell-model-sheet-retry={mobileSheet ? '' : undefined}
+            onClick={() => void modelRefresh.refresh?.()}
+          >
+            {t('common.retry')}
+          </Button>
+        </div>
+      )}
+      {pickerHeader}
+      <ModelShortcutRows
+        items={visibleItems}
+        recentChoices={searchQuery ? undefined : recentChoices}
+        pickerContext={Boolean(pickerContext)}
+        renderItem={renderDropdownItem}
+      />
+      {visibleItems.length === 0 &&
+        pickerContext &&
+        (onConnectModel && !searchQuery ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            onClick={() => {
+              onOpenChange(false);
+              onConnectModel();
+            }}
+          >
+            {t('auth.connectModel')}
+          </Button>
+        ) : (
+          <div className={styles.dropdownEmpty} role="status">
+            {searchQuery
+              ? t('model.noMatch', { query: searchQuery })
+              : t('model.none')}
           </div>
-        )}
-        {pickerHeader}
-        {favorites.map((item, index) => renderItem(item, favorites[index - 1]))}
-        {hasRecentSection && (
-          <>
-            <div className={styles.modelSectionTitle}>{t('model.recent')}</div>
-            {showRecentChoices}
-            {recents.map((item, index) =>
-              renderItem(item, recents[index - 1] ?? item),
-            )}
-          </>
-        )}
-        {pickerContext && !rest[0]?.section && rest.length > 0 && (
-          <div className={styles.modelSectionTitle}>{t('model.section')}</div>
-        )}
-        {rest.map((item, index) => renderItem(item, rest[index - 1]))}
-        {visibleItems.length === 0 &&
-          pickerContext &&
-          (onConnectModel && !searchQuery ? (
-            <Button
-              type="button"
-              variant="ghost"
-              className="w-full"
-              onClick={() => {
-                onOpenChange(false);
-                onConnectModel();
-              }}
-            >
-              {t('auth.connectModel')}
-            </Button>
-          ) : (
-            <div className={styles.dropdownEmpty} role="status">
-              {searchQuery
-                ? t('model.noMatch', { query: searchQuery })
-                : t('model.none')}
-            </div>
-          ))}
-      </div>
-    );
-  })();
+        ))}
+    </div>
+  );
   // iOS zooms the page when a focused field is under 16px. The sheet also
   // opens on landscape tablets, which still match the Input's md: shrink to
   // text-sm, so the touch field holds text-base at every breakpoint. The

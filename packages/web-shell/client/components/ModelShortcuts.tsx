@@ -1,5 +1,5 @@
 import { Clock3, Star } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { Button } from './ui/button';
@@ -45,6 +45,60 @@ export function ModelShortcutRow({
       </div>
     </>
   );
+}
+
+export function ModelShortcutRows<T extends ModelShortcutItem>({
+  items,
+  recentChoices,
+  pickerContext,
+  renderItem,
+}: {
+  items: readonly T[];
+  recentChoices?: ReactNode;
+  pickerContext?: boolean;
+  renderItem: (item: T, previous?: T) => ReactNode;
+}) {
+  const { t } = useI18n();
+  const rows: ReactNode[] = [];
+  let presetsRendered = false;
+  let modelTitleShown = false;
+  items.forEach((item, index) => {
+    if (
+      recentChoices &&
+      !presetsRendered &&
+      item.section !== 'model.favorites'
+    ) {
+      rows.push(
+        <Fragment key="recent-presets">
+          <div className={styles.modelSectionTitle}>{t('model.recent')}</div>
+          {recentChoices}
+        </Fragment>,
+      );
+      presetsRendered = true;
+    }
+    if (pickerContext && !item.section && !modelTitleShown) {
+      rows.push(
+        <div key="model-section-title" className={styles.modelSectionTitle}>
+          {t('model.section')}
+        </div>,
+      );
+      modelTitleShown = true;
+    }
+    const previous =
+      recentChoices && item.section === 'model.recent'
+        ? item
+        : items[index - 1];
+    rows.push(renderItem(item, previous));
+  });
+  if (recentChoices && !presetsRendered) {
+    rows.push(
+      <Fragment key="recent-presets">
+        <div className={styles.modelSectionTitle}>{t('model.recent')}</div>
+        {recentChoices}
+      </Fragment>,
+    );
+  }
+  return <>{rows}</>;
 }
 
 export function ModelShortcuts({

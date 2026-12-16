@@ -4514,21 +4514,24 @@ describe('ChatPane', () => {
     localStorage.removeItem(key);
     render({ workspaceCwd: '/pane-workspace' });
     expect(latestChatEditorProps.modelShortcutsKey).toBe(key);
-    const pick = async () => {
-      await act(async () => {
-        testid('pane-pick-model')!.dispatchEvent(
-          new MouseEvent('click', { bubbles: true }),
-        );
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-    };
     setModel.mockResolvedValueOnce({} as never);
-    await pick();
+    await act(async () => {
+      expect(await latestChatEditorProps.onSelectModel('model-b')).toBe(true);
+    });
     expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
     localStorage.removeItem(key);
     setModel.mockRejectedValueOnce(new Error('switch failed'));
-    await pick();
+    await act(async () => {
+      expect(await latestChatEditorProps.onSelectModel('model-b')).toBe(false);
+    });
+    const pending = deferred<void>();
+    setModel.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      const receipt = latestChatEditorProps.onSelectModel('model-b');
+      ownerVersion += 1;
+      pending.resolve();
+      expect(await receipt).toBe(false);
+    });
     expect(localStorage.getItem(key)).toBeNull();
   });
 

@@ -59,6 +59,7 @@ test('pins favorite models and switches from desktop shortcuts without losing th
   await starFor(second).focus();
   await page.keyboard.press('Space');
   await expect(starFor(second)).toHaveAttribute('aria-pressed', 'true');
+  await expect(starFor(second)).toBeFocused();
   expect(scenario.currentModel).toBe(current);
   await expect(picker).toBeVisible();
 
@@ -150,6 +151,21 @@ test('pins favorite models and switches from desktop shortcuts without losing th
   await expect(editor).toBeFocused();
   await expect(editor).toHaveText('Keep this desktop draft');
 
+  let shortcutReachedFromEditor = false;
+  for (let index = 0; index < 40; index += 1) {
+    await page.keyboard.press('Tab');
+    if (
+      await shortcuts
+        .nth(0)
+        .evaluate((element) => element === document.activeElement)
+    ) {
+      shortcutReachedFromEditor = true;
+      break;
+    }
+  }
+  expect(shortcutReachedFromEditor).toBe(true);
+  await expect(shortcuts.nth(0)).toBeFocused();
+
   await modelButton.click();
   await expect(rows).toHaveCount(10);
   await search.fill('Other');
@@ -229,4 +245,94 @@ test('keeps pinned available rows ahead of unavailable rows without pin controls
   await page.screenshot({
     path: testInfo.outputPath('desktop-model-shortcuts-unavailable.png'),
   });
+});
+
+test('keeps favorites above recent model and effort presets in one Recently used group @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    currentModel: 'qwen3.8-max',
+    state: {
+      configOptions: [
+        {
+          id: 'reasoning_effort',
+          name: 'Reasoning effort',
+          type: 'select',
+          currentValue: 'xhigh',
+          options: [
+            { value: 'none', name: 'Thinking off' },
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'xhigh', name: 'Extra high' },
+          ],
+          _meta: { 'qwenCode/reasoning': { defaultEffort: 'xhigh' } },
+        },
+      ],
+    },
+  });
+  scenario.state.models = {
+    currentModelId: scenario.currentModel,
+    availableModels: [
+      { modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' },
+      { modelId: 'qwen-test-alt', name: 'Qwen Test Alt' },
+      { modelId: 'qwen-extra', name: 'Qwen Extra' },
+    ],
+  };
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({ sessionId: scenario.sessionId }),
+  );
+  const modelButton = page.locator('[data-web-shell-model-button]');
+  await expect(modelButton).toBeVisible();
+  const picker = page.locator('[data-web-shell-toolbar-popover]').first();
+
+  await modelButton.click();
+  await picker.locator('[data-web-shell-effort="medium"]').click();
+  await expect(picker).toBeHidden();
+  await modelButton.click();
+  await picker.locator('[data-model-id="qwen-test-alt"]').click();
+  await expect.poll(() => scenario.currentModel).toBe('qwen-test-alt');
+  await expect(picker).toBeVisible();
+  await picker.locator('[data-web-shell-effort="low"]').click();
+  await expect(picker).toBeHidden();
+  await expect(modelButton).toHaveAccessibleName(/Low/);
+
+  await modelButton.click();
+  const favoriteRow = picker.locator('[data-model-id="qwen3.8-max"]:visible');
+  await favoriteRow
+    .locator('xpath=..')
+    .locator('[data-model-favorite]')
+    .click();
+  const favoriteTitle = picker.getByText('Favorites', { exact: true });
+  const recentTitle = picker.getByText('Recently used', { exact: true });
+  await expect(favoriteTitle).toBeVisible();
+  await expect(recentTitle).toHaveCount(1);
+  const favoriteTitleBox = await favoriteTitle.boundingBox();
+  const recentTitleBox = await recentTitle.boundingBox();
+  expect(favoriteTitleBox!.y).toBeLessThan(recentTitleBox!.y);
+
+  const pinnedRow = picker.locator('[data-model-id="qwen3.8-max"]:visible');
+  await expect(pinnedRow).toHaveCount(1);
+  expect((await pinnedRow.boundingBox())!.y).toBeLessThan(recentTitleBox!.y);
+
+  const recentPreset = picker.locator(
+    '[data-web-shell-recent-model="qwen-test-alt"]:visible',
+  );
+  await expect(recentPreset).toHaveCount(1);
+  await expect(recentPreset).toContainText('Medium');
+  expect((await recentPreset.boundingBox())!.y).toBeGreaterThan(
+    recentTitleBox!.y,
+  );
+  const recentModelRow = picker.locator(
+    '[data-model-id="qwen-test-alt"]:visible',
+  );
+  await expect(recentModelRow).toHaveCount(1);
+  await expect(
+    recentModelRow.locator('xpath=..').locator('[data-model-favorite]'),
+  ).toHaveAttribute('aria-pressed', 'false');
+  await expect(picker.getByText('Model', { exact: true })).toBeVisible();
 });

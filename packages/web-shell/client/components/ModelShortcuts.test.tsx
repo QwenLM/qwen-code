@@ -147,6 +147,7 @@ describe('model shortcuts', () => {
       'offline',
     ]);
     expect(shortcuts()).toHaveLength(4);
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(4);
     expect(shortcuts()[1].getAttribute('aria-pressed')).toBe('true');
     act(() => recordModelSwitch(key, 'offline'));
     expect(ids().at(-1)).toBe('offline');

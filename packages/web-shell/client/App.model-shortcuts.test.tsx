@@ -38,11 +38,15 @@ describe('App model shortcut recording', () => {
     mockSessionActions.setModel.mockRejectedValueOnce(new Error('Denied'));
     renderApp();
     await flush();
-    act(() => testState.latestChatEditorProps?.onSelectModel?.('failed'));
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectModel?.('failed');
+    });
     await flush();
     expect(mockSessionActions.setModel).toHaveBeenCalledWith('failed');
     expect(localStorage.getItem(key)).toBeNull();
-    act(() => testState.latestChatEditorProps?.onSelectModel?.('accepted'));
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectModel?.('accepted');
+    });
     await flush();
     expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
   });
@@ -111,7 +115,9 @@ describe('App model shortcut recording', () => {
     expect(testState.latestChatEditorProps?.modelRoutes?.get('route-two')).toBe(
       routes.get('route-two'),
     );
-    act(() => testState.latestChatEditorProps?.onSelectModel?.('route-two'));
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectModel?.('route-two');
+    });
     await flush();
     expect(JSON.parse(localStorage.getItem(key)!).recent).toEqual([
       routes.get('route-two'),
