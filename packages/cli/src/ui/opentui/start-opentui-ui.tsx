@@ -49,15 +49,15 @@ import {
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 import { modBandInput } from '../utils/mod-band-tree.js';
 import type { PartListUnion } from '@google/genai';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { registerSession } from '@qwen-code/qwen-code-core/services/session-registry.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   createDebugLogger,
-  initShellAstParser,
   isDebugLogFileEnabled,
-  registerSession,
-  SessionEndReason,
-  ToolConfirmationOutcome,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { initParser as initShellAstParser } from '@qwen-code/qwen-code-core/utils/shellAstParser.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   VimModeProvider,

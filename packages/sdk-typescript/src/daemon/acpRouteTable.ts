@@ -489,6 +489,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       method: '_qwen/session/tasks',
       extractParams: (segs, _body, _method, query) => ({
         sessionId: segs[0],
+        ...boolParam(query, 'includeMonitorEvents'),
         ...boolParam(query, 'includeWorkflows'),
       }),
     },

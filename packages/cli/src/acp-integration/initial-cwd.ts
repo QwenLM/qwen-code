@@ -12,6 +12,10 @@ import type {
   ConfigInitializeOptions,
 } from '@qwen-code/qwen-code-core';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import {
+  SESSION_AUTOMATIC_MEMORY_META_KEY,
+  SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import {
   SESSION_INITIAL_CWD_META_KEY,
@@ -225,12 +229,25 @@ export function responseMeta(
   initialWorkingDir: string | undefined,
 ): { _meta?: Record<string, unknown> } {
   const generatedUi = config.getBundledGeneratedUiStatus?.();
-  if (!generatedUi && initialWorkingDir === undefined) {
+  const automaticMemory = config.getEffectiveAutomaticMemory?.();
+  const automaticMemoryOptOut = config.getAutomaticMemoryPolicy?.() === 'off';
+  if (
+    !generatedUi &&
+    automaticMemory === undefined &&
+    !automaticMemoryOptOut &&
+    initialWorkingDir === undefined
+  ) {
     return {};
   }
   return {
     _meta: {
       ...(generatedUi ? { generatedUi } : {}),
+      ...(automaticMemory !== undefined
+        ? { [SESSION_AUTOMATIC_MEMORY_META_KEY]: automaticMemory }
+        : {}),
+      ...(automaticMemoryOptOut
+        ? { [SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY]: true }
+        : {}),
       ...(initialWorkingDir !== undefined
         ? { [SESSION_INITIAL_CWD_META_KEY]: initialWorkingDir }
         : {}),

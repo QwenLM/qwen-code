@@ -303,14 +303,15 @@ function appendManagedEvents(
       const result = readResult(data['result'], event);
       if (!tool) {
         if (event.turnId === currentTurnId) settle();
+        const toolName =
+          typeof data['toolName'] === 'string'
+            ? data['toolName']
+            : typeof data['title'] === 'string'
+              ? data['title']
+              : undefined;
         tool = {
           callId: key,
-          toolName:
-            typeof data['toolName'] === 'string'
-              ? data['toolName']
-              : result
-                ? 'run_shell_command'
-                : itemId,
+          toolName: toolName ?? (result ? 'run_shell_command' : itemId),
           status: 'pending',
         };
         const message: Message = {
@@ -480,11 +481,19 @@ function appendManagedEvents(
         }
       }
       if (event.type === 'failed' && typeof data['message'] === 'string') {
+        const errorKind =
+          typeof data['errorKind'] === 'string'
+            ? data['errorKind']
+            : typeof data['code'] === 'string'
+              ? data['code']
+              : undefined;
         messages.push({
           id,
           role: 'system',
           variant: 'error',
+          source: 'turn_error',
           content: data['message'],
+          ...(errorKind ? { data: { errorKind } } : {}),
           timestamp: event.at,
         });
       }

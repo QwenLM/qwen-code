@@ -23,7 +23,7 @@ import {
 import {
   resetTrustedFoldersForTesting,
   TrustLevel,
-} from '../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 
 let tempQwenHome: string | undefined;
 let tempWorkspace: string | undefined;

@@ -299,14 +299,31 @@ test('ci.yml pins base tip once in classify_pr and wires trial merge into all 5 
       mergeAt,
       job.indexOf('\n      - name:', mergeAt + 1),
     );
-    assert.match(mergeBlock, /uses: '\.\/\.github\/actions\/merge-base-tip'/);
+    assert.doesNotMatch(
+      mergeBlock,
+      /uses:\s*'\.\/\.github\/actions\/merge-base-tip'/,
+      `${jobName}: must not depend on a local action absent from pre-#20540 PR checkouts`,
+    );
+    assert.match(mergeBlock, /shell: 'bash'/);
     assert.match(
       mergeBlock,
-      /base_tip_sha: '\$\{\{ needs\.classify_pr\.outputs\.merge_base_tip_sha \}\}'/,
+      /HEAD_SHA: '\$\{\{ github\.event\.pull_request\.head\.sha \}\}'/,
     );
     assert.match(
       mergeBlock,
-      /merge_base_sha: '\$\{\{ needs\.classify_pr\.outputs\.merge_base_sha \}\}'/,
+      /BASE_TIP_SHA: '\$\{\{ needs\.classify_pr\.outputs\.merge_base_tip_sha \}\}'/,
+    );
+    assert.match(
+      mergeBlock,
+      /MERGE_BASE_SHA: '\$\{\{ needs\.classify_pr\.outputs\.merge_base_sha \}\}'/,
+    );
+    assert.match(
+      mergeBlock,
+      /BASE_REF: '\$\{\{ github\.event\.pull_request\.base\.ref \}\}'/,
+    );
+    assert.match(
+      mergeBlock,
+      /git show "\$\{BASE_TIP_SHA\}:\.github\/scripts\/ci\/merge-base-tip\.sh" \| bash/,
     );
   }
 
@@ -329,4 +346,100 @@ test('ci.yml pins base tip once in classify_pr and wires trial merge into all 5 
       `${list} must run merge-base-tip.test.mjs`,
     );
   }
+});
+
+test('ci.yml inline merge step bootstraps merge-base-tip.sh from BASE_TIP_SHA for older PR branches', (t) => {
+  const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  const stepMatch = ci.match(
+    /- name: 'Merge latest base branch into checkout'[\s\S]*?run: \|-\n((?: {10}.*\n)+)/,
+  );
+  assert.ok(stepMatch, 'could not extract inline run block from ci.yml');
+  const inlineRun = stepMatch[1].replace(/^ {10}/gm, '');
+
+  const dir = mkdtempSync(join(tmpdir(), 'merge-base-tip-bootstrap-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const remote = join(dir, 'remote.git');
+  const work = join(dir, 'work');
+  mkdirSync(remote);
+  mkdirSync(work);
+
+  git(remote, 'init', '--bare', '--initial-branch=main');
+  git(remote, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+
+  git(work, 'init', '--initial-branch=main');
+  writeFileSync(join(work, 'shared.txt'), 'base\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'pre-20540 base');
+  const mergeBaseSha = git(work, 'rev-parse', 'HEAD');
+
+  // Older PR branch does NOT have .github/scripts/ci/merge-base-tip.sh.
+  git(work, 'checkout', '-b', 'older-pr');
+  writeFileSync(join(work, 'pr-only.txt'), 'from-older-pr\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'older pr commit');
+  const headSha = git(work, 'rev-parse', 'HEAD');
+
+  // Main later lands merge-base-tip.sh (as in #20540).
+  git(work, 'checkout', 'main');
+  mkdirSync(join(work, '.github/scripts/ci'), { recursive: true });
+  writeFileSync(
+    join(work, '.github/scripts/ci/merge-base-tip.sh'),
+    readFileSync(mergeScript, 'utf8'),
+  );
+  writeFileSync(join(work, 'main-only.txt'), 'from-main\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'add merge-base-tip on main');
+  const baseTipSha = git(work, 'rev-parse', 'HEAD');
+
+  git(work, 'remote', 'add', 'origin', remote);
+  git(work, 'push', 'origin', 'main', 'older-pr');
+
+  const checkout = join(dir, 'checkout');
+  git(
+    dir,
+    'clone',
+    '--no-tags',
+    '--depth=1',
+    '-b',
+    'older-pr',
+    pathToFileURL(remote).href,
+    checkout,
+  );
+  const githubEnv = join(dir, 'github.env');
+  writeFileSync(githubEnv, '');
+
+  const res = spawnSync('bash', ['-euo', 'pipefail', '-c', inlineRun], {
+    cwd: checkout,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HEAD_SHA: headSha,
+      BASE_TIP_SHA: baseTipSha,
+      MERGE_BASE_SHA: mergeBaseSha,
+      BASE_REF: 'main',
+      GITHUB_ENV: githubEnv,
+      MERGE_BASE_TIP_RETRY_DELAY_SECONDS: '0',
+    },
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(
+    readFileSync(join(checkout, 'pr-only.txt'), 'utf8'),
+    'from-older-pr\n',
+  );
+  assert.equal(
+    readFileSync(join(checkout, 'main-only.txt'), 'utf8'),
+    'from-main\n',
+  );
+  assert.equal(
+    readFileSync(
+      join(checkout, '.github/scripts/ci/merge-base-tip.sh'),
+      'utf8',
+    ),
+    readFileSync(mergeScript, 'utf8'),
+  );
+  assert.equal(
+    readFileSync(githubEnv, 'utf8').trim(),
+    `WORKFLOW_SIZE_BASE_SHA=${baseTipSha}`,
+  );
 });

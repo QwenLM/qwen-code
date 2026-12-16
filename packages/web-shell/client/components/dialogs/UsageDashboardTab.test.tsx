@@ -286,7 +286,8 @@ describe('UsageDashboardTab', () => {
     expect(segments()).toHaveLength(3);
   });
 
-  it('surfaces an error when the load fails', () => {
+  it('surfaces an error with a working retry button when the load fails', () => {
+    reload.mockClear();
     mockState = {
       dashboard: undefined,
       loading: false,
@@ -297,6 +298,29 @@ describe('UsageDashboardTab', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('Failed to load usage');
     expect(text).toContain('daemon offline');
+    const retryBtn = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent === 'Try again');
+    expect(retryBtn).toBeDefined();
+    act(() => {
+      retryBtn!.click();
+    });
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith({ refresh: false });
+  });
+
+  it('renders localized retry label in zh-CN when the load fails', () => {
+    mockState = {
+      dashboard: undefined,
+      loading: false,
+      error: new Error('timeout'),
+      reload,
+    };
+    renderTab('zh-CN');
+    const retryBtn = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent === '重试');
+    expect(retryBtn).toBeDefined();
   });
 
   it('renders localized labels in zh-CN', () => {

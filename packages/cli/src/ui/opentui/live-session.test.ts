@@ -3691,6 +3691,7 @@ describe('livePromptEvents', () => {
         id: 'b2',
         tool: 'run_shell_command',
         title: 'original',
+        confirmType: 'ask_user_question',
       },
       { type: 'confirm-resolved', id: 'b2', outcome: 'approved' },
       {
@@ -3698,6 +3699,7 @@ describe('livePromptEvents', () => {
         id: 'b2',
         tool: 'run_shell_command',
         title: 'Hook requested confirmation to run',
+        confirmType: 'ask_user_question',
       },
     ]);
   });
@@ -4512,7 +4514,13 @@ describe.each([false, true])(
       expect(entrySpy).toHaveBeenCalledWith(expect.anything(), 'opentui');
       expect(events).toEqual([
         { type: 'tool-start', id: 't1', tool: 'test_tool', title: 'test_tool' },
-        { type: 'confirm', id: 't1', tool: 'test_tool', title: '' },
+        {
+          type: 'confirm',
+          id: 't1',
+          tool: 'test_tool',
+          title: '',
+          confirmType: 'ask_user_question',
+        },
         { type: 'tool-output', id: 't1', output: 'live output\n' },
         { type: 'tool-result', id: 't1', display: 'done' },
         { type: 'tool-end', id: 't1', success: true, summary: 'ok' },

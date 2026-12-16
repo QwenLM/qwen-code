@@ -42,6 +42,11 @@ import {
   resolveTrustedMemoryFile,
 } from './trusted-memory-filesystem.js';
 import {
+  getCachedStructuredMemoryFile,
+  setCachedStructuredMemoryFile,
+  statPathFingerprint,
+} from './memory-bootstrap-cache.js';
+import {
   parseAutoMemoryTopicDocument,
   scanAutoMemorySnapshot,
   validateStructuredAutoMemoryDocument,
@@ -262,38 +267,80 @@ export async function scanMemoryMetadataCorpusStatus(params: {
   // (which would trigger the one-way legacy -> structured switch) while
   // part of it could not be scanned.
   let unreadableDirs = 0;
+  const CORPUS_SCAN_CONCURRENCY = 32;
   const scannedRoots = await Promise.all(
     roots.map(async ({ root, scope }) => {
-      const files = [];
-      for (const { relativePath, resolvedPath } of await listMemoryFiles(
+      const entries = await listMemoryFiles(
         root,
         () => {
           unreadableDirs += 1;
         },
         params.projectMemoryOwner,
-      )) {
-        let content: string;
-        try {
-          content = await fs.readFile(resolvedPath, 'utf-8');
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          throw error;
-        }
-        const validation = validateStructuredAutoMemoryDocument(content);
-        files.push({
-          scope,
-          root,
-          sourceHash: hash(`${relativePath}\0${content}`),
+      );
+      const files: Array<{
+        scope: AutoMemoryScope;
+        root: string;
+        sourceHash: string;
+        legacy: boolean;
+      }> = [];
+      let nextIndex = 0;
+      const workerCount = Math.min(CORPUS_SCAN_CONCURRENCY, entries.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (nextIndex < entries.length) {
+          const entry = entries[nextIndex++]!;
+          const { relativePath, resolvedPath } = entry;
+          let statFp;
+          try {
+            statFp = await statPathFingerprint(resolvedPath);
+          } catch {
+            statFp = undefined;
+          }
+          if (statFp && !statFp.exists) {
+            continue;
+          }
+          if (statFp && statFp.exists && !statFp.isDirectory) {
+            const cached = getCachedStructuredMemoryFile(
+              resolvedPath,
+              relativePath,
+              statFp,
+            );
+            if (cached) {
+              files.push({
+                scope,
+                root,
+                sourceHash: cached.sourceHash,
+                legacy: cached.legacy,
+              });
+              continue;
+            }
+          }
+          let content: string;
+          try {
+            content = await fs.readFile(resolvedPath, 'utf-8');
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            throw error;
+          }
+          const validation = validateStructuredAutoMemoryDocument(content);
+          const sourceHash = hash(`${relativePath}\0${content}`);
           // A frontmatter-malformed file is unmigratable (the candidate scan
           // excludes it) and invisible to recall either way; counting it as
           // legacy would pin the corpus to legacy mode forever.
-          legacy:
+          const legacy =
             !validation.valid &&
             !validation.missingOrInvalidFields.includes(
               'frontmatter-malformed',
-            ),
-        });
-      }
+            );
+          if (statFp && statFp.exists && !statFp.isDirectory) {
+            setCachedStructuredMemoryFile(resolvedPath, relativePath, statFp, {
+              sourceHash,
+              legacy,
+            });
+          }
+          files.push({ scope, root, sourceHash, legacy });
+        }
+      });
+      await Promise.all(workers);
       return files;
     }),
   );

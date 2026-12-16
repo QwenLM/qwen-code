@@ -23,6 +23,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { isFocusUnclaimed } from '../../utils/dom';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import { formatDuration } from '../messages/StatsMessage';
 import {
   useTrajectoryWindow,
@@ -44,7 +45,11 @@ import {
   rowKeysInRange,
   type TimelineRange,
 } from '../../trajectory/timelineRange';
-import { summarizeTrajectory } from '../../trajectory/summarizeTrajectory';
+import {
+  applyTrajectorySummarySupplement,
+  summarizeTrajectory,
+  type TrajectorySummarySupplement,
+} from '../../trajectory/summarizeTrajectory';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
 import { TrajectoryTrends } from './TrajectoryTrends';
@@ -123,6 +128,8 @@ const SIDE_DETAIL_MIN_WIDTH = 960;
 /** Matches the `@container trajectory (max-width: 479px)` compact header tier. */
 const NARROW_PANEL_MAX_WIDTH = 479;
 
+export type { TrajectorySummarySupplement };
+
 export interface TrajectoryPanelProps {
   /**
    * Fetches transcript pages for this tab's session. Absent while a restored
@@ -134,13 +141,19 @@ export interface TrajectoryPanelProps {
   /**
    * Increment to re-read the latest window once the current read settles.
    * The Managed view bumps it when a turn settles so measured tool overlays
-   * land without a manual refresh; a reader paged into an older window is
-   * returned to latest, as the panel's own refresh action does. The daemon
-   * entry passes nothing and keeps its existing behavior.
+   * land without a manual refresh; readers paged into an older window stay on
+   * that page until they explicitly return to latest. The daemon entry passes
+   * nothing and keeps its existing behavior.
    */
   refreshRevision?: number;
-  /** False when the backend never records per-request rows (Managed). */
+  /** False when the backend never records per-request rows or model stats. */
   requestRecordsAvailable?: boolean;
+  /**
+   * Verified session-level model metrics used when the loaded window covers
+   * the whole session (e.g., Managed `session-stats/query` totals when
+   * per-request samples omit input tokens or were truncated to the recent 20).
+   */
+  summarySupplement?: TrajectorySummarySupplement;
 }
 
 /**
@@ -329,7 +342,7 @@ function otherLabel(
       return {
         badge: t('trajectory.badge.cancelled'),
         badgeTone: styles.toneMuted,
-        text: block.reason ?? t('trajectory.cancelled'),
+        text: formatPromptCancelledText(block.reason, block.elapsedMs, t),
         faint: true,
       };
     default:
@@ -358,6 +371,7 @@ export function TrajectoryPanel({
   navigation: chat,
   refreshRevision,
   requestRecordsAvailable,
+  summarySupplement,
 }: TrajectoryPanelProps) {
   const navigation = chat?.loader === loadPage ? chat : undefined;
   const { t, language, isRtl } = useI18n();
@@ -481,8 +495,10 @@ export function TrajectoryPanel({
       loader: loadPage,
       revision: refreshRevision,
     };
-    if (refreshRevision !== previous) refreshWindow();
-  }, [loadPage, refreshRevision, status, refreshWindow]);
+    if (refreshRevision !== previous && windowMode === 'latest') {
+      refreshWindow();
+    }
+  }, [loadPage, refreshRevision, status, windowMode, refreshWindow]);
   const returnToLatest = useCallback(() => {
     if (!canRefresh) return;
     setFollowState({
@@ -1127,8 +1143,15 @@ export function TrajectoryPanel({
   );
 
   const summary = useMemo(
-    () => (trajectory ? summarizeTrajectory(trajectory) : undefined),
-    [trajectory],
+    () =>
+      trajectory
+        ? applyTrajectorySummarySupplement(
+            summarizeTrajectory(trajectory),
+            summarySupplement,
+            windowMode === 'latest' && !truncated,
+          )
+        : undefined,
+    [trajectory, windowMode, truncated, summarySupplement],
   );
   const inspectorCurrent =
     inspectorSelection !== undefined &&
