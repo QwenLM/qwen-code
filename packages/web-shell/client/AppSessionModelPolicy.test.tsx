@@ -139,7 +139,7 @@ it('keeps an explicit welcome pick matching the default after refreshing the wor
   await flush();
   act(() => testState.latestChatEditorProps?.onSelectModel?.('alpha(openai)'));
   await act(async () => {
-    testState.latestChatEditorProps?.onSelectWorkspace?.('/tmp/project');
+    testState.latestChatEditorProps?.onSelectWorkspace?.(undefined);
     await Promise.resolve();
   });
   await flush();
@@ -151,5 +151,64 @@ it('keeps an explicit welcome pick matching the default after refreshing the wor
   });
   const options = mockSessionActions.createSession.mock.calls[0][0];
   expect(options.startupConfig).toEqual({ modelServiceId: 'alpha(openai)' });
+  expect(options).not.toHaveProperty('modelServiceId');
+});
+
+it('drops an explicit welcome pick when the draft switches to another workspace', async () => {
+  mockSessionActions.createSession.mockReset();
+  mockSessionActions.createSession.mockImplementation(async () => {
+    mockConnection.sessionId = 'session-created';
+    return { sessionId: 'session-created', startupConfigApplied: true };
+  });
+  mockSessionActions.sendPrompt.mockClear();
+  mockConnection.sessionId = undefined;
+  mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+  mockConnection.capabilities = {
+    qwenCodeVersion: 'test',
+    features: ['session_startup_config'],
+  };
+  mockConnection.currentModel = 'alpha(openai)';
+  mockConnection.models = [{ id: 'alpha(openai)', label: 'Alpha' }];
+  mockConnection.providers = {
+    v: 1,
+    workspaceCwd: '/tmp/project',
+    initialized: true,
+    current: { modelId: 'alpha(openai)' },
+    providers: [],
+  };
+  mockWorkspace.capabilities = {
+    features: [],
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      {
+        id: 'secondary',
+        cwd: '/work/secondary',
+        primary: false,
+        trusted: true,
+      },
+    ],
+  } as typeof mockWorkspace.capabilities;
+  renderApp();
+  await flush();
+  act(() => testState.latestChatEditorProps?.onSelectModel?.('alpha(openai)'));
+  act(() => {
+    mockConnection.providers = {
+      ...mockConnection.providers,
+      workspaceCwd: '/work/secondary',
+    };
+  });
+  await act(async () => {
+    testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+    await Promise.resolve();
+  });
+  await flush();
+  await act(async () => {
+    testState.latestChatEditorProps?.onSubmit('first prompt');
+    await vi.waitFor(() =>
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce(),
+    );
+  });
+  const options = mockSessionActions.createSession.mock.calls[0][0];
+  expect(options.startupConfig).toBeUndefined();
   expect(options).not.toHaveProperty('modelServiceId');
 });
