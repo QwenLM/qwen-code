@@ -262,7 +262,7 @@ function captureResizeObservers() {
 }
 
 describe('ChatEditor mobile Live inline trigger (S2)', () => {
-  function setupHarness(initialToolbarWidth = 309) {
+  function setupHarness(initialToolbarWidth = 309, modelExpandedWidth = 104) {
     const resize = captureResizeObservers();
     let toolbarWidthPx = initialToolbarWidth;
     const scrollWidthSpy = vi
@@ -271,7 +271,9 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
         const cls = String(this.className ?? '');
         if (cls.includes('toolbarLeading')) {
           const modelBtn = this.querySelector('[data-web-shell-model-button]');
-          return modelBtn?.textContent?.includes('qwen-test') ? 192 : 132;
+          return modelBtn?.textContent?.includes('qwen-test')
+            ? 132 + (modelExpandedWidth - 44)
+            : 132;
         }
         return 0;
       });
@@ -282,7 +284,7 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
           return { width: 44, height: 44 } as DOMRect;
         }
         if (this.matches('[data-toolbar-measure="model:expanded"]')) {
-          return { width: 104, height: 44 } as DOMRect;
+          return { width: modelExpandedWidth, height: 44 } as DOMRect;
         }
         if (this.matches('[data-web-shell-composer-surface]')) {
           return { width: 350, height: 120 } as DOMRect;
@@ -290,7 +292,7 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
         const cls = String(this.className ?? '');
         if (cls.includes('toolbarRight')) {
           const liveInline = this.querySelector(
-            '[data-web-shell-live-inline-trigger][data-active="false"]',
+            '[data-web-shell-live-inline-trigger]',
           );
           const stopBtn = this.querySelector('[data-web-shell-composer-stop]');
           const baseWidth = stopBtn ? 180 : 136;
@@ -299,10 +301,7 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
             height: 44,
           } as DOMRect;
         }
-        if (
-          this.hasAttribute('data-web-shell-live-inline-trigger') &&
-          this.getAttribute('data-active') === 'false'
-        ) {
+        if (this.hasAttribute('data-web-shell-live-inline-trigger')) {
           return { width: 44, height: 44 } as DOMRect;
         }
         if (cls.includes('toolbar_')) {
@@ -435,6 +434,59 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
       expect(modelBtn.textContent).toContain('qwen-test');
     } finally {
       h.cleanup();
+    }
+  });
+
+  it('keeps the 390px inline trigger mounted across an active Live call without flicker on hang-up, and still protects 375px active calls from label expansion', () => {
+    const h = setupHarness(324);
+    try {
+      h.renderProps({ mobileControlsRow: false });
+      expect(h.getHideInactive()).toBe('false');
+
+      // Entering an active Live call flips data-active="true"; a subsequent
+      // layout pass (e.g. turn state or resize) must keep mobileLiveTriggerFits
+      // true so hanging up never unmounts the trigger for a frame.
+      liveVoiceState.active = true;
+      h.renderProps({ mobileControlsRow: false });
+      const toolbar = h.container.querySelector<HTMLElement>(
+        '[class*="toolbar_"]',
+      )!;
+      act(() => h.fireResize(toolbar));
+      expect(h.getHideInactive()).toBe('false');
+
+      liveVoiceState.active = false;
+      h.renderProps({ mobileControlsRow: false });
+      expect(h.getHideInactive()).toBe('false');
+    } finally {
+      h.cleanup();
+    }
+
+    // On narrow 375px during an active call (41px free without Live, so the
+    // inactive trigger does not fit, yet an active trigger is force-mounted
+    // at 44px), a 30px competing label MUST NOT expand into the active Live
+    // button; once the call ends and the button unmounts, that 30px label can
+    // expand normally.
+    const narrow = setupHarness(309, 74);
+    try {
+      liveVoiceState.active = true;
+      narrow.renderProps({ mobileControlsRow: false });
+      const toolbar = narrow.container.querySelector<HTMLElement>(
+        '[class*="toolbar_"]',
+      )!;
+      act(() => narrow.fireResize(toolbar));
+      expect(narrow.getHideInactive()).toBe('true');
+      const modelBtn = narrow.container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )!;
+      expect(modelBtn.textContent).not.toContain('qwen-test');
+
+      liveVoiceState.active = false;
+      narrow.renderProps({ mobileControlsRow: false });
+      act(() => narrow.fireResize(toolbar));
+      expect(narrow.getHideInactive()).toBe('true');
+      expect(modelBtn.textContent).toContain('qwen-test');
+    } finally {
+      narrow.cleanup();
     }
   });
 });

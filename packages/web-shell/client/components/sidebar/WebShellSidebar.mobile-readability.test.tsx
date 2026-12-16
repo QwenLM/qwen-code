@@ -800,5 +800,51 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     expect(enabledLabels.indexOf('Live')).toBeLessThan(
       enabledLabels.indexOf('Channels'),
     );
+
+    // Multi-workspace fallback: when workspace-scoped capabilities omit
+    // daemon-global Live features, connection.capabilities still promotes Live.
+    workspace.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features],
+      workspaceCwd: '/tmp/project',
+    };
+    connection.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features, 'realtime_voice_web'],
+      workspaceCwd: '/tmp/primary',
+    };
+    try {
+      renderSidebar({
+        layout: 'rail',
+        mobileOpen: true,
+        containerWidth: 390,
+        showLive: true,
+        onOpenLive: () => {},
+        onOpenEventInbox: () => {},
+        onOpenLiveMonitor: () => {},
+        canOpenSessionsOverview: true,
+        footer: { items: ['sessionsOverview'] },
+        primaryNav: {
+          items: [
+            'eventInbox',
+            'liveMonitor',
+            'channels',
+            'live',
+            'goals',
+            'plugins',
+          ],
+        },
+      });
+      await flushSidebar();
+      const connectionFallbackLabels = navLabels();
+      expect(connectionFallbackLabels.indexOf('Live')).toBeLessThan(
+        connectionFallbackLabels.indexOf('Live monitor'),
+      );
+      expect(connectionFallbackLabels.indexOf('Live')).toBeLessThan(
+        connectionFallbackLabels.indexOf('Channels'),
+      );
+    } finally {
+      connection.capabilities = undefined;
+    }
   });
 });

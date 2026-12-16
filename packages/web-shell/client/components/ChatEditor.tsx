@@ -3931,6 +3931,7 @@ export const ChatEditor = memo(
       voiceActive,
       mobileVoiceActive,
       voiceBridge.liveVoiceSupported,
+      voiceBridge.liveVoiceActive,
       modelLabelReady,
       isSimple,
       isMobile,

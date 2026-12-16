@@ -65,6 +65,10 @@
   border-radius: 7px;
 }
 
+.mobileQuickTile .actionLabel {
+  overflow-wrap: anywhere;
+}
+
 .mobileQuickGrid > .mobileQuickTile:last-child:nth-child(odd) {
   grid-column: 1 / -1;
 }

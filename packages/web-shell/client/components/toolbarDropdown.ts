@@ -275,12 +275,13 @@ export function measureMobileLiveToolbarBudget({
     : 0;
   const liveInline = isMobile
     ? toolbarRight.querySelector<HTMLElement>(
-        '[data-web-shell-live-inline-trigger][data-active="false"]',
+        '[data-web-shell-live-inline-trigger]',
       )
     : null;
   const liveInlineSpace = liveInline
     ? liveInline.getBoundingClientRect().width + rightGap
     : 0;
+  const liveInlineActive = liveInline?.dataset.active === 'true';
   // Measure direct visible children excluding optional controls so a transient
   // flex-wrap frame cannot under-report toolbarRight's width while Live is enabled.
   let unwrappedRightWidth = 0;
@@ -328,10 +329,16 @@ export function measureMobileLiveToolbarBudget({
     !mobileVoiceActive &&
     liveVoiceSupported &&
     availableWidth >= liveSlotWidth;
+  // When the inactive trigger does not fit on narrow screens (e.g. 375px), an
+  // active Live call still force-mounts the trigger; deduct its live width from
+  // labelBudget so optional chip labels cannot expand into the active button.
+  const reservedLiveWidth = mobileLiveTriggerFits
+    ? liveSlotWidth
+    : liveInlineActive
+      ? Math.ceil(liveInlineSpace)
+      : 0;
   return {
-    labelBudget: mobileLiveTriggerFits
-      ? Math.max(0, availableWidth - liveSlotWidth)
-      : availableWidth,
+    labelBudget: Math.max(0, availableWidth - reservedLiveWidth),
     mobileLiveTriggerFits,
   };
 }

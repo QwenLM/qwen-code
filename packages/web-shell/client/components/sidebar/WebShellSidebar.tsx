@@ -1786,7 +1786,9 @@ export function WebShellSidebar({
       : undefined;
   const liveVoiceEnabled = Boolean(
     workspaceFeatures?.includes('realtime_voice') ||
-      workspaceFeatures?.includes('realtime_voice_web'),
+      workspaceFeatures?.includes('realtime_voice_web') ||
+      connection.capabilities?.features?.includes('realtime_voice') ||
+      connection.capabilities?.features?.includes('realtime_voice_web'),
   );
   const registeredPrimaryWorkspace = workspaces.find((entry) => entry.primary);
   const branchWorkspaceCwd =
