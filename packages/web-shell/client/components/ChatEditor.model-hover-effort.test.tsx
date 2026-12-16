@@ -307,6 +307,9 @@ describe('ChatEditor model hover card and mobile slider', () => {
       );
     });
     expect(document.querySelector('[data-channel-input]')).toBeNull();
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-channel-alias]'),
+    );
     expect(
       document.querySelector('[data-web-shell-toolbar-popover]'),
     ).not.toBeNull();

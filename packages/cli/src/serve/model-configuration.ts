@@ -9,6 +9,7 @@ import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscrip
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
 import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   ModelRegistry,
@@ -238,7 +239,8 @@ export function listModelConfigurations(loaded: LoadedSettings) {
         channelKey: modelChannelKey(
           authType,
           model.id,
-          model.baseUrl,
+          model.baseUrl ||
+            (authType === AuthType.USE_OPENAI ? DEFAULT_OPENAI_BASE_URL : ''),
           typeof model.envKey === 'string' ? model.envKey : undefined,
         ),
         contextWindowSize:

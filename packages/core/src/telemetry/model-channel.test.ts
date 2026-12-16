@@ -131,6 +131,51 @@ it('defers error observations until validation commits the attempt', () => {
   });
 });
 
+it('flushes each failed attempt and drops pending errors after abort', () => {
+  const key = modelChannelKey(
+    'openai',
+    'same',
+    'https://route.example/v1',
+    'SOURCE',
+  );
+  const emit = vi.fn();
+  const attempt = createModelChannelAttempt(key, emit);
+  let second: ReturnType<typeof observation>;
+  observeModelChannel('s', attempt, () => {
+    observation('first-failure')?.finish('error');
+    withModelObservationSource('hook', () =>
+      observation('noise')?.finish('error'),
+    );
+    second = observation('second-failure');
+    return second;
+  });
+  expect(emit).not.toHaveBeenCalled();
+  second?.finish('error');
+  attempt.fail();
+  expect(emit.mock.calls.map(([sample]) => sample.executionId)).toEqual([
+    'first-failure',
+    'second-failure',
+  ]);
+
+  const controller = new AbortController();
+  const abortedEmit = vi.fn();
+  const abortedAttempt = createModelChannelAttempt(
+    key,
+    abortedEmit,
+    controller.signal,
+  );
+  let late: ReturnType<typeof observation>;
+  observeModelChannel('s', abortedAttempt, () => {
+    observation('pending-error')?.finish('error');
+    late = observation('late-success');
+    return late;
+  });
+  controller.abort();
+  late?.finish('success');
+  abortedAttempt.cancel();
+  expect(abortedEmit).not.toHaveBeenCalled();
+});
+
 it('prefers the selected route over a same-id runtime row and withholds ambiguous requests', () => {
   const routes = [
     {

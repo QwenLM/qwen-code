@@ -68,7 +68,15 @@ export function ChannelAlias({
   const [draft, setDraft] = useState<string>();
   const draftRef = useRef<string | undefined>(undefined);
   const skipSaveRef = useRef(true);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const wasEditingRef = useRef(false);
   const key = validChannelKey(channelKey);
+  useEffect(() => {
+    if (draft === undefined && wasEditingRef.current) {
+      wasEditingRef.current = false;
+      editButtonRef.current?.focus();
+    }
+  }, [draft]);
   useEffect(
     () => () => {
       if (skipSaveRef.current || draftRef.current === undefined || !key) {
@@ -83,6 +91,7 @@ export function ChannelAlias({
   const label = `${t('model.alias')} #${validKey.slice(0, 8)}`;
   function startEdit() {
     skipSaveRef.current = false;
+    wasEditingRef.current = true;
     const alias = channelAliasFor(validKey);
     draftRef.current = alias;
     setDraft(alias);
@@ -101,6 +110,7 @@ export function ChannelAlias({
         <>
           <div className="min-w-0 flex-1">{children}</div>
           <Button
+            ref={editButtonRef}
             type="button"
             variant="ghost"
             size="icon"

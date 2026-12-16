@@ -189,6 +189,25 @@ describe('persisted model configuration', () => {
     },
   );
 
+  it('computes channelKey from the resolved default endpoint', () => {
+    fs.writeFileSync(
+      path.join(temp, 'settings.json'),
+      JSON.stringify({
+        modelProviders: {
+          openai: [{ id: 'm', envKey: 'K' }],
+          gemini: [{ id: 'g' }],
+        },
+      }),
+    );
+    const configs = listModelConfigurations(load());
+    expect(configs.find((config) => config.modelId === 'm')?.channelKey).toBe(
+      modelChannelKey('openai', 'm', 'https://api.openai.com/v1', 'K'),
+    );
+    expect(configs.find((config) => config.modelId === 'g')?.channelKey).toBe(
+      modelChannelKey('gemini', 'g', '', undefined),
+    );
+  });
+
   it('projects service models and explicit windows without credentials', () => {
     const configs = listModelConfigurations(load());
     expect(configs).toHaveLength(3);
