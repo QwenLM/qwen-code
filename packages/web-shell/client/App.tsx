@@ -26424,7 +26424,13 @@ export function App({
             watch: autofixPrContextValue,
             // Keep every action in the tail when the header details surface
             // cannot render; only truncate when that sheet holds the full list.
-            compact: compactShell && !!headerPrSession,
+            compact:
+              compactShell &&
+              !!headerPrSession &&
+              chatHeaderEnabled &&
+              !renderChatHeader &&
+              !managedMode &&
+              !activePanel,
             submit: (prompt, commit) =>
               editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
             clear: clearFollowup,

@@ -526,7 +526,9 @@ describe('App conversation header PR entry', () => {
     }
   });
 
-  it('keeps every PR suggestion reachable in a compact shell when the header PR item is disabled', async () => {
+  async function expectCompactPrSuggestions(
+    overrides: NonNullable<Parameters<typeof renderApp>[0]>,
+  ) {
     const originalResizeObserver = globalThis.ResizeObserver;
     const previousSessionContext = mockConnection.sessionContext;
     const previousCapabilities = mockWorkspace.capabilities;
@@ -570,10 +572,7 @@ describe('App conversation header PR entry', () => {
       ],
     });
     mockFollowup.followupSuggestions = ['Run tests'];
-    const view = renderApp({
-      sidebar: true,
-      header: { items: ['title'] },
-    });
+    const view = renderApp({ sidebar: true, ...overrides });
     try {
       await flush();
       const layout = view.container.querySelector(
@@ -608,7 +607,30 @@ describe('App conversation header PR entry', () => {
       mockWorkspace.capabilities = previousCapabilities;
       mockFollowup.followupSuggestions = [];
     }
-  });
+  }
+
+  it.each([
+    ['the header PR item is disabled', { header: { items: ['title'] } }],
+    ['the header is omitted', { header: undefined }],
+    [
+      'a custom renderChatHeader replaces the built-in header',
+      {
+        renderChatHeader: () => <div data-testid="custom-chat-header" />,
+      },
+    ],
+    [
+      'a custom renderChatHeader overrides explicit header items',
+      {
+        header: { items: ['title', 'sessionPr'] },
+        renderChatHeader: () => <div data-testid="custom-chat-header" />,
+      },
+    ],
+  ] as const)(
+    'keeps every PR suggestion reachable in a compact shell when %s',
+    async (_label, overrides) => {
+      await expectCompactPrSuggestions(overrides);
+    },
+  );
 
   it('hides the header PR refresh across a session switch until the new summary catches up', async () => {
     const { refreshSessionPr } = configureRefreshHost();
