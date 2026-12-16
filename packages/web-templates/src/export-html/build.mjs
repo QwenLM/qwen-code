@@ -382,13 +382,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
 // validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
 // the same 713 / 1,713 margins.
-// Merging main 34a1c49a609e on top of the Web Shell model-scope slice (four
+// Merging the model-hover-effort branch on top of that baseline measures
+// 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
+// keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
+// inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
+// same 713 / 1,713 margins.
+// Merging main ad44566a9327 on top of the Web Shell model-scope slice (four
 // model.* keys in the transcript-inlined EN and ZH-CN catalogs, with the
 // slice's component modules staying out of the document entry) measures
-// 2,159,734 injected JS bytes on Node 22.23.4 x64 (component CSS 1,992,678).
+// 2,160,080 injected JS bytes on Node 22.23.4 x64 (component CSS 1,993,022),
+// +575 over main's 2,159,505. Third-party inputs are unchanged and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track to the merged measurement with
 // the same 713 / 1,713 margins so the hard ceiling clears.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_734;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_080;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

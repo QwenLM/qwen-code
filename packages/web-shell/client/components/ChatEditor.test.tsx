@@ -4775,7 +4775,7 @@ describe('ChatEditor toolbar popovers', () => {
     expect(onSelectModel).toHaveBeenCalledWith('qwen-max');
     expect(
       document.querySelector('[data-web-shell-toolbar-popover]'),
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
   it.each([
@@ -4786,9 +4786,14 @@ describe('ChatEditor toolbar popovers', () => {
         defaultEffort: 'medium',
         efforts: ['low', 'medium', 'high', 'xhigh'],
       },
-      'medium',
+      ['none', 'low', 'medium', 'high', 'xhigh'],
+      'none',
     ],
-    [{ enabled: false, effort: 'default', efforts: [] }, 'default'],
+    [
+      { enabled: false, effort: 'default', efforts: [] },
+      ['none', 'default'],
+      'default',
+    ],
     [
       {
         enabled: false,
@@ -4796,10 +4801,12 @@ describe('ChatEditor toolbar popovers', () => {
         efforts: ['low', 'high'],
         canEnable: false,
       },
+      ['none', 'low', 'high'],
       undefined,
     ],
     [
       { enabled: false, effort: 'default', efforts: [], canEnable: false },
+      ['none', 'default'],
       undefined,
     ],
     [
@@ -4809,6 +4816,7 @@ describe('ChatEditor toolbar popovers', () => {
         efforts: ['low', 'high'],
         canEnable: false,
       },
+      ['none', 'low', 'high'],
       'none',
     ],
     [
@@ -4819,6 +4827,7 @@ describe('ChatEditor toolbar popovers', () => {
         enableValue: 'default',
         efforts: ['medium'],
       },
+      ['none', 'default'],
       'default',
     ],
     [
@@ -4827,12 +4836,14 @@ describe('ChatEditor toolbar popovers', () => {
         effort: 'medium',
         defaultEffort: 'medium',
         efforts: ['medium'],
+        canDisable: false,
       },
-      'none',
+      ['medium'],
+      undefined,
     ],
   ] as const)(
-    'toggles thinking only when the requested direction is available for %j',
-    async (reasoning, expected) => {
+    'shows leftmost Off (unless mandatory) and restricts locked directions in hover card for %j',
+    async (reasoning, expectedStops, clickTarget) => {
       const onSelectReasoningEffort = vi.fn();
       const container = renderChatEditor({
         visibleToolbarActions: ['model'],
@@ -4846,30 +4857,45 @@ describe('ChatEditor toolbar popovers', () => {
           .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
           ?.click(),
       );
-      const toggle = document.querySelector<HTMLButtonElement>(
-        '[data-web-shell-thinking-toggle]',
+      expect(
+        document.querySelector('[data-web-shell-model-hover-card]'),
+      ).toBeNull();
+      act(() =>
+        document
+          .querySelector<HTMLButtonElement>('[data-model-id="gpt-5.4"]')
+          ?.focus(),
       );
-      expect(toggle).not.toBeNull();
-      await act(async () => toggle?.click());
-      expect(toggle?.isConnected).toBe(true);
-      expect(toggle?.disabled).toBe(expected === undefined);
-      if (expected === undefined) {
-        expect(onSelectReasoningEffort).not.toHaveBeenCalled();
+      const card = document.querySelector('[data-web-shell-model-hover-card]')!;
+      expect(card).not.toBeNull();
+      const buttons = Array.from(
+        card.querySelectorAll<HTMLButtonElement>('[data-web-shell-effort]'),
+      );
+      expect(
+        buttons.map((button) => button.getAttribute('data-web-shell-effort')),
+      ).toEqual(expectedStops);
+      if (clickTarget) {
+        const target = card.querySelector<HTMLButtonElement>(
+          `[data-web-shell-effort="${clickTarget}"]`,
+        )!;
+        expect(target.disabled).toBe(false);
+        await act(async () => target.click());
+        expect(onSelectReasoningEffort).toHaveBeenCalledWith(clickTarget);
       } else {
-        expect(onSelectReasoningEffort).toHaveBeenCalledWith(
-          expected,
-          'toggle',
-        );
+        expect(
+          buttons
+            .filter((button) => button.getAttribute('aria-pressed') === 'false')
+            .every((button) => button.disabled),
+        ).toBe(true);
       }
     },
   );
 
   it.each([
-    ['official', ['low', 'high', 'max']],
-    ['maas-pro', ['high', 'max']],
+    ['official', ['none', 'low', 'high', 'max']],
+    ['maas-pro', ['none', 'high', 'max']],
   ] as const)(
-    'renders only supported DeepSeek %s efforts with off and default controls',
-    async (route, efforts) => {
+    'renders leftmost Off and supported DeepSeek %s efforts in the hover card',
+    async (route, expectedStops) => {
       const onSelectReasoningEffort = vi.fn();
       const props: ChatEditorRenderProps = {
         visibleToolbarActions: ['model'],
@@ -4879,7 +4905,7 @@ describe('ChatEditor toolbar popovers', () => {
           enabled: true,
           effort: 'high',
           defaultEffort: 'high',
-          efforts: [...efforts],
+          efforts: expectedStops.slice(1) as Array<'low' | 'high' | 'max'>,
         },
         onSelectReasoningEffort,
       };
@@ -4888,18 +4914,25 @@ describe('ChatEditor toolbar popovers', () => {
         '[data-web-shell-model-button]',
       )!;
       act(() => modelButton.click());
-      let controls = document.querySelector('[data-web-shell-model-reasoning]');
+      act(() =>
+        document
+          .querySelector<HTMLButtonElement>(`[data-model-id="${route}"]`)
+          ?.focus(),
+      );
+      let controls = document.querySelector(
+        '[data-web-shell-model-hover-card] [data-web-shell-model-reasoning]',
+      );
       expect(
         Array.from(
           controls?.querySelectorAll('[data-web-shell-effort]') ?? [],
         ).map((button) => button.getAttribute('data-web-shell-effort')),
-      ).toEqual(efforts);
+      ).toEqual(expectedStops);
       expect(
         controls?.querySelector('[data-web-shell-effort="high"]')?.className,
-      ).toContain('reasoningEffortRowActive');
+      ).toContain('hoverCardEffortOptionActive');
       expect(
         controls?.querySelector('[data-web-shell-effort="max"]')?.className,
-      ).not.toContain('reasoningEffortRowActive');
+      ).not.toContain('hoverCardEffortOptionActive');
       await act(async () =>
         controls
           ?.querySelector<HTMLButtonElement>('[data-web-shell-effort="max"]')
@@ -4914,132 +4947,28 @@ describe('ChatEditor toolbar popovers', () => {
         reasoning: { ...props.reasoning!, effort: 'max' },
       });
       act(() => modelButton.click());
-      controls = document.querySelector('[data-web-shell-model-reasoning]');
+      act(() =>
+        document
+          .querySelector<HTMLButtonElement>(`[data-model-id="${route}"]`)
+          ?.focus(),
+      );
+      controls = document.querySelector(
+        '[data-web-shell-model-hover-card] [data-web-shell-model-reasoning]',
+      );
       expect(
         controls?.querySelector('[data-web-shell-effort="max"]')?.className,
-      ).toContain('reasoningEffortRowActive');
+      ).toContain('hoverCardEffortOptionActive');
       expect(
         controls?.querySelector('[data-web-shell-effort="high"]')?.className,
-      ).not.toContain('reasoningEffortRowActive');
+      ).not.toContain('hoverCardEffortOptionActive');
       await act(async () =>
         controls
-          ?.querySelector<HTMLButtonElement>('[data-web-shell-thinking-toggle]')
+          ?.querySelector<HTMLButtonElement>('[data-web-shell-effort="none"]')
           ?.click(),
       );
-      expect(onSelectReasoningEffort).toHaveBeenLastCalledWith(
-        'none',
-        'toggle',
-      );
-      rerenderChatEditor(container, {
-        ...props,
-        reasoning: { ...props.reasoning!, enabled: false, effort: 'none' },
-      });
-      await act(async () =>
-        document
-          .querySelector<HTMLButtonElement>('[data-web-shell-thinking-toggle]')
-          ?.click(),
-      );
-      expect(onSelectReasoningEffort).toHaveBeenLastCalledWith(
-        'high',
-        'toggle',
-      );
+      expect(onSelectReasoningEffort).toHaveBeenLastCalledWith('none');
     },
   );
-
-  it.each(['model', 'effort'] as const)(
-    'ignores a second effort change while the first is pending in the %s menu',
-    async (menu) => {
-      const write = Promise.withResolvers<void>();
-      const onSelectReasoningEffort = vi.fn(() => write.promise);
-      const container = renderChatEditor({
-        visibleToolbarActions: ['model'],
-        currentModel: 'reasoning-model',
-        availableModels: [{ id: 'reasoning-model' }],
-        reasoning: { enabled: false, effort: 'none', efforts: ['low', 'high'] },
-        onSelectReasoningEffort,
-      });
-      act(() =>
-        container
-          .querySelector<HTMLButtonElement>(`[data-web-shell-${menu}-button]`)!
-          .click(),
-      );
-      const low = document.querySelector<HTMLButtonElement>(
-        '[data-web-shell-effort="low"]',
-      )!;
-      const high = document.querySelector<HTMLButtonElement>(
-        '[data-web-shell-effort="high"]',
-      )!;
-      expect(document.querySelectorAll('[data-model-id]')).toHaveLength(
-        menu === 'model' ? 1 : 0,
-      );
-      act(() => low.click());
-      expect(high.isConnected).toBe(true);
-      expect(high.getAttribute('aria-disabled')).toBe('true');
-      act(() => high.click());
-      expect(onSelectReasoningEffort.mock.calls).toEqual([['low']]);
-      await act(async () => write.resolve());
-      expect(
-        document.querySelector('[data-web-shell-model-reasoning]'),
-      ).toBeNull();
-    },
-  );
-
-  it('keeps the model and effort popovers mutually exclusive', () => {
-    const container = renderChatEditor({
-      visibleToolbarActions: ['model'],
-      currentModel: 'reasoning-model',
-      availableModels: [{ id: 'reasoning-model', label: 'Reasoning Model' }],
-      reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
-      onSelectReasoningEffort: vi.fn(),
-    });
-    const modelButton = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-model-button]',
-    )!;
-    const effortButton = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-effort-button]',
-    )!;
-    const popovers = () =>
-      document.querySelectorAll('[data-web-shell-toolbar-popover]');
-    act(() => effortButton.click());
-    expect(popovers()).toHaveLength(1);
-    expect(document.querySelector('[data-model-id]')).toBeNull();
-    act(() => modelButton.click());
-    expect(popovers()).toHaveLength(1);
-    expect(document.querySelector('[data-model-id]')).not.toBeNull();
-    act(() => effortButton.click());
-    expect(popovers()).toHaveLength(1);
-    expect(document.querySelector('[data-model-id]')).toBeNull();
-  });
-
-  it('localizes every fixed effort tier after a runtime language change', () => {
-    const props: ChatEditorRenderProps = {
-      visibleToolbarActions: ['model'],
-      currentModel: 'reasoning-model',
-      availableModels: [{ id: 'reasoning-model', label: 'Reasoning Model' }],
-      reasoning: {
-        enabled: true,
-        effort: 'max',
-        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-      },
-    };
-    const container = renderChatEditor(props);
-
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
-        ?.click();
-    });
-    const controls = document.querySelector('[data-web-shell-model-reasoning]');
-    expect(controls?.textContent).toContain('High');
-    expect(controls?.textContent).toContain('Max');
-    expect(controls?.textContent).not.toContain('reasoning.effort.');
-
-    rerenderChatEditor(container, { ...props, language: 'zh-CN' });
-    expect(controls?.textContent).toContain('高');
-    expect(controls?.textContent).toContain('最高');
-    expect(controls?.textContent).not.toContain('High');
-    expect(controls?.textContent).not.toContain('reasoning.effort.');
-  });
 
   it('renders an unknown provider default as Thinking without a Default effort', () => {
     const container = renderChatEditor({
@@ -5056,23 +4985,30 @@ describe('ChatEditor toolbar popovers', () => {
     const modelButton = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-model-button]',
     );
-    expect(modelButton?.textContent).toBe('Reasoning Model');
+    expect(modelButton?.textContent).toBe('Reasoning Model · Thinking');
     expect(modelButton?.title).toBe('Reasoning Model · Thinking');
     expect(modelButton?.getAttribute('aria-label')).toContain(
       'Reasoning Model · Thinking',
     );
     expect(
-      container.querySelector('[data-web-shell-effort-button]')?.textContent,
-    ).toBe('Thinking');
+      container.querySelector('[data-web-shell-effort-button]'),
+    ).toBeNull();
 
     act(() => modelButton?.click());
-    const controls = document.querySelector('[data-web-shell-model-reasoning]');
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-model-id="reasoning-model"]')
+        ?.focus(),
+    );
+    const controls = document.querySelector(
+      '[data-web-shell-model-hover-card] [data-web-shell-model-reasoning]',
+    );
     expect(controls?.textContent).not.toContain('Default');
     expect(
       Array.from(controls!.querySelectorAll('[data-web-shell-effort]')).map(
         (button) => button.getAttribute('aria-pressed'),
       ),
-    ).toEqual(['false', 'false']);
+    ).toEqual(['false', 'false', 'false']);
   });
 
   it('clears the cached model label when the selection and model catalog are empty', () => {
@@ -5755,9 +5691,14 @@ describe('ChatEditor model picker host content', () => {
       expect(sheet.contains(document.activeElement)).toBe(true);
       expect(document.activeElement).not.toBe(sheet.querySelector('input'));
       const controls = sheet.querySelector('[data-web-shell-model-reasoning]')!;
-      expect(controls.querySelectorAll('[data-web-shell-effort]')).toHaveLength(
-        2,
-      );
+      expect(
+        controls.querySelector('[data-web-shell-effort-range]'),
+      ).not.toBeNull();
+      expect(
+        Array.from(controls.querySelectorAll('[data-web-shell-effort]')).map(
+          (button) => button.getAttribute('data-web-shell-effort'),
+        ),
+      ).toEqual(['none', 'low', 'high']);
       const list = sheet.querySelector<HTMLElement>(
         '[data-web-shell-model-sheet-list]',
       )!;

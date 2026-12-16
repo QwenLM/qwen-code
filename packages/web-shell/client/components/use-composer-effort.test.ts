@@ -281,4 +281,36 @@ describe('composer model and effort choices', () => {
     expect(initialProps.close).toHaveBeenCalledOnce();
     expect(localStorage.length).toBe(0);
   });
+
+  it('keeps picker open when dismiss is false and updates current model without onModel', async () => {
+    const onEffort = vi.fn(() => true);
+    const close = vi.fn();
+    const { result } = renderHook(useComposerEffort, {
+      initialProps: {
+        scope: { workspaceCwd: '/one', sessionId: 'first' },
+        currentModel: 'a',
+        reasoning: {
+          enabled: true,
+          effort: 'low',
+          efforts: ['low', 'high'],
+        },
+        disabled: false,
+        onModel: undefined,
+        onEffort,
+        close,
+        open: true,
+      },
+    });
+    await act(async () => {
+      await result.current.selectEffort('high', { dismiss: false });
+    });
+    expect(onEffort).toHaveBeenCalledWith('high');
+    expect(close).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.selectModel('a', 'low');
+    });
+    expect(onEffort).toHaveBeenLastCalledWith('low');
+    expect(close).toHaveBeenCalledOnce();
+  });
 });

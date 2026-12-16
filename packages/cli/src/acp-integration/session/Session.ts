@@ -534,6 +534,7 @@ import {
   resolveAcpModelOption,
 } from '../../utils/acpModelUtils.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
+import { assertGuardedModelSwitchRoute } from './model-switch-route.js';
 import {
   getPersistScopeForModelSelection,
   getWritableScopes,
@@ -15917,6 +15918,7 @@ export class Session implements SessionContext {
       );
     }
     const parsed = resolvedRoute ?? parseAcpModelOption(rawModelId);
+    assertGuardedModelSwitchRoute(params, resolvedRoute?.routeMeta);
     const previousAuthType = this.config.getAuthType?.();
     const previousModelId =
       this.config.getActiveRuntimeModelSnapshot?.()?.id ??

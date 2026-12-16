@@ -281,15 +281,15 @@ describe('Model sheet touch floor', () => {
     );
   });
 
-  it('covers the rows, action buttons, effort segments and switch', () => {
+  it('covers the rows, action buttons, and effort slider controls', () => {
     const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
     for (const marker of [
       '.dropdownItem',
-      '.reasoningThinkingRow',
-      '.reasoningEffortRow',
+      '.effortSliderWrap',
+      '[data-web-shell-effort-range]',
+      '.effortStopBtn',
       '[data-web-shell-model-sheet-retry]',
       '[data-web-shell-model-sheet-done]',
-      '[data-web-shell-thinking-toggle]::after',
     ]) {
       expect(selectors).toContain(marker);
     }
