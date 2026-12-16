@@ -286,7 +286,9 @@ test('running shell renders snapshots and follows output until the reader scroll
   const daemon = await installMockDaemon(page, scenario);
   await page.goto('/session/test-session?language=zh-CN&theme=light');
   await daemon.sse.waitForConnection('test-session');
-  await page.getByRole('button', { name: /正在执行 运行命令/ }).click();
+  await page
+    .getByRole('button', { name: /正在执行.*long-running-check/ })
+    .click();
   const preview = page.locator('[data-shell-preview]');
   await expect(preview).toContainText('line 39');
   await expect(preview).not.toContainText('line 36');
