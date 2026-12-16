@@ -50,7 +50,7 @@
 }
 
 .mobileQuickTile {
-  min-height: 48px;
+  min-height: 52px;
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid var(--border);

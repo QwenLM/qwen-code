@@ -282,9 +282,9 @@ export function measureMobileLiveToolbarBudget({
     ? liveInline.getBoundingClientRect().width + rightGap
     : 0;
   // Measure direct visible children excluding optional controls so a transient
-  // flex-wrap frame cannot under-report toolbarRight's width.
+  // flex-wrap frame cannot under-report toolbarRight's width while Live is enabled.
   let unwrappedRightWidth = 0;
-  if (isMobile) {
+  if (isMobile && liveVoiceSupported) {
     let visibleChildren = 0;
     for (const child of Array.from(toolbarRight.children)) {
       if (

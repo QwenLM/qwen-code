@@ -262,9 +262,9 @@ function captureResizeObservers() {
 }
 
 describe('ChatEditor mobile Live inline trigger (S2)', () => {
-  it('surfaces the inline Live trigger on controls-row views, adapts by toolbar budget on active sessions, and reserves space before short model labels', () => {
+  function setupHarness(initialToolbarWidth = 309) {
     const resize = captureResizeObservers();
-    let toolbarWidthPx = 309;
+    let toolbarWidthPx = initialToolbarWidth;
     const scrollWidthSpy = vi
       .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
       .mockImplementation(function (this: HTMLElement) {
@@ -352,98 +352,89 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
       });
     };
 
+    const getHideInactive = () =>
+      container
+        .querySelector('[data-testid="live-voice-button"]')!
+        .getAttribute('data-hide-inactive');
+
+    return {
+      container,
+      renderProps,
+      getHideInactive,
+      setToolbarWidth: (width: number) => {
+        toolbarWidthPx = width;
+      },
+      fireResize: resize.fire,
+      cleanup: () => {
+        resize.restore();
+        rectSpy.mockRestore();
+        scrollWidthSpy.mockRestore();
+      },
+    };
+  }
+
+  it('shows the inline Live trigger on controls-row views and hides it during active voice dictation', () => {
+    const h = setupHarness(309);
     try {
-      // Controls-row layout (welcome/new session): inline Live trigger shows at 375px.
-      renderProps({ mobileControlsRow: true });
+      h.renderProps({ mobileControlsRow: true });
       expect(
-        container.querySelector('[data-web-shell-mobile-controls-row]'),
+        h.container.querySelector('[data-web-shell-mobile-controls-row]'),
       ).not.toBeNull();
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('false');
+      expect(h.getHideInactive()).toBe('false');
 
-      // Active voice dictation hides the inline Live trigger.
       act(() => voiceButtonState.onActiveChange?.(true));
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('true');
+      expect(h.getHideInactive()).toBe('true');
+
       act(() => voiceButtonState.onActiveChange?.(false));
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('false');
+      expect(h.getHideInactive()).toBe('false');
+    } finally {
+      h.cleanup();
+    }
+  });
 
-      // Compact single-row active toolbar at 375px (309px wide): hides cleanly.
-      renderProps({ mobileControlsRow: false });
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('true');
+  it('hides at 375px active width, shows at 390px without oscillating on resize, and retreats when Stop mounts', () => {
+    const h = setupHarness(309);
+    try {
+      h.renderProps({ mobileControlsRow: false });
+      expect(h.getHideInactive()).toBe('true');
 
-      // Active toolbar at 390px (324px wide): shows and does not oscillate on resize.
-      const toolbar = container.querySelector<HTMLElement>(
+      const toolbar = h.container.querySelector<HTMLElement>(
         '[class*="toolbar_"]',
       )!;
-      const toolbarRight = container.querySelector<HTMLElement>(
+      const toolbarRight = h.container.querySelector<HTMLElement>(
         '[class*="toolbarRight"]',
       )!;
-      toolbarWidthPx = 324;
-      act(() => resize.fire(toolbar));
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('false');
-      act(() => resize.fire(toolbarRight));
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('false');
+      h.setToolbarWidth(324);
+      act(() => h.fireResize(toolbar));
+      expect(h.getHideInactive()).toBe('false');
 
-      // Running with draft mounts Stop (+44px): inline Live retreats cleanly.
+      act(() => h.fireResize(toolbarRight));
+      expect(h.getHideInactive()).toBe('false');
+
       composerCoreState.hasContent = true;
-      renderProps({ mobileControlsRow: false, isRunning: true });
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('true');
+      h.renderProps({ mobileControlsRow: false, isRunning: true });
+      expect(h.getHideInactive()).toBe('true');
+    } finally {
+      h.cleanup();
+    }
+  });
 
-      // With 72px free (340 - 132 - 136) vs 60px model label expansion:
-      // Live Voice reserves its 46px slot first so a short model name never
-      // evicts Live; disabling Live restores the full 72px budget to the label.
-      composerCoreState.hasContent = false;
-      toolbarWidthPx = 340;
-      renderProps({ mobileControlsRow: false, isRunning: false });
-      const modelBtn = container.querySelector<HTMLButtonElement>(
+  it('reserves the Live slot before short model labels when enabled and leaves the full budget untouched when disabled', () => {
+    const h = setupHarness(340);
+    try {
+      h.renderProps({ mobileControlsRow: false, isRunning: false });
+      const modelBtn = h.container.querySelector<HTMLButtonElement>(
         '[data-web-shell-model-button]',
       )!;
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('false');
+      expect(h.getHideInactive()).toBe('false');
       expect(modelBtn.textContent).not.toContain('qwen-test');
 
       liveVoiceState.supported = false;
-      renderProps({ mobileControlsRow: false, isRunning: false });
-      expect(
-        container
-          .querySelector('[data-testid="live-voice-button"]')!
-          .getAttribute('data-hide-inactive'),
-      ).toBe('true');
+      h.renderProps({ mobileControlsRow: false, isRunning: false });
+      expect(h.getHideInactive()).toBe('true');
       expect(modelBtn.textContent).toContain('qwen-test');
     } finally {
-      resize.restore();
-      rectSpy.mockRestore();
-      scrollWidthSpy.mockRestore();
+      h.cleanup();
     }
   });
 });

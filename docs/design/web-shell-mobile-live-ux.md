@@ -32,8 +32,8 @@ When Live Voice (`realtime_voice_web` / `realtime_voice`) is enabled on a daemon
 
 ### S3 — Compact 2-Column Media/File Quick Grid (`AddMenu`)
 
-- Group the mobile file/media actions (`Photos`, `Take photo`, `Attach files`, `Upload to workspace`) into a 2-column grid (`mobileQuickGrid`, `gap: 6px`) with `min-height: 48px` touch targets (above the 44px floor) and `:last-child:nth-child(odd) { grid-column: 1 / -1; }` so 1-, 3-, and 4-item sets remain balanced and legible across long locales (EN, ZH, RU, AR).
-- Reduces root drawer height by ~115–120px while preserving every button's accessible text label and click behavior.
+- Group the mobile file/media actions (`Photos`, `Take photo`, `Attach files`, `Upload to workspace`) into a 2-column grid (`mobileQuickGrid`, `gap: 6px`) with `min-height: 52px` touch targets (matching the mobile drawer's uniform 52px row floor) and `:last-child:nth-child(odd) { grid-column: 1 / -1; }` so 1-, 3-, and 4-item sets remain balanced and legible across long locales (EN, ZH, RU, AR).
+- Reduces root drawer height by ~100–110px while preserving every button's accessible text label and click behavior.
 
 ### S4 — Promote `Live` in Phone Navigation Sheet When Enabled (`SidebarRail` + `WebShellSidebar`)
 
