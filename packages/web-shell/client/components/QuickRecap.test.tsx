@@ -319,6 +319,11 @@ it('reads only on demand, tracks approval and unmounts across sessions', async (
     expect(text()).toContain('theme saved');
     expect(text()).toContain('失败');
     expect(text()).not.toContain('private');
+    const dialog = document.querySelector('[role=dialog]');
+    expect(dialog?.className).toContain('w-80');
+    for (const paragraph of dialog?.querySelectorAll('p') ?? []) {
+      expect(paragraph.className).toContain('line-clamp-3');
+    }
     const t = getTranslator('zh-CN');
     expect(text()).toContain(t('sidebar.running'));
     show('a', false, false, false, 'different');

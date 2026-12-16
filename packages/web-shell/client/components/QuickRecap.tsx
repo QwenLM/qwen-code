@@ -90,7 +90,9 @@ function RecapBody(props: QuickRecapProps) {
           <div className="text-xs text-muted-foreground">
             {t('quickRecap.request')}
           </div>
-          <p dir="auto">{request}</p>
+          <p dir="auto" className="line-clamp-3">
+            {request}
+          </p>
         </div>
       )}
       {reply && (
@@ -98,7 +100,9 @@ function RecapBody(props: QuickRecapProps) {
           <div className="text-xs text-muted-foreground">
             {away ? t('quickRecap.away') : t('quickRecap.reply')}
           </div>
-          <p dir="auto">{excerpt(reply.content)}</p>
+          <p dir="auto" className="line-clamp-3">
+            {excerpt(reply.content)}
+          </p>
         </div>
       )}
       {tool && (
@@ -132,7 +136,7 @@ export function QuickRecap(props: QuickRecapProps) {
         aria-label={label}
         align="end"
         collisionPadding={12}
-        className="max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere]"
+        className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere]"
       >
         <RecapBody {...props} />
       </PopoverContent>
