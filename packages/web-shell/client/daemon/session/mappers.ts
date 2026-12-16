@@ -103,6 +103,15 @@ export function mapProviderStatus(
           : {}),
         ...(model.baseUrl !== undefined ? { baseUrl: model.baseUrl } : {}),
         ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
+        ...(model.preferenceKey !== undefined
+          ? { preferenceKey: model.preferenceKey }
+          : {}),
+        ...(model.registryRouteKey !== undefined
+          ? { registryRouteKey: model.registryRouteKey }
+          : {}),
+        ...(model.endpointHost !== undefined
+          ? { endpointHost: model.endpointHost }
+          : {}),
         ...(model.isRuntime ? { isRuntime: true } : {}),
         ...(reasoningPreview ? { reasoningPreview } : {}),
       });

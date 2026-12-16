@@ -685,6 +685,14 @@ export function createDaemonWorkspaceActions({
 
     loadDaemonStatus,
 
+    async loadDaemonModelHealth(options) {
+      const client = requireClient(getClient, 'Load model health failed');
+      return withActionTimeout(
+        client.daemonModelHealth(options),
+        'Load model health timed out',
+      );
+    },
+
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
       const key = `${opts?.range ?? 'today'}:${opts?.heatmapDays ?? ''}:${opts?.refresh ? '1' : '0'}`;

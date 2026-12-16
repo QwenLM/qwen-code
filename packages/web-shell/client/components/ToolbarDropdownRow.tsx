@@ -18,6 +18,8 @@ import type {
 } from '../model-picker';
 import type { WebShellUnavailableModelTooltipMount } from '../unavailableModels';
 import { ModelPickerContent } from './ModelPickerContent';
+import type { WebShellModelRouteHealth } from './model-health';
+import { buildModelRowTitle, ModelHealthMetaRow } from './ModelHealthBadge';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { UnavailableModelTooltip } from './UnavailableModelTooltip';
 import type { ToolbarDropdownItem } from './toolbarDropdown';
@@ -115,6 +117,8 @@ export function ToolbarDropdownRow({
   overlayRoot,
   hoverCardManaged,
   reasoningLabel,
+  health,
+  language = '',
   onHoverRow,
   onFocusRow,
   onClearHover,
@@ -132,6 +136,8 @@ export function ToolbarDropdownRow({
   overlayRoot: HTMLElement | null;
   hoverCardManaged?: boolean;
   reasoningLabel?: string;
+  health?: WebShellModelRouteHealth;
+  language?: string;
   onHoverRow?: (id: string, rowElement: HTMLElement) => void;
   onFocusRow?: (id: string, rowElement: HTMLElement) => void;
   onClearHover?: () => void;
@@ -140,6 +146,7 @@ export function ToolbarDropdownRow({
   const [rowElement, setRowElement] = useState<HTMLButtonElement | null>(null);
   const [customActive, setCustomActive] = useState(false);
   const selected = item.id === activeId && !item.disabled;
+  const activeHealth = !item.disabled ? health : undefined;
   const entries = modelPicker?.displayContentByModelId;
   const mount =
     entries && Object.hasOwn(entries, item.id) ? entries[item.id] : undefined;
@@ -194,6 +201,9 @@ export function ToolbarDropdownRow({
         {!pickerContext && item.description && (
           <span className={styles.dropdownItemDesc}>{item.description}</span>
         )}
+        {activeHealth && (
+          <ModelHealthMetaRow health={activeHealth} language={language} />
+        )}
       </span>
     </>
   ) : (
@@ -204,7 +214,11 @@ export function ToolbarDropdownRow({
       ref={setRowElement}
       type="button"
       className={`${styles.dropdownItem} ${selected ? styles.dropdownItemActive : ''} ${item.danger ? styles.dropdownItemDanger : ''} ${customActive ? styles.modelPickerRow : ''}`}
-      title={item.disabled || customActive ? undefined : item.label}
+      title={
+        item.disabled || customActive
+          ? undefined
+          : buildModelRowTitle(item.label, activeHealth, language)
+      }
       aria-label={customActive ? item.label : undefined}
       aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}

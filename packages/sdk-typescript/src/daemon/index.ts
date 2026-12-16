@@ -9,6 +9,16 @@ export type {
   DaemonCleanupSnapshot,
 } from './cleanup-types.js';
 export type {
+  DaemonModelHealthResponse,
+  DaemonModelRouteHealth,
+  DaemonModelRouteHealthError,
+  DaemonModelRouteHealthMetrics,
+  DaemonModelRouteHealthSource,
+  DaemonModelRouteHealthStatus,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
+} from './model-health-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,

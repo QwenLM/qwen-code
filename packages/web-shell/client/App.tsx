@@ -688,6 +688,7 @@ import {
 import { loadReadyWorkspaceSkills } from './daemon/workspace/load-ready-skills';
 import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverloadPause.js';
 import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
+import { useDaemonModelHealth } from './daemon/workspace/hooks/useDaemonModelHealth.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -16531,6 +16532,15 @@ export function App({
     autoLoad: providersEnabled,
     enabled: providersEnabled,
   });
+  const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
+    enabled:
+      !managedMode &&
+      connection.status === 'connected' &&
+      Boolean(workspace.actions.loadDaemonModelHealth),
+    models: connection.models,
+    providers: connection.providers ?? providersState.data,
+    loadDaemonModelHealth: workspace.actions.loadDaemonModelHealth,
+  });
   // Model management adds/deletes in the session workspace, so it keeps the
   // session catalog above. Only a workspace-scope pick may follow the Settings
   // selection: a user-scope write is global, so its catalog must stay the
@@ -31249,6 +31259,8 @@ export function App({
                             ? openCurrentContextUsagePanel
                             : undefined,
                           modelRefresh,
+                          modelHealthById,
+                          onRefreshModelHealth: refreshModelHealth,
                           availableModels,
                           onConnectModel:
                             !managedMode && !connection.sessionId && !sessionIsStandalone &&

@@ -2016,8 +2016,120 @@
 
 .dropdownSearch {
   position: relative;
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
   margin-bottom: 8px;
+}
+
+.dropdownSearchRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.dropdownSearchRow .dropdownSearch {
+  margin-bottom: 0;
+}
+
+.modelHealthSortBar {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  margin-bottom: 2px;
+}
+
+.modelHealthSortBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.modelHealthSortBtn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.modelHealthSortBtnActive {
+  border-color: color-mix(in oklab, var(--primary) 45%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+}
+
+.modelHealthSortBtnTouch {
+  min-height: 44px;
+  padding: 0 12px;
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.modelHealthMeta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.modelHealthMetaText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modelHealthDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+}
+
+.modelHealthDotHealthy {
+  background: var(--success-color, #22c55e);
+}
+
+.modelHealthDotDegraded {
+  background: var(--warning-color, #f59e0b);
+}
+
+.modelHealthDotUnhealthy {
+  background: var(--error-color, #ef4444);
+}
+
+.modelHealthSourcePill {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  color: color-mix(in oklab, var(--primary) 85%, var(--foreground));
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.modelTriggerHealthDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
 }
 
 .dropdownSearch > svg {
@@ -2046,6 +2158,10 @@
 
 :global([data-web-shell-model-picker]) .dropdownCheck {
   max-height: 232px;
+}
+
+:global([data-web-shell-model-picker]) .dropdownListWithHealth {
+  max-height: 292px;
 }
 
 .dropdownEmpty {

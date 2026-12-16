@@ -39,6 +39,7 @@ import type {
   DaemonGeneratedAgentContent,
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
+  DaemonModelHealthResponse,
   ExtensionMutationResponse,
   ExtensionInteractionResponse,
   ExtensionInteractionResponseResult,
@@ -786,6 +787,11 @@ export interface DaemonWorkspaceActions
     detail?: DaemonStatusReportDetail,
     options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
+
+  // Daemon-wide model route health (dual-source: provider + local)
+  loadDaemonModelHealth?(options?: {
+    refresh?: boolean;
+  }): Promise<DaemonModelHealthResponse>;
 
   // Token-usage dashboard (read-only)
   loadUsageDashboard(opts?: {

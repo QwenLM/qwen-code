@@ -1,0 +1,503 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import {
+  resolveModelRouteKey,
+  type ModelRouteHealthEvent,
+} from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
+import {
+  MODEL_FAILURE_REASON_PERMISSION_DENIED,
+  MODEL_FAILURE_REASON_RATE_LIMITED,
+} from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import { ModelRouteHealthTracker } from './model-route-health.js';
+
+function makeEvent(
+  overrides: Partial<ModelRouteHealthEvent> & {
+    kind: 'success' | 'error';
+    routeKey: string;
+    timestamp: number;
+  },
+): ModelRouteHealthEvent {
+  return {
+    authType: 'openai',
+    modelId: 'deepseek-v4.1-flash',
+    durationMs: 1000,
+    ...overrides,
+  };
+}
+
+describe('ModelRouteHealthTracker', () => {
+  it('computes sliding-window speed, TTFT P50, error grading, and expires stale events', () => {
+    let now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({
+      windowMs: 15 * 60 * 1000,
+      now: () => now,
+    });
+    const fastKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://fast.example/v1',
+    );
+    const slowKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://slow.example/v1',
+    );
+    const failingKey = resolveModelRouteKey(
+      'anthropic',
+      'DeepSeek/deepseek-v4.1-flash',
+      'https://idealab.example/v1',
+    );
+
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: fastKey,
+        endpointHost: 'fast.example',
+        sessionId: 's1',
+        timestamp: now,
+        durationMs: 1200,
+        ttftMs: 400,
+        generationMs: 800,
+        outputTokens: 120,
+      }),
+    );
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: fastKey,
+        endpointHost: 'fast.example',
+        sessionId: 's2',
+        timestamp: now + 1000,
+        durationMs: 2000,
+        ttftMs: 800,
+        generationMs: 1200,
+        outputTokens: 200,
+      }),
+    );
+
+    // Slow provider: slow TTFT (>= 6s) and low throughput (< 12 tok/s) -> degraded.
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: slowKey,
+        endpointHost: 'slow.example',
+        sessionId: 's3',
+        timestamp: now + 1000,
+        durationMs: 12000,
+        ttftMs: 7000,
+        generationMs: 5000,
+        outputTokens: 60,
+      }),
+    );
+
+    // Hard 403 quota failure with zero successful usage frames -> immediately unhealthy.
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'error',
+        routeKey: failingKey,
+        authType: 'anthropic',
+        modelId: 'DeepSeek/deepseek-v4.1-flash',
+        endpointHost: 'idealab.example',
+        sessionId: 's4',
+        timestamp: now + 1500,
+        durationMs: 250,
+        statusCode: 403,
+        failureReason: MODEL_FAILURE_REASON_PERMISSION_DENIED,
+        errorType: 'PermissionDeniedError',
+      }),
+    );
+
+    now += 2000;
+    const snap = tracker.snapshot();
+    const byKey = new Map(snap.routes.map((r) => [r.routeKey, r]));
+
+    expect(byKey.get(fastKey)).toMatchObject({
+      source: 'local',
+      status: 'healthy',
+      // (120 + 200) tokens / ((1200 + 2000) / 1000) s = 100 tok/s
+      outputTokensPerSec: 100,
+      // (120 + 200) tokens / ((800 + 1200) / 1000) s = 160 tok/s
+      generationTokensPerSec: 160,
+      ttftP50Ms: 600,
+      requests: 2,
+      errors: 0,
+      errorRate: 0,
+      activeSessions: 2,
+    });
+    expect(byKey.get(slowKey)).toMatchObject({
+      source: 'local',
+      status: 'degraded',
+      outputTokensPerSec: 5,
+      ttftP50Ms: 7000,
+      activeSessions: 1,
+    });
+    expect(byKey.get(failingKey)).toMatchObject({
+      source: 'local',
+      status: 'unhealthy',
+      requests: 1,
+      errors: 1,
+      consecutiveErrors: 1,
+      activeSessions: 1,
+      lastError: {
+        statusCode: 403,
+        failureReason: MODEL_FAILURE_REASON_PERMISSION_DENIED,
+      },
+    });
+
+    // Advance past 15-minute window: stale entries expire cleanly.
+    now += 16 * 60 * 1000;
+    expect(tracker.snapshot().routes).toHaveLength(0);
+  });
+
+  it('moves activeSessions immediately when a session switches to another provider route', () => {
+    let now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+    const keyA = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://a.example/v1',
+    );
+    const keyB = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://b.example/v1',
+    );
+
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: keyA,
+        sessionId: 'sess-1',
+        timestamp: now,
+      }),
+    );
+    expect(
+      tracker.snapshot().routes.find((r) => r.routeKey === keyA)
+        ?.activeSessions,
+    ).toBe(1);
+
+    now += 5000;
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: keyB,
+        sessionId: 'sess-1',
+        timestamp: now,
+      }),
+    );
+    const snap = tracker.snapshot();
+    expect(snap.routes.find((r) => r.routeKey === keyA)?.activeSessions).toBe(
+      0,
+    );
+    expect(snap.routes.find((r) => r.routeKey === keyB)?.activeSessions).toBe(
+      1,
+    );
+  });
+
+  it('prefers fresh provider-reported metrics over local estimates while still surfacing recent local 403/consecutive faults', () => {
+    let now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({
+      defaultProviderTtlMs: 60_000,
+      now: () => now,
+    });
+    const routeKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://gw.example/v1',
+    );
+
+    // Local observation estimates 40 tok/s.
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey,
+        sessionId: 'sess-1',
+        timestamp: now,
+        durationMs: 2500,
+        ttftMs: 500,
+        generationMs: 2000,
+        outputTokens: 100,
+      }),
+    );
+
+    // Model provider reports authoritative 95 tok/s and 320ms TTFT.
+    tracker.ingestProviderReport(
+      {
+        routeKey,
+        authType: 'openai',
+        modelId: 'deepseek-v4.1-flash',
+        baseUrl: 'https://gw.example/v1',
+        status: 'healthy',
+        outputTokensPerSec: 95,
+        ttftP50Ms: 320,
+        errorRate: 0.002,
+        note: 'Provider telemetry live',
+      },
+      now + 1000,
+    );
+
+    now += 2000;
+    const providerWins = tracker.snapshot().routes[0]!;
+    expect(providerWins).toMatchObject({
+      source: 'provider',
+      status: 'healthy',
+      outputTokensPerSec: 95,
+      ttftP50Ms: 320,
+      errorRate: 0.002,
+      note: 'Provider telemetry live',
+      activeSessions: 1,
+      provider: {
+        source: 'provider',
+        outputTokensPerSec: 95,
+      },
+      local: {
+        source: 'local',
+        outputTokensPerSec: 40,
+      },
+    });
+    expect(providerWins.localFaultOverride).toBeUndefined();
+
+    // Now the local API key hits 403 quota exhaustion while provider globally stays healthy.
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'error',
+        routeKey,
+        sessionId: 'sess-1',
+        timestamp: now + 1000,
+        durationMs: 180,
+        statusCode: 403,
+        failureReason: MODEL_FAILURE_REASON_PERMISSION_DENIED,
+      }),
+    );
+    now += 2000;
+    const withFault = tracker.snapshot().routes[0]!;
+    expect(withFault).toMatchObject({
+      source: 'provider',
+      status: 'unhealthy',
+      localFaultOverride: true,
+      outputTokensPerSec: 95,
+      lastError: {
+        statusCode: 403,
+        failureReason: MODEL_FAILURE_REASON_PERMISSION_DENIED,
+      },
+    });
+
+    // Once the local route succeeds again, the local fault override clears.
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey,
+        sessionId: 'sess-1',
+        timestamp: now + 1000,
+        durationMs: 1000,
+        ttftMs: 300,
+        generationMs: 700,
+        outputTokens: 80,
+      }),
+    );
+    now += 2000;
+    const recovered = tracker.snapshot().routes[0]!;
+    expect(recovered.status).toBe('healthy');
+    expect(recovered.localFaultOverride).toBeUndefined();
+
+    // After provider TTL expires, falls back cleanly to local sliding window.
+    now += 70_000;
+    const fallbackLocal = tracker.snapshot().routes[0]!;
+    expect(fallbackLocal.source).toBe('local');
+    expect(fallbackLocal.provider).toBeUndefined();
+  });
+
+  it('refreshes configured provider healthUrls with caching, same-origin auth isolation, and metadata host blocking', async () => {
+    const now = 1_700_000_000_000;
+    const fetchUrl = vi.fn(
+      async (url: string, _headers: Record<string, string>) => {
+        if (url === 'https://gw.example/health') {
+          return {
+            models: [
+              {
+                modelId: 'deepseek-v4.1-flash',
+                status: 'healthy',
+                outputTokensPerSec: 88,
+                ttftP50Ms: 410,
+              },
+            ],
+          };
+        }
+        if (url === 'https://other.example/health') {
+          return {
+            status: 'degraded',
+            outputTokensPerSec: 22,
+            lastError: {
+              statusCode: 429,
+              failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+            },
+          };
+        }
+        throw new Error('unexpected url');
+      },
+    );
+
+    const tracker = new ModelRouteHealthTracker({
+      healthUrlCacheMs: 30_000,
+      now: () => now,
+      fetchUrl,
+    });
+
+    const targets = [
+      {
+        healthUrl: 'https://gw.example/health',
+        authType: 'openai',
+        modelId: 'deepseek-v4.1-flash',
+        baseUrl: 'https://gw.example/v1',
+        apiKey: 'secret-same-origin',
+      },
+      {
+        // Different origin from baseUrl: API key must NOT be attached.
+        healthUrl: 'https://other.example/health',
+        authType: 'anthropic',
+        modelId: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'https://api.anthropic-gw.example/v1',
+        apiKey: 'secret-must-not-leak',
+      },
+      {
+        // Cloud metadata host: must be blocked before fetch.
+        healthUrl: 'http://169.254.169.254/latest/meta-data',
+        authType: 'openai',
+        modelId: 'blocked-model',
+      },
+    ];
+
+    await tracker.refreshConfiguredProviderHealthUrls(targets);
+    expect(fetchUrl).toHaveBeenCalledTimes(2);
+    expect(fetchUrl).toHaveBeenCalledWith('https://gw.example/health', {
+      Accept: 'application/json',
+      Authorization: 'Bearer secret-same-origin',
+    });
+    expect(fetchUrl).toHaveBeenCalledWith('https://other.example/health', {
+      Accept: 'application/json',
+    });
+
+    const snap = tracker.snapshot();
+    expect(snap.routes).toHaveLength(2);
+    expect(
+      snap.routes.find(
+        (r) =>
+          r.routeKey ===
+          resolveModelRouteKey(
+            'openai',
+            'deepseek-v4.1-flash',
+            'https://gw.example/v1',
+          ),
+      ),
+    ).toMatchObject({
+      source: 'provider',
+      status: 'healthy',
+      outputTokensPerSec: 88,
+      ttftP50Ms: 410,
+    });
+
+    // Within cache TTL, repeated refresh does not hit fetchUrl again.
+    await tracker.refreshConfiguredProviderHealthUrls(targets);
+    expect(fetchUrl).toHaveBeenCalledTimes(2);
+
+    // Explicit force refresh bypasses cache.
+    await tracker.refreshConfiguredProviderHealthUrls(targets, { force: true });
+    expect(fetchUrl).toHaveBeenCalledTimes(4);
+  });
+
+  it('merges unhashed provider reports onto an unambiguous local route but refuses ambiguous same-ID endpoints', () => {
+    const now = 1_700_000_000_000;
+    const tracker = new ModelRouteHealthTracker({ now: () => now });
+
+    // Single endpoint for unique modelId.
+    const uniqueKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash-1214',
+      'https://dashscope.example/v1',
+    );
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: uniqueKey,
+        modelId: 'deepseek-v4.1-flash-1214',
+        endpointHost: 'dashscope.example',
+        timestamp: now,
+        outputTokens: 40,
+        durationMs: 1000,
+      }),
+    );
+    tracker.ingestProviderReport(
+      {
+        authType: 'openai',
+        modelId: 'deepseek-v4.1-flash-1214',
+        status: 'healthy',
+        outputTokensPerSec: 105,
+      },
+      now,
+    );
+
+    // Two distinct endpoints sharing the same modelId.
+    const dupA = resolveModelRouteKey(
+      'openai',
+      'shared-flash',
+      'https://dup-a.example/v1',
+    );
+    const dupB = resolveModelRouteKey(
+      'openai',
+      'shared-flash',
+      'https://dup-b.example/v1',
+    );
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: dupA,
+        modelId: 'shared-flash',
+        endpointHost: 'dup-a.example',
+        timestamp: now,
+        outputTokens: 30,
+        durationMs: 1000,
+      }),
+    );
+    tracker.recordLocalEvent(
+      makeEvent({
+        kind: 'success',
+        routeKey: dupB,
+        modelId: 'shared-flash',
+        endpointHost: 'dup-b.example',
+        timestamp: now,
+        outputTokens: 50,
+        durationMs: 1000,
+      }),
+    );
+    tracker.ingestProviderReport(
+      {
+        authType: 'openai',
+        modelId: 'shared-flash',
+        status: 'healthy',
+        outputTokensPerSec: 200,
+      },
+      now,
+    );
+
+    const snap = tracker.snapshot();
+    const uniqueRoutes = snap.routes.filter(
+      (r) => r.modelId === 'deepseek-v4.1-flash-1214',
+    );
+    expect(uniqueRoutes).toHaveLength(1);
+    expect(uniqueRoutes[0]).toMatchObject({
+      routeKey: uniqueKey,
+      source: 'provider',
+      outputTokensPerSec: 105,
+      endpointHost: 'dashscope.example',
+    });
+
+    // Ambiguous dupA and dupB must stay local and never inherit unhashed 200 tok/s.
+    expect(snap.routes.find((r) => r.routeKey === dupA)?.source).toBe('local');
+    expect(snap.routes.find((r) => r.routeKey === dupB)?.source).toBe('local');
+  });
+});

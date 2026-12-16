@@ -1,0 +1,327 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
+import { ChatEditor } from './ChatEditor';
+import type { WebShellModelRouteHealth } from './model-health';
+import { WebShellPortalRootContext } from '../portalRoot';
+
+vi.mock('../hooks/useComposerCore', async (importOriginal) => {
+  const React = await import('react');
+  const actual =
+    await importOriginal<typeof import('../hooks/useComposerCore')>();
+  return {
+    ...actual,
+    useComposerCore: () => ({
+      containerRef: React.createRef<HTMLDivElement>(),
+      viewRef: { current: null },
+      workspaceActionsRef: { current: undefined },
+      mobileComposer: false,
+      focus: vi.fn(),
+      submitText: vi.fn(),
+      clearText: vi.fn(),
+      getText: () => '',
+      hasInput: () => false,
+      hasAttachments: false,
+      hasContent: false,
+      canSubmit: false,
+      submitBlocked: false,
+      submitPreparing: false,
+      pendingImageBatchCount: 0,
+      imageDragActive: false,
+      clearImageDragState: vi.fn(),
+      ingestFiles: vi.fn(),
+      imageTransferHandlers: { onDropCapture: vi.fn() },
+      handle: {
+        focus: vi.fn(),
+        insertText: vi.fn(),
+        setText: vi.fn(),
+        clear: vi.fn(),
+        retryLast: vi.fn(),
+        addTags: vi.fn(),
+        removeInlineTags: vi.fn(),
+        submit: vi.fn(),
+        hasAttachments: () => false,
+      },
+      pastedImages: [],
+      removeImage: vi.fn(),
+      pastedFiles: [],
+      removeFile: vi.fn(),
+      expandPastedText: vi.fn(),
+      composerTags: [],
+      removeTopTag: vi.fn(),
+      addTags: vi.fn(),
+      removeInlineTags: vi.fn(),
+      insertText: vi.fn(),
+      pressEditingKey: vi.fn(),
+      setComposing: vi.fn(),
+      resetVerticalColumn: vi.fn(),
+      setText: vi.fn(),
+      submit: vi.fn(),
+      clear: vi.fn(),
+      retryLast: vi.fn(),
+      replaceEditorText: vi.fn(),
+      shellMode: false,
+      setShellMode: vi.fn(),
+      toggleShellMode: vi.fn(),
+      currentMode: 'default',
+      sessionName: undefined,
+      searchState: {
+        searchMode: false,
+        searchQuery: '',
+        searchMatches: [],
+        searchActiveIndex: 0,
+        searchInputRef: React.createRef<HTMLInputElement>(),
+        searchUiRef: React.createRef<HTMLDivElement>(),
+        openHistorySearch: vi.fn(),
+        closeSearch: vi.fn(),
+        submitSearchMatch: vi.fn(),
+        handleSearchKeyDown: vi.fn(),
+        handleSearchInput: vi.fn(),
+        handleSearchCompositionEnd: vi.fn(),
+      },
+      showShortcutHints: false,
+      followupState: null,
+      disabled: false,
+      onAcceptFollowup: vi.fn(),
+      onDismissFollowup: vi.fn(),
+      slashMenu: null,
+      openSlashMenu: vi.fn(),
+      closeSlashMenu: vi.fn(),
+      selectSlashCompletion: vi.fn(),
+      acceptSlashCompletion: vi.fn(),
+      atMenu: null,
+      closeAtMenu: vi.fn(),
+      selectAtCompletion: vi.fn(),
+      acceptAtCompletion: vi.fn(),
+      enterAtCategory: vi.fn(),
+      backAtCategories: vi.fn(),
+      updateAtSearch: vi.fn(),
+      selectAtTab: vi.fn(),
+    }),
+  };
+});
+
+vi.mock('../hooks/useAtMentionSources', () => ({
+  useAtMentionSources: () => ({
+    loadFiles: vi.fn(async () => []),
+    loadAgents: vi.fn(async () => []),
+    loadSkills: vi.fn(async () => []),
+  }),
+}));
+
+vi.mock('../hooks/useIsTouchComposer', () => ({
+  MODEL_SHEET_QUERY: '(max-width: 768px)',
+  TOUCH_COMPOSER_QUERY: '(pointer: coarse)',
+  useIsLargeScreen: () => false,
+  isCoarsePointerDevice: () => false,
+}));
+
+describe('ChatEditor model route health UI', () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    if (root) {
+      act(() => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    container?.remove();
+    container = null;
+  });
+
+  function renderEditor(options: {
+    language?: WebShellLanguage;
+    currentModel: string;
+    modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+    onRefreshModelHealth?: () => void;
+  }) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const availableModels = [
+      { id: 'ds-slow-403', label: '[IdeaLab] deepseek-v4.1-flash' },
+      { id: 'ds-degraded', label: '[DASHSCOP] deepseek-v4.1-flash-1214' },
+      { id: 'ds-provider-fast', label: '[PAI] DeepSeek-V4.1-Flash-1214' },
+    ];
+
+    act(() => {
+      root!.render(
+        <I18nProvider language={options.language ?? 'zh-CN'}>
+          <WebShellPortalRootContext.Provider value={container}>
+            <ChatEditor
+              onSubmit={vi.fn()}
+              currentModel={options.currentModel}
+              availableModels={availableModels}
+              onSelectModel={vi.fn()}
+              modelHealthById={options.modelHealthById}
+              onRefreshModelHealth={options.onRefreshModelHealth}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    return container;
+  }
+
+  it('shows a subtle trigger status dot only when current model is degraded/unhealthy, refreshes on open, renders provider/local badges, and toggles health sorting', () => {
+    const now = Date.now();
+    const healthById = new Map<string, WebShellModelRouteHealth>([
+      [
+        'ds-slow-403',
+        {
+          routeKey: 'anthropic/DeepSeek%2Fdeepseek-v4.1-flash#idealab',
+          authType: 'anthropic',
+          modelId: 'DeepSeek/deepseek-v4.1-flash',
+          source: 'local',
+          status: 'unhealthy',
+          errors: 3,
+          requests: 3,
+          consecutiveErrors: 3,
+          activeSessions: 1,
+          lastError: {
+            at: now - 60_000,
+            statusCode: 403,
+            failureReason: 'permission_denied',
+          },
+          updatedAt: now - 60_000,
+        },
+      ],
+      [
+        'ds-degraded',
+        {
+          routeKey: 'openai/deepseek-v4.1-flash-1214#dashscope',
+          authType: 'openai',
+          modelId: 'deepseek-v4.1-flash-1214',
+          source: 'local',
+          status: 'degraded',
+          outputTokensPerSec: 22,
+          ttftP50Ms: 2800,
+          errors: 1,
+          requests: 5,
+          activeSessions: 2,
+          lastError: {
+            at: now - 90_000,
+            statusCode: 429,
+            failureReason: 'rate_limited',
+          },
+          updatedAt: now - 30_000,
+        },
+      ],
+      [
+        'ds-provider-fast',
+        {
+          routeKey: 'openai/DeepSeek-V4.1-Flash-1214#pai',
+          authType: 'openai',
+          modelId: 'DeepSeek-V4.1-Flash-1214',
+          source: 'provider',
+          status: 'healthy',
+          outputTokensPerSec: 96,
+          ttftP50Ms: 380,
+          activeSessions: 4,
+          note: 'Provider live telemetry',
+          updatedAt: now - 5_000,
+        },
+      ],
+    ]);
+    const onRefreshModelHealth = vi.fn();
+
+    const host = renderEditor({
+      language: 'zh-CN',
+      currentModel: 'ds-slow-403',
+      modelHealthById: healthById,
+      onRefreshModelHealth,
+    });
+
+    // Unhealthy active model shows subtle trigger dot.
+    const triggerDot = host.querySelector(
+      '[data-web-shell-model-trigger-health="unhealthy"]',
+    );
+    expect(triggerDot).not.toBeNull();
+
+    // Open the model popover -> triggers onRefreshModelHealth.
+    const modelBtn = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-model-button]',
+    );
+    expect(modelBtn).not.toBeNull();
+    act(() => {
+      modelBtn!.click();
+    });
+    expect(onRefreshModelHealth).toHaveBeenCalledTimes(1);
+
+    // Check inline health summaries and source badge in default order.
+    const metas = Array.from(
+      host.querySelectorAll<HTMLElement>('[data-web-shell-model-health-meta]'),
+    );
+    expect(metas).toHaveLength(3);
+    expect(metas[0]?.textContent).toContain('403×3');
+    expect(metas[1]?.textContent).toContain('429');
+    expect(metas[1]?.textContent).toContain('22 tok/s');
+    expect(metas[2]?.textContent).toContain('96 tok/s');
+    expect(metas[2]?.textContent).toContain('提供方');
+    expect(metas[2]?.getAttribute('data-web-shell-model-health-source')).toBe(
+      'provider',
+    );
+
+    // Toggle sort to Health & speed -> healthy provider-fast moves to top, unhealthy 403 moves to bottom.
+    const sortBtn = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-model-health-sort]',
+    );
+    expect(sortBtn).not.toBeNull();
+    expect(sortBtn?.getAttribute('data-web-shell-model-health-sort')).toBe(
+      'default',
+    );
+    act(() => {
+      sortBtn!.click();
+    });
+    expect(sortBtn?.getAttribute('data-web-shell-model-health-sort')).toBe(
+      'health',
+    );
+
+    const sortedMetas = Array.from(
+      host.querySelectorAll<HTMLElement>('[data-web-shell-model-health-meta]'),
+    );
+    expect(
+      sortedMetas.map((el) =>
+        el.getAttribute('data-web-shell-model-health-status'),
+      ),
+    ).toEqual(['healthy', 'degraded', 'unhealthy']);
+  });
+
+  it('omits trigger status dot when current model is healthy', () => {
+    const healthById = new Map<string, WebShellModelRouteHealth>([
+      [
+        'ds-provider-fast',
+        {
+          routeKey: 'openai/DeepSeek-V4.1-Flash-1214#pai',
+          authType: 'openai',
+          modelId: 'DeepSeek-V4.1-Flash-1214',
+          source: 'provider',
+          status: 'healthy',
+          outputTokensPerSec: 96,
+          activeSessions: 0,
+          updatedAt: Date.now(),
+        },
+      ],
+    ]);
+
+    const host = renderEditor({
+      language: 'en',
+      currentModel: 'ds-provider-fast',
+      modelHealthById: healthById,
+    });
+    expect(
+      host.querySelector('[data-web-shell-model-trigger-health]'),
+    ).toBeNull();
+  });
+});

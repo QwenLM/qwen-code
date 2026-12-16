@@ -314,6 +314,7 @@ import {
   DaemonMetricsRing,
   dedupeManagedRuntimesByBridge,
 } from './daemon-metrics-ring.js';
+import { ModelRouteHealthTracker } from './model-route-health.js';
 import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
@@ -5302,6 +5303,7 @@ async function runQwenServeImpl(
     const metricsRing = new DaemonMetricsRing({
       capacity: DAEMON_METRICS_CAPACITY,
     });
+    const modelRouteHealthTracker = new ModelRouteHealthTracker();
     const { pipeStats, promptQueueWaitStats } = createDaemonPerfCounters();
     const recordPipeMessage = (
       direction: keyof DaemonPerfSnapshot['pipe'],
@@ -5405,6 +5407,9 @@ async function runQwenServeImpl(
             metricsRing.recordLlmDuration(durationMs);
           }
           metricsRing.recordApiActivity(apiErrors ?? 0, apiRetries ?? 0);
+        },
+        modelRouteHealth(event) {
+          modelRouteHealthTracker.recordLocalEvent(event);
         },
       };
       return telemetry;
@@ -8726,6 +8731,7 @@ async function runQwenServeImpl(
           pipeStats,
         ),
       getMetricsSeries: () => metricsRing.snapshot(),
+      modelRouteHealthTracker,
       getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
       getLoadAdmissionSnapshot: () =>

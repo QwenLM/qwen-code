@@ -1,0 +1,167 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import express from 'express';
+import request from 'supertest';
+import { describe, expect, it, vi } from 'vitest';
+import { resolveModelRouteKey } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
+import { ModelRouteHealthTracker } from '../model-route-health.js';
+import {
+  collectConfiguredProviderHealthTargets,
+  registerDaemonModelHealthRoutes,
+} from './daemon-model-health.js';
+
+describe('daemon model-health routes', () => {
+  function makeApp(opts?: {
+    tracker?: ModelRouteHealthTracker;
+    resolveTargets?: Parameters<
+      typeof registerDaemonModelHealthRoutes
+    >[1]['resolveConfiguredProviderHealthTargets'];
+  }) {
+    const app = express();
+    app.use(express.json());
+    const tracker = opts?.tracker ?? new ModelRouteHealthTracker();
+    registerDaemonModelHealthRoutes(app, {
+      tracker,
+      resolveConfiguredProviderHealthTargets: opts?.resolveTargets,
+    });
+    return { app, tracker };
+  }
+
+  it('serves GET /daemon/model-health and accepts POST /daemon/model-health/provider batches', async () => {
+    const { app, tracker } = makeApp();
+    const localKey = resolveModelRouteKey(
+      'openai',
+      'deepseek-v4.1-flash',
+      'https://local-obs.example/v1',
+    );
+    tracker.recordLocalEvent({
+      kind: 'success',
+      routeKey: localKey,
+      authType: 'openai',
+      modelId: 'deepseek-v4.1-flash',
+      endpointHost: 'local-obs.example',
+      sessionId: 'sess-1',
+      timestamp: Date.now(),
+      durationMs: 1000,
+      ttftMs: 300,
+      generationMs: 700,
+      outputTokens: 60,
+    });
+
+    const pushRes = await request(app)
+      .post('/daemon/model-health/provider')
+      .send({
+        routes: [
+          {
+            authType: 'openai',
+            modelId: 'deepseek-v4.1-flash',
+            baseUrl: 'https://provider-reported.example/v1',
+            status: 'healthy',
+            outputTokensPerSec: 112,
+            ttftP50Ms: 290,
+            note: 'Gateway telemetry',
+          },
+        ],
+      })
+      .expect(200);
+    expect(pushRes.body).toEqual({ ok: true, accepted: 1 });
+
+    const getRes = await request(app).get('/daemon/model-health').expect(200);
+    expect(getRes.body.v).toBe(1);
+    expect(getRes.body.routes).toHaveLength(2);
+    const providerRoute = getRes.body.routes.find(
+      (r: { endpointHost?: string }) =>
+        r.endpointHost === 'provider-reported.example',
+    );
+    expect(providerRoute).toMatchObject({
+      source: 'provider',
+      status: 'healthy',
+      outputTokensPerSec: 112,
+      ttftP50Ms: 290,
+      note: 'Gateway telemetry',
+    });
+  });
+
+  it('rejects empty or invalid POST /daemon/model-health/provider payloads with 400', async () => {
+    const { app } = makeApp();
+    await request(app)
+      .post('/daemon/model-health/provider')
+      .send({ routes: [{ modelId: 'missing-metrics' }] })
+      .expect(400);
+    await request(app)
+      .post('/daemon/model-health/provider')
+      .send({})
+      .expect(400);
+  });
+
+  it('triggers on-demand healthUrl refresh on GET /daemon/model-health and respects ?refresh=1', async () => {
+    const fetchUrl = vi.fn(async () => ({
+      status: 'healthy',
+      outputTokensPerSec: 77,
+      ttftP50Ms: 500,
+    }));
+    const tracker = new ModelRouteHealthTracker({
+      healthUrlCacheMs: 60_000,
+      fetchUrl,
+    });
+    const { app } = makeApp({
+      tracker,
+      resolveTargets: () => [
+        {
+          healthUrl: 'https://gw.example/v1/health',
+          authType: 'openai',
+          modelId: 'deepseek-v4.1-flash',
+          baseUrl: 'https://gw.example/v1',
+        },
+      ],
+    });
+
+    const first = await request(app).get('/daemon/model-health').expect(200);
+    expect(fetchUrl).toHaveBeenCalledTimes(1);
+    expect(first.body.routes[0]).toMatchObject({
+      source: 'provider',
+      outputTokensPerSec: 77,
+    });
+
+    await request(app).get('/daemon/model-health').expect(200);
+    expect(fetchUrl).toHaveBeenCalledTimes(1);
+
+    await request(app).get('/daemon/model-health?refresh=1').expect(200);
+    expect(fetchUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it('collectConfiguredProviderHealthTargets resolves protocol and envKey cleanly', () => {
+    const targets = collectConfiguredProviderHealthTargets(
+      {
+        idealab: [
+          {
+            id: 'DeepSeek/deepseek-v4.1-flash',
+            baseUrl: 'https://idealab.example/v1',
+            healthUrl: 'https://idealab.example/health',
+            envKey: 'IDEALAB_KEY',
+          },
+          {
+            id: 'no-health-url',
+            baseUrl: 'https://idealab.example/v1',
+          },
+        ],
+      },
+      { idealab: 'anthropic' },
+      { IDEALAB_KEY: 'sk-test' },
+    );
+
+    expect(targets).toEqual([
+      {
+        healthUrl: 'https://idealab.example/health',
+        authType: 'anthropic',
+        modelId: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'https://idealab.example/v1',
+        apiKey: 'sk-test',
+      },
+    ]);
+  });
+});
