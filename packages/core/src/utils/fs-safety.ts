@@ -7,6 +7,7 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { getErrnoCode } from './errors.js';
+import { isSubpath } from './paths.js';
 
 /**
  * Shared filesystem-safety guards for destructive maintenance sweeps.
@@ -38,17 +39,21 @@ export type PathCheckOutcome = 'ok' | 'missing' | 'unsafe' | 'error';
  */
 export async function verifyNoSymlinkAncestors(
   managedRoot: string,
+  /**
+   * `realpath(managedRoot)`. Fails closed with `'error'` when undefined: an
+   * unresolvable managed root means parent containment cannot be verified, so
+   * deleting under it is not safe. Containment is never silently skipped.
+   */
   realManagedRoot: string | undefined,
   targetDir: string,
 ): Promise<PathCheckOutcome> {
+  if (!realManagedRoot) {
+    return 'error';
+  }
   const rel = path.relative(managedRoot, targetDir);
-  if (
-    !rel ||
-    rel === '.' ||
-    rel === '..' ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
+  // isSubpath() accepts equal paths, so the root itself needs an explicit
+  // rejection here; containment semantics stay owned by isSubpath().
+  if (!rel || rel === '.' || !isSubpath(managedRoot, targetDir)) {
     return 'unsafe';
   }
 
@@ -66,19 +71,12 @@ export async function verifyNoSymlinkAncestors(
     }
   }
 
-  if (realManagedRoot) {
-    const realParent = await safeRealpath(path.dirname(targetDir));
-    if (!realParent) {
-      return 'missing';
-    }
-    const parentRel = path.relative(realManagedRoot, realParent);
-    if (
-      parentRel === '..' ||
-      parentRel.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(parentRel)
-    ) {
-      return 'unsafe';
-    }
+  const realParent = await safeRealpath(path.dirname(targetDir));
+  if (!realParent) {
+    return 'missing';
+  }
+  if (!isSubpath(realManagedRoot, realParent)) {
+    return 'unsafe';
   }
 
   return 'ok';

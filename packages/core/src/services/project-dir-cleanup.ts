@@ -361,6 +361,14 @@ export async function cleanupEmptyProjectDirs(
   }
 
   const realProjectsDir = await safeRealpath(resolvedProjectsDir);
+  if (!realProjectsDir) {
+    // An unresolvable root means parent containment cannot be verified: fail
+    // closed at the root level so nothing is removed and the pass is not
+    // certified complete.
+    debugLogger.debug(`Cannot resolve projectsDir ${resolvedProjectsDir}`);
+    result.errors++;
+    return result;
+  }
   const { excludedNames, ok } = await buildExclusionSet(
     resolvedProjectsDir,
     realProjectsDir,

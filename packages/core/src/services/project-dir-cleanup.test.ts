@@ -965,4 +965,30 @@ describe('cleanupEmptyProjectDirs', () => {
       completed: false,
     });
   });
+
+  it('fails closed with zero removals when the managed root cannot be resolved', async () => {
+    const victim = mkProjectTree(
+      projectsDir,
+      '-tmp-unresolvable-root',
+      ['chats'],
+      oldDate,
+    );
+    const realRealpath = fs.promises.realpath.bind(fs.promises);
+    vi.spyOn(fs.promises, 'realpath').mockImplementation((async (
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (String(target) === projectsDir) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return realRealpath(target, ...(rest as []));
+    }) as typeof fs.promises.realpath);
+
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
+
+    expect(result.removed).toBe(0);
+    expect(result.errors).toBeGreaterThan(0);
+    expect(result.completed).toBe(false);
+    expect(fs.existsSync(victim)).toBe(true);
+  });
 });

@@ -130,9 +130,14 @@ Safety and boundedness invariants:
 - **Symlink safety:** Uses `dirent.isDirectory()` and `fs.lstat()` throughout
   and calls the shared `verifyNoSymlinkAncestors()` from
   `packages/core/src/utils/fs-safety.ts` to re-validate every path component
-  from the managed root down to the target (plus `realpath` parent containment)
-  immediately before each `fs.rmdir()`, blocking both `readdir`→`lstat` and
-  scan→`rmdir` intermediate symlink swaps. Because Node.js lacks
+  from the managed root down to the target (plus `realpath` parent containment,
+  whose semantics are owned by the existing `isSubpath()` helper in
+  `packages/core/src/utils/paths.ts`) immediately before each `fs.rmdir()`,
+  blocking both `readdir`→`lstat` and scan→`rmdir` intermediate symlink swaps.
+  Containment is never silently skipped: an unresolvable managed root returns
+  `'error'` from the guard, and both sweeps fail closed at the root level
+  (zero removals, `completed: false`) when `safeRealpath(root)` yields
+  `undefined`. Because Node.js lacks
   `unlinkat(AT_REMOVEDIR)`, a concurrent same-user swap inside the single POSIX
   `rmdir(path)` syscall itself remains an accepted platform limit (bounded to
   empty directories only).

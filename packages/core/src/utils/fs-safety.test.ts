@@ -60,10 +60,11 @@ describe('fs-safety', () => {
       await expect(
         verifyNoSymlinkAncestors(root, realRoot, dotDotNamed),
       ).resolves.toBe('ok');
-      // Containment check is skipped when the caller has no resolved root.
+      // An unresolvable managed root fails closed instead of silently skipping
+      // containment, so a third caller cannot get 'ok' with the check disabled.
       await expect(
         verifyNoSymlinkAncestors(root, undefined, nested),
-      ).resolves.toBe('ok');
+      ).resolves.toBe('error');
     });
 
     it('rejects the root itself, parent escapes, and absolute paths outside the root', async () => {
@@ -121,6 +122,16 @@ describe('fs-safety', () => {
         ),
       ).resolves.toBe('unsafe');
       expect(fs.existsSync(path.join(inRootDecoy, 'archive'))).toBe(true);
+    });
+
+    // With the caller's own resolved root, the root-self case is also rejected
+    // by parent containment (the root's parent lies outside it), which would
+    // mask the explicit root-self clause. A broader resolved root isolates it.
+    it('rejects the managed root itself even when the resolved root is broader', async () => {
+      const broaderResolvedRoot = fs.realpathSync(path.dirname(root));
+      await expect(
+        verifyNoSymlinkAncestors(root, broaderResolvedRoot, root),
+      ).resolves.toBe('unsafe');
     });
 
     it('rejects a non-directory component and reports missing for ENOENT', async () => {

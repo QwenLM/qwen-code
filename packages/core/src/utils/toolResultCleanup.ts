@@ -62,6 +62,14 @@ export async function cleanupOldToolResults(
   }
 
   const realTempDir = await safeRealpath(resolvedTempDir);
+  if (!realTempDir) {
+    // Cannot verify parent containment under an unresolvable root: fail closed
+    // before deleting anything and report the sweep as incomplete.
+    debugLogger.debug(`Cannot resolve globalTempDir ${resolvedTempDir}`);
+    result.errors++;
+    result.completed = false;
+    return result;
+  }
   const now = Date.now();
 
   for (const projectHash of projectDirs) {
