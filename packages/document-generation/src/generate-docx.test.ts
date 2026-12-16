@@ -121,6 +121,38 @@ describe('DOCX generation', () => {
     },
   );
 
+  it('writes tabs as tab elements in titles and paragraphs', async () => {
+    const generate = await createDocxGenerator(workspace);
+    const result = await generate({
+      ...input,
+      title: 'NDA\t合同',
+      paragraphs: ['\tItem A\t\tItem B \nTotal\t'],
+    });
+    const zip = await JSZip.loadAsync(await readFile(result.resolvedPath));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    // A raw tab inside w:t extracts as the same text, so check the elements.
+    expect(xml).not.toContain('\t');
+    const content = (xml.match(/<w:p>.*?<\/w:p>/gs) ?? []).map((paragraph) =>
+      Array.from(
+        paragraph.matchAll(/<w:(tab|br)\/>|<w:t\b[^>]*>([^<]*)<\/w:t>/g),
+        ([, element, text]) => (element ? `<${element}>` : text),
+      ).join(''),
+    );
+    expect(content).toEqual([
+      'NDA<tab>合同',
+      '<tab>Item A<tab><tab>Item B <br>Total<tab>',
+    ]);
+  });
+
+  it('accepts exactly 10,000 line breaks and tabs, counting CRLF once', async () => {
+    const generate = await createDocxGenerator(workspace);
+    const result = await generate({
+      ...input,
+      paragraphs: ['\r\n'.repeat(5_000), '\t'.repeat(5_000)],
+    });
+    expect(result.sizeBytes).toBeGreaterThan(0);
+  });
+
   it('preserves an existing destination', async () => {
     await writeFile(path.join(workspace, 'nda.docx'), 'keep me');
     const generate = await createDocxGenerator(workspace);
@@ -214,6 +246,18 @@ describe('DOCX generation', () => {
       patch: { paragraphs: ['invalid\ud800text'] },
     },
     { name: 'oversized text', patch: { paragraphs: ['x'.repeat(1_048_577)] } },
+    {
+      name: 'too many line breaks',
+      patch: { paragraphs: ['\n'.repeat(10_001)] },
+    },
+    { name: 'too many tabs', patch: { paragraphs: ['\t'.repeat(10_001)] } },
+    {
+      name: 'too many line breaks and tabs across the document',
+      patch: {
+        title: 'a\tb',
+        paragraphs: ['\n'.repeat(5_000), '\t'.repeat(5_000)],
+      },
+    },
     { name: 'workspace override', patch: { workspace: '/another-workspace' } },
   ])('rejects $name without creating files', async ({ patch }) => {
     const generate = await createDocxGenerator(workspace);

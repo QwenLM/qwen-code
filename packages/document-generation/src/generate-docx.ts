@@ -14,12 +14,15 @@ import {
   rm,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
+import { Document, HeadingLevel, Packer, Paragraph, Tab, TextRun } from 'docx';
 import { z } from 'zod';
 
 export const DOCX_MIME =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const MAX_CONTENT_BYTES = 1_048_576;
+// Each line break or tab becomes its own XML element, and render time grows
+// faster than their number, so the byte limit alone does not bound the work.
+const MAX_BREAKS_AND_TABS = 10_000;
 
 function isXmlText(text: string): boolean {
   return Array.from(text).every((character) => {
@@ -33,6 +36,10 @@ function isXmlText(text: string): boolean {
       (point >= 0x10000 && point <= 0x10ffff)
     );
   });
+}
+
+function countBreaksAndTabs(text: string): number {
+  return text.match(/\r\n|[\r\n\t]/g)?.length ?? 0;
 }
 
 function isOutputPath(value: string): boolean {
@@ -110,6 +117,14 @@ const inputSchema = z
         paragraphs.reduce((size, text) => size + Buffer.byteLength(text), 0) <=
       MAX_CONTENT_BYTES,
     'Document text must not exceed 1 MiB in UTF-8.',
+  )
+  .refine(
+    ({ title, paragraphs }) =>
+      paragraphs.reduce(
+        (count, text) => count + countBreaksAndTabs(text),
+        countBreaksAndTabs(title),
+      ) <= MAX_BREAKS_AND_TABS,
+    'Document text must not contain more than 10,000 line breaks and tabs in total. Use separate paragraphs instead of line breaks.',
   );
 
 export const docxResultShape = {
@@ -130,11 +145,15 @@ function isWithinWorkspace(root: string, directory: string): boolean {
 }
 
 function createTextRuns(text: string): TextRun[] {
-  return text
-    .split(/\r\n|\r|\n/)
-    .map(
-      (line, index) => new TextRun({ text: line, break: index > 0 ? 1 : 0 }),
-    );
+  return text.split(/\r\n|\r|\n/).map(
+    (line, index) =>
+      new TextRun({
+        break: index > 0 ? 1 : 0,
+        children: line
+          .split('\t')
+          .flatMap((part, tab) => (tab > 0 ? [new Tab(), part] : [part])),
+      }),
+  );
 }
 
 async function checkDirectory(
@@ -215,7 +234,20 @@ export async function createDocxGenerator(workspacePath: string) {
       const handle = await open(temporaryFile, 'wx', 0o600);
       try {
         await handle.writeFile(bytes);
-        await handle.sync();
+        try {
+          await handle.sync();
+        } catch (error) {
+          // Recent Node.js versions disable fsync under --permission. The
+          // bytes are already written, so only crash durability is lost.
+          if (
+            !(
+              error instanceof Error &&
+              'code' in error &&
+              error.code === 'ERR_ACCESS_DENIED'
+            )
+          )
+            throw error;
+        }
       } finally {
         await handle.close();
       }

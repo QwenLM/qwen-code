@@ -80,6 +80,21 @@ describe('document MCP server', () => {
     );
   });
 
+  it('explains the line break and tab limit', async () => {
+    const result = await client.callTool({
+      name: 'generate_docx',
+      arguments: {
+        outputPath: 'report.docx',
+        title: 'Report',
+        paragraphs: ['\n'.repeat(10_001)],
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain(
+      'more than 10,000 line breaks and tabs',
+    );
+  });
+
   it('rejects unsafe paths through the protocol', async () => {
     const result = await client.callTool({
       name: 'generate_docx',

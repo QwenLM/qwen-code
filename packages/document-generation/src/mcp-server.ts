@@ -25,7 +25,7 @@ export async function createDocumentServer(
     {
       title: 'Generate Word document',
       description:
-        'Create a DOCX from a title and plain paragraphs inside the configured workspace. Maximum 200 title characters, 1000 paragraphs, and 1 MiB total UTF-8 text. Existing files are never overwritten. After success, call record_artifact with the returned resolvedPath as workspacePath and kind="document" to publish the document.',
+        'Create a DOCX from a title and plain paragraphs inside the configured workspace. Maximum 200 title characters, 1000 paragraphs, 1 MiB total UTF-8 text, and 10,000 line breaks and tabs in total. Existing files are never overwritten. After success, call record_artifact with the returned resolvedPath as workspacePath and kind="document" to publish the document.',
       inputSchema: z.object(docxInputShape).strict(),
       outputSchema: docxResultShape,
       annotations: {

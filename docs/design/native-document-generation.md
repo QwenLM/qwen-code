@@ -74,8 +74,9 @@ The result contains the absolute `resolvedPath`, fixed DOCX `mimeType`, and
 `sizeBytes` in both structured output and text. The server returns an MCP tool
 error for expected failures, without success metadata.
 
-Limits are 200 title characters, 1000 paragraphs, 1 MiB total UTF-8 text, and
-a 500-character relative output path. Invalid XML characters, absolute paths,
+Limits are 200 title characters, 1000 paragraphs, 1 MiB total UTF-8 text,
+10,000 line breaks and tabs in total, and a 500-character relative output path.
+Line breaks and tabs are kept as Word line breaks and tab stops. Invalid XML characters, absolute paths,
 parent traversal, unsafe display or filename characters, and unknown input keys are
 rejected. The title uses the document title style. Paragraphs are literal text.
 

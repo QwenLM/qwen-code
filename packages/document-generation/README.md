@@ -50,7 +50,8 @@ output and text. The tool writes the file; the skill publishes it separately.
 The title becomes the document title, and each paragraph is literal text.
 
 Limits are 200 title characters, 1000 paragraphs, 1 MiB total UTF-8 text,
-and a 500-character relative output path. Invalid XML characters, parent
+10,000 line breaks and tabs in total, and a 500-character relative output path.
+Line breaks and tabs are kept as Word line breaks and tab stops. Invalid XML characters, parent
 traversal, absolute paths, unsafe display or filename characters, and symlink parents
 are rejected. Existing destinations, including symlinks, are never replaced.
 Choose a new filename to create a revised document.
