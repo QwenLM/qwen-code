@@ -44,7 +44,7 @@ function renderSuggestions(props: {
           suggestions={props.suggestions}
           disabled={props.disabled}
           onSelect={props.onSelect ?? vi.fn()}
-          editorRef={props.editorRef ?? { current: null }}
+          editorRef={props.editorRef}
           expand={props.expand}
           onCommitFollowup={props.onCommitFollowup ?? vi.fn()}
         />
@@ -91,6 +91,10 @@ describe('FollowupSuggestions', () => {
         onCommitFollowup: vi.fn(),
       });
       const buttons = Array.from(el.querySelectorAll('button'));
+      const sendIcon = el.querySelector('[data-web-shell-followup-chip] svg');
+      expect(sendIcon?.getAttribute('aria-hidden')).toBe('true');
+      expect(sendIcon?.classList.contains('rtl:-scale-x-100')).toBe(true);
+      expect(el.querySelector('[role=status]')?.textContent).toBe('');
       expect(
         el
           .querySelector('[data-web-shell-followup-chip]')
@@ -146,6 +150,7 @@ describe('FollowupSuggestions', () => {
     const el = renderSuggestions({
       suggestions: ['list unpaid policies', 'group by due date'],
       onSelect,
+      editorRef: { current: null },
     });
     const group = el.querySelector('[data-web-shell-followup-chips]');
     expect(group?.getAttribute('aria-label')).toBe('You might also ask');
@@ -214,6 +219,7 @@ describe('FollowupSuggestions', () => {
       suggestions: ['list unpaid policies'],
       disabled: true,
       onSelect,
+      editorRef: { current: null },
     });
     const chip = el.querySelector<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
@@ -224,7 +230,10 @@ describe('FollowupSuggestions', () => {
   });
 
   it('toggles full suggestion text and preview state', () => {
-    const el = renderSuggestions({ suggestions: ['A long suggestion'] });
+    const el = renderSuggestions({
+      suggestions: ['A long suggestion'],
+      editorRef: { current: null },
+    });
     const toggle = Array.from(
       el.querySelectorAll<HTMLButtonElement>('button'),
     ).find((button) => button.textContent === 'Show full text')!;
@@ -239,7 +248,10 @@ describe('FollowupSuggestions', () => {
   });
 
   it('links the disclosure toggle to the controlled list region', () => {
-    const el = renderSuggestions({ suggestions: ['Show totals'] });
+    const el = renderSuggestions({
+      suggestions: ['Show totals'],
+      editorRef: { current: null },
+    });
     const toggle = el.querySelector<HTMLButtonElement>(
       'button[aria-expanded]',
     )!;
@@ -281,7 +293,10 @@ describe('FollowupSuggestions', () => {
   });
 
   it('distinguishes the edit action from the send action', () => {
-    const el = renderSuggestions({ suggestions: ['Show totals'] });
+    const el = renderSuggestions({
+      suggestions: ['Show totals'],
+      editorRef: { current: null },
+    });
     expect(
       el
         .querySelector('[data-web-shell-followup-fill]')
@@ -426,7 +441,7 @@ describe('useFollowupTranscriptTail', () => {
     expect(editor.insertText).toHaveBeenCalledExactlyOnceWith(suggestion);
     expect(editor.getText()).toBe('First line\nSecond line');
     expect(commit).toHaveBeenCalledOnce();
-    expect(container!.querySelector('[role=status]')).toBeNull();
+    expect(container!.querySelector('[role=status]')?.textContent).toBe('');
   });
 
   it('releases the fill latch when the host keeps the list mounted', async () => {
@@ -464,7 +479,7 @@ describe('useFollowupTranscriptTail', () => {
     act(() => button('[data-web-shell-followup-fill]').click());
     expect(button('[role=status]').textContent).toContain('Draft kept');
     act(() => button('[data-web-shell-followup-chip]').click());
-    expect(container!.querySelector('[role=status]')).toBeNull();
+    expect(container!.querySelector('[role=status]')?.textContent).toBe('');
   });
 
   it('keeps whitespace and shell input intact and leaves explicit send available', () => {
@@ -491,14 +506,14 @@ describe('useFollowupTranscriptTail', () => {
     act(() => button('[aria-expanded]').click());
     expect(container!.querySelector('[role=status]')).toBeNull();
     act(() => button('[aria-expanded]').click());
-    expect(container!.querySelector('[role=status]')).toBeNull();
+    expect(container!.querySelector('[role=status]')?.textContent).toBe('');
     setDraft('');
     setShellMode(true);
     act(() => button('[data-web-shell-followup-fill]').click());
     expect(button('[role=status]').textContent).toContain('shell mode');
     setShellMode(false);
     act(() => button('[data-web-shell-followup-fill]').click());
-    expect(container!.querySelector('[role=status]')).toBeNull();
+    expect(container!.querySelector('[role=status]')?.textContent).toBe('');
     expect(commit).toHaveBeenCalledOnce();
   });
 
@@ -690,6 +705,15 @@ describe('useFollowupTranscriptTail', () => {
     expect(
       container.querySelector('[data-web-shell-followup-fill]'),
     ).toBeNull();
+    const icon = chips[0]!.querySelector('svg');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    expect(icon?.classList.contains('rtl:-scale-x-100')).toBe(true);
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    chips[0]!.dispatchEvent(mouseDown);
+    expect(mouseDown.defaultPrevented).toBe(true);
     act(() => chips[0]!.click());
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('PR #1: Fix');
   });

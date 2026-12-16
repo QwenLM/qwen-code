@@ -223,9 +223,9 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
           <XIcon aria-hidden="true" />
         </Button>
       </div>
-      {open && notice && (
+      {open && (
         <p role="status" className="px-2 text-sm">
-          {labels[notice]}
+          {notice ? labels[notice] : ''}
         </p>
       )}
       <ul

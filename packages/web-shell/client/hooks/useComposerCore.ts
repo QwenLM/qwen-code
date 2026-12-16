@@ -6578,7 +6578,6 @@ export function useComposerCore(
         acceptedDuringSubmit = true;
       });
       settled = true;
-      if (accepted === false) return false;
       if (acceptedDuringSubmit || accepted === true) commit();
       return true;
     },

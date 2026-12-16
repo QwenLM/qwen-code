@@ -65,6 +65,7 @@ export function useStatusTail(options: Options) {
   const text = statusMessages[language];
   const [dismissed, setDismissed] = useState<string>();
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const [draftNotice, setDraftNotice] = useState<'shell' | 'refused'>();
   const [, expire] = useState(0);
   const { connection, workspaceSettingsState, gitDiffWorkspaceCwd } = options;
   const settings =
@@ -124,6 +125,9 @@ export function useStatusTail(options: Options) {
   }, [deadline]);
   const pr = items.find((item) => item.number !== undefined);
   useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
+  useEffect(() => {
+    setDraftNotice(undefined);
+  }, [sessionKey, visible]);
   const content = quick ? (
     <>
       {leading}
@@ -154,9 +158,18 @@ export function useStatusTail(options: Options) {
               if (kind === 'git') options.onGit();
               else if (kind === 'failed') onTasks?.();
               else if (kind === 'draft') {
-                fillComposerSuggestion(editorRef.current, text.prompt, {
-                  expand: options.expand,
-                });
+                const outcome = fillComposerSuggestion(
+                  editorRef.current,
+                  text.prompt,
+                  { expand: options.expand },
+                );
+                setDraftNotice(
+                  outcome === 'shell'
+                    ? 'shell'
+                    : outcome === 'filled'
+                      ? undefined
+                      : 'refused',
+                );
               } else setTrigger(event.currentTarget);
             }}
           >
@@ -173,6 +186,13 @@ export function useStatusTail(options: Options) {
         >
           <X aria-hidden="true" />
         </Button>
+        <span role="status" className="text-muted-foreground">
+          {draftNotice === 'shell'
+            ? text.draftShellRefused
+            : draftNotice === 'refused'
+              ? text.draftRefused
+              : ''}
+        </span>
       </div>
       {pr && summary && trigger && (
         <SessionActionSheet

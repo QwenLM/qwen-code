@@ -102,4 +102,73 @@ describe('follow-up chip admission', () => {
     });
     expect(commitAccepted).toHaveBeenCalledOnce();
   });
+
+  it('reports acceptance and commits when a false-returning host admits later', async () => {
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        commit?: () => void,
+      ) => {
+        queueMicrotask(() => commit?.());
+        return false;
+      },
+    );
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={null}>
+            <Harness onSubmit={onSubmit} />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    const commitAccepted = vi.fn();
+    let accepted = false;
+    act(() => {
+      accepted = latest!.selectFollowupChip('deferred false', commitAccepted);
+    });
+    expect(accepted).toBe(true);
+    expect(commitAccepted).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(commitAccepted).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(getPromptHistoryStorageKey()) ?? '').toContain(
+      'deferred false',
+    );
+  });
+
+  it('commits and reports acceptance when the host calls back synchronously and returns false', async () => {
+    const onSubmit = vi.fn((...args: unknown[]) => {
+      (args[3] as (() => void) | undefined)?.();
+      return false;
+    });
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={null}>
+            <Harness onSubmit={onSubmit} />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    const commitAccepted = vi.fn();
+    let accepted = false;
+    act(() => {
+      accepted = latest!.selectFollowupChip('sync false', commitAccepted);
+    });
+    expect(accepted).toBe(true);
+    expect(commitAccepted).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(getPromptHistoryStorageKey()) ?? '').toContain(
+      'sync false',
+    );
+  });
 });

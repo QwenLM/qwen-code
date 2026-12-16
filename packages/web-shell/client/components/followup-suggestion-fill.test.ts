@@ -111,5 +111,8 @@ describe('fillComposerSuggestion', () => {
     ).toBe('filled');
     expect(onBeforeReplace).toHaveBeenCalledOnce();
     expect(target.setText).toHaveBeenCalledWith('new');
+    expect(onBeforeReplace.mock.invocationCallOrder[0]).toBeLessThan(
+      target.setText.mock.invocationCallOrder[0],
+    );
   });
 });

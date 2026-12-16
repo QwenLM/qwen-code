@@ -17,5 +17,6 @@ Apply the approval margin only when the slot contains a card so an empty
 slot cannot double that gap.
 
 Verify light and dark themes, two-line truncation on narrow screens and
-the accessible name. Selecting a suggestion must still submit once and
-preserve drafts. Inline completion and suggestion generation are unchanged.
+the accessible name. The row body fills and expands the composer for editing;
+only the Send control submits once and preserves drafts. Inline completion
+and suggestion generation are unchanged.

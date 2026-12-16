@@ -576,6 +576,20 @@ describe('useComposerCore mobile textarea backend', () => {
     expect(textarea.selectionStart).toBe(6);
     expect(textarea.selectionEnd).toBe(6);
 
+    act(() => latest!.replaceEditorText(''));
+    act(() => latest!.insertText('A\r\nB'));
+    expect(latest!.getText()).toBe('A\nB');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([3, 3]);
+    act(() => latest!.insertText('X\r\nY', { mode: 'replace' }));
+    expect(latest!.getText()).toBe('X\nY');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([3, 3]);
+
     act(() => latest!.clear());
     expect(latest!.mobileComposer!.value).toBe('');
     expect(latest!.hasInput()).toBe(false);
@@ -1942,29 +1956,6 @@ describe('touch editing-row keys', () => {
     expect(localStorage.getItem('qwen-web-shell-history')).toContain(
       'suggested text',
     );
-  });
-
-  it('returns false for a refused follow-up chip without recording history or committing', async () => {
-    mockTouchDevice();
-    const onSubmit = vi.fn((...args: unknown[]) => {
-      (args[3] as (() => void) | undefined)?.();
-      return false;
-    });
-    await mount({ sessionId: 'chip-refused', onSubmit });
-    const commitAccepted = vi.fn();
-    let submitted = true;
-
-    act(() => {
-      submitted = latest!.selectFollowupChip(
-        'refused suggestion',
-        commitAccepted,
-      );
-    });
-
-    expect(submitted).toBe(false);
-    expect(onSubmit).toHaveBeenCalledOnce();
-    expect(commitAccepted).not.toHaveBeenCalled();
-    expect(localStorage.getItem('qwen-web-shell-history')).toBeNull();
   });
 
   it('preserves staged file and image attachments across selectFollowupChip without forwarding them', async () => {

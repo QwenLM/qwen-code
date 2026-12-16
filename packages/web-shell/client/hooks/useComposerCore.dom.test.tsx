@@ -5999,5 +5999,8 @@ describe('insertText line endings', () => {
     expect(latest!.getText()).toBe('First line\nSecond line');
     act(() => latest!.insertText('A\r\nB', { mode: 'replace' }));
     expect(latest!.getText()).toBe('A\nB');
+    expect(latest!.viewRef.current!.state.selection.main.anchor).toBe(
+      'A\nB'.length,
+    );
   });
 });

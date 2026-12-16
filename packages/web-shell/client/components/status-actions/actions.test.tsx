@@ -143,14 +143,18 @@ it.each(WEB_SHELL_LANGUAGES)(
     vi.setSystemTime(now);
     const host = document.createElement('div');
     const root = createRoot(host);
+    let draft = '';
     const editor = {
-      getText: vi.fn(() => ''),
+      getText: vi.fn(() => draft),
       isShellMode: vi.fn(() => false),
-      insertText: vi.fn(),
+      insertText: vi.fn((value: string) => {
+        draft = value;
+      }),
     };
     const text = statusMessages[language];
     const onGit = vi.fn(),
       onTasks = vi.fn();
+    const expand = vi.fn();
     const options = {
       ...owner,
       connection: owner,
@@ -163,7 +167,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       blocked: false,
       empty: true,
       editorRef: { current: editor },
-      expand: vi.fn(),
+      expand,
       onGit,
       onTasks,
       tasks: [task],
@@ -356,11 +360,26 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(commentPrompt).not.toContain(prMessages[language].push);
       render({});
       expect(host.textContent).toContain(text.draft);
+      expect(host.querySelector('[role=status]')?.textContent).toBe('');
+      expect(expand).not.toHaveBeenCalled();
       editor.getText.mockReturnValueOnce('unsaved');
       act(() => host.querySelector('button')!.click());
       expect(editor.insertText).not.toHaveBeenCalled();
+      expect(expand).not.toHaveBeenCalled();
+      editor.isShellMode.mockReturnValueOnce(true);
+      act(() => host.querySelector('button')!.click());
+      expect(editor.insertText).not.toHaveBeenCalled();
+      expect(expand).not.toHaveBeenCalled();
+      expect(host.querySelector('[role=status]')?.textContent).toBe(
+        text.draftShellRefused,
+      );
       act(() => host.querySelector('button')!.click());
       expect(editor.insertText).toHaveBeenCalledWith(text.prompt);
+      expect(expand).toHaveBeenCalledOnce();
+      expect(expand.mock.invocationCallOrder[0]).toBeLessThan(
+        editor.insertText.mock.invocationCallOrder[0],
+      );
+      expect(host.querySelector('[role=status]')?.textContent).toBe('');
       act(() => vi.advanceTimersByTime(300000));
       expect(host.textContent).toBe('before');
     } finally {
