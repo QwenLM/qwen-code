@@ -542,10 +542,15 @@ export function AddMenu({
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
+      // A closed drawer no longer swallows pointer events, so the trigger can
+      // be tapped again during the exit animation — before onCloseAutoFocus
+      // has run the chosen action. Run it here instead of dropping it.
+      const pendingAction = pendingCloseActionRef.current;
       cacheRef.current = createBuiltinProviderCache();
       pendingCloseActionRef.current = null;
       setPage(commandsOnly ? 'commands' : 'root');
       setCommandQuery('');
+      pendingAction?.();
     }
     setOpen(nextOpen);
     onOpenChange?.(nextOpen);

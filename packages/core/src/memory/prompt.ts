@@ -497,12 +497,7 @@ export function buildManagedAutoMemoryPrompt(
         '',
         ...MEMORY_FRONTMATTER_EXAMPLE,
         '',
-        'The runtime rebuilds the PROJECT and TEAM indexes from topic files. Edit the topics directly.',
-        ...(userSection
-          ? [
-              'For USER memory, keep one pointer per entry in the USER index using `- [Title](file.md) — one-line hook` without frontmatter.',
-            ]
-          : []),
+        'The runtime rebuilds every `MEMORY.md` index (PROJECT, USER, and TEAM) from topic files. Edit the topics directly; do not edit `MEMORY.md`.',
         '',
         `- Every \`MEMORY.md\` index is available to memory maintenance agents — lines after ${MAX_MANAGED_AUTO_MEMORY_INDEX_LINES} will be truncated, so keep each index concise`,
         ...MEMORY_WRITING_RULES,
@@ -586,7 +581,7 @@ export function buildResidentAutoMemoryPrompt(
     '',
     'Read relevant memory proactively and whenever the user refers to earlier work or asks to check, recall, or remember. If asked to ignore memory, do not read, apply, cite, or mention it. Check the current state before relying on a memory or recommending anything it names. Update or remove outdated entries.',
     '',
-    'When explicitly asked to remember or update a memory, save the change now. Check the current catalog for duplicates first. Search relevant roots if the catalog is incomplete or inconclusive. When asked to forget, find and remove the matching entry. Remove its index pointer separately for USER memory.',
+    'When explicitly asked to remember or update a memory, save the change now. Check the current catalog for duplicates first. Search relevant roots if the catalog is incomplete or inconclusive. When asked to forget, find and remove the matching entry.',
     '',
     '- `user` (role, goals, expertise, preferences) goes to USER.',
     '- `feedback` (corrections and confirmed approaches) goes to USER by default, PROJECT for conventions every contributor must follow.',
@@ -605,7 +600,7 @@ export function buildResidentAutoMemoryPrompt(
     'Use 2–6 discriminative keywords, unique case-insensitively, with at most 2 exact identifiers last. Use 1–3 future tasks that differ from the description as usage_scenarios. Double-quote each keyword and scenario and keep it within 64 characters.',
     'For feedback and project, lead with the rule or fact, then add **Why:** and **How to apply:** lines.',
     '',
-    "The runtime generates the PROJECT index from topic files. Save changes directly to the topics. For USER memory, keep one pointer per entry in the same directory's `MEMORY.md` using `- [Title](type/name.md) — one-line hook`. Use only pointers under ~150 characters, without frontmatter. Keep any truncation notice last.",
+    'The runtime generates the PROJECT, USER, and TEAM `MEMORY.md` indexes from topic files. Save changes directly to the topics; do not edit `MEMORY.md`.',
   ];
   return lines.join('\n');
 }

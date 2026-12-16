@@ -85,7 +85,6 @@ describe('readAssistantFeedbackStore', () => {
     ['invalid JSON', 'not json'],
     ['a non-object', '42'],
     ['a future version', JSON.stringify({ v: 2 })],
-    ['an empty valid payload', JSON.stringify({ v: 1 })],
   ])('forgets pruned sessions after reading %s', (_label, payload) => {
     writeAssistantFeedbackStore(
       storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)),
@@ -97,6 +96,31 @@ describe('readAssistantFeedbackStore', () => {
 
     expect(readAssistantFeedbackStore()).toEqual({});
     expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+  });
+
+  it('keeps evicted ratings when the last stored mark is cleared', () => {
+    writeAssistantFeedbackStore(
+      storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)),
+    );
+    for (const id of Object.keys(readAssistantFeedbackStore())) {
+      saveAssistantFeedbackRating(id, 'turn-1', null);
+    }
+    expect(readAssistantFeedbackStore()).toEqual({});
+    saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({
+      'turn-1': 'up',
+      'turn-2': 'down',
+    });
+  });
+
+  it('ignores a clear in sessionStorage while a retry is pending', () => {
+    failNextWrite();
+    saveAssistantFeedbackRating('s', 'x', 'down');
+    window.dispatchEvent(
+      new StorageEvent('storage', { storageArea: sessionStorage }),
+    );
+    saveAssistantFeedbackRating('s', 'y', 'up');
+    expect(readAssistantFeedbackStore()['s']).toEqual({ x: 'down', y: 'up' });
   });
 
   it('replays only failed edits if another tab removed the last stored turn', () => {

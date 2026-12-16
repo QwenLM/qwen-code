@@ -61,6 +61,8 @@ export interface ServeOptions {
   port: number;
   /** Launcher-owned Conversations working root, fixed until daemon restart. */
   conversationsDir?: string;
+  /** Runtime OpenAI API log directory forwarded to lifecycle housekeeping. */
+  openaiLoggingDir?: string;
   /** Deployment boundary for provider selection and exposed surfaces. */
   profile?: ServeProfile;
   /**
@@ -99,15 +101,15 @@ export interface ServeOptions {
    * this, new `POST /session` requests that would spawn fresh sessions
    * return 503. Attaching to an existing session (same workspace under
    * `sessionScope: 'single'`) still works — so an idle daemon doesn't
-   * block reconnects from existing users. Defaults to 32: comfortably
-   * above single-user usage, well below the design's N≈50 cliff where
-   * per-session RSS (~30–50 MB) and FD pressure start to bite. Set to
-   * `0` or `Infinity` to disable.
+   * block reconnects from existing users. Defaults to 128; per-session RSS
+   * (~30–50 MB) and FD pressure scale with the live count, so size it to the
+   * host's headroom. Set to `0` or `Infinity` to disable.
    *
    * This is a fairness and FD lever rather than a memory lever. Sessions
-   * multiplex onto their workspace's single ACP child, so per-session RSS is
-   * spent inside that child's heap, which nothing currently bounds beyond
-   * V8's own ceiling.
+   * shard across their workspace's ACP children (`maxSessionsPerChild`,
+   * default 8), and a per-shard RSS high-water mark overflows fresh work to a
+   * new child, so per-session RSS is spread across children rather than
+   * accumulating in a single heap.
    */
   maxSessions?: number;
   /**
@@ -269,6 +271,12 @@ export interface ServeOptions {
    * together to enable HTTPS.
    */
   tlsKey?: string;
+  /**
+   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC)
+   * configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and `serve.oauth` in
+   * operator-owned settings.
+   */
+  oauthConfig?: string;
   /**
    * Serve the built Web Shell SPA at the daemon root (default true). Set
    * false (the CLI's `--no-web`) for an API-only daemon. No effect when the
@@ -514,6 +522,7 @@ export interface HostedHarnessCapabilities {
 
 export interface CapabilitiesEnvelope {
   v: 1;
+  firstTaskAvailable?: true;
   /** Private process generation and protocol for the Hosted Harness client. */
   hostedHarness?: HostedHarnessCapabilities;
   /**
@@ -570,6 +579,7 @@ export interface CapabilitiesEnvelope {
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;
     removable?: boolean;
+    startup?: boolean;
     kind?: 'live';
   }>;
   /**
@@ -608,6 +618,8 @@ export interface CapabilitiesEnvelope {
     maxSessionsPerWorkspace?: number | null;
     maxTotalSessions?: number | null;
     sessionRestoreTimeoutMs?: number;
+    /** Present when `workspace_session_live_state_batch` is advertised. */
+    maxSessionLiveStateBatchWorkspaces?: number;
     /** Present when `workspace_file_upload` is advertised. */
     maxWorkspaceFileUploadBytes?: number;
     /** Only raw Skill archives and zip-file sources; legacy limits are unchanged. */

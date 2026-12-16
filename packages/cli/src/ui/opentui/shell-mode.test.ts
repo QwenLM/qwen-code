@@ -38,13 +38,19 @@ vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: runtimeShellMock,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { ShellExecutionService, isSignalTermination } = await import(
+    '@qwen-code/qwen-code-core/services/shellExecutionService.js'
+  );
   return {
-    ...actual,
+    ...(await import(
+      '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js'
+    )),
+    isSignalTermination,
+    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+    ...(await import('@qwen-code/qwen-code-core/utils/textUtils.js')),
     ShellExecutionService: {
-      ...actual.ShellExecutionService,
+      ...ShellExecutionService,
       execute: executeMock,
     },
   };

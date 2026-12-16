@@ -17,8 +17,11 @@
   border-radius: 6px;
   background: none;
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
   cursor: pointer;

@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import fs from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import type { ResumedSessionData } from '@qwen-code/qwen-code-core';
+import {
+  openNoFollow,
+  openSyncNoFollow,
+  readRangeAsync,
+} from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   classifySessionPromptReconciliation,
@@ -29,6 +35,98 @@ import type { BridgeRestoredSession } from '@qwen-code/acp-bridge/bridgeTypes';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import { notifyRestartRecoveryLedgerChanged } from './restart-recovery-cache.js';
 
+export interface PrimedTranscriptTailUuid {
+  readonly value: string | undefined;
+}
+
+interface PromptLedgerSinkAsyncHooks {
+  readonly readTailUuidAsync: (
+    sessionId: string,
+  ) => Promise<string | undefined>;
+  readonly primedTailUuids: Map<string, string | undefined>;
+}
+
+const sinkAsyncHooks = new WeakMap<
+  PromptLedgerSink,
+  PromptLedgerSinkAsyncHooks
+>();
+const bridgePromptLedgerHooks = new WeakMap<
+  object,
+  PromptLedgerSinkAsyncHooks
+>();
+
+/**
+ * Associate a bridge instance with its prompt ledger sink so async prompt
+ * entry points can pre-read the transcript tail UUID via `fs.promises` before
+ * entering `AcpSessionBridge.sendPrompt`'s synchronous admission check.
+ */
+export function bindBridgePromptLedger<T extends object>(
+  bridge: T,
+  sink: PromptLedgerSink | undefined,
+): T {
+  if (sink !== undefined) {
+    const hooks = sinkAsyncHooks.get(sink);
+    if (hooks !== undefined) {
+      bridgePromptLedgerHooks.set(bridge, hooks);
+    }
+  }
+  return bridge;
+}
+
+/**
+ * Asynchronously read the transcript tail UUID for `sessionId` when `bridge`
+ * has a bound prompt ledger sink. Returns `undefined` when no sink is bound.
+ */
+export async function prefetchBridgeTranscriptTailUuid(
+  bridge: object,
+  sessionId: string,
+): Promise<PrimedTranscriptTailUuid | undefined> {
+  const hooks = bridgePromptLedgerHooks.get(bridge);
+  if (hooks === undefined) return undefined;
+  return { value: await hooks.readTailUuidAsync(sessionId) };
+}
+
+/**
+ * Bind a prefetched tail UUID for the duration of a single synchronous
+ * admission call (`sendPrompt`), clearing/restoring it unconditionally in
+ * `finally` so no value can leak or go stale across turns.
+ */
+export function withPrimedTranscriptTailUuid<T>(
+  bridge: object,
+  sessionId: string,
+  primed: PrimedTranscriptTailUuid | undefined,
+  fn: () => T,
+): T {
+  if (primed === undefined) return fn();
+  const hooks = bridgePromptLedgerHooks.get(bridge);
+  if (hooks === undefined) return fn();
+  const hadPrevious = hooks.primedTailUuids.has(sessionId);
+  const previous = hooks.primedTailUuids.get(sessionId);
+  hooks.primedTailUuids.set(sessionId, primed.value);
+  try {
+    return fn();
+  } finally {
+    if (hadPrevious) {
+      hooks.primedTailUuids.set(sessionId, previous);
+    } else {
+      hooks.primedTailUuids.delete(sessionId);
+    }
+  }
+}
+
+/**
+ * Prefetch the transcript tail UUID asynchronously and immediately invoke `fn`
+ * with the primed value bound for synchronous admission.
+ */
+export async function runWithAsyncTranscriptTailUuid<T>(
+  bridge: object,
+  sessionId: string,
+  fn: () => T,
+): Promise<Awaited<T>> {
+  const primed = await prefetchBridgeTranscriptTailUuid(bridge, sessionId);
+  return await withPrimedTranscriptTailUuid(bridge, sessionId, primed, fn);
+}
+
 /**
  * Serve-layer assembly of the bridge's ledger sink: the bridge only calls
  * `appendSync`, and this module owns the path layout via `SessionService`
@@ -41,18 +139,32 @@ export function createPromptLedgerSink(
   const sessionService = new SessionService(workspaceCwd, {
     runtimeBaseDir: sessionRuntimeBaseDir,
   });
-  return {
+  const primedTailUuids = new Map<string, string | undefined>();
+  const sink: PromptLedgerSink = {
     appendSync(sessionId, record) {
       const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
       appendPromptLedgerRecord(ledgerPath, record);
       notifyRestartRecoveryLedgerChanged(ledgerPath);
     },
     transcriptTailUuid(sessionId) {
+      if (primedTailUuids.has(sessionId)) {
+        const value = primedTailUuids.get(sessionId);
+        primedTailUuids.delete(sessionId);
+        return value;
+      }
       return readTranscriptTailUuid(
         sessionService.getSessionTranscriptPath(sessionId),
       );
     },
   };
+  sinkAsyncHooks.set(sink, {
+    readTailUuidAsync: (sessionId) =>
+      readTranscriptTailUuidAsync(
+        sessionService.getSessionTranscriptPath(sessionId),
+      ),
+    primedTailUuids,
+  });
+  return sink;
 }
 
 /**
@@ -64,30 +176,7 @@ export function createPromptLedgerSink(
  */
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 
-/**
- * Uuid of the transcript's last record, or `undefined` without readable
- * evidence (missing file, empty file, torn/corrupt tail). Best-effort by
- * contract: any failure maps to "no marker", never to an admission error.
- */
-export function readTranscriptTailUuid(
-  transcriptPath: string,
-): string | undefined {
-  let contents: string;
-  try {
-    const size = statSync(transcriptPath).size;
-    if (size === 0) return undefined;
-    const windowBytes = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-    const buffer = Buffer.alloc(windowBytes);
-    const fd = openSync(transcriptPath, 'r');
-    try {
-      readSync(fd, buffer, 0, windowBytes, size - windowBytes);
-    } finally {
-      closeSync(fd);
-    }
-    contents = buffer.toString('utf8');
-  } catch {
-    return undefined;
-  }
+function parseTranscriptTailUuid(contents: string): string | undefined {
   const lines = contents.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
@@ -100,6 +189,82 @@ export function readTranscriptTailUuid(
     }
   }
   return undefined;
+}
+
+/**
+ * Async uuid reader for the transcript's last record without blocking the
+ * event loop, refusing symlinks and non-regular files (such as FIFOs or
+ * directories). Best-effort by contract: any failure maps to `undefined`.
+ */
+export async function readTranscriptTailUuidAsync(
+  transcriptPath: string,
+): Promise<string | undefined> {
+  let handle: FileHandle | null = null;
+  try {
+    handle = await openNoFollow(transcriptPath, { nonBlocking: true });
+    const st = await handle.stat();
+    if (!st.isFile() || st.size === 0) return undefined;
+    const windowBytes = Math.min(st.size, TRANSCRIPT_TAIL_BYTES);
+    const buffer = Buffer.alloc(windowBytes);
+    const bytesRead = await readRangeAsync(
+      handle,
+      buffer,
+      windowBytes,
+      st.size - windowBytes,
+    );
+    if (bytesRead === 0) return undefined;
+    return parseTranscriptTailUuid(buffer.toString('utf8', 0, bytesRead));
+  } catch {
+    return undefined;
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => {});
+    }
+  }
+}
+
+/**
+ * Synchronous fallback for direct callers of `PromptLedgerSink.transcriptTailUuid`
+ * that did not prefetch via {@link prefetchBridgeTranscriptTailUuid}. Uses a
+ * single non-blocking no-follow descriptor to avoid stat→open races and FIFO
+ * hangs.
+ */
+export function readTranscriptTailUuid(
+  transcriptPath: string,
+): string | undefined {
+  let fd: number | null = null;
+  try {
+    fd = openSyncNoFollow(transcriptPath, { nonBlocking: true });
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size === 0) return undefined;
+    const windowBytes = Math.min(st.size, TRANSCRIPT_TAIL_BYTES);
+    const buffer = Buffer.alloc(windowBytes);
+    let totalRead = 0;
+    const startOffset = st.size - windowBytes;
+    while (totalRead < windowBytes) {
+      const bytesRead = fs.readSync(
+        fd,
+        buffer,
+        totalRead,
+        windowBytes - totalRead,
+        startOffset + totalRead,
+      );
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    if (totalRead === 0) return undefined;
+    return parseTranscriptTailUuid(buffer.toString('utf8', 0, totalRead));
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
 }
 
 /**

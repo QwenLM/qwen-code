@@ -24,10 +24,7 @@ on:
   pull_request_review:
     types:
       - 'submitted'
-  pull_request:
-    types:
-      - 'labeled'
-      - 'unlabeled'
+  workflow_call:
   issue_comment:
     types:
       - 'created'
@@ -2472,18 +2469,20 @@ jobs:
             # against a client-side allow-list that rejects 'pending' before
             # 2.65.0; the API filter is server-side on every gh version.
             # The REST envelope's field is `id`, NOT the gh-CLI `databaseId`.
-            if ! PART="$(gh api "repos/${REPO}/actions/workflows/qwen-autofix.yml/runs?status=${LIVE_STATUS}&per_page=50" \
-              --jq '.workflow_runs[].id' 2>> "${BUSY_ENUM_ERR}")"; then
-              BUSY_ENUM_OK=0
-              break
-            fi
-            LIVE_RUNS="${LIVE_RUNS}${PART}"$'\n'
+            for AUTOFIX_WORKFLOW in qwen-autofix.yml qwen-autofix-pr.yml; do
+              if ! PART="$(gh api "repos/${REPO}/actions/workflows/${AUTOFIX_WORKFLOW}/runs?status=${LIVE_STATUS}&per_page=50" \
+                --jq '.workflow_runs[].id' 2>> "${BUSY_ENUM_ERR}")"; then
+                BUSY_ENUM_OK=0
+                break 2
+              fi
+              LIVE_RUNS="${LIVE_RUNS}${PART}"$'\n'
+            done
           done
           if [[ "${BUSY_ENUM_OK}" == '1' ]]; then
             while IFS= read -r LIVE_RUN; do
               [[ -z "${LIVE_RUN}" ]] && continue
               if ! BUSY_OUT="$(gh run view "${LIVE_RUN}" --repo "${REPO}" --json jobs \
-                --jq '.jobs[] | select(.status != "completed") | .name | capture("^review-address \\((?<pr>[0-9]+),") | .pr' 2>> "${BUSY_ENUM_ERR}")"; then
+                --jq '.jobs[] | select(.status != "completed") | .name | capture("^(autofix / )?review-address \\((?<pr>[0-9]+),") | .pr' 2>> "${BUSY_ENUM_ERR}")"; then
                 BUSY_ENUM_OK=0
                 break
               fi
@@ -2601,7 +2600,11 @@ jobs:
             else
               ISSUE="${PR}"
             fi
-            CHECKS_JSON="$(jq -c '.statusCheckRollup // []' <<< "${PR_META}")"
+            # Keep the existing self-trigger filters independent of the caller prefix.
+            CHECKS_JSON="$(jq -c '.statusCheckRollup // [] | map(
+              if .workflowName == "Qwen Autofix PR" then
+                .workflowName = "Qwen Autofix" | .name |= ltrimstr("autofix / ")
+              else . end)' <<< "${PR_META}")"
             PR_HEAD_OID="$(jq -r '.headRefOid // ""' <<< "${PR_META}")"
 
             # Review-in-flight gate (#8888): NON_BLOCKING_CHECKS keeps an
@@ -2647,6 +2650,10 @@ jobs:
                 WF_NAME="${RUN_META#*$'\t'}"
                 # Mirror the gate's self-trigger guard: skip Qwen Autofix runs
                 # unless the check is a review-address job.
+                if [[ "${WF_NAME}" == "Qwen Autofix PR" ]]; then
+                  WF_NAME="Qwen Autofix"
+                  CR_NAME="${CR_NAME#autofix / }"
+                fi
                 if [[ "${WF_NAME}" == "Qwen Autofix" && "${CR_NAME}" != review-address* ]]; then
                   continue
                 fi
@@ -4244,7 +4251,10 @@ jobs:
           # headRefOid rides the same read as the rollup (af-157).
           PR_ROLLUP="$(gh pr view "${PR}" --repo "${REPO}" \
             --json statusCheckRollup,headRefOid 2> /dev/null || echo '{}')"
-          jq '.statusCheckRollup // []' <<< "${PR_ROLLUP}" > "${WORKDIR}/checks.json" 2> /dev/null \
+          jq '.statusCheckRollup // [] | map(
+              if .workflowName == "Qwen Autofix PR" then
+                .workflowName = "Qwen Autofix" | .name |= ltrimstr("autofix / ")
+              else . end)' <<< "${PR_ROLLUP}" > "${WORKDIR}/checks.json" 2> /dev/null \
             || echo '[]' > "${WORKDIR}/checks.json"
           ROLLUP_HEAD="$(jq -r '.headRefOid // ""' <<< "${PR_ROLLUP}" 2> /dev/null || echo '')"
 

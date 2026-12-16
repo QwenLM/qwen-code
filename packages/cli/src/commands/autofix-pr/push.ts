@@ -12,11 +12,10 @@
 import type { CommandModule } from 'yargs';
 import { execFileSync } from 'node:child_process';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { ensureAuthenticated, gh, setGhHost } from '../review/lib/gh.js';
+import { ensureLocalAuth, gh, setGhHost } from '../review/lib/gh.js';
 import { git } from '../review/lib/git.js';
 import { pushTargetFor } from './prepare.js';
 import {
-  MAX_PUSHES,
   assertWatching,
   TASK_OPTION,
   taskArg,
@@ -32,6 +31,7 @@ import {
   type AutofixPrPaths,
   type AutofixPrState,
 } from './state.js';
+import { resolveEffectiveMaxPushes } from './watch-profile.js';
 import { assertNoFixInFlight, readSnapshotRoundId } from './fix.js';
 import {
   checkoutHoldsWork,
@@ -41,6 +41,7 @@ import {
   remoteRef,
   requireWorktree,
 } from './worktree.js';
+import { appendActivity } from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /**
@@ -49,6 +50,23 @@ import { AutofixPrRefusal } from './refusal.js';
  * so the helper still records what happened.
  */
 const PUSH_TIMEOUT_MS = 9 * 60_000;
+
+/**
+ * The smallest timeout `pushRef` gives a push. Starting one with less left
+ * than this would hand it that timeout anyway and overrun the call's cap.
+ */
+const PUSH_MIN_MS = 1_000;
+
+/**
+ * Cap for the `ls-remote` check after a composite deadline kills `git push`.
+ * Well inside the composite's 30 s safety margin, so a commit the remote
+ * already took before the kill is still recorded (with `lastPush` for thread
+ * resolution) without risking a 120 s `GIT_TIMEOUT_MS` overrun.
+ */
+const LANDED_CHECK_TIMEOUT_MS = 5_000;
+
+const PUSH_BUDGET_REASON =
+  'the call did not have time left to push; run it again in a fresh call';
 
 interface LivePr {
   state: 'OPEN' | 'CLOSED' | 'MERGED';
@@ -70,7 +88,7 @@ export function liveDestination(
   prNumber: number,
 ): LivePr {
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
   const live = JSON.parse(
     gh(
       'pr',
@@ -129,7 +147,7 @@ export function withLiveBase(
 export interface PushOutcome {
   pushed: boolean;
   /** What the skill does next when nothing was pushed. */
-  action?: 'resync' | 'stop';
+  action?: 'resync' | 'stop' | 'budget';
   sha?: string;
   pushes?: number;
   maxPushes?: number;
@@ -165,8 +183,9 @@ function remoteHead(
   worktreePath: string,
   target: string,
   headRef: string,
+  timeoutMs?: number,
 ): string | null | undefined {
-  return remoteRef(target, `refs/heads/${headRef}`, worktreePath);
+  return remoteRef(target, `refs/heads/${headRef}`, worktreePath, timeoutMs);
 }
 
 function pushRef(
@@ -175,7 +194,8 @@ function pushRef(
   sha: string,
   headRef: string,
   expected: string,
-): { ok: boolean; stdout: string; stderr: string } {
+  deadlineMs?: number,
+): { ok: boolean; stdout: string; stderr: string; timedOut: boolean } {
   try {
     const stdout = execFileSync(
       'git',
@@ -197,14 +217,22 @@ function pushRef(
       ],
       {
         encoding: 'utf8',
-        timeout: PUSH_TIMEOUT_MS,
+        // A composite shares one call with other stages: the push gets what
+        // the call has left, never more than its own budget.
+        timeout:
+          deadlineMs === undefined
+            ? PUSH_TIMEOUT_MS
+            : Math.max(
+                1_000,
+                Math.min(PUSH_TIMEOUT_MS, deadlineMs - Date.now()),
+              ),
         // A hook that runs a test suite prints more than the 1 MiB default.
         maxBuffer: 256 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: networkGitEnv(),
       },
     );
-    return { ok: true, stdout, stderr: '' };
+    return { ok: true, stdout, stderr: '', timedOut: false };
   } catch (err) {
     const { stdout, stderr } = err as { stdout?: unknown; stderr?: unknown };
     return {
@@ -212,6 +240,12 @@ function pushRef(
       stdout: typeof stdout === 'string' ? stdout : '',
       stderr:
         typeof stderr === 'string' ? stderr : ((err as Error).message ?? ''),
+      // The same condition `ci-log` reads: a timeout kills the child and
+      // leaves both streams empty, so the streams alone cannot tell it from
+      // a push git refused.
+      timedOut:
+        (err as { killed?: boolean }).killed === true ||
+        (err as { code?: unknown }).code === 'ETIMEDOUT',
     };
   }
 }
@@ -222,6 +256,7 @@ export function runPush(
   prNumber: number,
   task?: string,
   snapshotRound?: string,
+  deadlineMs?: number,
 ): PushOutcome {
   if (snapshotRound !== undefined && !SNAPSHOT_ROUND_RE.test(snapshotRound)) {
     throw new TypeError(
@@ -231,7 +266,7 @@ export function runPush(
   const root = resolveWatchRoot(prNumber);
   const paths = autofixPrPaths(root, prNumber);
   return withWatchLock(paths, prNumber, () =>
-    pushLocked(paths, prNumber, root, task, snapshotRound),
+    pushLocked(paths, prNumber, root, task, snapshotRound, deadlineMs),
   );
 }
 
@@ -241,7 +276,11 @@ function pushLocked(
   root: string,
   task: string | undefined,
   snapshotRound: string | undefined,
+  deadlineMs?: number,
 ): PushOutcome {
+  if (deadlineMs !== undefined && deadlineMs - Date.now() < PUSH_MIN_MS) {
+    return { pushed: false, action: 'budget', reason: PUSH_BUDGET_REASON };
+  }
   const state = requireState(paths.statePath, prNumber);
   assertWatching(state, task);
   assertNoFixInFlight(paths, prNumber);
@@ -292,14 +331,15 @@ function pushLocked(
         `Merge the PR head into the worktree instead of rebasing.`,
     );
   }
+  const maxPushes = resolveEffectiveMaxPushes(state);
   const pushes = state.pushCount ?? 0;
-  if (pushes >= MAX_PUSHES) {
+  if (pushes >= maxPushes) {
     return {
       pushed: false,
       action: 'stop',
       pushes,
-      maxPushes: MAX_PUSHES,
-      reason: `this watch has used its ${MAX_PUSHES} pushes`,
+      maxPushes,
+      reason: `this watch has used its ${maxPushes} pushes`,
     };
   }
 
@@ -348,13 +388,30 @@ function pushLocked(
     head,
     state.headRefName,
     known,
+    deadlineMs,
   );
-  // A push whose answer was lost (the connection dropped after the remote
-  // took it) is a push: the remote already holds the commit.
+  // A push whose answer was lost (the connection dropped, or the composite's
+  // deadline killed git after the remote already took the ref) is a push:
+  // the remote already holds the commit. On a killed composite push the check
+  // stays inside the safety margin instead of spending another full
+  // GIT_TIMEOUT_MS.
+  const killedAtDeadline = result.timedOut && deadlineMs !== undefined;
   const landed =
     !result.ok &&
-    remoteHead(worktree, state.pushTarget, state.headRefName) === head;
+    remoteHead(
+      worktree,
+      state.pushTarget,
+      state.headRefName,
+      killedAtDeadline ? LANDED_CHECK_TIMEOUT_MS : undefined,
+    ) === head;
   if (!result.ok && !landed) {
+    // A push the composite's deadline killed without landing is budget, not a
+    // failed push: skip `remoteHeadMoved` so no further git timeout runs past
+    // the cap; the fresh call retries (or adopts the commit through `sync` if
+    // the short check itself timed out after the remote took it).
+    if (killedAtDeadline) {
+      return { pushed: false, action: 'budget', reason: PUSH_BUDGET_REASON };
+    }
     // The porcelain summary is one witness; asking the remote is the other,
     // and does not depend on the language git prints in.
     if (
@@ -377,6 +434,7 @@ function pushLocked(
   const { lastPush: _prevPush, ...baseState } = current;
   writeState(paths.statePath, {
     ...baseState,
+    activity: appendActivity(current.activity, 'pushed'),
     lastKnownHeadSha: head,
     pushedShas: [...state.pushedShas, head],
     pushCount: pushes + 1,
@@ -388,7 +446,7 @@ function pushLocked(
     pushed: true,
     sha: head,
     pushes: pushes + 1,
-    maxPushes: MAX_PUSHES,
+    maxPushes,
   };
 }
 

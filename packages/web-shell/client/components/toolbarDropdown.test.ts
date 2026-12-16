@@ -221,4 +221,37 @@ describe('toolbarDropdown', () => {
       });
     }
   });
+
+  it('suppresses mobile inline and below context rows when contextChipPlacement is external', () => {
+    const visibility = {
+      mode: false,
+      plan: false,
+      workflow: false,
+      model: false,
+    };
+    for (const tier of ['narrow', 'medium', 'wide'] as const) {
+      for (const mobileFocused of [false, true]) {
+        expect(
+          resolveMobileComposerRows({
+            controlsRowEnabled: true,
+            isMobile: true,
+            isSimple: false,
+            mobileVoiceActive: false,
+            tier,
+            mobileFocused,
+            contextMenuOpen: true,
+            contextChipPlacement: 'external',
+            hasWorkspaceContext: true,
+            hasGitContext: true,
+            hasSessionControls: true,
+            modelLabelReady: true,
+            visibility,
+          }),
+        ).toMatchObject({
+          mobileContextRowVisible: false,
+          mobileBelowContextRowVisible: false,
+        });
+      }
+    }
+  });
 });

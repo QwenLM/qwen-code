@@ -2,7 +2,7 @@
 
 [English](2026-12-07-rust-pr-command-scanner.md) | [简体中文](2026-12-07-rust-pr-command-scanner.zh-CN.md)
 
-- **Status:** In Implementation
+- **Status:** Implemented (PR #19411, `d1af0a9d51b`)
 - **Date:** 2026-12-07
 - **Related PRs / Issues:** Follows PR #19011 (`qwen-session-scan` directory scanner), PR #19163 (transcript indexing), PR #19167 (cross-session content search), PR #19268 (per-platform optional native packages), PR #19318 (cold artifact scanning), PR #19321 & PR #19368 (usage replay and token ledger aggregation); parallel follow-up issues #19401, #19402, #19403
 

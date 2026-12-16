@@ -122,6 +122,7 @@ import {
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { PermissionMode } from '../../hooks/types.js';
 import { approvalModeToPermissionMode } from '../../hooks/permission-mode.js';
+import { applySubagentStartHook } from '../../agents/subagent-start-hook.js';
 import {
   backgroundFixAt,
   backgroundFixHolding,
@@ -139,6 +140,7 @@ import {
   appendStopHookBlockingCapWarning,
   formatStopHookBlockingCapWarning,
 } from '../../hooks/stopHookCap.js';
+import { hasEnabledHostHooks } from '../../hooks/sessionHooksManager.js';
 import { toModelVisibleSubagentResult } from '../../agents/subagent-result.js';
 import {
   ApprovalMode,
@@ -360,17 +362,7 @@ function getExecutionBackendError(
   ) {
     return 'Container execution cannot be combined with a fork.';
   }
-  const hookSystem = config.getHookSystem?.();
-  if (
-    !config.getDisableAllHooks?.() &&
-    (hookSystem
-      ?.getRegistry()
-      .getAllHooks()
-      .some((entry) => entry.enabled) ||
-      hookSystem
-        ?.getSessionHooksManager()
-        .getAllSessionHooks(config.getSessionId()).length)
-  ) {
+  if (hasEnabledHostHooks(config)) {
     return 'Container execution cannot be combined with enabled host hooks.';
   }
   return undefined;
@@ -2561,6 +2553,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       agentId: string;
       agentType: string;
       resolvedMode: PermissionMode;
+      systemPrompt?: string;
       externalExecutor?: boolean;
       attributeExternalExecution?: boolean;
       signal?: AbortSignal;
@@ -2580,31 +2573,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         ? undefined
         : this.config.getHookSystem();
 
-    // Always set hook_context so ${hook_context} in systemPrompt does not
-    // throw when no hook is configured or the hook returns no additional context.
-    contextState.set('hook_context', '');
-
     try {
-      if (hookSystem) {
-        try {
-          const startHookOutput = await hookSystem.fireSubagentStartEvent(
-            agentId,
-            agentType,
-            resolvedMode,
-            signal,
-          );
-
-          // Inject additional context from hook output into subagent context
-          const additionalContext = startHookOutput?.getAdditionalContext();
-          if (additionalContext) {
-            contextState.set('hook_context', additionalContext);
-          }
-        } catch (hookError) {
-          debugLogger.warn(
-            `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-          );
-        }
-      }
+      await applySubagentStartHook(hookSystem, contextState, opts);
 
       // Execute the subagent (blocking)
       await this.executeSubagent(
@@ -3847,6 +3817,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         // rows, and the meta sidecar all read this field.
         agentType: subagentConfig.name,
         resolvedMode,
+        systemPrompt: subagentConfig.systemPrompt,
         externalExecutor: subagentConfig.executor !== undefined,
         signal,
         updateOutput,
@@ -3969,9 +3940,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
 
       const contextState = new ContextState();
       contextState.set('task_prompt', taskPrompt);
-      // Always set hook_context so ${hook_context} in systemPrompt does not
-      // throw when no hook is configured or the hook returns no additional context.
-      contextState.set('hook_context', '');
 
       // ── Background (async) execution path ──────────────────────
       if (executionEnvironment) {
@@ -3985,26 +3953,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const hookSystem = executionEnvironment
           ? undefined
           : this.config.getHookSystem();
-        let subagentStartHookCompleted = false;
-        if (hookSystem) {
-          try {
-            const startHookOutput = await hookSystem.fireSubagentStartEvent(
-              hookOpts.agentId,
-              hookOpts.agentType,
-              resolvedMode,
-              signal,
-            );
-            const additionalContext = startHookOutput?.getAdditionalContext();
-            if (additionalContext) {
-              contextState.set('hook_context', additionalContext);
-            }
-            subagentStartHookCompleted = true;
-          } catch (hookError) {
-            debugLogger.warn(
-              `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-            );
-          }
-        }
+        const subagentStartHookCompleted = await applySubagentStartHook(
+          hookSystem,
+          contextState,
+          hookOpts,
+        );
 
         // Create an independent AbortController — background agents
         // survive ESC cancellation of the parent's current turn.
@@ -4027,7 +3980,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const bgEventEmitter = backgroundEventEmitter!;
         const bgSubagent = subagent;
         const bgInitialMessages = initialMessages;
-        const bgTaskPrompt = taskPrompt;
+        // What the agent is sent, hook context included: a fork's cold
+        // resume replays this as its first message.
+        const bgTaskPrompt = String(contextState.get('task_prompt'));
         const bgToolConfig = toolConfig;
         const bgSubagentDispose = subagentDispose;
 
@@ -4426,32 +4381,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           turnRunning = true;
           try {
             while (true) {
-              if (shouldFireStartHook && hookSystem) {
-                try {
-                  const startHookOutput =
-                    await hookSystem.fireSubagentStartEvent(
-                      hookOpts.agentId,
-                      hookOpts.agentType,
-                      resolvedMode,
-                      turnAbortController.signal,
-                    );
-                  const additionalContext =
-                    startHookOutput?.getAdditionalContext();
-                  if (additionalContext) {
-                    turnContextState.set('hook_context', additionalContext);
-                    // The resident chat's system instruction was rendered on
-                    // its first turn, so make new hook context visible in the
-                    // continuation user turn as well.
-                    turnContextState.set(
-                      'task_prompt',
-                      `${String(turnContextState.get('task_prompt'))}\n\n${additionalContext}`,
-                    );
-                  }
-                } catch (hookError) {
-                  debugLogger.warn(
-                    `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-                  );
-                }
+              if (shouldFireStartHook) {
+                // The resident chat's system instruction was rendered on its
+                // first turn, so new hook context goes into this turn's task.
+                await applySubagentStartHook(hookSystem, turnContextState, {
+                  agentId: hookOpts.agentId,
+                  agentType: hookOpts.agentType,
+                  resolvedMode,
+                  signal: turnAbortController.signal,
+                });
               }
               shouldFireStartHook = false;
 

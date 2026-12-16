@@ -10,6 +10,8 @@
   padding: 0 0 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .tab {
@@ -21,6 +23,23 @@
   cursor: pointer;
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .tab {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .tab {
+    padding-inline: 8px;
+  }
 }
 
 .tab:hover,
@@ -48,6 +67,10 @@
   padding: 10px 0 0;
   border-top: 1px solid var(--border);
   margin-top: 8px;
+}
+
+.commitPanel[hidden] {
+  display: none;
 }
 
 .commitMessage {
@@ -265,8 +288,46 @@
 
 .prFormRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.prTemplateHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--primary, #3b82f6) 30%,
+      var(--border, rgba(128, 128, 128, 0.3))
+    );
+  background: color-mix(in srgb, var(--primary, #3b82f6) 8%, transparent);
+  color: var(--muted-foreground, #888);
+  font-size: 11px;
+}
+
+.prDraftLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--foreground, #e0e0e0);
+  cursor: pointer;
+  user-select: none;
+}
+
+.prDraftCheckbox {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
 }
 
 /* ── branch select (searchable) ─────────────── */

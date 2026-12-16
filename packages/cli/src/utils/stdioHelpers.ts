@@ -82,9 +82,31 @@ export const writeStdoutLineSafe = (message: string): void => {
  * would destroy something real: a diagnostic emitted mid-way through replaying
  * a transcript, say, where a throw would abandon the remaining records.
  */
+let stderrLineDecorator: ((line: string) => string) | undefined;
+
+/**
+ * Registers an optional decorator invoked by {@link writeStderrLineSafe}
+ * (for example, to attach active OpenTelemetry `trace_id`/`span_id` fields to
+ * daemon / Hosted Harness diagnostic lines without coupling this helper to
+ * `@qwen-code/qwen-code-core`).
+ */
+export function setStderrLineDecorator(
+  decorator: ((line: string) => string) | undefined,
+): void {
+  stderrLineDecorator = decorator;
+}
+
 export const writeStderrLineSafe = (message: string): void => {
+  let decorated = message;
+  if (stderrLineDecorator) {
+    try {
+      decorated = stderrLineDecorator(message);
+    } catch {
+      decorated = message;
+    }
+  }
   try {
-    writeStderrLine(message);
+    writeStderrLine(decorated);
   } catch {
     // stderr is gone. There is, definitionally, nowhere to report that.
   }

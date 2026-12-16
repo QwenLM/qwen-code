@@ -48,6 +48,11 @@ export interface WorkspaceRuntime {
   readonly provenance?: WorkspaceRuntimeProvenance;
   /** Whether this runtime may be removed without restarting the daemon. */
   readonly removable?: boolean;
+  /**
+   * Membership in the daemon startup set: always the primary (including the
+   * implicit cwd primary), plus every `--workspace` secondary.
+   */
+  readonly startup?: boolean;
   /** Persistent registration ids that restore this runtime on daemon startup. */
   registrationIds?: string[];
   readonly env: WorkspaceRuntimeEnvMetadata;
@@ -150,6 +155,7 @@ export interface WorkspaceEntry {
   displayName?: string;
   readonly primary: boolean;
   readonly removable: boolean;
+  readonly startup?: boolean;
   readonly internal: boolean;
   registrationIds: readonly string[];
   lastGenerationId: number;
@@ -298,6 +304,16 @@ export function createWorkspaceSessionOwnerIndex(): WorkspaceSessionOwnerIndex {
   };
 }
 
+export function getActiveWorkspaceRuntime(
+  entry: ReturnType<WorkspaceRegistry['listEntries']>[number],
+): WorkspaceRuntime | undefined {
+  return entry.state === 'active' &&
+    entry.current &&
+    !entry.current.guard.closed
+    ? entry.current.runtime
+    : undefined;
+}
+
 export function createWorkspaceRegistry(
   inputRuntimes: readonly WorkspaceRuntime[],
   options: WorkspaceRegistryOptions = {},
@@ -328,6 +344,7 @@ export function createWorkspaceRegistry(
       : {}),
     primary: runtime.primary,
     removable: runtime.removable === true,
+    startup: runtime.startup === true,
     internal: isInternalWorkspaceRuntime(runtime),
     registrationIds: Object.freeze([...(runtime.registrationIds ?? [])]),
     lastGenerationId: generationId,

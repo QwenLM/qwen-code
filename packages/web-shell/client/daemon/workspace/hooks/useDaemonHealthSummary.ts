@@ -5,18 +5,30 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  DaemonDiskSpaceSnapshot,
-  DaemonStatusReport,
-  DaemonStatusReportLevel,
+import {
+  DaemonHttpError,
+  type DaemonDiskSpaceSnapshot,
+  type DaemonStatusHealthReport,
+  type DaemonStatusReport,
+  type DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
 import { useOptionalDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
 import { useDaemonResource } from './useDaemonResource.js';
 
 export const DAEMON_HEALTH_POLL_INTERVAL_MS = 5_000;
 
+const LIGHTWEIGHT_STATUS_FEATURE = 'daemon_status_lightweight';
+
+type DaemonHealthReport = DaemonStatusReport | DaemonStatusHealthReport;
+
+export function isInvalidDetailHttpError(err: unknown): boolean {
+  if (!(err instanceof DaemonHttpError) || err.status !== 400) return false;
+  if (typeof err.body !== 'object' || err.body === null) return false;
+  return (err.body as { code?: unknown }).code === 'invalid_detail';
+}
+
 export interface DaemonHealthSyncUpdate {
-  report?: DaemonStatusReport;
+  report?: DaemonHealthReport;
   error?: Error;
 }
 
@@ -42,7 +54,9 @@ export interface DaemonHealthSummary {
 }
 
 /**
- * Shared App-level lightweight daemon health poller (`GET /daemon/status?metrics=0`).
+ * Shared App-level lightweight daemon health poller
+ * (`GET /daemon/status?detail=health`, falling back to `?metrics=0` on older
+ * daemons).
  *
  * Respects tab visibility (`document.hidden`), coalesces overlapping in-flight
  * polls across mount and interval ticks, and suspends polling while an open
@@ -79,21 +93,51 @@ export function useDaemonHealthSummary(options: {
   const suspendedRef = useRef(suspended);
   suspendedRef.current = suspended;
 
+  // Read capability and client via refs so late capabilities resolution switches
+  // subsequent 5 s ticks to `?detail=health` without tearing down `reload`.
+  const supportsHealthRef = useRef(false);
+  supportsHealthRef.current =
+    workspace?.capabilities?.features.includes(LIGHTWEIGHT_STATUS_FEATURE) ===
+    true;
+  const clientRef = useRef(workspace?.client);
+  const healthFallbackRef = useRef(false);
+  if (clientRef.current !== workspace?.client) {
+    clientRef.current = workspace?.client;
+    healthFallbackRef.current = false;
+  }
+
   // Track the mount/autoLoad request too: the interval guard alone would
   // stack a second summary on top of a mount request the daemon holds for
   // the full 30 s client timeout.
   const pendingRef = useRef(0);
-  const load = useCallback(() => {
+  const load = useCallback(async (): Promise<DaemonHealthReport> => {
     pendingRef.current += 1;
-    return actions!
-      .loadDaemonStatus('summary', { includeMetrics: false })
-      .then((next) => {
-        if (!suspendedRef.current) setSyncedError(undefined);
-        return next;
-      })
-      .finally(() => {
-        pendingRef.current -= 1;
-      });
+    try {
+      const activeClient = clientRef.current;
+      const useHealth = supportsHealthRef.current && !healthFallbackRef.current;
+      let next: DaemonHealthReport;
+      if (useHealth) {
+        try {
+          next = await actions!.loadDaemonStatus('health');
+        } catch (err) {
+          if (!isInvalidDetailHttpError(err)) throw err;
+          if (clientRef.current === activeClient) {
+            healthFallbackRef.current = true;
+          }
+          next = await actions!.loadDaemonStatus('summary', {
+            includeMetrics: false,
+          });
+        }
+      } else {
+        next = await actions!.loadDaemonStatus('summary', {
+          includeMetrics: false,
+        });
+      }
+      if (!suspendedRef.current) setSyncedError(undefined);
+      return next;
+    } finally {
+      pendingRef.current -= 1;
+    }
   }, [actions]);
 
   const canPoll = enabled && !suspended && actions !== undefined && visible;

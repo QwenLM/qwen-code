@@ -4,6 +4,7 @@ import { SIDEBAR_SESSION_PREVIEW_LIMIT } from '../../constants/sessions';
 import { useI18n } from '../../i18n';
 import { activityRecency, type ActivityEntry } from './activity-model';
 import { SessionGroupSection } from './SessionGroupSection';
+import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
 import styles from './WebShellSidebar.module.css';
 
@@ -17,6 +18,8 @@ const GROUP_IDS: readonly ActivityDateGroupId[] = [
 ];
 
 function sortTime(entry: ActivityEntry, sortBy: SessionSort): number {
+  if (sortBy === 'createdAt')
+    return Date.parse(entry.session.createdAt ?? '') || 0;
   if (sortBy === 'recencyAt') return activityRecency(entry);
   if (sortBy === 'updatedAt')
     return Math.max(
@@ -54,12 +57,15 @@ export function groupActivityDateSessions(
   const groups = new Map<ActivityDateGroupId, ActivityEntry[]>();
   const sorted = [...entries].sort(
     (a, b) =>
-      sortTime(b, sortBy) - sortTime(a, sortBy) || a.key.localeCompare(b.key),
+      sortTime(b, sortBy) - sortTime(a, sortBy) ||
+      (sortBy === 'createdAt' &&
+        a.session.sessionId.localeCompare(b.session.sessionId)) ||
+      a.key.localeCompare(b.key),
   );
   for (const entry of sorted) {
     const activityKey = localDateKey(
       new Date(
-        sortTime(entry, sortBy === 'recencyAt' ? 'recencyAt' : 'updatedAt'),
+        sortTime(entry, sortBy === 'lastUserPromptAt' ? 'updatedAt' : sortBy),
       ),
     );
     const id =
@@ -122,7 +128,7 @@ export function ActivityDateSessions({
   );
 
   return (
-    <div className="flex flex-col">
+    <SessionList className="flex flex-col" scope={sortBy}>
       {unavailable && (
         <button className={styles.retry} type="button" onClick={onRetry}>
           {t('sidebar.loadFailed')}
@@ -187,6 +193,6 @@ export function ActivityDateSessions({
           {t('common.loading')}
         </div>
       )}
-    </div>
+    </SessionList>
   );
 }

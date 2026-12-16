@@ -21,6 +21,7 @@ import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { getPendingGatedMcpServers } from '../../config/mcpApprovals.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
 import { getCurrentLanguage } from '../../i18n/index.js';
+import { formatMcpErrorSummary } from './list.js';
 
 async function getMcpServersFromConfig(
   extensionManager?: ExtensionManager,
@@ -255,10 +256,14 @@ async function discoverAndVerifyConnection(
     if (skippedReason) {
       throw new SkippedConnectionError(skippedReason);
     }
+    // The recorded cause can carry a multi-line stderr block; this message is
+    // interpolated into a single-line status sentence, so fold and bound it the
+    // same way `mcp list` does instead of letting the label cover only line one.
     const lastError = getMCPServerLastError(serverName);
+    const summary = lastError ? formatMcpErrorSummary(lastError) : '';
     throw new Error(
       `connection attempt finished without a live connection (status: ${status})` +
-        (lastError ? `: ${lastError}` : ''),
+        (summary ? `: ${summary}` : ''),
     );
   }
 }

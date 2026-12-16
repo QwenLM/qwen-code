@@ -78,8 +78,20 @@ interface SessionSnapshot {
 }
 const prunedSessions = new Map<string, SessionSnapshot>();
 
+let mountedPanes = 0;
+
+// A sibling tab can evict a visible session before our first local write.
+export function watchAssistantFeedbackStorage(): () => void {
+  mountedPanes++;
+  updateStorageListener();
+  return () => {
+    mountedPanes--;
+    updateStorageListener();
+  };
+}
+
 function updateStorageListener(): void {
-  if (prunedSessions.size)
+  if (mountedPanes || prunedSessions.size)
     window.addEventListener('storage', onFeedbackStorage);
   else window.removeEventListener('storage', onFeedbackStorage);
 }
@@ -205,8 +217,33 @@ function onFeedbackStorage(event: StorageEvent): void {
     updateStorageListener();
     return;
   }
-  const before = parseFeedbackStore(event.oldValue);
+  const before = parseFeedbackStore(event.oldValue) ?? {};
   const after = parseFeedbackStore(event.newValue);
+  if (!after) {
+    discardEvictionSnapshots();
+    return;
+  }
+  // An ordinary clear shrinks the store. A write at capacity replaces
+  // the oldest sessions, whose last ratings are in the event's old value.
+  const ids = Object.keys(before);
+  if (
+    ids.length === MAX_ASSISTANT_FEEDBACK_SESSIONS &&
+    Object.keys(after).length === MAX_ASSISTANT_FEEDBACK_SESSIONS
+  ) {
+    for (const id of ids) {
+      if (after[id]) break;
+      const intended =
+        readPrunedAssistantFeedbackSession(id, before[id]) ?? before[id];
+      if (intended) {
+        setBoundedMapEntry(
+          prunedSessions,
+          id,
+          { intended: { ...intended } },
+          MAX_ASSISTANT_FEEDBACK_SESSIONS,
+        );
+      }
+    }
+  }
   for (const [id, snapshot] of prunedSessions) {
     if (!snapshot.base) {
       if (after[id]) prunedSessions.delete(id);
@@ -247,22 +284,24 @@ export function readAssistantFeedbackStore(): AssistantFeedbackStore {
     return discardEvictionSnapshots();
   }
   const store = parseFeedbackStore(raw);
-  return Object.keys(store).length
-    ? keepMostRecentSessions(store)
-    : discardEvictionSnapshots();
+  // Clearing the last stored mark writes { v: 1 }, not a storage reset.
+  return store ? keepMostRecentSessions(store) : discardEvictionSnapshots();
 }
 
-function parseFeedbackStore(raw: string | null): AssistantFeedbackStore {
-  if (!raw) return {};
+function parseFeedbackStore(
+  raw: string | null,
+): AssistantFeedbackStore | undefined {
+  if (!raw) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return {};
+    return undefined;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    return undefined;
   const { v, ...sessions } = parsed as Record<string, unknown>;
-  if (v !== undefined && v !== STORAGE_VERSION) return {};
+  if (v !== undefined && v !== STORAGE_VERSION) return undefined;
 
   const store: AssistantFeedbackStore = {};
   for (const [sessionId, value] of Object.entries(sessions)) {

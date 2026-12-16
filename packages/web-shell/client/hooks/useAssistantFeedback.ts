@@ -1,7 +1,8 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   readAssistantFeedbackStore,
   saveAssistantFeedbackRating,
+  watchAssistantFeedbackStorage,
   setAssistantFeedbackRating,
   type AssistantFeedbackRating,
   type AssistantFeedbackStore,
@@ -32,6 +33,7 @@ export function useAssistantFeedback(
   const [store, setStore] = useState<AssistantFeedbackStore>(
     readAssistantFeedbackStore,
   );
+  useEffect(watchAssistantFeedbackStorage, []);
   const storeRef = useRef(store);
   storeRef.current = store;
 

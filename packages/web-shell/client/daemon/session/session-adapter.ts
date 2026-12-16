@@ -5,11 +5,13 @@
  */
 
 import type {
+  CreateSessionRequest,
   CreateStandaloneSessionOptions,
   DaemonClient,
   DaemonClientOptions,
   DaemonSessionClient,
   PromptRequest,
+  RestoreSessionRequest,
   RestoreStandaloneSessionRequest,
 } from '@qwen-code/sdk/daemon';
 
@@ -25,6 +27,7 @@ import type {
  * Continuations and other actions use the returned session client directly.
  */
 export interface WebShellSessionAdapter {
+  readonly supportsWorkspace?: false;
   createClient(
     options: DaemonClientOptions,
     Client: typeof DaemonClient,
@@ -48,4 +51,51 @@ export interface WebShellSessionAdapter {
     request: PromptRequest,
     signal?: AbortSignal,
   ): Promise<{ promptId: string; completion: Promise<void> }>;
+}
+
+/** Opt in to workspace sessions without widening standalone hosts' SDK options. */
+export interface WebShellWorkspaceSessionAdapter
+  extends Pick<WebShellSessionAdapter, 'createClient' | 'submitPrompt'> {
+  readonly supportsWorkspace: true;
+  create(
+    client: DaemonClient,
+    options:
+      | (CreateStandaloneSessionOptions & { workspaceCwd?: undefined })
+      | (CreateSessionRequest & { workspaceCwd: string }),
+    SessionClient: typeof DaemonSessionClient,
+    clientId?: string,
+  ): Promise<DaemonSessionClient>;
+  load(
+    client: DaemonClient,
+    sessionId: string,
+    options:
+      | (RestoreStandaloneSessionRequest & { workspaceCwd?: undefined })
+      | (RestoreSessionRequest & { workspaceCwd: string; resume?: boolean }),
+    clientId: string | undefined,
+    SessionClient: typeof DaemonSessionClient,
+  ): Promise<DaemonSessionClient>;
+}
+
+export type SessionAdapter =
+  | WebShellSessionAdapter
+  | WebShellWorkspaceSessionAdapter;
+
+export class AdapterSessionMismatch extends Error {}
+
+export function requireWorkspaceSession(
+  owner: DaemonSessionClient,
+  workspaceCwd: string,
+  sessionId?: string,
+): void {
+  if (
+    owner.restoreStrategy.kind === 'workspace' &&
+    owner.workspaceCwd === workspaceCwd &&
+    (sessionId === undefined || owner.sessionId === sessionId)
+  ) {
+    return;
+  }
+  void owner.detach().catch(() => {});
+  throw new AdapterSessionMismatch(
+    'The adapter returned a different session or workspace',
+  );
 }

@@ -555,6 +555,21 @@ describe('useAssistantFeedback through the answer footer', () => {
     },
   );
 
+  it('keeps marks evicted by another tab while the pane is mounted', () => {
+    writeAssistantFeedbackStore(atCapacity({ shared: { old: 'up' } }));
+    mountPair('shared', 'other');
+    try {
+      writeFromAnotherTab(atCapacity());
+      rateInPane('first', 'Not satisfied');
+      expect(readAssistantFeedbackStore()['shared']).toEqual({
+        old: 'up',
+        'turn-a': 'down',
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   it('retires an eviction snapshot on a remote refill, even if removed again', () => {
     writeAssistantFeedbackStore({
       'shared-session': { old: 'up' },

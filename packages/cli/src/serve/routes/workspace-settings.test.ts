@@ -15,7 +15,10 @@ import {
   getAllowedKeys,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
@@ -26,10 +29,13 @@ import {
   makeQualifiedApp,
 } from './workspace-settings.test-helpers.js';
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
-  return { ...actual, loadSettings: vi.fn() };
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
+  const loadSettings = vi.fn();
+  return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
 
 beforeEach(() => {
@@ -457,6 +463,7 @@ describe('POST /workspace/settings', () => {
 
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: '/workspace',
+      env: {},
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},

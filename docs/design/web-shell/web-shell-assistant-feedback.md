@@ -256,7 +256,11 @@ Unit tests:
   two panes and distinct turns, do not resurrect a clear, retry a failed write
   without dropping another pane's edit, and keep a mounted pane's earlier marks
   after storage ages its session out. They also cover conflicting failed
-  updates, session replacement, and a cross-tab clear followed by a refill.
+  updates, session replacement, eviction by another tab, and a cross-tab
+  clear followed by a refill.
+- `build-artifact.test.ts` checks that the read-only transcript using
+  `hooks/useAssistantFeedback.transcript-stub.ts` omits the storage key.
+  The interactive bundle still includes feedback persistence.
 - `components/messages/AssistantMessage.test.tsx`: no marks unless opted in,
   `aria-pressed` projection, the per-direction colour class, pointer-versus-
   keyboard focus handling, click-to-notify payloads, and the localized titles.

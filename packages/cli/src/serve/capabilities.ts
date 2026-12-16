@@ -11,7 +11,7 @@ import {
   type ServeFeature,
   type ServeProtocolVersion,
   type ServeProtocolVersions,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk/daemon/capabilities';
 
 export {
   SERVE_CAPABILITY_REGISTRY,
@@ -21,7 +21,7 @@ export {
   type ServeFeature,
   type ServeProtocolVersion,
   type ServeProtocolVersions,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk/daemon/capabilities';
 
 /**
  * Per-deployment feature toggles surfaced through `/capabilities`.
@@ -192,6 +192,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'session_pr_refresh',
     (toggles) => toggles.sessionPrRefreshAvailable === true,
   ],
+  ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
+  ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [

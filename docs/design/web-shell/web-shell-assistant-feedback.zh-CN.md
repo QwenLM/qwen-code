@@ -202,7 +202,9 @@ customization.assistantFeedback?: {
   `previousRating`、重复点击取消、重新挂载后标记恢复、标记按会话隔离。并发用例覆盖两个
   pane 与不同轮次的保留、取消标记不被复活、写入失败重试时不丢另一个 pane 的修改，以及
   存储把会话挤出后仍保留已挂载 pane 的早先标记。还覆盖冲突的写入失败、会话被替换，
-  以及另一标签页清空存储后重新写入数据的情况。
+  以及另一标签页淘汰会话或清空存储后重新写入数据的情况。
+- `build-artifact.test.ts` 检查只读转录使用
+  `hooks/useAssistantFeedback.transcript-stub.ts` 时产物不包含存储键，交互版仍保留反馈持久化功能。
 - `components/messages/AssistantMessage.test.tsx`：未开启时不渲染、`aria-pressed` 投影、
   按方向的着色类名、指针点击与键盘激活的焦点差异、点击回调载荷、中英标题。
 

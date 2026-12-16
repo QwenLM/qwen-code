@@ -106,7 +106,10 @@ export function startHostedEventIngest(options: {
     data: {
       sessionId,
       update: {
-        sessionUpdate: 'agent_message_chunk',
+        sessionUpdate:
+          delta.kind === 'thought'
+            ? 'agent_thought_chunk'
+            : 'agent_message_chunk',
         content: {
           type: 'text',
           text: delta.text,

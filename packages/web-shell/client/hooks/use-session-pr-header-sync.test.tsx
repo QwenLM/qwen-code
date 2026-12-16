@@ -443,6 +443,31 @@ describe('mergeSessionSummary', () => {
         .prs?.[0]?.url,
     ).toBe('https://github.com/example/repo-c/pull/42');
 
+    // Equal-stamp cross-repo pair: strict `>` keeps the catalog's rebound URL
+    // so a frozen /status snapshot at the same timestamp cannot overwrite it.
+    const equalStampOtherRepo = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo-c/pull/42',
+          state: 'open',
+          activity: { observedAt: '2026-12-10T06:00:00.000Z' },
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(reboundCatalogStamped, equalStampOtherRepo, 'status')
+        .prs?.[0]?.url,
+    ).toBe('https://github.com/example/repo-b/pull/42');
+
+    // Unstamped catalog rebind vs. newer stamped /status: the cross-URL guard
+    // requires BOTH sides observed, so an un-observed prev URL is never
+    // displaced by a newer /status stamp.
+    expect(
+      mergeSessionSummary(reboundCatalog, newerOtherRepoStatus, 'status')
+        .prs?.[0]?.url,
+    ).toBe('https://github.com/example/repo-b/pull/42');
+
     // At the 10-PR cap, do not re-append an evicted live-only binding at the tail.
     const tenPrs = Array.from({ length: 10 }, (_, index) => ({
       number: index + 2,
@@ -469,8 +494,9 @@ describe('mergeSessionSummary', () => {
       tenPrs.map((pr) => pr.number),
     );
 
-    // R2-6: below the cap, unseen live-only bindings may push the merged list
-    // past 10, and the tail slice must keep the newest 10 in order.
+    // R2-6: below the cap, equal-authority unseen live-only bindings may push
+    // the merged list past 10; eviction drops the oldest unmatched entries
+    // first and keeps the newest 10 in order.
     const ninePrs = Array.from({ length: 9 }, (_, index) => ({
       number: index + 1,
       url: `https://github.com/example/repo/pull/${index + 1}`,
@@ -887,6 +913,20 @@ describe('mergeSessionSummary', () => {
     ]);
     expect(dupInStatus.prs?.[1]?.activity?.checks).toBe('passing');
 
+    // A single prev binding against two distinct /status URLs for the same
+    // number must not enter the single-entry rebind branch (which would consume
+    // and drop repo-b); all three URLs survive in order below the cap.
+    const singlePrevTwoStatusTwins = mergeSessionSummary(
+      makeSummary('s1', { prs: [pr(42, 'repo-a')] }),
+      makeSummary('s1', { prs: [pr(42, 'repo-b'), pr(42, 'repo-c')] }),
+      'status',
+    );
+    expect(singlePrevTwoStatusTwins.prs?.map((entry) => entry.url)).toEqual([
+      'https://github.com/example/repo-a/pull/42',
+      'https://github.com/example/repo-b/pull/42',
+      'https://github.com/example/repo-c/pull/42',
+    ]);
+
     // A rejected single-entry cross-repo rebind must stay consumed so the
     // append pass below the cap cannot leak the stale URL beside the rebound one.
     const rejectedRebind = mergeSessionSummary(
@@ -944,5 +984,12 @@ describe('mergeSessionSummary', () => {
     const mergedApproval = mergeSessionSummary(prev, withApproval, 'status');
     expect(mergedApproval).not.toBe(prev);
     expect(mergedApproval.isWaitingForPermission).toBe(true);
+
+    // A summary for a different session replaces `prev` outright without
+    // borrowing bindings or display state from the prior session.
+    const otherSession = makeSummary('s2', { prs: [] });
+    expect(mergeSessionSummary(prev, otherSession, 'status')).toBe(
+      otherSession,
+    );
   });
 });
