@@ -18,6 +18,7 @@ import {
   mergeTelemetryRecordsIntoMessages,
   pruneSessionTelemetrySidecar,
   readSessionTelemetrySidecarRecords,
+  selectPageTelemetrySidecarRecords,
   sessionTelemetrySidecarPath,
   sessionTelemetrySidecarPathForTranscript,
   writeSessionTelemetrySidecarRecords,
@@ -132,6 +133,15 @@ describe('session telemetry sidecar', () => {
 
     const merged = mergeTelemetryRecordsIntoMessages(main, active);
     expect(merged.map((item) => item.uuid)).toEqual(['u1', 'a1', 't1', 't4']);
+
+    expect(
+      selectPageTelemetrySidecarRecords(active, main, 's1').map(
+        (item) => item.uuid,
+      ),
+    ).toEqual(['t1', 't4']);
+    expect(selectPageTelemetrySidecarRecords(active, [main[0]!], 's1')).toEqual(
+      [],
+    );
   });
 
   it('prunes sidecar records matching deleted telemetry identities', async () => {

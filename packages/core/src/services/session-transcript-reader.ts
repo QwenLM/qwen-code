@@ -102,6 +102,7 @@ import {
   filterActiveTelemetrySidecarRecords,
   mergeTelemetryRecordsIntoMessages,
   readSessionTelemetrySidecarRecords,
+  selectPageTelemetrySidecarRecords,
   sessionTelemetrySidecarPath,
 } from './session-telemetry-sidecar.js';
 import { createRootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
@@ -7295,7 +7296,36 @@ export class SessionTranscriptReader {
         forEachAggregatedRecord(index, [...uuids], onRecord),
     });
     ({ pageStartPosition, nextPosition } = restoredPage);
-    const records = restoredPage.records;
+    let records = restoredPage.records;
+    if (records.length > 0) {
+      const deletedTelemetry: TelemetryDeletionIds = {};
+      for (const field of TELEMETRY_DELETION_FIELDS) {
+        const ids = index.deletedTelemetry?.[field];
+        if (ids) deletedTelemetry[field] = [...ids];
+      }
+      const activeSidecar = filterActiveTelemetrySidecarRecords(
+        await readSessionTelemetrySidecarRecords(
+          sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
+        ),
+        {
+          sessionId,
+          activeUuids: new Set(index.runtimeUuids),
+          deletedTelemetry,
+          resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
+            this.storage.getProjectDir(),
+            sessionId,
+          ),
+        },
+      );
+      const pageTelemetry = selectPageTelemetrySidecarRecords(
+        activeSidecar,
+        records,
+        sessionId,
+      );
+      if (pageTelemetry.length > 0) {
+        records = mergeTelemetryRecordsIntoMessages(records, pageTelemetry);
+      }
+    }
     const pageBranchPoints = branchPointsForRecords(index, records);
     const backwardGoalState =
       direction === 'backward' || options.atRecordId !== undefined

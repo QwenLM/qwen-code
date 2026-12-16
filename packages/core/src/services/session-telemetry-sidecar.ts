@@ -78,6 +78,7 @@ export async function forEachSessionTelemetrySidecarRecord(
   onRecord: (record: ChatRecord) => void,
   options?: { lineFilter?: (rawLine: string) => boolean },
 ): Promise<void> {
+  if (!fs.existsSync(filePath)) return;
   let handle: FileHandle | undefined;
   let stream: fs.ReadStream | undefined;
   let rl: readline.Interface | undefined;
@@ -207,6 +208,25 @@ export function collectReplayUiTelemetryEvents(
     }
   }
   return events;
+}
+
+/**
+ * Selects sidecar telemetry whose anchor record is present in a transcript
+ * page. Anchors absent from the page belong to other pages (or abandoned
+ * branches) and are left for the page that carries them.
+ */
+export function selectPageTelemetrySidecarRecords(
+  sidecarRecords: readonly ChatRecord[],
+  pageRecords: readonly ChatRecord[],
+  sessionId?: string,
+): ChatRecord[] {
+  const pageUuids = new Set(pageRecords.map((record) => record.uuid));
+  const pageHasRoot = pageRecords.some((record) => record.parentUuid === null);
+  return sidecarRecords.filter((record) => {
+    if (sessionId !== undefined && record.sessionId !== sessionId) return false;
+    if (record.parentUuid === null) return pageHasRoot;
+    return pageUuids.has(record.parentUuid);
+  });
 }
 
 /**

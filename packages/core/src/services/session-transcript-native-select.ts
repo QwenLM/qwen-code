@@ -26,6 +26,7 @@ import {
   filterActiveTelemetrySidecarRecords,
   mergeTelemetryRecordsIntoMessages,
   readSessionTelemetrySidecarRecords,
+  selectPageTelemetrySidecarRecords,
   sessionTelemetrySidecarPath,
 } from './session-telemetry-sidecar.js';
 import { addDaemonRequestAttribute } from '../telemetry/daemon-tracing.js';
@@ -2228,6 +2229,24 @@ export async function tryReadPageWithRustSelect(
     }
   } finally {
     await handle.close().catch(() => {});
+  }
+
+  if (records.length > 0) {
+    const sidecarTelemetry = await readSessionTelemetrySidecarRecords(
+      sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
+    );
+    const pageTelemetry = selectPageTelemetrySidecarRecords(
+      sidecarTelemetry,
+      records,
+      sessionId,
+    );
+    if (pageTelemetry.length > 0) {
+      records.splice(
+        0,
+        records.length,
+        ...mergeTelemetryRecordsIntoMessages(records, pageTelemetry),
+      );
+    }
   }
 
   const resolvedStartTime = raw.startTime ?? lastUpdated;

@@ -149,6 +149,16 @@ describe('session transcript reader telemetry sidecar compatibility', () => {
       'hook-exec-1',
     ]);
 
+    const page = await reader.readPage(sessionId, { limit: 10 });
+    expect(page.records.map((item) => item.uuid)).toEqual([
+      'u1',
+      'a1',
+      't1',
+      'hook-1',
+    ]);
+    const scopedPage = await reader.readPage(sessionId, { limit: 1 });
+    expect(scopedPage.records.map((item) => item.uuid)).toEqual(['u1']);
+
     const service = new SessionService(workspaceDir, { runtimeBaseDir });
     const loaded = await service.loadSession(sessionId);
     expect(loaded?.conversation.messages.map((item) => item.uuid)).toEqual([
