@@ -28,7 +28,6 @@ import {
   runManagedLocalServe,
 } from './managed-local-serve.js';
 import type { ManagedLocalState } from './managed-local-state.js';
-import { validateDistinctNonNestedWorkspaces } from './serve-option-validation.js';
 
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
@@ -280,12 +279,22 @@ describe('runManagedLocalServe front-door parity', () => {
         runManagedLocalServe({ port: 4170, workspace: [wsChild, wsAlpha] }),
       ).rejects.toThrow(expectedNested);
 
-      // Distinct sibling prefix and leading `..` folder names are allowed.
-      expect(() =>
-        validateDistinctNonNestedWorkspaces([wsAlpha, wsSibling, wsDotDot]),
-      ).not.toThrow();
-
       expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+
+      // Distinct sibling prefix and leading `..` folder names pass validation
+      // and reach runtime resolution through the real pre-boot path.
+      mocks.resolveRuntime.mockRejectedValueOnce(
+        new Error('runtime-resolution-reached'),
+      );
+      await expect(
+        runManagedLocalServe({
+          port: 4170,
+          workspace: [wsAlpha, wsSibling, wsDotDot],
+        }),
+      ).rejects.toThrow('runtime-resolution-reached');
+      expect(mocks.resolveRuntime).toHaveBeenCalledTimes(1);
       expect(mocks.openState).not.toHaveBeenCalled();
       expect(mocks.spawn).not.toHaveBeenCalled();
     } finally {
