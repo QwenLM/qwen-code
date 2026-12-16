@@ -1039,7 +1039,7 @@ describe('EnhancedMarkdownTable', () => {
     expect(rowTexts(container)).toEqual(['$3', '$20', '$100']);
   });
 
-  it('filters percentage values as fractions', () => {
+  it('filters percentage values on the percentage-point scale', () => {
     const container = renderTableContent([
       <thead key="head">
         <tr>
@@ -1064,11 +1064,11 @@ describe('EnhancedMarkdownTable', () => {
       container.querySelector<HTMLInputElement>(
         'input[name="markdown-table-number-filter-0"]',
       )!,
-      '.45',
+      '50',
     );
     click(textButton(container, 'Confirm'));
 
-    expect(rowTexts(container)).toEqual(['0.5', '75%']);
+    expect(rowTexts(container)).toEqual(['75%']);
   });
 
   it('preserves source alignment without applying it to row details', () => {
@@ -3460,7 +3460,7 @@ describe('EnhancedMarkdownTable', () => {
     expect(container.textContent).not.toContain('--$');
   });
 
-  it('uses plain number formatting for mixed currencies', () => {
+  it('omits aggregates for mixed currencies that were never converted', () => {
     const container = renderTableContent([
       <thead key="head">
         <tr>
@@ -3479,10 +3479,9 @@ describe('EnhancedMarkdownTable', () => {
 
     dragCells(dataCell(container, 0, 0), dataCell(container, 1, 0));
 
-    expect(container.textContent).toContain('Sum 30');
-    expect(container.textContent).toContain('Average 15');
-    expect(container.textContent).not.toContain('Sum $');
-    expect(container.textContent).not.toContain('Sum €');
+    expect(container.textContent).toContain('Numeric 2');
+    expect(container.textContent).not.toContain('Sum ');
+    expect(container.textContent).not.toContain('Average ');
   });
 
   it('normalizes negative zero in selection statistics', () => {
