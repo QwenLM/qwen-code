@@ -10,7 +10,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { makeRetentionRepo } from '../test-utils/worktree-session-retention-fixtures.js';
 import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
-import { TrustLevel } from '../config/trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import { withWorkspaceSnapshotConsumerMutation } from './workspace-runtime-storage.js';
 import {

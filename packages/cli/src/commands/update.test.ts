@@ -43,7 +43,7 @@ const writeStderrLine = vi.fn();
 const initializeI18n = vi.fn();
 const resolveLanguageSetting = vi.fn((language?: string) => language || 'auto');
 
-vi.mock('../config/settings.js', () => ({ loadSettings }));
+vi.mock('@qwen-code/settings/config/settings.js', () => ({ loadSettings }));
 vi.mock('../ui/utils/updateCheck.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../ui/utils/updateCheck.js')>()),
   checkForUpdatesDetailed,

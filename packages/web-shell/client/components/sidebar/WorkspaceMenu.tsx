@@ -75,6 +75,7 @@ export interface WorkspaceMenuActions {
   managementTargets?: readonly WorkspaceMenuManagementTarget[];
   reload?: () => void;
   remove?: () => void;
+  removeDisabledReason?: string;
 }
 
 type ContentProps = ComponentProps<typeof DropdownMenuContent>;
@@ -136,7 +137,8 @@ export function hasWorkspaceMenuActions(
       actions.moveDown ||
       visibleManagementEntries(actions).length > 0 ||
       actions.reload ||
-      actions.remove,
+      actions.remove ||
+      actions.removeDisabledReason,
   );
 }
 
@@ -355,6 +357,24 @@ export function WorkspaceMenu({
       >
         <Trash2Icon />
         {t('sidebar.removeWorkspace')}
+      </DropdownMenuItem>,
+    ]);
+  } else if (actions.removeDisabledReason) {
+    sections.push([
+      <DropdownMenuItem
+        key="remove"
+        disabled
+        className={`${itemClass ?? ''} items-start`.trim()}
+        title={actions.removeDisabledReason}
+        aria-label={`${t('sidebar.removeWorkspace')}: ${workspace.cwd} (${actions.removeDisabledReason})`}
+      >
+        <Trash2Icon className="mt-0.5 shrink-0" />
+        <span className="flex min-w-0 flex-col">
+          <span>{t('sidebar.removeWorkspace')}</span>
+          <span className="text-[11px] font-normal text-muted-foreground">
+            {actions.removeDisabledReason}
+          </span>
+        </span>
       </DropdownMenuItem>,
     ]);
   }

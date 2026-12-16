@@ -7,7 +7,10 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { needsMcpServerMutationLock } from './workspace-settings.js';
 import {
@@ -15,9 +18,11 @@ import {
   makeQualifiedApp,
 } from './workspace-settings.test-helpers.js';
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   const loadSettings = vi.fn();
   return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
