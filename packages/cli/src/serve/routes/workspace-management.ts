@@ -55,6 +55,12 @@ import {
   type WorkspaceRuntimeProvenance,
 } from '../managed-scratch-workspace.js';
 import {
+  acquireWorkspaceSnapshotConsumerIntent,
+  retainWorkspaceSnapshotConsumerIntent,
+  withWorkspaceSnapshotConsumerMutation,
+  type WorkspaceSnapshotConsumerIntent,
+} from '../workspace-runtime-storage.js';
+import {
   NativeDirectoryPickerUnavailableError,
   pickNativeDirectory,
 } from '../native-directory-picker.js';
@@ -83,6 +89,19 @@ const MAX_PATH_SUGGESTIONS = 50;
 // MAX_PATH_SUGGESTIONS entries and a registration returns one object.
 const REMOTE_DAEMON_PROXY_TIMEOUT_MS = 30_000;
 const REMOTE_DAEMON_PROXY_MAX_BYTES = 1024 * 1024;
+
+/**
+ * Whether forgetting a registration leaves a runtime that only a restart
+ * retires. A startup runtime is replayed by `qwen daemon restart`, so it
+ * survives: scheduling retention claims for it would strand bookkeeping that
+ * no restart ever clears. The forget response's `restartRequired` and both
+ * retention-bookkeeping gates must agree on this one predicate.
+ */
+function retiresAtRestart(
+  runtime: WorkspaceRuntime | undefined,
+): runtime is WorkspaceRuntime {
+  return runtime?.removable === true && runtime.startup !== true;
+}
 
 /**
  * Dials a caller-named remote daemon on behalf of a proxy route.
@@ -243,7 +262,9 @@ export interface WorkspaceRuntimeRemovalController {
   runtimeAdded?(runtime: WorkspaceRuntime): Promise<void>;
   beginDrain(runtime: WorkspaceRuntime): void;
   cancelDrain(runtime: WorkspaceRuntime): void;
-  completeDrain(runtime: WorkspaceRuntime): void;
+  completeDrain(
+    runtime: WorkspaceRuntime,
+  ): void | { discoveryRecordUpdated?: boolean };
   getActivity(runtime: WorkspaceRuntime): {
     pendingSessionStarts: number;
     channelWorkers: number;
@@ -416,6 +437,12 @@ export function registerWorkspaceManagementRoutes(
       activity: WorkspaceRemovalActivity;
     }
   >();
+  const completedCommittedRemovals = new WeakSet<object>();
+  // A committed removal whose discovery-record write failed still owes its
+  // callers `discoveryRecordWarning`; remember it so a retried convergence
+  // that skips the completed drain mutation reports the same warning.
+  const discoveryRecordWarningRemovals = new WeakSet<object>();
+  const committedRemovalRuntimes = new Map<string, WorkspaceRuntime>();
   // Owned Conversations publications ride the same in-flight serialization
   // map (they must keep colliding on cwd and nesting), but they are daemon
   // infrastructure: the capacity projection skips them just like it skips
@@ -633,16 +660,23 @@ export function registerWorkspaceManagementRoutes(
           throw new Error('Workspace registration limit reached');
         }
         const register = () => workspaceRegistry.add(runtime!);
+        const publishRegistration = () =>
+          withWorkspaceSnapshotConsumerMutation(
+            workspaceRegistry,
+            runtime!,
+            undefined,
+            register,
+          );
         if (provenance === 'live-conversation') {
           // The Conversations root is a daemon-owned virtual workspace, not a
           // worktree checkout: no cleanup op ever owns it, and its integrity is
           // already pinned by revalidate()'s device+inode identity. Worktree
           // containment would couple Conversations boot to checkout removal.
-          register();
+          await publishRegistration();
         } else {
           await withWorkspaceRegistrationContainment(
             runtime!.workspaceCwd,
-            register,
+            publishRegistration,
           );
         }
         registered = true;
@@ -685,6 +719,8 @@ export function registerWorkspaceManagementRoutes(
     }
   };
 
+  const disposedQuarantines = new WeakSet<WorkspaceRuntime>();
+
   const quarantineOwnedRuntime = async (
     runtime: WorkspaceRuntime,
   ): Promise<void> => {
@@ -707,58 +743,84 @@ export function registerWorkspaceManagementRoutes(
     }
     inFlight.set(runtime.workspaceCwd, 'removal');
     operationStarted();
-    let disposed = false;
+    let disposed = disposedQuarantines.has(runtime);
+    const resumeFinalization = disposed;
+    let drainFinalizationRequired = disposed;
     let registryDraining = false;
     const failures: unknown[] = [];
     let removedWorkspaceClaims: RemovedWorkspaceRetentionDrain | undefined;
     let claimsCommitted = false;
     try {
       if (!workspaceRegistry.beginDrain(runtime)) {
-        throw new Error('Workspace runtime is no longer active');
+        if (
+          !resumeFinalization ||
+          workspaceRegistry.getManagedByWorkspaceId(runtime.workspaceId) !==
+            runtime
+        ) {
+          throw new Error('Workspace runtime is no longer active');
+        }
+      } else {
+        registryDraining = true;
       }
-      registryDraining = true;
-      removedWorkspaceClaims =
+      removedWorkspaceClaims ??=
         await persistRemovedWorkspaceRetentionClaims(runtime);
       try {
         runtimeRemoval.beginDrain(runtime);
       } catch (error) {
         failures.push(error);
       }
-      try {
-        workspaceRegistry.commitDrain(runtime);
-        claimsCommitted = true;
-      } catch (error) {
-        failures.push(error);
-      }
-      try {
-        await runtimeRemoval.disposeRuntime(runtime, 'workspace_removed');
-        disposed = true;
-      } catch (error) {
-        failures.push(error);
-      }
-      if (disposed) {
+      if (!disposed) {
+        // A commit may close the generation guard even if a later step fails.
+        drainFinalizationRequired = true;
         try {
-          runtimeRemoval.completeDrain(runtime);
+          workspaceRegistry.commitDrain(runtime);
         } catch (error) {
           failures.push(error);
         }
         try {
-          workspaceRegistry.completeDrain(runtime);
-          claimsCommitted = true;
-          deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
+          await runtimeRemoval.disposeRuntime(runtime, 'workspace_removed');
+          disposed = true;
+          disposedQuarantines.add(runtime);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (disposed) {
+        try {
+          await withWorkspaceSnapshotConsumerMutation(
+            workspaceRegistry,
+            runtime,
+            undefined,
+            () => {
+              try {
+                runtimeRemoval.completeDrain(runtime);
+              } catch (error) {
+                failures.push(error);
+              }
+              workspaceRegistry.completeDrain(runtime);
+              claimsCommitted = true;
+              disposedQuarantines.delete(runtime);
+              deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
+            },
+            { throwAfterMutation: true },
+          );
         } catch (error) {
           failures.push(error);
         }
       }
     } finally {
-      if (!claimsCommitted && registryDraining) {
+      if (!claimsCommitted && registryDraining && !drainFinalizationRequired) {
         try {
           workspaceRegistry.cancelDrain(runtime);
         } catch (error) {
           failures.push(error);
         }
       }
-      if (!claimsCommitted && removedWorkspaceClaims) {
+      if (
+        !claimsCommitted &&
+        !drainFinalizationRequired &&
+        removedWorkspaceClaims
+      ) {
         try {
           await removedWorkspaceClaims.rollback();
         } catch (error) {
@@ -884,7 +946,12 @@ export function registerWorkspaceManagementRoutes(
         return;
       }
       await withWorkspaceRegistrationContainment(runtime!.workspaceCwd, () =>
-        workspaceRegistry.add(runtime!),
+        withWorkspaceSnapshotConsumerMutation(
+          workspaceRegistry,
+          runtime!,
+          undefined,
+          () => workspaceRegistry.add(runtime!),
+        ),
       );
       registered = true;
       await retireForgottenWorkspaceClaims(runtime!);
@@ -1613,7 +1680,27 @@ export function registerWorkspaceManagementRoutes(
         });
         return;
       }
+      if (
+        persist &&
+        [...committedRemovalRuntimes.values()].some(
+          (candidate) =>
+            canonicalizeIfPresent(candidate.workspaceCwd) === canonical,
+        )
+      ) {
+        res.status(409).json({
+          error: 'Workspace removal is in progress',
+          code: 'workspace_removal_in_progress',
+        });
+        return;
+      }
       if (existingRuntime && persist && !existingRuntime.primary) {
+        if (committedRemovals.has(existingRuntime)) {
+          res.status(409).json({
+            error: 'Workspace removal is in progress',
+            code: 'workspace_removal_in_progress',
+          });
+          return;
+        }
         if (activeOperation) {
           res.status(409).json({
             error: 'Workspace registration is in progress',
@@ -1788,8 +1875,13 @@ export function registerWorkspaceManagementRoutes(
 
       inFlight.set(canonical, 'addition');
       operationStarted();
+      let releaseConsumerIntent: WorkspaceSnapshotConsumerIntent | undefined;
       let persistenceFailed = false;
       try {
+        releaseConsumerIntent = await acquireWorkspaceSnapshotConsumerIntent(
+          workspaceRegistry,
+          canonical,
+        );
         let runtime = await createWorkspaceRuntime(canonical, {
           provenance: 'existing',
         });
@@ -1810,6 +1902,18 @@ export function registerWorkspaceManagementRoutes(
                 if (
                   !(err instanceof WorkspaceRegistrationStoreCommittedError)
                 ) {
+                  // This failure precedes directory recording. Retain the
+                  // candidate's repository-scoped intent instead of letting it
+                  // disappear, without invalidating other repositories' history.
+                  if (
+                    retainWorkspaceSnapshotConsumerIntent(
+                      workspaceRegistry,
+                      canonical,
+                      releaseConsumerIntent!,
+                    )
+                  ) {
+                    releaseConsumerIntent = undefined;
+                  }
                   throw err;
                 }
                 persistedRecordAdded = true;
@@ -1840,7 +1944,14 @@ export function registerWorkspaceManagementRoutes(
             }
             await withWorkspaceRegistrationContainment(
               runtime.workspaceCwd,
-              () => workspaceRegistry.add(runtime),
+              () =>
+                withWorkspaceSnapshotConsumerMutation(
+                  workspaceRegistry,
+                  runtime,
+                  undefined,
+                  () => workspaceRegistry.add(runtime),
+                  { registration: true },
+                ),
             );
             await retireForgottenWorkspaceClaims(runtime);
             try {
@@ -1941,6 +2052,7 @@ export function registerWorkspaceManagementRoutes(
       } finally {
         inFlight.delete(canonical);
         operationFinished();
+        releaseConsumerIntent?.();
       }
     },
   );
@@ -1958,11 +2070,16 @@ export function registerWorkspaceManagementRoutes(
   const resolveManagedRuntime = (
     req: Request,
     res: Response,
+    allowCommittedRemoval = false,
   ): WorkspaceRuntime | undefined => {
     const selector = String(req.params['workspace'] ?? '');
     const byId = workspaceRegistry.getManagedByWorkspaceId(selector);
     if (byId && !isInternalWorkspaceRuntime(byId)) return byId;
     if (!isPortableAbsolutePath(selector)) {
+      const committedRemoval = allowCommittedRemoval
+        ? committedRemovalRuntimes.get(selector)
+        : undefined;
+      if (committedRemoval) return committedRemoval;
       res.status(400).json({
         error: '`workspace` must decode to a workspace id or absolute path',
         code: 'workspace_mismatch',
@@ -1974,6 +2091,16 @@ export function registerWorkspaceManagementRoutes(
       selector,
     );
     if (runtime) return runtime;
+    if (allowCommittedRemoval) {
+      const canonicalSelector = canonicalizeIfPresent(selector);
+      const committedRemoval =
+        committedRemovalRuntimes.get(selector) ??
+        [...committedRemovalRuntimes.values()].find(
+          (candidate) =>
+            canonicalizeIfPresent(candidate.workspaceCwd) === canonicalSelector,
+        );
+      if (committedRemoval) return committedRemoval;
+    }
     res.status(400).json({
       error:
         'Workspace mismatch: the requested workspace is not registered with this daemon.',
@@ -2024,6 +2151,13 @@ export function registerWorkspaceManagementRoutes(
       }
       const runtime = resolveManagedRuntime(req, res);
       if (!runtime) return;
+      if (committedRemovals.has(runtime)) {
+        res.status(409).json({
+          error: 'Workspace removal is in progress',
+          code: 'workspace_removal_in_progress',
+        });
+        return;
+      }
       if (inFlight.has(runtime.workspaceCwd)) {
         res.status(409).json({
           error: 'Workspace registration is in progress',
@@ -2106,7 +2240,7 @@ export function registerWorkspaceManagementRoutes(
         sendSealed(res);
         return;
       }
-      const runtime = resolveManagedRuntime(req, res);
+      const runtime = resolveManagedRuntime(req, res, true);
       if (!runtime) return;
       if (runtime.primary) {
         res.status(409).json({
@@ -2117,7 +2251,8 @@ export function registerWorkspaceManagementRoutes(
       }
       if (runtime.removable !== true) {
         res.status(409).json({
-          error: 'Startup workspaces cannot be removed at runtime',
+          error:
+            'This workspace runtime is pinned and cannot be removed at runtime',
           code: 'static_workspace_removal_forbidden',
         });
         return;
@@ -2228,6 +2363,10 @@ export function registerWorkspaceManagementRoutes(
           // Cleanup must continue after the persistence commit point.
         }
       };
+      // Set when the discovery record could not be rewritten after the commit
+      // point: the removal succeeded, but `qwen daemon restart` may still replay
+      // the removed --workspace flag, so the caller must be told.
+      let discoveryRecordWarning = false;
       const convergeCommittedRemoval = async (
         removal: NonNullable<typeof committedRemoval>,
       ): Promise<void> => {
@@ -2254,34 +2393,59 @@ export function registerWorkspaceManagementRoutes(
           }
         }
         try {
-          runtimeRemoval.completeDrain(runtime);
-        } catch (err) {
-          logCleanupFailure(
-            `qwen serve: failed to complete workspace admission drain: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
+          await withWorkspaceSnapshotConsumerMutation(
+            workspaceRegistry,
+            runtime,
+            undefined,
+            () => {
+              if (completedCommittedRemovals.has(removal)) {
+                if (discoveryRecordWarningRemovals.has(removal)) {
+                  discoveryRecordWarning = true;
+                }
+                return;
+              }
+              try {
+                if (
+                  runtimeRemoval.completeDrain(runtime)
+                    ?.discoveryRecordUpdated === false
+                ) {
+                  discoveryRecordWarning = true;
+                  discoveryRecordWarningRemovals.add(removal);
+                }
+              } catch (err) {
+                logCleanupFailure(
+                  `qwen serve: failed to complete workspace admission drain: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`,
+                );
+              }
+              workspaceRegistry.completeDrain(runtime);
+              persistedForgetAwaitingRestart.delete(runtime);
+              deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
+              completedCommittedRemovals.add(removal);
+            },
+            { throwAfterMutation: true },
           );
-        }
-        try {
-          workspaceRegistry.completeDrain(runtime);
-          persistedForgetAwaitingRestart.delete(runtime);
-          deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
         } catch (err) {
           logCleanupFailure(
             `qwen serve: failed to complete workspace registry drain: ${
               err instanceof Error ? err.message : String(err)
             }`,
           );
+          throw err;
         }
         registryDraining = false;
         controllerDraining = false;
         acpDraining = false;
         runtimeCoordinatorDraining = false;
         committedRemovals.delete(runtime);
+        committedRemovalRuntimes.delete(runtime.workspaceId);
         res.status(200).json({
           removed: true,
           workspaceId: runtime.workspaceId,
           workspaceCwd: runtime.workspaceCwd,
+          ...(runtime.startup ? { startup: true } : {}),
+          ...(discoveryRecordWarning ? { discoveryRecordWarning: true } : {}),
           ...removal,
         });
       };
@@ -2372,6 +2536,7 @@ export function registerWorkspaceManagementRoutes(
           activity,
         };
         committedRemovals.set(runtime, committedRemoval);
+        committedRemovalRuntimes.set(runtime.workspaceId, runtime);
         try {
           workspaceRegistry.commitDrain(runtime);
         } catch (err) {
@@ -2645,11 +2810,7 @@ export function registerWorkspaceManagementRoutes(
         const anotherActiveRegistration = runtime?.registrationIds?.some(
           (id) => id !== registrationId && registrationIsActive(id),
         );
-        if (
-          active &&
-          runtime?.removable === true &&
-          !anotherActiveRegistration
-        ) {
+        if (active && retiresAtRestart(runtime) && !anotherActiveRegistration) {
           // Forget does not stop the active runtime. After bridge shutdown, a
           // final snapshot also covers work recorded after this attempt.
           claims = await persistRemovedWorkspaceRetentionClaims(runtime);
@@ -2680,7 +2841,7 @@ export function registerWorkspaceManagementRoutes(
         if (
           claimsCommitted &&
           active &&
-          runtime?.removable === true &&
+          retiresAtRestart(runtime) &&
           !anotherActiveRegistration
         ) {
           persistedForgetAwaitingRestart.add(runtime);
@@ -2694,7 +2855,7 @@ export function registerWorkspaceManagementRoutes(
         res.json({
           removed: true,
           active,
-          restartRequired: active && runtime?.removable === true,
+          restartRequired: active && retiresAtRestart(runtime),
         });
       } catch (err) {
         if (!claimsCommitted) {
