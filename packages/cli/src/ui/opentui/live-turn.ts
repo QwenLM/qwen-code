@@ -797,13 +797,21 @@ export function useOpenTuiLiveTurn(
                   type: 'info',
                   text: modPromptRow(modPrompt.plugin, modPrompt.text),
                 });
-              // A retry, like ink's, has no typed prompt.
+              // A retry, like ink's, has no typed prompt. A prompt whose
+              // composer provenance was lost is still heard as it is sent,
+              // pastes expanded, matching `prompt.submit` above and ink.
+              const sentText = editablePrompt
+                ? expandPendingPastePlaceholders(
+                    editablePrompt.displayText ?? editablePrompt.text,
+                    editablePrompt.pasteExpansions ?? new Map<string, string>(),
+                  )
+                : '';
               modTurn = mods.startTurn(
                 retry
                   ? ''
                   : (turnOptions?.humanInput?.text ??
                       turnOptions?.submittedPrompt ??
-                      ''),
+                      sentText),
                 abort.signal,
                 () => {
                   if (abort.signal.aborted) return false;

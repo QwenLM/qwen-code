@@ -3550,6 +3550,7 @@ describe('composer admission and attachment ownership', () => {
       expect.objectContaining({
         hasUnknownInput: true,
         humanInput: undefined,
+        submittedPrompt: undefined,
         restoredDraft: expect.objectContaining({
           modelText: 'unknown recalled\n\nknown successor',
           displayText: 'unknown recalled\n\nknown successor',
