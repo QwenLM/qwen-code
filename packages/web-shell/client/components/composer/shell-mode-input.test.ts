@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isShellBang,
+  removeLastMobileShellDraftItem,
   resolveEditorShellInsert,
   resolveMobileShellChange,
   resolveShellComposition,
@@ -500,5 +501,87 @@ describe('shell-mode-input', () => {
         shellModeEnabled: false,
       }),
     ).toEqual({ consume: false, enter: false });
+  });
+
+  it('removes mobile shell draft items in pending, tags, files, images order', () => {
+    const removeTag = vi.fn();
+    const removeFile = vi.fn();
+    const removeImage = vi.fn();
+
+    expect(
+      removeLastMobileShellDraftItem({
+        pendingBatches: 1,
+        tags: [{ id: 't1' }],
+        removeTag,
+        files: ['f1'],
+        removeFile,
+        images: ['i1'],
+        removeImage,
+      }),
+    ).toBe(true);
+    expect(removeTag).not.toHaveBeenCalled();
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(removeImage).not.toHaveBeenCalled();
+
+    expect(
+      removeLastMobileShellDraftItem({
+        pendingBatches: 0,
+        tags: [{ id: 't1' }, { id: 't-fixed', removable: false }],
+        removeTag,
+        files: ['f1'],
+        removeFile,
+        images: ['i1'],
+        removeImage,
+      }),
+    ).toBe(true);
+    expect(removeTag).toHaveBeenCalledWith('t1');
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(removeImage).not.toHaveBeenCalled();
+
+    removeTag.mockClear();
+    expect(
+      removeLastMobileShellDraftItem({
+        pendingBatches: 0,
+        tags: [{ id: 't-fixed', removable: false }],
+        removeTag,
+        files: ['f0', 'f1'],
+        removeFile,
+        images: ['i0'],
+        removeImage,
+      }),
+    ).toBe(true);
+    expect(removeTag).not.toHaveBeenCalled();
+    expect(removeFile).toHaveBeenCalledWith(1);
+    expect(removeImage).not.toHaveBeenCalled();
+
+    removeFile.mockClear();
+    expect(
+      removeLastMobileShellDraftItem({
+        pendingBatches: 0,
+        tags: [],
+        removeTag,
+        files: [],
+        removeFile,
+        images: ['i0', 'i1'],
+        removeImage,
+      }),
+    ).toBe(true);
+    expect(removeImage).toHaveBeenCalledWith(1);
+
+    removeImage.mockClear();
+    expect(
+      removeLastMobileShellDraftItem({
+        pendingBatches: 0,
+        tags: [{ id: 't-fixed', removable: false }],
+        removeTag,
+        files: [],
+        removeFile,
+        images: [],
+        removeImage,
+      }),
+    ).toBe(false);
+    expect(removeTag).not.toHaveBeenCalled();
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(removeImage).not.toHaveBeenCalled();
   });
 });

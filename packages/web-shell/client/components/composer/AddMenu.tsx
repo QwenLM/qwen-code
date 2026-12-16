@@ -1499,7 +1499,7 @@ export function AddMenu({
                 </DropdownMenuItem>
               </>
             ) : null}
-            {!disabled && shell && !simpleMode ? (
+            {!disabled && shell && (!simpleMode || shellModeActive) ? (
               <>
                 {((anyAvailable && !shellModeActive) ||
                   (!simpleMode && Boolean(btw) && !shellModeActive)) && (
@@ -1537,9 +1537,9 @@ export function AddMenu({
             ) : null}
             {!disabled && onHistory ? (
               <>
-                {(anyAvailable ||
-                  (!simpleMode && Boolean(btw)) ||
-                  (Boolean(shell) && !simpleMode)) && (
+                {((anyAvailable && !shellModeActive) ||
+                  (!simpleMode && Boolean(btw) && !shellModeActive) ||
+                  (Boolean(shell) && (!simpleMode || shellModeActive))) && (
                   <DropdownMenuSeparator className={menuStyles.separator} />
                 )}
                 <DropdownMenuItem

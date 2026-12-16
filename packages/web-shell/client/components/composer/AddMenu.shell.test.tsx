@@ -329,36 +329,60 @@ describe('AddMenu shell mode', () => {
   });
 
   it('hides the mobile empty state alongside shell rows in simple mode', async () => {
-    renderWith(
+    const emptyMobileSimple = (shellMode: boolean) =>
       mobileProps({
         simpleMode: true,
         addFileAvailable: false,
         uploadAvailable: false,
         getWorkspaceActions: () => undefined,
+        onSkillsOpenChange: undefined,
+        skills: [],
         mobileActions: {
           commands: [],
           onHistory: vi.fn(),
           onToggleShell: vi.fn(),
-          shellMode: true,
+          shellMode,
         },
-      }),
-    );
+      });
+
+    renderWith(emptyMobileSimple(false));
+    await openMenu();
+    expect(menuItem('composer-add-menu-empty')).not.toBeNull();
+    expect(menuItem('composer-add-menu-shell')).toBeNull();
+    unmountAndReset();
+
+    renderWith(emptyMobileSimple(true));
     await openMenu();
     expect(menuItem('composer-add-menu-empty')).toBeNull();
     expect(menuItem('composer-add-menu-shell')).not.toBeNull();
     expect(portalRoot!.textContent).toContain('Input history');
   });
 
-  it('hides the desktop Run command row in the simple composer variant', async () => {
+  it('hides the desktop Run command row and keeps empty state in the simple composer variant', async () => {
     const onToggle = vi.fn();
-    renderWith(
+    const emptyDesktopSimple = (active: boolean) =>
       baseProps({
         simpleMode: true,
-        shell: { active: false, onToggle },
-      }),
-    );
+        addFileAvailable: false,
+        uploadAvailable: false,
+        getWorkspaceActions: () => undefined,
+        onSkillsOpenChange: undefined,
+        skills: [],
+        shell: { active, onToggle },
+      });
+
+    renderWith(emptyDesktopSimple(false));
     await openMenu();
     expect(menuItem('composer-add-menu-shell')).toBeNull();
+    expect(menuItem('composer-add-menu-empty')).not.toBeNull();
+    unmountAndReset();
+
+    renderWith(emptyDesktopSimple(true));
+    await openMenu();
+    expect(menuItem('composer-add-menu-empty')).toBeNull();
+    expect(
+      menuItem('composer-add-menu-shell')?.getAttribute('aria-label'),
+    ).toBe('Exit shell mode');
   });
 });
 
