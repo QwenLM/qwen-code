@@ -1092,7 +1092,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerAdd.btw.label': 'طرح سؤال جانبي',
   'composerAdd.btw.description': 'إبقاء المهمة الرئيسية قيد التشغيل',
   'composerAdd.btw.textOnly': 'أزل المرفقات أولًا',
-
   'at.category.mcpResources': 'موارد MCP',
   'at.category.mcpResources.description': 'الإشارة إلى موارد خادم MCP',
   'at.menu': 'قائمة الإشارة',

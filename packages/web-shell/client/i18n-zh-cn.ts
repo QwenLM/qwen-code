@@ -1438,7 +1438,6 @@ export const ZH: Messages = {
   'composerAdd.btw.label': '顺带一问',
   'composerAdd.btw.description': '临时提问，不打断任务',
   'composerAdd.btw.textOnly': '请先移除附件',
-
   'local.send': '发送消息到另一个会话',
   'send.noAttachments': '/send 只能发送文字，请先移除附件',
   'send.workspaceLocked': '此视图只能向当前工作区发送消息并打开其中的会话。',

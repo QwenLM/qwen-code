@@ -1318,7 +1318,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerAdd.btw.label': '順帶一問',
   'composerAdd.btw.description': '臨時提問，不打斷任務',
   'composerAdd.btw.textOnly': '請先移除附件',
-
   'at.category.mcpResources': 'MCP 資源',
   'at.category.mcpResources.description': '引用 MCP server 資源',
   'at.menu': '引用選單',

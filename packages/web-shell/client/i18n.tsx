@@ -1426,7 +1426,6 @@ const EN: Messages = {
   'composerAdd.btw.label': 'Ask a side question',
   'composerAdd.btw.description': 'Keep the main task running',
   'composerAdd.btw.textOnly': 'Remove attachments first',
-
   'local.send': 'Send a message to another session',
   'send.noAttachments': '/send takes text only; remove the attachments first',
   'send.workspaceLocked':

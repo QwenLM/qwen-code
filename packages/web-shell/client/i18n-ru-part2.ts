@@ -320,7 +320,6 @@ export const RU_PART2: Record<
   'composerAdd.btw.label': 'Задать побочный вопрос',
   'composerAdd.btw.description': 'Не прерывать основную задачу',
   'composerAdd.btw.textOnly': 'Сначала уберите вложения',
-
   'local.send': 'Отправить сообщение в другой сеанс',
   'send.noAttachments':
     '/send принимает только текст; сначала уберите вложения',
