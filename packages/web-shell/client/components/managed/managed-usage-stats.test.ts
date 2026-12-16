@@ -252,19 +252,28 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
       },
     });
     expect(summarizeSessionUsage(snapshot).total).toBe(110);
+    // The fallback aggregate bucket keeps the complete session totals.
+    expect(snapshot.models.totals?.api.totalRequests).toBe(1);
+    expect(snapshot.models.totals?.tokens.total).toBe(110);
+    expect(snapshot.models.totals?.generation?.timedRequests).toBe(1);
   });
 
   it('marks cacheHitUnknown and zeroes cached when no request reported cached usage', () => {
     const base = diagnosticStats.statistics!;
+    const unknownCache = {
+      ...base.totals,
+      tokens: { ...base.totals.tokens, cached: 50 },
+      usageKnown: { ...base.totals.usageKnown, cached: 0 },
+    };
     const snapshot = managedDiagnosticStatsToUsageSnapshot({
       ...diagnosticStats,
       statistics: {
         ...base,
-        totals: {
-          ...base.totals,
-          tokens: { ...base.totals.tokens, cached: 50 },
-          usageKnown: { ...base.totals.usageKnown, cached: 0 },
-        },
+        totals: unknownCache,
+        models: base.models.map((model) => ({
+          ...model,
+          metrics: unknownCache,
+        })),
       },
     });
     expect(snapshot.cacheHitUnknown).toBe(true);
@@ -786,11 +795,12 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
       totalLatencyMs: 5_000,
     });
     const composer = managedDiagnosticStatsToUsageSnapshot(stats);
-    expect(composer.models.totals!.api).toEqual({
+    expect(composer.models[modelKey]!.api).toEqual({
       totalRequests: 10,
       totalErrors: 4,
       totalLatencyMs: 5_000,
     });
+    expect(composer.models.totals).toBeUndefined();
   });
 
   it.each([
@@ -881,8 +891,10 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
       totalThroughputOutputTokens: 100,
     });
     const composer = managedDiagnosticStatsToUsageSnapshot(stats);
-    expect(composer.models.totals!.generation!.timedRequests).toBe(5);
-    expect(composer.models.totals!.generation!.generationWindowCount).toBe(2);
+    expect(composer.models[modelKey]!.generation!.timedRequests).toBe(5);
+    expect(composer.models[modelKey]!.generation!.generationWindowCount).toBe(
+      2,
+    );
   });
 
   it('carries the trimmed observation window flag and retained recent size', () => {
