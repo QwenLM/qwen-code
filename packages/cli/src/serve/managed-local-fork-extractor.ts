@@ -69,6 +69,13 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
   replace: (...args: string[]) => string;
 }> = [
   {
+    pattern: /\b((?:proxy-)?authorization[ \t]*[:=][ \t]*)(["'])([^"'\n]*)\2/gi,
+    replace: (fullMatch, prefix, quote, value) =>
+      value === REDACTED_MARKER
+        ? fullMatch
+        : `${prefix}${quote}${REDACTED_MARKER}${quote}`,
+  },
+  {
     pattern:
       /\b((?:proxy-)?authorization[ \t]*[:=][ \t]*(?:bearer|basic|token)[ \t]+)([^\s'",;]+)/gi,
     replace: (_m, prefix) => `${prefix}${REDACTED_MARKER}`,
@@ -85,6 +92,14 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
     pattern:
       /\b(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
     replace: () => REDACTED_MARKER,
+  },
+  {
+    pattern:
+      /(\b[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|COOKIE|SESSION_TOKEN)\b[ \t]*[:=][ \t]*)(["'])([^"'\n]*)\2/gi,
+    replace: (fullMatch, prefix, quote, value) =>
+      value === REDACTED_MARKER
+        ? fullMatch
+        : `${prefix}${quote}${REDACTED_MARKER}${quote}`,
   },
   {
     pattern:
@@ -138,13 +153,39 @@ function normalizeSplitKey(raw: string): string | null {
     if (prefix) {
       key = prefix[1]!.trim();
       changed = true;
+      continue;
+    }
+    const heading = key.match(/^#{1,6}[ \t]+(.+)$/);
+    if (heading) {
+      key = heading[1]!.trim();
+      changed = true;
+      continue;
+    }
+    const quotePrefix = key.match(/^>+[ \t]*(.+)$/);
+    if (quotePrefix) {
+      key = quotePrefix[1]!.trim();
+      changed = true;
+      continue;
+    }
+    const bullet = key.match(/^(?:\*|\+|\d+[.)])[ \t]+(.+)$/);
+    if (bullet) {
+      key = bullet[1]!.trim();
+      changed = true;
+      continue;
+    }
+    const emphasis = key.match(/^(\*{1,2}|_{1,2})(.+?)\1$/);
+    if (emphasis) {
+      key = emphasis[2]!.trim();
+      changed = true;
     }
   }
   key = key.trim();
   if (!key) return null;
   const bracket = key.match(/\[[ \t]*(["']?)([^\]"']+)\1[ \t]*\]$/);
   if (bracket) {
-    const bracketPrefix = key.slice(0, key.length - bracket[0].length);
+    const bracketPrefix = key
+      .slice(0, key.length - bracket[0].length)
+      .trimEnd();
     if (/[ \t]/.test(bracketPrefix)) return null;
     key = bracket[2]!.trim();
   } else {
@@ -159,7 +200,11 @@ function normalizeSplitKey(raw: string): string | null {
 }
 
 function isAuthSchemeOnlyLine(line: string): boolean {
-  return AUTH_SCHEME_ONLY_RE.test(stripWrappingQuotes(line));
+  const withoutComment = line
+    .trim()
+    .replace(/[ \t]+(?:#.*|\/\/.*)$/, '')
+    .trim();
+  return AUTH_SCHEME_ONLY_RE.test(stripWrappingQuotes(withoutComment));
 }
 
 function parseSplitValueKeyLine(line: string): SplitValueKeyLine | null {
@@ -174,7 +219,11 @@ function parseSplitValueKeyLine(line: string): SplitValueKeyLine | null {
   if (!auth && !SPLIT_KEY_SUFFIX_RE.test(key)) return null;
   const rest = line.slice(sepAbs + 1).trim();
   if (auth) {
-    if (rest !== '' && !AUTH_SCHEME_ONLY_RE.test(stripWrappingQuotes(rest))) {
+    const restWithoutComment = rest.replace(/[ \t]+(?:#.*|\/\/.*)$/, '').trim();
+    if (
+      rest !== '' &&
+      !AUTH_SCHEME_ONLY_RE.test(stripWrappingQuotes(restWithoutComment))
+    ) {
       return null;
     }
   } else if (rest !== '') {

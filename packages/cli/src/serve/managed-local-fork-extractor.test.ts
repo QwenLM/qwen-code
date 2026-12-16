@@ -303,6 +303,10 @@ describe('managed-local-fork extractor', () => {
         `Authorization: Basic\n${secret} # header`,
         `Authorization:\n${secret} # comment`,
         `"Authorization":\n  "Bearer"\n  "${secret}"`,
+        `Authorization:\nBearer # hdr\n${secret}`,
+        `Authorization: Bearer # hdr\n${secret}`,
+        `## PASSWORD:\n${secret}`,
+        `app [ "password" ]:\n  ${secret}`,
         ...benign,
       ].join('\n'),
     );
@@ -322,10 +326,31 @@ describe('managed-local-fork extractor', () => {
     expect(result.text).toContain('PASSWORD:\n[REDACTED] # prod db');
     expect(result.text).toContain('PASSWORD:\n[REDACTED];');
     expect(result.text).toContain('"Authorization": [REDACTED]');
+    expect(result.text).toContain('## PASSWORD:\n[REDACTED]');
+    expect(result.text).toContain('app [ "password" ]:\n  [REDACTED]');
     for (const prose of benign) {
       expect(result.text).toContain(prose);
     }
-    expect(result.redactedCount).toBe(19);
+    expect(result.redactedCount).toBe(23);
+
+    const secondPass = redactHandoffText(result.text);
+    expect(secondPass.text).toBe(result.text);
+    expect(secondPass.redactedCount).toBe(0);
+  });
+
+  it('redacts quoted inline credential values containing spaces', () => {
+    const result = redactHandoffText(
+      [
+        'PASSWORD="abcdefgh ijklmnop"',
+        "PASSWORD='abcdefgh ijklmnop'",
+        'password: "abcdefgh ijklmnop"',
+        'Authorization: "Bearer abcdefgh ijklmnop"',
+      ].join('\n'),
+    );
+
+    expect(result.text).not.toContain('abcdefgh');
+    expect(result.text).not.toContain('ijklmnop');
+    expect(result.redactedCount).toBe(4);
 
     const secondPass = redactHandoffText(result.text);
     expect(secondPass.text).toBe(result.text);
