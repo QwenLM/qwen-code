@@ -605,6 +605,56 @@ describe('AuthMessage model configuration', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps the per-step documentation link for non-custom providers', async () => {
+    actions.getAuthProviders.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/workspace',
+      providers: [
+        {
+          id: 'qwencloud-provider',
+          label: 'QwenCloud provider',
+          description: '',
+          protocol: 'openai',
+          steps: ['baseUrl', 'apiKey'],
+          documentationUrl: 'https://docs.example.test',
+        },
+      ],
+      groups: [
+        {
+          id: 'qwencloud',
+          label: 'QwenCloud',
+          description: '',
+          providerIds: ['qwencloud-provider'],
+        },
+      ],
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <I18nProvider language="en">
+          <AuthMessage
+            activateSessionSubscriptionModel={vi.fn()}
+            onMessage={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await clickButton('QwenCloud');
+    await clickButton('QwenCloud provider');
+    expect(
+      container.querySelector('a[href="https://docs.example.test"]')
+        ?.textContent,
+    ).toBe('Documentation');
+    await clickButton('next');
+    expect(
+      container.querySelector('a[href="https://docs.example.test"]')
+        ?.textContent,
+    ).toBe('Documentation: https://docs.example.test');
+  });
+
   it('requires a base URL instead of installing the protocol default', async () => {
     await openAdvanced();
     const input = fillInput('Base URL', '');
