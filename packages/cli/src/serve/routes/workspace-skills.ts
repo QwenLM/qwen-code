@@ -9,7 +9,7 @@ import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
 import {
   evaluateDaemonWorkspaceTrust,
   type DaemonTrustPolicySnapshot,
-} from '../../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   type SkillInstallAttemptStore,
   validateSkillInstallAttemptId,

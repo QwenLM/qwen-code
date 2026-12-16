@@ -2191,6 +2191,10 @@ export function ChatPane({
       (connection.models ?? []).filter(isVisibleComposerModel).map((model) => ({
         id: model.id,
         label: getModelDisplayName(model.label || model.id),
+        ...(model.description ? { description: model.description } : {}),
+        ...(model.reasoningPreview
+          ? { reasoningPreview: model.reasoningPreview }
+          : {}),
       })),
     [connection.models],
   );
@@ -2544,6 +2548,7 @@ export function ChatPane({
       tabIndex={-1}
       className={`${styles.pane} ${embedded ? styles.paneEmbedded : ''}`.trim()}
       data-testid="chat-pane"
+      data-web-shell-chat-pane
       data-pane-active={isActive ? '' : undefined}
       aria-current={isActive ? 'location' : undefined}
       aria-label={headerLabel}

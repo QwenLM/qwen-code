@@ -23,7 +23,7 @@ const mockUpdateSetting = vi.hoisted(() => vi.fn());
 const mockPromptForSetting = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: vi.fn(),
   clearScreen: vi.fn(),
