@@ -67,10 +67,12 @@ describe('Session retry skip control', () => {
   it('does not wake a retry wait whose turn is pinned to a model override', async () => {
     pinLegacyLoop();
     const sessionInternals = session as unknown as {
-      activeModelSendOverrides: Map<symbol, string | undefined>;
+      retryStatusNotifier: {
+        beginModelSend: (override: string | undefined) => () => void;
+      };
     };
-    const token = Symbol('locked-send');
-    sessionInternals.activeModelSendOverrides.set(token, 'vision-agent\0');
+    const release =
+      sessionInternals.retryStatusNotifier.beginModelSend('vision-agent\0');
     const { promptPromise, skipDelay, releaseWait } =
       await startWaitingPrompt();
     try {
@@ -80,7 +82,7 @@ describe('Session retry skip control', () => {
       );
       expect(skipDelay).not.toHaveBeenCalled();
     } finally {
-      sessionInternals.activeModelSendOverrides.delete(token);
+      release();
     }
     releaseWait();
     const result = await promptPromise;

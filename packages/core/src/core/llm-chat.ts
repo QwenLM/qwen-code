@@ -41,17 +41,21 @@ import {
   isBudgetShrinkablePart,
 } from '../tools/tool-response-finalizer.js';
 import {
-  DEFAULT_RETRY_OPTIONS,
   retryWithBackoff,
   isUnattendedMode,
   type HeartbeatInfo,
 } from '../utils/retry.js';
-import { beginRetryWait } from '../utils/retry-wait.js';
 import {
-  buildRequestOverrides,
-  snapshotBoundRoute,
-  type RequestOverrides,
-} from './bound-route.js';
+  createActiveAttemptRoute,
+  createRetryRouteState,
+  emitHttpRetryProgress,
+  establishStreamWithRetryEvents,
+  planStreamRateLimitRetry,
+  shouldRetryStreamEstablishmentError,
+  type RefreshedRetryRoute,
+} from './llm-chat-retry.js';
+import { beginRetryWait } from '../utils/retry-wait.js';
+import { snapshotBoundRoute, type RequestOverrides } from './bound-route.js';
 import { abortableProviderStream } from './abortable-provider-stream.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
@@ -65,7 +69,7 @@ import {
   isQuotaExhaustedError,
   formatQuotaExhaustedMessage,
 } from '../utils/quotaErrorDetection.js';
-import { getErrorStatus, isAbortError } from '../utils/errors.js';
+import { isAbortError } from '../utils/errors.js';
 import { unescapePath } from '../utils/paths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { coerceUsageCount, recordedUsageTokens } from './usage-recording.js';
@@ -83,10 +87,7 @@ import {
   type WindowBudget,
 } from './llm-chat-window-budget.js';
 import {
-  formatRetryErrorSummary,
   getRateLimitErrorDetails,
-  getRateLimitRetryDelayMs,
-  getStreamRateLimitRetryPolicy,
   isRateLimitError,
   type RetryInfo,
 } from '../utils/rateLimit.js';
@@ -98,7 +99,6 @@ import {
 import {
   classifyRetryError,
   isFallbackEligible,
-  isRetryableUpstreamError,
   toRetryDiagnostics,
   type RetryDiagnostics,
   type RetryErrorClassificationContext,
@@ -108,7 +108,6 @@ import type {
   ContentGenerator,
   ContentGeneratorConfig,
   InputModalities,
-  PromptCacheSharingParameters,
 } from './contentGenerator.js';
 import { getSystemPromptModel } from './request-model.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
@@ -643,12 +642,6 @@ export type LlmPreparedRequestCallback = ((
   /** Over-budget requests are borrowed views and must not be retained. */
   maxSnapshotBytes?: number;
 };
-
-interface RefreshedRetryRoute {
-  model: string;
-  overrides: RequestOverrides | undefined;
-  routeKey: string;
-}
 
 export class LlmRequestPreparationError extends Error {
   constructor(cause: unknown) {
@@ -4524,68 +4517,25 @@ export class LlmChat {
         let suppressNextRetryEvent = false;
         let streamYieldedAnyChunk = false;
 
-        let cgConfig: ContentGeneratorConfig | undefined =
-          routeConfig ?? self.config.getContentGeneratorConfig();
-        let requestOverrides = buildRequestOverrides(
+        const retryRoute = createRetryRouteState({
+          config: self.config,
+          initialModel: model,
           exactRoute,
           boundRoute,
-          options?.preparedRequest?.allowPersistentRetry === true,
-        );
-        let maxRateLimitRetries =
-          cgConfig?.maxRetries ?? RATE_LIMIT_RETRY_OPTIONS.maxRetries;
-        let retryInitialDelayMs =
-          cgConfig?.retryInitialDelayMs ??
-          RATE_LIMIT_RETRY_OPTIONS.initialDelayMs;
-        let retryMaxDelayMs =
-          cgConfig?.retryMaxDelayMs ?? RATE_LIMIT_RETRY_OPTIONS.maxDelayMs;
-        let extraRetryErrorCodes = cgConfig?.retryErrorCodes;
-        const routeLocked =
-          Boolean(exactRoute) ||
-          options?.preparedRequest !== undefined ||
-          boundRoute === undefined ||
-          model !== self.config.getModel();
-        const refreshRetryRoute = (): RefreshedRetryRoute | undefined => {
-          if (routeLocked) return undefined;
-          const nextModel = self.config.getModel();
-          const nextBoundRoute = snapshotBoundRoute(self.config);
-          if (!nextBoundRoute) return undefined;
-          const nextRouteConfig = nextBoundRoute.contentGeneratorConfig;
-          const nextRouteKey = self.config.getModelRouteIdentity(
-            nextModel,
-            nextRouteConfig,
-          );
-          if (
-            nextModel === model &&
-            nextRouteKey === requestRouteKey &&
-            nextRouteConfig?.baseUrl === cgConfig?.baseUrl &&
-            nextRouteConfig?.authType === cgConfig?.authType
-          ) {
-            return undefined;
-          }
-          model = nextModel;
-          boundRoute = nextBoundRoute;
-          requestRouteKey = nextRouteKey;
-          cgConfig = nextRouteConfig;
-          maxRateLimitRetries =
-            cgConfig?.maxRetries ?? RATE_LIMIT_RETRY_OPTIONS.maxRetries;
-          retryInitialDelayMs =
-            cgConfig?.retryInitialDelayMs ??
-            RATE_LIMIT_RETRY_OPTIONS.initialDelayMs;
-          retryMaxDelayMs =
-            cgConfig?.retryMaxDelayMs ?? RATE_LIMIT_RETRY_OPTIONS.maxDelayMs;
-          extraRetryErrorCodes = cgConfig?.retryErrorCodes;
-          requestOverrides = buildRequestOverrides(
-            undefined,
-            nextBoundRoute,
+          routeConfig,
+          initialRouteKey: requestRouteKey,
+          allowPersistentRetry:
             options?.preparedRequest?.allowPersistentRetry === true,
-          );
-          rateLimitRetryCount = 0;
-          return {
-            model,
-            overrides: requestOverrides,
-            routeKey: requestRouteKey,
-          };
-        };
+          preparedRequestPresent: options?.preparedRequest !== undefined,
+          defaults: RATE_LIMIT_RETRY_OPTIONS,
+        });
+        const refreshRetryRoute = (): RefreshedRetryRoute | undefined =>
+          retryRoute.refresh(() => {
+            model = retryRoute.model;
+            boundRoute = retryRoute.boundRoute;
+            requestRouteKey = retryRoute.requestRouteKey;
+            rateLimitRetryCount = 0;
+          });
 
         // Max output tokens escalation: when no user/env override is set and
         // the model hits MAX_TOKENS, retry once with the escalated limit.
@@ -4594,8 +4544,8 @@ export class LlmChat {
           process.env['QWEN_CODE_MAX_OUTPUT_TOKENS'],
         );
         const hasUserMaxTokensOverride =
-          (cgConfig?.samplingParams?.max_tokens !== undefined &&
-            cgConfig?.samplingParams?.max_tokens !== null) ||
+          (retryRoute.cgConfig?.samplingParams?.max_tokens !== undefined &&
+            retryRoute.cgConfig?.samplingParams?.max_tokens !== null) ||
           parsedEnvMaxTokens !== undefined;
         // params.config.maxOutputTokens is set by the first-send clamp; the
         // outputCeiling fallback is defensive and should not fire in practice.
@@ -4718,14 +4668,14 @@ export class LlmChat {
             const acceptQuietToolResultCompletion =
               acceptQuietToolResultCompletionOnNextAttempt;
             acceptQuietToolResultCompletionOnNextAttempt = false;
-            const stream = yield* self.establishStreamWithRetryEvents(
+            const stream = yield* establishStreamWithRetryEvents(
               (onRetryProgress) =>
                 self.makeApiCallAndProcessStream(
                   model,
                   withReplNotice(buildAttemptContents()),
                   params,
                   prompt_id,
-                  requestOverrides,
+                  retryRoute.requestOverrides,
                   requestRouteKey,
                   turnGoalContext,
                   // Captured by value, so the attempt records exactly the prefix
@@ -4743,6 +4693,10 @@ export class LlmChat {
                   onRetryProgress,
                   refreshRetryRoute,
                 ),
+              (retryInfo): StreamEvent => ({
+                type: StreamEventType.RETRY,
+                retryInfo,
+              }),
             );
             streamEstablished = true;
 
@@ -4838,8 +4792,8 @@ export class LlmChat {
             // Classify once per failed attempt; reused by the rate-limit
             // diagnostics below and the transport-retry decision further down.
             const classification = classifyRetryError(retryError, {
-              authType: cgConfig?.authType,
-              extraRetryErrorCodes,
+              authType: retryRoute.cgConfig?.authType,
+              extraRetryErrorCodes: retryRoute.extraRetryErrorCodes,
             });
 
             // Permanent quota exhaustion (e.g. Bailian token-plan "1-week
@@ -4870,7 +4824,7 @@ export class LlmChat {
             }
             const isRateLimit = isRateLimitError(
               retryError,
-              extraRetryErrorCodes,
+              retryRoute.extraRetryErrorCodes,
             );
             if (isRateLimit) {
               const details = getRateLimitErrorDetails(error);
@@ -4883,32 +4837,23 @@ export class LlmChat {
                 ...details,
               };
 
-              const retryPolicy = getStreamRateLimitRetryPolicy(error, {
-                maxRetries: maxRateLimitRetries,
-                initialDelayMs: retryInitialDelayMs,
-                maxDelayMs: retryMaxDelayMs,
+              const retryPlan = planStreamRateLimitRetry({
+                error,
+                attemptCount: rateLimitRetryCount,
+                retryRoute,
+                defaults: RATE_LIMIT_RETRY_OPTIONS,
+                statusCode: classification.statusCode ?? details.statusCode,
               });
 
-              if (rateLimitRetryCount < retryPolicy.maxRetries) {
-                // Discard any partial assistant turn from the failed attempt
-                // before scheduling the retry, so a stale partial does not leak
-                // into history or the JSONL transcript.
+              if (retryPlan.shouldRetry) {
                 self.popPendingPartialAssistantTurn();
                 rateLimitRetryCount++;
-                const delayMs = getRateLimitRetryDelayMs(rateLimitRetryCount, {
-                  ...RATE_LIMIT_RETRY_OPTIONS,
-                  initialDelayMs: retryPolicy.initialDelayMs,
-                  maxDelayMs: retryPolicy.maxDelayMs,
-                  error,
-                });
-                const statusCode =
-                  classification.statusCode ?? details.statusCode;
-                const message = formatRetryErrorSummary(error, statusCode);
+                const { delayMs, message, maxRetries, statusCode } = retryPlan;
                 debugLogger.warn('Rate limit retry scheduled', {
                   retryPath: 'stream',
                   retryDecision: 'retry',
                   attempt: rateLimitRetryCount,
-                  maxRetries: retryPolicy.maxRetries,
+                  maxRetries,
                   retryDelayMs: delayMs,
                   ...diagnosticFields,
                 });
@@ -4922,7 +4867,7 @@ export class LlmChat {
                   retryInfo: {
                     message,
                     attempt: rateLimitRetryCount,
-                    maxRetries: retryPolicy.maxRetries,
+                    maxRetries,
                     delayMs,
                     skipDelay: skip,
                     ...(statusCode !== undefined ? { statusCode } : {}),
@@ -4938,7 +4883,7 @@ export class LlmChat {
                 retryPath: 'stream',
                 retryDecision: 'exhausted',
                 attempts: rateLimitRetryCount,
-                maxRetries: retryPolicy.maxRetries,
+                maxRetries: retryPlan.maxRetries,
                 ...diagnosticFields,
               });
             }
@@ -5328,7 +5273,8 @@ export class LlmChat {
                         resolveSlimmingConfig(self.config.getChatCompression())
                           .imageTokenEstimate,
                       )
-                    : (cgConfig?.contextWindowSize ?? DEFAULT_TOKEN_LIMIT));
+                    : (retryRoute.cgConfig?.contextWindowSize ??
+                      DEFAULT_TOKEN_LIMIT));
                 debugLogger.warn(
                   repetitiveToolCalls.isRepetitiveToolCalls
                     ? 'Provider rejected request for repetitive tool calls; attempting reactive compression.'
@@ -5678,7 +5624,7 @@ export class LlmChat {
                 withReplNotice(attemptState.requestContents),
                 attemptState.params,
                 prompt_id,
-                requestOverrides,
+                retryRoute.requestOverrides,
                 requestRouteKey,
                 turnGoalContext,
                 undefined,
@@ -6021,14 +5967,17 @@ export class LlmChat {
           ) {
             let currentErrorClassification = classifyRetryError(
               getToolArgumentStallRetryError(lastError) ?? lastError,
-              { authType: cgConfig?.authType, extraRetryErrorCodes },
+              {
+                authType: retryRoute.cgConfig?.authType,
+                extraRetryErrorCodes: retryRoute.extraRetryErrorCodes,
+              },
             );
 
             if (isFallbackEligible(currentErrorClassification)) {
               let fallbackSucceeded = false;
               let fallbackIndex = 0;
               let currentModel = model;
-              let currentResolvedModel = cgConfig?.model ?? model;
+              let currentResolvedModel = retryRoute.cgConfig?.model ?? model;
               let fallbackStreamYieldedAnyChunk = false;
 
               // The health ledger (`availability`) is bound at the request entry
@@ -6370,55 +6319,6 @@ export class LlmChat {
   }
 
   /**
-   * Awaits stream establishment while forwarding inner HTTP retry waits as
-   * `StreamEventType.RETRY` events, so long backoff delays stay visible to
-   * the consumer before the stream exists.
-   */
-  private async *establishStreamWithRetryEvents(
-    start: (
-      onRetryProgress: (retryInfo: RetryInfo) => void,
-    ) => Promise<AsyncGenerator<GenerateContentResponse>>,
-  ): AsyncGenerator<StreamEvent, AsyncGenerator<GenerateContentResponse>> {
-    const pendingRetries: RetryInfo[] = [];
-    let wake: (() => void) | undefined;
-    let settled:
-      | { ok: true; stream: AsyncGenerator<GenerateContentResponse> }
-      | { ok: false; error: unknown }
-      | undefined;
-
-    start((retryInfo) => {
-      pendingRetries.push(retryInfo);
-      wake?.();
-    }).then(
-      (stream) => {
-        settled = { ok: true, stream };
-        wake?.();
-      },
-      (error: unknown) => {
-        settled = { ok: false, error };
-        wake?.();
-      },
-    );
-
-    for (;;) {
-      if (settled) {
-        if (!settled.ok) throw settled.error;
-        return settled.stream;
-      }
-      const retryInfo = pendingRetries.shift();
-      if (retryInfo) {
-        yield { type: StreamEventType.RETRY, retryInfo };
-        continue;
-      }
-      await new Promise<void>((resolve) => {
-        wake = resolve;
-        if (settled || pendingRetries.length > 0) resolve();
-      });
-      wake = undefined;
-    }
-  }
-
-  /**
    * Makes an API call with retry logic and returns the processed stream.
    *
    * When called without `overrides`, uses the session's primary content
@@ -6445,50 +6345,45 @@ export class LlmChat {
     onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
     refreshRetryRoute?: () => RefreshedRetryRoute | undefined,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
-    let activeGenerator =
-      overrides?.contentGenerator ?? this.config.getContentGenerator();
-    let activeModel = model;
-    let activeOverrides = overrides;
-    let activeRouteKey = routeKey;
     requestContents = projectSessionReferenceHistory(
       requestContents,
       this.isForkedChat ? undefined : this.config,
       prompt_id,
     );
-    const buildRequest = (
-      requestModel: string,
-    ): PromptCacheSharingParameters => ({
-      model: requestModel,
-      contents: requestContents,
-      config: { ...this.generationConfig, ...params.config },
-      ...(transportContinuationPrefix !== undefined && {
-        continuationInFlight: true,
+    const active = createActiveAttemptRoute({
+      config: this.config,
+      model,
+      overrides,
+      routeKey,
+      buildRequest: (requestModel) => ({
+        model: requestModel,
+        contents: requestContents,
+        config: { ...this.generationConfig, ...params.config },
+        ...(transportContinuationPrefix !== undefined && {
+          continuationInFlight: true,
+        }),
       }),
     });
-    // Bound to the `request.config` snapshot below until an unlocked retry
-    // picks up a model/channel switch made during backoff.
-    let request: PromptCacheSharingParameters = buildRequest(activeModel);
-    this.trackRequestSystemInstruction(request.config?.systemInstruction);
+    this.trackRequestSystemInstruction(
+      active.request.config?.systemInstruction,
+    );
     const fixedInputVersion = this.toolBudgetFixedInputVersion;
-    let activeConfig =
-      overrides?.contentGeneratorConfig ??
-      this.config.getContentGeneratorConfig();
     if (onPreparedRequest) {
-      const initialConfig = activeConfig;
+      const initialConfig = active.config;
       const {
         abortSignal: _signal,
         httpOptions: _http,
         ...config
-      } = request.config ?? {};
+      } = active.request.config ?? {};
       try {
         const prepared: LlmPreparedRequest = {
-          request: { model: activeModel, contents: requestContents, config },
+          request: { model: active.model, contents: requestContents, config },
           history: this.history,
           contextPrefixLength: getStartupContextLength(this.history, {
             includeCompressed: true,
           }),
           completedToolCallIds: [...this.completedToolCallIds],
-          routeSelector: `${initialConfig?.authType ?? ''}:${activeModel}`,
+          routeSelector: `${initialConfig?.authType ?? ''}:${active.model}`,
           providerPin: llmPreparedProviderPin(initialConfig),
           promptTokensForClamp,
           allowPersistentRetry: overrides?.allowPersistentRetry ?? !overrides,
@@ -6508,10 +6403,6 @@ export class LlmChat {
         throw new LlmRequestPreparationError(cause);
       }
     }
-    let activeAuthType =
-      activeOverrides?.retryAuthType ?? activeConfig?.authType;
-    let activeRetryErrorCodes =
-      activeOverrides?.retryErrorCodes ?? activeConfig?.retryErrorCodes;
     let dispatchedAttempts = 0;
     params.config?.abortSignal?.throwIfAborted();
     const apiCall = () => {
@@ -6519,27 +6410,14 @@ export class LlmChat {
       // successful response may anchor the next send.
       this.toolBudgetUsageAnchor = undefined;
       params.config?.abortSignal?.throwIfAborted();
-      dispatchedAttempts++;
-      if (dispatchedAttempts > 1 && refreshRetryRoute) {
-        const nextRoute = refreshRetryRoute();
-        if (nextRoute) {
-          activeModel = nextRoute.model;
-          activeOverrides = nextRoute.overrides;
-          activeRouteKey = nextRoute.routeKey;
-          activeGenerator =
-            activeOverrides?.contentGenerator ??
-            this.config.getContentGenerator();
-          activeConfig =
-            activeOverrides?.contentGeneratorConfig ??
-            this.config.getContentGeneratorConfig();
-          activeAuthType =
-            activeOverrides?.retryAuthType ?? activeConfig?.authType;
-          activeRetryErrorCodes =
-            activeOverrides?.retryErrorCodes ?? activeConfig?.retryErrorCodes;
-          request = buildRequest(activeModel);
-          this.trackRequestSystemInstruction(request.config?.systemInstruction);
-        }
-      }
+      active.refreshIfNeeded(
+        ++dispatchedAttempts,
+        refreshRetryRoute,
+        (nextRequest) =>
+          this.trackRequestSystemInstruction(
+            nextRequest.config?.systemInstruction,
+          ),
+      );
       const groups = new Map<ToolOutputProvenance, Part[]>();
       for (const content of requestContents)
         for (const part of content.parts ?? []) {
@@ -6582,66 +6460,43 @@ export class LlmChat {
         abortSignal: _signal,
         httpOptions: _http,
         ...dispatchedConfig
-      } = request.config ?? {};
+      } = active.request.config ?? {};
       const dispatchedModel = getSystemPromptModel(
-        activeConfig ?? {},
-        activeModel,
+        active.config ?? {},
+        active.model,
       );
       this.dispatchedRequest = {
         model: dispatchedModel,
         generationConfig: structuredClone(dispatchedConfig),
-        ...(activeConfig && {
+        ...(active.config && {
           runtimeView: {
-            contentGenerator: activeGenerator,
+            contentGenerator: active.generator,
             contentGeneratorConfig: {
-              ...activeConfig,
+              ...active.config,
               model: dispatchedModel,
             },
           },
         }),
       };
       onModelRequestDispatched?.();
-      return activeGenerator.generateContentStream(request, prompt_id);
+      return active.generator.generateContentStream(active.request, prompt_id);
     };
-    const authType = activeAuthType;
-    const extraRetryErrorCodes = activeRetryErrorCodes;
+    const authType = active.authType;
+    const extraRetryErrorCodes = active.retryErrorCodes;
     // Fallback models never enter persistent retry mode — persistent mode
     // is the caller's explicit opt-in for the primary model only.
     const persistentMode =
       (overrides?.allowPersistentRetry ?? !overrides) && isUnattendedMode();
     const pendingStream = retryWithBackoff(apiCall, {
-      shouldRetryOnError: (error: unknown) => {
-        if (error instanceof ResponsesHttpError) {
-          return error.shouldRetry(activeRetryErrorCodes);
-        }
-
-        if (error instanceof Error) {
-          if (isSchemaDepthError(error.message)) return false;
-          if (isInvalidArgumentError(error.message)) return false;
-        }
-
-        const status = getErrorStatus(error);
-        if (status === 400) {
-          // A provider-body-less 400 wrapping a low-level network failure
-          // ("network error for request ...") classifies as transport and is
-          // transient; genuine client 400s stay kind 'http' and fail fast.
-          return (
-            classifyRetryError(error, {
-              authType: activeAuthType,
-              extraRetryErrorCodes: activeRetryErrorCodes,
-            }).kind === 'transport'
-          );
-        }
-        if (status === 429) return true;
-        if (status && status >= 500 && status < 600) return true;
-
-        // Everything an HTTP status cannot decide — provider rate-limit codes
-        // (e.g. DashScope), transport failures (ECONNRESET, ETIMEDOUT, …), and
-        // upstream error bodies the provider traced with its own request id.
-        // Shared with defaultShouldRetry, which a custom predicate like this
-        // one bypasses, so the two paths cannot drift apart.
-        return isRetryableUpstreamError(error, activeRetryErrorCodes);
-      },
+      shouldRetryOnError: (error: unknown) =>
+        shouldRetryStreamEstablishmentError(
+          error,
+          {
+            authType: active.authType,
+            extraRetryErrorCodes: active.retryErrorCodes,
+          },
+          { isSchemaDepthError, isInvalidArgumentError },
+        ),
       authType,
       extraRetryErrorCodes,
       persistentMode,
@@ -6657,26 +6512,11 @@ export class LlmChat {
           }
         : {}),
       onRetry: (info) => {
-        if (
-          onHttpRetryProgress &&
-          (info.delayMs >= 2000 || info.attempt >= 2)
-        ) {
-          onHttpRetryProgress({
-            message: formatRetryErrorSummary(info.error, info.errorStatus),
-            attempt: info.attempt,
-            maxRetries: singleAttempt ? 1 : DEFAULT_RETRY_OPTIONS.maxAttempts,
-            delayMs: info.delayMs,
-            skipDelay: info.skipDelay ?? (() => {}),
-            ...(info.errorStatus !== undefined
-              ? { statusCode: info.errorStatus }
-              : {}),
-            phase: 'http',
-          });
-        }
+        emitHttpRetryProgress(info, singleAttempt, onHttpRetryProgress);
         logApiRetry(
           this.config,
           new ApiRetryEvent({
-            model: activeModel,
+            model: active.model,
             promptId: prompt_id,
             attemptNumber: info.attempt,
             error: info.error,
@@ -6693,17 +6533,17 @@ export class LlmChat {
       params.config?.abortSignal,
     );
     return this.processStreamResponse(
-      activeModel,
+      active.model,
       rejectDegradedPlaceholderResponse(streamResponse),
-      activeRouteKey,
+      active.routeKey,
       fixedInputVersion,
       goalContext,
       transportContinuationPrefix,
       acceptQuietToolResultCompletion,
       params.config?.abortSignal,
       {
-        authType: activeAuthType,
-        extraRetryErrorCodes: activeRetryErrorCodes,
+        authType: active.authType,
+        extraRetryErrorCodes: active.retryErrorCodes,
       },
     );
   }

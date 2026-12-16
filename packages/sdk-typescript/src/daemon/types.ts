@@ -44,6 +44,12 @@ import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
+import type { DaemonSessionRetryStatus } from './retry-status-types.js';
+export type {
+  DaemonSessionRetryStatus,
+  DaemonRetryStatusEventData,
+  DaemonRetryStatusEvent,
+} from './retry-status-types.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
 import type {
@@ -1798,36 +1804,6 @@ export interface DaemonSubSessionSendResult {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
-}
-
-/** Live model-retry backoff state exposed on a session summary. */
-export interface DaemonSessionRetryStatus {
-  attempt: number;
-  maxRetries: number;
-  delayMs: number;
-  retryAt: number;
-  statusCode?: number;
-  phase?: 'http' | 'rate_limit';
-  errorMessage?: string;
-}
-
-/** Wire payload of the daemon's `retry_status` SSE frame. */
-export interface DaemonRetryStatusEventData {
-  sessionId?: string;
-  active: boolean;
-  attempt?: number;
-  maxRetries?: number;
-  delayMs?: number;
-  retryAt?: number;
-  statusCode?: number;
-  phase?: 'http' | 'rate_limit';
-  errorMessage?: string;
-}
-
-export interface DaemonRetryStatusEvent {
-  v?: 1;
-  type: 'retry_status';
-  data: DaemonRetryStatusEventData;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */

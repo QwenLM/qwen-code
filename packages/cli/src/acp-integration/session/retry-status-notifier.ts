@@ -111,9 +111,27 @@ export function buildRetryStatusNotification(
   };
 }
 
+export function createSessionRetryNotifier(
+  sessionId: string,
+  client: {
+    extNotification: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<void>;
+  },
+): RetryStatusNotifier {
+  return new RetryStatusNotifier({
+    sessionId,
+    notify: (method, payload) => {
+      void client.extNotification(method, payload).catch(() => undefined);
+    },
+  });
+}
+
 export class RetryStatusNotifier {
   private active = false;
   private activeSkipDelay: (() => void) | undefined;
+  private readonly modelSendOverrides = new Map<symbol, string | undefined>();
 
   constructor(
     private readonly options: {
@@ -125,6 +143,46 @@ export class RetryStatusNotifier {
 
   get isActive(): boolean {
     return this.active;
+  }
+
+  beginModelSend(modelOverride: string | undefined): () => void {
+    const token = Symbol('session-model-send');
+    this.modelSendOverrides.set(token, modelOverride);
+    return () => {
+      this.modelSendOverrides.delete(token);
+    };
+  }
+
+  hasLockedModelOverride(): boolean {
+    for (const override of this.modelSendOverrides.values()) {
+      if (override) return true;
+    }
+    return false;
+  }
+
+  skipIfModelUnlocked(): boolean {
+    return this.hasLockedModelOverride() ? false : this.skipRetryDelay();
+  }
+
+  observeLlmEvent(event: { type: string; retryInfo?: RetryInfoLike }): void {
+    if (event.type === 'retry') {
+      this.onRetry(event.retryInfo);
+    } else if (
+      event.type === 'content' ||
+      event.type === 'thought' ||
+      event.type === 'tool_call_request' ||
+      event.type === 'model_fallback'
+    ) {
+      this.clear();
+    }
+  }
+
+  observeStreamEvent(event: { type: string; retryInfo?: RetryInfoLike }): void {
+    if (event.type === 'retry') {
+      this.onRetry(event.retryInfo);
+    } else if (event.type === 'model_fallback' || event.type === 'chunk') {
+      this.clear();
+    }
   }
 
   onRetry(retryInfo: RetryInfoLike | undefined): void {
