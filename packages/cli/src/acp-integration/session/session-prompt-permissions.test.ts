@@ -3505,7 +3505,6 @@ describe('Session', () => {
     );
 
     it('rechecks a revision-bound plan exit after the invocation guard', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       let resolveGuard!: (decision: { allowed: boolean }) => void;
@@ -3560,6 +3559,7 @@ describe('Session', () => {
           executionStatus: 'not_started',
         }),
       );
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
     });
 
     it('clears the captured revision when enter_plan_mode execution enters plan mode', async () => {
