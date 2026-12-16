@@ -413,6 +413,22 @@ describe('readRestartRecoveryState', () => {
     );
   });
 
+  it('ignores a dismissal watermark whose timestamp is outside the Date range', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'dismissal-invalid-at', [
+      inFlight('p1', NOW - 3000),
+    ]);
+    appendFileSync(
+      ledgerPath,
+      `${JSON.stringify({ v: 1, kind: 'recovery_dismissed', at: 8.64e15 + 1 })}\n`,
+      'utf8',
+    );
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW - 3000, 'in_flight'),
+    );
+  });
+
   it('treats a dismissed interruption as settled and does not resurrect it on late reconciliation', async () => {
     const root = makeScanRoot();
     const inFlightLedger = writeLedger(root, 'dismissed-in-flight', [
