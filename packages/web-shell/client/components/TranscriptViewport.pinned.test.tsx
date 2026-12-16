@@ -350,6 +350,37 @@ describe('TranscriptViewport pinned prompt', () => {
     expect(pinnedText()).toBeUndefined();
   });
 
+  it.each([
+    { images: [{ data: 'image', mimeType: 'image/png' }] },
+    { files: [{ name: 'notes.txt', mimeType: 'text/plain', text: 'notes' }] },
+  ])(
+    'clears the previous label for an unindexed attachment-only prompt %o',
+    (attachment) => {
+      observed.rows = [{ id: 'reply', top: -10, bottom: 300 }];
+      renderViewport({
+        messages: [
+          ...messages,
+          { ...message('prompt-new'), content: '', ...attachment },
+          message('reply'),
+        ],
+      });
+      expect(pinnedText()).toBeUndefined();
+    },
+  );
+
+  it('resumes the label at the next indexed turn after an unknown turn', () => {
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport({
+      messages: [
+        ...messages.slice(0, 3),
+        message('prompt-unknown'),
+        message('reply'),
+        ...messages.slice(3),
+      ],
+    });
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
   it('keeps the rail on the turn before an unknown turn while the overlay names none', () => {
     observed.railVisible = true;
     observed.navigation = navigation({
@@ -460,15 +491,16 @@ describe('TranscriptViewport pinned prompt', () => {
     expect(pinnedText()).toBeUndefined();
   });
 
-  it('renders nothing without turn navigation or in panes that do not opt in', () => {
+  it('renders nothing without turn navigation', () => {
     observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
     observed.navigation = navigation({ mode: 'degraded' });
     renderViewport();
     expect(pinnedText()).toBeUndefined();
-    act(() => root?.unmount());
-    root = undefined;
-    observed.navigation = navigation();
-    renderViewport({ hideSessionTimeline: true }, false);
+  });
+
+  it('renders nothing in a pane that does not opt in', () => {
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport({}, false);
     expect(pinnedText()).toBeUndefined();
   });
 });
