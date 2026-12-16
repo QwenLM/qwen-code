@@ -267,6 +267,7 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-pr-watches': 'ui.sidebar.showPrWatches',
       'setting:sidebar-goals': 'ui.sidebar.showGoals',
       'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
+      'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:new-session-model': 'serve.newSessionModel',
       'setting:sub-session-model': 'serve.subSessionModel',

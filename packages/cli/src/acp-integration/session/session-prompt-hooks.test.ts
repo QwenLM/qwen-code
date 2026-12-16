@@ -25,6 +25,8 @@ import {
   agentMessageChunks,
   channelWorkflowOrigin,
   pinLegacyLoop,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -1690,38 +1692,6 @@ describe('Session', () => {
             mockToolRegistry.getTool.mockReturnValue(tool);
             return { tool, executed, confirmed };
           }
-
-          /**
-           * Answers hook requests with raw hook outputs by event name, as the
-           * hook runner does, and lists the inputs each event was fired with.
-           */
-          function hookBus(outputs: Record<string, object> = {}) {
-            const request = vi.fn(async (req: core.HookExecutionRequest) => ({
-              success: true,
-              output: outputs[req.eventName] ?? {},
-            }));
-            mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
-            const calls = (eventName: string) =>
-              request.mock.calls
-                .map(([req], index) => ({
-                  input: req.input,
-                  order: request.mock.invocationCallOrder[index],
-                  eventName: req.eventName,
-                }))
-                .filter((call) => call.eventName === eventName);
-            return {
-              inputs: (eventName: string) =>
-                calls(eventName).map((call) => call.input),
-              order: (eventName: string) => calls(eventName)[0]?.order,
-            };
-          }
-
-          /** A PermissionRequest hook output that allows the call. */
-          const allowOutput = (decision: object = {}) => ({
-            hookSpecificOutput: {
-              decision: { behavior: 'allow', ...decision },
-            },
-          });
 
           async function promptWith(
             args: Record<string, unknown>,

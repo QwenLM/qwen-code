@@ -638,6 +638,24 @@ export function formatDaemonDiagnosticsSummary({
 
   // Memory
   lines.push('', 'Memory:');
+  const hostMemory = metricsSource.runtime.hostMemory ?? runtime.hostMemory;
+  if (!hostMemory) {
+    lines.push('  System memory: not reported');
+  } else if (!hostMemory.enabled) {
+    lines.push('  System memory: disabled');
+  } else if (hostMemory.sampledAtMs <= 0) {
+    lines.push('  System memory: not yet sampled');
+  } else if (hostMemory.scope === 'daemon_tree') {
+    // `daemon_tree` figures are the daemon tree's RSS against a budget or host
+    // total, not host capacity; never print the ratio/available host claims.
+    lines.push(
+      `  System memory (${hostMemory.scope}/${hostMemory.source}): level=${hostMemory.level}, treeRss=${formatBytes(hostMemory.usedBytes)}, denominator=${formatBytes(hostMemory.totalBytes)}`,
+    );
+  } else {
+    lines.push(
+      `  System memory (${hostMemory.scope}/${hostMemory.source}): level=${hostMemory.level}, used=${formatBytes(hostMemory.usedBytes)} / ${formatBytes(hostMemory.totalBytes)} (${Math.round(hostMemory.usedRatio * 100)}%), available=${formatBytes(hostMemory.availableBytes)}`,
+    );
+  }
   lines.push(
     `  Process: rss=${formatBytes(runtime.process.rss)}, heapUsed=${formatBytes(runtime.process.heapUsed)}, heapTotal=${formatBytes(runtime.process.heapTotal)}${runtime.process.external !== undefined ? `, external=${formatBytes(runtime.process.external)}` : ''}`,
   );
