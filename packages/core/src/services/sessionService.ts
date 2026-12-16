@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import {
   finalizeSessionRecencyFallback,
   initializeSessionRecency,
@@ -391,6 +392,7 @@ export interface SessionListItem {
   sourceId?: string;
   /** True when the item was read from the archive directory. */
   isArchived?: boolean;
+  archivedAt?: string;
 }
 
 export type SessionArchiveState = 'active' | 'archived';
@@ -3135,6 +3137,7 @@ export class SessionService {
         size,
       });
       if (rustResult !== undefined) {
+        if (isArchived) await this.archiveMeta.all(rustResult.items, signal);
         return rustResult;
       }
     }
@@ -3272,6 +3275,7 @@ export class SessionService {
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
+    if (isArchived) await this.archiveMeta.all(items, signal);
 
     const nextCursor =
       hasMoreFiles &&
@@ -3396,6 +3400,7 @@ export class SessionService {
       excludeSourceTypes?: readonly string[];
       signal?: AbortSignal;
       scratchBuffer?: Buffer;
+      archiveMetadata?: ReadonlyMap<string, string>;
     } = {},
   ): Promise<SessionListItem | null | undefined> {
     const { excludeSourceTypes, signal, scratchBuffer } = options;
@@ -3447,7 +3452,7 @@ export class SessionService {
       MAX_PROMPT_SCAN_LINES,
     );
     try {
-      return await this.buildSessionListItemFromRecords(
+      const item = await this.buildSessionListItemFromRecords(
         filePath,
         mtime,
         records,
@@ -3460,6 +3465,12 @@ export class SessionService {
         catalog ?? undefined,
         fallback?.tailSource,
         true,
+      );
+      return await this.archiveMeta.one(
+        item,
+        archiveState,
+        options.archiveMetadata,
+        signal,
       );
     } catch {
       signal?.throwIfAborted();
@@ -3701,7 +3712,7 @@ export class SessionService {
       options.onSidecarRead?.();
       return lookup.value;
     }
-    const item = await this.getSessionListItem(sessionId, state);
+    const item = await this.getSessionListItem(sessionId, state, false);
     signal?.throwIfAborted();
     if (!item) return undefined;
     const opts = { signal, allowSidecarWrite };
@@ -3779,6 +3790,7 @@ export class SessionService {
   async getSessionListItem(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
+    includeArchiveMeta = true,
   ): Promise<SessionListItem | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const filePath = this.getSessionFilePath(sessionId, archiveState);
@@ -3843,7 +3855,7 @@ export class SessionService {
         (sidecar && sidecar.source !== 'prompt'
           ? sidecar.displayName
           : undefined);
-      return {
+      const item: SessionListItem = {
         sessionId: firstRecord.sessionId,
         cwd: firstRecord.cwd,
         startTime: firstRecord.timestamp,
@@ -3870,6 +3882,9 @@ export class SessionService {
         ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
         isArchived: archiveState === 'archived',
       };
+      return includeArchiveMeta
+        ? this.archiveMeta.one(item, archiveState)
+        : item;
     } finally {
       await handle?.close().catch(() => undefined);
     }
@@ -5242,6 +5257,7 @@ export class SessionService {
     this.cleanupRemovedSessionFiles(sessionId, options);
     const assertCleanupOwned =
       options.assertCleanupOwned ?? options.assertCanMutate;
+    await this.archiveMeta.del(sessionId, assertCleanupOwned);
     assertCleanupOwned?.();
     await this.removeSessionOrganization(
       sessionId,
@@ -5305,9 +5321,17 @@ export class SessionService {
 
   private async removeSessionFiles(sessionId: string): Promise<boolean> {
     const removed = await this.removeSessionTranscripts(sessionId);
-    if (removed) this.cleanupRemovedSessionFiles(sessionId, {});
+    if (removed) {
+      this.cleanupRemovedSessionFiles(sessionId, {});
+      await this.archiveMeta.del(sessionId);
+    }
     return removed;
   }
+
+  private readonly archiveMeta = createSessionArchiveMetaHelper(
+    () => this.getArchiveChatsDir(),
+    (m) => this.warn(m),
+  );
 
   private async acquireArchiveWriteLock(activePath: string) {
     try {
@@ -5431,6 +5455,7 @@ export class SessionService {
               `archiveSessions: failed to reconcile branch sidecar for ${sessionId}: ${branchSidecarError}`,
             );
           }
+          await this.archiveMeta.keep(sessionId, options.assertCleanupOwned);
           archived.push(sessionId);
           resolvedConflicts.push(sessionId);
           continue;
@@ -5455,6 +5480,7 @@ export class SessionService {
           'archive',
           options.assertCleanupOwned,
         );
+        await this.archiveMeta.set(sessionId, options.assertCleanupOwned);
         archived.push(sessionId);
       } catch (error) {
         if (
@@ -5910,6 +5936,7 @@ export class SessionService {
               `unarchiveSessions: failed to reconcile branch sidecar for ${sessionId}: ${branchSidecarError}`,
             );
           }
+          await this.archiveMeta.del(sessionId, options.assertCleanupOwned);
           unarchived.push(sessionId);
           resolvedConflicts.push(sessionId);
           continue;
@@ -5939,6 +5966,7 @@ export class SessionService {
           'unarchive',
           options.assertCleanupOwned,
         );
+        await this.archiveMeta.del(sessionId, options.assertCleanupOwned);
         unarchived.push(sessionId);
       } catch (error) {
         if (

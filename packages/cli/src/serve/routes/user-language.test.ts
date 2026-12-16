@@ -8,7 +8,10 @@ import { beforeEach, describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { registerUserLanguageRoutes } from './user-language.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { setLanguageAsync, getCurrentLanguage } from '../../i18n/index.js';
@@ -45,9 +48,11 @@ vi.mock('../../i18n/languageUtils.js', async (importOriginal) => {
 
 const LANGUAGE_CODES = ['en', 'zh', 'auto'];
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(() => ({ merged: { general: {} } })),
