@@ -332,7 +332,7 @@ export function WorkspaceMenu({
       <DropdownMenuItem
         key="remove"
         disabled
-        className={`${itemClass ?? ''} items-start`.trim()}
+        className="items-start"
         title={actions.removeDisabledReason}
         aria-label={`${t('sidebar.removeWorkspace')}: ${workspace.cwd} (${actions.removeDisabledReason})`}
       >

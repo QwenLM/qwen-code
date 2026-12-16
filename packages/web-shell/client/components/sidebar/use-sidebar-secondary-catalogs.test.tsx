@@ -20,11 +20,43 @@ import { selectSecondaryPinnedWorkspaceCwds } from './sidebar-workspace-priority
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const CWDS = ['/work/zeta', '/work/mid', '/work/alpha'];
+const WORKSPACES: DaemonWorkspaceCapability[] = CWDS.map((cwd, index) => ({
+  id: `ws-${index}`,
+  cwd,
+  primary: false,
+  trusted: true,
+  removable: true,
+}));
+const COMMON_OPTIONS = {
+  displayedWorkspaces: WORKSPACES,
+  liveStateWorkspaceCwdSet: new Set(CWDS),
+  workspaceOrder: CWDS,
+  primaryWorkspaceCwd: undefined,
+  primaryExpanded: true,
+  secondaryExpanded: {},
+  activeWorkspaceCwds: [],
+  workspaceSessionLiveStateBatchSupported: true,
+  sessionLiveStatePollIntervalMs: 1_000,
+  organizationEnabled: true,
+  channelGroupingEnabled: false,
+  sessionSort: 'recencyAt',
+  sessionSortSupported: true,
+  sessionCatalogRequestsEnabled: true,
+  statusSurfaceHidden: false,
+  onCatalogVersionChange: () => undefined,
+};
 
 interface Recorded {
   cwd: string;
   options: DaemonSessionListPageOptions;
 }
+
+const emptyLiveState = (cwd?: string) => ({
+  ...(cwd ? { workspace: cwd, cwd } : {}),
+  v: 1,
+  catalogVersion: { generation: 'g', revision: 1 },
+  sessions: [],
+});
 
 function makeSession(
   cwd: string,
@@ -68,39 +100,17 @@ function createHarness({
         };
       },
       listSessionGroups: async () => ({ groups: [], colorOptions: [] }),
-      getSessionsLiveState: async () => ({
-        v: 1,
-        catalogVersion: { generation: 'g', revision: 1 },
-        sessions: [],
-      }),
+      getSessionsLiveState: async () => emptyLiveState(),
     }),
     getSessionsLiveState: async ({ workspaces }: { workspaces: string[] }) => ({
-      workspaces: workspaces.map((cwd) => ({
-        workspace: cwd,
-        cwd,
-        v: 1,
-        catalogVersion: { generation: 'g', revision: 1 },
-        sessions: [],
-      })),
+      workspaces: workspaces.map(emptyLiveState),
     }),
     // The reconcile reads a confirming live-state snapshot before it commits
     // the staged catalog pages; without it no active page ever lands.
-    getWorkspaceSessionLiveState: async () => ({
-      v: 1,
-      catalogVersion: { generation: 'g', revision: 1 },
-      sessions: [],
-    }),
+    getWorkspaceSessionLiveState: async () => emptyLiveState(),
   } as unknown as DaemonClient;
   return { client, calls };
 }
-
-const WORKSPACES: DaemonWorkspaceCapability[] = CWDS.map((cwd, index) => ({
-  id: `ws-${index}`,
-  cwd,
-  primary: false,
-  trusted: true,
-  removable: true,
-}));
 
 let container: HTMLDivElement;
 let root: Root;
@@ -133,29 +143,14 @@ async function renderHook(
   const liveStateEnabled = overrides.liveStateEnabled ?? true;
   function Probe() {
     latest = useSidebarSecondaryCatalogs({
+      ...COMMON_OPTIONS,
       client,
-      displayedWorkspaces: WORKSPACES,
-      liveStateWorkspaceCwdSet: new Set(CWDS),
-      workspaceOrder: CWDS,
-      primaryWorkspaceCwd: undefined,
-      primaryExpanded: true,
-      secondaryExpanded: {},
-      activeWorkspaceCwds: [],
       workspaceSessionLiveStateEnabled: liveStateEnabled,
-      workspaceSessionLiveStateBatchSupported: true,
-      sessionLiveStatePollIntervalMs: 1_000,
-      organizationEnabled: true,
-      channelGroupingEnabled: false,
+      secondaryWorkspaceSessionLiveStateEnabled: liveStateEnabled,
       secondaryWorkspaceCwds: overrides.extraUncoveredCwd
         ? [...CWDS, overrides.extraUncoveredCwd]
         : CWDS,
-      sessionSort: 'recencyAt',
-      sessionSortSupported: true,
       selectedSessionSource: overrides.selectedSessionSource,
-      sessionCatalogRequestsEnabled: true,
-      statusSurfaceHidden: false,
-      secondaryWorkspaceSessionLiveStateEnabled: liveStateEnabled,
-      onCatalogVersionChange: () => undefined,
     });
     return null;
   }
@@ -177,38 +172,20 @@ const pinnedCalls = (calls: Recorded[]) =>
   calls.filter((call) => call.options.group === 'pinned');
 
 describe('useSidebarSecondaryCatalogs pinned subscription attribution', () => {
-  it('subscribes a pinned page only for the truncated workspace and attributes it to that workspace cwd', async () => {
-    const { client, calls } = createHarness({
+  it.each([
+    {
+      name: 'one truncated workspace',
       truncatedCwds: ['/work/mid'],
       pinnedByCwd: {
         '/work/mid': [
           makeSession('/work/mid', 'mid-pinned', { isPinned: true }),
         ],
       },
-    });
-    await renderHook(client);
-
-    expect(pinnedCalls(calls).map((call) => call.cwd)).toEqual(['/work/mid']);
-    expect(latest?.secondaryPinnedSessions.map((s) => s.sessionId)).toEqual([
-      'mid-pinned',
-    ]);
-    // Active queries stay 1:1 with the workspace list, in the same order.
-    expect(latest?.secondaryActiveQueries.map((q) => q.workspaceCwd)).toEqual(
-      CWDS,
-    );
-    expect(latest?.secondaryActiveSnapshots).toHaveLength(CWDS.length);
-  });
-
-  it('issues no pinned request when no active page is truncated (negative control)', async () => {
-    const { client, calls } = createHarness({ truncatedCwds: [] });
-    await renderHook(client);
-
-    expect(pinnedCalls(calls)).toEqual([]);
-    expect(latest?.secondaryPinnedSessions).toEqual([]);
-  });
-
-  it('keeps every truncated workspace attributed to its own cwd when several are truncated', async () => {
-    const { client, calls } = createHarness({
+      expectedCalls: ['/work/mid'],
+      expectedSessions: [['/work/mid', 'mid-pinned']],
+    },
+    {
+      name: 'several truncated workspaces in workspace order',
       truncatedCwds: ['/work/zeta', '/work/alpha'],
       pinnedByCwd: {
         '/work/zeta': [
@@ -218,36 +195,62 @@ describe('useSidebarSecondaryCatalogs pinned subscription attribution', () => {
           makeSession('/work/alpha', 'alpha-pinned', { isPinned: true }),
         ],
       },
-    });
-    await renderHook(client);
+      expectedCalls: ['/work/zeta', '/work/alpha'],
+      expectedSessions: [
+        ['/work/zeta', 'zeta-pinned'],
+        ['/work/alpha', 'alpha-pinned'],
+      ],
+    },
+  ])(
+    'subscribes a pinned page only for $name and attributes it to that workspace cwd',
+    async ({ truncatedCwds, pinnedByCwd, expectedCalls, expectedSessions }) => {
+      const { client, calls } = createHarness({ truncatedCwds, pinnedByCwd });
+      await renderHook(client);
 
-    expect(pinnedCalls(calls).map((call) => call.cwd)).toEqual([
-      '/work/zeta',
-      '/work/alpha',
-    ]);
-    expect(
-      latest?.secondaryPinnedSessions.map((s) => [s.workspaceCwd, s.sessionId]),
-    ).toEqual([
-      ['/work/zeta', 'zeta-pinned'],
-      ['/work/alpha', 'alpha-pinned'],
-    ]);
-  });
+      expect(pinnedCalls(calls).map((call) => call.cwd)).toEqual(expectedCalls);
+      expect(
+        latest?.secondaryPinnedSessions.map((s) => [
+          s.workspaceCwd,
+          s.sessionId,
+        ]),
+      ).toEqual(expectedSessions);
+      // Active queries stay 1:1 with the workspace list, in the same order.
+      expect(latest?.secondaryActiveQueries.map((q) => q.workspaceCwd)).toEqual(
+        CWDS,
+      );
+      expect(latest?.secondaryActiveSnapshots).toHaveLength(CWDS.length);
+    },
+  );
 
-  it('does not subscribe pinned pages for the Channel source even when a page is truncated', async () => {
-    const { client, calls } = createHarness({
+  it.each([
+    {
+      name: 'no active page is truncated',
+      truncatedCwds: [],
+      overrides: {},
+    },
+    {
+      name: 'the Channel source is selected even with a truncated page',
       truncatedCwds: ['/work/mid'],
-      pinnedByCwd: {
-        '/work/mid': [
-          makeSession('/work/mid', 'mid-pinned', { isPinned: true }),
-        ],
-      },
-    });
-    await renderHook(client, { selectedSessionSource: 'channel' });
+      overrides: { selectedSessionSource: 'channel' as const },
+    },
+  ])(
+    'issues no pinned request when $name (negative control)',
+    async ({ truncatedCwds, overrides }) => {
+      const { client, calls } = createHarness({
+        truncatedCwds,
+        pinnedByCwd: {
+          '/work/mid': [
+            makeSession('/work/mid', 'mid-pinned', { isPinned: true }),
+          ],
+        },
+      });
+      await renderHook(client, overrides);
 
-    expect(pinnedCalls(calls)).toEqual([]);
-    expect(latest?.secondaryPinnedSessions).toEqual([]);
-    expect(latest?.secondaryActiveSnapshots).toHaveLength(CWDS.length);
-  });
+      expect(pinnedCalls(calls)).toEqual([]);
+      expect(latest?.secondaryPinnedSessions).toEqual([]);
+      expect(latest?.secondaryActiveSnapshots).toHaveLength(CWDS.length);
+    },
+  );
 
   it('still dedupes covered workspaces when the sidebar also lists an uncovered Live Conversations entry', async () => {
     const { client, calls } = createHarness({

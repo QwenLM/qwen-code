@@ -20,6 +20,18 @@ import { useSidebarSecondaryCatalogs } from './use-sidebar-secondary-catalogs';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const CWDS = ['/work/alpha', '/work/beta'];
+const WORKSPACES: DaemonWorkspaceCapability[] = CWDS.map((cwd, index) => ({
+  id: `ws-${index}`,
+  cwd,
+  primary: false,
+  trusted: true,
+  removable: true,
+}));
+const emptyLiveState = () => ({
+  v: 1,
+  catalogVersion: { generation: 'g', revision: 1 },
+  sessions: [],
+});
 
 function makeClient() {
   const calls: Array<{ cwd: string; group?: string; sortBy?: string }> = [];
@@ -42,26 +54,16 @@ function makeClient() {
         };
       },
       listSessionGroups: async () => ({ groups: [], colorOptions: [] }),
-      getSessionsLiveState: async () => ({
-        v: 1,
-        catalogVersion: { generation: 'g', revision: 1 },
-        sessions: [],
-      }),
+      getSessionsLiveState: async () => emptyLiveState(),
     }),
     getSessionsLiveState: async ({ workspaces }: { workspaces: string[] }) => ({
       workspaces: workspaces.map((cwd) => ({
         workspace: cwd,
         cwd,
-        v: 1,
-        catalogVersion: { generation: 'g', revision: 1 },
-        sessions: [],
+        ...emptyLiveState(),
       })),
     }),
-    getWorkspaceSessionLiveState: async () => ({
-      v: 1,
-      catalogVersion: { generation: 'g', revision: 1 },
-      sessions: [],
-    }),
+    getWorkspaceSessionLiveState: async () => emptyLiveState(),
   } as unknown as DaemonClient;
   return { client, calls };
 }
@@ -88,15 +90,7 @@ async function mountBoth(client: DaemonClient, sortSupported: boolean) {
   function Probe() {
     useSidebarSecondaryCatalogs({
       client,
-      displayedWorkspaces: CWDS.map(
-        (cwd, index): DaemonWorkspaceCapability => ({
-          id: `ws-${index}`,
-          cwd,
-          primary: false,
-          trusted: true,
-          removable: true,
-        }),
-      ),
+      displayedWorkspaces: WORKSPACES,
       liveStateWorkspaceCwdSet: new Set(CWDS),
       workspaceOrder: CWDS,
       primaryWorkspaceCwd: undefined,
@@ -119,16 +113,10 @@ async function mountBoth(client: DaemonClient, sortSupported: boolean) {
     });
     return (
       <I18nProvider language="en">
-        {CWDS.map((cwd, index) => (
+        {WORKSPACES.map((workspace) => (
           <WorkspaceSection
-            key={cwd}
-            workspace={{
-              id: `ws-${index}`,
-              cwd,
-              primary: false,
-              trusted: true,
-              removable: true,
-            }}
+            key={workspace.cwd}
+            workspace={workspace}
             client={client}
             reloadToken={0}
             untrustedLabel="Untrusted workspace"
@@ -160,14 +148,19 @@ async function mountBoth(client: DaemonClient, sortSupported: boolean) {
   }
 }
 
+function countPerCwd(calls: Array<{ cwd: string }>): Map<string, number> {
+  const perCwd = new Map<string, number>();
+  for (const call of calls) {
+    perCwd.set(call.cwd, (perCwd.get(call.cwd) || 0) + 1);
+  }
+  return perCwd;
+}
+
 describe('WorkspaceSection + sidebar catalogs share one catalog page', () => {
   it('issues exactly one active catalog request per workspace on a single real store', async () => {
     const { client, calls } = makeClient();
     await mountBoth(client, true);
-    const perCwd = new Map<string, number>();
-    for (const call of calls) {
-      perCwd.set(call.cwd, (perCwd.get(call.cwd) || 0) + 1);
-    }
+    const perCwd = countPerCwd(calls);
     for (const cwd of CWDS) {
       expect(perCwd.get(cwd)).toBe(1);
     }
@@ -182,10 +175,7 @@ describe('WorkspaceSection + sidebar catalogs share one catalog page', () => {
   it('falls back to a second request when the sort key drifts apart (drift witness)', async () => {
     const { client, calls } = makeClient();
     await mountBoth(client, false);
-    const perCwd = new Map<string, number>();
-    for (const call of calls) {
-      perCwd.set(call.cwd, (perCwd.get(call.cwd) || 0) + 1);
-    }
-    expect([...perCwd.values()].some((n) => n > 1)).toBe(true);
+    const counts = [...countPerCwd(calls).values()];
+    expect(counts.some((n) => n > 1)).toBe(true);
   });
 });

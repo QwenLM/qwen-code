@@ -94,6 +94,8 @@ async function renderMenu({
   detailed = false,
   managedWorkspaces = [],
   onDetailedChange = vi.fn(),
+  questionEnabled,
+  menuWorkspaces = workspaces,
 }: {
   value?: SessionSort;
   workspaceValue?: WorkspaceFilter;
@@ -109,6 +111,8 @@ async function renderMenu({
   detailed?: boolean;
   managedWorkspaces?: readonly ManagedSidebarWorkspaceOption[];
   onDetailedChange?: (next: boolean) => void;
+  questionEnabled?: boolean;
+  menuWorkspaces?: readonly DaemonWorkspaceCapability[];
 } = {}) {
   await act(async () =>
     root.render(
@@ -123,10 +127,11 @@ async function renderMenu({
           groupValue={groupValue}
           onGroupChange={onGroupChange}
           groupEnabled={groupEnabled}
-          workspaces={workspaces}
+          workspaces={menuWorkspaces}
           managedWorkspaces={managedWorkspaces}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
+          questionEnabled={questionEnabled}
           touchFriendly={touchFriendly}
           createdAtEnabled={createdAtEnabled}
         />
@@ -174,6 +179,28 @@ function radioItems(): HTMLElement[] {
   return Array.from(
     document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
   );
+}
+
+async function tap(element: HTMLElement): Promise<void> {
+  await act(async () => {
+    element.click();
+    await Promise.resolve();
+  });
+}
+
+function sortSheet(): HTMLElement | null {
+  return document.body.querySelector<HTMLElement>(
+    '[data-web-shell-session-sort-sheet]',
+  );
+}
+
+function radioByText(
+  root: ParentNode,
+  text: string,
+): HTMLButtonElement | undefined {
+  return Array.from(
+    root.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+  ).find((btn) => btn.textContent?.includes(text));
 }
 
 describe('SessionSortMenu', () => {
@@ -472,33 +499,16 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
       managedWorkspaces,
       onWorkspaceChange,
     });
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Display options"]',
-        )!
-        .click();
-      await Promise.resolve();
-    });
-    const sheet = document.body.querySelector<HTMLElement>(
-      '[data-web-shell-session-sort-sheet]',
-    )!;
-    await act(async () => {
-      sheet
-        .querySelector<HTMLButtonElement>(
-          '[data-web-shell-session-sort-workspace-trigger]',
-        )!
-        .click();
-      await Promise.resolve();
-    });
-    const managed = Array.from(
-      sheet.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-    ).find((btn) => btn.textContent?.includes('Cloud Alpha'));
-    expect(managed).toBeDefined();
-    await act(async () => {
-      managed!.click();
-      await Promise.resolve();
-    });
+    await openMenu();
+    const sheet = sortSheet()!;
+    await tap(
+      sheet.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-sort-workspace-trigger]',
+      )!,
+    );
+    const managed = radioByText(sheet, 'Cloud Alpha');
+    expect(managed?.getAttribute('aria-checked')).toBe('false');
+    await tap(managed!);
     expect(onWorkspaceChange).toHaveBeenCalledWith('managed:ws-cloud');
 
     await renderMenu({
@@ -506,36 +516,20 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
       managedWorkspaces,
       workspaceValue: 'managed:ws-cloud',
     });
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Display options"]',
-        )!
-        .click();
-      await Promise.resolve();
-    });
-    const reopened = document.body.querySelector<HTMLElement>(
-      '[data-web-shell-session-sort-sheet]',
-    )!;
+    await openMenu();
+    const reopened = sortSheet()!;
     expect(
       reopened.querySelector<HTMLButtonElement>(
         '[data-web-shell-session-sort-workspace-trigger]',
       )?.textContent,
     ).toContain('Cloud Alpha');
-    await act(async () => {
-      reopened
-        .querySelector<HTMLButtonElement>(
-          '[data-web-shell-session-sort-workspace-trigger]',
-        )!
-        .click();
-      await Promise.resolve();
-    });
+    await tap(
+      reopened.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-sort-workspace-trigger]',
+      )!,
+    );
     expect(
-      Array.from(
-        reopened.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-      )
-        .find((btn) => btn.textContent?.includes('Cloud Alpha'))
-        ?.getAttribute('aria-checked'),
+      radioByText(reopened, 'Cloud Alpha')?.getAttribute('aria-checked'),
     ).toBe('true');
   });
 
@@ -543,64 +537,41 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
     const onChange = vi.fn();
     const onWorkspaceChange = vi.fn();
     const onGroupChange = vi.fn();
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SessionSortMenu
-            value="recencyAt"
-            onChange={onChange}
-            workspaceValue="all"
-            onWorkspaceChange={onWorkspaceChange}
-            groupValue="workspace"
-            onGroupChange={onGroupChange}
-            detailed={false}
-            onDetailedChange={vi.fn()}
-            groupEnabled
-            workspaces={[
-              {
-                id: 'ws-1',
-                cwd: '/home/user/git/qwen-code',
-                primary: true,
-                trusted: true,
-              },
-              {
-                id: 'ws-2',
-                cwd: '/home/user/git/qwen-code-x1',
-                primary: false,
-                trusted: true,
-              },
-            ]}
-            sortEnabled
-            recencyEnabled
-            questionEnabled
-            touchFriendly
-          />
-        </I18nProvider>,
-      );
+    await renderMenu({
+      value: 'recencyAt',
+      recencyEnabled: true,
+      questionEnabled: true,
+      touchFriendly: true,
+      onChange,
+      onWorkspaceChange,
+      onGroupChange,
+      menuWorkspaces: [
+        {
+          id: 'ws-1',
+          cwd: '/home/user/git/qwen-code',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'ws-2',
+          cwd: '/home/user/git/qwen-code-x1',
+          primary: false,
+          trusted: true,
+        },
+      ],
     });
-
     const trigger = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Display options"]',
-    );
-    expect(trigger).not.toBeNull();
-    await act(async () => {
-      trigger!.click();
-      await Promise.resolve();
-    });
-
-    const sheet = document.body.querySelector<HTMLElement>(
-      '[data-web-shell-session-sort-sheet]',
-    );
-    expect(sheet).not.toBeNull();
-    expect(sheet?.hasAttribute('data-web-shell-session-action-sheet')).toBe(
+    )!;
+    await tap(trigger);
+    const sheet = sortSheet()!;
+    expect(sheet.hasAttribute('data-web-shell-session-action-sheet')).toBe(
       true,
     );
-    expect(sheet?.style.touchAction).toBe('pan-y');
-
+    expect(sheet.style.touchAction).toBe('pan-y');
     // Direct radio items without cascading horizontal submenus.
     const radios = Array.from(
-      sheet!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+      sheet.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
     );
     expect(
       radios.some((btn) => btn.textContent?.includes('Last question')),
@@ -610,80 +581,41 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
     );
 
     // Navigate into the in-sheet Workspace sub-page and pick a workspace.
-    const workspaceTrigger = sheet!.querySelector<HTMLButtonElement>(
-      '[data-web-shell-session-sort-workspace-trigger]',
-    );
-    expect(workspaceTrigger).not.toBeNull();
-    await act(async () => {
-      workspaceTrigger!.click();
-      await Promise.resolve();
-    });
-    const backBtn = sheet!.querySelector<HTMLButtonElement>(
+    const workspaceTrigger = () =>
+      sheet.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-sort-workspace-trigger]',
+      )!;
+    await tap(workspaceTrigger());
+    const backBtn = sheet.querySelector<HTMLButtonElement>(
       'button[aria-label="back"]',
     );
     expect(backBtn).not.toBeNull();
     expect(document.activeElement).toBe(
-      sheet!.querySelector<HTMLElement>('[role="menuitemradio"]'),
+      sheet.querySelector<HTMLElement>('[role="menuitemradio"]'),
     );
-    await act(async () => {
-      backBtn!.click();
-      await Promise.resolve();
-    });
-    expect(sheet!.contains(document.activeElement)).toBe(true);
+    await tap(backBtn!);
+    expect(sheet.contains(document.activeElement)).toBe(true);
     expect(document.activeElement).toBe(
-      sheet!.querySelector<HTMLElement>('[role="menuitemradio"]'),
+      sheet.querySelector<HTMLElement>('[role="menuitemradio"]'),
     );
-    const currentRootTrigger = sheet!.querySelector<HTMLButtonElement>(
-      '[data-web-shell-session-sort-workspace-trigger]',
-    )!;
-    await act(async () => {
-      currentRootTrigger.click();
-      await Promise.resolve();
-    });
-    const wsChoice = Array.from(
-      sheet!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-    ).find((btn) => btn.textContent?.includes('qwen-code-x1'));
+    await tap(workspaceTrigger());
+    const wsChoice = radioByText(sheet, 'qwen-code-x1');
     expect(wsChoice).toBeDefined();
-    await act(async () => {
-      wsChoice!.click();
-      await Promise.resolve();
-    });
+    await tap(wsChoice!);
     expect(onWorkspaceChange).toHaveBeenCalledWith(
       'workspace:/home/user/git/qwen-code-x1',
     );
 
     // Reopen and verify direct Sort selection + Restore defaults.
-    await act(async () => {
-      trigger!.click();
-      await Promise.resolve();
-    });
-    const reopenedSheet = document.body.querySelector<HTMLElement>(
-      '[data-web-shell-session-sort-sheet]',
-    )!;
-    const questionChoice = Array.from(
-      reopenedSheet.querySelectorAll<HTMLButtonElement>(
-        '[role="menuitemradio"]',
-      ),
-    ).find((btn) => btn.textContent?.includes('Last question'))!;
-    await act(async () => {
-      questionChoice.click();
-      await Promise.resolve();
-    });
+    await tap(trigger);
+    const reopenedSheet = sortSheet()!;
+    await tap(radioByText(reopenedSheet, 'Last question')!);
     expect(onChange).toHaveBeenCalledWith('lastUserPromptAt');
-
-    await act(async () => {
-      trigger!.click();
-      await Promise.resolve();
-    });
+    await tap(trigger);
     const restoreBtn = Array.from(
-      document.body
-        .querySelector<HTMLElement>('[data-web-shell-session-sort-sheet]')!
-        .querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      sortSheet()!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
     ).find((btn) => btn.textContent?.includes('Restore defaults'))!;
-    await act(async () => {
-      restoreBtn.click();
-      await Promise.resolve();
-    });
+    await tap(restoreBtn);
     expect(onGroupChange).toHaveBeenCalledWith('workspace');
     expect(onWorkspaceChange).toHaveBeenCalledWith('all');
     expect(onChange).toHaveBeenCalledWith('recencyAt');
@@ -696,9 +628,7 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
     // preview closes and takes the open sheet with it.
     await renderMenu({ touchFriendly: true });
     await openMenu();
-    const sheet = document.body.querySelector(
-      '[data-web-shell-session-sort-sheet]',
-    );
+    const sheet = sortSheet();
     expect(sheet).not.toBeNull();
     const inner = sheet!.querySelector<HTMLElement>(
       '[data-web-shell-session-sort-sheet-scroll]',
@@ -714,117 +644,73 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
       'button[aria-label="Display options"]',
     )!;
     await act(async () => {
-      document
-        .querySelector<HTMLElement>('[data-web-shell-session-sort-sheet]')!
-        .dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-        );
+      sortSheet()!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
     });
     await vi.waitFor(() => {
-      expect(
-        document.querySelector('[data-web-shell-session-sort-sheet]'),
-      ).toBeNull();
+      expect(sortSheet()).toBeNull();
       expect(document.activeElement).toBe(trigger);
     });
   });
 
-  it('R6-1: offers the capability-gated Created sort in the touch sheet', async () => {
-    await renderMenu({
-      touchFriendly: true,
-      createdAtEnabled: true,
-      value: 'createdAt',
-    });
-    await openMenu();
-    const created = radioItems().find((item) =>
-      item.textContent?.startsWith('Created'),
-    );
-    expect(created).toBeDefined();
-    expect(created!.getAttribute('aria-checked')).toBe('true');
-  });
+  it.each([
+    [true, true],
+    [false, false],
+  ])(
+    'R6-1: touch sheet Created sort with capability %s present=%s',
+    async (createdAtEnabled, expected) => {
+      await renderMenu({
+        touchFriendly: true,
+        createdAtEnabled,
+        value: 'createdAt',
+      });
+      await openMenu();
+      const created = radioItems().find((item) =>
+        item.textContent?.startsWith('Created'),
+      );
+      if (!expected) {
+        expect(created).toBeUndefined();
+        return;
+      }
+      expect(created).toBeDefined();
+      expect(created!.getAttribute('aria-checked')).toBe('true');
+    },
+  );
 
-  it('R6-1: hides Created in the touch sheet when the capability is absent', async () => {
-    await renderMenu({
-      touchFriendly: true,
-      createdAtEnabled: false,
-      value: 'createdAt',
-    });
-    await openMenu();
-    const created = radioItems().find((item) =>
-      item.textContent?.startsWith('Created'),
-    );
-    expect(created).toBeUndefined();
-  });
-
-  it('R8-1: the touch sheet offers the Compact/Detailed layout control and reflects the persisted choice', async () => {
-    const onDetailedChange = vi.fn();
-    await renderMenu({
-      touchFriendly: true,
-      detailed: true,
-      onDetailedChange,
-    });
-    await openMenu();
-    const detailedRadio = radioItems().find((item) =>
-      item.textContent?.startsWith('Detailed'),
-    );
-    const compactRadio = radioItems().find((item) =>
-      item.textContent?.startsWith('Compact'),
-    );
-    expect(detailedRadio).toBeDefined();
-    expect(compactRadio).toBeDefined();
-    expect(detailedRadio!.getAttribute('aria-checked')).toBe('true');
-    expect(compactRadio!.getAttribute('aria-checked')).toBe('false');
-    await act(async () => click(detailedRadio!, true));
-    expect(onDetailedChange).toHaveBeenCalledWith(true);
-  });
-
-  it('R8-1: the touch sheet marks Compact checked for a compact layout and switches to Detailed', async () => {
-    const onDetailedChange = vi.fn();
-    await renderMenu({
-      touchFriendly: true,
-      detailed: false,
-      onDetailedChange,
-    });
-    await openMenu();
-    const compactRadio = radioItems().find((item) =>
-      item.textContent?.startsWith('Compact'),
-    );
-    const detailedRadio = radioItems().find((item) =>
-      item.textContent?.startsWith('Detailed'),
-    );
-    expect(compactRadio!.getAttribute('aria-checked')).toBe('true');
-    expect(detailedRadio!.getAttribute('aria-checked')).toBe('false');
-    await act(async () => click(detailedRadio!, true));
-    expect(onDetailedChange).toHaveBeenCalledWith(true);
-  });
-
-  it('lists managed workspaces in the touch sheet workspace picker', async () => {
-    const onWorkspaceChange = vi.fn();
-    await renderMenu({
-      touchFriendly: true,
-      managedWorkspaces: [
-        { workspaceId: 'ws-managed-1', label: 'Managed Fleet' },
-      ],
-      onWorkspaceChange,
-    });
-    await openMenu();
-    const sheet = document.body.querySelector<HTMLElement>(
-      '[data-web-shell-session-sort-sheet]',
-    )!;
-    const workspaceTrigger = sheet.querySelector<HTMLButtonElement>(
-      '[data-web-shell-session-sort-workspace-trigger]',
-    )!;
-    await act(async () => {
-      workspaceTrigger.click();
-      await Promise.resolve();
-    });
-    const managedChoice = radioItems().find((item) =>
-      item.textContent?.includes('Managed Fleet'),
-    );
-    expect(managedChoice).toBeDefined();
-    await act(async () => {
-      managedChoice!.click();
-      await Promise.resolve();
-    });
-    expect(onWorkspaceChange).toHaveBeenCalledWith('managed:ws-managed-1');
-  });
+  it.each([
+    [true, 'Detailed', 'Compact'],
+    [false, 'Compact', 'Detailed'],
+  ])(
+    'R8-1: touch sheet reflects persisted layout detailed=%s',
+    async (detailed, checkedLabel, uncheckedLabel) => {
+      const onDetailedChange = vi.fn();
+      await renderMenu({
+        touchFriendly: true,
+        detailed,
+        onDetailedChange,
+      });
+      await openMenu();
+      const detailedRadio = radioItems().find((item) =>
+        item.textContent?.startsWith('Detailed'),
+      );
+      const compactRadio = radioItems().find((item) =>
+        item.textContent?.startsWith('Compact'),
+      );
+      expect(detailedRadio).toBeDefined();
+      expect(compactRadio).toBeDefined();
+      expect(
+        (checkedLabel === 'Detailed'
+          ? detailedRadio
+          : compactRadio)!.getAttribute('aria-checked'),
+      ).toBe('true');
+      expect(
+        (uncheckedLabel === 'Detailed'
+          ? detailedRadio
+          : compactRadio)!.getAttribute('aria-checked'),
+      ).toBe('false');
+      await act(async () => click(detailedRadio!, true));
+      expect(onDetailedChange).toHaveBeenCalledWith(true);
+    },
+  );
 });

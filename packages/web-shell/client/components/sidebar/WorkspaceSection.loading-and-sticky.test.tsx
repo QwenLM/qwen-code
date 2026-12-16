@@ -25,7 +25,6 @@ const WORKSPACE: DaemonWorkspaceCapability = {
   trusted: true,
   removable: true,
 };
-
 const workspaceGit = vi.fn().mockResolvedValue({
   isGitRepo: true,
   branch: 'main',
@@ -33,6 +32,26 @@ const workspaceGit = vi.fn().mockResolvedValue({
   ahead: 0,
   behind: 0,
 });
+const LABELS = {
+  untrustedLabel: 'Untrusted workspace',
+  readOnlyLabel: 'Read-only workspace',
+  trustToOpenLabel: 'Trust to open',
+  noSessionsLabel: 'No sessions',
+  loadErrorLabel: 'Could not load sessions',
+  ungroupedLabel: 'Ungrouped',
+};
+
+function makeClient(
+  listPage = vi.fn().mockResolvedValue({ sessions: [] }),
+): DaemonClient {
+  return {
+    workspaceByCwd: vi.fn(() => ({
+      workspaceGit,
+      listWorkspaceSessionsPage: listPage,
+      listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+    })),
+  } as unknown as DaemonClient;
+}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -47,15 +66,7 @@ async function flush(): Promise<void> {
 function renderSection(
   overrides: Partial<Parameters<typeof WorkspaceSection>[0]> = {},
 ): void {
-  const client =
-    overrides.client ??
-    ({
-      workspaceByCwd: vi.fn(() => ({
-        workspaceGit,
-        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
-        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
-      })),
-    } as unknown as DaemonClient);
+  const client = overrides.client ?? makeClient();
   act(() => {
     root.render(
       <I18nProvider language="en">
@@ -63,12 +74,7 @@ function renderSection(
           workspace={WORKSPACE}
           client={client}
           reloadToken={0}
-          untrustedLabel="Untrusted workspace"
-          readOnlyLabel="Read-only workspace"
-          trustToOpenLabel="Trust to open"
-          noSessionsLabel="No sessions"
-          loadErrorLabel="Could not load sessions"
-          ungroupedLabel="Ungrouped"
+          {...LABELS}
           renderSession={(session) => (
             <div key={session.sessionId}>
               {session.displayName ?? session.sessionId}
@@ -100,20 +106,13 @@ describe('WorkspaceSection loading skeleton, sticky header, and touch sizing', (
     let resolvePage:
       | ((value: { sessions: DaemonSessionSummary[] }) => void)
       | undefined;
-    const client = {
-      workspaceByCwd: vi.fn(() => ({
-        workspaceGit,
-        listWorkspaceSessionsPage: vi.fn(
-          () =>
-            new Promise<{ sessions: DaemonSessionSummary[] }>((resolve) => {
-              resolvePage = resolve;
-            }),
-        ),
-        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
-      })),
-    } as unknown as DaemonClient;
-
-    renderSection({ client, expanded: true });
+    const listPage = vi.fn(
+      () =>
+        new Promise<{ sessions: DaemonSessionSummary[] }>((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+    renderSection({ client: makeClient(listPage), expanded: true });
     await flush();
 
     const skeleton = container.querySelector<HTMLElement>(
@@ -141,16 +140,8 @@ describe('WorkspaceSection loading skeleton, sticky header, and touch sizing', (
   });
 
   it('shows the loading skeleton while awaiting initial live-state sync before fetch starts', async () => {
-    const client = {
-      workspaceByCwd: vi.fn(() => ({
-        workspaceGit,
-        listWorkspaceSessionsPage: vi.fn(),
-        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
-      })),
-    } as unknown as DaemonClient;
-
     renderSection({
-      client,
+      client: makeClient(vi.fn()),
       expanded: true,
       sessionLiveStateEnabled: true,
       sessionCatalogRequestsEnabled: true,

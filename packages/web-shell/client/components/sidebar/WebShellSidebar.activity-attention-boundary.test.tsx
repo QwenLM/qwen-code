@@ -32,25 +32,30 @@ const waitingSession: DaemonSessionSummary = makeSession('secondary-waiting', {
   isWaitingForPermission: true,
 });
 
+type Snapshot = {
+  loading: boolean;
+  stale: boolean;
+  updatedAt?: number;
+  liveStateAppliedAt?: number;
+  page?: { sessions: DaemonSessionSummary[] };
+};
+const retainedSnapshot = (extra: Partial<Snapshot> = {}): Snapshot => ({
+  loading: false,
+  stale: false,
+  updatedAt: 1000,
+  page: { sessions: [waitingSession] },
+  ...extra,
+});
+
 // A retained secondary page committed long before the visible window. While
 // the surface is hidden it is the only attention source; the compatibility
 // root is mocked empty so the dot must come from this page iff it is fresh.
-const secondaryState = {
-  snapshots: [
-    {
-      loading: false,
-      stale: false,
-      updatedAt: 1000,
-      page: { sessions: [waitingSession] },
-    },
-  ] as Array<{
-    loading: boolean;
-    stale: boolean;
-    updatedAt?: number;
-    liveStateAppliedAt?: number;
-    page?: { sessions: DaemonSessionSummary[] };
-  }>,
-  sessions: [waitingSession] as DaemonSessionSummary[],
+const secondaryState: {
+  snapshots: Snapshot[];
+  sessions: DaemonSessionSummary[];
+} = {
+  snapshots: [retainedSnapshot()],
+  sessions: [waitingSession],
 };
 
 // Pinned copies are never polled; the compatibility root is the polled source.
@@ -146,9 +151,15 @@ function renderSidebar(collapsed: boolean): void {
   });
 }
 
-function dotPresent(): boolean {
-  return container.querySelector('[data-activity-attention]') !== null;
+async function mountHiddenThenOpen(): Promise<void> {
+  renderSidebar(true);
+  await flushSidebar();
+  renderSidebar(false);
+  await flushSidebar();
 }
+
+const dotPresent = (): boolean =>
+  container.querySelector('[data-activity-attention]') !== null;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -158,14 +169,7 @@ beforeEach(() => {
   connection.sessionId = null;
   connection.workspaceCwd = '/tmp/project';
   connection.capabilities = { features: ['session_organization'] };
-  secondaryState.snapshots = [
-    {
-      loading: false,
-      stale: false,
-      updatedAt: 1000,
-      page: { sessions: [waitingSession] },
-    },
-  ];
+  secondaryState.snapshots = [retainedSnapshot()];
   secondaryState.sessions = [waitingSession];
   fallbackState.pinned = [];
   fallbackState.compat = [];
@@ -180,13 +184,9 @@ afterEach(() => {
 describe('WebShellSidebar closed-Activity freshness boundary at a hidden mount', () => {
   it('R5-1: a sidebar that mounts collapsed does not certify a pre-visible retained page on first open', async () => {
     // Mount collapsed: the hidden→visible transition has not happened yet.
-    renderSidebar(true);
-    await flushSidebar();
     // Open: stamps visibleSince=now, far after the retained page's commit (1000).
-    renderSidebar(false);
-    await flushSidebar();
-    // The retained page predates the visible window and the compatibility root
-    // is empty, so the stale waiting row must not light the bell.
+    // The stale waiting row must not light the bell.
+    await mountHiddenThenOpen();
     expect(dotPresent()).toBe(false);
   });
 
@@ -209,20 +209,11 @@ describe('WebShellSidebar closed-Activity freshness boundary at a hidden mount',
   });
 
   it('R7-2: a live-state patch since the visible window re-certifies the retained page', async () => {
-    renderSidebar(true);
-    await flushSidebar();
-    renderSidebar(false);
-    await flushSidebar();
+    await mountHiddenThenOpen();
     expect(dotPresent()).toBe(false);
     // The live-state pump patches the page in place after the visible window.
     secondaryState.snapshots = [
-      {
-        loading: false,
-        stale: false,
-        updatedAt: 1000,
-        liveStateAppliedAt: Date.now(),
-        page: { sessions: [waitingSession] },
-      },
+      retainedSnapshot({ liveStateAppliedAt: Date.now() }),
     ];
     renderSidebar(false);
     await flushSidebar();
@@ -240,10 +231,7 @@ describe('WebShellSidebar closed-Activity freshness boundary at a hidden mount',
     // A stale pinned copy still says waiting; the polled root reports resolved.
     fallbackState.pinned = [waitingSession];
     fallbackState.compat = [resolvedTwin];
-    renderSidebar(true);
-    await flushSidebar();
-    renderSidebar(false);
-    await flushSidebar();
+    await mountHiddenThenOpen();
     expect(dotPresent()).toBe(false);
 
     // Reverse: the pinned copy is resolved but the polled root says waiting —

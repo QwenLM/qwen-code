@@ -37,6 +37,17 @@ function batchSnapshot(
   };
 }
 
+const liveStateFor = (cwd: string) => ({
+  v: 1,
+  catalogVersion: { generation: 'gen-1', revision: 1 },
+  sessions: [],
+  cwd,
+});
+
+const flush = async (count = 1): Promise<void> => {
+  for (let i = 0; i < count; i += 1) await Promise.resolve();
+};
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -50,6 +61,13 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
+
+async function render(node: React.ReactElement, flushes = 1): Promise<void> {
+  await act(async () => {
+    root.render(node);
+    await flush(flushes);
+  });
+}
 
 describe('useWorkspaceSessionLiveState priority ordering', () => {
   it('reconciles workspaces in caller priority order and skips redundant refreshes on reorder or single-group growth', async () => {
@@ -66,40 +84,34 @@ describe('useWorkspaceSessionLiveState priority ordering', () => {
     let peakReconciles = 0;
     const pendingGroups = new Map<string, () => void>();
     const groupCalls = new Map<string, number>();
-
     const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
       workspaces: req.workspaces.map((cwd: string) => batchSnapshot(cwd, 1)),
     }));
-    const getLiveState = vi.fn().mockImplementation(async (cwd: string) => ({
-      v: 1,
-      catalogVersion: { generation: 'gen-1', revision: 1 },
-      sessions: [],
-      cwd,
-    }));
-    const workspaceByCwd = vi.fn((cwd: string) => ({
-      getSessionsLiveState: () => getLiveState(cwd),
-      listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
-      listSessionGroups: vi.fn(async () => {
-        groupCalls.set(cwd, (groupCalls.get(cwd) ?? 0) + 1);
-        reconcileStartOrder.push(cwd);
-        activeReconciles += 1;
-        peakReconciles = Math.max(peakReconciles, activeReconciles);
-        await new Promise<void>((resolve) => {
-          pendingGroups.set(cwd, resolve);
-        });
-        activeReconciles -= 1;
-        return { groups: [], colorOptions: [] };
-      }),
-    }));
+    const getLiveState = vi
+      .fn()
+      .mockImplementation(async (cwd: string) => liveStateFor(cwd));
     const priorityClient = {
       getSessionsLiveState,
       getWorkspaceSessionLiveState: getLiveState,
-      workspaceByCwd,
+      workspaceByCwd: vi.fn((cwd: string) => ({
+        getSessionsLiveState: () => getLiveState(cwd),
+        listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
+        listSessionGroups: vi.fn(async () => {
+          groupCalls.set(cwd, (groupCalls.get(cwd) ?? 0) + 1);
+          reconcileStartOrder.push(cwd);
+          activeReconciles += 1;
+          peakReconciles = Math.max(peakReconciles, activeReconciles);
+          await new Promise<void>((resolve) => {
+            pendingGroups.set(cwd, resolve);
+          });
+          activeReconciles -= 1;
+          return { groups: [], colorOptions: [] };
+        }),
+      })),
     } as unknown as DaemonClient;
 
     let currentCwds = priorityCwds;
     let currentGroupCwds = priorityCwds.slice(0, 5);
-
     function PriorityProbe() {
       useWorkspaceSessionLiveState(priorityClient, {
         enabled: true,
@@ -110,19 +122,12 @@ describe('useWorkspaceSessionLiveState priority ordering', () => {
       return null;
     }
 
-    await act(async () => {
-      root.render(<PriorityProbe />);
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    // Batch preserves caller visual priority rather than alphabetical sort.
+    await render(<PriorityProbe />, 4);
+    // Batch preserves caller visual priority rather than alphabetical sort,
+    // and reconciles start in caller priority order.
     expect(getSessionsLiveState).toHaveBeenCalledWith({
       workspaces: priorityCwds,
     });
-    // Reconciles start in caller priority order, not alphabetical order.
     expect(reconcileStartOrder.slice(0, 3)).toEqual(priorityCwds.slice(0, 3));
     expect(peakReconciles).toBeGreaterThan(0);
 
@@ -132,10 +137,7 @@ describe('useWorkspaceSessionLiveState priority ordering', () => {
       pendingGroups.clear();
       await act(async () => {
         for (const resolve of resolvers) resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        await flush(4);
       });
     }
     expect(reconcileStartOrder).toEqual(priorityCwds.slice(0, 5));
@@ -143,26 +145,17 @@ describe('useWorkspaceSessionLiveState priority ordering', () => {
 
     // Reordering workspaces does not tear down polling state or trigger another batch poll.
     currentCwds = [...priorityCwds].reverse();
-    await act(async () => {
-      root.render(<PriorityProbe />);
-      await Promise.resolve();
-    });
+    await render(<PriorityProbe />);
     expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
 
     // Expanding the 6th collapsed workspace only fetches groups for '/work/c-sixth'.
     currentGroupCwds = [...priorityCwds];
-    await act(async () => {
-      root.render(<PriorityProbe />);
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await render(<PriorityProbe />, 3);
     const resolveSixth = pendingGroups.get('/work/c-sixth');
     expect(resolveSixth).toBeDefined();
     await act(async () => {
       resolveSixth?.();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flush(2);
     });
     expect(groupCalls.get('/work/c-sixth')).toBe(1);
     expect(groupCalls.get('/work/z-first')).toBe(1);
@@ -204,13 +197,7 @@ describe('useWorkspaceSessionLiveState priority ordering', () => {
       });
       return null;
     }
-
-    const settle = async () => {
-      await act(async () => {
-        root.render(<ToggleProbe />);
-        for (let i = 0; i < 10; i += 1) await Promise.resolve();
-      });
-    };
+    const settle = () => render(<ToggleProbe />, 10);
 
     await settle();
     expect([...groupCalls.keys()].sort()).toEqual([...cwds].sort());

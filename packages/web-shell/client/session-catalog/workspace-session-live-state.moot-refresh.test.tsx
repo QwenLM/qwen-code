@@ -29,6 +29,56 @@ function snapshot(revision: number): DaemonWorkspaceSessionLiveState {
   };
 }
 
+const activeQuery: SessionCatalogQuery = {
+  routeKind: 'qualified',
+  workspaceCwd: '/work',
+  options: {
+    pageSize: 100,
+    archiveState: 'active',
+    sortBy: 'recencyAt',
+    view: 'organized',
+    group: 'all',
+  },
+};
+
+const flush = async (count = 10): Promise<void> => {
+  for (let i = 0; i < count; i += 1) await Promise.resolve();
+};
+
+function makeClient({
+  listSessions = vi.fn(async () => ({ sessions: [] })),
+  listGroups = vi.fn(async () => ({ groups: [], colorOptions: [] })),
+  getLiveState = vi.fn(async () => snapshot(1)),
+}: {
+  listSessions?: ReturnType<typeof vi.fn>;
+  listGroups?: ReturnType<typeof vi.fn>;
+  getLiveState?: ReturnType<typeof vi.fn>;
+} = {}) {
+  const client = {
+    getWorkspaceSessionLiveState: getLiveState,
+    getSessionsLiveState: vi.fn(async () => ({
+      workspaces: [{ workspace: '/work', cwd: '/work', ...snapshot(1) }],
+    })),
+    workspaceByCwd: () => ({
+      listWorkspaceSessionsPage: listSessions,
+      listSessionGroups: listGroups,
+    }),
+  } as unknown as DaemonClient;
+  return { client, listSessions, listGroups, getLiveState };
+}
+
+/** Holds the next staged page open until the returned resolver is called. */
+function holdNextPage(listSessions: ReturnType<typeof vi.fn>) {
+  let resolveStaged!: (page: DaemonSessionListPage) => void;
+  listSessions.mockImplementationOnce(
+    () =>
+      new Promise<DaemonSessionListPage>((resolve) => {
+        resolveStaged = resolve;
+      }),
+  );
+  return () => resolveStaged({ sessions: [] });
+}
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -47,37 +97,11 @@ afterEach(() => {
 
 describe('workspace live-state moot refresh consumption', () => {
   it('consumes a refresh request recorded in flight once every entry has landed', async () => {
-    const listSessions = vi.fn(async () => ({ sessions: [] }));
-    const getLiveState = vi.fn(async () => snapshot(1));
-    const client = {
-      getWorkspaceSessionLiveState: getLiveState,
-      getSessionsLiveState: vi.fn(async () => ({
-        workspaces: [{ workspace: '/work', cwd: '/work', ...snapshot(1) }],
-      })),
-      workspaceByCwd: () => ({
-        listWorkspaceSessionsPage: listSessions,
-        listSessionGroups: vi.fn(async () => ({
-          groups: [],
-          colorOptions: [],
-        })),
-      }),
-    } as unknown as DaemonClient;
+    const { client, listSessions, getLiveState } = makeClient();
     const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work',
-      options: {
-        pageSize: 100,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-      },
-    };
     const unsubscribeActive = store.subscribe(activeQuery, () => undefined, {
       autoLoad: true,
     });
-
     function Probe() {
       useWorkspaceSessionLiveState(client, {
         enabled: true,
@@ -86,23 +110,15 @@ describe('workspace live-state moot refresh consumption', () => {
       });
       return null;
     }
-
-    // Initial load settles: the active page and the group catalog are fresh.
     await act(async () => {
       root.render(<Probe />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await flush();
     });
 
     // The next poll sees a new revision and enters reconcile; hold its staged
     // page so a refresh request can land while the poll is in flight.
     getLiveState.mockImplementation(async () => snapshot(2));
-    let resolveStaged!: (page: DaemonSessionListPage) => void;
-    listSessions.mockImplementationOnce(
-      () =>
-        new Promise<DaemonSessionListPage>((resolve) => {
-          resolveStaged = resolve;
-        }),
-    );
+    const resolveStaged = holdNextPage(listSessions);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
@@ -117,16 +133,15 @@ describe('workspace live-state moot refresh consumption', () => {
     expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(true);
     const sessionsBeforeResolve = listSessions.mock.calls.length;
     await act(async () => {
-      resolveStaged({ sessions: [] });
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      resolveStaged();
+      await flush();
     });
     expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(false);
     expect(store.workspaceNeedsCatalogRefresh('/work')).toBe(false);
 
     // A consumed request must not drive a redundant reconcile on the next
     // tick; deleting the consume branch leaves the request queued and the
-    // next poll re-fetches the already-fresh page. The revision is unchanged
-    // so only a leftover request (not a version bump) could trigger a fetch.
+    // next poll re-fetches the already-fresh page.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
@@ -136,35 +151,11 @@ describe('workspace live-state moot refresh consumption', () => {
   });
 
   it('serves a group-coverage refresh recorded in flight instead of consuming it as moot', async () => {
-    const listSessions = vi.fn(async () => ({ sessions: [] }));
-    const getLiveState = vi.fn(async () => snapshot(1));
-    const listGroups = vi.fn(async () => ({ groups: [], colorOptions: [] }));
-    const client = {
-      getWorkspaceSessionLiveState: getLiveState,
-      getSessionsLiveState: vi.fn(async () => ({
-        workspaces: [{ workspace: '/work', cwd: '/work', ...snapshot(1) }],
-      })),
-      workspaceByCwd: () => ({
-        listWorkspaceSessionsPage: listSessions,
-        listSessionGroups: listGroups,
-      }),
-    } as unknown as DaemonClient;
+    const { client, listSessions, listGroups, getLiveState } = makeClient();
     const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work',
-      options: {
-        pageSize: 100,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-      },
-    };
     const unsubscribeActive = store.subscribe(activeQuery, () => undefined, {
       autoLoad: true,
     });
-
     let groupCwds: string[] = ['/work'];
     let returnedGroups: ReadonlyMap<string, unknown> = new Map();
     function Probe() {
@@ -175,32 +166,26 @@ describe('workspace live-state moot refresh consumption', () => {
       });
       return null;
     }
+    const settle = async () => {
+      await act(async () => {
+        root.render(<Probe />);
+        await flush();
+      });
+    };
 
     // Initial group coverage commits its catalog. Collapsing must expire both
     // the published catalog and the attempted-for-this-coverage marker.
-    await act(async () => {
-      root.render(<Probe />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    await settle();
     expect(listGroups).toHaveBeenCalledTimes(1);
     expect(returnedGroups.has('/work')).toBe(true);
 
     groupCwds = [];
-    await act(async () => {
-      root.render(<Probe />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    await settle();
     expect(returnedGroups.has('/work')).toBe(false);
 
     // Next poll enters reconcile; hold its staged page.
     getLiveState.mockImplementation(async () => snapshot(2));
-    let resolveStaged!: (page: DaemonSessionListPage) => void;
-    listSessions.mockImplementationOnce(
-      () =>
-        new Promise<DaemonSessionListPage>((resolve) => {
-          resolveStaged = resolve;
-        }),
-    );
+    const resolveStaged = holdNextPage(listSessions);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
@@ -209,14 +194,11 @@ describe('workspace live-state moot refresh consumption', () => {
     // is recorded and its wake refused. Session pages are fresh, so only the
     // group-coverage arm of the predicate can keep this from being moot.
     groupCwds = ['/work'];
-    await act(async () => {
-      root.render(<Probe />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    await settle();
     expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(true);
     await act(async () => {
-      resolveStaged({ sessions: [] });
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      resolveStaged();
+      await flush();
     });
 
     // The newly covered workspace's groups must actually be fetched.
@@ -236,11 +218,7 @@ describe('workspace live-state moot refresh consumption', () => {
             resolveStaged = resolve;
           }),
       );
-    const client = {
-      workspaceByCwd: () => ({
-        listWorkspaceSessionsPage: listSessions,
-      }),
-    } as unknown as DaemonClient;
+    const { client } = makeClient({ listSessions });
     const store = getSessionCatalogStore(client);
     const release = store.retainWorkspaceLiveState('/work');
     const query: SessionCatalogQuery = {
@@ -280,16 +258,7 @@ describe('workspace live-state moot refresh consumption', () => {
           },
         ),
     );
-    const client = {
-      getWorkspaceSessionLiveState: vi.fn(async () => snapshot(1)),
-      getSessionsLiveState: vi.fn(async () => ({
-        workspaces: [{ workspace: '/work', cwd: '/work', ...snapshot(1) }],
-      })),
-      workspaceByCwd: () => ({
-        listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
-        listSessionGroups: listGroups,
-      }),
-    } as unknown as DaemonClient;
+    const { client } = makeClient({ listGroups });
     let groupCwds = ['/work'];
     let returnedGroups: ReadonlyMap<string, unknown> = new Map();
     function Probe() {
@@ -303,17 +272,17 @@ describe('workspace live-state moot refresh consumption', () => {
     await act(async () => {
       root.render(<Probe />);
       await vi.advanceTimersByTimeAsync(0);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await flush();
     });
     expect(listGroups).toHaveBeenCalledTimes(1);
     groupCwds = [];
     await act(async () => {
       root.render(<Probe />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await flush();
     });
     await act(async () => {
       resolveGroups();
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await flush();
     });
     expect(returnedGroups.has('/work')).toBe(false);
   });

@@ -363,6 +363,26 @@ export function WorkspaceMenuSheet({
         </span>
       </button>,
     ]);
+  } else if (actions.removeDisabledReason) {
+    sections.push([
+      <button
+        key="remove"
+        type="button"
+        role="menuitem"
+        className={`${DESTRUCTIVE_BUTTON_CLASS} items-start`}
+        disabled
+        title={actions.removeDisabledReason}
+        aria-label={`${t('sidebar.removeWorkspace')}: ${workspace.cwd} (${actions.removeDisabledReason})`}
+      >
+        <Trash2Icon aria-hidden="true" className="mt-0.5" />
+        <span className="flex min-w-0 flex-1 flex-col text-start">
+          <span>{t('sidebar.removeWorkspace')}</span>
+          <span className="text-[11px] font-normal text-muted-foreground">
+            {actions.removeDisabledReason}
+          </span>
+        </span>
+      </button>,
+    ]);
   }
 
   return (

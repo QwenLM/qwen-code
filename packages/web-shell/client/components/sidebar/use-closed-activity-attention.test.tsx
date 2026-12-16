@@ -12,6 +12,7 @@ import type {
   DaemonClient,
   DaemonSessionListPage,
   DaemonSessionSummary,
+  DaemonWorkspaceSessionLiveState,
 } from '@qwen-code/sdk/daemon';
 import {
   getSessionCatalogQueryKey,
@@ -27,12 +28,48 @@ const waitingSession: DaemonSessionSummary = {
   workspaceCwd: '/work/collapsed',
   isWaitingForPermission: true,
 };
+const activeQuery: SessionCatalogQuery = {
+  routeKind: 'qualified',
+  workspaceCwd: '/work/collapsed',
+  options: {
+    pageSize: 1000,
+    archiveState: 'active',
+    sortBy: 'recencyAt',
+    view: 'organized',
+    group: 'all',
+    sourceType: 'default',
+  },
+};
+type LiveSession = DaemonWorkspaceSessionLiveState['sessions'][number];
+
+const live = (
+  sessionId: string,
+  extra: Partial<LiveSession> = {},
+): LiveSession => ({
+  sessionId,
+  clientCount: 0,
+  hasActivePrompt: false,
+  isWaitingForPermission: true,
+  isWaitingForUserQuestion: false,
+  ...extra,
+});
+
+const flush = async (count = 10): Promise<void> => {
+  for (let i = 0; i < count; i += 1) await Promise.resolve();
+};
+
+const pageNumber = (options: { cursor?: string }): number =>
+  options.cursor ? Number(String(options.cursor).replace('page', '')) : 1;
+const filler = (page: number): DaemonSessionSummary => ({
+  sessionId: `filler-${page}`,
+  workspaceCwd: '/work/collapsed',
+});
 
 interface ProbeOptions {
   workspaceCwds?: readonly string[];
   activityEnabled?: boolean;
   activityOpen?: boolean;
-  liveStateEnabled: boolean;
+  liveStateEnabled?: boolean;
 }
 
 describe('useClosedActivityAttention', () => {
@@ -64,7 +101,7 @@ describe('useClosedActivityAttention', () => {
     workspaceCwds = ['/work/collapsed'],
     activityEnabled = true,
     activityOpen = false,
-    liveStateEnabled,
+    liveStateEnabled = true,
   }: ProbeOptions) {
     sessions = useClosedActivityAttention({
       client,
@@ -77,11 +114,43 @@ describe('useClosedActivityAttention', () => {
     return null;
   }
 
-  it('keeps an unfiltered collapsed legacy workspace observable', async () => {
+  async function renderProbe(props: ProbeOptions = {}): Promise<void> {
     await act(async () => {
-      root.render(<Probe liveStateEnabled={false} />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      root.render(<Probe {...props} />);
+      await flush(10);
     });
+  }
+
+  function openCatalog(
+    cwds: readonly string[] = ['/work/collapsed'],
+    liveByCwd: Record<string, LiveSession[]> = {},
+  ) {
+    const store = getSessionCatalogStore(client);
+    const unsubscribe = store.subscribe(activeQuery, () => undefined);
+    const releases = cwds.map((cwd) => {
+      const release = store.retainWorkspaceLiveState(cwd);
+      if (liveByCwd[cwd]) store.applyLiveState(cwd, liveByCwd[cwd]);
+      return release;
+    });
+    const poll = async (
+      settle = 20,
+      cwd = '/work/collapsed',
+    ): Promise<void> => {
+      await act(async () => {
+        store.commitWorkspaceRefresh(await store.stageWorkspaceRefresh(cwd));
+        await flush(settle);
+      });
+    };
+    return {
+      store,
+      unsubscribe,
+      release: () => releases.forEach((release) => release()),
+      poll,
+    };
+  }
+
+  it('keeps an unfiltered collapsed legacy workspace observable', async () => {
+    await renderProbe({ liveStateEnabled: false });
     expect(sessions).toContain(waitingSession);
     expect(listSessionsByCwd).toHaveBeenCalledTimes(1);
     expect(listSessionsByCwd).toHaveBeenCalledWith(
@@ -92,37 +161,25 @@ describe('useClosedActivityAttention', () => {
       'sourceType',
     );
 
-    await act(async () => {
-      root.render(<Probe liveStateEnabled={false} />);
-      await Promise.resolve();
-    });
+    await renderProbe({ liveStateEnabled: false });
     expect(listSessionsByCwd).toHaveBeenCalledTimes(1);
   });
 
   it('subscribes nothing on live-state daemons when no unloaded session needs attention', async () => {
-    const store = getSessionCatalogStore(client);
-    const releaseA = store.retainWorkspaceLiveState('/work/idle');
-    const releaseB = store.retainWorkspaceLiveState('/work/collapsed');
-    store.applyLiveState('/work/idle', []);
-    store.applyLiveState('/work/collapsed', [
+    const { store, release, unsubscribe } = openCatalog(
+      ['/work/idle', '/work/collapsed'],
       {
-        sessionId: 'running-only',
-        clientCount: 1,
-        hasActivePrompt: true,
-        isWaitingForPermission: false,
-        isWaitingForUserQuestion: false,
+        '/work/idle': [],
+        '/work/collapsed': [
+          live('running-only', {
+            clientCount: 1,
+            hasActivePrompt: true,
+            isWaitingForPermission: false,
+          }),
+        ],
       },
-    ]);
-
-    await act(async () => {
-      root.render(
-        <Probe
-          workspaceCwds={['/work/idle', '/work/collapsed']}
-          liveStateEnabled
-        />,
-      );
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    );
+    await renderProbe({ workspaceCwds: ['/work/idle', '/work/collapsed'] });
     expect(sessions).toEqual([]);
     expect(store.hasWorkspaceLiveStateRefreshRequest('/work/idle')).toBe(false);
     expect(store.hasWorkspaceLiveStateRefreshRequest('/work/collapsed')).toBe(
@@ -130,48 +187,24 @@ describe('useClosedActivityAttention', () => {
     );
     expect(listSessionsByCwd).not.toHaveBeenCalled();
 
-    releaseA();
-    releaseB();
+    release();
+    unsubscribe();
   });
 
   it('skips the compatibility root when the live attention session is already in a loaded catalog page', async () => {
-    const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/collapsed',
-      options: {
-        pageSize: 1000,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-        sourceType: 'default',
-      },
-    };
-    const unsubscribe = store.subscribe(activeQuery, () => undefined);
-    const release = store.retainWorkspaceLiveState('/work/collapsed');
+    const { store, release, unsubscribe } = openCatalog();
     listSessionsByCwd.mockResolvedValueOnce({
       sessions: [waitingSession],
     } satisfies DaemonSessionListPage);
-    store.commitWorkspaceRefresh(
-      await store.stageWorkspaceRefresh('/work/collapsed'),
-    );
-    listSessionsByCwd.mockClear();
-
-    store.applyLiveState('/work/collapsed', [
-      {
-        sessionId: waitingSession.sessionId,
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: true,
-        isWaitingForUserQuestion: false,
-      },
-    ]);
-
     await act(async () => {
-      root.render(<Probe liveStateEnabled />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      store.commitWorkspaceRefresh(
+        await store.stageWorkspaceRefresh('/work/collapsed'),
+      );
     });
+    listSessionsByCwd.mockClear();
+    store.applyLiveState('/work/collapsed', [live(waitingSession.sessionId)]);
+
+    await renderProbe();
     expect(sessions).toEqual([]);
     expect(store.hasWorkspaceLiveStateRefreshRequest('/work/collapsed')).toBe(
       false,
@@ -183,45 +216,14 @@ describe('useClosedActivityAttention', () => {
   });
 
   it('loads the unfiltered root only for a workspace with an unloaded live attention session after its active page settles', async () => {
-    const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/collapsed',
-      options: {
-        pageSize: 1000,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-        sourceType: 'default',
-      },
-    };
-    const unsubscribe = store.subscribe(activeQuery, () => undefined);
-    const releaseIdle = store.retainWorkspaceLiveState('/work/idle');
-    const releaseCollapsed = store.retainWorkspaceLiveState('/work/collapsed');
+    const { store, release, unsubscribe, poll } = openCatalog(
+      ['/work/idle', '/work/collapsed'],
+      { '/work/idle': [], '/work/collapsed': [live(waitingSession.sessionId)] },
+    );
 
     // Live state reports an attention session while the filtered active page
     // is still loading: wait rather than racing the first render.
-    store.applyLiveState('/work/idle', []);
-    store.applyLiveState('/work/collapsed', [
-      {
-        sessionId: waitingSession.sessionId,
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: true,
-        isWaitingForUserQuestion: false,
-      },
-    ]);
-
-    await act(async () => {
-      root.render(
-        <Probe
-          workspaceCwds={['/work/idle', '/work/collapsed']}
-          liveStateEnabled
-        />,
-      );
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    await renderProbe({ workspaceCwds: ['/work/idle', '/work/collapsed'] });
     expect(store.hasWorkspaceLiveStateRefreshRequest('/work/collapsed')).toBe(
       false,
     );
@@ -229,12 +231,7 @@ describe('useClosedActivityAttention', () => {
 
     // Filtered active page settles without the excluded channel session.
     listSessionsByCwd.mockResolvedValueOnce({ sessions: [] });
-    await act(async () => {
-      store.commitWorkspaceRefresh(
-        await store.stageWorkspaceRefresh('/work/collapsed'),
-      );
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    await poll(10);
 
     // Only /work/collapsed requests a live-state refresh for the compat root;
     // /work/idle stays untouched.
@@ -250,42 +247,25 @@ describe('useClosedActivityAttention', () => {
         sessions: options?.sourceType === 'default' ? [] : [waitingSession],
       }),
     );
-    await act(async () => {
-      store.commitWorkspaceRefresh(
-        await store.stageWorkspaceRefresh('/work/collapsed'),
-      );
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    await poll(10);
     expect(sessions).toEqual([waitingSession]);
 
     // Clearing attention in live state drops the compatibility subscription.
     await act(async () => {
       store.applyLiveState('/work/collapsed', []);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await flush(10);
     });
     expect(sessions).toEqual([]);
 
-    releaseIdle();
-    releaseCollapsed();
+    release();
     unsubscribe();
   });
 
   it('R5-7: follows nextCursor when the attention session is past the truncated root page', async () => {
-    const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/collapsed',
-      options: {
-        pageSize: 1000,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-        sourceType: 'default',
-      },
-    };
-    const unsubscribe = store.subscribe(activeQuery, () => undefined);
-    const release = store.retainWorkspaceLiveState('/work/collapsed');
+    const { store, release, unsubscribe, poll } = openCatalog(
+      ['/work/collapsed'],
+      { '/work/collapsed': [live(waitingSession.sessionId)] },
+    );
     const subscribeSpy = vi.spyOn(store, 'subscribe');
     const page2Key = getSessionCatalogQueryKey({
       routeKind: 'qualified',
@@ -308,29 +288,18 @@ describe('useClosedActivityAttention', () => {
       subscribeSpy.mock.calls.filter(
         ([query]) => getSessionCatalogQueryKey(query) === page2Key,
       ).length;
-    const liveAttention = [
-      {
-        sessionId: waitingSession.sessionId,
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: true,
-        isWaitingForUserQuestion: false,
-      },
-    ];
-    store.applyLiveState('/work/collapsed', liveAttention);
-    // A periodic live-state poll re-applies the same snapshot, which forces the
-    // scope gate to re-evaluate against the current catalog pages. Drive that
-    // re-evaluation explicitly so the assertions do not depend on which render
-    // an oscillating gate happens to settle on.
+    const liveAttention = [live(waitingSession.sessionId)];
     const renotifyLiveState = async () => {
       await act(async () => {
         store.applyLiveState('/work/collapsed', liveAttention);
-        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+        await flush(20);
       });
     };
     // Filtered active page settles empty; the compat root's first page is
     // truncated and does NOT contain the attention session, which lives on
-    // the second cursor page.
+    // the second cursor page. Page 2 advertises a further cursor too: the
+    // chain must stop because the attention session was found, not because
+    // the catalog ran out of pages.
     listSessionsByCwd.mockImplementation(
       async (
         _cwd: string,
@@ -338,37 +307,20 @@ describe('useClosedActivityAttention', () => {
       ) => {
         if (options?.sourceType === 'default') return { sessions: [] };
         if (options?.cursor === 'page2') {
-          // Still truncated: the chain must stop because the attention
-          // session was found, not because the catalog ran out of pages.
           return { sessions: [waitingSession], nextCursor: 'page3' };
         }
-        return {
-          sessions: [{ sessionId: 'filler', workspaceCwd: '/work/collapsed' }],
-          nextCursor: 'page2',
-        };
+        return { sessions: [filler(1)], nextCursor: 'page2' };
       },
     );
-    await act(async () => {
-      root.render(<Probe liveStateEnabled />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
-    // Each poll lands one more page of the chain: the filtered active page
-    // settles first, then the truncated compat root arms the cursor follow,
-    // then the cursor page itself lands. Subscribing each new page requests an
-    // interactive live-state refresh, which the app's wake handler serves
-    // immediately; drive those polls here.
-    const poll = async () => {
-      await act(async () => {
-        store.commitWorkspaceRefresh(
-          await store.stageWorkspaceRefresh('/work/collapsed'),
-        );
-        for (let i = 0; i < 20; i += 1) await Promise.resolve();
-      });
-    };
+    await renderProbe();
     const cursorRequests = (cursor: string) =>
       listSessionsByCwd.mock.calls.filter(
         ([, options]) => (options as { cursor?: string }).cursor === cursor,
       ).length;
+    const surfacesAttention = () =>
+      sessions.some(
+        (session) => session.sessionId === waitingSession.sessionId,
+      );
 
     await poll();
     expect(cursorRequests('page2')).toBe(0);
@@ -376,18 +328,22 @@ describe('useClosedActivityAttention', () => {
       true,
     );
 
+    // Each poll lands one more page of the chain: the filtered active page
+    // settles first, then the truncated compat root arms the cursor follow,
+    // then the cursor page itself lands. Subscribing each new page requests an
+    // interactive live-state refresh, which the app's wake handler serves
+    // immediately; drive those polls here.
     await poll();
-    // The root page landed truncated, so the follow is armed but its page has
-    // not been fetched yet. The root's own rows must stay observable while the
-    // cursor page loads: the hook's pending cursor page is not a reason to
-    // disarm the workspace it is still loading.
+    // The root's own rows must stay observable while the cursor page loads:
+    // the hook's pending cursor page is not a reason to disarm the workspace
+    // it is still loading.
     expect(cursorRequests('page2')).toBe(0);
-    expect(sessions.some((session) => session.sessionId === 'filler')).toBe(
+    expect(sessions.some((session) => session.sessionId === 'filler-1')).toBe(
       true,
     );
     const pendingSubscribes = page2Subscribes();
     await renotifyLiveState();
-    expect(sessions.some((session) => session.sessionId === 'filler')).toBe(
+    expect(sessions.some((session) => session.sessionId === 'filler-1')).toBe(
       true,
     );
     expect(page2Subscribes()).toBe(pendingSubscribes);
@@ -396,13 +352,8 @@ describe('useClosedActivityAttention', () => {
     );
 
     await poll();
-    // The hook must have followed the cursor and surfaced the attention row.
     // Landing the attention page must not disarm the scope either: the row
     // stays surfaced for as long as live state reports it waiting.
-    const surfacesAttention = () =>
-      sessions.some(
-        (session) => session.sessionId === waitingSession.sessionId,
-      );
     expect(surfacesAttention()).toBe(true);
     expect(cursorRequests('page2')).toBe(1);
     expect(cursorRequests('page3')).toBe(0);
@@ -412,8 +363,6 @@ describe('useClosedActivityAttention', () => {
     expect(page2Subscribes()).toBe(landedSubscribes);
 
     await poll();
-    // Page 2 advertises a further cursor, but the attention session was found
-    // there, so the chain must stop rather than keep fetching page 3.
     expect(cursorRequests('page3')).toBe(0);
     expect(surfacesAttention()).toBe(true);
 
@@ -429,30 +378,10 @@ describe('useClosedActivityAttention', () => {
       workspaceCwd: '/work/collapsed',
       isWaitingForPermission: true,
     };
-    const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/collapsed',
-      options: {
-        pageSize: 1000,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-        sourceType: 'default',
-      },
-    };
-    const unsubscribe = store.subscribe(activeQuery, () => undefined);
-    const release = store.retainWorkspaceLiveState('/work/collapsed');
-    store.applyLiveState('/work/collapsed', [
-      {
-        sessionId: deepWaiting.sessionId,
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: true,
-        isWaitingForUserQuestion: false,
-      },
-    ]);
+    const { store, release, unsubscribe, poll } = openCatalog(
+      ['/work/collapsed'],
+      { '/work/collapsed': [live(deepWaiting.sessionId)] },
+    );
     const rootRows: { current?: DaemonSessionSummary[] } = {};
     listSessionsByCwd.mockImplementation(
       async (
@@ -460,45 +389,22 @@ describe('useClosedActivityAttention', () => {
         options: { sourceType?: string; cursor?: string },
       ) => {
         if (options?.sourceType === 'default') return { sessions: [] };
-        const page = options?.cursor
-          ? Number(String(options.cursor).replace('page', ''))
-          : 1;
+        const page = pageNumber(options);
         if (page === 1 && rootRows.current) {
           return { sessions: rootRows.current, nextCursor: 'page2' };
         }
         return {
-          sessions:
-            page === depth
-              ? [deepWaiting]
-              : [
-                  {
-                    sessionId: `filler-${page}`,
-                    workspaceCwd: '/work/collapsed',
-                  },
-                ],
+          sessions: page === depth ? [deepWaiting] : [filler(page)],
           nextCursor: `page${page + 1}`,
         };
       },
     );
 
-    await act(async () => {
-      root.render(<Probe liveStateEnabled />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
-    const poll = async () => {
-      await act(async () => {
-        store.commitWorkspaceRefresh(
-          await store.stageWorkspaceRefresh('/work/collapsed'),
-        );
-        for (let i = 0; i < 20; i += 1) await Promise.resolve();
-      });
-    };
+    await renderProbe();
     const surfaced = () =>
       sessions.some((session) => session.sessionId === deepWaiting.sessionId);
-    let polls = 0;
-    while (!surfaced() && polls < 40) {
+    for (let polls = 0; !surfaced() && polls < 40; polls += 1) {
       await poll();
-      polls += 1;
     }
     expect(surfaced()).toBe(true);
 
@@ -535,12 +441,10 @@ describe('useClosedActivityAttention', () => {
 
     // The opt-out is scoped to steady state: a real invalidation must still
     // re-read a retained cursor page, or the chain would freeze on stale rows.
-    // Assert this while the chain still spans the cursor pages — surfacing a
-    // root-row session below shortens the chain and unsubscribes them.
     const page2Before = readsPerCursor.get('page2') ?? 0;
     await act(async () => {
       store.invalidateWorkspace('/work/collapsed');
-      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      await flush(20);
     });
     await poll();
     const page2After = listSessionsByCwd.mock.calls.filter(
@@ -557,19 +461,12 @@ describe('useClosedActivityAttention', () => {
       isWaitingForPermission: true,
     };
     rootRows.current = [laterWaiting];
-    const waitingLive = (sessionId: string) => ({
-      sessionId,
-      clientCount: 0,
-      hasActivePrompt: false,
-      isWaitingForPermission: true,
-      isWaitingForUserQuestion: false,
-    });
     await act(async () => {
       store.applyLiveState('/work/collapsed', [
-        waitingLive(deepWaiting.sessionId),
-        waitingLive(laterWaiting.sessionId),
+        live(deepWaiting.sessionId),
+        live(laterWaiting.sessionId),
       ]);
-      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      await flush(20);
     });
     const surfacesLater = () =>
       sessions.some((session) => session.sessionId === laterWaiting.sessionId);
@@ -592,76 +489,37 @@ describe('useClosedActivityAttention', () => {
       workspaceCwd: '/work/collapsed',
       isWaitingForPermission: true,
     };
-    const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/collapsed',
-      options: {
-        pageSize: 1000,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-        sourceType: 'default',
-      },
-    };
-    const unsubscribe = store.subscribe(activeQuery, () => undefined);
-    const release = store.retainWorkspaceLiveState('/work/collapsed');
-    const live = (sessionId: string) => ({
-      sessionId,
-      clientCount: 0,
-      hasActivePrompt: false,
-      isWaitingForPermission: true,
-      isWaitingForUserQuestion: false,
+    const { release, unsubscribe, poll } = openCatalog(['/work/collapsed'], {
+      '/work/collapsed': [
+        live(firstWaiting.sessionId),
+        live(deepWaiting.sessionId),
+      ],
     });
-    store.applyLiveState('/work/collapsed', [
-      live(firstWaiting.sessionId),
-      live(deepWaiting.sessionId),
-    ]);
     listSessionsByCwd.mockImplementation(
       async (
         _cwd: string,
         options: { sourceType?: string; cursor?: string },
       ) => {
         if (options?.sourceType === 'default') return { sessions: [] };
-        const page = options?.cursor
-          ? Number(String(options.cursor).replace('page', ''))
-          : 1;
+        const page = pageNumber(options);
         if (page === 1) {
           return { sessions: [firstWaiting], nextCursor: 'page2' };
         }
         return {
-          sessions:
-            page === depth
-              ? [deepWaiting]
-              : [
-                  {
-                    sessionId: `filler-${page}`,
-                    workspaceCwd: '/work/collapsed',
-                  },
-                ],
+          sessions: page === depth ? [deepWaiting] : [filler(page)],
           nextCursor: `page${page + 1}`,
         };
       },
     );
 
-    await act(async () => {
-      root.render(<Probe liveStateEnabled />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
-    const poll = async () => {
-      await act(async () => {
-        store.commitWorkspaceRefresh(
-          await store.stageWorkspaceRefresh('/work/collapsed'),
-        );
-        for (let i = 0; i < 20; i += 1) await Promise.resolve();
-      });
-    };
+    await renderProbe();
     const surfacedIds = () => sessions.map((session) => session.sessionId);
-    let polls = 0;
-    while (!surfacedIds().includes(deepWaiting.sessionId) && polls < 40) {
+    for (
+      let polls = 0;
+      !surfacedIds().includes(deepWaiting.sessionId) && polls < 40;
+      polls += 1
+    ) {
       await poll();
-      polls += 1;
     }
     // The root already holds an attention row on the very first page. Stopping
     // there lit the bell but left the deeper waiting session out of the
@@ -681,65 +539,28 @@ describe('useClosedActivityAttention', () => {
   });
 
   it('R11-2: a second session that starts waiting deeper than a settled chain is still located', async () => {
-    const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/collapsed',
-      options: {
-        pageSize: 1000,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-        sourceType: 'default',
-      },
-    };
-    const unsubscribe = store.subscribe(activeQuery, () => undefined);
-    const release = store.retainWorkspaceLiveState('/work/collapsed');
-    const live = (sessionId: string) => ({
-      sessionId,
-      clientCount: 0,
-      hasActivePrompt: false,
-      isWaitingForPermission: true,
-      isWaitingForUserQuestion: false,
-    });
-    store.applyLiveState('/work/collapsed', [live('early-waiting')]);
+    const { store, release, unsubscribe, poll } = openCatalog(
+      ['/work/collapsed'],
+      { '/work/collapsed': [live('early-waiting')] },
+    );
     listSessionsByCwd.mockImplementation(
       async (
         _cwd: string,
         options: { sourceType?: string; cursor?: string },
       ) => {
         if (options?.sourceType === 'default') return { sessions: [] };
-        const page = options?.cursor
-          ? Number(String(options.cursor).replace('page', ''))
-          : 1;
+        const page = pageNumber(options);
         const rows =
           page === 2
             ? [{ sessionId: 'early-waiting', workspaceCwd: '/work/collapsed' }]
             : page === 9
               ? [{ sessionId: 'late-waiting', workspaceCwd: '/work/collapsed' }]
-              : [
-                  {
-                    sessionId: `filler-${page}`,
-                    workspaceCwd: '/work/collapsed',
-                  },
-                ];
+              : [filler(page)];
         return { sessions: rows, nextCursor: `page${page + 1}` };
       },
     );
 
-    await act(async () => {
-      root.render(<Probe liveStateEnabled />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
-    const poll = async () => {
-      await act(async () => {
-        store.commitWorkspaceRefresh(
-          await store.stageWorkspaceRefresh('/work/collapsed'),
-        );
-        for (let i = 0; i < 20; i += 1) await Promise.resolve();
-      });
-    };
+    await renderProbe();
     const surfacedIds = () => sessions.map((session) => session.sessionId);
     for (
       let i = 0;
@@ -759,7 +580,7 @@ describe('useClosedActivityAttention', () => {
         live('early-waiting'),
         live('late-waiting'),
       ]);
-      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      await flush(20);
     });
     for (let i = 0; i < 30 && !surfacedIds().includes('late-waiting'); i += 1) {
       await poll();
@@ -778,38 +599,17 @@ describe('useClosedActivityAttention', () => {
   });
 
   it('R11-1: a live-state pass alone re-arms the walk past a settled chain', async () => {
-    const store = getSessionCatalogStore(client);
-    const activeQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work/collapsed',
-      options: {
-        pageSize: 1000,
-        archiveState: 'active',
-        sortBy: 'recencyAt',
-        view: 'organized',
-        group: 'all',
-        sourceType: 'default',
-      },
-    };
-    const unsubscribe = store.subscribe(activeQuery, () => undefined);
-    const release = store.retainWorkspaceLiveState('/work/collapsed');
-    const live = (sessionId: string) => ({
-      sessionId,
-      clientCount: 0,
-      hasActivePrompt: false,
-      isWaitingForPermission: true,
-      isWaitingForUserQuestion: false,
-    });
-    store.applyLiveState('/work/collapsed', [live('settled-waiting')]);
+    const { store, release, unsubscribe, poll } = openCatalog(
+      ['/work/collapsed'],
+      { '/work/collapsed': [live('settled-waiting')] },
+    );
     listSessionsByCwd.mockImplementation(
       async (
         _cwd: string,
         options: { sourceType?: string; cursor?: string },
       ) => {
         if (options?.sourceType === 'default') return { sessions: [] };
-        const page = options?.cursor
-          ? Number(String(options.cursor).replace('page', ''))
-          : 1;
+        const page = pageNumber(options);
         const rows =
           page === 2
             ? [
@@ -825,28 +625,12 @@ describe('useClosedActivityAttention', () => {
                     workspaceCwd: '/work/collapsed',
                   },
                 ]
-              : [
-                  {
-                    sessionId: `filler-${page}`,
-                    workspaceCwd: '/work/collapsed',
-                  },
-                ];
+              : [filler(page)];
         return { sessions: rows, nextCursor: `page${page + 1}` };
       },
     );
 
-    await act(async () => {
-      root.render(<Probe liveStateEnabled />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
-    const poll = async () => {
-      await act(async () => {
-        store.commitWorkspaceRefresh(
-          await store.stageWorkspaceRefresh('/work/collapsed'),
-        );
-        for (let i = 0; i < 20; i += 1) await Promise.resolve();
-      });
-    };
+    await renderProbe();
     const cursors = () =>
       listSessionsByCwd.mock.calls
         .map(([, options]) => (options as { cursor?: string }).cursor)
@@ -870,7 +654,7 @@ describe('useClosedActivityAttention', () => {
         live('settled-waiting'),
         live('later-waiting'),
       ]);
-      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      await flush(20);
     });
     await poll();
     expect(cursors().some((cursor) => !settledCursors.has(cursor))).toBe(true);
@@ -882,49 +666,23 @@ describe('useClosedActivityAttention', () => {
   it.each([
     [
       'user question',
-      {
-        sessionId: 'q-1',
-        clientCount: 0,
-        hasActivePrompt: false,
+      live('q-1', {
         isWaitingForPermission: false,
         isWaitingForUserQuestion: true,
-      },
+      }),
     ],
     [
       'turn error',
-      {
-        sessionId: 'e-1',
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: false,
-        isWaitingForUserQuestion: false,
-        hasTurnError: true,
-      },
+      live('e-1', { isWaitingForPermission: false, hasTurnError: true }),
     ],
   ])(
     'arms the compatibility root after a pending active page errors when live state reports a %s',
     async (_label, liveSession) => {
-      const store = getSessionCatalogStore(client);
-      const activeQuery: SessionCatalogQuery = {
-        routeKind: 'qualified',
-        workspaceCwd: '/work/collapsed',
-        options: {
-          pageSize: 1000,
-          archiveState: 'active',
-          sortBy: 'recencyAt',
-          view: 'organized',
-          group: 'all',
-          sourceType: 'default',
-        },
-      };
-      const unsubscribe = store.subscribe(activeQuery, () => undefined);
-      const release = store.retainWorkspaceLiveState('/work/collapsed');
-      store.applyLiveState('/work/collapsed', [liveSession]);
-
-      await act(async () => {
-        root.render(<Probe liveStateEnabled />);
-        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      const { store, release, unsubscribe } = openCatalog(['/work/collapsed'], {
+        '/work/collapsed': [liveSession],
       });
+
+      await renderProbe();
       expect(store.hasWorkspaceLiveStateRefreshRequest('/work/collapsed')).toBe(
         false,
       );
@@ -936,7 +694,7 @@ describe('useClosedActivityAttention', () => {
         await expect(
           store.stageWorkspaceRefresh('/work/collapsed'),
         ).rejects.toThrow('active page failed');
-        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+        await flush(10);
       });
       expect(store.hasWorkspaceLiveStateRefreshRequest('/work/collapsed')).toBe(
         true,
@@ -964,27 +722,18 @@ describe('useClosedActivityAttention', () => {
         waitingSession,
       ],
     });
-    await act(async () => {
-      root.render(<Probe liveStateEnabled={false} />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    await renderProbe({ liveStateEnabled: false });
     expect(sessions).toEqual([waitingSession]);
   });
 
   it('subscribes nothing when activity is disabled', async () => {
-    await act(async () => {
-      root.render(<Probe activityEnabled={false} liveStateEnabled={false} />);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
+    await renderProbe({ activityEnabled: false, liveStateEnabled: false });
     expect(sessions).toEqual([]);
     expect(listSessionsByCwd).not.toHaveBeenCalled();
   });
 
   it('unloads the compatibility source when Activity opens', async () => {
-    await act(async () => {
-      root.render(<Probe liveStateEnabled={false} activityOpen />);
-      await Promise.resolve();
-    });
+    await renderProbe({ liveStateEnabled: false, activityOpen: true });
     expect(listSessionsByCwd).not.toHaveBeenCalled();
   });
 });

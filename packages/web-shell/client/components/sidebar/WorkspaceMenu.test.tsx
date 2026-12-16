@@ -92,6 +92,24 @@ function labels(items: HTMLElement[]): string[] {
   return items.map((item) => item.textContent ?? '');
 }
 
+const sheetEl = () =>
+  document.querySelector<HTMLElement>('[data-web-shell-workspace-menu-sheet]');
+const triggerEl = () =>
+  container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Workspace actions"]',
+  )!;
+const menuItems = () =>
+  Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+const itemByText = (text: string) =>
+  menuItems().find((item) => item.textContent?.includes(text));
+const escapeSheet = async () => {
+  await act(async () => {
+    sheetEl()?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+};
+
 describe('WorkspaceMenu', () => {
   it('renders nothing without actions', async () => {
     expect(hasWorkspaceMenuActions({})).toBe(false);
@@ -281,18 +299,14 @@ describe('WorkspaceMenu', () => {
     // The dropdown unmounts but WorkspaceMenu stays mounted, so the
     // empty-deps unmount cleanup never runs; the swap itself must emit the
     // close signal or the sidebar's menu-open state latches true.
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <WorkspaceMenu
-            workspace={workspace}
-            actions={actions}
-            onOpenChange={onOpenChange}
-            touchFriendly
-          />
-        </I18nProvider>,
-      );
-    });
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={actions}
+        onOpenChange={onOpenChange}
+        touchFriendly
+      />,
+    );
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 
@@ -457,31 +471,14 @@ describe('WorkspaceMenu', () => {
     expect(pathSpan?.className).not.toContain('break-all');
   });
 
-  it('truncates long workspace paths without break-all on desktop and closes touch sheet cleanly on action or unmount', async () => {
+  it('closes the touch sheet cleanly on action or unmount', async () => {
     const rename = vi.fn();
     const onOpenChange = vi.fn();
-    const longPath = '/home/shaojin.wensj/git/qwen-code';
-
-    await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{ rename }}
-        summary={{ path: longPath }}
-      />,
-    );
-    await open();
-    const desktopPath = document.body.querySelector<HTMLElement>(
-      `[data-web-shell-workspace-menu-summary] span[title="${longPath}"]`,
-    );
-    expect(desktopPath).not.toBeNull();
-    expect(desktopPath?.className).toContain('truncate');
-    expect(desktopPath?.className).not.toContain('break-all');
-
     await render(
       <WorkspaceMenu
         workspace={workspace}
         actions={{ rename, copyPath: vi.fn(), remove: vi.fn() }}
-        summary={{ path: longPath, branch: 'main' }}
+        summary={{ path: '/home/shaojin.wensj/git/qwen-code', branch: 'main' }}
         touchFriendly
         onOpenChange={onOpenChange}
       />,
@@ -523,22 +520,11 @@ describe('WorkspaceMenu', () => {
       </WorkspaceDetailsTooltip>,
     );
     await open();
-    const sheet = document.querySelector<HTMLElement>(
-      '[data-web-shell-workspace-menu-sheet]',
-    );
-    expect(sheet?.style.zIndex).toBe('99');
-    const trigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Workspace actions"]',
-    )!;
-    await act(async () => {
-      sheet?.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
-    });
+    expect(sheetEl()?.style.zIndex).toBe('99');
+    const trigger = triggerEl();
+    await escapeSheet();
     await vi.waitFor(() => {
-      expect(
-        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
-      ).toBeNull();
+      expect(sheetEl()).toBeNull();
       expect(document.activeElement).toBe(trigger);
     });
     // Wait past WorkspaceDetailsTooltip's 300ms focus-open delay: restoring
@@ -576,20 +562,14 @@ describe('WorkspaceMenu', () => {
       />,
     );
     await open();
-    const trigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Workspace actions"]',
-    )!;
-    const renameBtn = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ).find((btn) => btn.textContent?.includes('Rename'));
+    const trigger = triggerEl();
+    const renameBtn = itemByText('Rename');
     expect(renameBtn).toBeDefined();
     await act(async () => {
       renameBtn!.click();
     });
     await vi.waitFor(() => {
-      expect(
-        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
-      ).toBeNull();
+      expect(sheetEl()).toBeNull();
     });
     expect(document.activeElement).not.toBe(trigger);
     outsideTarget.remove();
@@ -604,20 +584,10 @@ describe('WorkspaceMenu', () => {
       />,
     );
     await open();
-    const suppressedTrigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Workspace actions"]',
-    )!;
-    await act(async () => {
-      document
-        .querySelector<HTMLElement>('[data-web-shell-workspace-menu-sheet]')
-        ?.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-        );
-    });
+    const suppressedTrigger = triggerEl();
+    await escapeSheet();
     await vi.waitFor(() => {
-      expect(
-        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
-      ).toBeNull();
+      expect(sheetEl()).toBeNull();
       expect(preventCloseFocus).toHaveBeenCalledOnce();
     });
     expect(document.activeElement).not.toBe(suppressedTrigger);
@@ -632,52 +602,15 @@ describe('WorkspaceMenu', () => {
       />,
     );
     await open();
-    const trigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Workspace actions"]',
-    )!;
-    const copyBtn = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ).find((btn) => btn.textContent?.includes('Copy path'));
+    const trigger = triggerEl();
+    const copyBtn = itemByText('Copy path');
     expect(copyBtn).toBeDefined();
     await act(async () => {
       copyBtn!.click();
     });
     await vi.waitFor(() => {
-      expect(
-        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
-      ).toBeNull();
+      expect(sheetEl()).toBeNull();
       expect(document.activeElement).toBe(trigger);
-    });
-  });
-
-  it('R5-2: elevates the sheet to the caller zIndex while open', async () => {
-    await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{ copyPath: vi.fn() }}
-        contentStyle={{ zIndex: '1001' }}
-        touchFriendly
-      />,
-    );
-    await open();
-    const sheet = document.querySelector<HTMLElement>(
-      '[data-web-shell-workspace-menu-sheet]',
-    )!;
-    expect(sheet.style.zIndex).toBe('1001');
-    // The closed-state drop-behind (clearing the inline z so SHEET_Z_CLASS's
-    // data-[state=closed] rule applies) is only observable while the exit
-    // animation keeps the content mounted. jsdom unmounts it in the same
-    // commit, so that branch is witnessed by the real-browser mobile E2E
-    // (web-shell.sheet-focus.mobile.spec.ts), not here.
-    await act(async () => {
-      sheet.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
-    });
-    await vi.waitFor(() => {
-      expect(
-        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
-      ).toBeNull();
     });
   });
 
@@ -703,6 +636,19 @@ describe('WorkspaceMenu', () => {
       'Primary workspace cannot be removed',
     );
     expect(removeItem?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+
+    await render(
+      <WorkspaceMenu workspace={primaryWs} actions={actions} touchFriendly />,
+    );
+    await open();
+    const touchRemove = itemByText('Remove workspace');
+    expect(touchRemove?.hasAttribute('disabled')).toBe(true);
+    expect(touchRemove?.getAttribute('title')).toBe(
+      'Primary workspace cannot be removed',
+    );
+    expect(touchRemove?.textContent).toContain(
       'Primary workspace cannot be removed',
     );
   });

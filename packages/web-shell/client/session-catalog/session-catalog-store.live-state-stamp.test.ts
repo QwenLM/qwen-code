@@ -24,6 +24,21 @@ function query(
   };
 }
 
+type LiveSession = Parameters<SessionCatalogStore['applyLiveState']>[1][number];
+const live = (
+  sessionId: string,
+  extra: Partial<LiveSession> = {},
+): LiveSession => ({
+  sessionId,
+  clientCount: 0,
+  hasActivePrompt: false,
+  isWaitingForPermission: false,
+  isWaitingForUserQuestion: false,
+  ...extra,
+});
+const waiting = (sessionId = 'wait') =>
+  live(sessionId, { isWaitingForPermission: true });
+
 describe('SessionCatalogStore (live-state applied stamp)', () => {
   let legacy: ReturnType<typeof vi.fn>;
   let store: SessionCatalogStore;
@@ -49,38 +64,27 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
     });
   });
 
+  async function loadPage(
+    target: SessionCatalogQuery,
+    sessions: LiveSession[],
+  ): Promise<void> {
+    vi.setSystemTime(1_000_000);
+    legacy.mockResolvedValue({ sessions });
+    await store.loadOnce(target);
+  }
+
   it('R9-1: stamps liveStateAppliedAt on an agreeing live-state pass so a retained waiting page stays fresh across a reopen', async () => {
     const target = query('/work');
-    vi.setSystemTime(1_000_000);
-    legacy.mockResolvedValue({
-      sessions: [
-        {
-          sessionId: 'wait',
-          workspaceCwd: '/work',
-          clientCount: 0,
-          hasActivePrompt: false,
-          isWaitingForPermission: true,
-          isWaitingForUserQuestion: false,
-        },
-      ],
-    });
-    await store.loadOnce(target);
+    const row = waiting();
+    await loadPage(target, [row]);
     expect(store.getSnapshot(target).updatedAt).toBe(1_000_000);
 
     // Reopen the sidebar later; the visible-window boundary advances past the
-    // page commit stamp.
+    // page commit stamp. An identical live-state payload mutates nothing, but
+    // the pass was applied.
     vi.setSystemTime(2_000_000);
-    // An identical live-state payload mutates nothing, but the pass was applied.
     vi.setSystemTime(2_000_500);
-    store.applyLiveState('/work', [
-      {
-        sessionId: 'wait',
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: true,
-        isWaitingForUserQuestion: false,
-      },
-    ]);
+    store.applyLiveState('/work', [row]);
     const snapshot = store.getSnapshot(target);
     expect(snapshot.liveStateAppliedAt).toBe(2_000_500);
     // The waiting row must still certify attention after the reopen.
@@ -93,35 +97,15 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
 
   it('M7: stamps liveStateAppliedAt on a mutating pass too, not only an agreeing one', async () => {
     const target = query('/work');
-    vi.setSystemTime(1_000_000);
-    legacy.mockResolvedValue({
-      sessions: [
-        {
-          sessionId: 'row',
-          workspaceCwd: '/work',
-          clientCount: 0,
-          hasActivePrompt: false,
-          isWaitingForPermission: false,
-          isWaitingForUserQuestion: false,
-        },
-      ],
-    });
-    await store.loadOnce(target);
+    const row = live('row');
+    await loadPage(target, [row]);
     expect(store.getSnapshot(target).liveStateAppliedAt).toBeUndefined();
 
     // This pass changes the row, so it takes the mutating writer rather than
     // the agreeing one R9-1 pins. Both must stamp, or a row that started
     // waiting just before the visible window would leave its page stale.
     vi.setSystemTime(2_000_000);
-    store.applyLiveState('/work', [
-      {
-        sessionId: 'row',
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: true,
-        isWaitingForUserQuestion: false,
-      },
-    ]);
+    store.applyLiveState('/work', [{ ...row, isWaitingForPermission: true }]);
     const snapshot = store.getSnapshot(target);
     expect(snapshot.page?.sessions[0].isWaitingForPermission).toBe(true);
     expect(snapshot.liveStateAppliedAt).toBe(2_000_000);
@@ -129,35 +113,15 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
 
   it('advances liveStateAppliedAt in place without waking subscribers on an agreeing pass', async () => {
     const target = query('/work');
-    vi.setSystemTime(1_000_000);
-    legacy.mockResolvedValue({
-      sessions: [
-        {
-          sessionId: 'row',
-          workspaceCwd: '/work',
-          clientCount: 0,
-          hasActivePrompt: false,
-          isWaitingForPermission: false,
-          isWaitingForUserQuestion: false,
-        },
-      ],
-    });
-    await store.loadOnce(target);
+    const row = live('row');
+    await loadPage(target, [row]);
     const listener = vi.fn();
     const unsubscribe = store.subscribe(target, listener);
     const before = store.getSnapshot(target);
     expect(before.liveStateAppliedAt).toBeUndefined();
 
     vi.setSystemTime(2_000_000);
-    store.applyLiveState('/work', [
-      {
-        sessionId: 'row',
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: false,
-        isWaitingForUserQuestion: false,
-      },
-    ]);
+    store.applyLiveState('/work', [row]);
     // Same snapshot reference: no subscriber wake, and the stamp advanced
     // in place for readers that consult it on the next natural render.
     expect(store.getSnapshot(target)).toBe(before);
@@ -166,15 +130,7 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
 
     // A later agreeing pass stays on the same reference too.
     vi.setSystemTime(2_000_500);
-    store.applyLiveState('/work', [
-      {
-        sessionId: 'row',
-        clientCount: 0,
-        hasActivePrompt: false,
-        isWaitingForPermission: false,
-        isWaitingForUserQuestion: false,
-      },
-    ]);
+    store.applyLiveState('/work', [row]);
     expect(store.getSnapshot(target)).toBe(before);
     expect(before.liveStateAppliedAt).toBe(2_000_500);
     expect(listener).not.toHaveBeenCalled();
@@ -183,20 +139,8 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
 
   it('wakes subscribers once when an agreeing pass flips a page stale->fresh across the visible window', async () => {
     const target = query('/work');
-    vi.setSystemTime(1_000_000);
-    legacy.mockResolvedValue({
-      sessions: [
-        {
-          sessionId: 'wait',
-          workspaceCwd: '/work',
-          clientCount: 0,
-          hasActivePrompt: false,
-          isWaitingForPermission: true,
-          isWaitingForUserQuestion: false,
-        },
-      ],
-    });
-    await store.loadOnce(target);
+    const row = waiting();
+    await loadPage(target, [row]);
     const listener = vi.fn();
     const unsubscribe = store.subscribe(target, listener);
     const before = store.getSnapshot(target);
@@ -204,14 +148,7 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
     // The surface reopens after the page's commit stamp.
     store.noteStatusSurfaceVisible(2_000_000);
     vi.setSystemTime(2_000_500);
-    const live = {
-      sessionId: 'wait',
-      clientCount: 0,
-      hasActivePrompt: false,
-      isWaitingForPermission: true,
-      isWaitingForUserQuestion: false,
-    };
-    store.applyLiveState('/work', [live]);
+    store.applyLiveState('/work', [row]);
 
     // This pass is the one that re-certifies the page: publish it so the
     // consumer re-checks freshness instead of waiting for an unrelated render.
@@ -228,7 +165,7 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
     // Subsequent agreeing passes remain fresh across the boundary, so they
     // only advance the stamp in place and stay silent.
     vi.setSystemTime(2_001_000);
-    store.applyLiveState('/work', [live]);
+    store.applyLiveState('/work', [row]);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(store.getSnapshot(target)).toBe(flipped);
     expect(flipped.liveStateAppliedAt).toBe(2_001_000);

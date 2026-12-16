@@ -385,41 +385,42 @@ describe('activity controller', () => {
     expect(fixtures.commit).toHaveBeenCalled();
   });
 
-  it('REG-1: a root the compatibility subscription already read is not re-read on open', async () => {
-    fixtures.getSnapshot.mockReturnValue({
-      loading: false,
-      stale: false,
-      page: { sessions: [] },
-    });
-    open = false;
-    await render();
-    open = true;
-    await render();
-    expect(fixtures.stage).not.toHaveBeenCalled();
-  });
-
-  it('REG-1: a dependency change while Activity is already open does not re-stage', async () => {
-    liveStateEnabled = false;
-    open = true;
-    await render();
-    liveStateEnabled = true;
-    await render();
-    expect(fixtures.stage).not.toHaveBeenCalled();
-    liveStateEnabled = true;
-  });
-
-  it('REG-1: an errored root is not re-staged on open either', async () => {
-    fixtures.getSnapshot.mockReturnValue({
-      loading: false,
-      stale: false,
-      error: new Error('fixture unavailable'),
-    });
-    open = false;
-    await render();
-    open = true;
-    await render();
-    expect(fixtures.stage).not.toHaveBeenCalled();
-  });
+  it.each([
+    ['already-read', false],
+    ['error', false],
+    ['legacy', false],
+    ['dependency-change', true],
+  ] as const)(
+    'REG-1: does not re-stage on open (%s)',
+    async (kind, alreadyOpen) => {
+      if (kind === 'already-read') {
+        fixtures.getSnapshot.mockReturnValue({
+          loading: false,
+          stale: false,
+          page: { sessions: [] },
+        });
+      } else if (kind === 'error') {
+        fixtures.getSnapshot.mockReturnValue({
+          loading: false,
+          stale: false,
+          error: new Error('fixture unavailable'),
+        });
+      } else {
+        liveStateEnabled = false;
+      }
+      open = alreadyOpen;
+      await render();
+      if (alreadyOpen) {
+        liveStateEnabled = true;
+        await render();
+      } else {
+        open = true;
+        await render();
+      }
+      expect(fixtures.stage).not.toHaveBeenCalled();
+      liveStateEnabled = true;
+    },
+  );
 
   it('REG-1: a rejecting stage on open does not escape as an unhandled rejection', async () => {
     fixtures.stage.mockRejectedValueOnce(new Error('daemon down'));
@@ -431,16 +432,6 @@ describe('activity controller', () => {
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     });
     expect(fixtures.stage).toHaveBeenCalled();
-  });
-
-  it('REG-1: a legacy daemon does not stage on open, which would re-read the compatibility root twice', async () => {
-    liveStateEnabled = false;
-    open = false;
-    await render();
-    open = true;
-    await render();
-    expect(fixtures.stage).not.toHaveBeenCalled();
-    liveStateEnabled = true;
   });
 
   it.each(['error', 'truncated', 'liveMergeFailed'] as const)(
