@@ -1,3 +1,5 @@
+import './styles/globals.css';
+import './care-mode/care-mode.css';
 import { randomUUID } from './utils/random-uuid.js';
 import {
   extractVisionTimeout,
@@ -37,8 +39,6 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from './unavailableModels';
 import type { WebShellModelPickerOptions } from './model-picker';
-import './styles/globals.css';
-import './care-mode/care-mode.css';
 import { CareModeQuickToggle, useCareMode } from './care-mode';
 import {
   useMessageNavigation,
@@ -283,8 +283,14 @@ import type {
   PendingQuestion,
 } from './chat-core/contract';
 import { ChatSurface } from './chat-core/ChatSurface';
+import { TranscriptTooLargeNotice } from './components/TranscriptTooLargeNotice';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
+import {
+  modelRouteKeys,
+  modelShortcutKey,
+  recordModelSwitch,
+} from './components/model-shortcuts';
 import { reasoningPreviewSupports } from './components/use-composer-effort';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
@@ -312,6 +318,8 @@ import {
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
+import { withModelRetry } from './components/TurnModelSwitch';
+import { buildRecoveryModels } from './components/recoveryModels';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
 import { GoalEditDialog } from './components/dialogs/GoalEditDialog';
 import { StreamingStatus } from './components/StreamingStatus';
@@ -896,6 +904,8 @@ import {
   ArrowKeyHistoryProvider,
   CompactModeContext,
 } from './WebShellContexts';
+import { FontScaleProvider } from './typography/font-scale-context';
+import { FontScaleRootSync } from './typography/useFontScale';
 import styles from './App.module.css';
 
 // The daemon app is the only entry that can open the hooks manage dialog;
@@ -5130,6 +5140,14 @@ export function App({
       activeWorkspaceCwd,
       workspace.baseUrl,
     ],
+  );
+  const modelRoutes = useMemo(
+    () => modelRouteKeys(connection.models),
+    [connection.models],
+  );
+  const modelShortcutsKey = useMemo(
+    () => modelShortcutKey(modelPickerScope),
+    [modelPickerScope],
   );
   // The chat header always answers "which workspace is this session in?": the
   // workspace's name when there is one, and nothing when the session lives
@@ -15641,6 +15659,7 @@ export function App({
     removeQueuedPrompt,
     insertQueuedPrompt,
     sendQueuedPromptNow,
+    reorderQueuedPrompts,
     editQueuedPrompt,
     editLastQueuedPrompt,
     clearQueuedPrompts,
@@ -15661,6 +15680,9 @@ export function App({
     workspaceCwd: connection.workspaceCwd,
     clientId: connection.clientId,
     canMutateMidTurn,
+    canReorderMidTurn: connection.capabilities?.features.includes(
+      'session_mid_turn_reorder',
+    ),
     canQueryMidTurn,
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
@@ -23153,6 +23175,7 @@ export function App({
                 .setModel(modelArg)
                 .then(() => {
                   if (!owner.isCurrent()) return;
+                  recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
                   setPendingModel(modelArg);
                 })
                 .catch((error: unknown) => {
@@ -24049,6 +24072,8 @@ export function App({
       reconcileCatalogRename,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
+      modelShortcutsKey,
+      modelRoutes,
       setPendingModel,
       selectWelcomeModel,
       openVoiceModelPicker,
@@ -24370,8 +24395,13 @@ export function App({
     [],
   );
 
+  const recoveryLock = useRef(false);
   const handleRetry = useCallback(() => {
-    if (sessionWriteBlockedRef.current || promptPreparationOwnerRef.current) {
+    if (
+      recoveryLock.current ||
+      sessionWriteBlockedRef.current ||
+      promptPreparationOwnerRef.current
+    ) {
       return;
     }
     if (
@@ -25060,6 +25090,7 @@ export function App({
           ) {
             return false;
           }
+          recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
           setPendingModel(modelId);
           return true;
         })
@@ -25079,6 +25110,8 @@ export function App({
       sessionOwnerGuard,
       setPendingModel,
       selectWelcomeModel,
+      modelShortcutsKey,
+      modelRoutes,
       t,
     ],
   );
@@ -26377,6 +26410,21 @@ export function App({
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
+  const recoveryModels = buildRecoveryModels(
+    !tailDisabled &&
+      !modelActionBusy &&
+      !hasQueuedPrompts &&
+      !sessionHasActivePrompt &&
+      connected &&
+      streamingState === 'idle' &&
+      !connection.runtimeStopped &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+    workspace.client,
+    availableModels,
+    recoveryLock,
+    () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
+  );
   const leadingTail = useStatusTail({
     leading: sessionAgentTail,
     blocked: tailDisabled || !connected || sessionHasActivePrompt,
@@ -26403,7 +26451,12 @@ export function App({
   });
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
-      leadingTail,
+      leadingTail: withModelRetry(
+        leadingTail,
+        showCurrentRetryHint ? transcriptSummary.retryableTurnError : undefined,
+        recoveryModels,
+        handleRetry,
+      ),
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled: tailDisabled,
@@ -27378,6 +27431,14 @@ export function App({
     sessionWorkflowEnabled,
   };
 
+  const composerDisabled =
+    (collaborationAvailable && agentChatEntry.pending) ||
+    composerInputDisabled ||
+    isStartingNewSessionSuggestion ||
+    interactionBlocked ||
+    approvalOverlayActive;
+  const regenerateDisabled = isDisabled || composerDisabled;
+
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
   // same reason WebShellPortalRootContext below carries one.
@@ -27410,6 +27471,7 @@ export function App({
             value={DAEMON_STATUS_CARD_RENDERERS}
           >
           <ArrowKeyHistoryProvider disabledByHost={disableArrowKeyHistory}>
+          <FontScaleProvider>
         <div
           ref={appRootRef}
           className={appClassName}
@@ -30083,6 +30145,9 @@ export function App({
                       : styles.chatSubtree
                   }
                 >
+                  {connection.transcriptTooLarge && (
+                    <TranscriptTooLargeNotice connection={connection} />
+                  )}
                   <WebShellCustomizationProvider value={mainChatCustomization}>
                     <McpAppVisibilityContext.Provider value={chatActive && !showMissingSessionState}>
                       <ChatSurface
@@ -30188,6 +30253,7 @@ export function App({
                                 loadingTranscript={connection.loadingTranscript}
                                 catchingUp={connection.catchingUp}
                                 hasOlderHistory={transcriptHistory.hasMore}
+                                historyBoundary={transcriptHistory.boundary}
                                 loadingOlderHistory={transcriptHistory.loading}
                                 historyCapacityReached={
                                   transcriptHistory.capacityReached
@@ -30458,6 +30524,8 @@ export function App({
                       <AutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
                         onDismiss={dismissAutoRecap}
+                        onRegenerate={runVisibleRecap}
+                        regenerateDisabled={regenerateDisabled}
                       />
                       {effectiveComposerCollapsed && (
                         <CollapsedComposerBar
@@ -30834,6 +30902,7 @@ export function App({
                               canSendMidTurnNow,
                               onInsert: insertQueuedPrompt,
                               onSendNow: sendQueuedPromptNow,
+                              onReorder: reorderQueuedPrompts,
                               onEdit: handleEditQueuedPrompt,
                               onImagePreview: openImagePanel,
                               onAttachmentPreview: openAttachmentPanel,
@@ -30885,6 +30954,8 @@ export function App({
                           />
                         )}
                         <SessionRecoveryBanner
+                          recoveryModels={recoveryModels}
+                          recoveryLock={recoveryLock}
                           blocked={
                             isDisabled ||
                             isStartingNewSessionSuggestion ||
@@ -30944,13 +31015,7 @@ export function App({
                           isPreparing:
                             isPreparingPrompt || isStartingNewSessionSuggestion,
                           cancelArmed,
-                          disabled:
-                            (collaborationAvailable &&
-                              agentChatEntry.pending) ||
-                            composerInputDisabled ||
-                            isStartingNewSessionSuggestion ||
-                            interactionBlocked ||
-                            approvalOverlayActive,
+                          disabled: composerDisabled,
                           skills: composerSkills,
                           onSkillsOpenChange: workspaceContextActive
                             ? setComposerSkillsOpen
@@ -31093,6 +31158,7 @@ export function App({
                               ? () => setShowAuthDialog(true)
                               : undefined,
                           modelPickerScope,
+                          modelShortcutsKey, modelRoutes,
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,
@@ -31547,6 +31613,8 @@ export function App({
           </div>
           </GeneratedUiRuntimeProvider>
         </div>
+        <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />
+        </FontScaleProvider>
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>

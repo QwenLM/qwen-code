@@ -5,8 +5,8 @@
  */
 
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
-import { loadSettings } from '../../config/settings.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,

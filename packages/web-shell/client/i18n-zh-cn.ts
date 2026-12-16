@@ -30,15 +30,19 @@ import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
+import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH } from './components/managed/local-workspace-managed-import-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
+import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
@@ -214,20 +218,6 @@ export const ZH: Messages = {
   'remoteAccess.apply': '应用来源',
   'remoteAccess.copied': '已复制。',
   'remoteAccess.copyFailed': '复制失败，请显示并选中内容后手动复制。',
-
-  'oauthSession.title': 'OAuth 登录会话',
-  'oauthSession.description': '通过第三方 OAuth 签发的浏览器登录会话。',
-  'oauthSession.signedInAs': '当前登录身份',
-  'oauthSession.viaBearer':
-    '当前标签页通过 Bearer Token 认证，下方列出活跃的 OAuth 浏览器会话。',
-  'oauthSession.currentDevice': '当前会话',
-  'oauthSession.signOut': '退出登录',
-  'oauthSession.signOutOthers': '退出其他会话',
-  'oauthSession.revoke': '撤销',
-  'oauthSession.noSessions': '当前没有活跃的 OAuth 浏览器会话。',
-  'oauthSession.actionFailed': '无法更新 OAuth 会话。',
-  'oauthSession.provider': '身份提供商',
-  'oauthSession.expiresAt': '过期时间',
 
   'capacityChoice.persistenceUnconfirmed':
     '无法确认最后一轮被中断内容是否已保存。',
@@ -1483,6 +1473,10 @@ export const ZH: Messages = {
   'session.recovery.interrupted_turn': '上次任务已中断，部分工具结果未保存。',
   'session.recovery.degraded_history': '会话历史不完整，无法继续中断的任务。',
   'session.recovery.continue': '继续执行',
+  'session.recovery.switchRetry': '换模型重试',
+  'session.recovery.switchContinue': '换模型继续',
+  'session.recovery.switchConfirm': (v) =>
+    `仅本会话切换到 ${v?.model}？操作可能重复。`,
   'session.recovery.confirmContinue': '确认并继续',
   'session.recovery.continuing': '正在继续…',
   'session.recovery.failed': '无法继续此会话。',
@@ -3133,6 +3127,8 @@ export const ZH: Messages = {
   'queue.sendNowTip':
     '立即发送排队的消息。可能打断当前回复或工具调用。可转后台的 shell 命令会继续运行。',
   'queue.sendNowFailed': '立即发送排队消息失败',
+  'queue.dragToReorder': '拖拽调整顺序',
+  'queue.reorderFailed': '调整排队消息顺序失败',
   'queue.footer': '按 ↑ 编辑最后一条排队消息 · Esc 清空队列',
   'queue.imageCount': (v) => `（+${v?.count ?? 0} 张图片）`,
   'queue.fileCount': (v) => `（+${v?.count ?? 0} 个文件）`,
@@ -3493,6 +3489,7 @@ export const ZH: Messages = {
   'recap.title': '上轮回顾',
   'recap.lastTurn': '最近一轮开始时间',
   'recap.dismiss': '关闭回顾',
+  'recap.regenerate': '重新生成回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',
@@ -4013,6 +4010,11 @@ export const ZH: Messages = {
   'model.unavailable': '模型列表暂不可用，将使用守护进程默认模型。',
   'model.none': '没有可用模型',
   'model.select': '选择模型',
+  'model.favorites': '收藏',
+  'model.recent': '最近使用',
+  'model.pin': '收藏模型',
+  'model.unpin': '取消收藏',
+  'model.shortcuts': '快捷切换模型',
   'model.section': '模型',
   'model.search': '搜索模型',
   'reasoning.options': '选项',
@@ -4632,8 +4634,16 @@ export const ZH: Messages = {
   'turn.executionSteps': (v) => `${v?.count ?? 0} 步`,
   'turn.toolCalls': (v) => `工具 ${v?.count ?? 0} 次`,
   'turn.thinkingCount': (v) => `思考 ${v?.count ?? 0} 次`,
-  'turn.stopped': '你已取消请求',
+  'turn.stopped': '你取消了请求',
   'turn.stoppedAfter': (v) => `你在 ${v?.duration ?? '0s'} 后取消了请求`,
+  'turn.stoppedNeutral': '请求已停止',
+  'turn.stoppedNeutralAfter': (v) => `请求在 ${v?.duration ?? '0s'} 后已停止`,
+  'turn.stoppedPermissionTimeout': '等待审批超时，请求已停止',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `等待审批超时，请求在 ${v?.duration ?? '0s'} 后已停止`,
+  'turn.stoppedQuestionTimeout': '等待回答超时，请求已停止',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `等待回答超时，请求在 ${v?.duration ?? '0s'} 后已停止`,
   'message.renderError': '此消息无法显示。',
   'tasks.title': '后台任务',
   'tasks.empty': '当前没有运行中的任务',
@@ -5609,15 +5619,19 @@ export const ZH: Messages = {
   ...SESSION_STACK_MESSAGES_ZH,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
+  ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...FONT_SCALE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
   ...SPREADSHEET_MESSAGES_ZH,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
   ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S3_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,

@@ -18,7 +18,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,

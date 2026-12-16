@@ -23,7 +23,7 @@ import {
   type HookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
-import { getHomeEnvFallbackVars } from '../config/environment.js';
+import { getHomeEnvFallbackVars } from '@qwen-code/settings/config/environment.js';
 import type {
   ManagedHookDefinition,
   ManagedHookManifest,

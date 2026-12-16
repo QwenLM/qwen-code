@@ -10,7 +10,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   MANAGED_LOCAL_MODEL_ROUTE_PREFIX,
   encodeManagedLocalModelId,
@@ -19,7 +19,9 @@ import {
   matchesHostedConfiguredModel,
 } from './managed-local-models.js';
 
-vi.mock('../config/settings.js', () => ({ loadSettings: vi.fn() }));
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
+  loadSettings: vi.fn(),
+}));
 
 let isolatedQwenHome: string;
 
