@@ -25,11 +25,9 @@
         "chiga0",
         "qqqys",
         "ytahdn",
-        "BenGuanRan",
         "DragonnZhang",
         "callmeYe",
-        "zjunothing",
-        "ZijianZhang989"
+        "zjunothing"
       ]
     },
     {
@@ -89,8 +87,14 @@
     {
       "name": "cli-ui",
       "paths": ["packages/cli/src/ui/"],
-      "owners": ["chiga0"],
-      "backups": ["qqqys", "yiliang114"]
+      "owners": ["qqqys"],
+      "backups": ["yiliang114", "chiga0"]
+    },
+    {
+      "name": "cli-opentui",
+      "paths": ["packages/cli/src/ui/opentui/"],
+      "owners": ["qqqys"],
+      "backups": ["chiga0", "yiliang114"]
     },
     {
       "name": "core-auth",

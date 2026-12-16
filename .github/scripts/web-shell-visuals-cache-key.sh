@@ -22,6 +22,7 @@ if [ "${WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST:-0}" = '1' ]; then
   before_specs="${before_specs} mobile-session-list.spec.ts"
 fi
 before_specs="${before_specs} exec-tool-code-view.spec.ts"
+before_specs="${before_specs} transcript-too-large.spec.ts"
 
 key_hash="$({
   printf 'v1|%s|%s|%s|%s|%s|%s|%s\n' \

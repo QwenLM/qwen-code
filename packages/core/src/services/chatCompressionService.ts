@@ -32,6 +32,7 @@ import {
 } from '../telemetry/gen-ai-usage.js';
 import { logChatCompression } from '../telemetry/loggers.js';
 import { withModelObservationSource } from '../telemetry/model-observation.js';
+import { withAuxiliaryRequestTiming } from '../utils/auxiliary-request-context.js';
 import { makeChatCompressionEvent } from '../telemetry/types.js';
 import { PreCompactTrigger, PostCompactTrigger } from '../hooks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -642,8 +643,10 @@ export class ChatCompressionService {
     chat: LlmChat,
     opts: CompressOptions,
   ): Promise<{ newHistory: Content[] | null; info: ChatCompressionInfo }> {
-    return withModelObservationSource('compression', () =>
-      this.compressOwned(chat, opts),
+    return withAuxiliaryRequestTiming(() =>
+      withModelObservationSource('compression', () =>
+        this.compressOwned(chat, opts),
+      ),
     );
   }
 

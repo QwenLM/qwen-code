@@ -12,7 +12,7 @@ import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-pr
 import {
   loadSettings,
   resetHomeEnvBootstrapForTesting,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   createWorkspaceProvidersStatusProvider,
   listWorkspacePreferenceModels,
