@@ -474,7 +474,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Node 22.23.4 x64 (component CSS 1,995,829, separate; transcript lib rebuilt
 // on this merged tree): +0 JS. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_699;
+// Merging main 19c3827bdf12 (#20930 ACP plan exit approval recheck, #20928
+// prefers-reduced-motion and /bug desktop opener, #20924 OpenTUI
+// submitted_prompt omission, #20911 light-mode expanded tool cards) on top of
+// the 5352cf29c1a9 row measures 2,159,827 injected JS bytes on Node 22.23.4
+// x64 (component CSS 1,996,005, separate; transcript lib rebuilt on this
+// merged tree): +128 JS over the 2,159,699 row above. Both sides' ledger rows
+// are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_827;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
