@@ -135,8 +135,13 @@ it('caps the command prefix scan at 256 characters', () => {
 
 it.each([
   ['git status --short', 'git status'],
+  ['git diff --private', 'git diff'],
   ['git; diff private', 'git'],
   ['npm run | build', 'npm'],
+  ['npm run lint --private', 'npm run lint'],
+  ['npm test --private', 'npm test'],
+  ['pnpm test --private', 'pnpm test'],
+  ['yarn install --private', 'yarn install'],
   ['curl https://private:token@example.invalid', 'curl'],
   ['node -e "private"', 'node'],
   ['TOKEN="private text" yarn build', 'Shell'],
@@ -144,6 +149,18 @@ it.each([
   const button = render({ ...shell, args: { command } });
   expect(button.querySelector('code')?.textContent).toBe(core);
   expect(button.outerHTML).not.toContain('private');
+});
+
+it('keeps the literal sleep unit suffix in the command label', () => {
+  for (const [command, label] of [
+    ['sleep 6', 'sleep 6'],
+    ['sleep 2m', 'sleep 2m'],
+    ['sleep 2h', 'sleep 2h'],
+  ] as const) {
+    expect(
+      render({ ...wait, args: { command } }).querySelector('code')?.textContent,
+    ).toBe(label);
+  }
 });
 
 it('rounds remaining fractions up, but does not invent a start time', () => {
