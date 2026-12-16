@@ -209,6 +209,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // Waiting callers poll this; a single read needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Outcome find(String tenant, String requestId) {
         var rows = jdbc.query("SELECT state, delivered_at, reply_status, reply_headers_json, reply_body,"
                 + " gmt_create, gmt_modified"
@@ -237,6 +239,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public long remainingMillis(String tenant, String requestId) {
         var rows = jdbc.query("SELECT deadline, " + NOW + " FROM ma_harness_request WHERE tenant_id = ? AND request_id = ?",
                 (row, index) -> row.getLong(1) - row.getLong(2), tenant, requestId);
@@ -244,6 +247,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // The holder-wait tick runs every 50 ms; its reads need no transaction around them.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<Key> findOpen(Collection<Key> keys) {
         List<Key> all = List.copyOf(keys);
         Set<Key> open = new HashSet<>();

@@ -63,7 +63,7 @@ import {
   loadSettings,
   readSettingsSnapshot,
   type LoadedSettings,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   getProjectHooksApprovalState,
   getProjectHooksForApprovalFromRawWorkspace,
@@ -79,7 +79,7 @@ import {
   getWorkspaceTrustStatus,
   loadTrustedFolders,
   TrustLevel,
-} from '../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import { buildPermissionSettings } from '../../config/permission-settings.js';
 import {
   buildWorkspaceVoiceSettingsWrites,

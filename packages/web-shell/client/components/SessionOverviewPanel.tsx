@@ -94,6 +94,7 @@ import {
   type BindSessionPrPayload,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import { resolveParentNavigationWorkspaceFacts } from './sidebar/SessionTreeControls';
 import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
 import { isAbsolutePath } from './sidebar/WorkspaceSection';
 import { Button } from './ui/button';
@@ -316,16 +317,16 @@ function SessionOverviewPanelInner({
     ) ?? false;
   const registeredWorkspaces =
     connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces;
-  const workspaceCatalogAdvertised =
-    connection.capabilities?.workspaces !== undefined ||
-    workspace.capabilities?.workspaces !== undefined;
   // Prefer the explicitly registered primary. `workspaceCwd` is the legacy
   // single-workspace fallback when the daemon does not advertise a catalog.
-  const primaryCwd =
-    registeredWorkspaces?.find((entry) => entry.primary)?.cwd ??
-    workspace.capabilities?.workspaceCwd ??
-    connection.capabilities?.workspaceCwd ??
-    connection.workspaceCwd;
+  const { workspaceCatalogAdvertised, primaryWorkspaceCwd: primaryCwd } =
+    resolveParentNavigationWorkspaceFacts({
+      workspaces: registeredWorkspaces,
+      workspaceCapabilities: workspace.capabilities,
+      connectionCapabilities: connection.capabilities,
+      connectionWorkspaceCwd:
+        connection.capabilities?.workspaceCwd ?? connection.workspaceCwd,
+    });
   const currentWorkspaceCwd =
     connection.workspaceCwd || workspaceCwd || primaryCwd;
 
@@ -1794,7 +1795,9 @@ function SessionOverviewPanelInner({
             cancelSession:
               typeof workspace.client?.cancel === 'function'
                 ? (sessionId, clientId) =>
-                    workspace.client.cancel(sessionId, clientId)
+                    workspace.client.cancel(sessionId, clientId, {
+                      cancelReason: 'user',
+                    })
                 : undefined,
             releaseSession:
               typeof actions.releaseSession === 'function'

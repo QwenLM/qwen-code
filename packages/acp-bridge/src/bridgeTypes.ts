@@ -1386,6 +1386,8 @@ export interface BridgeSessionSummary {
    */
   pendingInteractions?: BridgePendingInteraction[];
   isArchived?: boolean;
+  /** ISO 8601 timestamp when the session was archived; absent for active or pre-upgrade legacy archives. */
+  archivedAt?: string;
   isPinned?: boolean;
   pinnedAt?: string;
   groupId?: string | null;
@@ -3568,6 +3570,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     context?: BridgeClientRequestContext,
   ): { requested: boolean };
+
+  /** Move a visible message across a target only in the requested direction. */
+  reorderMidTurnMessages(
+    sessionId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    context?: BridgeClientRequestContext,
+  ): { reordered: boolean };
 
   /** Remove a queued or promoted mid-turn message. */
   removeMidTurnMessage(
