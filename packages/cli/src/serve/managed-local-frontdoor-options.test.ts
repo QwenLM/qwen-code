@@ -42,6 +42,7 @@ function baseArgv(
     'experimental-managed-agents': false,
     'experimental-managed-runtime-worker': false,
     'experimental-managed-runtime-auto-local': false,
+    'managed-runtime-broker-require-tls': 'true',
     'external-tool-guard-mode': 'off',
     ...overrides,
   };
