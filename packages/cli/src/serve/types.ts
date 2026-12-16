@@ -579,6 +579,7 @@ export interface CapabilitiesEnvelope {
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;
     removable?: boolean;
+    startup?: boolean;
     kind?: 'live';
   }>;
   /**

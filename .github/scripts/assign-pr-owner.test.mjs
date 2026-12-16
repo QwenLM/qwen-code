@@ -87,6 +87,7 @@ describe('assign-pr-owner: pure routing', () => {
       'cli-acp-integration': ['packages/cli/src/acp-integration/'],
       'cli-serve': ['packages/cli/src/serve/'],
       'cli-ui': ['packages/cli/src/ui/'],
+      'cli-opentui': ['packages/cli/src/ui/opentui/'],
       'core-auth': ['packages/core/src/auth/', 'packages/cli/src/auth/'],
       'core-config': ['packages/core/src/config/', 'packages/cli/src/config/'],
       'core-core': ['packages/core/src/core/'],
@@ -457,7 +458,7 @@ describe('assign-pr-owner: apply boundary', () => {
     assert.match(stdout, /assigned @DennisYu07/);
     assert.match(stdout, /Selection: draw 0\.5; loads /);
     assert.match(stdout, /DennisYu07:0/);
-    assert.match(stdout, /ZijianZhang989:5/);
+    assert.match(stdout, /zjunothing:5/);
     assert.match(stdout, /; unavailable: none/);
     // `gh pr edit` requests repository.pullRequest.projectCards, which
     // GitHub rejects on the gh builds the ECS runners carry.
@@ -468,8 +469,8 @@ describe('assign-pr-owner: apply boundary', () => {
     const { log, stdout } = runAssign(false, {
       randomValue: 0.9900000000000001,
     });
-    assert.match(log, assignCall('ZijianZhang989'));
-    assert.match(stdout, /assigned @ZijianZhang989 \(5 open\)/);
+    assert.match(log, assignCall('zjunothing'));
+    assert.match(stdout, /assigned @zjunothing \(5 open\)/);
     assert.match(stdout, /Selection: draw 0\.9900000000000001; loads /);
   });
 
@@ -492,7 +493,7 @@ describe('assign-pr-owner: apply boundary', () => {
     );
     assert.match(stdout, /Selection: draw 0\.5; loads /);
     assert.match(stdout, /DennisYu07:0/);
-    assert.match(stdout, /ZijianZhang989:5/);
+    assert.match(stdout, /zjunothing:5/);
     assert.match(stdout, /; unavailable: none/);
     assert.match(stderr, /::warning::GitHub did not add @DennisYu07/);
   });
@@ -589,6 +590,21 @@ describe('assign-pr-owner: apply boundary', () => {
     assert.match(log, assignCall('doudouOUC'));
     assert.doesNotMatch(log, /issue list/);
     assert.match(stdout, /Area: core-managed-runtime/);
+  });
+
+  it('uses different backup orders for CLI UI and OpenTUI', () => {
+    for (const [files, first, second] of [
+      ['packages/cli/src/ui/App.tsx', 'yiliang114', 'chiga0'],
+      ['packages/cli/src/ui/opentui/App.tsx', 'chiga0', 'yiliang114'],
+    ]) {
+      assert.match(runAssign(false, { files }).log, assignCall('qqqys'));
+      const prJson = JSON.stringify({ ...corePr, author: { login: 'qqqys' } });
+      assert.match(runAssign(false, { files, prJson }).log, assignCall(first));
+      assert.match(
+        runAssign(false, { files, prJson, denyLogin: first }).log,
+        assignCall(second),
+      );
+    }
   });
 
   it('tries backups in order when the primary authored the PR', () => {
@@ -700,8 +716,8 @@ describe('assign-pr-owner: apply boundary', () => {
     // the equal-weight draw must still land an owner.
     const { log, stdout, stderr } = runAssign(false, { loadFail: 'always' });
     assert.match(stderr, /Cannot read open-issue load/);
-    assert.match(log, assignCall('chiga0'));
-    assert.match(stdout, /assigned @chiga0/);
+    assert.match(log, assignCall('jifeng'));
+    assert.match(stdout, /assigned @jifeng/);
     const owners = policy.areas.find((area) => area.name === 'core').owners;
     assert.ok(stdout.includes(`; unavailable: ${owners.join(', ')}`));
     for (const owner of owners) assert.ok(stdout.includes(`${owner}:0`));
