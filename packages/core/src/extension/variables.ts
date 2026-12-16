@@ -14,6 +14,7 @@ import type { HookEventName } from '../hooks/types.js';
 import * as fs from 'node:fs';
 import { glob } from 'glob';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { HOOK_ORIGINAL_VALUES } from '../utils/envVarResolver.js';
 
 const debugLogger = createDebugLogger('Extension:variables');
 
@@ -90,7 +91,10 @@ export function recursivelyHydrateStrings(
 export function substituteHookVariables(
   hooks: { [K in HookEventName]?: HookDefinition[] } | undefined,
   basePath: string,
-  origin?: ExtensionOriginSource,
+  options?: {
+    preserveDisplayFields?: boolean;
+    origin?: ExtensionOriginSource;
+  },
 ): { [K in HookEventName]?: HookDefinition[] } | undefined {
   if (!hooks) return hooks;
 
@@ -102,14 +106,32 @@ export function substituteHookVariables(
   for (const eventHooks of Object.values(clonedHooks)) {
     if (!Array.isArray(eventHooks)) continue;
     for (const hookDef of eventHooks) {
+      if (
+        hookDef &&
+        typeof hookDef === 'object' &&
+        !options?.preserveDisplayFields
+      ) {
+        delete (hookDef as unknown as Record<string, unknown>)[
+          HOOK_ORIGINAL_VALUES
+        ];
+      }
       if (!Array.isArray(hookDef.hooks)) continue;
       for (const hook of hookDef.hooks) {
+        if (!hook || typeof hook !== 'object') continue;
+        if (!options?.preserveDisplayFields) {
+          const record = hook as unknown as Record<string, unknown>;
+          delete record['commandForDisplay'];
+          delete record['argsForDisplay'];
+          delete record['urlForDisplay'];
+          delete record['promptForDisplay'];
+          delete record[HOOK_ORIGINAL_VALUES];
+        }
         if (hook.type !== 'command' || !hook.command) continue;
         hook.command = hook.command.replace(
           /\$\{CLAUDE_PLUGIN_ROOT\}/g,
           basePath,
         );
-        if (origin !== 'Qoder') continue;
+        if (options?.origin !== 'Qoder') continue;
 
         // Bash expands the variable without parsing the path as shell code.
         hook.env = { ...hook.env, QODER_PLUGIN_ROOT: basePath };

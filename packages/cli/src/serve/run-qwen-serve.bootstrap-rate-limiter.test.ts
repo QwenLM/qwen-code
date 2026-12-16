@@ -45,7 +45,7 @@ import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import { getRateLimiter } from './rate-limit.js';
 import './core-runtime.js';
 import './remote-oauth/bootstrap.js';
-import '../config/settings.js';
+import '@qwen-code/settings/config/settings.js';
 
 function writeOAuthConfig(dir: string): string {
   const oauthConfigPath = path.join(dir, 'oauth.json');

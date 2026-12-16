@@ -591,13 +591,15 @@ export interface DaemonUiPromptCancelledEvent extends DaemonUiEventBase {
   /** Execution time before explicit cancellation, excluding cleanup. */
   elapsedMs?: number;
   /**
-   * Why the turn was cancelled. Absent for a user-initiated cancel;
+   * Why the turn was cancelled. `'user'` for an explicit user stop;
    * `'forward_failed'` when the daemon synthesized the cancel because the
    * prompt forward rejected after the user echo was already published (the
-   * bridge's C3 compensating broadcast). Lets the UI distinguish "peer
-   * cancelled" from "the request failed to reach the agent".
+   * bridge's C3 compensating broadcast). Absent means the origin was never
+   * stated, which renderers must show as a neutral stop rather than read as a
+   * user cancel. Lets the UI distinguish "peer cancelled" from "the request
+   * failed to reach the agent".
    */
-  reason?: 'forward_failed' | (string & {});
+  reason?: 'user' | 'forward_failed' | (string & {});
 }
 
 /**
