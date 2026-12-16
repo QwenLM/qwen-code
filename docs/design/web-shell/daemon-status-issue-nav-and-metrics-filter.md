@@ -49,7 +49,7 @@ To avoid overlapping concurrent Daemon Status work:
   - Unknown codes render no action, keeping forward compatibility with newer daemons.
 - Extend the shared card primitive with an optional section anchor attribute and place anchors on the Runtime, Memory, Logs & startup, Sessions, Workspace diagnostics, and Metrics surfaces.
 - Add the `pending_permissions` diagnostics session filter (`pendingPermissionCount > 0`) with counts and a localized chip label. `DiagnosticsSessionControls` accepts a keyed external filter request prop so an issue jump can preselect a filter without breaking manual chip clicks.
-- When an issue action is clicked, switch tabs, queue any filter/group request, then after the target tab commits locate the anchor and call `scrollIntoView` smoothly. If the anchor is absent the pending scroll is dropped silently.
+- When an issue action is clicked, switch tabs, queue any filter/group request, then after the target tab commits locate the anchor and call `scrollIntoView` smoothly. If a diagnostics card is still waiting on the full report, the pending scroll waits for that load to settle before locating the anchor; a confirmed missing anchor drops the pending scroll silently.
 
 ### 2. Overview Update Status Row
 

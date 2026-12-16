@@ -479,6 +479,34 @@ describe('DaemonStatusDialog issue navigation and metrics grouping', () => {
     expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(0);
   });
 
+  it('waits for the full diagnostics report before scrolling to a pending issue target', () => {
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    click(
+      container!.querySelector('[data-daemon-issue-nav="pending_permissions"]'),
+    );
+    expect(selectedTab()).toBe('daemon-tab-diagnostics');
+    expect(
+      container!.querySelector('[data-daemon-section="sessions"]'),
+    ).toBeNull();
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    fullState = { report: fullReport, loading: false, error: undefined };
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <DaemonStatusDialog />
+        </I18nProvider>,
+      );
+    });
+    const sessionsCard = container!.querySelector(
+      '[data-daemon-section="sessions"]',
+    );
+    expect(sessionsCard).not.toBeNull();
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(scrollSpy.mock.instances[0]).toBe(sessionsCard);
+  });
+
   it('shows the daemon update status in the overview daemon card without polling', async () => {
     const daemonUpdateStatus = vi.fn(async () => ({
       state: 'up-to-date' as const,

@@ -1096,28 +1096,7 @@ function DaemonStatusDialogInner({
   const [pendingSectionScroll, setPendingSectionScroll] = useState<{
     tab: DaemonTab;
     section: string;
-    key: number;
   } | null>(null);
-  useEffect(() => {
-    if (!pendingSectionScroll) return;
-    if (pendingSectionScroll.tab !== activeTab) return;
-    const root = dialogRef.current;
-    if (!root) {
-      setPendingSectionScroll(null);
-      return;
-    }
-    const target = root.querySelector<HTMLElement>(
-      `[data-daemon-section="${pendingSectionScroll.section}"]`,
-    );
-    if (!target) {
-      setPendingSectionScroll(null);
-      return;
-    }
-    if (typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-    setPendingSectionScroll(null);
-  }, [activeTab, pendingSectionScroll]);
   const overloadCopy = getDaemonOverloadCopy(language);
   // WAI-ARIA tabs keyboard support: roving tabindex (only the active tab is in
   // the tab order) + Arrow/Home/End moving focus and selection across the
@@ -1384,6 +1363,43 @@ function DaemonStatusDialogInner({
   // the full report so the dashboard still renders if only that has landed.
   const report = summary.report ?? full.report;
   const fullReport = full.report;
+  const fullDiagnosticsReady = Boolean(fullReport?.full);
+  const fullDiagnosticsLoading = full.loading;
+  useEffect(() => {
+    if (!pendingSectionScroll) return;
+    if (pendingSectionScroll.tab !== activeTab) {
+      setPendingSectionScroll(null);
+      return;
+    }
+    const root = dialogRef.current;
+    if (!root) {
+      setPendingSectionScroll(null);
+      return;
+    }
+    const target = root.querySelector<HTMLElement>(
+      `[data-daemon-section="${pendingSectionScroll.section}"]`,
+    );
+    if (!target) {
+      if (
+        pendingSectionScroll.tab === 'diagnostics' &&
+        !fullDiagnosticsReady &&
+        fullDiagnosticsLoading
+      ) {
+        return;
+      }
+      setPendingSectionScroll(null);
+      return;
+    }
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    setPendingSectionScroll(null);
+  }, [
+    activeTab,
+    fullDiagnosticsLoading,
+    fullDiagnosticsReady,
+    pendingSectionScroll,
+  ]);
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
@@ -1840,7 +1856,6 @@ function DaemonStatusDialogInner({
     setPendingSectionScroll({
       tab: target.tab,
       section: target.section,
-      key,
     });
   };
 
