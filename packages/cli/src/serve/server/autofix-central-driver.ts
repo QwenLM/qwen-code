@@ -159,6 +159,7 @@ export interface AutofixPrWatchStateRecipient {
 }
 
 export interface AutofixPrWatchStateObservation {
+  strict?: boolean;
   state: PrWatchState;
   recipient: AutofixPrWatchStateRecipient;
   pending: readonly PrWatchPendingEntry[];
@@ -1207,6 +1208,7 @@ export class AutofixCentralDriver {
       state.checks === 'failing' ||
       state.mergeable === 'conflicting';
     this.auditPipeline.observePrState({
+      ...(observation.strict ? { strict: true } : {}),
       prKey,
       state,
       recipient,

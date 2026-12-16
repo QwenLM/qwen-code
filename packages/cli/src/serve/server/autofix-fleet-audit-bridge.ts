@@ -264,10 +264,15 @@ export function buildFleetAuditSnapshotFromDriver(
       ...(state.targetHeadSha ? { targetHeadSha: state.targetHeadSha } : {}),
       ...(state.auditedHeadSha ? { auditedHeadSha: state.auditedHeadSha } : {}),
       openEndedCleanRounds: state.openEndedCleanRounds,
-      requiredCleanRounds: snap.requiredCleanRounds,
+      ...(state.strict ? { strict: true } : {}),
+      ...(state.realEnv ? { realEnv: { ...state.realEnv } } : {}),
+      requiredCleanRounds: state.strict
+        ? Math.max(2, snap.requiredCleanRounds)
+        : snap.requiredCleanRounds,
       totalRounds: state.totalRounds,
       maxAuditRounds: snap.maxAuditRounds,
-      adversarialPassed: state.phase === 'clean',
+      adversarialPassed:
+        state.phase === 'clean' || state.phase === 'real_verification',
       ...(meta?.auditSessionId ? { auditSessionId: meta.auditSessionId } : {}),
       ...(state.lastModelServiceId
         ? { modelServiceId: state.lastModelServiceId }
@@ -284,13 +289,18 @@ export function buildFleetAuditSnapshotFromDriver(
     }
   }
 
-  return { auditing, auditStates };
+  return {
+    auditing,
+    auditStates,
+    ...(driver.isEnabled() ? { strictSupported: true } : {}),
+  };
 }
 
 async function loadWatchStateForManualAudit(
   driver: AutofixCentralDriver,
   prKey: string,
   identity: PrWatchIdentity,
+  owner: AutofixPrFleetAuditTriggerInput,
   watchDir: string | undefined,
   locks: PathMutexRegistry | undefined,
 ): Promise<{
@@ -300,6 +310,11 @@ async function loadWatchStateForManualAudit(
 } | null> {
   const cached = driver.getObservedPrWatch(prKey);
   if (cached) {
+    if (
+      cached.recipient.workspaceCwd !== owner.workspaceCwd ||
+      cached.recipient.sessionId !== owner.sessionId
+    )
+      return null;
     return {
       state: cached.state,
       workspaceCwd: cached.recipient.workspaceCwd,
@@ -357,6 +372,7 @@ export function createAutofixFleetAuditRouteDeps(
         driver,
         parsed.prKey,
         parsed.identity,
+        input,
         deps.getWatchDir?.(),
         deps.getLocks?.(),
       );

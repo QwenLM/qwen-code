@@ -8965,6 +8965,8 @@ async function runQwenServeImpl(
                 depsMod.resolveGithubChannelWatchHost;
               prWatchSources = {
                 workspaceRegistry,
+                strictVerifier: opts.strictVerifier,
+                strictVerifierEnv: daemonRuntimeBaseEnv,
                 wakeDormant: sessionPrWatchConfig.wakeDormant,
                 language: sessionPrWatchLanguage,
                 archiveCoordinator: () =>

@@ -54,6 +54,114 @@ function makeWatchEntry(
   return [...indexed.values()][0]!;
 }
 
+describe('Strict watch readiness', () => {
+  const watchEntry = makeWatchEntry({ strict: true });
+  const activity = {
+    reviewDecision: 'approved',
+    checks: 'passing',
+    mergeable: 'mergeable',
+    unresolvedReviewThreads: 0,
+  };
+  const clean = {
+    phase: 'clean',
+    sessionId: 'sess-1',
+    strict: true,
+    auditedHeadSha: watchEntry.watch.headSha,
+    realEnv: { status: 'passed', evidence: 'Chromium 12/12' },
+  };
+  function classify(entry: unknown, changes = {}) {
+    const snapshot = parseAutofixPrFleetSnapshot({
+      v: 1,
+      items: [],
+      auditStates: { 'github.com/acme/widgets#42': entry },
+    });
+    return classifyPrDecisionBucket({
+      watchEntry,
+      activity: { ...activity, ...changes },
+      auditEntry: snapshot?.auditStates?.['github.com/acme/widgets#42'],
+    });
+  }
+  it('retains a conflicting Strict HEAD when an ordinary clone wins', () => {
+    const lists = new Map([
+      ['a', { available: true, watches: [makeWatchEntry().watch] }],
+      [
+        'b',
+        {
+          available: true,
+          watches: [
+            makeWatchEntry({ strict: true, headSha: 'b'.repeat(40) }).watch,
+          ],
+        },
+      ],
+    ]);
+    const [entry] = indexAutofixPrWatches(
+      lists,
+      new Map([
+        ['a', '/a'],
+        ['b', '/b'],
+      ]),
+    ).values();
+    expect(entry).toMatchObject({
+      strictInOtherClone: true,
+      cloneHeadMismatch: true,
+    });
+    expect(
+      classifyPrDecisionBucket({
+        watchEntry: entry,
+        activity,
+        auditEntry: parseAutofixPrFleetSnapshot({
+          v: 1,
+          items: [],
+          auditStates: { 'github.com/acme/widgets#42': clean },
+        })?.auditStates?.['github.com/acme/widgets#42'],
+      }),
+    ).not.toBe('ready_to_merge');
+  });
+  it('requires strict proof for this HEAD, not a target or ordinary clean', () => {
+    expect(
+      classify({
+        ...clean,
+        realEnv: { status: 'not_applicable', evidence: 'Documentation only' },
+      }),
+    ).toBe('ready_to_merge');
+    expect(classify(clean)).toBe('ready_to_merge');
+    expect(
+      classify({ ...clean, auditedHeadSha: 'old' }, { headSha: 'old' }),
+    ).not.toBe('ready_to_merge');
+    expect(classify(clean, { headSha: '' })).not.toBe('ready_to_merge');
+    expect(classify({ ...clean, phase: 'real_verification' })).toBe('auditing');
+    for (const entry of [
+      undefined,
+      { ...clean, strict: false },
+      { ...clean, phase: 'error' },
+      {
+        ...clean,
+        auditedHeadSha: undefined,
+        targetHeadSha: watchEntry.watch.headSha,
+      },
+      { ...clean, auditedHeadSha: 'stale' },
+      { ...clean, realEnv: undefined },
+      { ...clean, realEnv: { status: 'passed', evidence: '  ' } },
+      ...['failed', 'blocked', 'inconclusive', 'invalid'].map((status) => ({
+        ...clean,
+        realEnv: { status, evidence: 'note' },
+      })),
+    ])
+      expect(classify(entry)).not.toBe('ready_to_merge');
+    for (const change of [
+      { headSha: 'new' },
+      { checks: undefined },
+      { checks: 'failing' },
+      { checks: 'pending' },
+      { unresolvedReviewThreads: 1 },
+      { unresolvedReviewThreadsTruncated: true },
+      { mergeable: 'conflicting' },
+      { isDraft: true },
+    ])
+      expect(classify(clean, change)).not.toBe('ready_to_merge');
+  });
+});
+
 describe('watch-fleet-model preferences persistence', () => {
   it('defaults to auto mode without auditOnStart and round-trips through storage', () => {
     const store = new Map<string, string>();

@@ -272,6 +272,17 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       })
       .expect(409);
 
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .set(headers)
+      .send({
+        sessionId: 'other-session',
+        prKey: 'github.com/acme/widgets#42',
+        workspaceId: 'ws-trusted',
+        force: true,
+      })
+      .expect(404);
+
     // Trigger manual audit on trusted workspace -> 202 started.
     const startRes = await request(app)
       .post('/autofix-pr/fleet/audit')
@@ -311,6 +322,7 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       .get('/autofix-pr/fleet')
       .set(headers)
       .expect(200);
+    expect(inFlightRes.body.strictSupported).toBe(true);
     expect(inFlightRes.body.auditing).toHaveLength(1);
     expect(inFlightRes.body.auditing[0]).toMatchObject({
       prKey: 'github.com/acme/widgets#42',
