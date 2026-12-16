@@ -915,23 +915,16 @@ function resolveMergeBase(checkout, headSha, baseRefName) {
       `refs/heads/${baseRefName}`,
     );
   }
-  candidates.push(
-    'refs/remotes/origin/main',
-    'origin/main',
-    'refs/heads/main',
-    `${headSha}~1`,
-  );
+  candidates.push('refs/remotes/origin/main', 'origin/main', 'refs/heads/main');
 
-  let fallbackSameHead = null;
   for (const ref of candidates) {
     const mb = tryGit(checkout, ['merge-base', ref, headSha]);
     if (!mb || !SHA_RE.test(mb)) continue;
     if (mb.toLowerCase() !== headSha.toLowerCase()) {
       return { baseSha: mb, baseRef: ref };
     }
-    fallbackSameHead ??= { baseSha: mb, baseRef: ref };
   }
-  return fallbackSameHead;
+  return null;
 }
 
 export async function verifyCheckout(input) {
@@ -980,20 +973,27 @@ export async function verifyCheckout(input) {
   }
 
   const unmerged = tryGit(checkout, ['diff', '--name-only', '--diff-filter=U']);
+  if (unmerged === null) {
+    return reply('blocked', {
+      evidence: 'Unable to inspect checkout for unresolved merge conflicts.',
+    });
+  }
   if (unmerged) {
     return reply('blocked', {
       evidence: 'Checkout has unresolved merge conflicts.',
     });
   }
 
-  const dirty = tryGit(checkout, [
-    'status',
-    '--porcelain',
-    '--untracked-files=no',
-  ]);
+  const dirty = tryGit(checkout, ['status', '--porcelain']);
+  if (dirty === null) {
+    return reply('blocked', {
+      evidence: 'Unable to inspect checkout worktree status.',
+    });
+  }
   if (dirty) {
     return reply('blocked', {
-      evidence: 'Checkout has uncommitted tracked changes; cannot attest HEAD.',
+      evidence:
+        'Checkout has uncommitted or untracked changes; cannot attest HEAD.',
     });
   }
 
@@ -1009,7 +1009,12 @@ export async function verifyCheckout(input) {
     '--name-only',
     `${baseInfo.baseSha}..${headSha}`,
   ]);
-  const changedFiles = (diffFilesRaw ?? '')
+  if (diffFilesRaw === null) {
+    return reply('blocked', {
+      evidence: 'Unable to inspect changed files for head.',
+    });
+  }
+  const changedFiles = diffFilesRaw
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
@@ -1296,6 +1301,7 @@ export async function verifyCheckout(input) {
           'show',
           `${baseInfo.baseSha}:${relPath}`,
         ]);
+        if (baseBlob === null) continue;
         substitutions[canon] = baseBlob;
       }
       if (Object.keys(substitutions).length === 0) continue;
@@ -1355,7 +1361,9 @@ export async function verifyCheckout(input) {
           evidence: `A/B did not diverge: targeted tests also passed on base ${baseInfo.baseSha.slice(0, 8)} (${abNonDivergentDesc}).`,
         });
       }
-      abSummary = `Targeted tests did not load changed files via Vite transform (${builtPackages.join(', ') || 'runtime'} probe verified head)`;
+      return reply('inconclusive', {
+        evidence: `Targeted tests did not load any changed production file via Vite transform; refusing to certify ${headSha.slice(0, 10)} as passed.`,
+      });
     }
   } else {
     abSummary = `No Vitest package paired with changed prod files; verified via ${probes.join(', ') || 'build'}`;
@@ -1434,14 +1442,16 @@ export async function verifyCheckout(input) {
   }
 
   // Confirm zero checkout contamination after build/tests/probes/overlays.
-  const dirtyAfter = tryGit(checkout, [
-    'status',
-    '--porcelain',
-    '--untracked-files=no',
-  ]);
+  const dirtyAfter = tryGit(checkout, ['status', '--porcelain']);
+  if (dirtyAfter === null) {
+    return reply('inconclusive', {
+      evidence: 'Unable to re-inspect checkout status after verification.',
+    });
+  }
   if (dirtyAfter) {
     return reply('inconclusive', {
-      evidence: 'Verification modified tracked files in checkout.',
+      evidence:
+        'Verification left uncommitted or untracked files in the checkout.',
     });
   }
 

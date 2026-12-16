@@ -193,25 +193,6 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       [collisionGroup],
     );
 
-    // Seed PR watch state.
-    const watchState: PrWatchState = {
-      pr: { host: 'github.com', repo: 'acme/widgets', number: 42 },
-      state: 'open',
-      title: 'Fix fleet audit wiring',
-      headSha,
-      checks: 'passing',
-      mergeable: 'mergeable',
-    };
-    await driver.handlePrWatchState({
-      state: watchState,
-      recipient: {
-        sessionId: 'sess-42',
-        workspaceCwd: '/repo/trusted',
-        url: 'https://github.com/acme/widgets/pull/42',
-      },
-      pending: [],
-    });
-
     const hooks = createAutofixFleetAuditRouteDeps({
       workspaceRegistry: registry,
       getCentralDriver: () => driver,
@@ -236,6 +217,37 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       Host: '127.0.0.1:4195',
       Authorization: 'Bearer bridge-test-token',
     };
+
+    // Cold-start manual audit before any observation is rejected.
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .set(headers)
+      .send({
+        sessionId: 'sess-42',
+        prKey: 'github.com/acme/widgets#42',
+        workspaceId: 'ws-trusted',
+        force: true,
+      })
+      .expect(404);
+
+    // Seed PR watch state.
+    const watchState: PrWatchState = {
+      pr: { host: 'github.com', repo: 'acme/widgets', number: 42 },
+      state: 'open',
+      title: 'Fix fleet audit wiring',
+      headSha,
+      checks: 'passing',
+      mergeable: 'mergeable',
+    };
+    await driver.handlePrWatchState({
+      state: watchState,
+      recipient: {
+        sessionId: 'sess-42',
+        workspaceCwd: '/repo/trusted',
+        url: 'https://github.com/acme/widgets/pull/42',
+      },
+      pending: [],
+    });
 
     // Fail-closed workspace checks (never falls back to primary).
     await request(app)

@@ -727,7 +727,13 @@ describe('createPrWatchDeps', () => {
       const stale = { ...record, watch: { ...watch, task: '123456abcdef' } };
       await seedState(root, stale);
       expect(await checkout()).toBeUndefined();
-      await seedState(root, { ...record, strict: undefined });
+      const plain = { ...record, strict: undefined };
+      await seedState(root, plain);
+      await Storage.runWithResolvedRuntimeBaseDir(root, () =>
+        writeCronTasks(CWD, [
+          { ...task, ...expectedAutofixTask(plain, watch)!, enabled: true },
+        ]),
+      );
       expect(await checkout()).toBeUndefined();
     });
 

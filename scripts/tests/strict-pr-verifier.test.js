@@ -284,4 +284,173 @@ describe('strict-pr-verifier', () => {
     expect(survived.status).toBe('inconclusive');
     expect(survived.evidence).toContain('mutation survived');
   });
+
+  it('blocks when no base ref is available instead of guessing HEAD~1', async () => {
+    const dir = makeTempRepo({ linkNodeModules: false });
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/demo/src/a.ts': 'export const a = 1;\n',
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'pr']);
+    const head = commitFiles(
+      dir,
+      {
+        'docs/notes.md': '# docs-only tip\n',
+      },
+      'docs tip',
+    );
+    git(dir, ['branch', '-D', 'main']);
+    const res = await verifyCheckout({
+      prKey: 'github.com/o/r#20',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    expect(res.status).toBe('blocked');
+    expect(res.evidence).toContain('Unable to resolve merge-base');
+  });
+
+  it('blocks when a non-ignored untracked file is present', async () => {
+    const dir = makeTempRepo({ linkNodeModules: false });
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'README.md': '# Base\n',
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'pr']);
+    const head = commitFiles(dir, { 'README.md': '# Changed\n' }, 'docs');
+    writeFileSync(join(dir, 'untracked-helper.js'), 'export const x = 1;\n');
+    const res = await verifyCheckout({
+      prKey: 'github.com/o/r#21',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    expect(res.status).toBe('blocked');
+    expect(res.evidence).toContain('untracked');
+  });
+
+  it('fails closed when changed production files are never loaded by tests', async () => {
+    const dir = makeTempRepo({ linkNodeModules: true });
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/demo/package.json': JSON.stringify({
+          name: '@demo/pkg',
+          type: 'module',
+        }),
+        'packages/demo/vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { environment: 'node' } });\n",
+        'packages/demo/src/guard.ts':
+          'export function isAllowed(flag: boolean): boolean {\n  return false;\n}\n',
+        'packages/demo/src/guard.test.ts':
+          "import { expect, it } from 'vitest';\nit('does not load the changed module', () => { expect(1).toBe(1); });\n",
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'pr']);
+    const head = commitFiles(
+      dir,
+      {
+        'packages/demo/src/guard.ts':
+          'export function isAllowed(flag: boolean): boolean {\n  if (flag === true) {\n    return true;\n  }\n  return false;\n}\n',
+      },
+      'change unloaded production file',
+    );
+    const res = await verifyCheckout({
+      prKey: 'github.com/o/r#22',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    expect(res.status).toBe('inconclusive');
+    expect(res.evidence).toContain('did not load any changed production file');
+  });
+
+  it('fails closed when only new production files lack a base blob for A/B', async () => {
+    const dir = makeTempRepo({ linkNodeModules: true });
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/demo/package.json': JSON.stringify({
+          name: '@demo/pkg',
+          type: 'module',
+        }),
+        'packages/demo/vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { environment: 'node' } });\n",
+        'packages/demo/src/seed.ts': 'export const seed = 1;\n',
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'pr']);
+    const head = commitFiles(
+      dir,
+      {
+        'packages/demo/src/fresh.ts': "export const fresh = 'new';\n",
+        'packages/demo/src/fresh.test.ts':
+          "import { expect, it } from 'vitest';\nimport { fresh } from './fresh.js';\nit('imports fresh', () => { expect(fresh).toBe('new'); });\n",
+      },
+      'add new module',
+    );
+    const res = await verifyCheckout({
+      prKey: 'github.com/o/r#23',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    expect(res.status).toBe('inconclusive');
+    expect(res.evidence).toContain('did not load any changed production file');
+  });
+
+  it('blocks when git inspection fails instead of treating the output as clean', async () => {
+    const dir = makeTempRepo({ linkNodeModules: false });
+    commitFiles(dir, { 'README.md': '# Base\n' }, 'base');
+    git(dir, ['checkout', '-b', 'pr']);
+    const head = commitFiles(dir, { 'README.md': '# Docs\n' }, 'docs');
+    const bin = mkdtempSync(join(tmpdir(), 'strict-pr-verifier-bin-'));
+    tempDirs.push(bin);
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    const shim = join(bin, 'git');
+    const writeShim = (pattern) =>
+      writeFileSync(
+        shim,
+        `#!/bin/sh\nfor a in "$@"; do\n  case "$a" in\n    ${pattern}) exit 1;;\n  esac\ndone\nexec ${realGit} "$@"\n`,
+        { mode: 0o755 },
+      );
+    const oldPath = process.env.PATH;
+    try {
+      process.env.PATH = `${bin}:${oldPath}`;
+      writeShim('status');
+      const statusFailed = await verifyCheckout({
+        prKey: 'github.com/o/r#24',
+        headSha: head,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(statusFailed.status).toBe('blocked');
+      expect(statusFailed.evidence).toContain('worktree status');
+      writeShim('*..*');
+      const diffFailed = await verifyCheckout({
+        prKey: 'github.com/o/r#24',
+        headSha: head,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(diffFailed.status).toBe('blocked');
+      expect(diffFailed.evidence).toContain('changed files');
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  });
 });
