@@ -1043,12 +1043,13 @@ export function ToolApproval({
                 <DropdownMenuContent
                   align="end"
                   side="top"
-                  className={styles.approvalMenu}
+                  className={`w-max ${styles.approvalMenu}`}
                   data-approval-shortcuts-ignore
                 >
                   {menuOptions.map((option) => (
                     <DropdownMenuItem
                       key={option.id}
+                      className={`px-2 py-1.5 text-xs font-medium ${styles.approvalMenuItem}`}
                       data-web-shell-permission-option
                       data-option-id={option.id}
                       disabled={actionsDisabled}
