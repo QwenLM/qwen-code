@@ -9,7 +9,7 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-for (const width of [1360, 390]) {
+for (const width of [1360, 390, 1280]) {
   test(`PR suggestions preserve the draft at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
@@ -74,9 +74,34 @@ for (const width of [1360, 390]) {
     await editor.click();
     await page.keyboard.type('unsent draft');
     expect(daemon.promptRequests()).toHaveLength(0);
-    await chips.first().click();
+    if (width === 1280) {
+      await chips.first().focus();
+      await page.keyboard.press('Tab');
+      const edit = page.locator('[data-web-shell-followup-edit]').first();
+      await expect(edit).toBeFocused();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', {
+        name: 'Preview and edit suggestion',
+      });
+      const field = dialog.getByRole('textbox');
+      await expect(field).toHaveValue(/Do not merge the PR or post comments\./);
+      const full = await field.inputValue();
+      expect(full).toContain(url);
+      await field.fill('discard me');
+      await page.keyboard.press('Escape');
+      await expect(edit).toBeFocused();
+      await edit.click();
+      await expect(field).toHaveValue(full);
+      await field.fill(full + '\nInspect tests first.');
+      await expect(editor).toContainText('unsent draft');
+      expect(daemon.promptRequests()).toHaveLength(0);
+      await dialog.getByRole('button', { name: 'Send' }).click();
+    } else {
+      await chips.first().click();
+    }
     await expect.poll(() => daemon.promptRequests().length).toBe(1);
     const body = JSON.stringify(daemon.promptRequests()[0]?.body);
+    expect(body.includes('Inspect tests first.')).toBe(width === 1280);
     expect(body).toContain(url);
     expect(body).toContain('Resolve conflicts & push');
     expect(body).toContain('Do not merge the PR or post comments.');
