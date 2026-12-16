@@ -6,7 +6,23 @@
 
 import type { DaemonStatusResponse } from '../serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
+import { createDaemonCleanupCommand } from './daemon-cleanup.js';
 import { daemonLinkCommand } from './daemon-link.js';
+import { daemonWorkspaceCommand } from './daemon-workspace.js';
+// Identity helpers live in serve/ so daemon-workspace can share them without a
+// command-module import cycle; re-exported here for existing consumers.
+import {
+  listenerIdentityVerified,
+  pidResolvableHere,
+  processStartMatchesRecord,
+  processStartTime,
+} from '../serve/daemon-identity.js';
+export {
+  listenerIdentityVerified,
+  pidResolvableHere,
+  processStartMatchesRecord,
+  processStartTime,
+};
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -16,10 +32,6 @@ import {
   DAEMON_PREFERRED_PORT_ENV,
   currentPidNamespace,
   isProcessAlive,
-  listenerIdentityVerified,
-  pidResolvableHere,
-  processStartMatchesRecord,
-  processStartTime,
   readDaemonDiscoveries,
   readDaemonToken,
   removeDaemonDiscovery,
@@ -30,13 +42,6 @@ import {
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
 } from '../serve/daemon-discovery.js';
-
-export {
-  listenerIdentityVerified,
-  pidResolvableHere,
-  processStartMatchesRecord,
-  processStartTime,
-} from '../serve/daemon-discovery.js';
 import { isFullyQualifiedPath } from '../config/storage-paths-lite.js';
 import { isLoopbackBind } from '../serve/loopback-binds.js';
 import {
@@ -45,6 +50,7 @@ import {
   writeStdoutLine,
 } from '../utils/stdioHelpers.js';
 import { sanitizeTerminalText } from '../ui/utils/textUtils.js';
+import { shellQuotePath } from './review/lib/shell-quote.js';
 
 const HEALTH_TIMEOUT_MS = 1_000;
 const DETAIL_TIMEOUT_MS = 1_500;
@@ -1083,6 +1089,9 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
           ...(argv.detail === true
             ? { detail: details.get(row.entry.record.port) ?? null }
             : {}),
+          ...(row.entry.record.managedLocal
+            ? { managedLocal: row.entry.record.managedLocal }
+            : {}),
           logPath: logPathFor(row.entry.record),
         }),
       );
@@ -1103,11 +1112,14 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
     const workspaces = record.workspaces
       .map((workspace) => sanitize(workspace))
       .join(', ');
+    const managedSuffix = record.managedLocal?.enabled
+      ? '  [managed-local]'
+      : '';
     writeStdoutLine(
       `${row.health.padEnd(12)}${String(record.pid).padEnd(10)}` +
         `${String(record.port).padEnd(7)}` +
         `${formatDaemonAge(age(record.startedAt)).padEnd(6)}` +
-        `${workspaces}  ${sanitize(record.url)}`,
+        `${workspaces}  ${sanitize(record.url)}${managedSuffix}`,
     );
   }
   if (argv.detail === true) {
@@ -1448,6 +1460,17 @@ export function buildDaemonRestartPlan(
   execArgv: readonly string[] = process.execArgv,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): DaemonRestartPlan {
+  if (record.managedLocal?.enabled) {
+    const dataDirArg = record.managedLocal.dataDirectory
+      ? ` --managed-data-dir ${shellQuotePath(record.managedLocal.dataDirectory)}`
+      : '';
+    return {
+      error:
+        `the daemon on port ${record.port} runs in local Managed mode (\`qwen serve --managed\`); ` +
+        `stop it with \`qwen daemon stop --port ${record.port}\` and restart it with ` +
+        `\`qwen serve --managed --port ${record.port}${dataDirArg}\`.`,
+    };
+  }
   let protocol = '';
   try {
     protocol = new URL(record.url).protocol;
@@ -1997,7 +2020,11 @@ export const daemonCommand: CommandModule = {
       .command(stopCommand)
       .command(restartCommand)
       .command(tokenCommand)
+      .command(
+        createDaemonCleanupCommand(listenerIdentityVerified, probeHealth),
+      )
       .command(daemonLinkCommand)
+      .command(daemonWorkspaceCommand)
       .demandCommand(1, 'You need at least one command before continuing.')
       .version(false),
   handler: () => {},

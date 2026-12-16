@@ -508,40 +508,28 @@ it('pins the build-to-shard artifact handoff on both ends', () => {
   const built = new Map(
     (ci.jobs.test_build.steps ?? []).map((step) => [step.name, step]),
   );
-  const shard = new Map(
-    (ci.jobs.test.steps ?? []).map((step) => [step.name, step]),
-  );
-
-  // The shards install with QWEN_SKIP_PREPARE and never build packages/*/dist
-  // themselves, so the archive must define the tree with the same path list
-  // `pack` uses — a local copy that drifts ships a tree nothing tested.
   const archive = built.get('Archive the built tree');
-  expect(archive.env.PACK_OUTCOME).toBe(
-    `\${{ steps.${built.get('Pack the build cache').id}.outcome }}`,
-  );
   expect(archive.run).toContain('node scripts/ci-build-cache.mjs paths');
   expect(archive.run).not.toContain('git ls-files');
-
-  // Four coupled literals tie the producer to the consumers. Renaming any one
-  // fails both shards at unpack after a full build, on the required
-  // check, so the name has to be pinned in one place.
-  const name = built.get('Upload the built tree').with.name;
-  expect(name).toBeTruthy();
-  expect(shard.get('Download the built tree').with.name).toBe(name);
-  expect(shard.get('Retry downloading the built tree').with.name).toBe(name);
-  // Both attempts have to outlast the slow tail, not the median: two shards
-  // fetch this same artifact at once, the slowest completed one on main took
-  // just under five minutes, and one exceeded the old five-minute cap on two
-  // runs in a row, skipping the unpack entirely.
-  for (const step of [
-    'Download the built tree',
-    'Retry downloading the built tree',
-  ]) {
-    expect(shard.get(step)?.['timeout-minutes'], step).toBe(15);
+  const upload = built.get('Upload the built tree').with;
+  expect(upload.name).toBe('unit-test-tree');
+  expect(upload.path).toBe('${{ runner.temp }}/unit-test-tree.tar.xz');
+  expect(upload['compression-level']).toBe(0);
+  for (const job of ['test', 'integration_no_ak', 'web_shell_e2e_smoke']) {
+    const steps = new Map(ci.jobs[job].steps.map((s) => [s.name, s]));
+    for (const step of [
+      'Download the built tree',
+      'Retry downloading the built tree',
+    ]) {
+      const download = steps.get(step);
+      expect(download.with.name).toBe(upload.name);
+      expect(download.with.path).toBe('${{ runner.temp }}/unit-test-tree');
+      expect(download['timeout-minutes']).toBe(15);
+    }
+    expect(steps.get('Unpack the built tree').run).toContain(
+      '${RUNNER_TEMP}/unit-test-tree/unit-test-tree.tar.xz',
+    );
   }
-  expect(shard.get('Unpack the built tree').run).toContain(
-    `\${RUNNER_TEMP}/${name}/${name}.tgz`,
-  );
 });
 
 it.skipIf(process.platform === 'win32').each([
@@ -583,7 +571,7 @@ export function copyOpenTuiAssets() {
       mkdirSync(artifact, { recursive: true });
       execFileSync(
         'tar',
-        ['-czf', join(artifact, 'unit-test-tree.tgz'), 'dist'],
+        ['-cJf', join(artifact, 'unit-test-tree.tar.xz'), 'dist'],
         {
           cwd: root,
         },
@@ -662,11 +650,10 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   const smoke = ci.jobs.web_shell_e2e_smoke.steps.find(
     (step) => step.name === 'Run web-shell browser smoke',
   );
-  // Each of the two shards runs half of the smoke at the hosted
-  // worker count; the transcript gate runs once, on the first shard.
-  expect(smoke.run).toMatch(
-    / -- --shard=\$\{\{ matrix\.shard \}\}\/2 --workers=2$/,
-  );
+  // Both the hosted fallback and the isolated command must cover the full matrix.
+  const shardArgs =
+    '--shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=2';
+  expect(smoke.run.match(/--shard=.+$/gm)).toEqual([shardArgs, shardArgs]);
   // On self-hosted runners, the smoke command runs in an isolated loopback-only
   // network namespace so sibling Docker/veth churn cannot trigger Chromium
   // net::ERR_NETWORK_CHANGED aborts. Keep the `-f` guard for open PRs whose
@@ -678,12 +665,12 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
     'bash .github/scripts/ci/run-in-isolated-netns.sh -- ',
   );
   expect(smoke.env.RUNNER_ENVIRONMENT).toBe('${{ runner.environment }}');
-  expect(ci.jobs.web_shell_e2e_smoke.strategy.matrix.shard).toEqual([1, 2]);
+  expect(ci.jobs.web_shell_e2e_smoke.strategy.matrix.shard).toEqual([
+    1, 2, 3, 4,
+  ]);
   expect(ci.jobs.web_shell_e2e_smoke.strategy['fail-fast']).toBe(false);
-  // Same denominator contract as the unit lane: the per-shard name must
-  // track the matrix, not sit behind it on the next retune.
   expect(ci.jobs.web_shell_e2e_smoke.name).toBe(
-    `web-shell E2E Smoke (shard \${{ matrix.shard }}/${ci.jobs.web_shell_e2e_smoke.strategy.matrix.shard.length})`,
+    'web-shell E2E Smoke (shard ${{ matrix.shard }}/${{ strategy.job-total }})',
   );
   const result = ci.jobs.web_shell_e2e_smoke_result;
   expect(result.name).toBe('web-shell E2E Smoke (ubuntu-latest, Node 22.x)');
@@ -724,8 +711,7 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(transcript.run).not.toContain('run-in-isolated-netns.sh');
   // Slow hosted browser installs took over 23 min, so reserve time in the
   // 75-minute job for transcript/smoke tests and artifact upload, while the
-  // install step itself stays bounded. Two shards run half the suite each,
-  // so the cap carries the headroom the four-way split had at 60.
+  // install step itself stays bounded.
   expect(timeoutMinutesOn('web_shell_e2e_smoke', ECS_RUNNER)).toBe(75);
   expect(timeoutMinutesOn('web_shell_e2e_smoke', HOSTED_RUNNER)).toBe(75);
   expect(timeoutMinutesOn('web_shell_e2e_smoke', '')).toBe(75);
@@ -2176,8 +2162,11 @@ ${run}`;
                 ? `${sourceRepo || github.repository}-`
                 : '';
               const refPart = headRef || (isCi ? ref : github.ref_name);
+              // Only ci.yml gives each main push tip its own group; e2e.yml
+              // coalesces queued main pushes per ref to spare the macOS pool.
+              const bySha = isCi && perSha;
               expect(group).toBe(
-                `${workflow.name}-${event}-${repoPart}${perSha ? sha : refPart}`,
+                `${workflow.name}-${event}-${repoPart}${bySha ? sha : refPart}`,
               );
             }
           }
@@ -2376,7 +2365,7 @@ describe('GitHub helper tests', () => {
     // setup-node and install steps are gated on all three profiles (full,
     // docs_only, github_ci_only) to provide the lockfile's Prettier, but the
     // fast lane consumes nothing from that install, so every
-    // suite it lists must import node: builtins only. These 11 suites import
+    // suite it lists must import node: builtins only. These 12 suites import
     // the `yaml` npm package; letting the fast lane run the full list made an
     // ECS-updater-only fork PR fail closed with ERR_MODULE_NOT_FOUND on a
     // fresh hosted runner (#10548 review R6-1). The full-profile helper step
@@ -2398,6 +2387,7 @@ describe('GitHub helper tests', () => {
       '.github/scripts/assign-issue-owner.test.mjs',
       '.github/scripts/auto-minimize-spam.test.mjs',
       '.github/scripts/ci-runner-routing.test.mjs',
+      '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs',
       '.github/scripts/assign-pr-owner.test.mjs',
       '.github/scripts/ci-disk-pressure.test.mjs',
       '.github/scripts/e2e-build.test.mjs',

@@ -29,7 +29,10 @@ import {
   useWebShellPortalRoot,
   WebShellPortalRootContext,
 } from '../../portalRoot';
-import { getShadowAwareActiveElement } from '../../utils/dom';
+import {
+  getShadowAwareActiveElement,
+  hasSelectionInside,
+} from '../../utils/dom';
 import { useTheme, WebShellThemeId } from '../../themeContext';
 import {
   warnClipboardWriteFailure,
@@ -108,6 +111,34 @@ import {
   getRotatedStagePointer,
   useTableLandscapeFullscreen,
 } from './use-table-landscape-fullscreen';
+import {
+  areDimensionsComparable,
+  compareCellText,
+  formatSelectionStatistic,
+  getSelectedColumnIndexes,
+  getSelectionRowBounds,
+  getSelectionStatistics,
+  isMostlyNumericColumn,
+  matchesNumberFilter,
+  parseNumericValue,
+  type NumberFilterOperator,
+  type NumericValueDimension,
+  type SelectionRange,
+} from './table-value-format';
+import {
+  filterRowsByGlobalSearch,
+  isTableSearchEscapeTarget,
+  isWithinActiveHeaderTarget,
+  resolveTableEmptyMessageKey,
+} from './table-global-search';
+import { useTableScrollEdges } from './use-table-scroll-edges';
+import {
+  TableActiveFiltersClearButton,
+  TableFreezeColumnOption,
+  TableHeaderSortLabel,
+  TableScrollEdgeShadows,
+  TableToolbarQuickControls,
+} from './TableToolbarControls';
 
 type TableElement = ReactElement<{
   children?: ReactNode;
@@ -119,7 +150,6 @@ type TextFilterOperator =
   | 'notEquals'
   | 'startsWith'
   | 'endsWith';
-type NumberFilterOperator = 'gt' | 'gte' | 'lt' | 'lte' | 'between';
 type TableDensity = 'standard' | 'compact' | 'comfortable';
 
 export interface EnhancedTableCell {
@@ -145,25 +175,6 @@ export interface EnhancedTableData {
 interface SortState {
   columnIndex: number;
   direction: 'asc' | 'desc';
-}
-
-interface SelectionRange {
-  anchorRow: number;
-  anchorCol: number;
-  focusRow: number;
-  focusCol: number;
-}
-
-interface SelectionStatistics {
-  selectedCount: number;
-  nonEmptyCount: number;
-  numericCount: number;
-  sum: number;
-  average: number;
-  min: number;
-  max: number;
-  format: 'number' | 'percent' | 'currency';
-  currencySymbol?: string;
 }
 
 interface ColumnFilter {
@@ -233,10 +244,16 @@ const KEYBOARD_COLUMN_RESIZE_STEP = 16;
 const COLUMN_RESIZE_DRAG_SLOP_PX = 2;
 const TOUCH_SELECTION_HOLD_MS = 300;
 const TOUCH_SCROLL_SLOP_PX = 8;
+const TOUCH_DOUBLE_TAP_WINDOW_MS = 350;
+const SYNTHETIC_DBLCLICK_SUPPRESS_MS = 500;
 const COLUMN_DRAG_MIME = 'application/x-qwen-web-shell-table-column';
 const LONG_CELL_TEXT_LENGTH = 60;
-const LONG_CELL_LINE_COUNT = 3;
 const DENSITY_OPTIONS: TableDensity[] = ['standard', 'compact', 'comfortable'];
+const DENSITY_MAX_LINES: Record<TableDensity, number> = {
+  compact: 2,
+  standard: 3,
+  comfortable: 3,
+};
 const ACTION_COLUMN_STYLE: CSSProperties = {
   width: ACTION_COLUMN_WIDTH,
   minWidth: ACTION_COLUMN_WIDTH,
@@ -397,10 +414,10 @@ function normalizeText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function isLongCellText(value: string): boolean {
+function isPotentiallyTruncatedText(value: string, maxLines: number): boolean {
   return (
     value.length > LONG_CELL_TEXT_LENGTH ||
-    value.split(/\r\n|\r|\n/).length > LONG_CELL_LINE_COUNT
+    value.split(/\r\n|\r|\n/).length > maxLines
   );
 }
 
@@ -408,46 +425,6 @@ function isElementOverflowing(element: HTMLElement): boolean {
   return (
     element.scrollWidth > element.clientWidth + OVERFLOW_TOOLTIP_TOLERANCE_PX ||
     element.scrollHeight > element.clientHeight + OVERFLOW_TOOLTIP_TOLERANCE_PX
-  );
-}
-
-function hasSelectionInside(container: HTMLElement | null): boolean {
-  if (!container) return false;
-  const root = container.getRootNode();
-  const shadowSelection =
-    root instanceof ShadowRoot &&
-    'getSelection' in root &&
-    typeof root.getSelection === 'function'
-      ? (
-          root as ShadowRoot & { getSelection(): Selection | null }
-        ).getSelection()
-      : null;
-  const selection = shadowSelection ?? container.ownerDocument.getSelection();
-  if (!selection) return false;
-  if (root instanceof ShadowRoot && !shadowSelection) {
-    // WebKit reports a collapsed document selection for selected shadow text.
-    const range = (
-      selection as Selection & {
-        getComposedRanges?: (options: {
-          shadowRoots: ShadowRoot[];
-        }) => StaticRange[];
-      }
-    ).getComposedRanges?.({ shadowRoots: [root] })[0];
-    if (range) {
-      const { startContainer, startOffset, endContainer, endOffset } = range;
-      return (
-        (startContainer !== endContainer || startOffset !== endOffset) &&
-        (container.contains(startContainer) || container.contains(endContainer))
-      );
-    }
-  }
-  if (selection.isCollapsed || selection.rangeCount === 0) {
-    return false;
-  }
-  const { anchorNode, focusNode } = selection;
-  return Boolean(
-    (anchorNode && container.contains(anchorNode)) ||
-      (focusNode && container.contains(focusNode)),
   );
 }
 
@@ -605,49 +582,6 @@ function parseTable(
   };
 }
 
-function parseNumber(value: string): number | null {
-  const trimmed = value.trim();
-  const isPercent = trimmed.endsWith('%');
-  const numericText = isPercent ? trimmed.slice(0, -1) : trimmed;
-  const normalized = numericText.replace(/[$€£¥₹,\s]/g, '');
-  if (!/^-?(\d+(\.\d+)?|\.\d+)$/.test(normalized)) return null;
-  const parsed = Number(normalized);
-  if (!Number.isFinite(parsed)) return null;
-  return isPercent ? parsed / 100 : parsed;
-}
-
-function compareCellText(a: string, b: string): number {
-  const aNumber = parseNumber(a);
-  const bNumber = parseNumber(b);
-  if (aNumber !== null && bNumber !== null && aNumber !== bNumber) {
-    return aNumber - bNumber;
-  }
-  return a.localeCompare(b, undefined, {
-    numeric: true,
-    sensitivity: 'base',
-  });
-}
-
-function getSelectionRowBounds(range: SelectionRange) {
-  return {
-    minRow: Math.min(range.anchorRow, range.focusRow),
-    maxRow: Math.max(range.anchorRow, range.focusRow),
-  };
-}
-
-function getSelectedColumnIndexes(
-  range: SelectionRange | null,
-  visibleColumnIndexes: number[],
-): number[] {
-  if (!range) return [];
-  const anchorIndex = visibleColumnIndexes.indexOf(range.anchorCol);
-  const focusIndex = visibleColumnIndexes.indexOf(range.focusCol);
-  if (anchorIndex === -1 || focusIndex === -1) return [];
-  const minIndex = Math.min(anchorIndex, focusIndex);
-  const maxIndex = Math.max(anchorIndex, focusIndex);
-  return visibleColumnIndexes.slice(minIndex, maxIndex + 1);
-}
-
 function sanitizeForClipboard(value: string): string {
   const inspectedValue = value
     .replace(/[\u200B-\u200D\u2060\u00AD\uFEFF]/g, '')
@@ -764,100 +698,6 @@ function getVisibleTableMarkdown(
   ].join('\n');
 }
 
-function getSelectionStatistics(
-  range: SelectionRange | null,
-  rows: EnhancedTableRow[],
-  visibleColumnIndexes: number[],
-): SelectionStatistics | null {
-  if (!range) return null;
-  const { minRow, maxRow } = getSelectionRowBounds(range);
-  const selectedColumns = getSelectedColumnIndexes(range, visibleColumnIndexes);
-  if (selectedColumns.length === 0) return null;
-
-  let selectedCount = 0;
-  let nonEmptyCount = 0;
-  let numericCount = 0;
-  let sum = 0;
-  let min = Infinity;
-  let max = -Infinity;
-  let allPercent = true;
-  let allCurrency = true;
-  let currencySymbol: string | undefined;
-
-  for (let rowIndex = minRow; rowIndex <= maxRow; rowIndex++) {
-    const row = rows[rowIndex];
-    if (!row) continue;
-    selectedColumns.forEach((columnIndex) => {
-      const cell = row.cells[columnIndex];
-      if (!cell) return;
-      selectedCount += 1;
-      const value = cell.text.trim();
-      if (!value) return;
-      nonEmptyCount += 1;
-      const numericValue = parseNumber(value);
-      if (numericValue === null) return;
-
-      numericCount += 1;
-      sum += numericValue;
-      min = Math.min(min, numericValue);
-      max = Math.max(max, numericValue);
-      allPercent = allPercent && value.endsWith('%');
-
-      const symbols = value.match(/[$€£¥₹]/g);
-      const currentSymbol = symbols?.length === 1 ? symbols[0] : undefined;
-      if (!currentSymbol) {
-        allCurrency = false;
-      } else if (currencySymbol === undefined) {
-        currencySymbol = currentSymbol;
-      } else if (currencySymbol !== currentSymbol) {
-        allCurrency = false;
-      }
-    });
-  }
-
-  if (selectedCount === 0) return null;
-  const format =
-    numericCount > 0 && allPercent
-      ? 'percent'
-      : numericCount > 0 && allCurrency && currencySymbol
-        ? 'currency'
-        : 'number';
-  return {
-    selectedCount,
-    nonEmptyCount,
-    numericCount,
-    sum,
-    average: numericCount > 0 ? sum / numericCount : 0,
-    min: numericCount > 0 ? min : 0,
-    max: numericCount > 0 ? max : 0,
-    format,
-    currencySymbol,
-  };
-}
-
-function formatSelectionStatistic(
-  value: number,
-  statistics: SelectionStatistics,
-  language: string,
-): string {
-  const normalizedValue = Object.is(value, -0) ? 0 : value;
-  const locale = language === 'en' ? 'en-US' : language;
-  if (statistics.format === 'percent') {
-    return new Intl.NumberFormat(locale, {
-      style: 'percent',
-      maximumFractionDigits: 6,
-    }).format(normalizedValue);
-  }
-
-  const formatted = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: 6,
-  }).format(Math.abs(normalizedValue));
-  if (statistics.format === 'currency' && statistics.currencySymbol) {
-    return `${normalizedValue < 0 ? '-' : ''}${statistics.currencySymbol}${formatted}`;
-  }
-  return normalizedValue < 0 ? `-${formatted}` : formatted;
-}
-
 function moveColumn(order: number[], fromColumn: number, toColumn: number) {
   if (fromColumn === toColumn) return order;
   const fromIndex = order.indexOf(fromColumn);
@@ -902,36 +742,6 @@ function matchesTextFilter(value: string, filter: ColumnFilter['textFilter']) {
     case 'contains':
     default:
       return cellText.includes(filterText);
-  }
-}
-
-function matchesNumberFilter(
-  value: string,
-  filter: ColumnFilter['numberFilter'],
-) {
-  if (!filter?.value.trim()) return true;
-  const cellNumber = parseNumber(value);
-  const filterNumber = parseNumber(filter.value);
-  if (cellNumber === null || filterNumber === null) return false;
-
-  switch (filter.operator) {
-    case 'gt':
-      return cellNumber > filterNumber;
-    case 'gte':
-      return cellNumber >= filterNumber;
-    case 'lt':
-      return cellNumber < filterNumber;
-    case 'lte':
-      return cellNumber <= filterNumber;
-    case 'between': {
-      const filterNumberTo = parseNumber(filter.valueTo ?? '');
-      if (filterNumberTo === null) return false;
-      const min = Math.min(filterNumber, filterNumberTo);
-      const max = Math.max(filterNumber, filterNumberTo);
-      return cellNumber >= min && cellNumber <= max;
-    }
-    default:
-      return true;
   }
 }
 
@@ -1006,21 +816,6 @@ function getColumnOptions(
     .sort((a, b) => compareCellText(a.value, b.value));
 }
 
-function isMostlyNumericColumn(
-  rows: EnhancedTableRow[],
-  columnIndex: number,
-): boolean {
-  let filledCount = 0;
-  let numericCount = 0;
-  rows.forEach((row) => {
-    const value = row.cells[columnIndex]?.text ?? '';
-    if (!value) return;
-    filledCount += 1;
-    if (parseNumber(value) !== null) numericCount += 1;
-  });
-  return filledCount > 0 && numericCount / filledCount >= 0.7;
-}
-
 function hasSameValues(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
   const aSet = new Set(a);
@@ -1049,10 +844,32 @@ function normalizeFilter(
   if (filter.numberFilter?.value.trim()) {
     const value = filter.numberFilter.value.trim();
     const valueTo = filter.numberFilter.valueTo?.trim();
+    const parsedValue = parseNumericValue(value);
+    const parsedValueTo =
+      filter.numberFilter.operator === 'between'
+        ? parseNumericValue(valueTo ?? '')
+        : null;
+    // A number filter that cannot compare against any of the column's own
+    // dimensions would blank the table with no message; treat it as inactive
+    // instead, and fail closed when no option parses as numeric.
+    const optionDimensions: NumericValueDimension[] = [];
+    for (const option of allOptionValues) {
+      const parsed = parseNumericValue(option);
+      if (parsed) optionDimensions.push(parsed.dimension);
+    }
+    const comparable =
+      parsedValue !== null &&
+      optionDimensions.some((dimension) =>
+        areDimensionsComparable(parsedValue.dimension, dimension),
+      );
     if (
-      parseNumber(value) !== null &&
+      comparable &&
       (filter.numberFilter.operator !== 'between' ||
-        parseNumber(valueTo ?? '') !== null)
+        (parsedValueTo !== null &&
+          areDimensionsComparable(
+            parsedValue.dimension,
+            parsedValueTo.dimension,
+          )))
     ) {
       next.numberFilter = {
         operator: filter.numberFilter.operator,
@@ -1999,7 +1816,14 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
                   event.clientX,
                   event.clientY,
                 );
-                if (tableTarget && isInteractiveSelectionTarget(tableTarget)) {
+                if (
+                  tableTarget &&
+                  isInteractiveSelectionTarget(tableTarget) &&
+                  !isWithinActiveHeaderTarget(
+                    activeRef.current?.target,
+                    tableTarget,
+                  )
+                ) {
                   // Let the browser hit the control on the next pointerdown.
                   flushSync(closeImmediately);
                 }
@@ -2068,6 +1892,8 @@ function CustomColumnsPopover({
   columnOrder,
   hiddenColumns,
   detailColumns,
+  freezeFirstColumn,
+  onFreezeFirstColumnChange,
   onToggleTableColumn,
   onToggleAllTableColumns,
   onToggleDetailColumn,
@@ -2082,6 +1908,8 @@ function CustomColumnsPopover({
   columnOrder: number[];
   hiddenColumns: Set<number>;
   detailColumns: Set<number>;
+  freezeFirstColumn: boolean;
+  onFreezeFirstColumnChange: (frozen: boolean) => void;
   onToggleTableColumn: (columnIndex: number) => void;
   onToggleAllTableColumns: (visible: boolean) => void;
   onToggleDetailColumn: (columnIndex: number) => void;
@@ -2134,6 +1962,11 @@ function CustomColumnsPopover({
         onKeyDown={handleShadowDialogTab}
         className={`${styles.columnsPopover} max-h-[min(520px,calc(100vh-16px))] w-80 max-w-[85vw] gap-0 overflow-auto p-0`}
       >
+        <TableFreezeColumnOption
+          frozen={freezeFirstColumn}
+          disabled={visibleColumnCount === 0}
+          onCheckedChange={onFreezeFirstColumnChange}
+        />
         <div className="flex items-center gap-3 border-b px-3 py-3">
           <Checkbox
             checked={tableColumnsChecked}
@@ -2252,6 +2085,7 @@ export function EnhancedTable({
     useState<HTMLDivElement | null>(null);
   const [sort, setSort] = useState<SortState | null>(null);
   const [filters, setFilters] = useState<Record<number, ColumnFilter>>({});
+  const [searchQuery, setSearchQuery] = useState('');
   const [selection, setSelection] = useState<SelectionRange | null>(null);
   const [openFilterMenu, setOpenFilterMenu] = useState<OpenFilterMenu | null>(
     null,
@@ -2275,6 +2109,8 @@ export function EnhancedTable({
   const [detailRowKey, setDetailRowKey] = useState<string | null>(null);
   const [cellDialog, setCellDialog] = useState<CellDialogState | null>(null);
   const [longTextExpanded, setLongTextExpanded] = useState(false);
+  const [hasMeasuredOverflow, setHasMeasuredOverflow] = useState(false);
+  const [hasLayoutAvailable, setHasLayoutAvailable] = useState(false);
   const [density, setDensity] = useState<TableDensity>('standard');
   const [frozenColumnShadowLeft, setFrozenColumnShadowLeft] = useState<
     number | null
@@ -2285,8 +2121,10 @@ export function EnhancedTable({
   const [copiedCellDialog, setCopiedCellDialog] = useState(false);
   const draggingRef = useRef(false);
   const lastTapRef = useRef<(CellDialogState & { time: number }) | null>(null);
+  const suppressSyntheticDoubleClickUntilRef = useRef(0);
   useEffect(() => {
     lastTapRef.current = null;
+    suppressSyntheticDoubleClickUntilRef.current = 0;
     setResizingColumn(null);
   }, [isLandscapeRotated]);
   const pendingTouchSelectionRef = useRef<{
@@ -2335,6 +2173,7 @@ export function EnhancedTable({
   const densityButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineHeightRef = useRef(0);
   const scrollPositionRef = useRef<{ top: number; left: number } | null>(null);
+  const [scrollerNode, setScrollerNode] = useState<HTMLDivElement | null>(null);
   const attachScroller = useCallback((node: HTMLDivElement | null) => {
     containerRef.current = node;
     const position = scrollPositionRef.current;
@@ -2342,6 +2181,7 @@ export function EnhancedTable({
       node.scrollTop = position.top;
       node.scrollLeft = position.left;
     }
+    setScrollerNode(node);
   }, []);
   const frozenHeaderCellRef = useRef<HTMLTableCellElement | null>(null);
   const detailToggleAnchorRef = useRef<{
@@ -2658,6 +2498,7 @@ export function EnhancedTable({
     tableStructureKeyRef.current = tableStructureKey;
     setSort(null);
     setFilters({});
+    setSearchQuery('');
     setSelection(null);
     setOpenFilterMenu(null);
     setColumnContextMenu(null);
@@ -2671,6 +2512,8 @@ export function EnhancedTable({
     setDetailRowKey(null);
     setCellDialog(null);
     setLongTextExpanded(false);
+    setHasMeasuredOverflow(false);
+    setHasLayoutAvailable(false);
     setDensity('standard');
     resetCopiedVisible();
     resetCopiedSelection();
@@ -2678,6 +2521,7 @@ export function EnhancedTable({
     cancelPendingTouchSelection();
     detachTouchDragMoveListener();
     lastTapRef.current = null;
+    suppressSyntheticDoubleClickUntilRef.current = 0;
     stopAutoScroll();
     draggingRef.current = false;
     draggingColumnRef.current = null;
@@ -2827,9 +2671,21 @@ export function EnhancedTable({
     };
   }, [selection, shell, stopDragging]);
 
+  const orderedVisibleColumnIndexes = useMemo(
+    () =>
+      columnOrder
+        .filter((index) => index >= 0 && index < table.columnCount)
+        .filter((index) => !hiddenColumns.has(index)),
+    [columnOrder, hiddenColumns, table.columnCount],
+  );
   const filteredRows = useMemo(
-    () => applyFilters(table.rows, filters),
-    [filters, table.rows],
+    () =>
+      filterRowsByGlobalSearch(
+        applyFilters(table.rows, filters),
+        orderedVisibleColumnIndexes,
+        searchQuery,
+      ),
+    [filters, orderedVisibleColumnIndexes, searchQuery, table.rows],
   );
   const visibleRows = useMemo(
     () => sortRows(filteredRows, sort),
@@ -2858,13 +2714,6 @@ export function EnhancedTable({
         isMostlyNumericColumn(table.rows, columnIndex),
       ),
     [table.headers, table.rows],
-  );
-  const orderedVisibleColumnIndexes = useMemo(
-    () =>
-      columnOrder
-        .filter((index) => index >= 0 && index < table.columnCount)
-        .filter((index) => !hiddenColumns.has(index)),
-    [columnOrder, hiddenColumns, table.columnCount],
   );
   const detailColumnIndexes = useMemo(
     () =>
@@ -2934,6 +2783,14 @@ export function EnhancedTable({
     const row = visibleRows.find((item) => item.key === cellDialog.rowKey);
     return row?.cells[cellDialog.columnIndex] ?? null;
   }, [cellDialog, visibleRows]);
+  const currentCellDialogColumnName = useMemo(() => {
+    if (!cellDialog) return '';
+    const header = table.headers[cellDialog.columnIndex];
+    return (
+      header?.text ||
+      t('markdownTable.column', { index: cellDialog.columnIndex + 1 })
+    );
+  }, [cellDialog, t, table.headers]);
   const currentCellDialogText = currentCellDialogCell?.text;
   useEffect(() => {
     resetCopiedVisible();
@@ -3058,10 +2915,21 @@ export function EnhancedTable({
     };
   }, [cellDialog]);
 
+  const clearAllFilters = () => {
+    setSelection(null);
+    setFilters({});
+    closeFilterMenu();
+  };
+  const setFrozenFirstColumn = (frozen: boolean) => {
+    setFreezeFirstColumn(frozen);
+    setColumnContextMenu(null);
+  };
+
   const setColumnFilter = (
     columnIndex: number,
     nextFilter: ColumnFilter | undefined,
   ) => {
+    lastTapRef.current = null;
     setSelection(null);
     setFilters((current) => {
       const next = { ...current };
@@ -3076,6 +2944,7 @@ export function EnhancedTable({
   };
 
   const toggleSort = (columnIndex: number) => {
+    lastTapRef.current = null;
     setSelection(null);
     setActiveColumn(columnIndex);
     setSort((current) => {
@@ -3201,6 +3070,7 @@ export function EnhancedTable({
   };
 
   const toggleRowDetail = (rowKey: string, rowElement: HTMLElement | null) => {
+    lastTapRef.current = null;
     if (detailRowKey !== rowKey && rowElement) {
       detailToggleAnchorRef.current = {
         element: rowElement,
@@ -3223,6 +3093,7 @@ export function EnhancedTable({
   };
 
   const openCellDialog = (rowKey: string, columnIndex: number) => {
+    lastTapRef.current = null;
     const activeElement = getShadowAwareActiveElement(shell);
     cellDialogFocusReturnRef.current =
       activeElement instanceof HTMLElement ? activeElement : null;
@@ -3358,6 +3229,44 @@ export function EnhancedTable({
     [cappedColumn],
   );
 
+  const longTextExpandedRef = useRef(longTextExpanded);
+  longTextExpandedRef.current = longTextExpanded;
+  const resizingColumnRef = useRef(resizingColumn);
+  resizingColumnRef.current = resizingColumn;
+  const measureCellOverflow = useCallback(() => {
+    if (longTextExpandedRef.current) {
+      // Expanded cells are not clamped; drop any stale overflow flag so an
+      // empty filtered table does not keep offering "Collapse text".
+      setHasMeasuredOverflow(false);
+      return;
+    }
+    // Column widths commit once per animation frame during a resize drag;
+    // measuring every frame would rescan every cell for a non-final width.
+    if (resizingColumnRef.current !== null) return;
+    const scroller = containerRef.current;
+    if (!scroller) {
+      setHasMeasuredOverflow(false);
+      return;
+    }
+    const nodes = scroller.querySelectorAll<HTMLElement>(
+      '[data-overflow-tooltip="cell"], [data-overflow-tooltip="detail-value"]',
+    );
+    let overflowing = false;
+    let layoutAvailable = false;
+    for (const node of nodes) {
+      if (node.clientHeight > 0) layoutAvailable = true;
+      if (isElementOverflowing(node)) {
+        overflowing = true;
+      }
+    }
+    setHasLayoutAvailable((current) =>
+      current === layoutAvailable ? current : layoutAvailable,
+    );
+    setHasMeasuredOverflow((current) =>
+      current === overflowing ? current : overflowing,
+    );
+  }, []);
+
   useLayoutEffect(() => {
     const scroller = containerRef.current;
     if (!scroller || typeof ResizeObserver === 'undefined') return;
@@ -3373,12 +3282,19 @@ export function EnhancedTable({
             : (target as HTMLTableCellElement);
         syncSeparatorAria(header, scroller);
       }
+      measureCellOverflow();
     });
     if (cappedColumn !== undefined) observer.observe(scroller);
     for (const th of scroller.querySelectorAll('thead th[aria-sort]'))
       observer.observe(th);
     return () => observer.disconnect();
-  }, [shell, orderedVisibleColumnIndexes, cappedColumn, syncSeparatorAria]);
+  }, [
+    shell,
+    orderedVisibleColumnIndexes,
+    cappedColumn,
+    syncSeparatorAria,
+    measureCellOverflow,
+  ]);
 
   useLayoutEffect(() => {
     if (resizingColumn !== null) return;
@@ -3603,6 +3519,7 @@ export function EnhancedTable({
       event.touches.length !== 1 ||
       isInteractiveSelectionTarget(event.target)
     ) {
+      lastTapRef.current = null;
       cancelPendingTouchSelection();
       return;
     }
@@ -3611,7 +3528,10 @@ export function EnhancedTable({
     const startY = touch.clientY;
     cancelPendingTouchSelection();
     const cancelOnMultiTouch = (touchEvent: TouchEvent) => {
-      if (touchEvent.touches.length > 1) cancelPendingTouchSelection();
+      if (touchEvent.touches.length > 1) {
+        lastTapRef.current = null;
+        cancelPendingTouchSelection();
+      }
     };
     window.addEventListener('touchstart', cancelOnMultiTouch, {
       passive: true,
@@ -3631,7 +3551,7 @@ export function EnhancedTable({
         previous !== null &&
         previous.rowKey === visibleRows[rowIndex]?.key &&
         previous.columnIndex === columnIndex &&
-        Date.now() - previous.time <= 350,
+        Date.now() - previous.time <= TOUCH_DOUBLE_TAP_WINDOW_MS,
       rowIndex,
       columnIndex,
       startX,
@@ -3646,6 +3566,7 @@ export function EnhancedTable({
     event: ReactTouchEvent<HTMLTableCellElement>,
   ) => {
     if (event.touches.length !== 1) {
+      lastTapRef.current = null;
       cancelPendingTouchSelection();
       return;
     }
@@ -3659,6 +3580,7 @@ export function EnhancedTable({
           touch.clientY - pending.startY,
         ) > TOUCH_SCROLL_SLOP_PX
       ) {
+        lastTapRef.current = null;
         cancelPendingTouchSelection();
       }
       return;
@@ -3674,11 +3596,16 @@ export function EnhancedTable({
     if (pending) {
       cancelPendingTouchSelection();
       const row = visibleRows[pending.rowIndex];
-      // WebKit does not reliably synthesize dblclick from two touch taps.
-      if (isLandscapeRotated && row) {
+      // Touch browsers (notably iOS/Linux WebKit) do not reliably synthesize
+      // dblclick from two taps, in either portrait inline or fullscreen mode.
+      if (row) {
         if (pending.doubleTap) {
-          // Otherwise WebKit sends a compatibility mousedown to the new overlay.
+          // Otherwise touch browsers send compatibility mouse/dblclick events
+          // to the new overlay or reopen it immediately.
           event.preventDefault();
+          lastTapRef.current = null;
+          suppressSyntheticDoubleClickUntilRef.current =
+            Date.now() + SYNTHETIC_DBLCLICK_SUPPRESS_MS;
           openCellDialog(row.key, pending.columnIndex);
           return;
         }
@@ -3793,16 +3720,49 @@ export function EnhancedTable({
   const selectedCount = selectionStatistics?.selectedCount ?? 0;
   const activeFilterCount =
     Object.values(filters).filter(isFilterActive).length;
-  const hasLongText = useMemo(
+  const scrollEdges = useTableScrollEdges(
+    scrollerNode,
+    isRtl,
+    `${orderedVisibleColumnIndexes.join(',')}:${density}:${fullscreen ? 1 : 0}:${isLandscapeRotated ? 1 : 0}:${Object.values(columnWidths).join(',')}:${visibleRows.length}`,
+  );
+  const maxLinesForDensity = DENSITY_MAX_LINES[density];
+  const hasStaticLongText = useMemo(
     () =>
       visibleRows.some((row) =>
         orderedVisibleColumnIndexes.some((columnIndex) => {
           const cell = row.cells[columnIndex];
-          return cell ? isLongCellText(cellReadableText(cell)) : false;
+          return cell
+            ? isPotentiallyTruncatedText(
+                cellReadableText(cell),
+                maxLinesForDensity,
+              )
+            : false;
         }),
       ),
-    [orderedVisibleColumnIndexes, visibleRows],
+    [maxLinesForDensity, orderedVisibleColumnIndexes, visibleRows],
   );
+  useLayoutEffect(() => {
+    measureCellOverflow();
+  }, [
+    columnWidths,
+    density,
+    detailColumns,
+    detailRowKey,
+    fullscreen,
+    isLandscapeRotated,
+    longTextExpanded,
+    measureCellOverflow,
+    orderedVisibleColumnIndexes,
+    resizingColumn,
+    shell,
+    visibleRows,
+  ]);
+  const hasLongText =
+    (hasStaticLongText && !hasLayoutAvailable) ||
+    hasMeasuredOverflow ||
+    (longTextExpanded &&
+      visibleRows.length > 0 &&
+      orderedVisibleColumnIndexes.length > 0);
   const rowSummary =
     visibleRows.length === table.rows.length
       ? t('markdownTable.rows', { count: table.rows.length })
@@ -3824,9 +3784,8 @@ export function EnhancedTable({
   };
 
   const renderCellContent = (cell: EnhancedTableCell, expanded: boolean) => {
-    const displayText = cellReadableText(cell);
-    const isLong = isLongCellText(displayText);
-    const collapsed = isLong && !expanded;
+    const hasContent = cellReadableText(cell).length > 0;
+    const collapsed = !expanded && hasContent;
     return (
       <div
         className={`${styles.cellContent} ${
@@ -3850,10 +3809,7 @@ export function EnhancedTable({
     columnIndex: number,
   ) => {
     const isEmpty = cell.text.length === 0;
-    const displayText = cellReadableText(cell);
-    const isLong = isLongCellText(displayText);
-    const collapsed = isLong && !expanded;
-    const showOverflowTooltip = collapsed && !isEmpty;
+    const collapsed = !expanded && !isEmpty;
     return (
       <div
         className={`${styles.detailValueContent} ${
@@ -3862,11 +3818,9 @@ export function EnhancedTable({
       >
         <div
           className={styles.detailValueText}
-          data-overflow-tooltip={
-            showOverflowTooltip ? 'detail-value' : undefined
-          }
-          data-row-index={showOverflowTooltip ? rowIndex : undefined}
-          data-column-index={showOverflowTooltip ? columnIndex : undefined}
+          data-overflow-tooltip={collapsed ? 'detail-value' : undefined}
+          data-row-index={collapsed ? rowIndex : undefined}
+          data-column-index={collapsed ? columnIndex : undefined}
         >
           {isEmpty ? t('markdownTable.emptyValue') : cell.content}
         </div>
@@ -3903,6 +3857,10 @@ export function EnhancedTable({
       ref={attachShell}
       data-selection-copy-table
       dir={isRtl ? 'rtl' : 'ltr'}
+      onTouchStart={() => {
+        // Cells consume the first tap before bubbling; toolbar/header taps interrupt it.
+        lastTapRef.current = null;
+      }}
       className={`${styles.tableShell} ${densityClassName(density)} ${
         freezeFirstColumn ? styles.hasFrozenColumn : ''
       } ${isDragging ? styles.dragging : ''} ${fullscreen ? styles.fullscreenTable : ''}`}
@@ -3929,11 +3887,10 @@ export function EnhancedTable({
             <TooltipContent side="top">{fullscreenLabel}</TooltipContent>
           </Tooltip>
           <span className={styles.summary}>{rowSummary}</span>
-          {activeFilterCount > 0 && (
-            <span className={styles.selection}>
-              {t('markdownTable.filtersActive', { count: activeFilterCount })}
-            </span>
-          )}
+          <TableActiveFiltersClearButton
+            activeFilterCount={activeFilterCount}
+            onClearAllFilters={clearAllFilters}
+          />
           {selectedCount > 0 && selectionStatistics && (
             <div className={styles.selectionStats}>
               <span className={styles.selectionMetric}>
@@ -3975,7 +3932,7 @@ export function EnhancedTable({
               </Tooltip>
             </div>
           )}
-          {selectionStatistics && selectionStatistics.numericCount > 0 && (
+          {selectionStatistics && selectionStatistics.canAggregate && (
             <div
               className={styles.selectionStatsSecondary}
               role="group"
@@ -4025,6 +3982,17 @@ export function EnhancedTable({
             </div>
           )}
           <span className={styles.toolbarSpacer} />
+          <TableToolbarQuickControls
+            tableId={tableId}
+            searchQuery={searchQuery}
+            onSearchChange={(next) => {
+              setSelection(null);
+              setSearchQuery(next);
+            }}
+            freezeFirstColumn={freezeFirstColumn}
+            canFreezeFirstColumn={orderedVisibleColumnIndexes.length > 0}
+            onToggleFreezeFirstColumn={toggleFreezeFirstColumnFromMenu}
+          />
           <DropdownMenu
             modal={false}
             onOpenChange={(open) => focusToolbarMenu(open, 'density')}
@@ -4083,6 +4051,8 @@ export function EnhancedTable({
             columnOrder={columnOrder}
             hiddenColumns={hiddenColumns}
             detailColumns={detailColumns}
+            freezeFirstColumn={freezeFirstColumn}
+            onFreezeFirstColumnChange={setFrozenFirstColumn}
             onToggleTableColumn={toggleTableColumn}
             onToggleAllTableColumns={toggleAllTableColumns}
             onToggleDetailColumn={toggleDetailColumn}
@@ -4173,335 +4143,361 @@ export function EnhancedTable({
           {toolbarExtra}
         </div>
       </TooltipProvider>
-      <div
-        ref={attachScroller}
-        className={styles.scroller}
-        tabIndex={0}
-        onBlur={(event) => {
-          delete event.currentTarget.dataset.pointerFocus;
-        }}
-        onCopy={handleCopy}
-        onPointerMove={(event) => {
-          // Moving within the cell under the fullscreen click emits no new
-          // mouseover. A pen hovers like a mouse; only touch never hovers.
-          if (
-            fullscreenClickPointerRef.current &&
-            event.pointerType !== 'touch' &&
-            !event.buttons
-          ) {
-            overflowTooltipRef.current?.handleMouseOver(event);
+      <div className={styles.tableViewport}>
+        <div
+          ref={attachScroller}
+          className={styles.scroller}
+          tabIndex={0}
+          onBlur={(event) => {
+            delete event.currentTarget.dataset.pointerFocus;
+          }}
+          onCopy={handleCopy}
+          onScroll={() => {
+            lastTapRef.current = null;
+          }}
+          onPointerMove={(event) => {
+            // Moving within the cell under the fullscreen click emits no new
+            // mouseover. A pen hovers like a mouse; only touch never hovers.
+            if (
+              fullscreenClickPointerRef.current &&
+              event.pointerType !== 'touch' &&
+              !event.buttons
+            ) {
+              overflowTooltipRef.current?.handleMouseOver(event);
+            }
+          }}
+          onMouseOver={(event) =>
+            overflowTooltipRef.current?.handleMouseOver(event)
           }
-        }}
-        onMouseOver={(event) =>
-          overflowTooltipRef.current?.handleMouseOver(event)
-        }
-        onMouseOut={(event) =>
-          overflowTooltipRef.current?.handleMouseOut(event)
-        }
-      >
-        <table className={styles.table}>
-          <colgroup>
-            <col className={styles.actionColumn} style={ACTION_COLUMN_STYLE} />
-            {orderedVisibleColumnIndexes.map((columnIndex) => (
+          onMouseOut={(event) =>
+            overflowTooltipRef.current?.handleMouseOut(event)
+          }
+        >
+          <table className={styles.table}>
+            <colgroup>
               <col
-                key={`column-${columnIndex}`}
-                style={columnGroupStyle(columnIndex)}
+                className={styles.actionColumn}
+                style={ACTION_COLUMN_STYLE}
               />
-            ))}
-            {hasFillerColumn && <col className={styles.fillerColumn} />}
-          </colgroup>
-          <thead>
-            <tr>
-              <th
-                data-selection-copy-ignore
-                className={`${styles.headerCell} ${styles.actionHeaderCell} ${
-                  freezeFirstColumn ? styles.stickyActionHeaderCell : ''
-                }`}
-              >
-                <span className="sr-only">{t('markdownTable.actions')}</span>
-              </th>
-              {orderedVisibleColumnIndexes.map((columnIndex) => {
-                const header = table.headers[columnIndex];
-                if (!header) return null;
-                const isSorted = sort?.columnIndex === columnIndex;
-                const isFiltered = isFilterActive(filters[columnIndex]);
-                const isMenuOpen = openFilterMenu?.columnIndex === columnIndex;
-                const columnName =
-                  header.text ||
-                  t('markdownTable.column', { index: columnIndex + 1 });
-                const sortAriaLabel = isSorted
-                  ? t(
-                      sort.direction === 'asc'
-                        ? 'markdownTable.sortByColumnAsc'
-                        : 'markdownTable.sortByColumnDesc',
-                      { column: columnName },
-                    )
-                  : t('markdownTable.sortByColumn', { column: columnName });
-                const ariaSort = isSorted
-                  ? sort.direction === 'asc'
-                    ? 'ascending'
-                    : 'descending'
-                  : 'none';
-                const filterMenuId = `${tableId}-filter-${columnIndex}`;
-                const headerAlignStyle = header.textAlign
-                  ? { textAlign: header.textAlign }
-                  : undefined;
-                const isFrozenColumn = frozenColumnIndex === columnIndex;
-                const isActiveColumn = activeColumn === columnIndex;
-                return (
-                  <th
-                    key={header.key}
-                    ref={isFrozenColumn ? frozenHeaderCellRef : undefined}
-                    className={`${styles.headerCell} ${
-                      isFrozenColumn ? styles.frozenHeaderCell : ''
-                    } ${isActiveColumn ? styles.activeHeaderCell : ''}`}
-                    aria-label={header.text ? undefined : columnName}
-                    aria-sort={ariaSort}
-                    onContextMenu={(event) =>
-                      openColumnContextMenu(event, columnIndex)
-                    }
-                    style={headerAlignStyle}
-                  >
-                    <div className={styles.headerControls}>
-                      <span
-                        className={styles.headerText}
-                        data-overflow-tooltip="header"
-                        data-column-index={columnIndex}
-                        style={
-                          headerAlignStyle
-                            ? { ...headerAlignStyle, flex: '1 1 auto' }
-                            : undefined
-                        }
-                      >
-                        {header.content}
-                      </span>
-                      <Popover
-                        open={isMenuOpen}
-                        onOpenChange={(open) =>
-                          setFilterMenuOpen(columnIndex, open)
-                        }
-                      >
-                        <PopoverTrigger asChild>
-                          <button
-                            className={`${styles.filterTrigger} ${
-                              isFiltered ? styles.filterTriggerActive : ''
-                            }`}
-                            type="button"
-                            aria-label={t('markdownTable.filterColumn', {
-                              column: columnName,
-                            })}
-                            aria-controls={
-                              isMenuOpen ? filterMenuId : undefined
-                            }
-                          >
-                            <FilterIcon aria-hidden="true" />
-                          </button>
-                        </PopoverTrigger>
-                        {isMenuOpen && (
-                          <ColumnFilterMenu
-                            key={columnIndex}
-                            id={filterMenuId}
-                            columnName={columnName}
-                            columnIndex={columnIndex}
-                            filter={filters[columnIndex]}
-                            isNumeric={numericColumns[columnIndex] ?? false}
-                            options={openFilterOptions}
-                            onApply={setColumnFilter}
-                            onClose={closeFilterMenu}
-                          />
-                        )}
-                      </Popover>
-                      <button
-                        className={styles.sortTrigger}
-                        type="button"
-                        onClick={() => toggleSort(columnIndex)}
-                        aria-label={sortAriaLabel}
-                        data-sort-direction={isSorted ? sort.direction : 'none'}
-                      >
-                        <ArrowDownUpIcon aria-hidden="true" />
-                      </button>
-                    </div>
-                    <button
-                      className={styles.resizeHandle}
-                      type="button"
-                      onMouseDown={(event) =>
-                        startColumnResize(event, columnIndex)
-                      }
-                      onDoubleClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        autoFitColumn(columnIndex);
-                      }}
-                      onKeyDown={(event) =>
-                        resizeColumnWithKeyboard(event, columnIndex)
-                      }
-                      role="separator"
-                      aria-label={t('markdownTable.resizeColumn', {
-                        column: columnName,
-                      })}
-                      aria-orientation="vertical"
-                      aria-valuemin={MIN_COLUMN_WIDTH}
-                      aria-valuemax={MAX_COLUMN_WIDTH}
-                      aria-valuenow={
-                        columnWidths[columnIndex] ??
-                        adaptiveColumnMetrics[columnIndex]?.baseWidth ??
-                        DEFAULT_COLUMN_WIDTH
-                      }
-                    />
-                  </th>
-                );
-              })}
-              {hasFillerColumn && (
-                <th className={styles.fillerHeaderCell} aria-hidden="true" />
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {visibleRows.map((row, rowIndex) => {
-              const detailOpen = detailRowKey === row.key;
-              const detailId = `${tableId}-detail-${row.key}`;
-              return (
-                <Fragment key={row.key}>
-                  <tr>
-                    <td
-                      data-selection-copy-ignore
-                      className={`${styles.cell} ${styles.actionCell} ${
-                        freezeFirstColumn ? styles.stickyActionCell : ''
+              {orderedVisibleColumnIndexes.map((columnIndex) => (
+                <col
+                  key={`column-${columnIndex}`}
+                  style={columnGroupStyle(columnIndex)}
+                />
+              ))}
+              {hasFillerColumn && <col className={styles.fillerColumn} />}
+            </colgroup>
+            <thead>
+              <tr>
+                <th
+                  data-selection-copy-ignore
+                  className={`${styles.headerCell} ${styles.actionHeaderCell} ${
+                    freezeFirstColumn ? styles.stickyActionHeaderCell : ''
+                  }`}
+                >
+                  <span className="sr-only">{t('markdownTable.actions')}</span>
+                </th>
+                {orderedVisibleColumnIndexes.map((columnIndex) => {
+                  const header = table.headers[columnIndex];
+                  if (!header) return null;
+                  const isSorted = sort?.columnIndex === columnIndex;
+                  const isFiltered = isFilterActive(filters[columnIndex]);
+                  const isMenuOpen =
+                    openFilterMenu?.columnIndex === columnIndex;
+                  const columnName =
+                    header.text ||
+                    t('markdownTable.column', { index: columnIndex + 1 });
+                  const sortAriaLabel = isSorted
+                    ? t(
+                        sort.direction === 'asc'
+                          ? 'markdownTable.sortByColumnAsc'
+                          : 'markdownTable.sortByColumnDesc',
+                        { column: columnName },
+                      )
+                    : t('markdownTable.sortByColumn', { column: columnName });
+                  const ariaSort = isSorted
+                    ? sort.direction === 'asc'
+                      ? 'ascending'
+                      : 'descending'
+                    : 'none';
+                  const filterMenuId = `${tableId}-filter-${columnIndex}`;
+                  const isNumericColumn = numericColumns[columnIndex] ?? false;
+                  const isAutoNumericHeader =
+                    isNumericColumn && !header.textAlign;
+                  const headerAlignStyle = header.textAlign
+                    ? { textAlign: header.textAlign }
+                    : undefined;
+                  const isFrozenColumn = frozenColumnIndex === columnIndex;
+                  const isActiveColumn = activeColumn === columnIndex;
+                  return (
+                    <th
+                      key={header.key}
+                      ref={isFrozenColumn ? frozenHeaderCellRef : undefined}
+                      className={`${styles.headerCell} ${
+                        isAutoNumericHeader ? styles.numericHeaderCell : ''
+                      } ${isFrozenColumn ? styles.frozenHeaderCell : ''} ${
+                        isActiveColumn ? styles.activeHeaderCell : ''
                       }`}
+                      aria-label={header.text ? undefined : columnName}
+                      aria-sort={ariaSort}
+                      onContextMenu={(event) =>
+                        openColumnContextMenu(event, columnIndex)
+                      }
+                      style={headerAlignStyle}
                     >
-                      <button
-                        className={styles.rowDetailButton}
-                        type="button"
-                        onClick={(event) =>
-                          toggleRowDetail(
-                            row.key,
-                            event.currentTarget.closest('tr'),
-                          )
-                        }
-                        aria-expanded={detailOpen}
-                        aria-controls={detailId}
-                        aria-label={t(
-                          detailOpen
-                            ? 'markdownTable.closeRowDetailsAria'
-                            : 'markdownTable.rowDetailsAria',
-                          { index: rowIndex + 1 },
-                        )}
-                      >
-                        {detailOpen ? (
-                          <MinusIcon aria-hidden="true" />
-                        ) : (
-                          <PlusIcon aria-hidden="true" />
-                        )}
-                      </button>
-                    </td>
-                    {orderedVisibleColumnIndexes.map((columnIndex) => {
-                      const cell = row.cells[columnIndex];
-                      if (!cell) return null;
-                      const cellAlignStyle = cell.textAlign
-                        ? { textAlign: cell.textAlign }
-                        : undefined;
-                      const isFrozenColumn = frozenColumnIndex === columnIndex;
-                      return (
-                        <td
-                          key={cell.key}
-                          className={`${styles.cell} ${
-                            isCellSelected(rowIndex, columnIndex)
-                              ? styles.selectedCell
-                              : ''
-                          } ${isFrozenColumn ? styles.frozenCell : ''}`}
-                          style={cellAlignStyle}
-                          data-row-index={rowIndex}
-                          data-column-index={columnIndex}
-                          onMouseDown={(event) =>
-                            startSelection(event, rowIndex, columnIndex)
+                      <div className={styles.headerControls}>
+                        <TableHeaderSortLabel
+                          header={header}
+                          columnIndex={columnIndex}
+                          disabled={resizingColumn !== null}
+                          onSort={() => toggleSort(columnIndex)}
+                        />
+                        <Popover
+                          open={isMenuOpen}
+                          onOpenChange={(open) =>
+                            setFilterMenuOpen(columnIndex, open)
                           }
-                          onMouseEnter={() =>
-                            extendSelection(rowIndex, columnIndex)
-                          }
-                          onTouchStart={(event) =>
-                            startTouchSelection(event, rowIndex, columnIndex)
-                          }
-                          onTouchMove={extendTouchSelection}
-                          onTouchEnd={endTouchSelection}
-                          onTouchCancel={stopDragging}
-                          onDoubleClick={(event) => {
-                            if (isInteractiveSelectionTarget(event.target)) {
-                              return;
-                            }
-                            openCellDialog(row.key, columnIndex);
-                          }}
                         >
-                          {renderCellContent(cell, longTextExpanded)}
-                        </td>
-                      );
-                    })}
-                    {hasFillerColumn && (
-                      <td className={styles.fillerCell} aria-hidden="true" />
-                    )}
-                  </tr>
-                  {detailOpen && (
-                    <tr id={detailId} className={styles.detailRow}>
+                          <PopoverTrigger asChild>
+                            <button
+                              className={`${styles.filterTrigger} ${
+                                isFiltered ? styles.filterTriggerActive : ''
+                              }`}
+                              type="button"
+                              aria-label={t('markdownTable.filterColumn', {
+                                column: columnName,
+                              })}
+                              aria-controls={
+                                isMenuOpen ? filterMenuId : undefined
+                              }
+                            >
+                              <FilterIcon aria-hidden="true" />
+                            </button>
+                          </PopoverTrigger>
+                          {isMenuOpen && (
+                            <ColumnFilterMenu
+                              key={columnIndex}
+                              id={filterMenuId}
+                              columnName={columnName}
+                              columnIndex={columnIndex}
+                              filter={filters[columnIndex]}
+                              isNumeric={numericColumns[columnIndex] ?? false}
+                              options={openFilterOptions}
+                              onApply={setColumnFilter}
+                              onClose={closeFilterMenu}
+                            />
+                          )}
+                        </Popover>
+                        <button
+                          className={styles.sortTrigger}
+                          type="button"
+                          disabled={resizingColumn !== null}
+                          onClick={() => toggleSort(columnIndex)}
+                          aria-label={sortAriaLabel}
+                          data-sort-direction={
+                            isSorted ? sort.direction : 'none'
+                          }
+                        >
+                          <ArrowDownUpIcon aria-hidden="true" />
+                        </button>
+                      </div>
+                      <button
+                        className={styles.resizeHandle}
+                        type="button"
+                        onMouseDown={(event) =>
+                          startColumnResize(event, columnIndex)
+                        }
+                        onDoubleClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          autoFitColumn(columnIndex);
+                        }}
+                        onKeyDown={(event) =>
+                          resizeColumnWithKeyboard(event, columnIndex)
+                        }
+                        role="separator"
+                        aria-label={t('markdownTable.resizeColumn', {
+                          column: columnName,
+                        })}
+                        aria-orientation="vertical"
+                        aria-valuemin={MIN_COLUMN_WIDTH}
+                        aria-valuemax={MAX_COLUMN_WIDTH}
+                        aria-valuenow={
+                          columnWidths[columnIndex] ??
+                          adaptiveColumnMetrics[columnIndex]?.baseWidth ??
+                          DEFAULT_COLUMN_WIDTH
+                        }
+                      />
+                    </th>
+                  );
+                })}
+                {hasFillerColumn && (
+                  <th className={styles.fillerHeaderCell} aria-hidden="true" />
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.map((row, rowIndex) => {
+                const detailOpen = detailRowKey === row.key;
+                const detailId = `${tableId}-detail-${row.key}`;
+                return (
+                  <Fragment key={row.key}>
+                    <tr>
                       <td
                         data-selection-copy-ignore
-                        className={styles.detailCell}
-                        colSpan={
-                          orderedVisibleColumnIndexes.length +
-                          1 +
-                          (hasFillerColumn ? 1 : 0)
-                        }
+                        className={`${styles.cell} ${styles.actionCell} ${
+                          freezeFirstColumn ? styles.stickyActionCell : ''
+                        }`}
                       >
-                        <div className={styles.detailPanel}>
-                          <span className="sr-only">
-                            {t('markdownTable.detailsHeader')}
-                          </span>
-                          {detailColumnIndexes.map((columnIndex) => {
-                            const header = table.headers[columnIndex];
-                            const cell = row.cells[columnIndex];
-                            if (!header || !cell) return null;
-                            return (
-                              <div
-                                key={`${row.key}-detail-${columnIndex}`}
-                                className={styles.detailItem}
-                              >
-                                <div
-                                  className={styles.detailLabel}
-                                  data-overflow-tooltip="detail-label"
-                                  data-column-index={columnIndex}
-                                >
-                                  {header.content}
-                                </div>
-                                <div className={styles.detailValue}>
-                                  {renderDetailValue(
-                                    cell,
-                                    longTextExpanded,
-                                    rowIndex,
-                                    columnIndex,
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                          {detailColumnIndexes.length === 0 && (
-                            <div className={styles.emptyValue}>
-                              {t('markdownTable.customColumns.noDetails')}
-                            </div>
+                        <button
+                          className={styles.rowDetailButton}
+                          type="button"
+                          onClick={(event) =>
+                            toggleRowDetail(
+                              row.key,
+                              event.currentTarget.closest('tr'),
+                            )
+                          }
+                          aria-expanded={detailOpen}
+                          aria-controls={detailId}
+                          aria-label={t(
+                            detailOpen
+                              ? 'markdownTable.closeRowDetailsAria'
+                              : 'markdownTable.rowDetailsAria',
+                            { index: rowIndex + 1 },
                           )}
-                        </div>
+                        >
+                          {detailOpen ? (
+                            <MinusIcon aria-hidden="true" />
+                          ) : (
+                            <PlusIcon aria-hidden="true" />
+                          )}
+                        </button>
                       </td>
+                      {orderedVisibleColumnIndexes.map((columnIndex) => {
+                        const cell = row.cells[columnIndex];
+                        if (!cell) return null;
+                        const isAutoNumericCell =
+                          (numericColumns[columnIndex] ?? false) &&
+                          !cell.textAlign;
+                        const cellAlignStyle = cell.textAlign
+                          ? { textAlign: cell.textAlign }
+                          : undefined;
+                        const isFrozenColumn =
+                          frozenColumnIndex === columnIndex;
+                        return (
+                          <td
+                            key={cell.key}
+                            className={`${styles.cell} ${
+                              isAutoNumericCell ? styles.numericCell : ''
+                            } ${
+                              isCellSelected(rowIndex, columnIndex)
+                                ? styles.selectedCell
+                                : ''
+                            } ${isFrozenColumn ? styles.frozenCell : ''}`}
+                            style={cellAlignStyle}
+                            data-row-index={rowIndex}
+                            data-column-index={columnIndex}
+                            onMouseDown={(event) =>
+                              startSelection(event, rowIndex, columnIndex)
+                            }
+                            onMouseEnter={() =>
+                              extendSelection(rowIndex, columnIndex)
+                            }
+                            onTouchStart={(event) =>
+                              startTouchSelection(event, rowIndex, columnIndex)
+                            }
+                            onTouchMove={extendTouchSelection}
+                            onTouchEnd={endTouchSelection}
+                            onTouchCancel={() => {
+                              lastTapRef.current = null;
+                              stopDragging();
+                            }}
+                            onDoubleClick={(event) => {
+                              if (
+                                isInteractiveSelectionTarget(event.target) ||
+                                Date.now() <
+                                  suppressSyntheticDoubleClickUntilRef.current
+                              ) {
+                                return;
+                              }
+                              openCellDialog(row.key, columnIndex);
+                            }}
+                          >
+                            {renderCellContent(cell, longTextExpanded)}
+                          </td>
+                        );
+                      })}
+                      {hasFillerColumn && (
+                        <td className={styles.fillerCell} aria-hidden="true" />
+                      )}
                     </tr>
-                  )}
-                </Fragment>
-              );
-            })}
-          </tbody>
-        </table>
-        {visibleRows.length === 0 && (
-          <div className={styles.emptyState} data-selection-copy-ignore>
-            {table.rows.length === 0
-              ? t('markdownTable.empty')
-              : t('markdownTable.emptyFiltered')}
-          </div>
-        )}
+                    {detailOpen && (
+                      <tr id={detailId} className={styles.detailRow}>
+                        <td
+                          data-selection-copy-ignore
+                          className={styles.detailCell}
+                          colSpan={
+                            orderedVisibleColumnIndexes.length +
+                            1 +
+                            (hasFillerColumn ? 1 : 0)
+                          }
+                        >
+                          <div className={styles.detailPanel}>
+                            <span className="sr-only">
+                              {t('markdownTable.detailsHeader')}
+                            </span>
+                            {detailColumnIndexes.map((columnIndex) => {
+                              const header = table.headers[columnIndex];
+                              const cell = row.cells[columnIndex];
+                              if (!header || !cell) return null;
+                              return (
+                                <div
+                                  key={`${row.key}-detail-${columnIndex}`}
+                                  className={styles.detailItem}
+                                >
+                                  <div
+                                    className={styles.detailLabel}
+                                    data-overflow-tooltip="detail-label"
+                                    data-column-index={columnIndex}
+                                  >
+                                    {header.content}
+                                  </div>
+                                  <div className={styles.detailValue}>
+                                    {renderDetailValue(
+                                      cell,
+                                      longTextExpanded,
+                                      rowIndex,
+                                      columnIndex,
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {detailColumnIndexes.length === 0 && (
+                              <div className={styles.emptyValue}>
+                                {t('markdownTable.customColumns.noDetails')}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+          {visibleRows.length === 0 && (
+            <div className={styles.emptyState} data-selection-copy-ignore>
+              {t(resolveTableEmptyMessageKey(table.rows.length, searchQuery))}
+            </div>
+          )}
+        </div>
+        <TableScrollEdgeShadows
+          edges={scrollEdges}
+          frozen={freezeFirstColumn}
+        />
       </div>
       <TableOverflowTooltip
         ref={overflowTooltipRef}
@@ -4520,7 +4516,7 @@ export function EnhancedTable({
           isLandscapeRotated
         }
         suppressedPointerRef={fullscreenClickPointerRef}
-        resetKey={`${longTextExpanded ? 1 : 0}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}`}
+        resetKey={`${longTextExpanded ? 1 : 0}:${density}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}:${searchQuery}`}
       />
       {freezeFirstColumn && frozenColumnShadowLeft !== null && (
         <div
@@ -4560,7 +4556,7 @@ export function EnhancedTable({
         {currentCellDialogCell && (
           <DialogContent
             ref={cellDialogRef}
-            className="sm:max-w-lg"
+            className="flex flex-col sm:max-w-2xl"
             showCloseButton={false}
             overlayProps={{ onMouseDown: closeCellDialog }}
             onOpenAutoFocus={(event) => {
@@ -4582,16 +4578,22 @@ export function EnhancedTable({
                 <span className="sr-only">{t('markdownTable.close')}</span>
               </Button>
             </DialogClose>
-            <DialogHeader>
-              <DialogTitle>{t('markdownTable.cellDialogTitle')}</DialogTitle>
+            <DialogHeader className="shrink-0 pe-8">
+              <DialogTitle className="truncate">
+                {currentCellDialogColumnName
+                  ? t('markdownTable.readability.cellDialogTitle', {
+                      column: currentCellDialogColumnName,
+                    })
+                  : t('markdownTable.cellDialogTitle')}
+              </DialogTitle>
             </DialogHeader>
             <div
               ref={cellDialogValueRef}
-              className="max-h-[200px] min-h-[100px] cursor-text overflow-auto rounded-lg border bg-background/70 p-3 leading-relaxed font-semibold whitespace-pre-wrap break-words select-text"
+              className={`${styles.cellDialogValue} min-w-0 flex-1 cursor-text overflow-auto rounded-lg border bg-background/70 p-3 text-sm leading-relaxed font-normal whitespace-pre-wrap break-words select-text`}
             >
               {currentCellDialogCell.content}
             </div>
-            <DialogFooter>
+            <DialogFooter className="shrink-0">
               <Button variant="outline" onClick={copyCellDialogValue}>
                 {copiedCellDialog
                   ? t('code.copied')
@@ -4649,9 +4651,15 @@ export function EnhancedTable({
         }}
         onKeyDown={handleShadowDialogTab}
         onEscapeKeyDown={(event) => {
+          // No IME branch here: Radix already preventDefaults every Escape, so
+          // guarding composition at this level would be unobservable. The
+          // observable IME protection lives in the search input's own handler.
           if (columnContextMenu) {
             event.preventDefault();
             setColumnContextMenu(null);
+          } else if (isTableSearchEscapeTarget(event)) {
+            // The search input owns clearing/collapsing; only shield the dialog.
+            event.preventDefault();
           }
         }}
       >

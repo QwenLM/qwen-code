@@ -1,3 +1,4 @@
+import { WORKSPACE_HOOKS_MESSAGES_AR } from '../components/dialogs/workspace-hooks-messages.js';
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
@@ -111,6 +112,20 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'remoteAccess.apply': 'تطبيق المصادر',
   'remoteAccess.copied': 'تم النسخ.',
   'remoteAccess.copyFailed': 'تعذر النسخ. أظهر القيمة وحددها لنسخها يدويًا.',
+  'oauthSession.title': 'جلسات تسجيل الدخول عبر OAuth',
+  'oauthSession.description':
+    'جلسات المتصفح المصادق عليها عبر مزوّد OAuth خارجي.',
+  'oauthSession.signedInAs': 'مسجّل الدخول باسم',
+  'oauthSession.viaBearer':
+    'تستخدم علامة التبويب هذه bearer token. فيما يلي جلسات متصفح OAuth النشطة.',
+  'oauthSession.currentDevice': 'الجلسة الحالية',
+  'oauthSession.signOut': 'تسجيل الخروج',
+  'oauthSession.signOutOthers': 'إنهاء الجلسات الأخرى',
+  'oauthSession.revoke': 'إلغاء',
+  'oauthSession.noSessions': 'لا توجد جلسات متصفح OAuth نشطة.',
+  'oauthSession.actionFailed': 'تعذر تحديث جلسات OAuth.',
+  'oauthSession.provider': 'المزوّد',
+  'oauthSession.expiresAt': 'تنتهي في',
   'capacityChoice.persistenceUnconfirmed':
     'تعذر تأكيد حفظ الدور المتقطع الأخير.',
   'capacityChoice.title': 'اختر مساحة عمل لإيقافها',
@@ -200,6 +215,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.connection.unavailable': 'تعذر الوصول إلى الخدمة.',
   'localControl.connectionRetry': 'انقطع الاتصال. أعد المحاولة لتحديث رمز QR.',
   'daemon.connection.retry': 'إعادة محاولة الاتصال',
+  ...WORKSPACE_HOOKS_MESSAGES_AR,
+  'sidebar.overview.hooksBroken': (v) =>
+    `عدد الخطافات: ${v?.count ?? 0}، المعطوبة منها: ${v?.broken ?? 0}. افتح إدارة الخطافات لتعطيلها أو إصلاحها.`,
+  'hooks.source.user': 'المستخدم',
+  'hooks.source.project': 'المشروع',
+  'hooks.source.system': 'النظام',
+  'hooks.source.extensions': 'الإضافة',
+  'hooks.source.session': 'الجلسة',
+  'hooks.source.unknown': 'مصدر غير معروف',
   'hooksApproval.title': 'يرغب هذا المشروع في تشغيل خطافات (Hooks)',
   'hooksApproval.description':
     'تُشغّل الخطافات الموجودة في .qwen/settings.json الخاص بهذا المشروع أوامر على جهازك. وتبقى معطّلة حتى توافق على هذا التكوين بالضبط. أي تغيير في الخطافات أو ملف .env الخاص بالمشروع سيعيد طلب الموافقة.',
@@ -1022,6 +1046,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerAdd.trigger': 'إضافة إلى الرسالة',
   'composerMobile.expand': 'توسيع المحرر',
   'composerMobile.advancedMode': 'التبديل إلى الوضع المتقدم',
+  'composerMobile.tapOrHold': 'اضغط للكتابة أو اضغط مطولًا للتحدث',
   'composerMobile.simpleMode': 'التبديل إلى الوضع البسيط',
   'composerMobile.hideKeyboard': 'إخفاء لوحة المفاتيح',
   'composerMobile.collapseComposer': 'إخفاء حقل الإدخال',
@@ -1600,6 +1625,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyUnpin': 'إلغاء التثبيت',
   'editor.historySend': 'إرسال الآن',
   'editor.historyDelete': 'إزالة من السجل',
+  'editor.historyMore': 'المزيد من الإجراءات',
+  'editor.historyCancel': 'إلغاء',
+  'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
+  'editor.historyDeleteConfirm': 'إزالة',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -2061,6 +2090,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'الوصول إلى الملفات المحلية محجوب داخل إطار عبر مصدر مختلف. افتح Web Shell في علامة تبويب متصفح مستقلة لربط دليل.',
   'localFiles.blocker.unsupportedBrowser':
     'لا يدعم هذا المتصفح واجهة File System Access API. استخدم Chrome أو Edge لربط دليل محلي.',
+  'localFiles.blocker.mobileUnsupported':
+    'لا يستطيع هذا المتصفح المحمول ربط دليل محلي. افتح Web Shell على حاسوب مكتبي باستخدام Chrome أو Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'هذه الصفحة ليست سياقًا آمنًا، لذا لن يمنح المتصفح حق الوصول إلى الملفات المحلية. افتح Web Shell عبر https في Chrome 132+ على Android، أو استخدم Chrome أو Edge على حاسوب مكتبي (متصفحات iOS لا تدعم الوصول إلى الأدلة).',
   'localFiles.blocker.workspaceIneligible':
     'لا تستطيع مساحة عمل هذه المحادثة استضافة دليل محلي (مساحة عمل غير موثوقة أو حية). استخدم جلسة في مساحة عمل عادية موثوقة بدلًا من ذلك.',
   'localFiles.blocker.workspaceResolving':
@@ -2375,6 +2408,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'بدّل إلى مساحة عمل أخرى أو أغلق الجلسة الحالية قبل الإزالة القسرية.',
   'sidebar.removeWorkspaceInProgress':
     'يقوم عميل آخر بإزالة مساحة العمل هذه بالفعل. حدّث بعد انتهاء تلك العملية.',
+  'sidebar.removeWorkspacePrimaryDisabled':
+    'لا يمكن إزالة مساحة العمل الأساسية',
+  'sidebar.removeWorkspaceStaticDisabled':
+    'لا يمكن إزالة مساحة العمل هذه أثناء التشغيل',
+  'sidebar.removeWorkspaceStartupNotice':
+    'تم تمرير مساحة العمل هذه عبر --workspace عند بدء التشغيل. ستؤدي إزالتها إلى إلغاء تحميلها فورًا واستبعادها من qwen daemon restart؛ إذا كان سكربت التشغيل الخارجي يمرر --workspace فحدّثه قبل إعادة التشغيل.',
+  'sidebar.removeWorkspaceDiscoveryRecordWarning':
+    'تمت إزالة مساحة العمل، لكن تعذّر على الخادم تحديث سجل الاكتشاف. قد تعيدها الأمر qwen daemon restart حتى يصبح السجل قابلاً للكتابة.',
   'sidebar.removeWorkspaceError': 'فشلت إزالة مساحة العمل',
   'sidebar.removeWorkspaceSessions': (v) => `الجلسات: ${v?.['count'] ?? 0}`,
   'sidebar.removeWorkspacePrompts': (v) =>
@@ -2557,6 +2598,56 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrActionsMenu': 'إجراءات PR',
+  'sidebar.sessionPrActionsMenuFor': (v) =>
+    `إجراءات PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranch': 'تحديث الفرع',
+  'sidebar.sessionPrUpdatingBranch': 'جارٍ التحديث…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `تحديث فرع PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranchConflictHint':
+    'قم بحل تعارضات الدمج محليًا أولاً',
+  'sidebar.sessionPrUpdateBranchSucceeded': 'تم تحديث الفرع.',
+  'sidebar.sessionPrUpdateBranchFailed': 'فشل تحديث الفرع.',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `تحديث فرع PR رقم ${v?.['number'] ?? ''}؟`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    'سيؤدي دمج الفرع الأساسي على GitHub إلى تشغيل CI جديد وقد يُلغي الموافقات الحالية حسب قواعد المستودع.',
+  'sidebar.sessionPrUpdateBranchConfirmAction': 'تحديث الفرع',
+  'sidebar.sessionPrDismissReview': 'رفض طلب التعديل…',
+  'sidebar.sessionPrDismissReviewMenu': 'رفض طلبات التعديل…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `رفض طلبات التعديل على PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewDesc':
+    'اختر المراجعات المانعة لرفضها وأدخل سببًا يُسجّل على GitHub.',
+  'sidebar.sessionPrDismissReviewLoading': 'جارٍ تحميل المراجعات المانعة…',
+  'sidebar.sessionPrDismissReviewLoadFailed': 'تعذر تحميل المراجعات المانعة.',
+  'sidebar.sessionPrDismissReviewRetry': 'إعادة المحاولة',
+  'sidebar.sessionPrDismissReviewEmpty':
+    'لا توجد مراجعات نشطة تطلب تعديلات على هذا PR.',
+  'sidebar.sessionPrDismissReviewTerminal': 'لم يعد هذا PR مفتوحًا.',
+  'sidebar.sessionPrDismissReviewTruncated': 'عرض أحدث 50 مراجعة ذات قرار.',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `إيداع قديم ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `الإيداع الحالي ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `التنفيذ بصفتك @${v?.['login'] ?? ''} على GitHub`,
+  'sidebar.sessionPrDismissReviewReasonLabel': 'سبب الرفض',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder':
+    'اشرح سبب رفض طلب التعديل…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': 'تمت المعالجة في أحدث إيداع',
+  'sidebar.sessionPrDismissReviewPresetOutdated': 'المراجعة أصبحت قديمة',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': 'لم تعد تمنع الدمج',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `رفض ${v?.['count'] ?? 0} مراجعة`,
+  'sidebar.sessionPrDismissReviewSubmitting': 'جارٍ الرفض…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `تم رفض ${v?.['count'] ?? 0} مراجعة.`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `تم رفض ${v?.['dismissed'] ?? 0} وفشل ${v?.['failed'] ?? 0}.`,
+  'sidebar.sessionPrDismissReviewFailed': 'فشل رفض المراجعة.',
+  'sidebar.sessionPrActionCancel': 'إلغاء',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `الفحوصات معلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -2894,6 +2985,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.approvalMode': 'تغيير وضع الموافقة',
   'local.auth': 'ربط مزود نماذج لغوية (LLM)',
   'auth.title': 'ربط مزود',
+  'auth.connectModel': 'ربط نموذج',
+  'auth.required': 'اربط نموذجًا قبل إرسال الرسالة.',
+  'auth.saved': 'تم حفظ إعدادات النموذج.',
   'auth.step.group': 'النوع',
   'auth.step.authorization': 'التفويض',
   'auth.step.provider': 'المزود',
@@ -2903,6 +2997,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.step.apiKey': 'مفتاح API',
   'auth.step.models': 'معرّفات النماذج',
   'auth.step.advanced': 'إعدادات متقدمة',
+  'auth.format': 'تنسيق واجهة API',
+  'auth.optionalAdvanced': 'إعدادات متقدمة (اختيارية)',
+  'auth.reviewConfig': 'مراجعة الإعدادات',
   'auth.protocol.openai': 'متوافق مع OpenAI',
   'auth.protocol.openaiDesc': 'تنسيق OpenAI API القياسي (الأكثر شيوعًا)',
   'auth.protocol.anthropic': 'متوافق مع Anthropic',
@@ -2912,7 +3009,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'لا يمكن أن يكون مفتاح API فارغًا.',
-  'auth.baseUrlInvalid': 'يجب أن يبدأ الرابط الأساسي بـ http:// أو https://.',
+  'auth.baseUrlInvalid':
+    'أدخل رابط HTTP أو HTTPS صالحًا بدون اسم مستخدم أو كلمة مرور.',
   'auth.baseUrlPrompt': 'أدخل نقطة نهاية API لهذا البروتوكول.',
   'auth.baseUrlRequired': 'لا يمكن أن يكون الرابط الأساسي فارغًا.',
   'auth.documentation': 'الوثائق',
@@ -2975,6 +3073,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.goal': 'تعيين هدف ومواصلة العمل حتى يتحقق',
   'local.recap': 'توليد ملخص للجلسة',
   'recap.label': 'ملخص الجلسة',
+  'recap.title': 'ملخص الجولة السابقة',
+  'recap.lastTurn': 'بداية الجولة الأخيرة',
   'recap.dismiss': 'إغلاق ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
@@ -4045,10 +4145,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'tool.collapse': '▲ طي',
   'toolGroup.moreKinds': (v) => ` +${v?.['count'] ?? 0}`,
   'sessionsOverview.current': 'الحالية',
-  'sessionsOverview.empty': 'لا توجد جلسات بعد',
+  'sessionsOverview.empty': 'أرسل رسالة لبدء جلسة وتابع حالتها هنا.',
+  'changeOverview.emptyUncommitted':
+    'بعد تعديل ملف في مساحة العمل، حدّث القائمة لرؤية التغييرات غير الملتزم بها.',
   'sessionsOverview.loadFailed': 'فشل تحميل الجلسات',
   'sessionsOverview.loading': 'جارٍ تحميل الجلسات…',
-  'sessionsOverview.noData': 'لا توجد بيانات',
+  'sessionsOverview.noData': 'لا توجد جلسات مطابقة',
   'sessionsOverview.openInSplit': 'فتح في العرض المقسم',
   'sessionsOverview.openInSplitHint':
     'عرض الجلسات المحددة جنبًا إلى جنب في هذه النافذة',
@@ -4800,6 +4902,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localControl.disabledHint':
     'التحكم المحلي متوقف. فعّله من الإعدادات لإقران هاتف على الشبكة نفسها.',
   'localControl.openSettings': 'فتح الإعدادات',
+  'localControl.guide': 'إعداد HTTPS والإضافة إلى الشاشة الرئيسية',
   'welcome.changeModel': '(/model للتغيير)',
   'welcome.defaultModel': 'نموذج غير معروف',
   'welcome.exitShellForSuggestion':
@@ -4808,6 +4911,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'welcome.placeholder': 'صِف المهمة أو استخدم @ للإشارة إلى ملف',
   'welcome.prompt': 'ما الذي تود فعله؟',
   'welcome.taskSuggestions': 'اقتراحات المهام',
+  'welcome.explore': 'استكشف المشروع',
+  'welcome.explorePrompt':
+    'اشرح هدف المشروع ودور ملفاته الرئيسية دون تعديل أي ملف.',
+  'welcome.run': 'طريقة التشغيل',
+  'welcome.runPrompt':
+    'راجع وثائق المشروع وإعداداته واشرح كيفية تشغيله محليًا دون تنفيذ أوامر أو تعديل ملفات.',
   'welcome.titlePrefix': 'مرحبًا بك في',
   'welcome.tipLabel': 'نصائح:',
 
@@ -5033,4 +5142,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
 };

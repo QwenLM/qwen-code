@@ -58,9 +58,7 @@ describe('App automatic recap', () => {
       recap.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
       await recap.promise;
     });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Manual recap'),
-    ]);
+    expect(visibleRecapTexts()).toEqual(['Manual recap']);
     expect(getAutoRecap(container)).toBeNull();
   });
 
@@ -539,7 +537,6 @@ describe('App automatic recap', () => {
     });
     expect(getAutoRecap(container)?.textContent).toContain('First away recap');
 
-    testState.blocks = Array.from({ length: 8 }, () => ({}));
     returnFromAway();
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
     await act(async () => {

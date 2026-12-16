@@ -40,6 +40,7 @@ import type {
   DaemonSessionSummary,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionCancelableTaskKind,
+  DaemonSessionTaskRuntimeOptions,
   DaemonSessionTaskRuntimeStatus,
   DaemonSessionTasksStatus,
   DaemonSessionWorkflowTaskStatus,
@@ -117,6 +118,8 @@ export type DaemonWorkflowModeStatus =
 
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
+  /** Typed restore-integrity failure waiting for user intervention. */
+  worktreeRestoreCode?: string;
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {
@@ -444,6 +447,11 @@ export interface DaemonSessionNotice {
   message: string;
   debugMessage?: string;
   recoverable?: boolean;
+  gitLock?: {
+    stale: boolean;
+    lockPath: string;
+    ageMs?: number;
+  };
   sourceRetry?: () => Promise<void>;
   createdAt: number;
 }
@@ -546,6 +554,8 @@ export interface GetTasksActionOptions {
   includeSubSessions?: boolean;
   /** Include the ones on linked daemons. */
   includeRemoteSubSessions?: boolean;
+  /** Include bounded recent event buffers for monitor tasks. */
+  includeMonitorEvents?: boolean;
 }
 
 export interface DaemonPromptImage {
@@ -743,7 +753,10 @@ export interface DaemonSessionActions {
    * `options.approvalMode` seeds the session's approval mode in the create
    * request itself, so the daemon applies it atomically at spawn instead of
    * requiring a follow-up `setApprovalMode` call.
-   * `options.modelServiceId` is a standalone-only atomic create override.
+   * `options.modelServiceId` is an atomic create override for standalone
+   * and workspace sessions. Workspace create applies it in the same
+   * `POST /session` request so the workspace default can persist and the
+   * response can report `modelApplied`.
    *
    * `options.sourceType` records immutable creator attribution.
    *
@@ -915,7 +928,10 @@ export interface DaemonSessionActions {
   ): Promise<DaemonRemovePendingPromptResult>;
   sendShellCommand(command: string): Promise<DaemonShellCommandResult>;
   getTasks(opts?: GetTasksActionOptions): Promise<DaemonSessionTasksStatus>;
-  getTaskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus>;
+  getTaskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(
     opts?: GetTasksActionOptions,
   ): Promise<DaemonSessionWorkflowTasksStatus>;

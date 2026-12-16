@@ -212,7 +212,7 @@ describe('GET /daemon/status lightweight metrics query option', () => {
     });
     expect(parseDaemonStatusQuery({ detail: 'bad' })).toEqual({
       ok: false,
-      error: 'detail must be one of: summary, full',
+      error: 'detail must be one of: health, summary, full',
       code: 'invalid_detail',
     });
     expect(parseDaemonStatusQuery({ metrics: 'bogus' })).toEqual({
@@ -300,6 +300,69 @@ describe('GET /daemon/status lightweight metrics query option', () => {
     expect(getSlowRoutes).toHaveBeenCalledTimes(1);
     expect(standard.runtime.metrics?.series).toHaveLength(1);
     expect(standard.runtime.metrics?.slowRoutes).toHaveLength(1);
+  });
+
+  it('passes the primary runtime environment to workspace hooks status', async () => {
+    const base = makeOptions();
+    const getWorkspaceHooksStatus = vi.fn(async () =>
+      okStatus({ hooks: [], events: {} }),
+    );
+    base.workspace = {
+      ...(base.workspace as unknown as Record<string, unknown>),
+      getWorkspaceHooksStatus,
+    } as unknown as DaemonWorkspaceService;
+    base.workspaceRegistry = {
+      primaryEntry: {
+        state: 'active',
+        current: {
+          runtime: {
+            env: {
+              mode: 'runtime-overlay',
+              effectiveEnv: { HOOK_DIR: '/srv/hooks' },
+            },
+          },
+        },
+      },
+      list: () => [],
+      listAll: () => [],
+    } as unknown as WorkspaceRegistry;
+    await buildDaemonStatusResponse('full', base);
+    expect(getWorkspaceHooksStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: 'GET /daemon/status',
+        workspaceCwd: WORKSPACE,
+      }),
+      { environment: { HOOK_DIR: '/srv/hooks' } },
+    );
+  });
+
+  it('builds hooks status without reading the primary runtime while it is not active', async () => {
+    const base = makeOptions();
+    const getWorkspaceHooksStatus = vi.fn(async () =>
+      okStatus({ hooks: [], events: {} }),
+    );
+    base.workspace = {
+      ...(base.workspace as unknown as Record<string, unknown>),
+      getWorkspaceHooksStatus,
+    } as unknown as DaemonWorkspaceService;
+    base.workspaceRegistry = {
+      get primary() {
+        throw new Error('Primary workspace runtime is unavailable.');
+      },
+      primaryEntry: { state: 'transitioning' },
+      list: () => [],
+      listAll: () => [],
+    } as unknown as WorkspaceRegistry;
+
+    await expect(
+      buildDaemonStatusResponse('full', base),
+    ).resolves.toBeDefined();
+    expect(getWorkspaceHooksStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: 'GET /daemon/status',
+        workspaceCwd: WORKSPACE,
+      }),
+    );
   });
 
   it('keeps the full section but omits runtime.metrics when detail=full and includeMetrics is false', async () => {
@@ -414,8 +477,282 @@ describe('GET /daemon/status metrics option through the real serve app', () => {
         .set('Host', host);
       expect(invalid.status).toBe(400);
       expect(invalid.body).toMatchObject({ code: 'invalid_metrics' });
+
+      const health = await supertest(app)
+        .get('/daemon/status?detail=health')
+        .set('Host', host);
+      expect(health.status).toBe(200);
+      expect(health.body.detail).toBe('health');
+      expect(health.body.capabilities).toBeUndefined();
+      expect(health.body.limits).toBeUndefined();
+      expect(health.body.workspaces).toBeUndefined();
+      expect(health.body.security).toBeUndefined();
+      expect(health.body.runtime.metrics).toBeUndefined();
+      expect(
+        Buffer.byteLength(JSON.stringify(health.body), 'utf8'),
+      ).toBeLessThan(1_500);
+
+      const invalidSince = await supertest(app)
+        .get('/daemon/status?metricsSince=-1')
+        .set('Host', host);
+      expect(invalidSince.status).toBe(400);
+      expect(invalidSince.body).toMatchObject({
+        code: 'invalid_metrics_since',
+      });
     } finally {
       await getServeAppLifecycle(app).close();
     }
+  });
+});
+
+describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
+  it('validates metricsSince strictly as a non-negative safe integer', () => {
+    expect(parseDaemonStatusQuery({ detail: 'health' })).toEqual({
+      ok: true,
+      detail: 'health',
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusQuery({ metricsSince: '0' })).toEqual({
+      ok: true,
+      detail: 'summary',
+      includeMetrics: true,
+      metricsSince: 0,
+    });
+    expect(parseDaemonStatusQuery({ metricsSince: '1700000000000' })).toEqual({
+      ok: true,
+      detail: 'summary',
+      includeMetrics: true,
+      metricsSince: 1_700_000_000_000,
+    });
+
+    for (const bad of [
+      '-1',
+      '1.5',
+      '1e5',
+      '',
+      ' 100',
+      '100 ',
+      'abc',
+      '0x10',
+      '99999999999999999999',
+      ['100', '200'],
+    ]) {
+      expect(parseDaemonStatusQuery({ metricsSince: bad })).toEqual({
+        ok: false,
+        error: 'metricsSince must be a non-negative finite integer',
+        code: 'invalid_metrics_since',
+      });
+    }
+  });
+
+  it('builds a <1.5 KB health envelope with the same issue rollup as summary', async () => {
+    const getMetricsSeries = vi.fn((): DaemonMetricsBucket[] => [
+      METRICS_BUCKET,
+    ]);
+    const getSlowRoutes = vi.fn(() => [
+      {
+        route: 'GET /sessions',
+        count: 10,
+        slowCount: 2,
+        maxMs: 400,
+        avgMs: 50,
+        lastSeenAtMs: 1_000,
+      },
+    ]);
+    const loadAdmission: LoadAdmissionSnapshot = {
+      enabled: true,
+      overloaded: true,
+      reason: 'cpu_load',
+      loadRatio: 2.3,
+      eventLoopLagP99Ms: 280,
+      sampledAtMs: 5_000,
+    };
+    const okMount = {
+      deviceKey: 'dev:1',
+      probePath: '/Users/example/very/long/workspace/path/one',
+      paths: [
+        '/Users/example/very/long/workspace/path/one',
+        '/Users/example/very/long/workspace/path/two',
+        '/var/folders/long/tmpdir/path',
+      ],
+      roles: ['qwen_home' as const, 'workspace' as const, 'tmpdir' as const],
+      level: 'ok' as const,
+      reason: null,
+      sampledAtMs: 5_000,
+      inodesSampledAtMs: 5_000,
+      freeBytes: 50_000_000_000,
+      totalBytes: 250_000_000_000,
+      freeRatio: 0.2,
+      freeInodes: 100_000_000,
+      totalInodes: 200_000_000,
+      freeInodeRatio: 0.5,
+      warnEnterBytes: 5_000_000_000,
+      warnExitBytes: 6_000_000_000,
+      critEnterBytes: 1_000_000_000,
+      critExitBytes: 1_500_000_000,
+      warnEnterInodes: 50_000,
+      warnExitInodes: 60_000,
+      critEnterInodes: 10_000,
+      critExitInodes: 15_000,
+    };
+    const warningMount = {
+      ...okMount,
+      deviceKey: 'dev:2',
+      probePath: '/mnt/low',
+      paths: ['/mnt/low'],
+      roles: ['workspace' as const],
+      level: 'warning' as const,
+      reason: 'bytes' as const,
+      freeBytes: 2_000_000_000,
+      freeRatio: 0.05,
+    };
+    const diskSpace = {
+      enabled: true,
+      level: 'warning' as const,
+      sampledAtMs: 5_000,
+      mounts: [okMount, warningMount],
+    };
+    const manyFeatures = Array.from({ length: 220 }, (_, i) => `feature_${i}`);
+    const sharedInputs = {
+      ...makeOptions(),
+      features: manyFeatures,
+      qwenCodeVersion: '0.30.0',
+      getMetricsSeries,
+      getSlowRoutes,
+      getLoadAdmissionSnapshot: () => loadAdmission,
+      getDiskSpaceSnapshot: () => diskSpace,
+    };
+
+    const health = await buildDaemonStatusResponse('health', sharedInputs);
+    const summaryNoMetrics = await buildDaemonStatusResponse('summary', {
+      ...sharedInputs,
+      includeMetrics: false,
+    });
+
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+    expect(getSlowRoutes).not.toHaveBeenCalled();
+    expect(health.detail).toBe('health');
+    expect(health.status).toBe(summaryNoMetrics.status);
+    expect(health.issues).toEqual(summaryNoMetrics.issues);
+    expect(health.daemon.qwenCodeVersion).toBe('0.30.0');
+    expect(health.runtime.loadAdmission).toEqual(loadAdmission);
+    // Health envelope keeps only alerting mounts and omits healthy mounts.
+    expect(health.runtime.diskSpace).toEqual({
+      ...diskSpace,
+      mounts: [warningMount],
+    });
+    expect(health.runtime.activity).toBeDefined();
+    expect('capabilities' in health).toBe(false);
+    expect('limits' in health).toBe(false);
+    expect('workspaces' in health).toBe(false);
+    expect('security' in health).toBe(false);
+    expect('metrics' in health.runtime).toBe(false);
+
+    const healthyHealth = await buildDaemonStatusResponse('health', {
+      ...sharedInputs,
+      getLoadAdmissionSnapshot: () => ({
+        ...loadAdmission,
+        overloaded: false,
+        reason: null,
+      }),
+      getDiskSpaceSnapshot: () => ({
+        enabled: true,
+        level: 'ok' as const,
+        sampledAtMs: 5_000,
+        mounts: [okMount],
+      }),
+    });
+    expect(healthyHealth.runtime.diskSpace?.mounts).toEqual([]);
+    const healthBytes = Buffer.byteLength(
+      JSON.stringify(healthyHealth),
+      'utf8',
+    );
+    const summaryBytes = Buffer.byteLength(
+      JSON.stringify(summaryNoMetrics),
+      'utf8',
+    );
+    expect(healthBytes).toBeLessThan(1_500);
+    expect(healthBytes).toBeLessThan(summaryBytes / 5);
+
+    const secondWarningMount = {
+      ...warningMount,
+      deviceKey: 'dev:3',
+      probePath: '/mnt/low-2',
+      paths: ['/mnt/low-2'],
+    };
+    const twoAlertHealth = await buildDaemonStatusResponse('health', {
+      ...sharedInputs,
+      getLoadAdmissionSnapshot: () => ({
+        ...loadAdmission,
+        overloaded: false,
+        reason: null,
+      }),
+      getDiskSpaceSnapshot: () => ({
+        enabled: true,
+        level: 'warning' as const,
+        sampledAtMs: 5_000,
+        mounts: [okMount, warningMount, secondWarningMount],
+      }),
+    });
+    expect(twoAlertHealth.runtime.diskSpace?.mounts).toEqual([
+      warningMount,
+      secondWarningMount,
+    ]);
+    expect(
+      Buffer.byteLength(JSON.stringify(twoAlertHealth), 'utf8'),
+    ).toBeGreaterThan(healthBytes);
+  });
+
+  it('filters runtime.metrics.series strictly to t > metricsSince while keeping runtime.metrics present', async () => {
+    const b1: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 1_000 };
+    const b2: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 6_000 };
+    const b3: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 11_000 };
+    const slowRoutes = [
+      {
+        route: 'GET /usage/dashboard',
+        count: 1,
+        slowCount: 1,
+        maxMs: 900,
+        avgMs: 900,
+        lastSeenAtMs: 11_000,
+      },
+    ];
+    const sharedInputs = {
+      ...makeOptions(),
+      getMetricsSeries: () => [b1, b2, b3],
+      getSlowRoutes: () => slowRoutes,
+    };
+
+    const delta = await buildDaemonStatusResponse('summary', {
+      ...sharedInputs,
+      metricsSince: 1_000,
+    });
+    expect(delta.runtime.metrics).toEqual({
+      series: [b2, b3],
+      slowRoutes,
+    });
+
+    const emptyDelta = await buildDaemonStatusResponse('summary', {
+      ...sharedInputs,
+      metricsSince: 11_000,
+    });
+    expect(emptyDelta.runtime.metrics).toEqual({
+      series: [],
+      slowRoutes,
+    });
+
+    const { poll } = captureStatusRoute(sharedInputs);
+    const httpDelta = await poll({ metricsSince: '6000' });
+    expect(httpDelta.statusCode).toBe(200);
+    expect(
+      (httpDelta.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toEqual({
+      series: [b3],
+      slowRoutes,
+    });
+
+    const httpBad = await poll({ metricsSince: '12.5' });
+    expect(httpBad.statusCode).toBe(400);
+    expect(httpBad.body).toMatchObject({ code: 'invalid_metrics_since' });
   });
 });

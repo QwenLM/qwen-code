@@ -65,6 +65,7 @@ import { SyntheticOutputTool } from '../tools/syntheticOutput.js';
 import { ExitPlanModeTool } from '../tools/exitPlanMode.js';
 import { createMemoryScopedAgentConfig } from '../memory/memory-scoped-agent-config.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import { PERMISSION_DENIED_RETRY_NOTE } from '../permissions/permission-denied-hooks.js';
 import type {
   CompletedToolCall,
   ExecutingToolCall,
@@ -1352,7 +1353,6 @@ describe('CoreToolScheduler', () => {
 
   function createSchedulerForLegacyToolTests(options: {
     toolsByName: Map<string, MockTool>;
-    onPermissionPromptTerminalSequence?: (terminalSequence: string) => void;
     approvalMode?: ApprovalMode;
     getApprovalMode?: () => ApprovalMode;
     getPermissionsDeny?: () => string[] | undefined;
@@ -1509,8 +1509,6 @@ describe('CoreToolScheduler', () => {
         chatRecordingService: options.chatRecordingService,
         onToolResultFullTurnModel: options.onToolResultFullTurnModel,
         isToolExecutionAllowed: options.isToolExecutionAllowed,
-        onPermissionPromptTerminalSequence:
-          options.onPermissionPromptTerminalSequence,
       },
     );
 
@@ -5334,6 +5332,9 @@ describe('CoreToolScheduler', () => {
     queueClassifierBlocks('dangerous shell command');
     const execute = vi.fn().mockResolvedValue(textResult('should not execute'));
     const harness = hookedAutoScheduler(askingTool({ execute }));
+    harness.hookSystem.firePermissionDeniedEvent.mockResolvedValueOnce({
+      hookSpecificOutput: { retry: true },
+    });
     const abortController = new AbortController();
 
     await scheduleAndSettle(
@@ -5350,7 +5351,11 @@ describe('CoreToolScheduler', () => {
       'auto-denied',
     );
     expect(execute).not.toHaveBeenCalled();
-    expect(firstBatch(harness.onAllToolCallsComplete)[0].status).toBe('error');
+    const [denied] = firstBatch(harness.onAllToolCallsComplete);
+    expectStatus(denied, 'error');
+    expect(denied.response.error?.message).toContain(
+      PERMISSION_DENIED_RETRY_NOTE,
+    );
     expectFailedToolSpan(ToolNames.SHELL, 'auto-denied', 'permission_denied');
   });
 
@@ -5555,41 +5560,6 @@ describe('CoreToolScheduler', () => {
     });
     expect(runSideQueryMock).not.toHaveBeenCalled();
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
-  });
-
-  it('hands its owner the terminal sequence of the permission prompt hook', async () => {
-    const onConfirm = vi.fn().mockResolvedValue(undefined);
-    const tool = new MockTool({
-      name: 'needs-approval',
-      kind: Kind.Edit,
-      getDefaultPermission: MOCK_TOOL_GET_DEFAULT_PERMISSION,
-      getConfirmationDetails: async () =>
-        execDetails('Confirm', 'needs-approval', 'needs-approval', onConfirm),
-    });
-    const onPermissionPromptTerminalSequence = vi.fn();
-    const { scheduler } = createSchedulerForLegacyToolTests({
-      toolsByName: toolMap(tool),
-      approvalMode: ApprovalMode.DEFAULT,
-      messageBus: hookBus(async (request) =>
-        hookResponse(
-          `${request.eventName}-hook`,
-          request.eventName === 'Notification'
-            ? { terminalSequence: '\u0007' }
-            : {},
-        ),
-      ),
-      disableHooks: false,
-      onPermissionPromptTerminalSequence,
-    });
-
-    await scheduleBatch(
-      scheduler,
-      toolRequest('prompted', tool.name, {}, 'prompt-prompted'),
-    );
-
-    await vi.waitFor(() =>
-      expect(onPermissionPromptTerminalSequence).toHaveBeenCalledWith('\u0007'),
-    );
   });
 
   it('attributes late permission notification API time to the call and its queued sibling', async () => {
@@ -10026,6 +9996,7 @@ describe('CoreToolScheduler request queueing', () => {
       denialState?: TestDenialState;
       disableHooks?: boolean;
       failPermissionDeniedHook?: boolean;
+      retryPermissionDenied?: boolean;
     },
     signal = new AbortController().signal,
   ) {
@@ -10036,7 +10007,13 @@ describe('CoreToolScheduler request queueing', () => {
       denialState = next;
     });
     const hookSystem = {
-      firePermissionDeniedEvent: vi.fn().mockResolvedValue(undefined),
+      firePermissionDeniedEvent: vi
+        .fn()
+        .mockResolvedValue(
+          options?.retryPermissionDenied
+            ? { hookSpecificOutput: { retry: true } }
+            : undefined,
+        ),
     };
     if (options?.failPermissionDeniedHook) {
       hookSystem.firePermissionDeniedEvent.mockRejectedValueOnce(
@@ -10141,7 +10118,10 @@ describe('CoreToolScheduler request queueing', () => {
   it('fires PermissionDenied hooks for pending AUTO classifier blocks', async () => {
     queueProtectedWriteBlock();
     const { onToolCallsUpdate, hookSystem } =
-      await autoApprovePendingProtectedWrite({ disableHooks: false });
+      await autoApprovePendingProtectedWrite({
+        disableHooks: false,
+        retryPermissionDenied: true,
+      });
 
     expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledWith(
       ToolNames.SHELL,
@@ -10151,8 +10131,11 @@ describe('CoreToolScheduler request queueing', () => {
       expect.any(AbortSignal),
       'pending-protected-write',
     );
-    expect(reportedCalls(onToolCallsUpdate).map((c) => c.status)).toContain(
-      'error',
+    const denied = reportedCalls(onToolCallsUpdate).find(
+      (c) => c.status === 'error',
+    );
+    expect(denied?.response.error?.message).toContain(
+      PERMISSION_DENIED_RETRY_NOTE,
     );
   });
 

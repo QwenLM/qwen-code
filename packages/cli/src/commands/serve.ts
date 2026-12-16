@@ -315,6 +315,7 @@ interface ServeArgs {
   'enable-session-shell': boolean;
   'tls-cert'?: string;
   'tls-key'?: string;
+  'oauth-config'?: string;
   web: boolean;
   open: boolean;
   'open-with-auth': boolean;
@@ -534,6 +535,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         description:
           'Path to a PEM private key file. Must be used together with --tls-cert.',
+      })
+      .option('oauth-config', {
+        type: 'string',
+        description:
+          'Path to a JSON config file for built-in remote OAuth login (GitHub / OIDC). Overrides QWEN_SERVE_OAUTH_CONFIG and operator serve.oauth settings.',
       })
       .option('experimental-lsp', {
         type: 'boolean',
@@ -1211,6 +1217,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     try {
       const loaded = loadSettings(
         primaryWorkspaceArg(argv.workspace) ?? process.cwd(),
+        { preserveInvalidWorkspaceSettings: true },
       );
       const merged = loaded.merged;
       const approvalMode = merged.tools?.approvalMode;
@@ -1346,6 +1353,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? { tlsCert: argv['tls-cert'] }
           : {}),
         ...(argv['tls-key'] !== undefined ? { tlsKey: argv['tls-key'] } : {}),
+        ...(argv['oauth-config'] !== undefined
+          ? { oauthConfig: argv['oauth-config'] }
+          : {}),
         allowPrivateAuthBaseUrl: argv['allow-private-auth-base-url'],
         mcpClientBudget,
         mcpBudgetMode: resolvedMcpMode,

@@ -16,7 +16,11 @@ import * as os from 'node:os';
 // Mock @qwen-code/qwen-code-core to avoid the undici dependency chain.
 // This is required so @qwen-code/acp-bridge/status can load (it imports
 // SkillError from core).
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { clampReasoningEffort } = await import(
+    '@qwen-code/qwen-code-core/core/reasoning-effort.js'
+  );
+
   class SkillError extends Error {
     code: string;
     constructor(message: string, code: string) {
@@ -69,9 +73,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     },
     REASONING_EFFORT_TIERS: ['low', 'medium', 'high', 'xhigh', 'max'],
     getGptReasoningCapabilities: vi.fn(() => undefined),
-    clampReasoningEffort: (
-      await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
-    ).clampReasoningEffort,
+    clampReasoningEffort,
     DEFAULT_STOP_HOOK_BLOCK_CAP: 5,
     DEFAULT_MAX_SUBAGENT_DEPTH: 5,
     DEFAULT_TOOL_OUTPUT_BATCH_BUDGET: 100_000,
@@ -439,6 +441,30 @@ describe('createDaemonWorkspaceService', () => {
           const status = await svc.getWorkspaceHooksStatus(makeCtx());
 
           expect(status.pendingApproval).toBeUndefined();
+        });
+      });
+
+      it('leaves a malformed workspace settings file intact on read-only polls', async () => {
+        await withIsolatedWorkspace(async ({ workspace }) => {
+          const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+          const malformed = '{"hooks": {"PreToolUse": [},';
+          await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+          await fs.writeFile(settingsPath, malformed, 'utf8');
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              boundWorkspace: workspace,
+              isWorkspaceTrusted: () => true,
+            }),
+          );
+
+          await Promise.allSettled([
+            svc.getWorkspaceHooksStatus(makeCtx()),
+            svc.getWorkspaceTrustStatus(makeCtx()),
+            svc.getWorkspacePermissionsStatus(makeCtx()),
+            svc.getWorkspaceVoiceStatus(makeCtx()),
+          ]);
+
+          expect(await fs.readFile(settingsPath, 'utf8')).toBe(malformed);
         });
       });
 

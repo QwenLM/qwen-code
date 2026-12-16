@@ -315,7 +315,48 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 24aab3c1e4 (#20575 and the web-shell/table-controls drift since
+// d6c3fd66f0) plus this contrast/typography slice measures 2,147,506 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,954,642, separate; +15,699 CSS
+// over the d6c3fd row above from the slice's scaled-typography CSS and main's
+// merged table controls). The +2,283 JS over that row is main's drift: this
+// slice changes no production JS/TS and the stylesheet is lifted out before
+// the JS budget check, so its CSS contributes zero renderer-JS bytes.
+// Third-party inputs are unchanged (first-party 2,133,695, lucide-react
+// 1,574,512, katex 601,340, react-dom 545,403) and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
+// Merging main 8cd4d89b76e3 (#20332 hidden-skill opacity, #20495 daemon perf
+// trim, #20377 managed kill, #20575 effort tiers, #20572 auth enforcedType,
+// #20580 stream timer arming, #20493 hook terminalSequence) on top of
+// fa1c00a68924 with the trajectory branch measures 2,150,380 injected JS bytes
+// on this host's full build (component CSS 1,949,531), unchanged from the
+// fa1c00a68924 row and +2,878 over main's 2,147,502 row; the
+// FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
+// unchanged. Re-track the merged measurement and retain the derived 713 /
+// 1,713 byte warning and ceiling margins.
+// Merging main 96f6b408b4e0 on top of the 8cd4d89b76e3 row measures
+// 2,149,421 injected JS bytes on Node 22.23.4 x64 (component CSS 1,964,180),
+// including this Care Mode branch's 264 JS bytes of stable attribute hooks
+// while all Care Mode CSS, copy, attribute and prop stay out of the transcript
+// entry. Merging main f9537b888cad on top of that row (#20403 spreadsheet
+// preview, #20481 async user questions, #20516 turn-header follow-ups) measures
+// 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
+// Merging main 8bc317c6b625 on top of the table readability slice (which adds
+// the 5-locale markdownTable.readability.cellDialogTitle key and the
+// table-value-format module) measures 2,153,787 injected JS bytes on Node
+// 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
+// with the same 713 / 1,713 margins so the hard ceiling clears.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_787;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -100,6 +100,7 @@ import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import * as jsonl from '../utils/jsonl-utils.js';
+import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
   isGeneratedUiStateRecord,
@@ -227,6 +228,12 @@ import {
   removeSessionBranchSidecar,
   sessionBranchSidecarPath,
 } from './session-branch-sidecar.js';
+import {
+  copySessionCwdSidecar,
+  moveSessionCwdSidecar,
+  removeSessionCwdSidecar,
+  sessionCwdSidecarPath,
+} from './session-cwd-sidecar.js';
 import {
   moveSessionArtifactSummarySidecar,
   readSessionArtifactSummarySidecar,
@@ -2258,6 +2265,9 @@ export class SessionService {
         sessionId,
       ),
     );
+    removeSessionCwdSidecar(
+      sessionCwdSidecarPath(this.getChatsDirForState(droppedState), sessionId),
+    );
   }
 
   // The kept transcript's Goal is authoritative. Unlike a title label, an
@@ -2442,6 +2452,13 @@ export class SessionService {
       moveSessionAttributionSidecar(
         sessionAttributionSidecarPath(srcChatsDir, sessionId),
         sessionAttributionSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
+    moveOptionalSidecar('cwd sidecar', () =>
+      moveSessionCwdSidecar(
+        sessionCwdSidecarPath(srcChatsDir, sessionId),
+        sessionCwdSidecarPath(dstChatsDir, sessionId),
+        action === 'move' ? to.getProjectRoot() : undefined,
       ),
     );
   }
@@ -5061,7 +5078,8 @@ export class SessionService {
               record.subtype !== 'session_source' &&
               record.subtype !== 'session_execution_engine' &&
               record.subtype !== 'session_model' &&
-              record.subtype !== 'session_approval_mode'
+              record.subtype !== 'session_approval_mode' &&
+              record.subtype !== 'session_automatic_memory'
             );
           })
         ) {
@@ -5249,6 +5267,9 @@ export class SessionService {
       removeSessionAttributionSidecar(
         sessionAttributionSidecarPath(d, sessionId),
       ),
+    );
+    removeSidecar((d) =>
+      removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
     );
     assertCleanupOwned?.();
     this.removePromptLedgers(sessionId);
@@ -6411,7 +6432,19 @@ export class SessionService {
     };
     validateTargetBranchPoint();
 
-    const body = forked.map((r) => JSON.stringify(r)).join('\n') + '\n';
+    const body =
+      forked
+        .map((record) =>
+          JSON.stringify(
+            record.toolCallResult
+              ? {
+                  ...record,
+                  toolCallResult: slimToolResultDisplay(record.toolCallResult),
+                }
+              : record,
+          ),
+        )
+        .join('\n') + '\n';
     const operationId = randomUUID();
     const artifactSnapshots =
       rebuildSessionArtifactSnapshot(forked, newSessionId)?.artifacts ?? [];
@@ -6537,6 +6570,11 @@ export class SessionService {
             `branch committed session=${newSessionId} but its title sidecar could not be copied from ${sourceSessionId}`,
           );
         }
+      }
+      if (!copySessionCwdSidecar(chatsDir, sourceSessionId, newSessionId)) {
+        this.warn(
+          `branch committed session=${newSessionId} but its cwd sidecar could not be copied from ${sourceSessionId}`,
+        );
       }
       await copyForkAttributionSidecar({
         chatsDir,

@@ -7,7 +7,7 @@
 import { registerManagedPackagePreparation } from './managed-package-preparation.js';
 import * as crypto from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { isWithinRoot } from '../../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { MANAGED_PACKAGE_MAX_ARCHIVE_BYTES } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -28,8 +28,14 @@ import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   SettingScope,
   ExtensionNotUpdatableError,
+  resolveDeclaredExtensionId,
 } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
-import { getWorkspaceManifestRevision } from '@qwen-code/qwen-code-core/extension/workspace-extension-manifest.js';
+import { canonicalizeWorkspacePath } from '@qwen-code/qwen-code-core/extension/extension-store.js';
+import {
+  collectDeclaredExtensionIds,
+  getWorkspaceManifestRevision,
+  readWorkspaceExtensionsManifest,
+} from '@qwen-code/qwen-code-core/extension/workspace-extension-manifest.js';
 import { isSupportedArchiveUrl } from '@qwen-code/qwen-code-core/extension/github.js';
 import {
   qualifySkillName,
@@ -90,6 +96,69 @@ const EXTENSION_INTERACTIVE_PREPARE_DEADLINE_MS =
 const EXTENSION_UPDATE_CHECK_DEADLINE_MS = 2 * 60_000;
 const EXTENSION_ARCHIVE_UPLOAD_LIMIT = '10mb';
 const MAX_EXTENSION_BATCH_SIZE = 100;
+const MAX_EXTENSION_SOURCE_DIGEST_BYTES = 256;
+
+const hasControlCharacter = (value: string): boolean =>
+  Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  });
+
+const parseOptionalSourceDigest = (
+  value: unknown,
+  res: Response,
+): string | undefined | null => {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    value.trim().length === 0 ||
+    Buffer.byteLength(value, 'utf8') > MAX_EXTENSION_SOURCE_DIGEST_BYTES ||
+    hasControlCharacter(value)
+  ) {
+    res.status(400).json({
+      error:
+        '`sourceDigest` must be a non-empty string without control characters',
+    });
+    return null;
+  }
+  return value;
+};
+
+const parseSuppressGlobalFallback = (
+  req: Request,
+  res: Response,
+  safeBody: SafeBody,
+  allowQuery: boolean,
+): boolean | undefined | null => {
+  const bodyValue = safeBody(req)['suppressGlobalFallback'];
+  if (bodyValue !== undefined && typeof bodyValue !== 'boolean') {
+    res
+      .status(400)
+      .json({ error: '`suppressGlobalFallback` must be a boolean' });
+    return null;
+  }
+  if (!allowQuery) {
+    return bodyValue;
+  }
+  const rawQuery = req.query['suppressGlobalFallback'];
+  if (rawQuery === undefined) {
+    return bodyValue;
+  }
+  if (rawQuery !== 'true' && rawQuery !== 'false') {
+    res
+      .status(400)
+      .json({ error: '`suppressGlobalFallback` must be a boolean' });
+    return null;
+  }
+  const queryValue = rawQuery === 'true';
+  if (bodyValue !== undefined && bodyValue !== queryValue) {
+    res.status(400).json({
+      error: '`suppressGlobalFallback` query and body values must match',
+    });
+    return null;
+  }
+  return queryValue;
+};
 
 const extensionArchiveBodyParser = express.raw({
   type: 'application/octet-stream',
@@ -363,11 +432,6 @@ const parseExtensionInstallSource = (
     }
     return { source };
   }
-  const hasControlCharacter = (value: string): boolean =>
-    Array.from(value).some((character) => {
-      const code = character.charCodeAt(0);
-      return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-    });
   if (hasControlCharacter(source)) {
     res.status(400).json({ error: '`source` credentials are invalid' });
     return null;
@@ -516,6 +580,7 @@ const buildExtensionSkillStates = (
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !runtime.trusted,
       workspaceTrusted: runtime.trusted,
+      preserveInvalidWorkspaceSettings: true,
     }),
   );
   const parentEnabled =
@@ -2244,6 +2309,8 @@ export function registerWorkspaceExtensionRoutes(
     const allowPreRelease = body['allowPreRelease'];
     const registry = body['registry'];
     const credentialPersistence = body['credentialPersistence'];
+    const sourceDigest = parseOptionalSourceDigest(body['sourceDigest'], res);
+    if (sourceDigest === null) return;
     if (typeof source !== 'string' || !source) {
       res.status(400).json({ error: 'Missing or invalid source' });
       return;
@@ -2452,6 +2519,7 @@ export function registerWorkspaceExtensionRoutes(
               ...(typeof allowPreRelease === 'boolean'
                 ? { allowPreRelease }
                 : {}),
+              ...(sourceDigest !== undefined ? { sourceDigest } : {}),
             },
             requestConsent: () => Promise.resolve(),
             cwd: installWorkspaceCwd,
@@ -2481,6 +2549,9 @@ export function registerWorkspaceExtensionRoutes(
               : {}),
             ...(committed.versionSlot
               ? { versionSlot: committed.versionSlot }
+              : {}),
+            ...(committed.sourceDigest
+              ? { sourceDigest: committed.sourceDigest }
               : {}),
             ...(gitCredential
               ? {
@@ -2518,6 +2589,96 @@ export function registerWorkspaceExtensionRoutes(
                 ? [versionedRuntime]
                 : () => workspaceRegistry.listAll(),
             }
+          : {}),
+      },
+    );
+  });
+
+  app.post('/extensions/prune', mutate({ strict: true }), (req, res) => {
+    const body = safeBody(req);
+    const dryRun = body['dryRun'];
+    const missingWorkspaces = body['missingWorkspaces'];
+    const pruneDisabled = body['pruneDisabled'];
+    if (dryRun !== undefined && typeof dryRun !== 'boolean') {
+      res.status(400).json({ error: '`dryRun` must be a boolean' });
+      return;
+    }
+    if (
+      missingWorkspaces !== undefined &&
+      typeof missingWorkspaces !== 'boolean'
+    ) {
+      res.status(400).json({ error: '`missingWorkspaces` must be a boolean' });
+      return;
+    }
+    if (pruneDisabled !== undefined && typeof pruneDisabled !== 'boolean') {
+      res.status(400).json({ error: '`pruneDisabled` must be a boolean' });
+      return;
+    }
+    const manager = primaryController.createExtensionManager(
+      boundWorkspace,
+      true,
+    );
+    sendOperation(
+      req,
+      res,
+      'POST /extensions/prune',
+      manager,
+      'prune',
+      {},
+      async (extensionManager, _signal, context) => {
+        const additionalProtectedIds = new Set<string>();
+        for (const runtime of workspaceRegistry?.listAll() ?? []) {
+          if (!runtime.trusted || runtime.routeFileSystemFactory.sshWorkspace) {
+            continue;
+          }
+          const { manifest } = readWorkspaceExtensionsManifest(
+            runtime.workspaceCwd,
+          );
+          for (const id of collectDeclaredExtensionIds(
+            manifest,
+            (name, declaration) =>
+              resolveDeclaredExtensionId(
+                name,
+                declaration,
+                runtime.workspaceCwd,
+              ),
+          ) ?? []) {
+            additionalProtectedIds.add(id);
+          }
+        }
+        const committed = await context!.commit(async (onCommitted) => {
+          const result = await extensionManager.pruneUnusedVersions(
+            {
+              dryRun: dryRun === true,
+              ...(missingWorkspaces === true
+                ? { pruneMissingWorkspaces: true }
+                : {}),
+              ...(pruneDisabled === true ? { pruneDisabled: true } : {}),
+            },
+            additionalProtectedIds,
+          );
+          onCommitted(result.snapshot.generation);
+          return {
+            generation: result.snapshot.generation,
+            result,
+            ...(result.warnings ? { warnings: result.warnings } : {}),
+          };
+        });
+        return {
+          status: 'pruned',
+          dryRun: dryRun === true,
+          removedWorkspaceRefs: committed.result.removedWorkspaceRefs,
+          pruned: committed.result.pruned.map((item) => ({
+            extensionId: item.id,
+            name: item.name,
+            versionSlot: item.versionSlot,
+          })),
+        };
+      },
+      {
+        skipRefresh: true,
+        ...(workspaceRegistry
+          ? { refreshRuntimes: () => workspaceRegistry.listAll() }
           : {}),
       },
     );
@@ -2807,6 +2968,9 @@ export function registerWorkspaceExtensionRoutes(
         const { snapshot, extensions: catalog } =
           await manager.refreshCatalogSnapshot();
         runtime.generationGuard?.assertOpen();
+        const canonicalWorkspace = canonicalizeWorkspacePath(
+          runtime.workspaceCwd,
+        );
         const extensions = catalog.map((extension) => {
           const activation =
             manager.getExtensionActivationForIdentityFromSnapshot(
@@ -2814,10 +2978,21 @@ export function registerWorkspaceExtensionRoutes(
               snapshot,
               runtime.workspaceCwd,
             );
+          const policy = snapshot.extensions[extension.id];
+          const versionSlot = extension.versionSlot ?? policy?.versionSlot;
+          const versionKey = extension.installMetadata?.versionKey;
+          const sourceDigest =
+            policy?.workspaceSourceDigests?.[canonicalWorkspace] ??
+            (!versionSlot
+              ? extension.installMetadata?.sourceDigest
+              : undefined);
           return {
             extensionId: extension.id,
             name: extension.name,
             version: extension.version,
+            ...(versionKey ? { versionKey } : {}),
+            ...(versionSlot ? { versionSlot } : {}),
+            ...(sourceDigest ? { sourceDigest } : {}),
             defaultActivation: activation.default,
             workspaceActivation:
               activation.workspace === 'inherit' ? null : activation.workspace,
@@ -2971,6 +3146,19 @@ export function registerWorkspaceExtensionRoutes(
         if (!names) return;
         const state = parseWorkspaceBatchActivationState(req, res);
         if (!state) return;
+        const suppressGlobalFallback = parseSuppressGlobalFallback(
+          req,
+          res,
+          safeBody,
+          false,
+        );
+        if (suppressGlobalFallback === null) return;
+        if (suppressGlobalFallback === true && state !== 'inherit') {
+          res.status(400).json({
+            error: '`suppressGlobalFallback` requires `state: "inherit"`',
+          });
+          return;
+        }
         const manager = primaryController.createExtensionManager(
           runtime.workspaceCwd,
           true,
@@ -2990,26 +3178,39 @@ export function registerWorkspaceExtensionRoutes(
                   runtime.workspaceCwd,
                   state,
                   onCommitted,
+                  ...(suppressGlobalFallback
+                    ? [{ suppressGlobalFallback: true }]
+                    : []),
                 ),
             );
             return {
               status: 'updated',
               updated: snapshot.updated,
-              results: names.map((name) => ({
-                name,
-                workspaceActivation: state === 'inherit' ? null : state,
-                effectiveActivation:
+              results: names.map((name) => {
+                const activation =
                   extensionManager.getExtensionActivationForNameFromSnapshot(
                     name,
                     snapshot,
                     runtime.workspaceCwd,
-                  ).effective,
-              })),
+                  );
+                return {
+                  name,
+                  workspaceActivation:
+                    suppressGlobalFallback === true &&
+                    activation.workspace !== 'inherit'
+                      ? activation.workspace
+                      : state === 'inherit'
+                        ? null
+                        : state,
+                  effectiveActivation: activation.effective,
+                };
+              }),
             };
           },
           {
             skipRefresh: true,
             refreshRuntimes: [runtime],
+            targetRuntime: runtime,
             assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
           },
         );
@@ -3059,6 +3260,7 @@ export function registerWorkspaceExtensionRoutes(
           {
             skipRefresh: true,
             refreshRuntimes: [runtime],
+            targetRuntime: runtime,
             assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
           },
         );
@@ -3073,6 +3275,13 @@ export function registerWorkspaceExtensionRoutes(
         if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
         const extensionId = parseExtensionId(req, res);
         if (!extensionId) return;
+        const suppressGlobalFallback = parseSuppressGlobalFallback(
+          req,
+          res,
+          safeBody,
+          true,
+        );
+        if (suppressGlobalFallback === null) return;
         const manager = primaryController.createExtensionManager(
           runtime.workspaceCwd,
           true,
@@ -3095,6 +3304,9 @@ export function registerWorkspaceExtensionRoutes(
                   extensionId,
                   runtime.workspaceCwd,
                   onCommitted,
+                  ...(suppressGlobalFallback
+                    ? [{ suppressGlobalFallback: true }]
+                    : []),
                 ),
             );
             const activation =
@@ -3108,6 +3320,7 @@ export function registerWorkspaceExtensionRoutes(
           {
             skipRefresh: true,
             refreshRuntimes: [runtime],
+            targetRuntime: runtime,
             assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
           },
         );

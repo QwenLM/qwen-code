@@ -1040,8 +1040,57 @@ function computeDaemonTelemetryRoute(
   ) {
     return { route: 'POST /internal/hosted-harness/v1/instance:drain' };
   }
+  const managedPkgAction = path.match(
+    /^\/internal\/hosted-harness\/v1\/managed-packages\/(prepare|inspect|preview)$/,
+  );
+  if (method === 'POST' && managedPkgAction?.[1]) {
+    return {
+      route: `POST /internal/hosted-harness/v1/managed-packages/${managedPkgAction[1]}`,
+    };
+  }
+  const linkedPkgAction = path.match(
+    /^\/internal\/hosted-harness\/v1\/managed-packages\/linked\/(prepare|inspect|preview)$/,
+  );
+  if (method === 'POST' && linkedPkgAction?.[1]) {
+    return {
+      route: `POST /internal/hosted-harness/v1/managed-packages/linked/${linkedPkgAction[1]}`,
+    };
+  }
+  if (
+    method === 'GET' &&
+    /^\/internal\/hosted-harness\/v1\/managed-packages\/[^/]+\/archive$/.test(
+      path,
+    )
+  ) {
+    return {
+      route: 'GET /internal/hosted-harness/v1/managed-packages/:id/archive',
+    };
+  }
+  if (
+    method === 'DELETE' &&
+    /^\/internal\/hosted-harness\/v1\/managed-packages\/[^/]+$/.test(path)
+  ) {
+    return { route: 'DELETE /internal/hosted-harness/v1/managed-packages/:id' };
+  }
+  if (
+    method === 'POST' &&
+    /^\/workspaces\/[^/]+\/managed-packages\/prepare$/.test(path)
+  ) {
+    return { route: 'POST /workspaces/:workspace/managed-packages/prepare' };
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/[^/]+\/managed-packages\/[^/]+\/archive$/.test(path)
+  ) {
+    return {
+      route: 'GET /workspaces/:workspace/managed-packages/:id/archive',
+    };
+  }
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
+  }
+  if ((method === 'GET' || method === 'POST') && path === '/daemon/cleanup') {
+    return { route: `${method} /daemon/cleanup` };
   }
   if (method === 'GET' && path === '/events/multiplex') {
     // The physical stream is process-global and may carry subscriptions for
@@ -1189,9 +1238,25 @@ function computeDaemonTelemetryRoute(
   if (method === 'POST' && /^\/autofix-pr\/watches$/i.test(path)) {
     return { route: 'POST /autofix-pr/watches' };
   }
+  if (method === 'GET' && /^\/autofix-pr\/fleet$/i.test(path)) {
+    return { route: 'GET /autofix-pr/fleet' };
+  }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/pause$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/pause' };
+  }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/resume$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/resume' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
+  const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
+  if (method === 'PATCH' && normalized === '/workspace/hooks/state') {
+    return { route: 'PATCH /workspace/hooks/state' };
+  }
+  if (method === 'DELETE' && normalized === '/workspace/hooks') {
+    return { route: 'DELETE /workspace/hooks' };
+  }
   if (pluralWorkspacePrefix.test(path)) {
-    const suffix = path.replace(pluralWorkspacePrefix, '/workspace');
+    const suffix = normalized;
     if (method === 'POST' && suffix === '/workspace/language') {
       return { route: 'POST /workspaces/:workspace/language' };
     }

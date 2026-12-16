@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +21,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerCapabilitiesRoutes } from './capabilities.js';
+import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
 
 function makeRuntime(
   workspaceId: string,
@@ -105,6 +107,35 @@ describe('GET /capabilities caching and ETag / 304', () => {
     while (tmpDirs.length > 0) {
       fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
     }
+  });
+
+  it('retires first tasks across projects and invalidates the welcome ETag', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'first-task-'));
+    tmpDirs.push(home);
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
+    vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 1 });
+    const primary = runtimes[0]!;
+    expect(
+      (await request(app).get('/capabilities')).body.firstTaskAvailable,
+    ).toBeUndefined();
+    Object.assign(primary, { sessionRuntimeBaseDir: home, trusted: false });
+    expect(
+      (await request(app).get('/capabilities')).body.firstTaskAvailable,
+    ).toBeUndefined();
+    Object.assign(primary, { trusted: true });
+    const first = await request(app).get('/capabilities').expect(200);
+    expect(first.body.firstTaskAvailable).toBe(true);
+    fs.mkdirSync(path.join(home, 'projects', 'other'), { recursive: true });
+    const next = await request(app)
+      .get('/capabilities')
+      .set('If-None-Match', first.headers['etag'] as string)
+      .expect(200);
+    expect(next.body.firstTaskAvailable).toBeUndefined();
+    fs.renameSync(path.join(home, 'projects'), path.join(home, 'old'));
+    expect(
+      (await request(app).get('/capabilities')).body.firstTaskAvailable,
+    ).toBeUndefined();
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {
@@ -391,5 +422,82 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(flakyLoader).toHaveBeenCalledTimes(2);
     expect(flakyReader(ws)).toBe(false);
     expect(flakyLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('advertises startup: true only for workspaces flagged as startup', async () => {
+    const runtimes = [
+      makeRuntime('ws-primary', '/tmp/cap-primary', true, {
+        removable: false,
+        startup: true,
+      }),
+      makeRuntime('ws-startup', '/tmp/cap-startup', false, {
+        removable: true,
+        startup: true,
+      }),
+      makeRuntime('ws-dynamic', '/tmp/cap-dynamic', false, {
+        removable: true,
+      }),
+    ];
+    const app = express();
+    registerCapabilitiesRoutes(app, {
+      mode: 'http-bridge',
+      currentServeFeatures: () => ['workspace_runtime_removal'],
+      boundWorkspace: '/tmp/cap-primary',
+      workspaceRegistry: createWorkspaceRegistry(runtimes),
+      permissionPolicy: 'first-responder',
+      maxSessionsPerWorkspace: 4,
+      maxRegisteredWorkspaces: 24,
+      maxTotalSessions: 32,
+      maxPendingPromptsPerSession: 4,
+      sessionRestoreTimeoutMs: 60_000,
+      languageCodes: ['en'],
+      daemonEnv: {},
+    });
+
+    const res = await request(app).get('/capabilities');
+    expect(res.status).toBe(200);
+    expect(res.body.workspaces).toEqual([
+      expect.objectContaining({
+        id: 'ws-primary',
+        primary: true,
+        removable: false,
+        startup: true,
+      }),
+      expect.objectContaining({
+        id: 'ws-startup',
+        primary: false,
+        removable: true,
+        startup: true,
+      }),
+      expect.objectContaining({
+        id: 'ws-dynamic',
+        primary: false,
+        removable: true,
+      }),
+    ]);
+    expect(res.body.workspaces[2]).not.toHaveProperty('startup');
+  });
+
+  it('advertises limits.maxSessionLiveStateBatchWorkspaces only when workspace_session_live_state_batch is enabled', async () => {
+    const withBatch = createCapabilitiesApp({
+      features: () => [
+        'workspace_session_live_state',
+        'workspace_session_live_state_batch',
+      ],
+    });
+    const resWith = await request(withBatch.app).get('/capabilities');
+    expect(resWith.status).toBe(200);
+    expect(resWith.body.limits?.maxSessionLiveStateBatchWorkspaces).toBe(
+      MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
+    );
+
+    const withoutBatch = createCapabilitiesApp({
+      features: () => ['workspace_session_live_state'],
+    });
+    const resWithout = await request(withoutBatch.app).get('/capabilities');
+    expect(resWithout.status).toBe(200);
+    expect(
+      resWithout.body.limits?.maxSessionLiveStateBatchWorkspaces,
+    ).toBeUndefined();
   });
 });

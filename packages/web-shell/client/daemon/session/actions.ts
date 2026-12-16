@@ -60,11 +60,15 @@ import {
 } from './session-create-requests.js';
 import {
   extractHttpStatus,
+  getWorktreeRestoreIntegrityError,
   isInvalidClientIdError,
   isAcpChildCapacityError,
+  isModelAuthRequired,
   isSessionLimitExceededError,
   isSystemOverloadedError,
 } from './httpErrors.js';
+import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
+import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import {
   applyConfigOptions,
@@ -591,6 +595,13 @@ export function createDaemonSessionActions({
     signal?: AbortSignal,
     beforeDispatch?: (clientId: string | undefined) => void | Promise<void>,
   ): Promise<PromptAdmission> {
+    if (
+      session === sessionRef.current &&
+      getCapabilities()?.features.includes('session_async_user_questions')
+    ) {
+      const meta = { ...request._meta, 'qwen.asyncUserQuestions': true };
+      request = { ...request, _meta: meta };
+    }
     const adapter = adapterFor(session);
     if (adapter) {
       signal?.throwIfAborted();
@@ -1295,13 +1306,18 @@ export function createDaemonSessionActions({
           displayNameHintSessionId: undefined,
         }));
       }
-      if (isSystemOverloadedError(error)) {
+      if (
+        isSystemOverloadedError(error) ||
+        getWorktreeRestoreIntegrityError(error)
+      ) {
         throw dispatchActionError(
           addNotice,
           options?.failureAction ?? `${capitalize(mode)} session failed`,
           error,
           options?.failureOperation ?? getSessionLoadNoticeOperation(mode),
-          { code: 'system_overloaded' },
+          isSystemOverloadedError(error)
+            ? { code: 'system_overloaded' }
+            : undefined,
         );
       }
       throw error;
@@ -3161,10 +3177,11 @@ export function createDaemonSessionActions({
         }
         if (
           targetSessionContext?.kind !== 'standalone' &&
+          targetSessionContext?.kind !== 'workspace' &&
           options?.modelServiceId !== undefined
         ) {
           throw new Error(
-            'Per-call modelServiceId is only supported for standalone session creation',
+            'Per-call modelServiceId is only supported for standalone or workspace session creation',
           );
         }
         // Fold the initial approval mode into the create request so the daemon
@@ -3362,8 +3379,8 @@ export function createDaemonSessionActions({
           'create_session',
           isSessionLimitExceededError(error)
             ? { code: 'session_limit_exceeded' }
-            : isSystemOverloadedError(error)
-              ? { code: 'system_overloaded' }
+            : isModelAuthRequired(error)
+              ? { code: 'model_auth_required' }
               : undefined,
         );
       }
@@ -4187,16 +4204,15 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          session.tasks(
-            opts?.includeSubSessions
-              ? {
-                  includeSubSessions: true,
-                  ...(opts.includeRemoteSubSessions
-                    ? { includeRemoteSubSessions: true }
-                    : {}),
-                }
-              : {},
-          ),
+          session.tasks({
+            ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
+            ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+              ? { includeRemoteSubSessions: true }
+              : {}),
+            ...(opts?.includeMonitorEvents
+              ? { includeMonitorEvents: true }
+              : {}),
+          }),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4224,13 +4240,15 @@ export function createDaemonSessionActions({
       }
     },
 
-    async getTaskRuntime(taskId) {
+    async getTaskRuntime(taskId, options) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       // Polled by an open detail panel; a transient failure is rendered
       // inline there, so this must not raise a notice on every tick.
       return await withActionTimeout(
-        session.taskRuntime(taskId),
+        options
+          ? session.taskRuntime(taskId, options)
+          : session.taskRuntime(taskId),
         'Get task runtime timed out',
       );
     },
@@ -4902,21 +4920,29 @@ function dispatchActionError(
   const message = error instanceof Error ? error.message : String(error);
   const overloaded =
     isSystemOverloadedError(error) || opts?.code === 'system_overloaded';
+  const lockOverride = buildWorktreeGitLockedNoticeOverride(error);
+  const restoreOverride = buildWorktreeRestoreIntegrityNoticeOverride(error);
   const noticeKey = opts?.noticeOnceKey;
   const dispatchedNoticeKeys = opts?.dispatchedNoticeKeys;
   if (!noticeKey || !dispatchedNoticeKeys?.has(noticeKey)) {
     addNotice({
-      severity: overloaded ? 'warning' : 'error',
+      severity: overloaded
+        ? 'warning'
+        : (lockOverride?.severity ?? restoreOverride?.severity ?? 'error'),
       category: 'user_action',
       operation,
       code: isAcpChildCapacityError(error)
         ? 'acp_child_capacity_exhausted'
         : overloaded
           ? 'system_overloaded'
-          : (opts?.code ?? `daemon.${operation}.failed`),
+          : (lockOverride?.code ??
+            restoreOverride?.code ??
+            opts?.code ??
+            `daemon.${operation}.failed`),
       message: `${action}: ${message}`,
       debugMessage: message,
       recoverable: true,
+      ...(lockOverride ? { gitLock: lockOverride.gitLock } : {}),
     });
     if (noticeKey) {
       dispatchedNoticeKeys?.add(noticeKey);

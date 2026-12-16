@@ -4,14 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   getGlobalQwenDirLite,
   isFullyQualifiedPath,
   resolveConfigPathLite,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
 
 export const DAEMON_DISCOVERY_VERSION = 1;
 export const DAEMON_PREFERRED_PORT_ENV =
@@ -22,6 +22,15 @@ const RECORD_PREFIX = 'daemon-';
 const RECORD_SUFFIX = '.json';
 
 export type DaemonDiscoveryAuth = 'none' | 'bearer';
+
+/**
+ * Non-secret metadata marking a fused `qwen serve --managed` front door.
+ * Must never carry tokens, signing keys, or runtime credentials.
+ */
+export interface DaemonDiscoveryManagedLocal {
+  enabled: true;
+  dataDirectory?: string;
+}
 
 /**
  * A machine-readable record of one live `qwen serve` listener. It is written
@@ -61,6 +70,11 @@ export interface DaemonDiscoveryRecord {
    * namespaces and on v1 records written before this field existed.
    */
   pidNamespace?: string;
+  /**
+   * Present when this front door was launched by `qwen serve --managed`.
+   * Kept optional on v1 records for backward compatibility with older readers.
+   */
+  managedLocal?: DaemonDiscoveryManagedLocal;
 }
 
 export interface DaemonDiscoveryEntry {
@@ -210,6 +224,34 @@ export function daemonDiscoveryUrl(url: string): string {
   return parsed.toString().replace(/\/$/, '');
 }
 
+function isValidAbsoluteDirPath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !value.includes('\0') &&
+    isFullyQualifiedPath(value)
+  );
+}
+
+function isValidManagedLocal(
+  value: unknown,
+): value is DaemonDiscoveryManagedLocal {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key !== 'enabled' && key !== 'dataDirectory') return false;
+  }
+  if (obj['enabled'] !== true) return false;
+  if (
+    obj['dataDirectory'] !== undefined &&
+    !isValidAbsoluteDirPath(obj['dataDirectory'])
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
   if (value === null || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
@@ -239,16 +281,16 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
           (workspace) => typeof workspace === 'string' && workspace.length > 0,
         ))) &&
     (record['conversationsDir'] === undefined ||
-      (typeof record['conversationsDir'] === 'string' &&
-        !record['conversationsDir'].includes('\0') &&
-        isFullyQualifiedPath(record['conversationsDir']))) &&
+      isValidAbsoluteDirPath(record['conversationsDir'])) &&
     (record['web'] === undefined || typeof record['web'] === 'boolean') &&
     (record['requireAuth'] === undefined ||
       typeof record['requireAuth'] === 'boolean') &&
     (record['logPath'] === undefined ||
       typeof record['logPath'] === 'string') &&
     (record['pidNamespace'] === undefined ||
-      typeof record['pidNamespace'] === 'string')
+      typeof record['pidNamespace'] === 'string') &&
+    (record['managedLocal'] === undefined ||
+      isValidManagedLocal(record['managedLocal']))
   );
 }
 
@@ -300,6 +342,141 @@ export function writeDaemonDiscovery(
     throw error;
   }
   return target;
+}
+
+/**
+ * Atomically refresh the workspace lists in a live discovery record after a
+ * runtime addition or removal. Removing a startup workspace also drops it from
+ * `startupWorkspaces` so `qwen daemon restart` does not resurrect it; adding a
+ * dynamic workspace updates only `workspaces`.
+ */
+export function updateDaemonDiscoveryWorkspaces(
+  record: DaemonDiscoveryRecord,
+  workspaces: readonly string[],
+  options: {
+    removedWorkspace?: string;
+    removedStartupWorkspaces?: ReadonlySet<string>;
+    dir?: string;
+    onError?: (error: unknown) => void;
+  } = {},
+): DaemonDiscoveryRecord {
+  const nextWorkspaces =
+    workspaces.length > 0 ? [...workspaces] : [record.primaryWorkspace];
+  // Intersect with the freshly computed membership on every sync, not just on a
+  // removal: a previous removal's write may have failed, so its path must not
+  // survive in `startupWorkspaces` (or return when the path is re-added
+  // dynamically). `removedStartupWorkspaces` carries the tracker's ledger of
+  // paths removed during this daemon's lifetime.
+  const nextStartupWorkspaces = record.startupWorkspaces?.filter(
+    (cwd) =>
+      cwd !== options.removedWorkspace &&
+      !options.removedStartupWorkspaces?.has(cwd) &&
+      nextWorkspaces.includes(cwd),
+  );
+  const nextRecord: DaemonDiscoveryRecord = {
+    ...record,
+    workspaces: nextWorkspaces,
+    ...(nextStartupWorkspaces !== undefined
+      ? {
+          startupWorkspaces:
+            nextStartupWorkspaces.length > 0
+              ? nextStartupWorkspaces
+              : [record.primaryWorkspace],
+        }
+      : {}),
+  };
+  try {
+    writeDaemonDiscovery(nextRecord, options.dir);
+    return nextRecord;
+  } catch {
+    // One retry: a removal is usually the last mutation before a restart, so a
+    // transient write failure must not leave the removed path in the replay set.
+    try {
+      writeDaemonDiscovery(nextRecord, options.dir);
+      return nextRecord;
+    } catch (retryError) {
+      if (options.onError) {
+        options.onError(retryError);
+        return record;
+      }
+      throw retryError;
+    }
+  }
+}
+
+/**
+ * Workspace paths to record for a live daemon. Reads registry membership via
+ * `listEntries()` (registered, including draining) rather than `list()` (active
+ * only): a sync triggered while another workspace drains must not drop that
+ * workspace, because its removal can still roll back before the commit point.
+ */
+export function discoveryWorkspaceCwds(
+  registry: Pick<WorkspaceRegistry, 'listEntries'>,
+  exclude?: string,
+): string[] {
+  return registry
+    .listEntries()
+    .map((entry) => entry.workspaceCwd)
+    .filter((cwd) => cwd !== exclude);
+}
+
+export interface DaemonDiscoveryTracker {
+  publish(record: DaemonDiscoveryRecord): string;
+  /** Returns false when the record could not be written after one retry. */
+  syncWorkspaces(
+    workspaces: readonly string[],
+    removedWorkspace?: string,
+  ): boolean;
+  remove(): void;
+}
+
+export function createDaemonDiscoveryTracker(options: {
+  getPort: () => number;
+  onSyncError?: (error: unknown) => void;
+  dir?: string;
+}): DaemonDiscoveryTracker {
+  let recordPath: string | undefined;
+  let published: DaemonDiscoveryRecord | undefined;
+  const removedStartupPaths = new Set<string>();
+  return {
+    publish(record) {
+      recordPath = writeDaemonDiscovery(record, options.dir);
+      published = record;
+      return recordPath;
+    },
+    syncWorkspaces(workspaces, removedWorkspace) {
+      // No record published (hosted-harness, or already shut down): nothing to
+      // write, and nothing to warn about.
+      if (!recordPath || !published) return true;
+      if (removedWorkspace !== undefined) {
+        removedStartupPaths.add(removedWorkspace);
+      }
+      const next = updateDaemonDiscoveryWorkspaces(published, workspaces, {
+        removedWorkspace,
+        removedStartupWorkspaces: removedStartupPaths,
+        dir: options.dir,
+        onError: options.onSyncError,
+      });
+      const written = next !== published;
+      published = next;
+      return written;
+    },
+    remove() {
+      if (!recordPath) return;
+      recordPath = undefined;
+      published = undefined;
+      try {
+        const port = options.getPort();
+        removeDaemonDiscovery(port, {
+          dir: options.dir,
+          expectedPid: process.pid,
+        });
+        removeDaemonToken(port, process.pid, options.dir);
+      } catch {
+        // Best-effort: a stale record is pruned by `qwen daemon status`.
+      }
+    },
+  };
 }
 
 export function readDaemonDiscoveries(
@@ -388,101 +565,6 @@ export function isProcessAlive(pid: number): boolean {
     // EPERM means the process exists but belongs to another user.
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
-}
-
-const PROCESS_START_TOLERANCE_MS = 5_000;
-const PROCESS_START_LEAD_MS = 10 * 60_000;
-
-/**
- * The recorded daemon's process start time: ps's lstart on POSIX, and
- * Get-Process StartTime through PowerShell on Windows. undefined means the
- * start time cannot be established, and callers refuse rather than signal.
- */
-export function processStartTime(pid: number): number | undefined {
-  if (process.platform === 'win32') {
-    const result = spawnSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`,
-      ],
-      { encoding: 'utf8' },
-    );
-    if (result.status !== 0 || typeof result.stdout !== 'string') {
-      return undefined;
-    }
-    const parsed = Date.parse(result.stdout.trim());
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  const result = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-    encoding: 'utf8',
-    env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
-  });
-  if (result.status !== 0 || typeof result.stdout !== 'string') {
-    return undefined;
-  }
-  const parsed = Date.parse(result.stdout.trim());
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-/**
- * A reused PID belongs to a process that started after the daemon wrote its
- * record. The daemon's own process starts before that write, so the check is
- * one-sided on purpose: a slow startup may start well before the record, while
- * a later start cannot be the recorded daemon.
- */
-export function processStartMatchesRecord(
-  recordStartedAt: string,
-  processStartedAt: number | undefined,
-): boolean {
-  if (processStartedAt === undefined) return true;
-  const recorded = Date.parse(recordStartedAt);
-  if (!Number.isFinite(recorded)) return true;
-  // The daemon starts shortly before it writes the record. A process that
-  // started much earlier cannot be it (a pid from another namespace or an
-  // older unrelated process), and a later start is a reused pid.
-  return (
-    processStartedAt >= recorded - PROCESS_START_LEAD_MS &&
-    processStartedAt <= recorded + PROCESS_START_TOLERANCE_MS
-  );
-}
-
-/**
- * Whether `record.pid` names the daemon in this process's PID namespace. A
- * record written in another container (or on another kernel) shares only the
- * number: the pid is neither evidence of life nor of death here, and it must
- * never be signalled. A v1 record without the field keeps the pid check.
- */
-export function pidResolvableHere(
-  record: DaemonDiscoveryRecord,
-  currentNamespace: string | undefined,
-): boolean {
-  if (record.pidNamespace === undefined) return true;
-  if (currentNamespace === undefined) return false;
-  return record.pidNamespace === currentNamespace;
-}
-
-/**
- * A discovery record and an answering /health prove that a listener exists,
- * not that it is the daemon that wrote the record: a foreign namespace cannot
- * address the pid, and a recycled pid can answer for an unrelated listener.
- * Only call this when the recorded process is addressable here, alive, and
- * started when the record says it did.
- */
-export function listenerIdentityVerified(
-  record: DaemonDiscoveryRecord,
-  currentNamespace: string | undefined = currentPidNamespace(),
-  alive: (pid: number) => boolean = isProcessAlive,
-  startedAt: (pid: number) => number | undefined = processStartTime,
-): boolean {
-  if (!pidResolvableHere(record, currentNamespace)) return false;
-  if (!alive(record.pid)) return false;
-  if (!Number.isFinite(Date.parse(record.startedAt))) return false;
-  const started = startedAt(record.pid);
-  if (started === undefined) return false;
-  return processStartMatchesRecord(record.startedAt, started);
 }
 
 /**

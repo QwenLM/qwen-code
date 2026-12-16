@@ -5,10 +5,8 @@
  */
 
 import { isIPv4 } from 'node:net';
-import {
-  listenerIdentityVerified,
-  readDaemonDiscoveryRecord,
-} from './daemon-discovery.js';
+import { readDaemonDiscoveryRecord } from './daemon-discovery.js';
+import { listenerIdentityVerified } from './daemon-identity.js';
 import { canonicalIpLiteral } from './loopback-binds.js';
 
 function bindIp(host: string): string | undefined {

@@ -33,11 +33,11 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   DAEMON_PREFERRED_PORT_ENV,
-  processStartTime,
   removeDaemonDiscovery,
   writeDaemonDiscovery,
   type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
+import { processStartTime } from './daemon-identity.js';
 
 // Same isolation as run-qwen-serve.test.ts: keep the SessionService chain
 // out of this suite's runtime build.
