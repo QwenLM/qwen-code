@@ -160,6 +160,34 @@ The value is an integer in milliseconds, from `1000` to `2147483647`. Missing or
 
 The daemon publishes the effective interval as `sessionLiveStatePollIntervalMs` in `/capabilities`. Web Shell uses that value and falls back to five seconds when connecting to an older daemon that omits it. SDK consumers can read the value when choosing their own polling schedule.
 
+## Runtime MCP server management
+
+Add or remove a temporary MCP server in the primary workspace while the daemon is running. Check `/capabilities` for `mcp_server_runtime_mutation` first. Send a registered `X-Qwen-Client-Id` with both requests. Outside trusted loopback, use operator credentials.
+
+Send `POST /workspace/mcp/servers` with a `name` and a `config` in the `mcpServers` format. Names can contain ASCII letters, digits, underscores, and hyphens, up to 256 characters. The daemon ignores fields such as `trust`, `env`, `cwd`, and `headers` in runtime requests.
+
+```json
+{
+  "name": "my-server",
+  "config": {
+    "command": "npx",
+    "args": ["-y", "@my-org/mcp-server"]
+  }
+}
+```
+
+The add response reports `replaced`, `shadowedSettings`, and `toolCount`. A runtime entry takes precedence over a settings-defined server with the same name. To remove the entry, send `DELETE /workspace/mcp/servers/:name` with the name URL-encoded. The response reports `removed` and `wasShadowingSettings`. Removing the entry restores the settings-defined server on its next connection. Runtime entries are lost when the daemon restarts.
+
+Successful adds and removals emit `mcp_server_added` and `mcp_server_removed` respectively. A `200` response with `skipped: true` and reason `budget_warning_only` means the add was skipped under `--mcp-budget-mode=warn`. The reason `not_present` means there was no runtime entry to remove. Neither skip emits an event.
+
+| Status                        | What it means                                                                 |
+| ----------------------------- | ----------------------------------------------------------------------------- |
+| `400`                         | The name or configuration is invalid, or the client ID is missing or invalid. |
+| `401 token_required`          | The request needs operator credentials.                                       |
+| `409 mcp_budget_would_exceed` | The add would exceed the enforced MCP client budget.                          |
+| `502 mcp_server_spawn_failed` | The MCP server could not connect.                                             |
+| `503 acp_channel_unavailable` | No live ACP child is available.                                               |
+
 ## Deadlines and writer idle timeout
 
 These deadline flags close the long-running / remote-deployment gaps the 15s heartbeat + AbortSignal don't cover. The shared permission-response timeout is listed here as well. The prompt deadline and permission-response timeout are off by default; the writer-stall reaper is ON by default (60s budget) and its flag overrides the budget.

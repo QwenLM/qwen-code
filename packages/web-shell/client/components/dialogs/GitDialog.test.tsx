@@ -124,6 +124,7 @@ function mount(
   initialView: 'diff' | 'log' | 'prs' | 'worktrees' = 'diff',
   gitCwd?: string,
   sessionId?: string,
+  workspaceCwd = '/repo',
 ) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -132,7 +133,7 @@ function mount(
     root.render(
       <I18nProvider language="en">
         <GitDialog
-          workspaceCwd="/repo"
+          workspaceCwd={workspaceCwd}
           gitCwd={gitCwd}
           sessionId={sessionId}
           initialView={initialView}
@@ -1414,6 +1415,67 @@ describe('GitDialog', () => {
     });
     expect(onClose).toHaveBeenCalledOnce();
     expect(onOpenSession).toHaveBeenCalledWith('sess-linked-204');
+  });
+
+  it('includes the workspace label in the dialog subtitle for Pull requests', async () => {
+    mockState.capabilities = {
+      features: ['workspace_github_prs'],
+      workspaces: [
+        {
+          id: 'ws-1',
+          cwd: '/repo',
+          displayName: 'Core API',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    };
+    workspaceGitHubPullRequests.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      fetchedAt: Date.now(),
+      pullRequests: [
+        {
+          number: 42,
+          title: 'PR one',
+          url: 'https://github.com/o/r/pull/42',
+          author: 'octocat',
+          headRefName: 'feat/one',
+          state: 'open',
+          reviewDecision: 'approved',
+          checks: 'passing',
+          updatedAt: Math.floor(Date.now() / 1000) - 60,
+        },
+      ],
+    });
+    mount('prs');
+    await flush();
+
+    const dialog = document.body.querySelector('[data-web-shell-dialog]');
+    expect(dialog?.textContent).toContain('Core API · 1 open');
+  });
+
+  it('disambiguates same-basename workspace labels in the dialog subtitle', async () => {
+    mockState.capabilities = {
+      features: ['workspace_github_prs'],
+      workspaces: [
+        { id: 'ws-1', cwd: '/work/core/repo', primary: true, trusted: true },
+        { id: 'ws-2', cwd: '/work/web/repo', primary: false, trusted: true },
+      ],
+    };
+    workspaceGitHubPullRequests.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/work/core/repo',
+      available: true,
+      fetchedAt: Date.now(),
+      pullRequests: [],
+    });
+    mount('prs', undefined, undefined, '/work/core/repo');
+    await flush();
+
+    const dialog = document.body.querySelector('[data-web-shell-dialog]');
+    expect(dialog?.textContent).toContain('repo (core) · 0 open');
   });
 
   it('opens the PR form directly from the Pull Requests tab, loads the repo template, and submits a draft PR', async () => {

@@ -126,6 +126,34 @@ QWEN_SESSION_LIVE_STATE_POLL_INTERVAL_MS=10000 qwen serve --web
 
 守护进程在 `/capabilities` 中以 `sessionLiveStatePollIntervalMs` 公布有效间隔。Web Shell 使用该值；连接到不提供该字段的旧版守护进程时，回退到 5 秒。SDK 使用方在选择自己的轮询计划时可以读取该值。
 
+## 运行时 MCP 服务器管理
+
+守护进程运行时，可以在主工作区临时增删 MCP 服务器。先从 `/capabilities` 确认支持 `mcp_server_runtime_mutation`。两个请求都需要已注册的 `X-Qwen-Client-Id`。如果请求不通过受信任的回环连接，还需要运维者凭据。
+
+发送 `POST /workspace/mcp/servers`，传入 `name` 和采用 `mcpServers` 格式的 `config`。名称最多 256 个字符，可包含英文字母、数字、下划线和连字符。守护进程会忽略运行时请求中的 `trust`、`env`、`cwd` 和 `headers` 等字段。
+
+```json
+{
+  "name": "my-server",
+  "config": {
+    "command": "npx",
+    "args": ["-y", "@my-org/mcp-server"]
+  }
+}
+```
+
+添加结果包含 `replaced`、`shadowedSettings` 和 `toolCount`。运行时条目会优先于设置中的同名服务器。要移除该条目，发送 `DELETE /workspace/mcp/servers/:name`，对名称做 URL 编码。响应包含 `removed` 和 `wasShadowingSettings`。移除后，下次连接会重新使用设置中定义的服务器。重启守护进程会清除运行时条目。
+
+添加和移除成功后分别发出 `mcp_server_added` 和 `mcp_server_removed` 事件。如果响应为 `200` 且包含 `skipped: true`，原因 `budget_warning_only` 表示在 `--mcp-budget-mode=warn` 模式下跳过添加，`not_present` 表示没有可移除的运行时条目。这两种情况都不会发出事件。
+
+| 状态                          | 含义                                          |
+| ----------------------------- | --------------------------------------------- |
+| `400`                         | 名称或配置无效，或者客户端 ID 缺失或无效。    |
+| `401 token_required`          | 请求需要运维者凭据。                          |
+| `409 mcp_budget_would_exceed` | 添加后会超出已启用强制限制的 MCP 客户端预算。 |
+| `502 mcp_server_spawn_failed` | MCP 服务器连接失败。                          |
+| `503 acp_channel_unavailable` | 当前没有可用的 ACP 子进程。                   |
+
 ## 截止时间和写入端空闲超时
 
 这些截止时间参数用于弥补 15 秒心跳 + AbortSignal 在长时间运行 / 远程部署中覆盖不到的空白。共享的权限响应超时也列在这里。提示截止时间和权限响应超时默认关闭；写入停滞回收器默认开启（预算 60 秒），其参数可覆盖该预算。
