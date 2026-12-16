@@ -1036,5 +1036,9 @@ describe('extractCommentExcerpt rendered semantics', () => {
           '\nVISIBLEMARK',
       ),
     ).toBe('VISIBLEMARK');
+    expect(extractCommentExcerpt('<div>a&#10;b</div>')).toBe('a b');
+    expect(extractCommentExcerpt('<div>a&#13;b</div>')).toBe('a b');
+    expect(extractCommentExcerpt('<pre>a&#13;b</pre>')).toBe('ab');
+    expect(extractCommentExcerpt('<pre>line1&#10;line2</pre>')).toBe('line1');
   });
 });

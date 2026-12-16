@@ -1090,8 +1090,11 @@ function extractHtmlContinuationLine(raw: string): string | undefined {
     }
     return true;
   };
-  const fold = (text: string): string =>
-    preDepth > 0 ? text : text.replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
+  const fold = (text: string): string => {
+    const decoded = decodeHtmlEntities(text);
+    if (preDepth > 0) return decoded;
+    return decoded.replace(/[ \t\r]*\r?\n[ \t]*/g, ' ').replace(/\r/g, ' ');
+  };
   HTML_TAG_SCAN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = HTML_TAG_SCAN_RE.exec(masked)) !== null) {
@@ -1123,7 +1126,7 @@ function extractHtmlContinuationLine(raw: string): string | undefined {
     last = match.index + tag.length;
   }
   out += fold(masked.slice(last));
-  return finalizeCandidateLine(decodeHtmlEntities(out));
+  return finalizeCandidateLine(out);
 }
 
 function skipLeadingCommentsAndDetails(
@@ -1355,8 +1358,11 @@ function cleanHtmlToText(raw: string): string {
   let last = 0;
   let summaryDepth = 0;
   let preDepth = 0;
-  const fold = (text: string): string =>
-    preDepth > 0 ? text : text.replace(/[ \t\r]*\r?\n[ \t]*/g, ' ');
+  const fold = (text: string): string => {
+    const decoded = decodeHtmlEntities(text);
+    if (preDepth > 0) return decoded;
+    return decoded.replace(/[ \t\r]*\r?\n[ \t]*/g, ' ').replace(/\r/g, ' ');
+  };
   HTML_TAG_SCAN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = HTML_TAG_SCAN_RE.exec(masked)) !== null) {
@@ -1391,7 +1397,7 @@ function cleanHtmlToText(raw: string): string {
     last = match.index + tag.length;
   }
   out += fold(masked.slice(last));
-  return decodeHtmlEntities(out);
+  return out;
 }
 
 function extractHtmlBlockSummaryLine(raw: string): string | undefined {
