@@ -7,10 +7,10 @@ Status: in progress, tracked in #19476. Done: the boundary check
 the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
 `runtime/` (#19537); the settings layer's references to the terminal UI cut
-(#19774). In progress: block L, moving leaf modules in batches, and block T,
-whose package (#19822) holds forty-two modules of the settings layer, moved
-leaves first, with the layer's defaults and file bytes pinned by tests
-(#19932). The rest is proposed.
+(#19774); block T, which moved the whole settings layer into its own package
+(#19822), leaves first, with the layer's defaults and file bytes pinned by
+tests (#19932). In progress: block L, moving leaf modules in batches, and
+block U. The rest is proposed.
 
 ## Problem
 
@@ -286,7 +286,7 @@ When the last block is done:
 
 - The date of the move, set in #19476 seven days ahead once the allowlist is
   close to empty.
-- Owners of blocks U, H and M.
+- The owner of block M.
 - Which process hosts the Managed engine's ACP child when a host other than
   `packages/cli` runs the daemon. Today it is the CLI running the daemon,
   started with `--acp-execution-engine managed`; this work keeps that.

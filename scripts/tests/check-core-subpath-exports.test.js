@@ -57,6 +57,7 @@ describe('scripts/check-core-subpath-exports.mjs', () => {
     coreExports = INTACT_EXPORTS,
     cliSpecifiers = ['@qwen-code/qwen-code-core/config/storage.js'],
     serveSpecifiers = ['@qwen-code/qwen-code-core/serveOnly'],
+    settingsSpecifiers = ['@qwen-code/qwen-code-core/settings-only.js'],
     acpBridgeSpecifiers = ['@qwen-code/qwen-code-core/goalWire'],
     sdkSpecifiers = ['@qwen-code/qwen-code-core/version.js'],
     distOverrides = {},
@@ -84,6 +85,7 @@ describe('scripts/check-core-subpath-exports.mjs', () => {
       // Named-entry and catch-all targets named only by fixture sources.
       'dist/src/goals/goal-wire.js': 'export const goalWire = {};',
       'dist/src/serve-only.js': 'export const serveOnly = {};',
+      'dist/src/settings-only.js': 'export const settingsOnly = {};',
       'dist/src/version.js': "export const version = 'fixture';",
       // Entries here replace the defaults above (e.g. a probe target that
       // exists but lacks the export the script probes for).
@@ -118,6 +120,7 @@ describe('scripts/check-core-subpath-exports.mjs', () => {
     const sources = {
       cli: cliSpecifiers,
       serve: serveSpecifiers,
+      settings: settingsSpecifiers,
       'acp-bridge': acpBridgeSpecifiers,
       'sdk-typescript': sdkSpecifiers,
     };
@@ -166,6 +169,7 @@ describe('scripts/check-core-subpath-exports.mjs', () => {
     const { status, stdout } = await runCheck();
     expect(status).toBe(0);
     expect(stdout).toContain('✓ @qwen-code/qwen-code-core/serveOnly');
+    expect(stdout).toContain('✓ @qwen-code/qwen-code-core/settings-only.js');
     expect(stdout).toContain('✓ @qwen-code/qwen-code-core/goalWire');
     expect(stdout).toContain('✓ @qwen-code/qwen-code-core/version.js');
     expect(stdout).toContain(
