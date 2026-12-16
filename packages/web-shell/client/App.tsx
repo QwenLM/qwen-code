@@ -55,6 +55,11 @@ import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './hooks/useIsTouchComposer';
+import {
+  useMobileComposerCollapseController,
+  useMobileComposerCollapseState,
+  type WebShellMainView as MainView,
+} from './hooks/useMobileComposerCollapse';
 import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
 import {
   buildSettingsModelManagementProps,
@@ -311,6 +316,7 @@ import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-compo
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
+import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
@@ -466,16 +472,13 @@ import {
   useFanoutOrigins,
   useHostFanout,
 } from './config/host-fanout';
-import { AutoRecapHint } from './components/composer/AutoRecapHint';
+import { DaemonAutoRecapHint } from './components/composer/DaemonAutoRecapHint';
 import {
   captureManualRecap,
   type ManualRecap,
 } from './components/messages/manual-recap';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
-import {
-  CollapsedComposerBar,
-  useCollapsedComposerVoice,
-} from './components/composer/CollapsedComposerBar';
+import { CollapsedComposerBar } from './components/composer/CollapsedComposerBar';
 import { ChevronLeftIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
@@ -646,7 +649,7 @@ import {
   navigateToDaemon,
 } from './config/daemon';
 import { Button } from './components/ui/button';
-import { isDesktopShell } from './utils/externalOpen';
+import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
 import {
   isPluginShadowPanel,
   installWebShellShadowStyles,
@@ -1471,6 +1474,16 @@ export interface WebShellProps {
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   /** Composer presentation shared by the main chat, split panes, and side tasks. */
   composerVariant?: 'default' | 'simple';
+  /**
+   * Start with the mobile touch composer collapsed so reading takes precedence
+   * until the user expands it.
+   * - `false` (default): always start expanded.
+   * - `true`: start collapsed on populated chat sessions; empty/welcome chats
+   *   stay expanded.
+   * - `'always'`: also allow and start collapsed on empty/welcome chats.
+   * Ignored on desktop browsers and `composerVariant="simple"`.
+   */
+  defaultMobileComposerCollapsed?: boolean | 'always';
   /** Show the composer focus glow and typing animation. Defaults to false; pass true to enable. */
   composerGlowEnabled?: boolean;
   /**
@@ -1833,10 +1846,6 @@ const SESSION_AGENTS_MAX_RETRY_INTERVAL_MS = 30_000;
 const SESSION_AGENTS_FEATURE = 'session_agents';
 const SESSION_AGENT_TRACE_FEATURE = 'session_agent_trace';
 const SESSION_ATTACHMENT_LIST_FEATURE = 'session_attachment_list';
-const BOTTOM_PANEL_GAP_PX = 6;
-const BOTTOM_PANEL_FALLBACK_INSET_PX = 40;
-const COLLAPSED_COMPOSER_INSET_PX = 56;
-const COLLAPSED_SCROLL_CLEARANCE_PX = 42;
 
 // One preview tab per image, keyed by its content, so opening several images
 // keeps a tab each while re-clicking the same image just focuses its tab.
@@ -1849,15 +1858,6 @@ function imageTabId(src: string): string {
 }
 
 type ChatWidthMode = `${typeof DEFAULT_CHAT_MAX_WIDTH}` | 'wide';
-type MainView =
-  | 'chat'
-  | 'cockpit'
-  | 'scheduledTasks'
-  | 'prWatches'
-  | 'workflows'
-  | 'goals'
-  | 'artifacts'
-  | 'split';
 
 const CHAT_WIDTH_STORAGE_KEY = 'qwen-code-web-shell-chat-width';
 const CHAT_SHELL_HORIZONTAL_PADDING = 40;
@@ -3698,6 +3698,7 @@ export function App({
   hostOwnsAddMenu = false,
   allowedApprovalModes: allowedApprovalModesProp,
   composerVariant = 'default',
+  defaultMobileComposerCollapsed = false,
   composerGlowEnabled,
   composerScopeKey,
   disableArrowKeyHistory,
@@ -4751,6 +4752,9 @@ export function App({
   const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const showSidebarResourceStrip =
+    workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
+      ?.values.effective === true;
   const sidebarPrimaryNav = useMemo(() => {
     const hiddenItems = new Set<WebShellSidebarPrimaryNavItem>();
     if (hidePrWatchesEntry) hiddenItems.add('prWatches');
@@ -5033,6 +5037,9 @@ export function App({
   // submenu. A draft's first session allocation must keep the menu in place, so
   // remember the scope the draft used before that allocation.
   const composerMaterializedSessionRef = useRef<string | undefined>(undefined);
+  const mobileComposerMaterializedSessionRef = useRef<string | undefined>(
+    undefined,
+  );
   const composerDraftMenuScopeKeyRef = useRef<string | undefined>(undefined);
   const composerDraftMenuEpochRef = useRef(0);
   const composerPreviousSessionForMenuRef = useRef(connection.sessionId);
@@ -9554,17 +9561,18 @@ export function App({
   const floatingBottomStatusItems =
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
-  const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(false);
-  const mobileComposerCollapsedRef = useRef(false);
-  const collapseMobileComposer = useCallback(() => {
-    mobileComposerCollapsedRef.current = true;
-    setHasComposerText(composerTextRef.current.trim().length > 0);
-    setMobileComposerCollapsed(true);
-  }, []);
-  const expandMobileComposerIfCollapsed = useCallback(() => {
-    mobileComposerCollapsedRef.current = false;
-    setMobileComposerCollapsed(false);
-  }, []);
+  const composerTextRef = useRef('');
+  const [hasComposerText, setHasComposerText] = useState(false);
+  const effectiveComposerCollapsedRef = useRef(false);
+  const mobileComposerCollapseState = useMobileComposerCollapseState({
+    defaultMobileComposerCollapsed,
+    composerTextRef,
+    hasComposerText,
+    setHasComposerText,
+    effectiveComposerCollapsedRef,
+  });
+  const { collapseMobileComposer, expandMobileComposerIfCollapsed } =
+    mobileComposerCollapseState;
   const showBottomPanels =
     showFloatingTodos || floatingBottomStatusItems.length > 0;
   const footerRef = useRef<HTMLDivElement>(null);
@@ -10221,8 +10229,6 @@ export function App({
       editorRef.current?.insertText(suggestion);
     },
   });
-  const composerTextRef = useRef('');
-  const [hasComposerText, setHasComposerText] = useState(false);
   const [hasComposerAttachments, setHasComposerAttachments] = useState<
     boolean | null
   >(null);
@@ -11606,7 +11612,10 @@ export function App({
     overloadDetail,
     overloadHintSource,
     overloadLiveAnnouncement,
+    activeLoadAdmission,
+    activeHostMemory,
     activeDiskSpace,
+    activeResourceHealth,
     daemonHealthStatus,
     daemonIssueCount,
     syncDaemonSummary,
@@ -13868,6 +13877,7 @@ export function App({
             onSessionAllocated: (sessionId) => {
               draftMaterializedSessionIdRef.current = sessionId;
               composerMaterializedSessionRef.current = sessionId;
+              mobileComposerMaterializedSessionRef.current = sessionId;
               // A still-armed /clear carry wins over the fresh prompt title;
               // do not register a provisional title it would have to undo.
               const carryWillApply =
@@ -13924,6 +13934,12 @@ export function App({
               if (result.branch) {
                 setSessionBranch(result.branch);
               }
+            } else if (
+              allocatedSessionId &&
+              mobileComposerMaterializedSessionRef.current ===
+                allocatedSessionId
+            ) {
+              mobileComposerMaterializedSessionRef.current = undefined;
             }
             // Clear the pending intent only on success. On failure the
             // composer chip stays in the selected mode so the user knows
@@ -13940,6 +13956,12 @@ export function App({
         } catch (error) {
           sidebarCreation?.cancel();
           finishPreparation();
+          if (
+            allocatedSessionId &&
+            mobileComposerMaterializedSessionRef.current === allocatedSessionId
+          ) {
+            mobileComposerMaterializedSessionRef.current = undefined;
+          }
           if (allocatedSessionId && catalogWorkspaceCwd) {
             sessionCatalogController.invalidateWorkspace(catalogWorkspaceCwd);
           }
@@ -15143,6 +15165,8 @@ export function App({
       (connection.models ?? []).filter(isVisibleComposerModel).map((m) => ({
         id: m.id,
         label: getModelDisplayName(m.label || m.id),
+        ...(m.description ? { description: m.description } : {}),
+        ...(m.reasoningPreview ? { reasoningPreview: m.reasoningPreview } : {}),
       })),
     [connection.models],
   );
@@ -15155,6 +15179,10 @@ export function App({
       ? connection.models?.find((model) => model.id === currentModel)
           ?.reasoningPreview
       : undefined;
+  const hasWelcomeReasoningModel =
+    !connection.sessionId &&
+    !connection.context &&
+    Boolean(connection.models?.some((model) => model.reasoningPreview));
   useEffect(() => {
     if (
       pendingReasoningIntent?.modelId === currentModel &&
@@ -19168,6 +19196,18 @@ export function App({
     },
     [closeMobileDrawer, returnToChat],
   );
+  const managedImport = useAppManagedWorkspaceImport({
+    managedAgentProvider,
+    managedWorkspaceCatalog,
+    managedProviderKey,
+    managedWorkspaceId,
+    localWorkspaces: workspaces,
+    onSelectManagedWorkspace: handleSelectManagedWorkspace,
+    pushToast,
+    t,
+    daemonBaseUrl: workspace.baseUrl,
+    daemonToken: workspace.token,
+  });
   const handleSelectComposerStandalone = useCallback(async () => {
     if (connectionRef.current.sessionId) {
       void createNewSession({ kind: 'global' });
@@ -19276,7 +19316,7 @@ export function App({
     (text: string) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
-      if (mobileComposerCollapsedRef.current) {
+      if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
       updateNewSessionSuggestionInput(text);
@@ -23836,7 +23876,7 @@ export function App({
                 ])
               : Promise.resolve([null, null] as const)
             )
-              .then(([preflight, env]) => {
+              .then(async ([preflight, env]) => {
                 const sys = collectSystemInfo(preflight, env);
                 const qwenCodeVersion =
                   connectionRef.current.capabilities?.qwenCodeVersion || '';
@@ -23868,9 +23908,8 @@ export function App({
                     `https://github.com/QwenLM/qwen-code/issues/new?template=bug_report.yml` +
                     `&title=${encodeURIComponent(bugTitle)}` +
                     `&info=${encodeURIComponent('\n' + fields + '\n')}`;
-                  const win = window.open(url, '_blank');
-                  if (win) {
-                    win.opener = null;
+                  if (isDesktopShell()) {
+                    await openExternalUrl(url);
                     if (owner.isCurrent())
                       dispatchReadOnlyStatus(
                         t('bug.submitted'),
@@ -23878,14 +23917,25 @@ export function App({
                         localCommandId,
                       );
                   } else {
-                    if (owner.isCurrent())
-                      dispatchReadOnlyStatus(
-                        t('bug.popupBlocked'),
-                        undefined,
-                        localCommandId,
-                      );
-                    if (owner.isCurrent())
-                      pushToast('error', t('bug.popupBlocked'));
+                    const win = window.open(url, '_blank');
+                    if (win) {
+                      win.opener = null;
+                      if (owner.isCurrent())
+                        dispatchReadOnlyStatus(
+                          t('bug.submitted'),
+                          undefined,
+                          localCommandId,
+                        );
+                    } else {
+                      if (owner.isCurrent())
+                        dispatchReadOnlyStatus(
+                          t('bug.popupBlocked'),
+                          undefined,
+                          localCommandId,
+                        );
+                      if (owner.isCurrent())
+                        pushToast('error', t('bug.popupBlocked'));
+                    }
                   }
                 }
               })
@@ -26004,135 +26054,47 @@ export function App({
   );
   const hasCollapsibleChatContent =
     hasDisplayMessages || showFloatingTodos || Boolean(btwMessage);
-  const canCollapseMobileComposer =
-    isTouchComposer &&
-    mainView === 'chat' &&
-    !isChatEmptyState &&
-    hasCollapsibleChatContent &&
-    composerVariant !== 'simple';
-  const effectiveComposerCollapsed =
-    canCollapseMobileComposer &&
-    mobileComposerCollapsed &&
-    !approvalOverlayActive &&
-    !projectHooksApprovalActive;
-  const collapsedComposerVoice = useCollapsedComposerVoice({
+  const {
+    canCollapseMobileComposer,
     effectiveComposerCollapsed,
+    collapsedComposerVoice,
+    hasComposerDraft,
+    collapsedComposerRunning,
+    collapsedComposerExpandLabelKey,
+    bottomPanelInset,
+    contentStyle,
+    mobileWelcomeContentStyle,
+  } = useMobileComposerCollapseController({
+    state: mobileComposerCollapseState,
+    defaultMobileComposerCollapsed,
+    isTouchComposer,
+    compactShell,
+    mainView,
+    composerVariant,
+    connection,
+    materializedSessionIdRef: mobileComposerMaterializedSessionRef,
+    isChatEmptyState,
+    hasCollapsibleChatContent,
+    approvalOverlayActive,
+    projectHooksApprovalActive,
+    streamingState,
+    sessionHasActivePrompt,
+    standaloneWriterBlocked,
+    standaloneCreationRecovery,
+    standaloneDirectoryErrorCode,
+    sessionLimitReached,
+    workspaceContextActive,
+    hasComposerAttachments,
+    queuedPromptsCount: queuedPrompts.length,
     liveVoiceSlot,
     liveVoicePageSlot,
-    onTranscriptInserted: expandMobileComposerIfCollapsed,
+    showBottomPanels,
+    hasBtwMessage: Boolean(btwMessage),
+    canScrollMessageListToBottom,
+    bottomPanelsRef,
+    footerRef,
   });
-  const collapsedComposerInset = effectiveComposerCollapsed
-    ? COLLAPSED_COMPOSER_INSET_PX
-    : 0;
-  const hasComposerDraft =
-    hasComposerText ||
-    Boolean(hasComposerAttachments) ||
-    queuedPrompts.length > 0;
-  const collapsedComposerRunning =
-    streamingState !== 'idle' || sessionHasActivePrompt;
-  const collapsedComposerExpandLabel = collapsedComposerRunning
-    ? hasComposerDraft
-      ? t('composerMobile.expandComposerRunningWithDraft')
-      : t('composerMobile.expandComposerRunning')
-    : hasComposerDraft
-      ? t('composerMobile.expandComposerWithDraft')
-      : t('composerMobile.expandComposer');
-  useEffect(() => {
-    expandMobileComposerIfCollapsed();
-  }, [connection.sessionId, isChatEmptyState, expandMobileComposerIfCollapsed]);
-  useEffect(() => {
-    if (!hasCollapsibleChatContent) {
-      expandMobileComposerIfCollapsed();
-    }
-  }, [hasCollapsibleChatContent, expandMobileComposerIfCollapsed]);
-  const composerRecoveryActionable =
-    connection.status === 'connected' &&
-    !connection.loadingTranscript &&
-    !connection.catchingUp &&
-    Boolean(connection.sessionId) &&
-    connection.context?.sessionId === connection.sessionId &&
-    streamingState === 'idle' &&
-    Boolean(
-      connection.context?.recovery &&
-        connection.context.recovery.kind !== 'clean' &&
-        (connection.context.recovery.canContinue ||
-          connection.context.recovery.kind === 'degraded_history'),
-    );
-  const composerBlockingAlertActive =
-    Boolean(connection.runtimeStopped) ||
-    standaloneWriterBlocked ||
-    Boolean(standaloneCreationRecovery) ||
-    standaloneDirectoryErrorCode === 'working_directory_missing' ||
-    standaloneDirectoryErrorCode === 'working_directory_compromised' ||
-    (sessionLimitReached && workspaceContextActive) ||
-    composerRecoveryActionable;
-  const prevComposerBlockingAlertRef = useRef(composerBlockingAlertActive);
-  useEffect(() => {
-    const wasActive = prevComposerBlockingAlertRef.current;
-    prevComposerBlockingAlertRef.current = composerBlockingAlertActive;
-    if (!wasActive && composerBlockingAlertActive) {
-      expandMobileComposerIfCollapsed();
-    }
-  }, [composerBlockingAlertActive, expandMobileComposerIfCollapsed]);
-  const hasBtwMessage = Boolean(btwMessage);
-  const [bottomPanelInset, setBottomPanelInset] = useState(0);
-  const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
-  useLayoutEffect(() => {
-    if (!showBottomPanels) {
-      setBottomPanelInset(hasBtwMessage ? 0 : collapsedComposerInset);
-      setBottomPanelHeight(0);
-      return;
-    }
-    const node = bottomPanelsRef.current;
-    const fallbackInset =
-      BOTTOM_PANEL_FALLBACK_INSET_PX + collapsedComposerInset;
-    if (!node) {
-      setBottomPanelInset(fallbackInset);
-      setBottomPanelHeight(0);
-      return;
-    }
-    const updateInset = () => {
-      const footer = footerRef.current;
-      const panelRect = node.getBoundingClientRect();
-      const footerRect = footer?.getBoundingClientRect();
-      const panelHeight = Math.ceil(panelRect.height);
-      const overlapAboveFooter = footerRect
-        ? Math.max(0, footerRect.top - panelRect.top)
-        : panelHeight + BOTTOM_PANEL_GAP_PX + collapsedComposerInset;
-      setBottomPanelHeight(panelHeight);
-      setBottomPanelInset(
-        Math.max(fallbackInset, Math.ceil(overlapAboveFooter)),
-      );
-    };
-    updateInset();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateInset);
-    observer.observe(node);
-    if (footerRef.current) observer.observe(footerRef.current);
-    return () => observer.disconnect();
-  }, [showBottomPanels, collapsedComposerInset, hasBtwMessage]);
-  const collapsedScrollClearance =
-    effectiveComposerCollapsed &&
-    canScrollMessageListToBottom &&
-    !showBottomPanels
-      ? COLLAPSED_SCROLL_CLEARANCE_PX
-      : 0;
-  const contentStyle = useMemo(
-    () =>
-      ({
-        '--web-shell-bottom-panel-inset': `${bottomPanelInset}px`,
-        '--web-shell-bottom-panel-height': `${bottomPanelHeight}px`,
-        '--web-shell-bottom-panel-gap': `${BOTTOM_PANEL_GAP_PX}px`,
-        '--web-shell-collapsed-composer-inset': `${collapsedComposerInset}px`,
-        '--web-shell-collapsed-scroll-clearance': `${collapsedScrollClearance}px`,
-      }) as CSSProperties,
-    [
-      bottomPanelHeight,
-      bottomPanelInset,
-      collapsedComposerInset,
-      collapsedScrollClearance,
-    ],
-  );
+  const collapsedComposerExpandLabel = t(collapsedComposerExpandLabelKey);
   const handleEditQueuedPrompt = useCallback(
     (id: number) => {
       if (queuedPrompts.some((prompt) => prompt.id === id)) {
@@ -26442,7 +26404,20 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
-  const leadingTail = useStatusTail({
+  const { leadingTail, prDetails } = useStatusTail({
+    prOptions:
+      sessionIsStandalone ||
+      hasQueuedPrompts ||
+      !canStartAutofixInWorkspace(activeWorkspaceCwd)
+        ? undefined
+        : {
+            language: selectedLanguage,
+            watch: autofixPrContextValue,
+            compact: compactShell,
+            submit: (prompt, commit) =>
+              editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+            clear: clearFollowup,
+          },
     leading: sessionAgentTail,
     blocked: tailDisabled || !connected || sessionHasActivePrompt,
     idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
@@ -26475,6 +26450,7 @@ export function App({
         handleRetry,
       ),
       leadingTailKey: 'session-agent-runs',
+      hidden: !!prDetails,
       suggestions: followupSuggestions,
       disabled: tailDisabled,
       editorRef,
@@ -26683,6 +26659,13 @@ export function App({
   ]);
   const showEmptyStateChatHeader =
     emptyStateChatHeader || mobileEmptyHeaderContextActive;
+  const showFloatingCompactSidebarToggle =
+    sidebarOptions.enabled &&
+    !managedMode &&
+    sidebarOptions.showCompactToggle &&
+    (!chatHeaderEnabled || (isChatEmptyState && !showEmptyStateChatHeader)) &&
+    !activePanel &&
+    mainView === 'chat';
   // The rail adds 56px of persistent navigation chrome beside the Home
   // column. Exclude it from the dock budget so the environment panel keeps
   // docking at the same window widths hosts had before the rail (1440px
@@ -28233,7 +28216,10 @@ export function App({
                     }));
                     openPanel('status');
                   }}
+                  loadAdmission={activeLoadAdmission}
+                  hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
+                  showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
@@ -28274,6 +28260,7 @@ export function App({
                       <div ref={setManagedNavigationTarget} />
                     ) : undefined
                   }
+                  managedWorkspaceImport={managedImport.sidebarActions}
                   managedSidebarSnapshot={
                     managedAgentProvider ? managedSidebarSnapshot : undefined
                   }
@@ -28655,6 +28642,7 @@ export function App({
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
                             onRefreshPr={headerPrRefreshAction}
+                            prDetails={prDetails}
                             onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
@@ -28751,11 +28739,21 @@ export function App({
                           : undefined
                       }
                       {...artifactsHeaderEntry}
+                      renderMobileAccess={
+                        hasLeadingQrAction
+                          ? (className, menu) => (
+                              <LocalControlQrButton
+                                key={menu ? 'menu' : 'inline'}
+                                className={className}
+                                onOpenSettings={handleOpenLocalControlSettings}
+                                menu={menu}
+                              />
+                            )
+                          : undefined
+                      }
                       renderLeadingAction={
-                        (compactShell && headerPrSession) || hasLeadingQrAction
+                        compactShell && headerPrSession
                           ? (actionClassName) => (
-                              <>
-                                {compactShell && headerPrSession ? (
                                   <SessionPrHeaderStatus
                                     key={headerPrSession.sessionId}
                                     session={headerPrSession}
@@ -28766,18 +28764,9 @@ export function App({
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
                                     onRefreshPr={headerPrRefreshAction}
+                                    prDetails={prDetails}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
-                                ) : null}
-                                {hasLeadingQrAction ? (
-                                  <LocalControlQrButton
-                                    onOpenSettings={
-                                      handleOpenLocalControlSettings
-                                    }
-                                    className={actionClassName}
-                                  />
-                                ) : null}
-                              </>
                             )
                           : undefined
                       }
@@ -28846,13 +28835,7 @@ export function App({
                 .filter(Boolean)
                 .join(' ')}
             >
-              {sidebarOptions.enabled &&
-                !managedMode &&
-                sidebarOptions.showCompactToggle &&
-                (!chatHeaderEnabled ||
-                  (isChatEmptyState && !showEmptyStateChatHeader)) &&
-                !activePanel &&
-                mainView === 'chat' && (
+              {showFloatingCompactSidebarToggle && (
                   <button
                     type="button"
                     className={`${styles.hamburgerButton} ${styles.hamburgerButtonFloating}`}
@@ -29456,6 +29439,14 @@ export function App({
                               }
                             : undefined
                         }
+                        resourceHealth={activeResourceHealth}
+                        onInspectDaemonResource={(tab) => {
+                          setDaemonStatusTabRequest((p) => ({
+                            tab,
+                            key: p.key + 1,
+                          }));
+                          openPanel('status');
+                        }}
                       />
                     )}
                     </ShadowDomBoundary>
@@ -29573,7 +29564,9 @@ export function App({
                           // starter, which would land in the wrong conversation.
                           if (!created) return;
                           onSessionIdChange?.(undefined);
+                          expandMobileComposerIfCollapsed();
                           window.setTimeout(() => {
+                            expandMobileComposerIfCollapsed();
                             editorRef.current?.insertText(
                               t('scheduledTasks.chatStarter'),
                               { mode: 'replace' },
@@ -29650,7 +29643,9 @@ export function App({
                         }).then((created) => {
                           if (!created) return;
                           onSessionIdChange?.(undefined);
+                          expandMobileComposerIfCollapsed();
                           window.setTimeout(() => {
+                            expandMobileComposerIfCollapsed();
                             editorRef.current?.insertText(
                               '/workflow-creator ',
                               { mode: 'replace' },
@@ -30116,6 +30111,7 @@ export function App({
                       sidebarHostFilters={managedSidebarHostFilters}
                       onSidebarSnapshotChange={setManagedSidebarSnapshot}
                     />
+                    {managedImport.dialog}
                   </WebShellCustomizationProvider>
                 </div>
               )}
@@ -30135,6 +30131,9 @@ export function App({
                   // App.module.css that keeps this wrap relative so the
                   // absolutely-positioned bottom panels keep their anchor.
                   CustomFooter ? styles.chatViewWithCustomFooter : undefined,
+                  isChatEmptyState && effectiveComposerCollapsed
+                    ? styles.chatViewCollapsedEmpty
+                    : undefined,
                   managedMode || activePanel ||
                   mainView !== 'chat' ||
                   artifactPanelFullscreen
@@ -30484,9 +30483,23 @@ export function App({
 
                             if (showMobileWelcomeFooterMiddle) {
                               return (
-                                <div className={styles.mobileWelcomeGroup}>
+                                <div
+                                  style={contentStyle}
+                                  className={[
+                                    styles.mobileWelcomeGroup,
+                                    effectiveComposerCollapsed
+                                      ? styles.mobileWelcomeGroupCollapsed
+                                      : undefined,
+                                    effectiveComposerCollapsed &&
+                                    showFloatingCompactSidebarToggle
+                                      ? styles.mobileWelcomeGroupCollapsedWithFloatingToggle
+                                      : undefined,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' ')}
+                                >
                                   <div
-                                    style={contentStyle}
+                                    style={mobileWelcomeContentStyle}
                                     className={contentClassName}
                                   >
                                     {messageList}
@@ -30514,11 +30527,17 @@ export function App({
                         }
                         footerRef={footerRef}
                         footerStyle={contentStyle}
-                        footerClassName={
+                        footerClassName={[
+                          styles.footer,
                           CustomFooter
-                            ? `${styles.footer} ${styles.footerWithCustomFooter}`
-                            : styles.footer
-                        }
+                            ? styles.footerWithCustomFooter
+                            : undefined,
+                          isChatEmptyState && effectiveComposerCollapsed
+                            ? styles.footerCollapsedEmpty
+                            : undefined,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
                         footerHeader={
                           <>
                       {canScrollMessageListToBottom && (
@@ -30555,8 +30574,17 @@ export function App({
                           </button>
                         </div>
                       )}
-                      <AutoRecapHint
+                      <DaemonAutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
+                        suggestions={tailDisabled ? [] : followupSuggestions}
+                        inline={
+                          !tailDisabled &&
+                          !effectiveComposerCollapsed &&
+                          composerTextRef.current === '' &&
+                          followupState?.isVisible
+                            ? followupState.suggestion
+                            : null
+                        }
                         onDismiss={dismissAutoRecap}
                         onRegenerate={runVisibleRecap}
                         regenerateDisabled={regenerateDisabled}
@@ -31216,7 +31244,7 @@ export function App({
                           onSelectReasoningEffort:
                             hasAuthoritativeReasoningContext
                               ? handleReasoningEffort
-                              : welcomeReasoningPreview && !sessionWriteBlocked
+                              : hasWelcomeReasoningModel && !sessionWriteBlocked
                                 ? handleWelcomeReasoningEffort
                                 : undefined,
                           ...composerWorkspaceSelector,

@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { Settings } from './settingsSchema.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { isLspOptedIn } from './lsp-opt-in.js';
 
 const settingsWith = (lspEnabled?: boolean): Settings =>

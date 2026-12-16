@@ -16,7 +16,7 @@ import {
 } from './fs-factory.js';
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 

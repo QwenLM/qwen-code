@@ -14,7 +14,7 @@ import {
   resolveOutputLanguageOrPreserveAuto,
   updateOutputLanguageFile,
 } from '../../i18n/languageUtils.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {

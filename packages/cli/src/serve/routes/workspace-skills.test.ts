@@ -12,7 +12,7 @@ import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { BridgeChannelClosedError } from '@qwen-code/acp-bridge/status';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sendBridgeError } from '../server/error-response.js';
-import type { DaemonTrustPolicySnapshot } from '../../config/daemon-trust-policy.js';
+import type { DaemonTrustPolicySnapshot } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import { SkillInstallAttemptStore } from '../skill-install-attempts.js';
 import {
   createWorkspaceRegistry,
