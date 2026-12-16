@@ -382,11 +382,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
 // validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
 // the same 713 / 1,713 margins.
+// Merging the model-hover-effort branch on top of that baseline measures
+// 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
+// keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
+// inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
+// same 713 / 1,713 margins.
 // Watch reliability adds the localized PR-watch health labels and their shared
-// phase mapping to the transcript-reachable Web Shell catalogs; the merged
-// build measures 2,160,325 injected JS bytes (component CSS 1,992,678).
+// phase mapping to the transcript-reachable Web Shell catalogs; combining both
+// branches measures 2,160,671 injected JS bytes (component CSS 1,993,022).
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_325;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_671;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
