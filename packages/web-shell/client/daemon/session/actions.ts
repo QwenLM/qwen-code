@@ -185,6 +185,15 @@ const CAPABILITY_PREFLIGHT_BUDGET_MS = 30_000;
 const ATTACH_WATCHDOG_TIMEOUT_MS = 30_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+function appendExtraPromptBlocks(
+  content: PromptContentBlock[],
+  extraBlocks: readonly PromptContentBlock[] | undefined,
+): PromptContentBlock[] {
+  return extraBlocks && extraBlocks.length > 0
+    ? [...content, ...extraBlocks]
+    : content;
+}
+
 function resolveAdvertisedServerTimeoutMs(
   capabilities: DaemonCapabilities | undefined,
 ): number {
@@ -1697,7 +1706,10 @@ export function createDaemonSessionActions({
           ctrl.signal.throwIfAborted();
         }
         const promptRequest: Record<string, unknown> = {
-          prompt: uploaded.content,
+          prompt: appendExtraPromptBlocks(
+            uploaded.content,
+            options?.extraBlocks,
+          ),
           eventDetailMode: getEventDetailMode(),
         };
         if (options?.idempotencyKey) {
@@ -2210,7 +2222,7 @@ export function createDaemonSessionActions({
         throw error instanceof AttachmentUploadError ? error.reason : error;
       }
       const promptRequest: Record<string, unknown> = {
-        prompt: uploaded.content,
+        prompt: appendExtraPromptBlocks(uploaded.content, options?.extraBlocks),
         eventDetailMode: getEventDetailMode(),
       };
       if (options?.idempotencyKey) {
@@ -2410,7 +2422,10 @@ export function createDaemonSessionActions({
             ? options.inputAnnotations
             : undefined;
         const promptRequest: Record<string, unknown> = {
-          prompt: uploaded.content,
+          prompt: appendExtraPromptBlocks(
+            uploaded.content,
+            options?.extraBlocks,
+          ),
           eventDetailMode: getEventDetailMode(),
         };
         if (options?.idempotencyKey) {
