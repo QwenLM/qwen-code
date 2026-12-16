@@ -1128,8 +1128,30 @@ function ToolbarPopover({
       className={styles.modelPickerContent}
     />
   );
+  const positioned = useRef(false);
+  useLayoutEffect(() => {
+    if (!open || !mobileSheet) positioned.current = false;
+  }, [open, mobileSheet]);
   const dropdownItems = (
     <div
+      ref={(list) => {
+        if (!list || !open || !mobileSheet || modePopover || positioned.current)
+          return;
+        const row = list.querySelector<HTMLElement>(
+          ':scope > [data-model-id][aria-pressed="true"]',
+        );
+        if (!row || searchQuery) return;
+        // The drawer portal and its rows can mount separately. Position once per opening.
+        positioned.current = true;
+        const bounds = list.getBoundingClientRect();
+        const selected = row.getBoundingClientRect();
+        if (selected.top < bounds.top || selected.bottom > bounds.bottom) {
+          list.scrollTop +=
+            selected.top -
+            bounds.top -
+            (list.clientHeight - selected.height) / 2;
+        }
+      }}
       className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
     >
       {modelRefresh?.refresh && modelRefresh.error && (
@@ -3149,8 +3171,10 @@ export const ChatEditor = memo(
         modelItems.some((item) => item.id === modelId && item.disabled)
       )
         return;
+      const reselecting = !source && modelId === currentModel;
+      if (reselecting && reasoning) return;
       void choices.selectModel(modelId);
-      if (!source && modelId === currentModel) {
+      if (reselecting) {
         setModelDropdownOpen(false);
         core.focus();
       }

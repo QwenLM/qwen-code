@@ -421,8 +421,8 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   scenario.capabilities.features.push('workspace_model_reload');
   scenario.state.models = {
     currentModelId: scenario.currentModel,
-    availableModels: Array.from({ length: 9 }, (_, index) => ({
-      modelId: index ? `qwen-${index}` : scenario.currentModel,
+    availableModels: Array.from({ length: 40 }, (_, index) => ({
+      modelId: index === 35 ? scenario.currentModel : `qwen-${index}`,
       name: `Qwen Test ${index}`,
     })),
   };
@@ -464,12 +464,20 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     })
     .toBe(true);
 
+  const selected = sheet.locator('[data-model-id][aria-pressed="true"]');
+  const expectSelectedInView = async (id: string) => {
+    await expect(selected).toHaveAttribute('data-model-id', id);
+    await expect(selected).toBeInViewport({ ratio: 0.99 });
+    await expect(sheet.getByRole('searchbox')).not.toBeFocused();
+  };
+  await expectSelectedInView(scenario.currentModel);
   const retry = sheet.getByRole('button', { name: 'Try again' });
   await expect(retry).toBeVisible();
   expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await retry.tap();
   await expect.poll(() => reloads).toBe(2);
   await expect(retry).toBeHidden();
+  await expect(sheet.locator('[data-model-id]').first()).toBeInViewport();
 
   const heightsOf = (locator: ReturnType<typeof page.locator>) =>
     locator.evaluateAll((nodes) =>
@@ -478,7 +486,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
 
   const list = sheet.locator('[data-web-shell-model-sheet-list]');
   const rows = list.locator('[data-model-id]');
-  await expect(rows).toHaveCount(9);
+  await expect(rows).toHaveCount(40);
   for (const height of await heightsOf(rows)) {
     expect(height).toBeGreaterThanOrEqual(44);
   }
@@ -550,12 +558,12 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   const doneBox = (await done.boundingBox())!;
   expect(doneBox.height).toBeGreaterThanOrEqual(44);
 
-  await search.fill('Qwen Test 8');
+  await search.fill('Qwen Test 28');
   await expect(rows).toHaveCount(1);
   await rows.tap();
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
   await expect(search).toHaveValue('');
-  await expect(rows).toHaveCount(9);
+  await expect(rows).toHaveCount(40);
   await expect(
     sheet.locator('[data-web-shell-model-sheet-footer]'),
   ).toBeFocused();
@@ -573,6 +581,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   await expect(sheet).toBeHidden();
 
   await page.locator('[data-web-shell-model-button]').tap();
+  await expectSelectedInView('qwen-28');
   await controls.locator('[data-web-shell-effort="low"]').tap();
   await expect(sheet).toBeHidden();
   expect(daemon.configOptionRequests()[1]?.body).toEqual({

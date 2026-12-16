@@ -179,6 +179,8 @@ test('restores a recent model and effort in two clicks @smoke', async ({
   const model = page.locator('[data-web-shell-model-button]');
   const picker = page.locator('[data-web-shell-model-picker]');
   await model.click();
+  await picker.locator('[data-model-id="qwen3.8-max"]').click();
+  await expect(model).toHaveAttribute('aria-expanded', 'true');
   await picker.locator('[data-web-shell-effort="medium"]').click();
   await expect(picker).toBeHidden();
   await model.click();
