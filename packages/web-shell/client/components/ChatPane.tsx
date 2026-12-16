@@ -40,6 +40,7 @@ import {
   useTranscriptHistory,
   useTranscriptStore,
   useWorkspace,
+  resolveSessionRetryStatus,
   type DaemonSessionActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
@@ -458,6 +459,10 @@ export function ChatPane({
     undefined,
   );
   const connection = useConnection();
+  const activeSessionRetryStatus = resolveSessionRetryStatus(
+    connection.retryStatus,
+    sessionSummary?.retryStatus,
+  );
   const modelRefresh = useModelRefresh(onRefreshModels);
   const actions = useActions();
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
@@ -2918,6 +2923,7 @@ export function ChatPane({
                           }
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
+                          retryStatus={activeSessionRetryStatus}
                           onCancel={
                             readOnly
                               ? undefined

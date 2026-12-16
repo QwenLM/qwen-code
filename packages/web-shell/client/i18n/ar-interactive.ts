@@ -3994,6 +3994,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'status.disconnected': 'غير متصل',
   'stream.cancel': 'esc للإلغاء',
   'stream.cancelArmed': 'اضغط Esc مرة أخرى للإيقاف',
+  'stream.retryStatus': (v) =>
+    `إعادة المحاولة ${v?.['attempt'] ?? 0}/${v?.['maxRetries'] ?? 0} · ${v?.['remaining'] ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `إعادة المحاولة ${v?.['attempt'] ?? 0} من ${v?.['maxRetries'] ?? 0} خلال ${v?.['remaining'] ?? '0s'}`,
   'stream.tokens': (v) => `${v?.['count'] ?? 0} رمز`,
   'waitingGame.title': 'استرخِ قليلًا',
   'waitingGame.activityTitle': 'نشاط الأسئلة والأجوبة',

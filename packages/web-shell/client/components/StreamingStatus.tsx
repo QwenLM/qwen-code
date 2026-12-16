@@ -5,10 +5,22 @@ import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics'
 import { formatTokenCount } from '../utils/formatTokenCount';
 import styles from './StreamingStatus.module.css';
 
+export interface StreamingRetryStatus {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  retryAt: number;
+  statusCode?: number;
+  phase?: 'http' | 'rate_limit';
+  errorMessage?: string;
+}
+
 interface StreamingStatusProps {
   startedAt?: number;
   backgroundLabel?: string;
   backgroundKind?: string;
+  /** Live model-retry backoff state; shown in the single-line status row. */
+  retryStatus?: StreamingRetryStatus;
   /**
    * When true, the daemon reports the session has an in-flight prompt. The
    * indicator stays visible even while streamingState is idle, so long tool
@@ -71,6 +83,7 @@ export function StreamingStatus({
   startedAt,
   backgroundLabel,
   backgroundKind,
+  retryStatus,
   hasActivePrompt,
   showResponseTokensPerSecond = false,
   onCancel,
@@ -91,6 +104,7 @@ export function StreamingStatus({
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
+  const [, setRetryTick] = useState(0);
   // A finger emits touchstart before the compatibility mousedown, which tells
   // us not to dismiss the software keyboard mid-tap: the viewport resize
   // would move this button before its click arrives (#12462).
@@ -126,7 +140,16 @@ export function StreamingStatus({
     return () => clearInterval(interval);
   }, [isActive]);
 
+  const retryAt = retryStatus?.retryAt;
+  useEffect(() => {
+    if (!isActive || retryAt === undefined) return;
+    setRetryTick((tick) => tick + 1);
+    const interval = setInterval(() => setRetryTick((tick) => tick + 1), 1000);
+    return () => clearInterval(interval);
+  }, [isActive, retryAt]);
+
   if (!isActive) return null;
+  const retryNow = Date.now();
 
   const spinnerChar = SPINNER_FRAMES[dotFrame % SPINNER_FRAMES.length];
   const arrow = isReceivingContent ? '↓' : '↑';
@@ -166,6 +189,52 @@ export function StreamingStatus({
   const backgroundStatus = backgroundLabel
     ? formatBackgroundStatus(backgroundLabel, backgroundKind, t)
     : undefined;
+  const retryAttempt = Math.max(0, Math.trunc(retryStatus?.attempt ?? 0));
+  const retryMaxRetries = Math.max(0, Math.trunc(retryStatus?.maxRetries ?? 0));
+  const retryRemainingSeconds = retryStatus
+    ? Math.max(0, Math.ceil((retryStatus.retryAt - retryNow) / 1000))
+    : 0;
+  const retryRemaining = t('stream.duration', {
+    hours: Math.floor(retryRemainingSeconds / 3600),
+    minutes: Math.floor((retryRemainingSeconds % 3600) / 60),
+    seconds: retryRemainingSeconds % 60,
+  });
+  const retryStatusLabel = retryStatus
+    ? t('stream.retryStatus', {
+        attempt: retryAttempt,
+        maxRetries: retryMaxRetries,
+        remaining: retryRemaining,
+      })
+    : '';
+  const retryCompactReason = retryStatus
+    ? retryStatus.statusCode !== undefined
+      ? String(retryStatus.statusCode)
+      : retryStatus.errorMessage
+        ? compactRetryReason(retryStatus.errorMessage)
+        : undefined
+    : undefined;
+  const retryLine = retryCompactReason
+    ? `${retryStatusLabel} · ${retryCompactReason}`
+    : retryStatusLabel;
+  const retryTitleBase = retryStatus
+    ? t('stream.retryStatusTitle', {
+        attempt: retryAttempt,
+        maxRetries: retryMaxRetries,
+        remaining: retryRemaining,
+      })
+    : '';
+  const retryTitleDetails = retryStatus
+    ? [
+        retryStatus.statusCode !== undefined
+          ? String(retryStatus.statusCode)
+          : undefined,
+        retryStatus.errorMessage,
+      ].filter((part): part is string => Boolean(part))
+    : [];
+  const retryTitle =
+    retryTitleDetails.length > 0
+      ? `${retryTitleBase} — ${retryTitleDetails.join(' · ')}`
+      : retryTitleBase;
 
   return (
     <>
@@ -185,9 +254,22 @@ export function StreamingStatus({
           </span>
         )}
         <span className={`${styles.meta} ${styles.streamingMeta}`}>
-          {timeStr}
-          {tokenStr}
-          {tokenRateStr}
+          {retryStatus ? (
+            <span
+              className={styles.retryStatus}
+              title={retryTitle}
+              aria-label={retryTitle}
+              data-web-shell-retry-status=""
+            >
+              {retryLine}
+            </span>
+          ) : (
+            <>
+              {timeStr}
+              {tokenStr}
+              {tokenRateStr}
+            </>
+          )}
           {' · '}
           <button
             type="button"
@@ -224,6 +306,11 @@ export function StreamingStatus({
       )}
     </>
   );
+}
+
+function compactRetryReason(message: string): string {
+  const collapsed = message.replace(/\s+/g, ' ').trim();
+  return collapsed.length <= 28 ? collapsed : `${collapsed.slice(0, 27)}…`;
 }
 
 function formatTokensPerSecond(rate: number): string {

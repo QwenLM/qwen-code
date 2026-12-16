@@ -4676,6 +4676,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.disconnected': 'Disconnected',
   'stream.cancel': 'esc to cancel',
   'stream.cancelArmed': 'Press Esc again to stop',
+  'stream.retryStatus': (v) =>
+    `Retrying ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `Retrying attempt ${v?.attempt ?? 0} of ${v?.maxRetries ?? 0} in ${v?.remaining ?? '0s'}`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);

@@ -3290,6 +3290,38 @@
             },
             "additionalProperties": false
           },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "pendingInteractions": {
             "type": "array",
             "items": {
@@ -4501,6 +4533,38 @@
                 "type": "string"
               }
             }
+          },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           },
           "pendingInteractions": {
             "type": "array",

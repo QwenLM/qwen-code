@@ -1800,6 +1800,36 @@ export interface DaemonSubSessionSendResult {
   workspaceGeneration?: string;
 }
 
+/** Live model-retry backoff state exposed on a session summary. */
+export interface DaemonSessionRetryStatus {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  retryAt: number;
+  statusCode?: number;
+  phase?: 'http' | 'rate_limit';
+  errorMessage?: string;
+}
+
+/** Wire payload of the daemon's `retry_status` SSE frame. */
+export interface DaemonRetryStatusEventData {
+  sessionId?: string;
+  active: boolean;
+  attempt?: number;
+  maxRetries?: number;
+  delayMs?: number;
+  retryAt?: number;
+  statusCode?: number;
+  phase?: 'http' | 'rate_limit';
+  errorMessage?: string;
+}
+
+export interface DaemonRetryStatusEvent {
+  v?: 1;
+  type: 'retry_status';
+  data: DaemonRetryStatusEventData;
+}
+
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */
 export interface DaemonSessionSummary {
   sessionId: string;
@@ -1850,6 +1880,8 @@ export interface DaemonSessionSummary {
     code?: string;
     errorKind?: string;
   };
+  /** Live model-retry backoff state; absent outside an active retry wait. */
+  retryStatus?: DaemonSessionRetryStatus;
   /** Present for live sessions in status and workspace-list responses. */
   pendingInteractions?: DaemonPendingInteraction[];
   isArchived?: boolean;

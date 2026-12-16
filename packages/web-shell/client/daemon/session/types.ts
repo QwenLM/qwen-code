@@ -76,6 +76,7 @@ import type {
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
 import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
+import type { DaemonConnectionRetryStatus } from './retry-status.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -170,6 +171,8 @@ export interface DaemonConnectionState {
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
   backgroundTurn?: DaemonBackgroundTurn;
+  /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
+  retryStatus?: DaemonConnectionRetryStatus;
   /** Browser-owned send, including the gap before an authoritative user echo. */
   localPrompt?: {
     sessionId: string;

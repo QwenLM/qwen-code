@@ -192,6 +192,9 @@ export { DAEMON_APPROVAL_MODES } from './daemon/index.js';
 /** HTTP statuses that mean the requested daemon session no longer exists. */
 export { isMissingSessionHttpStatus } from './daemon/index.js';
 
+/** Merge a live SSE retry status with its `/status` snapshot fallback. */
+export { resolveSessionRetryStatus } from './daemon/index.js';
+
 /** Canonical Agent (sub-agent) tool name + predicate for permission UIs. */
 export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 
@@ -200,6 +203,8 @@ export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 export type {
   /** Full connection state: status, session id, models, context, capabilities. */
   DaemonConnectionState,
+  DaemonConnectionRetryStatus,
+  DaemonSessionRetryStatus,
   /** Connection lifecycle: `'idle' | 'connecting' | 'connected' | 'disconnected' | 'error'`. */
   DaemonConnectionStatus,
   /** Latest main-conversation token usage reported by the daemon. */

@@ -12,6 +12,7 @@ import {
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
+import { RetryStatusNotifier } from './retry-status-notifier.js';
 import { orderWorkflowTombstonesByRecency } from './same-host-replay-staging.js';
 import {
   createTranscriptHookLifecycleUpdate,
@@ -2513,6 +2514,7 @@ export class Session implements SessionContext {
    * is going to answer. Mirrors `promptQueue`, which is per session bridge-side.
    */
   private permissionQueue = new SessionPermissionQueue();
+  private readonly retryStatusNotifier: RetryStatusNotifier;
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -2551,6 +2553,14 @@ export class Session implements SessionContext {
     this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
+    this.retryStatusNotifier = new RetryStatusNotifier({
+      sessionId: id,
+      notify: (method, payload) => {
+        void this.client
+          .extNotification(method, payload)
+          .catch(() => undefined);
+      },
+    });
     // Config releases the restore projection after this Session is created.
     this.restoredHistoryGaps = config.getSessionRestoreRuntime?.()?.historyGaps;
     this.workflowHistory = [...workflowHistory];
@@ -5301,6 +5311,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    this.retryStatusNotifier.clear();
     this.disposed = true;
     this.closing = true;
     this.followupAbort?.abort();
@@ -9242,6 +9253,7 @@ export class Session implements SessionContext {
             }
             switch (event.type) {
               case LlmEventType.Content:
+                this.retryStatusNotifier.clear();
                 if (!event.value) break;
                 // A background response is shown once it ended.
                 if (!responseCapture.backgroundResponse) {
@@ -9254,6 +9266,7 @@ export class Session implements SessionContext {
                 );
                 break;
               case LlmEventType.Thought:
+                this.retryStatusNotifier.clear();
                 if (event.text) {
                   void this.emitModelText(event.text, modelTextAttempt, true);
                 }
@@ -9262,6 +9275,7 @@ export class Session implements SessionContext {
                 await preparationTracker.prepare(event.value);
                 break;
               case LlmEventType.ToolCallRequest:
+                this.retryStatusNotifier.clear();
                 if (event.functionCall) {
                   this.#callResponses.set(event.functionCall, attempt);
                   preparationTracker.resolve([event.functionCall]);
@@ -9281,6 +9295,11 @@ export class Session implements SessionContext {
                 break;
               case LlmEventType.Retry:
               case LlmEventType.ModelFallback: {
+                if (event.type === LlmEventType.Retry) {
+                  this.retryStatusNotifier.onRetry(event.retryInfo);
+                } else {
+                  this.retryStatusNotifier.clear();
+                }
                 const continuation =
                   event.type === LlmEventType.Retry &&
                   event.isContinuation === true;
@@ -9376,6 +9395,7 @@ export class Session implements SessionContext {
         };
       }
     } finally {
+      this.retryStatusNotifier.clear();
       await this.messageEmitter.flushBestEffort();
       this.mods?.settleModelText(
         modelTextAttempt,
@@ -11722,6 +11742,7 @@ export class Session implements SessionContext {
     }
     const config = this.config;
     const callResponses = this.#callResponses;
+    const retryStatusNotifier = this.retryStatusNotifier;
     const responseStream = (async function* () {
       let committed = false;
       let receivedChunk = false;
@@ -11759,6 +11780,14 @@ export class Session implements SessionContext {
           ) {
             receivedChunk = false;
             attempt = newModelResponseFacts();
+            if (event.type === StreamEventType.RETRY) {
+              retryStatusNotifier.onRetry(event.retryInfo);
+            } else {
+              retryStatusNotifier.clear();
+            }
+          }
+          if (event.type === StreamEventType.CHUNK) {
+            retryStatusNotifier.clear();
           }
           yield event;
         }
@@ -11766,6 +11795,7 @@ export class Session implements SessionContext {
           commitMemoryDelivery();
         }
       } finally {
+        retryStatusNotifier.clear();
         if (!committed && receivedChunk && abortSignal.aborted) {
           commitMemoryDelivery();
         }
