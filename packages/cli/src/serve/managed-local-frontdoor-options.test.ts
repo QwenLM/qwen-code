@@ -99,6 +99,12 @@ describe('managed-local front-door flag validation', () => {
         '--rate-limit-mutation=40',
         '--rate-limit-read=200',
         '--rate-limit-window-ms=60000',
+        '--web',
+        '--http-bridge',
+        '--load-admission',
+        '--token-qr',
+        '--no-open-with-auth',
+        '--no-rate-limit',
         '--open-with-auth',
       ]),
     ).not.toThrow();
@@ -230,6 +236,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     );
 
     expect(managedOptions.approvalMode).toBe('auto-edit');
+    expect(managedOptions.dataDirectory).toBe('/private/data');
     expect(managedOptions.openaiLoggingDir).toBe('/tmp/openai');
     expect(managedOptions.mcpBudgetMode).toBe('warn');
 
@@ -274,11 +281,19 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         baseArgv({ 'tls-cert': '/only-cert.pem' }),
       ),
     ).toThrow(/--tls-cert and --tls-key must be specified together/u);
-    expect(() =>
+    let memoryBudgetError: unknown;
+    try {
       buildManagedLocalServeOptionsFromArgv(
         baseArgv({ 'memory-budget-mb': 128 }),
-      ),
-    ).toThrow(/memory-budget-mb/u);
+      );
+    } catch (error) {
+      memoryBudgetError = error;
+    }
+    // The managed handler catch prepends `qwen serve: ` once; the validator must
+    // throw the bare text so the operator never sees a doubled prefix.
+    expect((memoryBudgetError as Error).message).toBe(
+      '--memory-budget-mb must be an integer in [1024, 1048576].',
+    );
     expect(() =>
       buildManagedLocalServeOptionsFromArgv(
         baseArgv({ 'mcp-budget-mode': 'enforce' }),
@@ -333,6 +348,72 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         baseArgv({ 'managed-runtime-broker-url': 'http://127.0.0.1:9999' }),
       ),
     ).toThrow(/--managed-runtime-broker-url is not supported with --managed/u);
+  });
+
+  it('rejects a blank front-door bearer token', () => {
+    const managedOptions = buildManagedLocalServeOptionsFromArgv(
+      baseArgv(),
+      {},
+    );
+    expect(() =>
+      buildFrontDoorRunQwenServeOptions(managedOptions, ' ', '/fallback-cwd'),
+    ).toThrow(/Front-door bearer token must not be empty/u);
+  });
+
+  it('rejects unpaired --tls-key and whitespace-only TLS paths', () => {
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'tls-key': '/only-key.pem' }),
+      ),
+    ).toThrow(/--tls-cert and --tls-key must be specified together/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'tls-cert': ' ', 'tls-key': ' ' }),
+      ),
+    ).toThrow(/--tls-cert must not be empty/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'tls-cert': '/cert.pem', 'tls-key': ' ' }),
+      ),
+    ).toThrow(/--tls-key must not be empty/u);
+  });
+
+  it('rejects empty --managed-data-dir and trims a padded path', () => {
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'managed-data-dir': ' ' }),
+      ),
+    ).toThrow(/--managed-data-dir must not be empty/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'managed-data-dir': '' }),
+      ),
+    ).toThrow(/--managed-data-dir must not be empty/u);
+    expect(
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'managed-data-dir': ' /private/data ' }),
+      ),
+    ).toMatchObject({ dataDirectory: '/private/data' });
+    expect(
+      buildManagedLocalServeOptionsFromArgv(baseArgv()).dataDirectory,
+    ).toBeUndefined();
+  });
+
+  it('rejects repeated single-value options instead of crashing on an array', () => {
+    for (const [flag, value] of [
+      ['hostname', ['a', 'b']],
+      ['token', ['t1', 't2']],
+      ['tls-cert', ['/c1.pem', '/c2.pem']],
+      ['tls-key', ['/k1.pem', '/k2.pem']],
+      ['managed-approval-mode', ['default', 'auto-edit']],
+      ['managed-data-dir', ['/d1', '/d2']],
+    ] as const) {
+      expect(() =>
+        buildManagedLocalServeOptionsFromArgv(
+          baseArgv({ [flag]: value } as never),
+        ),
+      ).toThrow(new RegExp(`pass --${flag} once\\.`, 'u'));
+    }
   });
 
   it('resolves rate-limit env vars through the shared validation pipeline', () => {

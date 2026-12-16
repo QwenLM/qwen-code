@@ -190,7 +190,10 @@ export function validateServeMemoryBudget(
   memoryBudgetMb: number | undefined,
 ): void {
   if (memoryBudgetMb !== undefined && !isValidMemoryBudgetMb(memoryBudgetMb)) {
-    throw new Error(memoryBudgetRangeError());
+    // The managed handler catch prepends `qwen serve: `; strip the helper's own
+    // prefix so the operator sees it exactly once (normal serve writes the
+    // helper raw and keeps its prefix).
+    throw new Error(memoryBudgetRangeError().replace(/^qwen serve: /u, ''));
   }
 }
 

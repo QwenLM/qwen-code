@@ -26,6 +26,7 @@ const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 const mockShouldLaunchBrowser = vi.hoisted(() => vi.fn(() => true));
 const mockRunQwenServe = vi.hoisted(() => vi.fn());
 const mockRunManagedWebServe = vi.hoisted(() => vi.fn());
+const mockRunManagedLocalServe = vi.hoisted(() => vi.fn());
 const mockApplyOpenWithAuth = vi.hoisted(() =>
   vi.fn((options: { token?: string }) => {
     options.token ??= 'generated-token';
@@ -56,6 +57,9 @@ vi.mock('../serve/run-qwen-serve.js', () => ({
 }));
 vi.mock('../serve/managed-web-serve.js', () => ({
   runManagedWebServe: mockRunManagedWebServe,
+}));
+vi.mock('../serve/managed-local-serve.js', () => ({
+  runManagedLocalServe: mockRunManagedLocalServe,
 }));
 const mockListLanCandidates = vi.hoisted(() =>
   vi.fn((): Array<{ interfaceName: string; address: string }> => []),
@@ -89,6 +93,7 @@ const sharedMocks = [
   ['shouldLaunchBrowser', mockShouldLaunchBrowser],
   ['runQwenServe', mockRunQwenServe],
   ['runManagedWebServe', mockRunManagedWebServe],
+  ['runManagedLocalServe', mockRunManagedLocalServe],
   ['applyOpenWithAuth', mockApplyOpenWithAuth],
   ['qrcode.generate', mockQr.generate],
   ['qrcode.setErrorLevel', mockQr.setErrorLevel],
@@ -1662,6 +1667,66 @@ describe('serve rate limit env parsing', () => {
       'qwen serve: --managed-runtime-broker-token is visible in the process command line; prefer the QWEN_MANAGED_RUNTIME_BROKER_TOKEN env var.',
     );
     expect(stderr).not.toContain('flag-broker-secret');
+  });
+
+  it('rejects --managed-approval-mode without --managed before dispatch', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync('--managed-approval-mode auto-edit');
+
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+    expect(stderrWrites.join('')).toContain(
+      'qwen serve: --managed-approval-mode requires --managed.',
+    );
+    expect(mockRunQwenServe).not.toHaveBeenCalled();
+    expect(mockRunManagedLocalServe).not.toHaveBeenCalled();
+  });
+
+  it('warns about a managed --token on the command line without echoing it', async () => {
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    // process.exit must throw, not return: a no-op mock would let the handler
+    // fall through the managed branch into the normal serve path and hang.
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    mockRunManagedLocalServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      finished: Promise.resolve(0),
+      close: vi.fn(),
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync(
+      '--managed --port 0 --token managed-flag-secret',
+    );
+    // The happy path reaches process.exit(0); the managed catch then re-exits 1.
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+
+    const stderr = stderrWrites.join('');
+    expect(stderr).toContain(
+      'qwen serve: --token is visible in the process command line',
+    );
+    expect(stderr).toContain('process.exit(0) called');
+    expect(stderr).not.toContain('managed-flag-secret');
+    expect(mockRunManagedLocalServe).toHaveBeenCalledOnce();
   });
 });
 

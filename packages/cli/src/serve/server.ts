@@ -1180,6 +1180,9 @@ export function createServeApp(
     webTerminalRegistry.releaseWorkspace(workspaceCwd);
   const acpHttpEnabledAtBoot =
     opts.profile !== 'hosted-harness' && resolveAcpHttpEnabled(daemonEnvAtBoot);
+  if (deps.managedLocalWeb && opts.profile === 'hosted-harness') {
+    throw new Error('Managed local WebShell requires an authenticated daemon.');
+  }
   if (deps.managedLocalWeb && !acpHttpEnabledAtBoot) {
     throw new Error(
       'Managed local Web Terminal requires the ACP WebSocket dispatcher; unset QWEN_SERVE_ACP_HTTP=0.',
@@ -1477,7 +1480,7 @@ export function createServeApp(
     if (deps.remoteOAuth !== undefined) {
       throw new Error('Managed local WebShell does not support remote OAuth.');
     }
-    if (!opts.requireAuth || !opts.token || opts.profile === 'hosted-harness') {
+    if (!opts.requireAuth || !opts.token) {
       throw new Error(
         'Managed local WebShell requires an authenticated daemon.',
       );

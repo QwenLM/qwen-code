@@ -55,9 +55,26 @@ vi.mock('./managed-local-web.js', () => ({
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
-vi.mock('./run-qwen-serve.js', () => ({
-  runQwenServe: mocks.startWeb,
-}));
+vi.mock('./run-qwen-serve.js', async () => {
+  const { existsSync } = await import('node:fs');
+  const path = await import('node:path');
+  return {
+    runQwenServe: mocks.startWeb,
+    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
+      if (!path.isAbsolute(raw)) {
+        throw new Error(
+          `Invalid --workspace "${raw}": must be an absolute path.`,
+        );
+      }
+      if (!existsSync(raw)) {
+        throw new Error(
+          `Invalid --workspace "${raw}": directory does not exist.`,
+        );
+      }
+      return raw;
+    },
+  };
+});
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));

@@ -32,7 +32,11 @@ import {
   type ManagedLocalState,
 } from './managed-local-state.js';
 import { signedManagedHeaders } from './managed-local-web.js';
-import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
+import {
+  runQwenServe,
+  validateAndCanonicalizeWorkspaceInput,
+  type RunHandle,
+} from './run-qwen-serve.js';
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import {
@@ -65,16 +69,24 @@ export function managedLocalJavaEnvironment(
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const environment = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) =>
-        !JVM_LAUNCH_ENV_KEYS.has(name) &&
-        !name.startsWith('SPRING_') &&
-        !name.startsWith('SERVER_') &&
-        (!name.startsWith('QWEN_MANAGED_AGENT_') ||
-          name.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
-        !name.startsWith('QWEN_HOSTED_') &&
-        name !== 'QWEN_SERVER_TOKEN',
-    ),
+    Object.entries(process.env).filter(([name]) => {
+      // Spring Boot's SystemEnvironmentPropertySource resolves relaxed names
+      // (lowercase, dotted) ahead of the canonical uppercase form, so scrub on
+      // the normalized name: an ambient `spring.application.json` or
+      // `MANAGEMENT_SERVER_PORT` would otherwise override the loopback and
+      // approval-mode pins or move actuator off the probed main port.
+      const normalized = name.replace(/\./g, '_').toUpperCase();
+      return (
+        !JVM_LAUNCH_ENV_KEYS.has(normalized) &&
+        !normalized.startsWith('SPRING_') &&
+        !normalized.startsWith('SERVER_') &&
+        !normalized.startsWith('MANAGEMENT_') &&
+        (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
+          normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
+        !normalized.startsWith('QWEN_HOSTED_') &&
+        normalized !== 'QWEN_SERVER_TOKEN'
+      );
+    }),
   );
   return {
     ...environment,
@@ -189,6 +201,15 @@ export async function runManagedLocalServe(
     parseAllowOriginPatterns(options.allowOrigins);
   }
   loadServingTlsFiles(validated.tlsCert, validated.tlsKey);
+  // Fail fast on a relative/nonexistent workspace before paying a full private
+  // stack boot (runtime resolution, state open, Java+Harness spawn, readiness).
+  // runQwenServe still canonicalizes and rejects duplicate/nested entries.
+  const workspaceEntries = Array.isArray(validated.workspace)
+    ? validated.workspace
+    : [validated.workspace];
+  for (const entry of workspaceEntries) {
+    validateAndCanonicalizeWorkspaceInput(entry);
+  }
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)

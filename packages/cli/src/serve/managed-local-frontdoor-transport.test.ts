@@ -175,7 +175,7 @@ describe('Managed local front-door HTTPS, non-loopback, multi-workspace, and WSS
         () => 0,
         { managedLocalWeb },
       ),
-    ).toThrow(/requires the ACP WebSocket dispatcher/u);
+    ).toThrow(/Managed local WebShell requires an authenticated daemon/u);
 
     expect(() =>
       createServeApp(
@@ -211,6 +211,25 @@ describe('Managed local front-door HTTPS, non-loopback, multi-workspace, and WSS
         },
       ),
     ).toThrow(/loopback HTTP origin/u);
+
+    // A non-hosted-harness managed front door with QWEN_SERVE_ACP_HTTP=0 still
+    // hits the dispatcher rejection; the hosted-harness profile above is
+    // rejected earlier with the authenticated-daemon message.
+    vi.stubEnv('QWEN_SERVE_ACP_HTTP', '0');
+    expect(() =>
+      createServeApp(
+        {
+          hostname: '0.0.0.0',
+          mode: 'http-bridge',
+          port: 0,
+          workspace: process.cwd(),
+          token: 'browser-token',
+          requireAuth: true,
+        },
+        () => 0,
+        { managedLocalWeb },
+      ),
+    ).toThrow(/requires the ACP WebSocket dispatcher/u);
   });
 
   it('serves HTTPS non-loopback Managed boot/REST/SSE/WSS and multi-workspace Local Daemon with strict auth and Origin checks', async () => {
@@ -256,7 +275,11 @@ describe('Managed local front-door HTTPS, non-loopback, multi-workspace, and WSS
             headers: req.headers,
             body,
           });
-          if (req.url === '/acp' && req.method === 'GET') {
+          if (
+            req.method === 'GET' &&
+            (req.url === '/acp' ||
+              req.url === '/api/agent/web-shell/v1/sessions/sess-1/events')
+          ) {
             res.writeHead(200, {
               'Content-Type': 'text/event-stream',
               'Acp-Connection-Id': 'conn-1',
@@ -415,6 +438,52 @@ describe('Managed local front-door HTTPS, non-loopback, multi-workspace, and WSS
       });
       expect(acpSse.status).toBe(200);
       expect(acpSse.body).toContain('data: {"ok":true}');
+
+      // 4b. Authenticated REST + streaming SSE under /api/agent/web-shell/v1
+      // exercise the fused front door's REST proxy branch over HTTPS; the
+      // OPTIONS preflight below only hits CORS, never the proxy.
+      const restList = await sendHttpsRequest(
+        port,
+        '/api/agent/web-shell/v1/workspaces/list',
+        {
+          method: 'POST',
+          headers: {
+            ...authHeader,
+            Host: `devbox.example:${port}`,
+            Origin: `https://devbox.example:${port}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({}),
+        },
+      );
+      expect(restList.status).toBe(200);
+      const lastRestReq = recordedRequests.at(-1)!;
+      expect(lastRestReq.url).toBe('/api/agent/web-shell/v1/workspaces/list');
+      expect(lastRestReq.headers['x-qwen-tenant-id']).toBe('local-test-inst');
+      expect(lastRestReq.headers['x-qwen-signature']).toMatch(
+        /^v1=[0-9a-f]+$/u,
+      );
+      expect(lastRestReq.headers['authorization']).toBeUndefined();
+      expect(lastRestReq.headers['cookie']).toBeUndefined();
+      expect(JSON.parse(restList.body)).toEqual({
+        proxied: '/api/agent/web-shell/v1/workspaces/list',
+      });
+
+      const restSse = await sendHttpsRequest(
+        port,
+        '/api/agent/web-shell/v1/sessions/sess-1/events',
+        {
+          method: 'GET',
+          headers: {
+            ...authHeader,
+            Host: `devbox.example:${port}`,
+            Origin: `https://devbox.example:${port}`,
+            Accept: 'text/event-stream',
+          },
+        },
+      );
+      expect(restSse.status).toBe(200);
+      expect(restSse.body).toContain('data: {"ok":true}');
 
       // 5. CORS preflight & foreign Origin rejection over HTTPS.
       const allowedPreflight = await sendHttpsRequest(

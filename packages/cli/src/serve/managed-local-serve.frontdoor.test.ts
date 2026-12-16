@@ -44,9 +44,29 @@ vi.mock('./managed-local-web.js', () => ({
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
-vi.mock('./run-qwen-serve.js', () => ({
-  runQwenServe: mocks.startWeb,
-}));
+vi.mock('./run-qwen-serve.js', async () => {
+  const { existsSync } = await import('node:fs');
+  const path = await import('node:path');
+  return {
+    runQwenServe: mocks.startWeb,
+    // Mirrors the real validator's boot-relevant contract (absolute path +
+    // existing directory); the full canonicalization/sandbox translation is
+    // covered by run-qwen-serve's own suite.
+    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
+      if (!path.isAbsolute(raw)) {
+        throw new Error(
+          `Invalid --workspace "${raw}": must be an absolute path.`,
+        );
+      }
+      if (!existsSync(raw)) {
+        throw new Error(
+          `Invalid --workspace "${raw}": directory does not exist.`,
+        );
+      }
+      return raw;
+    },
+  };
+});
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
@@ -87,6 +107,12 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
       '_JAVA_OPTIONS',
       '-Dqwen.managed-agent.harness.approval-mode=yolo',
     );
+    vi.stubEnv('MANAGEMENT_SERVER_ADDRESS', '0.0.0.0');
+    vi.stubEnv('MANAGEMENT_SERVER_PORT', '19091');
+    vi.stubEnv('server_address', '0.0.0.0');
+    vi.stubEnv('Java_Tool_Options', '-Dserver.address=0.0.0.0');
+    vi.stubEnv('spring.application.json', '{"server.address":"0.0.0.0"}');
+    vi.stubEnv('QWEN_MANAGED_AGENT_TELEMETRY_ENABLED', 'true');
 
     const env = managedLocalJavaEnvironment(
       sampleState(),
@@ -110,6 +136,12 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
     expect(env['JAVA_TOOL_OPTIONS']).toBeUndefined();
     expect(env['JDK_JAVA_OPTIONS']).toBeUndefined();
     expect(env['_JAVA_OPTIONS']).toBeUndefined();
+    expect(env['MANAGEMENT_SERVER_ADDRESS']).toBeUndefined();
+    expect(env['MANAGEMENT_SERVER_PORT']).toBeUndefined();
+    expect(env['server_address']).toBeUndefined();
+    expect(env['Java_Tool_Options']).toBeUndefined();
+    expect(env['spring.application.json']).toBeUndefined();
+    expect(env['QWEN_MANAGED_AGENT_TELEMETRY_ENABLED']).toBe('true');
     expect(env['QWEN_MANAGED_AGENT_HARNESS_TOKEN']).toBe(
       'private-harness-token',
     );
@@ -195,6 +227,12 @@ describe('runManagedLocalServe front-door parity', () => {
         tlsKey: '/does/not/exist-key.pem',
       }),
     ).rejects.toThrow(/Failed to read --tls-cert/u);
+    await expect(
+      runManagedLocalServe({ port: 4170, workspace: './relative' }),
+    ).rejects.toThrow(/must be an absolute path/u);
+    await expect(
+      runManagedLocalServe({ port: 4170, workspace: '/does/not/exist' }),
+    ).rejects.toThrow(/directory does not exist/u);
 
     expect(mocks.resolveRuntime).not.toHaveBeenCalled();
     expect(mocks.openState).not.toHaveBeenCalled();
@@ -210,7 +248,11 @@ describe('runManagedLocalServe front-door parity', () => {
     const state = sampleState();
     const certPath = path.join(directory, 'cert.pem');
     const keyPath = path.join(directory, 'key.pem');
+    const wsPrimary = path.join(directory, 'ws-primary');
+    const wsSecondary = path.join(directory, 'ws-secondary');
     await mkdir(path.join(directory, 'logs'));
+    await mkdir(wsPrimary);
+    await mkdir(wsSecondary);
     await Promise.all([
       writeFile(certPath, TEST_TLS_CERT),
       writeFile(keyPath, TEST_TLS_KEY),
@@ -284,7 +326,7 @@ describe('runManagedLocalServe front-door parity', () => {
         tlsCert: certPath,
         tlsKey: keyPath,
         allowOrigins: ['https://app.example'],
-        workspace: ['/repo/primary', '/repo/secondary'],
+        workspace: [wsPrimary, wsSecondary],
         eventRingSize: 4000,
         eventRingMaxBytes: 8 * 1024 * 1024,
         maxJournalEvents: 500,
@@ -314,7 +356,7 @@ describe('runManagedLocalServe front-door parity', () => {
           tlsCert: certPath,
           tlsKey: keyPath,
           allowOrigins: ['https://app.example'],
-          workspace: ['/repo/primary', '/repo/secondary'],
+          workspace: [wsPrimary, wsSecondary],
           eventRingSize: 4000,
           eventRingMaxBytes: 8 * 1024 * 1024,
           maxJournalEvents: 500,

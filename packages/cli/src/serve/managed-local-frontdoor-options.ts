@@ -274,6 +274,17 @@ export function normalizeManagedLocalWorkspace(
   return normalized.length === 1 ? normalized[0]! : normalized;
 }
 
+export function normalizeManagedLocalDataDirectory(
+  dataDirectory: string | undefined,
+): string | undefined {
+  if (dataDirectory === undefined) return undefined;
+  const trimmed = dataDirectory.trim();
+  if (!trimmed) {
+    throw new Error('--managed-data-dir must not be empty.');
+  }
+  return trimmed;
+}
+
 export function validateManagedLocalFrontDoorConfig(
   options: ManagedLocalServeOptions,
   fallbackCwd: string = process.cwd(),
@@ -283,11 +294,15 @@ export function validateManagedLocalFrontDoorConfig(
   tlsCert?: string;
   tlsKey?: string;
   explicitToken?: string;
+  dataDirectory?: string;
   workspace: string | string[];
 } {
   const hostname = normalizeManagedLocalHostname(options.hostname);
   assertServeHostnameSyntax(hostname);
   const approvalMode = parseManagedLocalApprovalMode(options.approvalMode);
+  const dataDirectory = normalizeManagedLocalDataDirectory(
+    options.dataDirectory,
+  );
   const { tlsCert, tlsKey } = validateManagedLocalTlsOptions(
     options.tlsCert,
     options.tlsKey,
@@ -311,6 +326,7 @@ export function validateManagedLocalFrontDoorConfig(
     ...(tlsCert !== undefined ? { tlsCert } : {}),
     ...(tlsKey !== undefined ? { tlsKey } : {}),
     ...(explicitToken !== undefined ? { explicitToken } : {}),
+    ...(dataDirectory !== undefined ? { dataDirectory } : {}),
     workspace,
   };
 }
@@ -397,6 +413,22 @@ export function buildManagedLocalServeOptionsFromArgv(
   }
   if (argv['memory-project-scope'] !== undefined) {
     throw new Error(unsupportedFlagMessage('--memory-project-scope'));
+  }
+
+  // yargs `duplicate-arguments-array` turns a repeated single-value option into
+  // an array; the string validators below call `.trim()` and would crash with an
+  // internal TypeError instead of naming the duplicate flag.
+  for (const [flag, value] of [
+    ['--hostname', argv.hostname],
+    ['--token', argv.token],
+    ['--tls-cert', argv['tls-cert']],
+    ['--tls-key', argv['tls-key']],
+    ['--managed-approval-mode', argv['managed-approval-mode']],
+    ['--managed-data-dir', argv['managed-data-dir']],
+  ] as const) {
+    if (Array.isArray(value)) {
+      throw new Error(`pass ${flag} once.`);
+    }
   }
 
   const approvalMode = parseManagedLocalApprovalMode(
@@ -534,6 +566,9 @@ export function buildManagedLocalServeOptionsFromArgv(
     ...(validated.tlsKey !== undefined ? { tlsKey: validated.tlsKey } : {}),
     ...(validated.explicitToken !== undefined
       ? { token: validated.explicitToken }
+      : {}),
+    ...(validated.dataDirectory !== undefined
+      ? { dataDirectory: validated.dataDirectory }
       : {}),
     ...(options.workspace !== undefined
       ? { workspace: validated.workspace }
