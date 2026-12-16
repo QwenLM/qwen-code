@@ -82,13 +82,6 @@ function actionCount(noun: string, verb = '', unit = noun): MessageValue {
   };
 }
 
-const prFixAll =
-  'Address all issues, including conflicts, CI failures on the current head, unresolved reviews, requested changes and actionable comments.';
-
-function prFixPrompt(url: string | number | undefined, task: string) {
-  return `Check the current state and head branch of ${url ?? ''}. ${task} Commit and push necessary changes to that branch only after verification passes. Do not merge the PR or post comments.`;
-}
-
 const EN: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
@@ -2469,35 +2462,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
     'Bound sessions, Verify and Autofix watches, and recent GitHub Channel events. Watching does not mean running.',
-  'prSuggestion.conflict': (v) =>
-    `PR #${v?.number ?? ''}: Resolve conflicts & push`,
-  'prSuggestion.conflictPrompt': (v) =>
-    prFixPrompt(v?.url, 'Resolve merge conflicts.'),
-  'prSuggestion.ci': (v) => `PR #${v?.number ?? ''}: Fix CI & push`,
-  'prSuggestion.ciPrompt': (v) =>
-    prFixPrompt(v?.url, 'Fix CI failures on the current head only.'),
-  'prSuggestion.review': (v) =>
-    `PR #${v?.number ?? ''}: Fix review issues & push`,
-  'prSuggestion.reviewPrompt': (v) =>
-    prFixPrompt(v?.url, 'Address unresolved review threads.'),
-  'prSuggestion.changes': (v) =>
-    `PR #${v?.number ?? ''}: Apply requests & push`,
-  'prSuggestion.changesPrompt': (v) =>
-    prFixPrompt(v?.url, 'Address outstanding requests for changes.'),
-  'prSuggestion.comment': (v) => `PR #${v?.number ?? ''}: Analyze new comments`,
-  'prSuggestion.commentPrompt': (v) =>
-    `Check the current state of ${v?.url ?? ''} and analyze only new comments. Read only: make no local or remote changes.`,
-  'prSuggestion.all': (v) => `PR #${v?.number ?? ''}: Fix all & push`,
-  'prSuggestion.allPrompt': (v) => prFixPrompt(v?.url, prFixAll),
-  'prSuggestion.analyze': (v) => `PR #${v?.number ?? ''}: Summarize issues`,
-  'prSuggestion.analyzePrompt': (v) =>
-    `Check the current state of ${v?.url ?? ''} and only summarize outstanding issues. Read only: make no local or remote changes.`,
-  'prSuggestion.deep': (v) => `PR #${v?.number ?? ''}: Fix, deep-check & push`,
-  'prSuggestion.deepPrompt': (v) =>
-    prFixPrompt(
-      v?.url,
-      `${prFixAll} Run multiple rounds of open-ended and adversarial audits, fixing findings until they converge. Verify in a real local environment.`,
-    ),
   'prLinks.bound': 'Bound',
   'prLinks.verify': 'Verify watch',
   'prLinks.unknown': 'Unknown',

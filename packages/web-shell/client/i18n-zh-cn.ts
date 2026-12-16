@@ -97,13 +97,6 @@ function githubBoundActionOptionDescriptionsZh(): Record<string, string> {
   });
 }
 
-const prFixAll =
-  '处理所有问题，包括冲突、当前 head 的 CI 失败、未解决的评审意见、修改请求和需要处理的评论。';
-
-function prFixPrompt(url: string | number | undefined, task: string) {
-  return `核实 ${url ?? ''} 的当前状态和源分支。${task}验证通过后再提交必要的更改并推送到该源分支。不要合并 PR 或发表评论。`;
-}
-
 export const ZH: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
@@ -2397,31 +2390,6 @@ export const ZH: Messages = {
   'autofixPrWatches.title': 'PR 监视',
   'autofixPrWatches.description':
     '查看绑定会话、Verify 和 Autofix 监听及近期 GitHub Channel 事件。监听不等于正在执行。',
-  'prSuggestion.conflict': (v) => `PR #${v?.number ?? ''} 解决冲突并推送`,
-  'prSuggestion.conflictPrompt': (v) => prFixPrompt(v?.url, '解决合并冲突。'),
-  'prSuggestion.ci': (v) => `PR #${v?.number ?? ''} 修复 CI 并推送`,
-  'prSuggestion.ciPrompt': (v) =>
-    prFixPrompt(v?.url, '只修复当前 head 的 CI 失败。'),
-  'prSuggestion.review': (v) => `PR #${v?.number ?? ''} 处理评审并推送`,
-  'prSuggestion.reviewPrompt': (v) =>
-    prFixPrompt(v?.url, '处理尚未解决的评审讨论。'),
-  'prSuggestion.changes': (v) => `PR #${v?.number ?? ''} 按要求修改并推送`,
-  'prSuggestion.changesPrompt': (v) =>
-    prFixPrompt(v?.url, '处理评审中仍有效的修改请求。'),
-  'prSuggestion.comment': (v) => `PR #${v?.number ?? ''} 分析新评论`,
-  'prSuggestion.commentPrompt': (v) =>
-    `核实 ${v?.url ?? ''} 的当前状态，只分析新评论。仅限只读，不做任何本地或远程更改。`,
-  'prSuggestion.all': (v) => `PR #${v?.number ?? ''} 全部处理并推送`,
-  'prSuggestion.allPrompt': (v) => prFixPrompt(v?.url, prFixAll),
-  'prSuggestion.analyze': (v) => `PR #${v?.number ?? ''} 汇总问题`,
-  'prSuggestion.analyzePrompt': (v) =>
-    `核实 ${v?.url ?? ''} 的当前状态，只分析并汇总待处理问题。仅限只读，不做任何本地或远程更改。`,
-  'prSuggestion.deep': (v) => `PR #${v?.number ?? ''} 全部处理、深度验证并推送`,
-  'prSuggestion.deepPrompt': (v) =>
-    prFixPrompt(
-      v?.url,
-      `${prFixAll}进行多轮无方向审计和对抗审计，修复发现的问题直至收敛，再在本地真实环境中验证。`,
-    ),
   'prLinks.bound': '已绑定',
   'prLinks.verify': 'Verify 监听',
   'prLinks.unknown': '未知',

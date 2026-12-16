@@ -35,13 +35,6 @@ type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
-const prFixAll =
-  '處理所有問題，包括衝突、目前 head 的 CI 失敗、未解決的審查意見、修改要求和需要處理的留言。';
-
-function prFixPrompt(url: string | number | undefined, task: string) {
-  return `確認 ${url ?? ''} 的目前狀態和來源分支。${task}驗證通過後再提交必要的變更並推送至該來源分支。不要合併 PR 或發表留言。`;
-}
-
 export const ZH_TW: Record<string, MessageValue> = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
@@ -2246,31 +2239,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'watchManagement.ended': '已結束',
   'watchManagement.search': '搜尋編號、儲存庫或工作階段標題',
   'watchManagement.noResults': '找不到符合的監視',
-  'prSuggestion.conflict': (v) => `PR #${v?.number ?? ''} 解決衝突並推送`,
-  'prSuggestion.conflictPrompt': (v) => prFixPrompt(v?.url, '解決合併衝突。'),
-  'prSuggestion.ci': (v) => `PR #${v?.number ?? ''} 修復 CI 並推送`,
-  'prSuggestion.ciPrompt': (v) =>
-    prFixPrompt(v?.url, '只修復目前 head 的 CI 失敗。'),
-  'prSuggestion.review': (v) => `PR #${v?.number ?? ''} 處理審查並推送`,
-  'prSuggestion.reviewPrompt': (v) =>
-    prFixPrompt(v?.url, '處理尚未解決的審查討論串。'),
-  'prSuggestion.changes': (v) => `PR #${v?.number ?? ''} 依要求修改並推送`,
-  'prSuggestion.changesPrompt': (v) =>
-    prFixPrompt(v?.url, '處理審查中仍有效的修改要求。'),
-  'prSuggestion.comment': (v) => `PR #${v?.number ?? ''} 分析新留言`,
-  'prSuggestion.commentPrompt': (v) =>
-    `確認 ${v?.url ?? ''} 的目前狀態，只分析新留言。僅限唯讀，不做任何本機或遠端變更。`,
-  'prSuggestion.all': (v) => `PR #${v?.number ?? ''} 全部處理並推送`,
-  'prSuggestion.allPrompt': (v) => prFixPrompt(v?.url, prFixAll),
-  'prSuggestion.analyze': (v) => `PR #${v?.number ?? ''} 彙整問題`,
-  'prSuggestion.analyzePrompt': (v) =>
-    `確認 ${v?.url ?? ''} 的目前狀態，只分析並彙整待處理問題。僅限唯讀，不做任何本機或遠端變更。`,
-  'prSuggestion.deep': (v) => `PR #${v?.number ?? ''} 全部處理、深入驗證並推送`,
-  'prSuggestion.deepPrompt': (v) =>
-    prFixPrompt(
-      v?.url,
-      `${prFixAll}進行多輪不預設方向的稽核與對抗性稽核，修復發現的問題直到收斂，再於本機真實環境中驗證。`,
-    ),
   'prLinks.bound': '已綁定',
   'prLinks.verify': 'Verify 監視',
   'prLinks.unknown': '未知',
