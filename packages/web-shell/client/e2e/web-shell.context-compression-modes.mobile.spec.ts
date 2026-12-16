@@ -62,7 +62,7 @@ test('mobile context ring opens a pinned popover with touch-sized compression ac
   await expect(popover).toBeVisible();
   await expect(
     popover.getByRole('button', { name: 'Fast compress' }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await popover
     .getByRole('button', {
       name: '+ Add focus instructions (optional)',

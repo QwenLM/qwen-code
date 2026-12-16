@@ -16,9 +16,6 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_EN: Record<
 > = {
   'local.compressArgumentHint': '[focus instructions]',
   'contextCompressionModes.viewSnapshot': 'View snapshot',
-  'contextCompressionModes.fastCompress': 'Fast compress',
-  'contextCompressionModes.fastCompressHint':
-    'No model call — quickly clears old tool output',
   'contextCompressionModes.addInstructions':
     '+ Add focus instructions (optional)',
   'contextCompressionModes.hideInstructions': 'Hide focus instructions',
@@ -41,8 +38,6 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_ZH: Record<
 > = {
   'local.compressArgumentHint': '[保留重点说明]',
   'contextCompressionModes.viewSnapshot': '查看快照',
-  'contextCompressionModes.fastCompress': '快速压缩',
-  'contextCompressionModes.fastCompressHint': '不调用模型，快速清理旧工具输出',
   'contextCompressionModes.addInstructions': '+ 添加保留说明（可选）',
   'contextCompressionModes.hideInstructions': '收起保留说明',
   'contextCompressionModes.instructionsLabel': '保留说明',
@@ -62,8 +57,6 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW: Record<
 > = {
   'local.compressArgumentHint': '[保留重點說明]',
   'contextCompressionModes.viewSnapshot': '檢視快照',
-  'contextCompressionModes.fastCompress': '快速壓縮',
-  'contextCompressionModes.fastCompressHint': '不呼叫模型，快速清理舊工具輸出',
   'contextCompressionModes.addInstructions': '+ 新增保留說明（可選）',
   'contextCompressionModes.hideInstructions': '收起保留說明',
   'contextCompressionModes.instructionsLabel': '保留說明',
@@ -83,9 +76,6 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_RU: Record<
 > = {
   'local.compressArgumentHint': '[пояснения к сжатию]',
   'contextCompressionModes.viewSnapshot': 'Показать снимок',
-  'contextCompressionModes.fastCompress': 'Быстрое сжатие',
-  'contextCompressionModes.fastCompressHint':
-    'Без вызова модели — быстро очищает старый вывод инструментов',
   'contextCompressionModes.addInstructions':
     '+ Добавить пояснения (необязательно)',
   'contextCompressionModes.hideInstructions': 'Скрыть пояснения',
@@ -107,9 +97,6 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_AR: Record<
 > = {
   'local.compressArgumentHint': '[تعليمات التركيز]',
   'contextCompressionModes.viewSnapshot': 'عرض اللقطة',
-  'contextCompressionModes.fastCompress': 'ضغط سريع',
-  'contextCompressionModes.fastCompressHint':
-    'دون استدعاء النموذج — ينظّف مخرجات الأدوات القديمة بسرعة',
   'contextCompressionModes.addInstructions':
     '+ إضافة تعليمات للتركيز (اختياري)',
   'contextCompressionModes.hideInstructions': 'إخفاء تعليمات التركيز',

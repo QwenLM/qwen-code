@@ -27127,7 +27127,6 @@ export function App({
     backendCapabilities,
     supportsContextUsage,
     blocks: transcriptSummary.compressionReconcileBlocks,
-    getTranscriptBlocks: getLatestBlocks,
     mainView,
     splitSessionIds,
   });

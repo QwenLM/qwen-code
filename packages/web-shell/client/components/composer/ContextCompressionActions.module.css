@@ -13,19 +13,6 @@
   gap: 8px;
 }
 
-.fastRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-}
-
-.fastHint {
-  color: var(--chat-editor-text-secondary);
-  font-size: 11px;
-  line-height: 1.35;
-}
-
 .instructions {
   display: flex;
   flex-direction: column;

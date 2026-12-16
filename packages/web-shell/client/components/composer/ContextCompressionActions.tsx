@@ -102,7 +102,6 @@ export function ContextCompressionActions({
       let outcome: CompressOutcome | void;
       try {
         outcome = await controls.compress({
-          mode: 'summarize',
           instructions: submitted,
         });
       } catch {
@@ -196,26 +195,6 @@ export function ContextCompressionActions({
           </Button>
         )}
       </div>
-      {controls?.canFastCompress && (
-        <div className={styles.fastRow}>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className={styles.actionButton}
-            aria-describedby={`${id}-fast-hint`}
-            onClick={() => {
-              preserveFocus?.();
-              void controls.compress({ mode: 'fast' });
-            }}
-          >
-            {t('contextCompressionModes.fastCompress')}
-          </Button>
-          <span id={`${id}-fast-hint`} className={styles.fastHint}>
-            {t('contextCompressionModes.fastCompressHint')}
-          </span>
-        </div>
-      )}
       {controls?.supportsCustomInstructions && (
         <div className={styles.instructions}>
           <Button

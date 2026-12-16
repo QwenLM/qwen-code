@@ -1070,29 +1070,6 @@ describe('ChatPane', () => {
     });
   });
 
-  it('settles /compress-fast noop from the live store when the render snapshot lags behind', async () => {
-    connectionState.commands = [
-      { name: 'compress', source: 'builtin-command' },
-      { name: 'compress-fast', source: 'builtin-command' },
-    ];
-    let controls!: ContextUsageControls;
-    const register = (c: ContextUsageControls) => ((controls = c), () => {});
-    const base = { id: 'b', kind: 'assistant', text: '' };
-    const meta = { contextCompression: { phase: 'noop' } };
-    blocksState = [base];
-    const command = deferred<{ stopReason: 'end_turn' }>();
-    sendPrompt.mockReturnValue(command.promise);
-    render({ registerContextUsageControls: register });
-    let pending!: Promise<unknown>;
-    act(() => void (pending = controls.compress({ mode: 'fast' })));
-    expect(sendPrompt.mock.calls[0][0]).toBe('/compress-fast');
-    blocksState = [base, { id: 'r', kind: 'assistant', text: '', meta }];
-    command.resolve({ stopReason: 'end_turn' });
-    await act(async () => pending);
-    expect(controls.result).toEqual({ kind: 'noop' });
-    expect(getContextUsage).not.toHaveBeenCalled();
-  });
-
   it('exposes the selected pane without confusing it with a running session', () => {
     const props = { isActive: true };
     render(props);

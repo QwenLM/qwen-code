@@ -7,7 +7,6 @@ import type {
   DaemonSessionActions,
   DaemonSessionContextUsageStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import {
   useContextUsageControls,
   type ContextUsageControls,
@@ -64,7 +63,6 @@ function usage(sessionId = 'session-a'): DaemonSessionContextUsageStatus {
 function mount(options?: {
   backendCapabilities?: WebShellBackendCapabilities;
   viaContext?: boolean;
-  getTranscriptBlocks?: () => readonly DaemonTranscriptBlock[];
 }) {
   const command = deferred<{ stopReason: 'end_turn' | 'cancelled' }>();
   const read = deferred<DaemonSessionContextUsageStatus>();
@@ -107,7 +105,6 @@ function mount(options?: {
       busy,
       writeBlocked,
       onBeforeCompress,
-      getTranscriptBlocks: options?.getTranscriptBlocks,
       ...(options?.viaContext
         ? {}
         : { backendCapabilities: options?.backendCapabilities }),
@@ -606,28 +603,18 @@ describe('useContextUsageControls', () => {
     expect(h.controls.result).toEqual({ kind: 'noop' });
   });
 
-  it('advertises fast compression and custom instructions only on the daemon compress path', () => {
+  it('advertises custom instructions only on the daemon compress path', () => {
     const h = mount();
     expect(h.controls.supportsCustomInstructions).toBe(true);
-    expect(h.controls.canFastCompress).toBe(false);
     h.update({
       commands: [
-        { name: 'compress', description: '', source: 'builtin-command' },
-        { name: 'compress-fast', description: '', source: 'builtin-command' },
+        { name: 'compress', description: '', source: 'custom-command' },
       ],
     });
-    expect(h.controls.canFastCompress).toBe(true);
-    expect(h.controls.supportsCustomInstructions).toBe(true);
-    h.update({
-      commands: [
-        { name: 'compress', description: '', source: 'builtin-command' },
-        { name: 'compress-fast', description: '', source: 'custom-command' },
-      ],
-    });
-    expect(h.controls.canFastCompress).toBe(false);
+    expect(h.controls.supportsCustomInstructions).toBe(false);
   });
 
-  it('hides daemon-only compression modes for a backend compressContext', () => {
+  it('hides daemon-only custom instructions for a backend compressContext', () => {
     const compressContext = vi.fn().mockResolvedValue({
       outcome: 'compressed',
     });
@@ -637,183 +624,9 @@ describe('useContextUsageControls', () => {
     h.update({
       commands: [
         { name: 'compress', description: '', source: 'builtin-command' },
-        { name: 'compress-fast', description: '', source: 'builtin-command' },
       ],
     });
-    expect(h.controls.canFastCompress).toBe(false);
     expect(h.controls.supportsCustomInstructions).toBe(false);
-  });
-
-  it('sends /compress-fast and settles noop when the new transcript ends in noop', async () => {
-    let blocks: DaemonTranscriptBlock[] = [transcriptBlock('baseline')];
-    const h = mount({ getTranscriptBlocks: () => blocks });
-    h.update({
-      commands: [
-        { name: 'compress', description: '', source: 'builtin-command' },
-        { name: 'compress-fast', description: '', source: 'builtin-command' },
-      ],
-    });
-    let operation!: Promise<unknown>;
-    act(() => {
-      operation = h.controls.compress({ mode: 'fast' });
-    });
-    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress-fast', {
-      suppressInputHistory: true,
-    });
-    blocks = [blocks[0], transcriptBlock('fast-result', { phase: 'noop' })];
-    await act(async () => {
-      h.command.resolve({ stopReason: 'end_turn' });
-      await operation;
-    });
-    expect(await operation).toBe('noop');
-    expect(h.controls.result).toEqual({ kind: 'noop' });
-    expect(h.getContextUsage).not.toHaveBeenCalled();
-  });
-
-  it('sends /compress-fast and refreshes usage when fast compression completes', async () => {
-    let blocks: DaemonTranscriptBlock[] = [transcriptBlock('baseline')];
-    const h = mount({ getTranscriptBlocks: () => blocks });
-    h.update({
-      commands: [
-        { name: 'compress', description: '', source: 'builtin-command' },
-        { name: 'compress-fast', description: '', source: 'builtin-command' },
-      ],
-    });
-    let operation!: Promise<unknown>;
-    act(() => {
-      operation = h.controls.compress({ mode: 'fast' });
-    });
-    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress-fast', {
-      suppressInputHistory: true,
-    });
-    blocks = [
-      blocks[0],
-      transcriptBlock('fast-done', {
-        phase: 'done',
-        originalTokenCount: 100,
-        newTokenCount: 40,
-      }),
-    ];
-    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
-    await act(async () => {
-      h.read.resolve(usage());
-      await operation;
-    });
-    expect(await operation).toBe('completed');
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
-    expect(h.getContextUsage).toHaveBeenCalledOnce();
-  });
-
-  it('stops the fast noop scan at the pre-compression anchor block', async () => {
-    const blocks: DaemonTranscriptBlock[] = [
-      transcriptBlock('older-fast-noop', { phase: 'noop' }),
-      transcriptBlock('anchor'),
-    ];
-    const h = mount({ getTranscriptBlocks: () => blocks });
-    h.update({
-      commands: [
-        { name: 'compress', description: '', source: 'builtin-command' },
-        { name: 'compress-fast', description: '', source: 'builtin-command' },
-      ],
-    });
-    let operation!: Promise<unknown>;
-    act(() => {
-      operation = h.controls.compress({ mode: 'fast' });
-    });
-    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
-    await act(async () => {
-      h.read.resolve(usage());
-      await operation;
-    });
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
-    expect(h.getContextUsage).toHaveBeenCalledOnce();
-  });
-
-  it('refreshes usage when the anchor block is gone from the transcript', async () => {
-    let blocks: DaemonTranscriptBlock[] = [
-      transcriptBlock('older-fast-noop', { phase: 'noop' }),
-      transcriptBlock('anchor'),
-    ];
-    const h = mount({ getTranscriptBlocks: () => blocks });
-    h.update({
-      commands: [
-        { name: 'compress', description: '', source: 'builtin-command' },
-        { name: 'compress-fast', description: '', source: 'builtin-command' },
-      ],
-    });
-    let operation!: Promise<unknown>;
-    act(() => {
-      operation = h.controls.compress({ mode: 'fast' });
-    });
-    blocks = [transcriptBlock('older-fast-noop', { phase: 'noop' })];
-    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
-    await act(async () => {
-      h.read.resolve(usage());
-      await operation;
-    });
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
-    expect(h.getContextUsage).toHaveBeenCalledOnce();
-  });
-
-  it('keeps fast capability derived from availability and in-flight state', async () => {
-    const h = mount();
-    h.update({
-      commands: [
-        { name: 'compress', description: '', source: 'builtin-command' },
-        { name: 'compress-fast', description: '', source: 'builtin-command' },
-      ],
-    });
-    expect(h.controls.canFastCompress).toBe(true);
-    expect(h.controls.canCompress).toBe(true);
-    h.update({}, true);
-    expect(h.controls.canFastCompress).toBe(false);
-    expect(h.controls.canCompress).toBe(false);
-    h.update({}, false);
-    expect(h.controls.canFastCompress).toBe(true);
-    let operation!: Promise<unknown>;
-    act(() => {
-      operation = h.controls.compress({ mode: 'fast' });
-    });
-    expect(h.controls.compressing).toBe(true);
-    expect(h.controls.canFastCompress).toBe(false);
-    expect(h.controls.canCompress).toBe(false);
-    await act(async () => {
-      h.command.resolve({ stopReason: 'cancelled' });
-      await operation;
-    });
-    expect(h.controls.canFastCompress).toBe(true);
-    h.update({ status: 'disconnected' });
-    expect(h.controls.canFastCompress).toBe(false);
-    expect(h.controls.canCompress).toBe(false);
-  });
-
-  it('does not treat an older fast noop transcript block as a summarize noop', async () => {
-    const blocks: DaemonTranscriptBlock[] = [
-      transcriptBlock('baseline'),
-      transcriptBlock('older-fast-noop', { phase: 'noop' }),
-    ];
-    const h = mount({ getTranscriptBlocks: () => blocks });
-    let operation!: Promise<unknown>;
-    act(() => {
-      operation = h.controls.compress();
-    });
-    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress', {
-      suppressInputHistory: true,
-    });
-    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
-    await act(async () => {
-      h.read.resolve(usage());
-      await operation;
-    });
-    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
-    expect(h.getContextUsage).toHaveBeenCalledOnce();
-  });
-
-  it('ignores fast compression when the daemon did not advertise compress-fast', () => {
-    const h = mount();
-    act(() => void h.controls.compress({ mode: 'fast' }));
-    expect(h.sendPrompt).not.toHaveBeenCalled();
-    expect(h.onBeforeCompress).not.toHaveBeenCalled();
   });
 
   it('sends trimmed custom instructions as a single-line /compress argument', async () => {
@@ -873,21 +686,6 @@ describe('useContextUsageControls', () => {
     expect(h.sendPrompt).not.toHaveBeenCalled();
   });
 });
-
-function transcriptBlock(
-  id: string,
-  contextCompression?: Record<string, unknown>,
-): DaemonTranscriptBlock {
-  return {
-    id,
-    kind: 'assistant',
-    text: '',
-    clientReceivedAt: 1,
-    createdAt: 1,
-    updatedAt: 1,
-    ...(contextCompression ? { meta: { contextCompression } } : {}),
-  } as DaemonTranscriptBlock;
-}
 
 describe('resolveWebShellBackendCapabilities', () => {
   it('keeps every daemon capability on and context-usage sync off by default', () => {

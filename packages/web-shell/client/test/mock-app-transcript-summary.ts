@@ -19,7 +19,6 @@ export function useMockAppTranscriptSummary(
   blocks: readonly DaemonTranscriptBlock[],
   messages: readonly Message[],
   opts: UseAppTranscriptSummaryOptions,
-  readLatestBlocks?: () => readonly DaemonTranscriptBlock[],
 ): AppTranscriptSummaryResult {
   const trackAttachmentActivity = useMemo(createAttachmentActivityTracker, []);
   const { attachmentDeps } = collectAttachmentAndToolDeps(blocks);
@@ -48,6 +47,6 @@ export function useMockAppTranscriptSummary(
       compressionReconcileBlocks: blocks,
     },
     getLatestMessages: () => messages as Message[],
-    getLatestBlocks: () => readLatestBlocks?.() ?? blocks,
+    getLatestBlocks: () => blocks,
   };
 }

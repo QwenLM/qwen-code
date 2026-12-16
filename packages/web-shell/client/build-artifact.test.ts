@@ -940,9 +940,9 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(transcript).not.toMatch(/["'`]contextCompressionModes\./);
     expect(transcript).not.toContain('local.compressArgumentHint');
     const interactive = readPackageJavascript();
-    expect(interactive).toContain('contextCompressionModes.fastCompress');
-    expect(interactive).toContain('Fast compress');
-    expect(interactive).toContain('快速压缩');
+    expect(interactive).toContain('contextCompressionModes.addInstructions');
+    expect(interactive).toContain('+ Add focus instructions (optional)');
+    expect(interactive).toContain('+ 添加保留说明（可选）');
     expect(interactive).toContain('[保留重点说明]');
     expect(interactive).toContain(
       'contextCompressionModes.compressWithInstructions',

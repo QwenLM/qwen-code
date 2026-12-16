@@ -118,15 +118,17 @@ async function setupContextPopover(page: Page, testInfo: TestInfo) {
   };
 }
 
-test('context ring click pins the popover and fast compression settles noop @smoke', async ({
+test('context ring click pins the popover and keeps /compress-fast out of the card @smoke', async ({
   page,
 }, testInfo) => {
-  const { scenario, daemon, submitted, ring, popover } =
-    await setupContextPopover(page, testInfo);
+  const { ring, popover } = await setupContextPopover(page, testInfo);
 
   // Click pins regardless of pointer leave; Escape closes and restores focus.
   await ring.click();
   await expect(popover).toBeVisible();
+  await expect(
+    popover.getByRole('button', { name: 'Fast compress' }),
+  ).toHaveCount(0);
   await ring.evaluate((element) => (element as HTMLElement).blur());
   await page.mouse.move(5, 5);
   await page.waitForTimeout(250);
@@ -150,55 +152,6 @@ test('context ring click pins the popover and fast compression settles noop @smo
   });
   await ring.click();
   await expect(popover).toBeHidden();
-
-  // Fast compression sends /compress-fast and reports a transcript noop.
-  await ring.click();
-  await expect(popover).toBeVisible();
-  await expect(popover).toContainText('No model call');
-  await popover
-    .getByRole('button', { name: 'Fast compress', exact: true })
-    .click();
-  await expect.poll(() => submitted.length).toBe(1);
-  expect(submitted[0]).toMatchObject({
-    prompt: [{ type: 'text', text: '/compress-fast' }],
-  });
-  const slashChunk = (
-    id: number,
-    text: string,
-    contextCompression: Record<string, unknown>,
-  ) => ({
-    id,
-    v: 1 as const,
-    type: 'session_update' as const,
-    data: {
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text },
-        _meta: {
-          source: 'slash_command',
-          qwenTranscript: { sourceRecordIds: ['fast-record'] },
-          contextCompression,
-        },
-      },
-    },
-  });
-  await daemon.sendEvent(
-    slashChunk(21, 'Compressing context (fast)...', {
-      phase: 'progress',
-    }),
-  );
-  await daemon.sendEvent(
-    slashChunk(22, 'No compression needed.', { phase: 'noop' }),
-  );
-  await daemon.sendEvent(
-    turnCompleteEvent('compression-1', { sessionId: scenario.sessionId }),
-  );
-  await expect(popover.getByRole('status')).toHaveText(
-    'No compression needed.',
-  );
-  await expect(popover.getByRole('status')).not.toContainText(
-    'Compression completed',
-  );
 });
 
 test('focus instructions pin the form, submit one /compress line, and slash hints show @smoke', async ({

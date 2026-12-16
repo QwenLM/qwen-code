@@ -48,7 +48,6 @@ function ActionsHost(props: ActionsHostProps) {
 async function mount({
   canCompress = true,
   compressing = false,
-  canFastCompress = false,
   supportsCustomInstructions = false,
   onOpenDetails,
   onShowSnapshot,
@@ -58,7 +57,6 @@ async function mount({
 }: {
   canCompress?: boolean;
   compressing?: boolean;
-  canFastCompress?: boolean;
   supportsCustomInstructions?: boolean;
   onOpenDetails?: () => void;
   onShowSnapshot?: () => void;
@@ -73,7 +71,6 @@ async function mount({
   let controls: ContextCompressionControls = {
     canCompress,
     compressing,
-    canFastCompress,
     supportsCustomInstructions,
     compress,
   };
@@ -183,27 +180,6 @@ describe('ContextCompressionActions', () => {
     expect(onShowSnapshot).toHaveBeenCalledOnce();
   });
 
-  it('offers fast compression with its associated hint only when supported', async () => {
-    const h = await mount({ canFastCompress: false });
-    expect(h.host.textContent).not.toContain('Fast compress');
-    expect(h.host.textContent).not.toContain('No model call');
-
-    const fast = await mount({ canFastCompress: true });
-    expect(fast.host.textContent).toContain(
-      'No model call — quickly clears old tool output',
-    );
-    const fastButton = fast.button('Fast compress') as HTMLButtonElement;
-    const describedBy = fastButton.getAttribute('aria-describedby');
-    expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy!)?.textContent).toContain(
-      'No model call — quickly clears old tool output',
-    );
-    expect(fastButton.disabled).toBe(false);
-    await act(async () => fastButton.click());
-    expect(fast.preserveFocus).toHaveBeenCalledOnce();
-    expect(fast.compress).toHaveBeenCalledExactlyOnceWith({ mode: 'fast' });
-  });
-
   it('expands the focus instructions form, pins the card and focuses the textarea', async () => {
     const h = await mount({ supportsCustomInstructions: true });
     expect(h.textarea).toBeNull();
@@ -289,7 +265,6 @@ describe('ContextCompressionActions', () => {
       const enter = key(h.textarea!, 'Enter');
       expect(enter.defaultPrevented).toBe(true);
       expect(compress).toHaveBeenCalledExactlyOnceWith({
-        mode: 'summarize',
         instructions: 'Keep the latest diff',
       });
       expect(document.activeElement).toBe(h.textarea);
@@ -328,7 +303,6 @@ describe('ContextCompressionActions', () => {
     await h.setInstructions('keep the API notes');
     key(h.textarea!, 'Enter');
     expect(compress).toHaveBeenCalledExactlyOnceWith({
-      mode: 'summarize',
       instructions: 'keep the API notes',
     });
     await h.setInstructions('keep the API notes AND the migration steps');
@@ -358,7 +332,6 @@ describe('ContextCompressionActions', () => {
     ).toBe(true);
     key(h.textarea!, 'Enter');
     expect(compress).toHaveBeenCalledExactlyOnceWith({
-      mode: 'summarize',
       instructions: 'keep the API notes',
     });
     await act(async () => {
@@ -377,7 +350,6 @@ describe('ContextCompressionActions', () => {
       (h.button('Compress with instructions') as HTMLButtonElement).click(),
     );
     expect(compress).toHaveBeenCalledExactlyOnceWith({
-      mode: 'summarize',
       instructions: 'keep the API notes',
     });
     expect(

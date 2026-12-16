@@ -387,7 +387,6 @@ describe('ContextUsagePopover', () => {
     await typeInstructions(instructionsTextarea(h.card!), 'keep the API notes');
     key(instructionsTextarea(h.card!), 'Enter');
     expect(compress).toHaveBeenCalledExactlyOnceWith({
-      mode: 'summarize',
       instructions: 'keep the API notes',
     });
     key(h.card!, 'Escape');

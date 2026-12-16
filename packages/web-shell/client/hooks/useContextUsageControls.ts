@@ -6,8 +6,6 @@ import type {
   DaemonSessionOwnerGuard,
   DaemonSessionOwnerSnapshot,
 } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
-import { parseContextCompressionMeta } from '../utils/contextCompression';
 import { isGoalGateBlocked } from '../utils/goalGate';
 import {
   resolveWebShellBackendCapabilities,
@@ -20,7 +18,6 @@ type CompressionResult =
   | { kind: 'noop' | 'failed' | 'cancelled' | 'refreshFailed' | 'interrupted' };
 
 export interface CompressContextOptions {
-  mode?: 'summarize' | 'fast';
   instructions?: string;
 }
 
@@ -28,7 +25,6 @@ export interface ContextCompressionControls {
   canCompress: boolean;
   compressing: boolean;
   result?: CompressionResult | { kind: 'compressed' | 'noop' };
-  canFastCompress?: boolean;
   supportsCustomInstructions?: boolean;
   compress(options?: CompressContextOptions): Promise<CompressOutcome | void>;
 }
@@ -62,7 +58,6 @@ export function useContextUsageControls({
   writeBlocked,
   onBeforeCompress,
   backendCapabilities,
-  getTranscriptBlocks,
 }: {
   connection: DaemonConnectionState;
   actions: DaemonSessionActions;
@@ -71,7 +66,6 @@ export function useContextUsageControls({
   writeBlocked: boolean;
   onBeforeCompress: () => void;
   backendCapabilities?: WebShellBackendCapabilities;
-  getTranscriptBlocks?: () => readonly DaemonTranscriptBlock[];
 }): ContextUsageControls | undefined {
   const customization = useWebShellCustomization();
   const {
@@ -85,14 +79,7 @@ export function useContextUsageControls({
       (command) =>
         command.name === 'compress' && command.source === 'builtin-command',
     ) === true;
-  const hasCompressFastCommand =
-    connection.commands?.some(
-      (command) =>
-        command.name === 'compress-fast' &&
-        command.source === 'builtin-command',
-    ) === true;
   const daemonCompressPath = !backendCompressContext && hasCompressCommand;
-  const fastCompressAvailable = daemonCompressPath && hasCompressFastCommand;
   const available =
     supportsContextUsage &&
     Boolean(connection.sessionId) &&
@@ -112,16 +99,12 @@ export function useContextUsageControls({
   const latest = useRef({
     available,
     scope,
-    fastCompressAvailable,
     daemonCompressPath,
-    getTranscriptBlocks,
   });
   latest.current = {
     available,
     scope,
-    fastCompressAvailable,
     daemonCompressPath,
-    getTranscriptBlocks,
   };
   const mounted = useRef(true);
   useEffect(() => {
@@ -146,22 +129,13 @@ export function useContextUsageControls({
       ) {
         return 'skipped';
       }
-      const mode = options?.mode ?? 'summarize';
-      if (mode === 'fast' && !latest.current.fastCompressAvailable) {
-        return 'skipped';
-      }
       let prompt = '/compress';
-      if (mode === 'fast') {
-        prompt = '/compress-fast';
-      } else if (latest.current.daemonCompressPath) {
+      if (latest.current.daemonCompressPath) {
         const instructions = (options?.instructions ?? '')
           .replace(/[\r\n]+/g, ' ')
           .trim();
         if (instructions) prompt = `/compress ${instructions}`;
       }
-      const blocksBefore =
-        mode === 'fast' ? latest.current.getTranscriptBlocks?.() : undefined;
-      const previousBlockId = blocksBefore?.[blocksBefore.length - 1]?.id;
       const owner = ownerGuard.capture();
       pending.current = scope;
       setOperation({ scope });
@@ -206,15 +180,6 @@ export function useContextUsageControls({
           if (result.stopReason === 'cancelled') {
             return settle({ kind: 'cancelled' });
           }
-          if (
-            mode === 'fast' &&
-            latestCompressionPhase(
-              latest.current.getTranscriptBlocks?.(),
-              previousBlockId,
-            ) === 'noop'
-          ) {
-            return settle({ kind: 'noop' });
-          }
         }
         try {
           const usage = await actions.getContextUsage({
@@ -249,7 +214,6 @@ export function useContextUsageControls({
 
   const compressing = Boolean(currentOperation && !currentOperation.result);
   const result = currentOperation?.result;
-  const canFastCompress = available && !compressing && fastCompressAvailable;
   const supportsCustomInstructions = daemonCompressPath;
   return useMemo(
     () =>
@@ -259,7 +223,6 @@ export function useContextUsageControls({
             canCompress: available && !compressing,
             compressing,
             result,
-            canFastCompress,
             supportsCustomInstructions,
             compress,
             getContextUsage: actions.getContextUsage,
@@ -272,38 +235,10 @@ export function useContextUsageControls({
       available,
       compressing,
       result,
-      canFastCompress,
       supportsCustomInstructions,
       compress,
       actions,
       ownerGuard,
     ],
   );
-}
-
-function latestCompressionPhase(
-  blocks: readonly DaemonTranscriptBlock[] | undefined,
-  previousBlockId: string | undefined,
-): 'done' | 'noop' | undefined {
-  if (!blocks?.length) return undefined;
-  if (
-    previousBlockId !== undefined &&
-    !blocks.some((block) => block.id === previousBlockId)
-  ) {
-    return undefined;
-  }
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (previousBlockId !== undefined && block.id === previousBlockId) {
-      return undefined;
-    }
-    if (block.kind !== 'assistant') continue;
-    const meta = parseContextCompressionMeta(
-      (block as { meta?: Record<string, unknown> }).meta?.[
-        'contextCompression'
-      ],
-    );
-    if (meta?.phase === 'done' || meta?.phase === 'noop') return meta.phase;
-  }
-  return undefined;
 }
