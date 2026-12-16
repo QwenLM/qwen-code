@@ -465,8 +465,16 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/overview/overview-messages.transcript-stub.ts',
     ],
     [
+      './client/components/workspaces/workspace-removal-messages.ts',
+      './client/components/workspaces/workspace-removal-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-ops-messages.ts',
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-prs-s2-messages.ts',
+      './client/components/dialogs/workspace-prs-s2-messages.transcript-stub.ts',
     ],
     [
       './client/components/autofixPr/watch-fleet-messages.ts',

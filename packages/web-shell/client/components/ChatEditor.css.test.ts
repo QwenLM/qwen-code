@@ -281,7 +281,7 @@ describe('Model sheet touch floor', () => {
     );
   });
 
-  it('covers the rows, action buttons, effort trigger and switch', () => {
+  it('covers the rows, action buttons, effort segments and switch', () => {
     const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
     for (const marker of [
       '.dropdownItem',
@@ -289,7 +289,6 @@ describe('Model sheet touch floor', () => {
       '.reasoningEffortRow',
       '[data-web-shell-model-sheet-retry]',
       '[data-web-shell-model-sheet-done]',
-      '.dropdownSubmenuTrigger',
       '[data-web-shell-thinking-toggle]::after',
     ]) {
       expect(selectors).toContain(marker);

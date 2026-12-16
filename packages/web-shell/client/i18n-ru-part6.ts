@@ -248,10 +248,13 @@ export const RU_PART6: Record<
   'thinking.inputTokens': (v) => `Входные токены: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Выходные токены: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Текущая',
-  'sessionsOverview.empty': 'Сессий пока нет',
+  'sessionsOverview.empty':
+    'Отправьте сообщение, чтобы начать сессию. Здесь можно следить за её статусом.',
+  'changeOverview.emptyUncommitted':
+    'Измените файл в рабочей области и обновите список, чтобы увидеть изменения вне коммитов.',
   'sessionsOverview.loadFailed': 'Не удалось загрузить сессии',
   'sessionsOverview.loading': 'Загрузка сессий…',
-  'sessionsOverview.noData': 'Нет данных',
+  'sessionsOverview.noData': 'Нет подходящих сессий',
   'sessionsOverview.openInSplit': 'Открыть в разделении',
   'sessionsOverview.openInSplitHint':
     'Показать выбранные сессии рядом в этом окне',
@@ -1009,6 +1012,7 @@ export const RU_PART6: Record<
   'localControl.disabledHint':
     'Локальное управление выключено. Включите его в настройках, чтобы сопрячь телефон в той же сети.',
   'localControl.openSettings': 'Открыть настройки',
+  'localControl.guide': 'HTTPS и установка на главный экран',
   'welcome.changeModel': '(/model — сменить)',
   'welcome.defaultModel': 'неизвестная модель',
   'welcome.exitShellForSuggestion':
@@ -1017,6 +1021,12 @@ export const RU_PART6: Record<
   'welcome.placeholder': 'Опишите задачу или укажите файл через @',
   'welcome.prompt': 'Что вы хотите сделать?',
   'welcome.taskSuggestions': 'Предлагаемые задачи',
+  'welcome.explore': 'О проекте',
+  'welcome.explorePrompt':
+    'Объясни назначение проекта и его основных файлов. Не меняй файлы.',
+  'welcome.run': 'Как запустить',
+  'welcome.runPrompt':
+    'Изучи документацию и настройки проекта. Объясни, как запустить его локально. Не выполняй команды и не меняй файлы.',
   'welcome.titlePrefix': 'Добро пожаловать в',
   'welcome.tipLabel': 'Подсказки:',
 };
