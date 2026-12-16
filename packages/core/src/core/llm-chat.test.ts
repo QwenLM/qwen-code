@@ -6389,15 +6389,20 @@ describe('LlmChat', async () => {
       chat.setHistory(oversizedHistory());
       expect(chat.getLastPromptTokenCount()).toBe(0);
 
-      const compressSpy = mockCompressOnce(
-        failed(CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY, 180_000),
+      const failure = failed(
+        CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        180_000,
       );
+      const compressSpy = mockCompressOnce({
+        ...failure,
+        info: { ...failure.info, apiErrorDetail: 'HTTP 429 (rate-limit)' },
+      });
       streamMock().mockRejectedValue(new Error('Invalid string length'));
 
       await expect(
         send('continue', 'prompt-id-oversized-resume-guard'),
       ).rejects.toThrow(
-        /compression status: COMPRESSION_FAILED_EMPTY_SUMMARY/i,
+        /compression status: COMPRESSION_FAILED_API_ERROR \(HTTP 429 \(rate-limit\)\)/i,
       );
 
       expect(compressSpy).toHaveBeenCalledTimes(1);

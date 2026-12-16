@@ -11,6 +11,7 @@ export function ContextCompressionFeedback({
   const { t } = useI18n();
   const result = controls?.result;
   if (!controls?.compressing && !result) return null;
+  const detail = result?.kind === 'failed' ? result.detail : undefined;
   return (
     <div
       className={className}
@@ -37,6 +38,7 @@ export function ContextCompressionFeedback({
                       ? 'contextUsage.compressRefreshFailed'
                       : 'contextUsage.compressFailed',
       )}
+      {detail ? ` (${detail})` : ''}
     </div>
   );
 }

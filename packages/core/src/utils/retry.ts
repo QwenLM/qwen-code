@@ -405,7 +405,7 @@ export async function retryWithBackoff<T>(
             `  - Fireworks AI:  https://docs.fireworks.ai/api-reference/introduction\n` +
             `  - ModelStudio:   https://help.aliyun.com/zh/model-studio/coding-plan\n\n` +
             `After setting up your API key, run /auth to configure your provider.`,
-          singleAttempt ? { cause: error } : undefined,
+          { cause: error },
         );
       }
 

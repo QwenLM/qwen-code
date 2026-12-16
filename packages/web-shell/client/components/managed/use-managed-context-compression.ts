@@ -77,6 +77,7 @@ export function useManagedContextCompression(
     pending?: CompressionIntent;
     busy: boolean;
     errorCode?: string;
+    errorDetail?: string;
     result?: ContextCompressionControls['result'];
     invalidatedRevision?: number;
   }>({ key, pending: readIntent(key, sessionId), busy: false });
@@ -102,12 +103,21 @@ export function useManagedContextCompression(
     let intent = original;
     let accepted = Boolean(intent.operationId);
     running.current = true;
-    setState((current) => ({ ...current, busy: true, errorCode: undefined }));
+    setState((current) => ({
+      ...current,
+      busy: true,
+      errorCode: undefined,
+      errorDetail: undefined,
+    }));
     const abort = new AbortController();
     const stop = () => abort.abort();
     owner.signal.addEventListener('abort', stop, { once: true });
     const timer = setTimeout(stop, 60_000);
-    const update = (pending?: CompressionIntent, errorCode?: string) => {
+    const update = (
+      pending?: CompressionIntent,
+      errorCode?: string,
+      errorDetail?: string,
+    ) => {
       if (owner.signal.aborted) return;
       pendingRef.current = pending;
       const saved = persist(key, pending);
@@ -115,6 +125,7 @@ export function useManagedContextCompression(
         ...current,
         pending,
         errorCode: saved ? errorCode : 'storage_update_failed',
+        errorDetail: saved ? errorDetail : undefined,
       }));
     };
     try {
@@ -156,8 +167,12 @@ export function useManagedContextCompression(
         );
         if (operation.status === 'failed') {
           settledOperation.current = operation.operationId;
-          update(undefined, operation.failureCode ?? 'unknown_failure');
-          setState((current) => ({ ...current, result: { kind: 'failed' } }));
+          const detail = operation.apiErrorDetail ?? undefined;
+          update(undefined, operation.failureCode ?? 'unknown_failure', detail);
+          setState((current) => ({
+            ...current,
+            result: { kind: 'failed', ...(detail ? { detail } : {}) },
+          }));
           try {
             await refreshRef.current(abort.signal);
           } catch {

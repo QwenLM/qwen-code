@@ -1157,12 +1157,23 @@ export class ChatCompressionService {
     // The provider the side-query is sent on, whose convention says whether
     // its output count already holds the reasoning. A selector that names no
     // provider resolves within the main one.
+    const [compactionModelSelector, compactionModelEndpoint] =
+      effectiveCompactionModel.split('\0');
+    const compactionModelIdentity = sideQueryOnMainRoute
+      ? undefined
+      : resolveModelId(compactionModelSelector, buildModelIdContext(config));
     const compactionAuthType = sideQueryOnMainRoute
       ? contentGeneratorConfig.authType
-      : (resolveModelId(
-          effectiveCompactionModel.split('\0')[0],
-          buildModelIdContext(config),
-        )?.authType ?? contentGeneratorConfig.authType);
+      : (compactionModelIdentity?.authType ?? contentGeneratorConfig.authType);
+    let compactionRetryErrorCodes = contentGeneratorConfig.retryErrorCodes;
+    if (!sideQueryOnMainRoute && compactionAuthType) {
+      compactionRetryErrorCodes =
+        config.getResolvedModelConfig?.(
+          compactionAuthType,
+          compactionModelIdentity?.modelId ?? compactionModelSelector,
+          compactionModelEndpoint,
+        )?.generationConfig?.retryErrorCodes ?? compactionRetryErrorCodes;
+    }
     // The server-reported ceiling is scoped to the route that reported it
     // (#13876): it is evidence about the endpoint and model the rejected
     // request targeted, and nothing more. A per-turn model override, or a
@@ -1272,13 +1283,14 @@ export class ChatCompressionService {
     };
     const compactionErrorContext: RetryErrorClassificationContext = {
       authType: compactionAuthType,
-      ...(sideQueryOnMainRoute && contentGeneratorConfig.retryErrorCodes
-        ? { extraRetryErrorCodes: contentGeneratorConfig.retryErrorCodes }
+      ...(compactionRetryErrorCodes
+        ? { extraRetryErrorCodes: compactionRetryErrorCodes }
         : {}),
     };
     const compactionMaxAttempts =
       compactTrigger === 'manual' ? MANUAL_COMPACTION_MAX_ATTEMPTS : 1;
-    let sharedSpentRetryBudget = false;
+    const sharedMaxAttempts = Math.max(1, compactionMaxAttempts - 1);
+    let cacheSharingAttempted = false;
     const runColdCompression = (
       history: Content[],
       sizing: ColdRequestSizing,
@@ -1313,10 +1325,9 @@ export class ChatCompressionService {
         // conversation would only pay to write the whole prompt.
         promptCacheSystemOnly: true,
         // Auto-compaction stays single-attempt (best-effort; next turn retries).
-        // Manual /compress gets bounded retries against transient throttling,
-        // capped to 1 cold fallback attempt if cache-sharing already exhausted
-        // retries on the same route.
-        maxAttempts: sharedSpentRetryBudget ? 1 : compactionMaxAttempts,
+        // Manual /compress splits its bounded budget across cache-sharing and
+        // the cold fallback so the total never exceeds the manual limit.
+        maxAttempts: cacheSharingAttempted ? 1 : compactionMaxAttempts,
         boundedRetries: true,
         systemInstruction,
         contents: [
@@ -1378,6 +1389,7 @@ export class ChatCompressionService {
         COMPACT_MAX_OUTPUT_TOKENS <=
       reactiveContextCeiling;
     const canShareCache =
+      compactionMaxAttempts > 1 &&
       sideQueryOnMainRoute &&
       providerSupportsCacheSharing &&
       hasProviderTokenCount &&
@@ -1393,26 +1405,30 @@ export class ChatCompressionService {
       !opts.requestPayloadTooLarge &&
       !opts.repetitiveToolCalls;
     if (!canShareCache) {
-      const reason = !sideQueryOnMainRoute
-        ? 'distinct compaction model'
-        : !providerSupportsCacheSharing
-          ? 'provider does not support cache sharing'
-          : !hasProviderTokenCount
-            ? 'no provider-reported token-count anchor'
-            : !sharedRequestFits
-              ? `shared request exceeds the effective context limit: ` +
-                `prompt=${sharedPromptTokenCount}, ` +
-                `directive=${sharedDirectiveTokenCount}, reserve=${COMPACT_MAX_OUTPUT_TOKENS}, ` +
-                `effectiveLimit=${reactiveContextCeiling}, window=${contextLimit}, ` +
-                `ceiling=${opts.observedServerCeiling ?? 'none'}`
-              : summaryHistoryChanged
-                ? 'removed runtime instructions from the warmed prefix'
-                : opts.repetitiveToolCalls
-                  ? 'repetitive-tool-calls recovery ships the folded cold path only'
-                  : 'payload-overflow recovery ships the slimmed cold path only';
+      const reason =
+        compactionMaxAttempts <= 1
+          ? 'single-attempt compression skips cache sharing'
+          : !sideQueryOnMainRoute
+            ? 'distinct compaction model'
+            : !providerSupportsCacheSharing
+              ? 'provider does not support cache sharing'
+              : !hasProviderTokenCount
+                ? 'no provider-reported token-count anchor'
+                : !sharedRequestFits
+                  ? `shared request exceeds the effective context limit: ` +
+                    `prompt=${sharedPromptTokenCount}, ` +
+                    `directive=${sharedDirectiveTokenCount}, reserve=${COMPACT_MAX_OUTPUT_TOKENS}, ` +
+                    `effectiveLimit=${reactiveContextCeiling}, window=${contextLimit}, ` +
+                    `ceiling=${opts.observedServerCeiling ?? 'none'}`
+                  : summaryHistoryChanged
+                    ? 'removed runtime instructions from the warmed prefix'
+                    : opts.repetitiveToolCalls
+                      ? 'repetitive-tool-calls recovery ships the folded cold path only'
+                      : 'payload-overflow recovery ships the slimmed cold path only';
       debugLogger.debug(`[compaction] skipping cache sharing: ${reason}`);
     }
     if (canShareCache) {
+      cacheSharingAttempted = true;
       try {
         const generationConfig = {
           ...chat.getGenerationConfig(),
@@ -1466,7 +1482,7 @@ export class ChatCompressionService {
           abortSignal,
           promptId,
           stream: true,
-          maxAttempts: compactionMaxAttempts,
+          maxAttempts: sharedMaxAttempts,
           boundedRetries: true,
           promptCacheSharing: true,
         });
@@ -1494,17 +1510,6 @@ export class ChatCompressionService {
         if (getRepetitiveToolCallsErrorInfo(error).isRepetitiveToolCalls) {
           coldToolCallsFolded = true;
           coldInput = undefined;
-        }
-        const sharedClassification = classifyCompactionError(
-          error,
-          compactionErrorContext,
-        );
-        if (
-          compactionMaxAttempts > 1 &&
-          (sharedClassification.diagnosis === 'retryable' ||
-            sharedClassification.reason === 'allocated-quota-exceeded')
-        ) {
-          sharedSpentRetryBudget = true;
         }
         config
           .getDebugLogger()
