@@ -187,6 +187,91 @@ it('defers to a host header override instead of live rows', () => {
   expect(container.textContent).toContain('sleep 6');
 });
 
+it.each([
+  ['cancelled', { ...shell, wasCancelled: true }],
+  ['ended', { ...shell, endTime: 12000 }],
+  ['background-mode', { ...shell, executionMode: 'background' }],
+  [
+    'run_in_background',
+    { ...shell, args: { ...shell.args, run_in_background: true } },
+  ],
+  [
+    'background-subagent',
+    { ...shell, subContent: 'nested', rawOutput: { status: 'background' } },
+  ],
+] as Array<[string, ACPToolCall]>)(
+  'keeps the old summary for a %s shell',
+  (_name, tool) => {
+    const button = render(tool);
+    expect(button.querySelector('time')).toBeNull();
+    expect(button.textContent).not.toContain('Waiting');
+    expect(button.textContent).toContain('Build project');
+  },
+);
+
+it('keeps the old summary for a lone background subagent', () => {
+  const button = render({
+    ...shell,
+    callId: 'agent-bg',
+    toolName: 'agent',
+    args: { description: 'Background work', run_in_background: true },
+  });
+  expect(button.querySelector('time')).toBeNull();
+  expect(button.textContent).toContain('Background work');
+});
+
+it('refuses unsafe or oversized sleep values', () => {
+  for (const command of ['sleep 9999999999999991', 'sleep 00000000000000001']) {
+    const button = render({ ...shell, args: { command } });
+    expect(button.textContent).toContain('Running');
+    expect(button.textContent).not.toMatch(/Waiting|left/);
+    expect(button.querySelector('code')?.textContent).toBe('sleep');
+  }
+});
+
+it('clamps a future start to zero elapsed and scales hour and day units', () => {
+  const future = render({ ...wait, startTime: 12000 });
+  expect(future.querySelector('time')?.textContent).toBe('0:00');
+  expect(container.textContent).toContain('0:06 left');
+  expect(
+    render({ ...wait, args: { command: 'sleep 2h' } }).textContent,
+  ).toContain('119:56 left');
+  expect(
+    render({ ...wait, args: { command: 'sleep 1d' } }).textContent,
+  ).toContain('1439:56 left');
+});
+
+it('escapes control characters and truncates long descriptions', () => {
+  const escaped = render({
+    ...shell,
+    args: { ...shell.args, description: 'Build\x07\bnow' },
+  });
+  expect(escaped.textContent).toContain('Build\\u0007\\bnow');
+  const long = render({
+    ...shell,
+    args: { ...shell.args, description: 'a'.repeat(130) },
+  });
+  expect(long.textContent).toContain(`${'a'.repeat(120)}...`);
+  expect(long.textContent).not.toContain('a'.repeat(121));
+});
+
+it('keeps a streaming thought ahead of live rows', () => {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ToolGroup
+          tools={[wait]}
+          thoughts={[{ id: 't1', content: 'Pondering', isStreaming: true }]}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const button = container.querySelector('button')!;
+  expect(button.textContent).toContain('Thinking');
+  expect(button.textContent).not.toContain('Waiting');
+  expect(button.querySelector('time')).toBeNull();
+});
+
 it.each(['readonly', 'document'] as const)(
   'does not add live rows to %s',
   (mode) => {
