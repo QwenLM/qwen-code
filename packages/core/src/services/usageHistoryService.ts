@@ -29,6 +29,7 @@ import {
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
 import {
+  getSessionTelemetrySidecarMtimeMs,
   hasSessionTelemetrySidecar,
   sessionTelemetrySidecarPathForTranscript,
 } from './session-telemetry-sidecar.js';
@@ -2158,6 +2159,7 @@ async function rebuildFromSessionJsonl(
     }
     if (rootCache) {
       for (const [filePath, entry] of rootCache) {
+        if (hasSessionTelemetrySidecar(filePath)) continue;
         const sessionId = path.basename(filePath, '.jsonl');
         if (hardBoundedSessionIds.has(sessionId)) continue;
         const authorizedKeys = coveredTranscriptPathsBySession
@@ -2579,8 +2581,13 @@ async function rebuildFromSessionJsonl(
     }
     // An explicitly requested run may need an older boundary supplement;
     // unrelated unrecorded transcripts still honor the trailing window.
+    const sidecarMtimeMs = getSessionTelemetrySidecarMtimeMs(filePath);
+    const effectiveMtimeMs =
+      sidecarMtimeMs !== undefined
+        ? Math.max(stats.mtimeMs, sidecarMtimeMs)
+        : stats.mtimeMs;
     const outsideTrailingWindow =
-      sinceMs !== undefined && stats.mtimeMs < sinceMs;
+      sinceMs !== undefined && effectiveMtimeMs < sinceMs;
     const usedSupplementalExemption =
       outsideTrailingWindow &&
       (supplementalTranscriptPaths?.has(filePath) ?? false);

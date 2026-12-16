@@ -191,7 +191,10 @@ export function registerSessionTranscriptRoutes(
   };
 
   const transcriptResponseCache = new TranscriptResponseCache();
-  const transcriptSingleFlight = new TranscriptSingleFlight<string>();
+  const transcriptSingleFlight = new TranscriptSingleFlight<{
+    serialized: string;
+    cacheable: boolean;
+  }>();
   const transcriptFlushCoalescer = new TranscriptFlushCoalescer();
   const transcriptEtagNonce = crypto
     .createHash('sha256')
@@ -337,22 +340,41 @@ export function registerSessionTranscriptRoutes(
       run,
     });
 
+  const transcriptFileStampsEqual = (
+    left: TranscriptFileStamp | null | undefined,
+    right: TranscriptFileStamp | null | undefined,
+  ): boolean => {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return (
+      left.dev === right.dev &&
+      left.ino === right.ino &&
+      left.size === right.size &&
+      left.mtimeNs === right.mtimeNs &&
+      left.ctimeNs === right.ctimeNs
+    );
+  };
+
   const computeSerializedWithCache = async (
     material: string | undefined,
     etag: string | undefined,
     signal: AbortSignal,
     compute: (computeSignal: AbortSignal) => Promise<string>,
-  ): Promise<string> => {
+    canCache?: (computeSignal: AbortSignal) => Promise<boolean>,
+  ): Promise<{ serialized: string; cacheable: boolean }> => {
     if (material === undefined || etag === undefined) {
-      return compute(signal);
+      return { serialized: await compute(signal), cacheable: false };
     }
     return transcriptSingleFlight.run(
       material,
       signal,
       async (computeSignal) => {
         const serialized = await compute(computeSignal);
-        transcriptResponseCache.set(material, etag, serialized);
-        return serialized;
+        const cacheable = canCache ? await canCache(computeSignal) : true;
+        if (cacheable) {
+          transcriptResponseCache.set(material, etag, serialized);
+        }
+        return { serialized, cacheable };
       },
     );
   };
@@ -762,13 +784,14 @@ export function registerSessionTranscriptRoutes(
                   ifNoneMatch !== undefined &&
                   matchesIfNoneMatch(ifNoneMatch, etag)
                 ) {
+                  const isWildcard = ifNoneMatch.trim() === '*';
                   const contentDependent =
                     cursor !== undefined ||
                     snapshot !== undefined ||
                     beforeRecordId !== undefined ||
                     atRecordId !== undefined;
                   if (
-                    !contentDependent ||
+                    (!contentDependent && !isWildcard) ||
                     transcriptResponseCache.has(material)
                   ) {
                     return { notModified: true, etag };
@@ -783,7 +806,9 @@ export function registerSessionTranscriptRoutes(
                   };
                 }
               }
-              const serialized = await computeSerializedWithCache(
+              const sidecarPath =
+                sessionTelemetrySidecarPathForTranscript(filePath);
+              const computed = await computeSerializedWithCache(
                 material,
                 etag,
                 signal,
@@ -816,12 +841,33 @@ export function registerSessionTranscriptRoutes(
                     sessionId,
                   );
                 },
+                async (computeSignal) => {
+                  computeSignal.throwIfAborted();
+                  if (
+                    getLivePromptState().activePrompt !==
+                    liveStateAfterFlush.activePrompt
+                  ) {
+                    return false;
+                  }
+                  const [postStamp, postTelemetryStamp] = await Promise.all([
+                    readTranscriptFileStamp(filePath),
+                    readTranscriptFileStamp(sidecarPath),
+                  ]);
+                  computeSignal.throwIfAborted();
+                  return (
+                    transcriptFileStampsEqual(stamp, postStamp) &&
+                    transcriptFileStampsEqual(
+                      telemetryStamp,
+                      postTelemetryStamp,
+                    )
+                  );
+                },
               );
               assertRuntimeGenerationOpen?.();
               return {
                 notModified: false,
-                ...(etag !== undefined ? { etag } : {}),
-                serialized,
+                ...(etag !== undefined && computed.cacheable ? { etag } : {}),
+                serialized: computed.serialized,
               };
             });
           }),
@@ -919,6 +965,10 @@ export function registerSessionTranscriptRoutes(
                 );
                 signal.throwIfAborted();
               }
+              const liveStateAfterFlush =
+                flushLive && snapshot === undefined
+                  ? readLiveSummaryState(runtime, sessionId)
+                  : liveState;
               const readerCodec = await resolveReaderCodec(runtime);
               const reader = new SessionTranscriptReader(
                 runtime.workspaceCwd,
@@ -941,7 +991,7 @@ export function registerSessionTranscriptRoutes(
                       chapterTimeZone ?? null,
                     ],
                     stamp,
-                    liveStates: [liveState],
+                    liveStates: [liveState, liveStateAfterFlush],
                   })
                 : undefined;
               const etag = material
@@ -955,10 +1005,11 @@ export function registerSessionTranscriptRoutes(
                   ifNoneMatch !== undefined &&
                   matchesIfNoneMatch(ifNoneMatch, etag)
                 ) {
+                  const isWildcard = ifNoneMatch.trim() === '*';
                   const contentDependent =
                     snapshot !== undefined || start !== undefined;
                   if (
-                    !contentDependent ||
+                    (!contentDependent && !isWildcard) ||
                     transcriptResponseCache.has(material)
                   ) {
                     return { notModified: true, etag };
@@ -973,7 +1024,7 @@ export function registerSessionTranscriptRoutes(
                   };
                 }
               }
-              const serialized = await computeSerializedWithCache(
+              const computed = await computeSerializedWithCache(
                 material,
                 etag,
                 signal,
@@ -1013,12 +1064,18 @@ export function registerSessionTranscriptRoutes(
                     throw new SessionNotFoundError(sessionId);
                   }
                 },
+                async (computeSignal) => {
+                  computeSignal.throwIfAborted();
+                  const postStamp = await readTranscriptFileStamp(filePath);
+                  computeSignal.throwIfAborted();
+                  return transcriptFileStampsEqual(stamp, postStamp);
+                },
               );
               assertRuntimeGenerationOpen?.();
               return {
                 notModified: false,
-                ...(etag !== undefined ? { etag } : {}),
-                serialized,
+                ...(etag !== undefined && computed.cacheable ? { etag } : {}),
+                serialized: computed.serialized,
               };
             });
           }),

@@ -96,4 +96,64 @@ describe('usage history reads telemetry sidecar', () => {
     expect(records).toHaveLength(1);
     expect(records[0]?.models['m']?.totalTokens).toBe(15);
   });
+
+  it('includes a session whose main transcript predates sinceMs when its telemetry sidecar is newer', async () => {
+    const chatsDir = path.join(root, 'projects', 'p2', 'chats');
+    fs.mkdirSync(chatsDir, { recursive: true });
+    const sessionId = 's-old-main';
+    const transcriptPath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const sidecarPath = sessionTelemetrySidecarPath(chatsDir, sessionId);
+    const oldTs = '2026-12-01T10:00:00.000Z';
+    const newTs = '2026-12-10T10:00:05.000Z';
+    fs.writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        sessionId,
+        cwd: '/p2',
+        uuid: 'u1',
+        parentUuid: null,
+        timestamp: oldTs,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      })}\n`,
+    );
+    const oldTime = new Date(oldTs);
+    fs.utimesSync(transcriptPath, oldTime, oldTime);
+
+    fs.writeFileSync(
+      sidecarPath,
+      `${JSON.stringify({
+        sessionId,
+        cwd: '/p2',
+        uuid: 't-new',
+        parentUuid: 'u1',
+        timestamp: newTs,
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': newTs,
+            execution_id: 'req-new',
+            model: 'm-new',
+            duration_ms: 50,
+            input_token_count: 20,
+            output_token_count: 10,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: 30,
+          },
+        },
+      })}\n`,
+    );
+    const newTime = new Date(newTs);
+    fs.utimesSync(sidecarPath, newTime, newTime);
+
+    const records = await loadUsageHistoryWithLive({
+      qwenHomeDir: root,
+      sinceMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0]?.models['m-new']?.totalTokens).toBe(30);
+  });
 });

@@ -85,20 +85,47 @@ export async function readProjectedHookTurn(
   promptId: string,
   estimateHookTurnBytes: (turn: CachedHookTurnAggregate) => number,
   forEachRecord: (onRecord: (record: ChatRecord) => void) => Promise<void>,
+  loadFullIndex?: () => Promise<TranscriptIndex | undefined>,
 ): Promise<CachedHookTurnAggregate | undefined> {
-  const { sidecar } = await readActiveTelemetry(
-    storage,
-    sessionId,
-    projection,
-    promptId,
+  const rawSidecar = await readSessionTelemetrySidecarRecords(
+    sessionTelemetrySidecarPath(path.dirname(projection.filePath), sessionId),
+    (record) => {
+      if (record.sessionId !== sessionId) return false;
+      const event = (
+        record.systemPayload as UiTelemetryRecordPayload | undefined
+      )?.uiEvent as { 'event.name'?: unknown; promptId?: unknown } | undefined;
+      return (
+        event?.['event.name'] === 'hook_lifecycle' &&
+        event.promptId === promptId
+      );
+    },
+    { lineFilter: (rawLine) => rawLine.includes('hook_lifecycle') },
   );
   // The projection cache tracks transcript identity, not sidecar writes.
-  if (!sidecar.length) {
+  if (!rawSidecar.length) {
     const cached = getCachedProjectionHookTurn<CachedHookTurnAggregate>(
       projection,
       promptId,
     );
     if (cached) return cached;
+  }
+  let sidecar: ChatRecord[] = [];
+  if (rawSidecar.length > 0) {
+    const fullIndex = loadFullIndex ? await loadFullIndex() : undefined;
+    const deletedTelemetry: TelemetryDeletionIds = {};
+    for (const field of TELEMETRY_DELETION_FIELDS) {
+      const ids = fullIndex?.deletedTelemetry?.[field];
+      if (ids) deletedTelemetry[field] = [...ids];
+    }
+    sidecar = filterActiveTelemetrySidecarRecords(rawSidecar, {
+      sessionId,
+      activeUuids: fullIndex && new Set(fullIndex.runtimeUuids),
+      deletedTelemetry,
+      resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
+        storage.getProjectDir(),
+        sessionId,
+      ),
+    });
   }
   const turn = await buildHookTurnAggregate({
     sessionId,
@@ -108,7 +135,7 @@ export async function readProjectedHookTurn(
     forEachRecord,
     extraRecords: sidecar,
   });
-  if (turn && !sidecar.length) {
+  if (turn && !rawSidecar.length) {
     setCachedProjectionHookTurn(
       projection,
       promptId,

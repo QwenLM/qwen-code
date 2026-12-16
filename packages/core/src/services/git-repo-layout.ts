@@ -38,10 +38,10 @@ export class GitRepoLayout {
     } catch {
       return null;
     }
-    const stripFinalLf = (value: string): string =>
-      value.endsWith('\n') ? value.slice(0, -1) : value;
-    const body = stripFinalLf(rawFlexible);
-    const lines = body.split('\n');
+    const stripTrailingLineEnding = (value: string): string =>
+      value.replace(/\r?\n$/, '');
+    const body = stripTrailingLineEnding(rawFlexible);
+    const lines = body.split('\n').map((line) => line.replace(/\r$/, ''));
     let gitDirRaw: string;
     let commonDirRaw: string;
     let excludeRel: string;
@@ -58,7 +58,7 @@ export class GitRepoLayout {
         [
           git
             .raw(['rev-parse', '--absolute-git-dir'])
-            .then((out) => out.replace(/\n$/, ''))
+            .then((out) => out.replace(/\r?\n$/, ''))
             .catch(() => ''),
           git
             .raw(['rev-parse', '--git-common-dir'])

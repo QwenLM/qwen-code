@@ -710,7 +710,7 @@ export class PersistedSessionListCache {
     if (this.isSoftRevalidationDue(slot, slot.value, now)) {
       if (
         this.isUnwatchedSoftFingerprint(slot, slot.value) ||
-        !slot.value.lightweightWatcherMode
+        !this.isSoftWatched(slot, slot.value)
       ) {
         return undefined;
       }
@@ -2780,47 +2780,54 @@ export class PersistedSessionListCache {
       return;
     }
     const active = this.startSoftRevalidationProbe(slot, value, generation);
-    void active.promise.then(
-      (probe) => {
-        if (
-          this.slots.get(key) !== slot ||
-          slot.value !== value ||
-          slot.generation !== generation
-        ) {
-          return;
-        }
-        if (probe.kind === 'dir_replaced') {
-          this.closeWatcher(slot);
-          this.removeValue(slot);
-          return;
-        }
-        if (probe.kind === 'full_rescan') {
-          this.removeValue(slot);
-          return;
-        }
-        if (
-          this.applySoftRevalidationProbe(
-            key,
-            slot,
-            value,
-            generation,
-            active,
-            probe,
-          ) === 'gone'
-        ) {
-          this.removeValue(slot);
-        }
-      },
-      () => {
-        if (
-          this.slots.get(key) === slot &&
-          slot.value === value &&
-          slot.generation === generation
-        ) {
-          this.removeValue(slot);
-        }
-      },
-    );
+    // Pin a background waiter so an aborting foreground caller that joins this
+    // in-flight probe cannot cancel it and evict a healthy cache slot.
+    active.waiterCount += 1;
+    void active.promise
+      .then(
+        (probe) => {
+          if (
+            this.slots.get(key) !== slot ||
+            slot.value !== value ||
+            slot.generation !== generation
+          ) {
+            return;
+          }
+          if (probe.kind === 'dir_replaced') {
+            this.closeWatcher(slot);
+            this.removeValue(slot);
+            return;
+          }
+          if (probe.kind === 'full_rescan') {
+            this.removeValue(slot);
+            return;
+          }
+          if (
+            this.applySoftRevalidationProbe(
+              key,
+              slot,
+              value,
+              generation,
+              active,
+              probe,
+            ) === 'gone'
+          ) {
+            this.removeValue(slot);
+          }
+        },
+        () => {
+          if (
+            this.slots.get(key) === slot &&
+            slot.value === value &&
+            slot.generation === generation
+          ) {
+            this.removeValue(slot);
+          }
+        },
+      )
+      .finally(() => {
+        active.waiterCount = Math.max(0, active.waiterCount - 1);
+      });
   }
 
   private async revalidateSoftWatchedLightweightValue(

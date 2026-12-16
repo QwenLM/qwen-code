@@ -69,6 +69,20 @@ export function hasSessionTelemetrySidecar(transcriptPath: string): boolean {
   }
 }
 
+export function getSessionTelemetrySidecarMtimeMs(
+  transcriptPath: string,
+): number | undefined {
+  try {
+    const stats = fs.lstatSync(
+      sessionTelemetrySidecarPathForTranscript(transcriptPath),
+      { throwIfNoEntry: false },
+    );
+    return stats?.isFile() ? stats.mtimeMs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function isTelemetryRecord(record: ChatRecord): boolean {
   return record.type === 'system' && record.subtype === 'ui_telemetry';
 }
@@ -332,7 +346,7 @@ export async function appendFencedSessionTelemetrySidecarRecord(
   }
 }
 
-export async function writeSessionTelemetrySidecarRecords(
+async function writeSessionTelemetrySidecarRecordsUnlocked(
   filePath: string,
   records: readonly ChatRecord[],
 ): Promise<void> {
@@ -341,30 +355,39 @@ export async function writeSessionTelemetrySidecarRecords(
     return;
   }
   const payload = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
-  await serializeFileOperation(path.resolve(filePath), async () => {
-    await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
-    await atomicWriteFile(filePath, payload, { mode: 0o600, noFollow: true });
-  });
+  await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
+  await atomicWriteFile(filePath, payload, { mode: 0o600, noFollow: true });
+}
+
+export async function writeSessionTelemetrySidecarRecords(
+  filePath: string,
+  records: readonly ChatRecord[],
+): Promise<void> {
+  await serializeFileOperation(path.resolve(filePath), () =>
+    writeSessionTelemetrySidecarRecordsUnlocked(filePath, records),
+  );
 }
 
 export async function pruneSessionTelemetrySidecar(
   filePath: string,
   isRemoved: (record: ChatRecord) => boolean,
 ): Promise<boolean> {
-  let handle: FileHandle | undefined;
-  try {
-    handle = await openNoFollow(filePath, { nonBlocking: true });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
-    throw error;
-  }
-  await handle.close().catch(() => undefined);
-  const records = await readSessionTelemetrySidecarRecords(filePath);
-  const kept = records.filter((record) => !isRemoved(record));
-  if (kept.length === records.length) return false;
-  await writeSessionTelemetrySidecarRecords(filePath, kept);
-  return true;
+  return serializeFileOperation(path.resolve(filePath), async () => {
+    let handle: FileHandle | undefined;
+    try {
+      handle = await openNoFollow(filePath, { nonBlocking: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+      throw error;
+    }
+    await handle.close().catch(() => undefined);
+    const records = await readSessionTelemetrySidecarRecords(filePath);
+    const kept = records.filter((record) => !isRemoved(record));
+    if (kept.length === records.length) return false;
+    await writeSessionTelemetrySidecarRecordsUnlocked(filePath, kept);
+    return true;
+  });
 }
 
 export function removeSessionTelemetrySidecar(filePath: string): void {

@@ -71,6 +71,7 @@ interface ActiveWorktreeCheckTarget {
   kind: 'active';
   path: string;
   sessionId: string;
+  dirStamp?: string;
   markerStamp?: WorktreeMarkerStamp;
 }
 
@@ -315,22 +316,45 @@ async function resolveExistingPathRealpath(
   }
 }
 
+async function readSingleDirectoryAncestorStamp(
+  ancestorPath: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  return runWorktreeStatSingleFlight(
+    `ancestor:${ancestorPath}`,
+    signal,
+    async (): Promise<string> => {
+      try {
+        const st = await fsPromises.lstat(ancestorPath, { bigint: true });
+        signal?.throwIfAborted();
+        return `${st.dev}:${st.ino}:${st.mode}:${st.mtimeNs}:${st.ctimeNs}`;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'enoent';
+        return 'err';
+      }
+    },
+  );
+}
+
 async function readDirectoryResolutionParentStamp(
   dirPath: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  signal?.throwIfAborted();
-  try {
-    const st = await fsPromises.lstat(path.dirname(dirPath), {
-      bigint: true,
-    });
-    signal?.throwIfAborted();
-    return `${st.dev}:${st.ino}:${st.mode}:${st.mtimeNs}:${st.ctimeNs}`;
-  } catch (error) {
-    signal?.throwIfAborted();
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'enoent';
-    return 'err';
+  const ancestors: string[] = [];
+  let current = path.dirname(path.resolve(dirPath));
+  for (;;) {
+    ancestors.push(current);
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
   }
+  const stamps = await Promise.all(
+    ancestors.map((ancestor) =>
+      readSingleDirectoryAncestorStamp(ancestor, signal),
+    ),
+  );
+  return stamps.join('|');
 }
 
 async function readDirectoryLstatStamp(
@@ -403,6 +427,12 @@ async function activeWorktreeTargetStillMatches(
   signal?: AbortSignal,
 ): Promise<boolean> {
   signal?.throwIfAborted();
+  if (target.dirStamp !== undefined) {
+    const currentDirStamp = await readDirectoryLstatStamp(target.path, signal);
+    if (currentDirStamp !== target.dirStamp) {
+      return false;
+    }
+  }
   const markerPath = path.join(target.path, WORKTREE_SESSION_FILE);
   const savedStamp =
     target.markerStamp ??
@@ -778,6 +808,30 @@ export async function recordSessionListResponseEtag(
         path: wt.path,
         sessionId: session.sessionId,
       });
+    }
+  }
+
+  const activeTargets = worktreeTargets.filter(
+    (target): target is ActiveWorktreeCheckTarget => target.kind === 'active',
+  );
+  if (activeTargets.length > 0) {
+    let activeDirsValid = true;
+    await runWithConcurrency(
+      activeTargets,
+      WORKTREE_VALIDATION_CONCURRENCY,
+      async (target) => {
+        const stamp = await readDirectoryLstatStamp(target.path, ctx.signal);
+        if (stamp === undefined) {
+          activeDirsValid = false;
+          return;
+        }
+        target.dirStamp = stamp;
+      },
+      { signal: ctx.signal, shouldStop: () => !activeDirsValid },
+    );
+    if (!activeDirsValid) {
+      fastEtagEntries.delete(capture.cacheKey);
+      return;
     }
   }
 

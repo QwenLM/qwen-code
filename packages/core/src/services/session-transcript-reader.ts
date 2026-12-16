@@ -5749,6 +5749,19 @@ export class SessionTranscriptReader {
             onRecord,
             options.signal,
           ),
+        () =>
+          getCachedIndex({
+            filePath: projection.filePath,
+            fileIdentity: projection.fileIdentity,
+            snapshotSize: projection.snapshotSize,
+            lastUpdated: projection.lastUpdated,
+            runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+            allowPersistedIndexCache: this.allowPersistedIndexCache,
+            signal: options.signal,
+          }).catch((error) => {
+            if (error instanceof EmptySessionTranscriptError) return undefined;
+            throw error;
+          }),
       );
     } else if (index) {
       if (indexHasManagedHeader(index)) {

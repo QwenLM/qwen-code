@@ -72,6 +72,7 @@ interface HierarchicalMemoryCacheRecord {
   notifications: readonly InstructionsLoadedNotification[];
   payload: HierarchicalMemorySnapshotPayload;
   checkoutRoot: string;
+  originWorkingDirectory?: string;
 }
 
 const STRUCTURED_FILE_CACHE_MAX_ENTRIES = 8_192;
@@ -419,11 +420,25 @@ async function computeRepoPathSignature(
   }
 }
 
+function isUnenumeratedDirectory(signature: RepoPathSignature): boolean {
+  return signature.kind === 'directory' && signature.entriesHash === undefined;
+}
+
 function repoPathSignaturesMatch(
   expected: RepoPathSignature,
   actual: RepoPathSignature,
 ): boolean {
-  if (expected.kind !== actual.kind) return false;
+  if (expected.kind === 'other' || actual.kind === 'other') return false;
+  if (expected.kind !== actual.kind) {
+    // Non-rules directories such as `<repo>/.qwen` can exist solely to host
+    // `.qwen/worktrees/` in the primary checkout while remaining absent in a
+    // linked worktree; concrete files and rules directories have their own
+    // watched entries with file/entries hashes.
+    return (
+      (isUnenumeratedDirectory(expected) && actual.kind === 'missing') ||
+      (expected.kind === 'missing' && isUnenumeratedDirectory(actual))
+    );
+  }
   if (expected.kind === 'file' && actual.kind === 'file') {
     return expected.contentHash === actual.contentHash;
   }
@@ -447,20 +462,66 @@ function remapPathWithinRoot(
 export interface HierarchicalMemoryLookupContext {
   /** Current checkout's project root; absent keeps exact-path validation. */
   projectRoot: string | null;
+  /** Current working directory for remapping external relative display paths. */
+  currentWorkingDirectory?: string;
 }
 
 function remapSnapshotForCheckout(
   payload: HierarchicalMemorySnapshotPayload,
   notifications: readonly InstructionsLoadedNotification[],
+  watchedPaths: readonly WatchedPathEntry[],
   fromRoot: string,
   toRoot: string,
+  originCwd?: string,
+  currentCwd?: string,
 ): {
   payload: HierarchicalMemorySnapshotPayload;
   notifications: InstructionsLoadedNotification[];
 } {
+  let memoryContent = payload.memoryContent;
+  const relativeRemaps = new Map<string, string>();
+  if (originCwd !== undefined && currentCwd !== undefined) {
+    const resolvedOriginCwd = path.resolve(originCwd);
+    const resolvedCurrentCwd = path.resolve(currentCwd);
+    if (resolvedOriginCwd !== resolvedCurrentCwd) {
+      for (const entry of watchedPaths) {
+        if (
+          entry.repoRelativePath !== undefined ||
+          !entry.fingerprint.exists ||
+          entry.fingerprint.isDirectory
+        ) {
+          continue;
+        }
+        const oldRel = path.relative(resolvedOriginCwd, entry.path);
+        const newRel = path.relative(resolvedCurrentCwd, entry.path);
+        if (oldRel && newRel && oldRel !== newRel) {
+          relativeRemaps.set(oldRel, newRel);
+        }
+      }
+      if (relativeRemaps.size > 0 && memoryContent) {
+        for (const [oldRel, newRel] of relativeRemaps) {
+          memoryContent = memoryContent
+            .replaceAll(
+              `--- Context from: ${oldRel} ---`,
+              `--- Context from: ${newRel} ---`,
+            )
+            .replaceAll(
+              `--- End of Context from: ${oldRel} ---`,
+              `--- End of Context from: ${newRel} ---`,
+            );
+        }
+      }
+    }
+  }
   return {
     payload: {
       ...payload,
+      memoryContent,
+      contextFilePaths: payload.contextFilePaths.map((entryPath) => {
+        const remappedAbs = remapPathWithinRoot(entryPath, fromRoot, toRoot);
+        if (remappedAbs !== entryPath) return remappedAbs;
+        return relativeRemaps.get(entryPath) ?? entryPath;
+      }),
       projectRoot: toRoot,
       conditionalRules: payload.conditionalRules.map((rule) => ({
         ...rule,
@@ -580,8 +641,11 @@ export async function lookupHierarchicalMemorySnapshot(
     return remapSnapshotForCheckout(
       record.payload,
       record.notifications,
+      record.watchedPaths,
       originRoot,
       currentRoot,
+      record.originWorkingDirectory,
+      context?.currentWorkingDirectory,
     );
   }
   return {
@@ -597,6 +661,7 @@ export async function storeHierarchicalMemorySnapshot(
   payload: HierarchicalMemorySnapshotPayload,
   loadStartedAtMs: number,
   nowMs: number = Date.now(),
+  originWorkingDirectory?: string,
 ): Promise<boolean> {
   if (watchedPathCandidates.size > HIERARCHICAL_MAX_WATCHED_PATHS) {
     return false;
@@ -662,6 +727,9 @@ export async function storeHierarchicalMemorySnapshot(
       {
         watchedPaths,
         checkoutRoot,
+        ...(originWorkingDirectory !== undefined
+          ? { originWorkingDirectory: path.resolve(originWorkingDirectory) }
+          : {}),
         notifications: notifications.map((n) => ({ ...n })),
         payload: {
           ...payload,

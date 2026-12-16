@@ -801,4 +801,75 @@ describe('memory-bootstrap-cache', () => {
     expect(second.memoryContent).toContain('VERSION_TWO');
     expect(second.memoryContent).not.toContain('VERSION_ONE');
   });
+
+  it('remaps external global context relative paths in memoryContent across checkouts at different depths', async () => {
+    const { root, qwenHome, projectA } = createWorkspaceFixture();
+    fs.writeFileSync(
+      path.join(qwenHome, 'QWEN.md'),
+      'GLOBAL_SHARED instructions\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(projectA, 'QWEN.md'),
+      'REPO_SHARED instructions\n',
+      'utf8',
+    );
+    execFileSync('git', ['init'], { cwd: projectA, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: projectA,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: projectA,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['add', 'QWEN.md'], { cwd: projectA, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], {
+      cwd: projectA,
+      stdio: 'ignore',
+    });
+    const deepWorktree = path.join(projectA, '.qwen', 'worktrees', 'wt-deep');
+    fs.mkdirSync(path.dirname(deepWorktree), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '--detach', deepWorktree], {
+      cwd: projectA,
+      stdio: 'ignore',
+    });
+    await ageTreeBackAndSettle(root);
+
+    const first = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      new FileDiscoveryService(projectA),
+      [],
+      true,
+    );
+    const second = await loadServerHierarchicalMemory(
+      deepWorktree,
+      [],
+      new FileDiscoveryService(deepWorktree),
+      [],
+      true,
+    );
+
+    const expectedMainRel = path.relative(
+      projectA,
+      path.join(qwenHome, 'QWEN.md'),
+    );
+    const expectedDeepRel = path.relative(
+      deepWorktree,
+      path.join(qwenHome, 'QWEN.md'),
+    );
+    expect(expectedDeepRel).not.toBe(expectedMainRel);
+    expect(first.memoryContent).toContain(
+      `--- Context from: ${expectedMainRel} ---`,
+    );
+    expect(second.memoryContent).toContain(
+      `--- Context from: ${expectedDeepRel} ---`,
+    );
+    expect(second.memoryContent).not.toContain(
+      `--- Context from: ${expectedMainRel} ---`,
+    );
+    expect(second.projectRoot).toBe(deepWorktree);
+    expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(1);
+  });
 });

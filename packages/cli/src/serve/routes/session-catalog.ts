@@ -238,31 +238,39 @@ export function createLiveStateCatalogReconciler(): (
     {
       version: BridgeSessionCatalogVersion;
       signatures: ReadonlyMap<string, string>;
+      archivedIds: ReadonlySet<string>;
     }
   >();
   return (target, catalogVersion, liveSessions) => {
     const lastExposed = lastExposedByBridge.get(target.bridge);
     const currentSignatures = new Map<string, string>();
+    const currentArchivedIds = new Set<string>();
     for (const session of liveSessions) {
       currentSignatures.set(
         session.sessionId,
         liveSessionReconcileSignature(session),
       );
+      if (session.isArchived === true) {
+        currentArchivedIds.add(session.sessionId);
+      }
     }
     const changedLiveIds = new Set<string>();
-    const removedLiveIds = new Set<string>();
+    const archivedChangedIds = new Set<string>();
     if (
       lastExposed === undefined ||
       lastExposed.version.generation !== catalogVersion.generation
     ) {
       for (const sessionId of currentSignatures.keys()) {
         changedLiveIds.add(sessionId);
+        if (currentArchivedIds.has(sessionId)) {
+          archivedChangedIds.add(sessionId);
+        }
       }
       if (lastExposed !== undefined) {
         for (const sessionId of lastExposed.signatures.keys()) {
           if (!currentSignatures.has(sessionId)) {
             changedLiveIds.add(sessionId);
-            removedLiveIds.add(sessionId);
+            archivedChangedIds.add(sessionId);
           }
         }
       }
@@ -272,11 +280,16 @@ export function createLiveStateCatalogReconciler(): (
         if (previous === undefined || previous !== signature) {
           changedLiveIds.add(sessionId);
         }
+        const wasArchived = lastExposed.archivedIds.has(sessionId);
+        const isArchived = currentArchivedIds.has(sessionId);
+        if (wasArchived !== isArchived) {
+          archivedChangedIds.add(sessionId);
+        }
       }
       for (const sessionId of lastExposed.signatures.keys()) {
         if (!currentSignatures.has(sessionId)) {
           changedLiveIds.add(sessionId);
-          removedLiveIds.add(sessionId);
+          archivedChangedIds.add(sessionId);
         }
       }
     }
@@ -288,18 +301,19 @@ export function createLiveStateCatalogReconciler(): (
         sessionIds: [...changedLiveIds],
       });
     }
-    if (removedLiveIds.size > 0) {
+    if (archivedChangedIds.size > 0) {
       reconcileWorkspaceSessionListCache({
         runtimeBaseDir: target.sessionRuntimeBaseDir,
         workspaceCwd: target.workspaceCwd,
         archiveStates: ['archived'],
-        sessionIds: [...removedLiveIds],
+        sessionIds: [...archivedChangedIds],
       });
     }
     return () => {
       lastExposedByBridge.set(target.bridge, {
         version: catalogVersion,
         signatures: currentSignatures,
+        archivedIds: currentArchivedIds,
       });
     };
   };

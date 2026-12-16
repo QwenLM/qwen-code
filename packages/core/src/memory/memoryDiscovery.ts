@@ -575,7 +575,7 @@ export async function loadServerHierarchicalMemory(
   const cachedSnapshot = await lookupHierarchicalMemorySnapshot(
     cacheKey,
     Date.now(),
-    { projectRoot: scope.projectRoot },
+    { projectRoot: scope.projectRoot, currentWorkingDirectory },
   );
   const loadStartedAtMs = Date.now();
   if (cachedSnapshot) {
@@ -826,6 +826,8 @@ export async function loadServerHierarchicalMemory(
         recordedNotifications,
         response,
         loadStartedAtMs,
+        Date.now(),
+        currentWorkingDirectory,
       );
     }
   }

@@ -6649,7 +6649,7 @@ export class SessionService {
         storage: this.storage,
         chatsDir,
         sessionId: sourceSessionId,
-        records,
+        records: boundedRecords,
         activeMessages,
         newSessionId,
         projectRoot: this.projectRoot,

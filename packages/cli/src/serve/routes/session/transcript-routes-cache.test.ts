@@ -377,4 +377,76 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     ).toBe(200);
     expect(activeFlush).toHaveBeenCalledTimes(2);
   });
+
+  it('does not allow wildcard If-None-Match: * to bypass cold transcript validation', async () => {
+    const { sessionId, app } = setup();
+    await writeSessionTranscript(workspaceCwd, sessionId);
+    const readSpy = vi.spyOn(SessionTranscriptReader.prototype, 'readPage');
+    await request(app)
+      .get(`/session/${sessionId}/transcript`)
+      .set('If-None-Match', '*');
+    // Cold wildcard must still read & validate the transcript instead of
+    // short-circuiting from stat() alone.
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    // Once validated and cached, wildcard conditional requests can short-circuit.
+    const second = await request(app)
+      .get(`/session/${sessionId}/transcript`)
+      .set('If-None-Match', '*');
+    expect(second.status).toBe(304);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    // A corrupt/foreign cold file must still fail validation under `*`.
+    const foreign = setup();
+    const foreignFile = await writeSessionTranscript(
+      workspaceCwd,
+      foreign.sessionId,
+    );
+    await fs.writeFile(
+      foreignFile,
+      `${JSON.stringify({
+        uuid: 'u-foreign',
+        parentUuid: null,
+        sessionId: '550e8400-e29b-41d4-a716-446655449999',
+        timestamp: '2026-12-16T00:00:00.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        version: '0.30.3',
+        message: { role: 'user', parts: [{ text: 'foreign' }] },
+      })}\n`,
+    );
+    const rejected = await request(foreign.app)
+      .get(`/session/${foreign.sessionId}/transcript`)
+      .set('If-None-Match', '*');
+    expect(rejected.status).not.toBe(304);
+  });
+
+  it('omits strong ETag and skips caching when the transcript mutates mid-read', async () => {
+    const { sessionId, app } = setup();
+    const file = await writeSessionTranscript(workspaceCwd, sessionId);
+    const origReadPage = SessionTranscriptReader.prototype.readPage;
+    let mutated = false;
+    const spy = vi
+      .spyOn(SessionTranscriptReader.prototype, 'readPage')
+      .mockImplementation(async function (
+        this: SessionTranscriptReader,
+        ...args
+      ) {
+        const result = await origReadPage.apply(this, args);
+        if (!mutated) {
+          mutated = true;
+          await fs.appendFile(file, '\n');
+        }
+        return result;
+      });
+
+    const midRace = await request(app).get(`/session/${sessionId}/transcript`);
+    expect(midRace.status).toBe(200);
+    expect(String(midRace.headers['etag'] ?? '')).not.toMatch(/^"tr-/);
+
+    const settled = await request(app).get(`/session/${sessionId}/transcript`);
+    expect(settled.status).toBe(200);
+    expect(settled.headers['etag']).toMatch(/^"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
 });

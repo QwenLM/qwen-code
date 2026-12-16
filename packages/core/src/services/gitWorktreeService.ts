@@ -4060,9 +4060,7 @@ export class GitWorktreeService {
         const preflightRefusal = await raceWithAbort(signal, () =>
           probeWorktreeCarryPreflightRefusal(dirtySource, {
             knownGitDir:
-              dirtySource === this.sourceRepoPath && layout?.gitDir
-                ? layout.gitDir
-                : undefined,
+              dirtySource === this.sourceRepoPath ? rawGitDir : undefined,
           }),
         );
         if (preflightRefusal !== null) return preflightRefusal;

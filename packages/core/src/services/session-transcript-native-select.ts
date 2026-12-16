@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import type * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { createRootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
@@ -1700,10 +1701,16 @@ export async function tryReadRestoreProjectionWithRustSelect(
       sessionId,
       activeUuids: new Set([
         ...runtimeSelectedUuids,
+        ...segmentsByUuid.keys(),
+        ...(replaySelection?.uuids ?? []),
         raw.leafUuid,
         raw.firstRecordUuid,
       ]),
       deletedTelemetry,
+      resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
+        path.resolve(path.dirname(filePath), '..'),
+        sessionId,
+      ),
     },
   );
   uiTelemetryEvents.push(
@@ -2241,11 +2248,17 @@ export async function tryReadPageWithRustSelect(
       sessionId,
     );
     if (pageTelemetry.length > 0) {
-      records.splice(
-        0,
-        records.length,
-        ...mergeTelemetryRecordsIntoMessages(records, pageTelemetry),
-      );
+      // Rust select-page does not carry deletion tombstones or root-agent
+      // ownership metadata; fall back to the indexed JS path so deleted or
+      // abandoned-branch sidecar telemetry cannot be resurrected.
+      modeHookForTest?.({
+        op: 'page',
+        filePath,
+        mode: 'fallback',
+        reason: 'telemetry_sidecar_page_filter',
+        stdoutBytes: cmdResult.stdoutBytes,
+      });
+      return { kind: 'fallback' };
     }
   }
 
