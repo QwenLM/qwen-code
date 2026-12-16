@@ -75,6 +75,15 @@ describe('environment task catalog parity', () => {
     expect(
       getTranslator('ar')('environment.taskMeta.events', { count: 2 }),
     ).toBe('حدثان');
+    expect(
+      getTranslator('ar')('environment.taskMeta.events', { count: 0 }),
+    ).toBe('0 أحداث');
+    expect(
+      getTranslator('ar')('environment.taskMeta.dropped', { count: 0 }),
+    ).toBe('تم تجاهل 0 سطر');
+    expect(
+      getTranslator('ar')('environment.taskMeta.tools', { count: 0 }),
+    ).toBe('0 أدوات');
 
     const varsA = { running: 2, total: 7, count: 4, code: 13 };
     const varsB = { running: 3, total: 9, count: 6, code: 27 };
