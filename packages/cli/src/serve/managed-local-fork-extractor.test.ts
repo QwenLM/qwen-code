@@ -49,6 +49,19 @@ function hasLoneSurrogate(value: string): boolean {
   return false;
 }
 
+function toolResultLineWithByteLength(byteLength: number): string {
+  const empty = `${JSON.stringify({
+    type: 'tool_result',
+    message: { parts: [{ text: '' }] },
+  })}\n`;
+  const padding = byteLength - Buffer.byteLength(empty);
+  if (padding < 0) throw new Error('toolResultLine byte length too small');
+  return `${JSON.stringify({
+    type: 'tool_result',
+    message: { parts: [{ text: 'S'.repeat(padding) }] },
+  })}\n`;
+}
+
 describe('managed-local-fork extractor', () => {
   let root: string;
   let chatsDir: string;
@@ -763,8 +776,190 @@ describe('managed-local-fork extractor', () => {
     expect(result.stats.scannedBytes).toBe(fileStat.size);
     expect(result.stats.redactedCount).toBe(1);
     expect(result.stats.skippedMalformedLines).toBe(1);
+    expect(result.stats.totalMessages).toBe(1);
     expect(result.handoffPrompt).toContain('Overlap user');
     expect(result.handoffPrompt).toContain('1 secrets redacted');
+  });
+
+  it('keeps a user line that straddles the tail seam parsed exactly once', async () => {
+    const sessionId = 'session-seam-midline-user';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const titleLine = `${JSON.stringify({
+      type: 'system',
+      subtype: 'custom_title',
+      systemPayload: { title: 'Seam User' },
+    })}\n`;
+    const prefix =
+      titleLine +
+      toolResultLineWithByteLength(3000 - Buffer.byteLength(titleLine));
+    const userLine = `${JSON.stringify({
+      type: 'user',
+      message: {
+        parts: [
+          {
+            text: `SEAM_USER token=ghp_0123456789abcdefghijklmnopqr ${'U'.repeat(160)}`,
+          },
+        ],
+      },
+    })}\n`;
+    const suffix = toolResultLineWithByteLength(4000);
+    const totalBytes =
+      Buffer.byteLength(prefix) +
+      Buffer.byteLength(userLine) +
+      Buffer.byteLength(suffix);
+    const seam = totalBytes - 4096;
+    expect(seam).toBeGreaterThan(3000);
+    expect(seam).toBeLessThan(3000 + Buffer.byteLength(userLine));
+
+    await writeFile(filePath, prefix + userLine + suffix, 'utf8');
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxSourceReadBytes: 4096,
+    });
+
+    expect(result.stats.sourceWindowed).toBe(true);
+    expect(result.stats.scannedBytes).toBe(totalBytes);
+    expect(result.stats.redactedCount).toBe(1);
+    expect(result.stats.totalMessages).toBe(1);
+    expect(result.handoffPrompt).toContain('SEAM_USER');
+    expect(result.handoffPrompt).toContain('[REDACTED]');
+    expect(result.handoffPrompt).not.toContain('ghp_0123456789');
+  });
+
+  it('counts malformed and oversized seam lines once when the tail starts mid-line', async () => {
+    const malformedLine = `{"type":"user",${'M'.repeat(200)}\n`;
+    const malformedSessionId = 'session-seam-malformed';
+    const malformedPrefix = toolResultLineWithByteLength(3000);
+    const malformedSuffix = toolResultLineWithByteLength(4000);
+    const malformedTotal =
+      Buffer.byteLength(malformedPrefix) +
+      Buffer.byteLength(malformedLine) +
+      Buffer.byteLength(malformedSuffix);
+    const malformedSeam = malformedTotal - 4096;
+    expect(malformedSeam).toBeGreaterThan(3000);
+    expect(malformedSeam).toBeLessThan(3000 + Buffer.byteLength(malformedLine));
+    await writeFile(
+      path.join(chatsDir, `${malformedSessionId}.jsonl`),
+      malformedPrefix + malformedLine + malformedSuffix,
+      'utf8',
+    );
+    const malformedResult = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId: malformedSessionId,
+      maxSourceReadBytes: 4096,
+    });
+    expect(malformedResult.stats.scannedBytes).toBe(malformedTotal);
+    expect(malformedResult.stats.skippedMalformedLines).toBe(1);
+
+    const oversizedSessionId = 'session-seam-oversized';
+    const emptyUser = JSON.stringify({
+      type: 'user',
+      message: { parts: [{ text: '' }] },
+    });
+    const oversizedLine = `${JSON.stringify({
+      type: 'user',
+      message: {
+        parts: [
+          {
+            text: 'O'.repeat(1500 - Buffer.byteLength(emptyUser) - 1),
+          },
+        ],
+      },
+    })}\n`;
+    expect(Buffer.byteLength(oversizedLine)).toBe(1500);
+    const oversizedPrefix = toolResultLineWithByteLength(500).repeat(4);
+    const oversizedSuffix = toolResultLineWithByteLength(500).repeat(6);
+    const prefixBytes = Buffer.byteLength(oversizedPrefix);
+    const oversizedTotal =
+      prefixBytes +
+      Buffer.byteLength(oversizedLine) +
+      Buffer.byteLength(oversizedSuffix);
+    const oversizedSeam = oversizedTotal - 4096;
+    expect(oversizedSeam).toBeGreaterThan(prefixBytes);
+    expect(oversizedSeam).toBeLessThan(
+      prefixBytes + Buffer.byteLength(oversizedLine),
+    );
+    await writeFile(
+      path.join(chatsDir, `${oversizedSessionId}.jsonl`),
+      oversizedPrefix + oversizedLine + oversizedSuffix,
+      'utf8',
+    );
+    const oversizedResult = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId: oversizedSessionId,
+      maxSourceReadBytes: 4096,
+      maxLineBytes: 1024,
+    });
+    expect(oversizedResult.stats.scannedBytes).toBe(oversizedTotal);
+    expect(oversizedResult.stats.skippedOversizedLines).toBe(1);
+  });
+
+  it('rewinds a single-line transcript seam to offset zero', async () => {
+    const sessionId = 'session-seam-single-line';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const content = `${JSON.stringify({
+      type: 'user',
+      message: { parts: [{ text: `SINGLE_LINE ${'L'.repeat(5000)}` }] },
+    })}\n`;
+    await writeFile(filePath, content, 'utf8');
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxSourceReadBytes: 4096,
+    });
+    expect(result.stats.sourceWindowed).toBe(true);
+    expect(result.stats.scannedBytes).toBe(Buffer.byteLength(content));
+    expect(result.stats.totalMessages).toBe(1);
+    expect(result.handoffPrompt).toContain('SINGLE_LINE');
+  });
+
+  it('keeps the default 2 MiB budget seam line intact when the tail starts mid-line', async () => {
+    const sessionId = 'session-seam-default-budget';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const titleLine = `${JSON.stringify({
+      type: 'system',
+      subtype: 'custom_title',
+      systemPayload: { title: 'Default Budget Seam' },
+    })}\n`;
+    const prefix =
+      titleLine +
+      toolResultLineWithByteLength(3000 - Buffer.byteLength(titleLine));
+    const userLine = `${JSON.stringify({
+      type: 'user',
+      message: {
+        parts: [
+          {
+            text: 'SEAM_DEFAULT token=ghp_0123456789abcdefghijklmnopqr',
+          },
+        ],
+      },
+    })}\n`;
+    const userBytes = Buffer.byteLength(userLine);
+    let suffixBudget = 2 * 1024 * 1024 - Math.floor(userBytes / 2);
+    const suffixLines: string[] = [];
+    while (suffixBudget > 0) {
+      const chunk = Math.min(suffixBudget, 100_000);
+      suffixLines.push(toolResultLineWithByteLength(chunk));
+      suffixBudget -= chunk;
+    }
+    const content = prefix + userLine + suffixLines.join('');
+    const totalBytes = Buffer.byteLength(content);
+    expect(totalBytes).toBeGreaterThan(2 * 1024 * 1024);
+    await writeFile(filePath, content, 'utf8');
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+    });
+
+    expect(result.stats.sourceWindowed).toBe(true);
+    expect(result.stats.scannedBytes).toBe(totalBytes);
+    expect(result.stats.redactedCount).toBe(1);
+    expect(result.stats.totalMessages).toBe(1);
+    expect(result.handoffPrompt).toContain('SEAM_DEFAULT');
+    expect(result.handoffPrompt).toContain('[REDACTED]');
+    expect(result.handoffPrompt).not.toContain('ghp_0123456789');
   });
 
   it('preserves UTF-16 surrogate boundaries when truncating emoji-heavy text', () => {
