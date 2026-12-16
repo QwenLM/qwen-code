@@ -22,7 +22,7 @@
 
 .contextUsagePercentage {
   display: none;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;

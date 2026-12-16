@@ -26,7 +26,7 @@ const state = vi.hoisted(() => ({
   stopHookBlockingCap: undefined as number | undefined,
 }));
 
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     merged: { stopHookBlockingCap: state.stopHookBlockingCap },
     getSystemHooks: () => undefined,

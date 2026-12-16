@@ -2,6 +2,7 @@ import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
 import { useManagedUserMessages } from './use-managed-user-messages';
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
+import { AutoRecapHint } from '../composer/AutoRecapHint';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
@@ -15,6 +16,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { languageDirection, useI18n } from '../../i18n';
+import { modelShortcutKey, recordModelSwitch } from '../model-shortcuts';
 import { useManagedRecoveryText } from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
 import type { Message } from '../../adapters/types';
@@ -765,6 +767,7 @@ function ManagedSessionsContent({
       (!provider.userMessages || !!userMessages.snapshot) &&
       !userMessages.snapshot?.messages.length,
     interactive,
+    workspaceId: sessionWorkspaceId ?? workspaceId,
     btw: summary?.sessionId === sessionId && summary?.capabilities.btw === true,
     recap:
       summary?.sessionId === sessionId && summary?.capabilities.recap === true,
@@ -1295,6 +1298,14 @@ function ManagedSessionsContent({
       managedQuestionAnswersFromDraft(questionAction, approvals.questionDraft),
     );
   }, [questionAction, approvals.questionDraft]);
+  const modelShortcutsKey = useMemo(
+    () =>
+      modelShortcutKey({
+        providerKey: provider.storageKey,
+        workspaceId: sessionWorkspaceId,
+      }),
+    [provider.storageKey, sessionWorkspaceId],
+  );
   const modelChange = useManagedModelChange(
     provider,
     clientId,
@@ -3470,9 +3481,15 @@ function ManagedSessionsContent({
                 composerRef={composerRef}
                 composerScopeKey={`managed:${provider.storageKey}:${sessionId ?? 'new'}`}
                 composerStatus={
-                  fileReferences.error ? (
-                    <p role="alert">{fileReferences.error}</p>
-                  ) : undefined
+                  <>
+                    <AutoRecapHint
+                      recap={sideQueries.automaticRecap}
+                      onDismiss={sideQueries.dismissAutomatic}
+                    />
+                    {fileReferences.error && (
+                      <p role="alert">{fileReferences.error}</p>
+                    )}
+                  </>
                 }
                 commands={[
                   ...skills.commands,
@@ -3585,6 +3602,9 @@ function ManagedSessionsContent({
                   attachmentsEnabled:
                     attachmentCapability.current.enabled && !active,
                   currentModel: displayedModel,
+                  modelShortcutsKey: modelChange.options?.supported
+                    ? modelShortcutsKey
+                    : undefined,
                   modelPickerScope: {
                     sessionId,
                     workspaceId: sessionId
@@ -3616,7 +3636,10 @@ function ManagedSessionsContent({
                           compression.isBlocked()
                         )
                           return;
-                        void modelChange.submit(modelId);
+                        void modelChange.submit(modelId).then((success) => {
+                          if (success)
+                            recordModelSwitch(modelShortcutsKey, modelId);
+                        });
                       }
                     : undefined,
                   tokenCount: contextUsageKnown ? modelContext!.inputTokens : 0,

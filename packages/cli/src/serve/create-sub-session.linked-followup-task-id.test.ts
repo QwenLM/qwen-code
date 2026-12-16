@@ -144,7 +144,13 @@ describe('linked follow-up task ids', () => {
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: 'child-1', status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: 'child-1',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
     launcherA.stop();
