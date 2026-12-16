@@ -1337,6 +1337,9 @@ export class AutofixPostFixAuditPipeline {
       resolveDone,
     };
 
+    // Drop any superseded queued job for this PR before scheduling the new head.
+    this.discardQueuedJob(input.prKey);
+
     // Supersede an active audit on an older head SHA by queueing the newer head
     // and aborting the stale active run so it releases its slot into the new job.
     const existingActive = this.active.get(input.prKey);
@@ -1376,6 +1379,15 @@ export class AutofixPostFixAuditPipeline {
       queued: true,
     });
     return { status: 'queued', done };
+  }
+
+  private discardQueuedJob(prKey: string): void {
+    const existing = this.queuedByKey.get(prKey);
+    if (!existing) return;
+    this.queuedByKey.delete(prKey);
+    const index = this.queuedOrder.indexOf(prKey);
+    if (index >= 0) this.queuedOrder.splice(index, 1);
+    existing.resolveDone();
   }
 
   private replaceQueuedJob(job: ScheduledAuditJob): void {

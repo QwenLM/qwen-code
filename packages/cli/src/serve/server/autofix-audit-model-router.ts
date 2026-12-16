@@ -786,7 +786,9 @@ function extractSupportedEffortsFromConfigOptions(
   readonly reasoningEfforts?: readonly ReasoningEffort[];
 } {
   if (!Array.isArray(configOptions) || configOptions.length === 0) {
-    return {};
+    // workspace-providers-status omits configOptions entirely when the model
+    // exposes no reasoning_effort control, so absence means unsupported.
+    return { reasoningSupported: false };
   }
   const effortOption = configOptions.find(
     (entry): entry is Record<string, unknown> =>

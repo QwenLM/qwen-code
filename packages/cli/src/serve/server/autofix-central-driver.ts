@@ -1141,14 +1141,12 @@ export class AutofixCentralDriver {
     const hasActionablePending = pending.some(
       (entry) =>
         !handledPendingKeys.has(entry.key) &&
-        !suppressedPendingKeys.has(entry.key) &&
-        (entry.type === 'ci_failure' ||
-          entry.type === 'merge_conflict' ||
-          entry.type === 'state_change'),
+        !suppressedPendingKeys.has(entry.key),
     );
     const hasActionableIssue =
       hasRepairInGate ||
       hasActionablePending ||
+      !rememberReviewCursor ||
       reviewTriggered ||
       state.checks === 'failing' ||
       state.mergeable === 'conflicting';

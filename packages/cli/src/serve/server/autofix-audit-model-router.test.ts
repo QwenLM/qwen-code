@@ -517,6 +517,9 @@ describe('autofix-audit-model-router', () => {
                     modelId: 'plain-model(openai)',
                     configOptions: [{ id: 'model', options: [] }],
                   },
+                  {
+                    modelId: 'no-options-model(openai)',
+                  },
                 ],
               },
             ],
@@ -534,6 +537,10 @@ describe('autofix-audit-model-router', () => {
           },
           {
             modelServiceId: 'plain-model(openai)',
+            reasoningSupported: false,
+          },
+          {
+            modelServiceId: 'no-options-model(openai)',
             reasoningSupported: false,
           },
         ],

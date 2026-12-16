@@ -693,10 +693,10 @@ function parseBoundedIntOption(
 }
 
 /**
- * Resolves the operator-only `serve.autofixPr.audit` sub-configuration.
+ * Resolves the user/system-scoped `serve.autofixPr.audit` sub-configuration.
  * Invalid values warn and fall back to conservative defaults (disabled by
- * default). Workspace-scoped settings are stripped upstream before reaching
- * this resolver.
+ * default). Repository workspace-scoped overrides are stripped upstream for
+ * trust safety before reaching this resolver.
  */
 export function resolveAutofixPrAuditConfig(
   rawSetting: unknown,

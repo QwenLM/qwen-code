@@ -668,6 +668,80 @@ describe('AutofixPostFixAuditPipeline', () => {
     expect(pipeline.getSnapshot().queuedCount).toBe(0);
   });
 
+  it('discards a superseded queued job when a newer head schedules for the same PR', async () => {
+    const runtime = makeRuntime();
+    const seen: Array<{ pr: string; head: string }> = [];
+    const resolvers: Array<() => void> = [];
+    const pipeline = new AutofixPostFixAuditPipeline({
+      config: makeAuditConfig({
+        maxConcurrentAudits: 1,
+        openEndedCleanRounds: 1,
+        adversarial: false,
+      }),
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      runReadOnlyAuditSession: async (req) => {
+        seen.push({ pr: req.prKey, head: req.headSha });
+        await new Promise<void>((resolve) => resolvers.push(resolve));
+        return {
+          outputText: makeCleanOutput(
+            req.headSha,
+            `${req.prKey.slice('github.com/'.length)}`,
+          ),
+        };
+      },
+      onFindingsFixRequest: vi.fn().mockReturnValue({ accepted: true }),
+    });
+    const pr2 = { host: 'github.com', repo: 'QwenLM/qwen-code', number: 2 };
+    const pr2Key = 'github.com/qwenlm/qwen-code#2';
+    pipeline.recordRepairDispatched({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      preFixHeadSha: HEAD_1,
+    });
+    expect(observeHead(pipeline, HEAD_2).status).toBe('started');
+    // Queue PR #2 on HEAD_1 while capacity is full, then supersede it with HEAD_2.
+    pipeline.recordRepairDispatched({
+      prKey: pr2Key,
+      identity: pr2,
+      preFixHeadSha: HEAD_1,
+    });
+    const firstQueue = pipeline.observePrState({
+      prKey: pr2Key,
+      state: makeWatchState({ pr: pr2, headSha: HEAD_2 }),
+      recipient: {
+        ...DEFAULT_RECIPIENT,
+        sessionId: 'sess-2',
+        url: 'https://github.com/QwenLM/qwen-code/pull/2',
+      },
+      hasActionableIssue: false,
+    });
+    expect(firstQueue.status).toBe('queued');
+    const secondQueue = pipeline.observePrState({
+      prKey: pr2Key,
+      state: makeWatchState({ pr: pr2, headSha: HEAD_3 }),
+      recipient: {
+        ...DEFAULT_RECIPIENT,
+        sessionId: 'sess-2',
+        url: 'https://github.com/QwenLM/qwen-code/pull/2',
+      },
+      hasActionableIssue: false,
+    });
+    expect(secondQueue.status).toBe('queued');
+    expect(pipeline.getSnapshot().queuedCount).toBe(1);
+
+    // Release PR #1; PR #2 must run only once with the newer HEAD_3.
+    while (resolvers.length < 1) await new Promise((r) => setTimeout(r, 5));
+    resolvers.shift()!();
+    while (resolvers.length < 1) await new Promise((r) => setTimeout(r, 5));
+    resolvers.shift()!();
+    await pipeline.waitForIdle();
+
+    expect(seen.filter((entry) => entry.pr === pr2Key)).toEqual([
+      { pr: pr2Key, head: HEAD_3 },
+    ]);
+    expect(pipeline.getSnapshot().queuedCount).toBe(0);
+  });
+
   it('preserves cumulative totalRounds when a co-occurring CI repair runs on the same findings head', async () => {
     const runtime = makeRuntime();
     const pipeline = new AutofixPostFixAuditPipeline({
