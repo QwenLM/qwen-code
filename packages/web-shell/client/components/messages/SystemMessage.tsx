@@ -38,6 +38,7 @@ import { useDaemonStatusCards } from './daemon-status-cards-context';
 import { GoalStatusMessage, parseGoalStatusMessage } from './GoalStatusMessage';
 import { Markdown } from './Markdown';
 import { RecapCard } from './RecapCard';
+import { ManualRecap } from './manual-recap';
 import { UserMessage } from './UserMessage';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
@@ -418,7 +419,12 @@ export const SystemMessage = memo(function SystemMessage({
     variant === 'info' &&
     source === 'recap'
   ) {
-    return <RecapCard recap={content} />;
+    return (
+      <RecapCard
+        recap={content}
+        data={data instanceof ManualRecap ? data : undefined}
+      />
+    );
   }
   const contextUsage =
     variant === 'info' ? parseContextUsageMessage(content, data) : null;
