@@ -560,6 +560,12 @@ export const legacySessionTelemetryRoutes = [
     route: 'POST /session/:id/mid-turn-messages/send-now',
   },
   {
+    method: 'POST',
+    path: '/session/:id/mid-turn-messages/reorder',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mid-turn-messages/reorder',
+  },
+  {
     method: 'DELETE',
     path: '/session/:id/mid-turn-messages/:messageId',
     attribution: 'handler_resolved',
@@ -1089,6 +1095,9 @@ function computeDaemonTelemetryRoute(
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
   }
+  if ((method === 'GET' || method === 'POST') && path === '/daemon/cleanup') {
+    return { route: `${method} /daemon/cleanup` };
+  }
   if (method === 'GET' && path === '/events/multiplex') {
     // The physical stream is process-global and may carry subscriptions for
     // several workspaces, so it keeps request-derived attribution; only the
@@ -1245,8 +1254,15 @@ function computeDaemonTelemetryRoute(
     return { route: 'POST /autofix-pr/fleet/resume' };
   }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
+  const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
+  if (method === 'PATCH' && normalized === '/workspace/hooks/state') {
+    return { route: 'PATCH /workspace/hooks/state' };
+  }
+  if (method === 'DELETE' && normalized === '/workspace/hooks') {
+    return { route: 'DELETE /workspace/hooks' };
+  }
   if (pluralWorkspacePrefix.test(path)) {
-    const suffix = path.replace(pluralWorkspacePrefix, '/workspace');
+    const suffix = normalized;
     if (method === 'POST' && suffix === '/workspace/language') {
       return { route: 'POST /workspaces/:workspace/language' };
     }

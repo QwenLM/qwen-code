@@ -7,9 +7,9 @@
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { vi } from 'vitest';
 import { validateAuthMethod } from './auth.js';
-import * as settings from './settings.js';
+import * as settings from '@qwen-code/settings/config/settings.js';
 
-vi.mock('./settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadEnvironment: vi.fn(),
   loadSettings: vi.fn().mockReturnValue({
     merged: {},

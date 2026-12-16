@@ -18,9 +18,9 @@ import {
 } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useTrustModify } from './useTrustModify.js';
-import { TrustLevel } from '../../config/trustedFolders.js';
-import type { LoadedSettings } from '../../config/settings.js';
-import type { LoadedTrustedFolders } from '../../config/trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import type { LoadedTrustedFolders } from '@qwen-code/settings/config/trustedFolders.js';
 
 // Hoist mocks
 const mockedCwd = vi.hoisted(() => vi.fn());
@@ -33,7 +33,7 @@ vi.mock('node:process', () => ({
   cwd: mockedCwd,
 }));
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   loadTrustedFolders: mockedLoadTrustedFolders,
   isWorkspaceTrusted: mockedIsWorkspaceTrusted,
   TrustLevel: {

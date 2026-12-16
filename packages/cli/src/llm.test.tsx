@@ -163,8 +163,11 @@ class MockProcessExitError extends Error {
 }
 
 // Mock dependencies
-vi.mock('./config/settings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./config/settings.js')>();
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(),
@@ -266,10 +269,15 @@ vi.mock('./utils/processUtils.js', async (importOriginal) => ({
   superviseInProcess: vi.fn(),
 }));
 
-vi.mock('./config/environment.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./config/environment.js')>()),
-  hasLoadedEnvironmentValues: vi.fn(() => false),
-}));
+vi.mock(
+  '@qwen-code/settings/config/environment.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/settings/config/environment.js')
+    >()),
+    hasLoadedEnvironmentValues: vi.fn(() => false),
+  }),
+);
 
 vi.mock('./config/sandboxConfig.js', () => ({
   loadSandboxConfig: vi.fn(),
