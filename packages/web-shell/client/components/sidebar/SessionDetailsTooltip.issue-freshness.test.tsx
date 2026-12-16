@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  DaemonSessionIssueInfo,
+  DaemonSessionPrInfo,
+} from '@qwen-code/sdk/daemon';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import {
+  SessionDetailsContent,
+  SessionDetailsTooltip,
+} from './SessionDetailsTooltip';
 import styles from '../SessionPrStateIcon.module.css';
 
 (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT =
@@ -18,6 +25,49 @@ async function openDetails(container: HTMLElement) {
     vi.advanceTimersByTime(300);
     await Promise.resolve();
   });
+}
+
+function issue(number: number, state: DaemonSessionIssueInfo['state']) {
+  return {
+    number,
+    url: `https://github.com/o/r/issues/${number}`,
+    state,
+  };
+}
+
+function binding(
+  number: number,
+  state: DaemonSessionPrInfo['state'],
+  issues: DaemonSessionIssueInfo[],
+): DaemonSessionPrInfo {
+  return {
+    number,
+    url: `https://github.com/o/r/pull/${number}`,
+    state,
+    issues,
+  };
+}
+
+function mountDetails(sessionId: string, initialPrs: DaemonSessionPrInfo[]) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  const render = (prs: DaemonSessionPrInfo[]) => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionDetailsContent
+            session={{ sessionId, workspaceCwd: '/work/qwen-code', prs }}
+            label="Issue freshness"
+            time="1m ago"
+            completedUnread={false}
+          />
+        </I18nProvider>,
+      );
+    });
+  };
+  render(initialPrs);
+  return { container, render, root };
 }
 
 afterEach(() => {
@@ -152,5 +202,95 @@ describe('SessionDetailsTooltip issue snapshot freshness', () => {
     expect(link?.textContent).toBe('Issue #43 · Completed');
 
     act(() => root.unmount());
+  });
+
+  it('keeps newest-binding precedence within the refreshing group', () => {
+    const { container, root } = mountDetails('session-refreshing-order', [
+      binding(20, 'open', [issue(44, 'open')]),
+      binding(21, 'open', [issue(44, 'completed')]),
+    ]);
+    try {
+      const links = container.querySelectorAll(
+        'a[href="https://github.com/o/r/issues/44"]',
+      );
+      expect(links).toHaveLength(1);
+      expect(links[0]?.textContent).toBe('Issue #44 · Completed');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('keeps newest-binding precedence within the merged group', () => {
+    const { container, root } = mountDetails('session-merged-order', [
+      binding(22, 'merged', [issue(45, 'completed')]),
+      binding(23, 'merged', [issue(45, 'open')]),
+    ]);
+    try {
+      const links = container.querySelectorAll(
+        'a[href="https://github.com/o/r/issues/45"]',
+      );
+      expect(links).toHaveLength(1);
+      expect(links[0]?.textContent).toBe('Issue #45');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it.each([
+    { name: 'closed', state: 'closed' as const },
+    { name: 'state-less', state: undefined },
+  ])(
+    'prefers a refreshed $name binding over a newer merged frozen copy',
+    ({ state }) => {
+      const refreshing: DaemonSessionPrInfo = {
+        number: 30,
+        url: 'https://github.com/o/r/pull/30',
+        ...(state === undefined ? {} : { state }),
+        issues: [issue(46, 'open')],
+      };
+      const { container, root } = mountDetails(
+        `session-${state ?? 'stateless'}`,
+        [refreshing, binding(31, 'merged', [issue(46, 'completed')])],
+      );
+      try {
+        const links = container.querySelectorAll(
+          'a[href="https://github.com/o/r/issues/46"]',
+        );
+        expect(links).toHaveLength(1);
+        expect(links[0]?.textContent).toBe('Issue #46');
+        expect(
+          links[0]?.parentElement
+            ?.querySelector('svg')
+            ?.classList.contains('lucide-circle-dot'),
+        ).toBe(true);
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
+
+  it('keeps the focused issue link mounted when freshness reorders the rows', () => {
+    const older = binding(40, 'open', [issue(50, 'open')]);
+    const newer = binding(41, 'open', [issue(51, 'open')]);
+    const { container, render, root } = mountDetails('session-issue-focus', [
+      older,
+      newer,
+    ]);
+    try {
+      const linkBefore = container.querySelector<HTMLAnchorElement>(
+        'a[href="https://github.com/o/r/issues/50"]',
+      )!;
+      act(() => linkBefore.focus());
+      expect(document.activeElement).toBe(linkBefore);
+
+      render([older, { ...newer, state: 'merged' }]);
+      const linkAfter = container.querySelector<HTMLAnchorElement>(
+        'a[href="https://github.com/o/r/issues/50"]',
+      )!;
+      expect(linkAfter).toBe(linkBefore);
+      expect(document.activeElement).toBe(linkBefore);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });

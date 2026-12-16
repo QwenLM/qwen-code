@@ -767,13 +767,10 @@ export function SessionDetailsContent({
           )}
         </div>
       ) : null}
-      {issues.map((issue, index) => {
+      {issues.map((issue) => {
         const stateLabel = sessionIssueStateLabel(t, issue.state);
         return (
-          <div
-            className={styles.sessionDetailsRow}
-            key={`issue-${index}-${issue.number}`}
-          >
+          <div className={styles.sessionDetailsRow} key={issue.url}>
             <SessionIssueStateIcon state={issue.state} />
             <a
               href={issue.url}
