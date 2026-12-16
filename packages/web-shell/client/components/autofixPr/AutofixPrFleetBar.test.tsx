@@ -375,6 +375,122 @@ describe('AutofixPrFleetBar', () => {
     );
   });
 
+  it('renders filtered-selection controls instead of legacy watch-all when selection is provided', () => {
+    const selection = {
+      selectedCount: 2,
+      selectableCount: 3,
+      allSelected: false,
+      partiallySelected: true,
+      failedCount: 1,
+      onToggleAll: vi.fn(),
+      onClearSelection: vi.fn(),
+      onStartSelected: vi.fn(),
+      onRetryFailed: vi.fn(),
+    };
+    const el = renderBar(makeProps({ selection }));
+
+    expect(
+      el.querySelector('[data-testid="watch-fleet-watch-all"]'),
+    ).toBeNull();
+    const selectAll = el.querySelector<HTMLInputElement>(
+      '[data-testid="watch-fleet-select-all-input"]',
+    )!;
+    expect(selectAll.checked).toBe(false);
+    expect(selectAll.indeterminate).toBe(true);
+    const start = el.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )!;
+    expect(start.disabled).toBe(false);
+
+    act(() => selectAll.click());
+    expect(selection.onToggleAll).toHaveBeenCalledOnce();
+    act(() => start.click());
+    expect(selection.onStartSelected).toHaveBeenCalledOnce();
+    act(() => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-clear-selection"]',
+      )!.click();
+    });
+    expect(selection.onClearSelection).toHaveBeenCalledOnce();
+    act(() => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.click();
+    });
+    expect(selection.onRetryFailed).toHaveBeenCalledOnce();
+  });
+
+  it('disables selection start, select-all, clear, and retry while busy or empty', () => {
+    const selection = {
+      selectedCount: 0,
+      selectableCount: 0,
+      allSelected: false,
+      partiallySelected: false,
+      failedCount: 1,
+      onToggleAll: vi.fn(),
+      onClearSelection: vi.fn(),
+      onStartSelected: vi.fn(),
+      onRetryFailed: vi.fn(),
+    };
+    const empty = renderBar(makeProps({ selection }));
+    expect(
+      empty.querySelector<HTMLInputElement>(
+        '[data-testid="watch-fleet-select-all-input"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      empty.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-start-selected"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      empty.querySelector('[data-testid="watch-fleet-clear-selection"]'),
+    ).toBeNull();
+    expect(
+      empty.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.disabled,
+    ).toBe(false);
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const busy = renderBar(
+      makeProps({
+        busyAction: 'batch',
+        batchProgress: { completed: 1, total: 3 },
+        selection: {
+          ...selection,
+          selectedCount: 2,
+          selectableCount: 3,
+          failedCount: 2,
+        },
+      }),
+    );
+    expect(
+      busy.querySelector<HTMLInputElement>(
+        '[data-testid="watch-fleet-select-all-input"]',
+      )!.disabled,
+    ).toBe(true);
+    const start = busy.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )!;
+    expect(start.disabled).toBe(true);
+    expect(start.textContent).toContain('Starting 1/3…');
+    expect(
+      busy.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-clear-selection"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      busy.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-retry-failed"]',
+      )!.disabled,
+    ).toBe(true);
+  });
+
   it('renders per-PR failure details in a partial-failure notice', () => {
     const el = renderBar(
       makeProps({

@@ -13,6 +13,7 @@ import {
 } from '../../hooks/useAutofixPrWatches';
 import { normalizePrUrlKey, nonEmptyCwd } from '../../utils/autofixPrWatches';
 import type {
+  AutofixPrBatchStartItemResult,
   AutofixPrBatchStartSummary,
   AutofixPrDirectStartRequest,
   AutofixPrFleetContextValue,
@@ -478,17 +479,26 @@ export function useAutofixPrFleet({
         queued: 0,
         degradedCount: 0,
         failed: [],
+        results: [],
       };
       if (busyActionRef.current !== null) {
         return emptySummary;
       }
-      const eligible = targets.filter((target) => {
+      const eligible: AutofixPrDirectStartRequest[] = [];
+      const seenKeys = new Set<string>();
+      for (const target of targets) {
         const key = normalizePrUrlKey(target.prUrl);
-        return (
-          !key ||
-          (!pendingRef.current.has(key) && !admittedRef.current.has(key))
-        );
-      });
+        if (
+          key &&
+          (seenKeys.has(key) ||
+            pendingRef.current.has(key) ||
+            admittedRef.current.has(key))
+        ) {
+          continue;
+        }
+        if (key) seenKeys.add(key);
+        eligible.push(target);
+      }
       if (eligible.length === 0) {
         return emptySummary;
       }
@@ -502,19 +512,52 @@ export function useAutofixPrFleet({
         setBatchProgress({ completed: 0, total: eligible.length });
       }
       try {
-        const summary = await executeBatchWatchStarts({
+        const resultByTarget = new Map<
+          AutofixPrDirectStartRequest,
+          AutofixPrBatchStartItemResult
+        >();
+        const baseSummary = await executeBatchWatchStarts({
           targets: eligible,
           concurrency: DEFAULT_BATCH_START_CONCURRENCY,
           onProgress: (completed, total) => {
             if (aliveRef.current) setBatchProgress({ completed, total });
           },
-          startOne: (target) =>
-            executeSingleStart(target, {
+          startOne: async (target) => {
+            const outcome = await executeSingleStart(target, {
               suppressNotice: true,
               skipRefresh: true,
               fromBatch: true,
-            }),
+            });
+            const prKey = normalizePrUrlKey(target.prUrl) ?? target.prUrl;
+            resultByTarget.set(
+              target,
+              outcome.ok
+                ? {
+                    prKey,
+                    prNumber: target.prNumber,
+                    prUrl: target.prUrl,
+                    status: 'started',
+                    queued: outcome.queued === true,
+                    degraded: outcome.degraded === true,
+                  }
+                : {
+                    prKey,
+                    prNumber: target.prNumber,
+                    prUrl: target.prUrl,
+                    status: 'failed',
+                    error: outcome.error ?? 'Failed to start watch',
+                  },
+            );
+            return outcome;
+          },
         });
+        const summary: AutofixPrBatchStartSummary = {
+          ...baseSummary,
+          results: eligible.flatMap((target) => {
+            const result = resultByTarget.get(target);
+            return result ? [result] : [];
+          }),
+        };
         if (aliveRef.current) {
           if (summary.failed.length > 0) {
             setLastNotice({
