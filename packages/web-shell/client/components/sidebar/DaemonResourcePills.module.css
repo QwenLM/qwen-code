@@ -54,6 +54,12 @@
   outline-offset: 1px;
 }
 
+@media (pointer: coarse) {
+  .pill {
+    min-height: 32px;
+  }
+}
+
 .pillLabel {
   opacity: 0.78;
 }

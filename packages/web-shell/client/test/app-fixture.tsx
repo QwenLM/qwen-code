@@ -1190,6 +1190,12 @@ const {
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
         hostLiveStateWorkspaceCwds?: readonly string[];
+        resourceHealth?: {
+          loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+          hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
+          diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+        };
+        onInspectDaemonResource?: (tab: 'metrics' | 'overview') => void;
       } | null,
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
@@ -2586,6 +2592,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           ),
           'data-can-open-split-view': String(Boolean(props.canOpenSplitView)),
           'data-split-session-ids': JSON.stringify(props.splitSessionIds ?? []),
+          'data-show-resource-strip': String(Boolean(props.showResourceStrip)),
+          'data-has-load-admission': String(Boolean(props.loadAdmission)),
+          'data-host-memory-level': props.hostMemory?.level ?? '',
+          'data-disk-space-level': props.diskSpace?.level ?? '',
         },
         props.sessionHeader,
         props.sessionContent,

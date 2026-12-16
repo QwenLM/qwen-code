@@ -707,6 +707,27 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
     expect(healthBytes).toBeLessThan(1_500);
     expect(healthBytes).toBeLessThan(summaryBytes / 5);
 
+    const criticalHostMemory = await buildDaemonStatusResponse('health', {
+      ...sharedInputs,
+      getHostMemorySnapshot: () => ({
+        ...hostMemory,
+        level: 'critical',
+        usedBytes: 60_000_000_000,
+        availableBytes: 4_000_000_000,
+        usedRatio: 0.9375,
+      }),
+    });
+    expect(criticalHostMemory.runtime.hostMemory?.level).toBe('critical');
+    expect(criticalHostMemory.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_host_memory_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
+    expect(criticalHostMemory.status).toBe('error');
+
     const secondWarningMount = {
       ...warningMount,
       deviceKey: 'dev:3',

@@ -51,7 +51,6 @@ export interface DiskHeadroomReading {
   readonly minFreeTotalBytes: number;
   readonly minFreeRatio: number;
   readonly minFreeInodeRatio?: number;
-  readonly minFreeInodes?: number;
   readonly displayValue: string;
 }
 
@@ -72,7 +71,7 @@ export interface DaemonResourceSnapshots {
 }
 
 const DEFAULT_LOAD_RATIO_ENTER = 2.0;
-const DEFAULT_LAG_ENTER_MS = 250;
+const DEFAULT_LAG_ENTER_MS = 1_000;
 const LOAD_ELEVATED_FRACTION = 0.75;
 const MEMORY_ELEVATED_RATIO = 0.8;
 const DISK_ELEVATED_FREE_RATIO = 0.15;
@@ -122,6 +121,17 @@ function diskMountByteSeverityRank(
   return 0;
 }
 
+function diskMountInodeMargin(
+  mount: DaemonDiskSpaceSnapshot['mounts'][number],
+): number | undefined {
+  if (mount.freeInodeRatio === null || mount.freeInodes === null) {
+    return undefined;
+  }
+  return mount.warnEnterInodes !== null && mount.warnEnterInodes > 0
+    ? mount.freeInodes / mount.warnEnterInodes
+    : mount.freeInodeRatio;
+}
+
 function deriveDiskHeadroomSummary(
   diskSpace: DaemonDiskSpaceSnapshot,
 ): DaemonDiskHeadroomSummary | undefined {
@@ -129,6 +139,7 @@ function deriveDiskHeadroomSummary(
   if (diskSpace.mounts.length === 0) return undefined;
   let worstBytes = diskSpace.mounts[0]!;
   let worstInodes: (typeof diskSpace.mounts)[number] | undefined;
+  let worstInodeMargin: number | undefined;
   for (const mount of diskSpace.mounts) {
     const rankDiff =
       diskMountByteSeverityRank(mount) - diskMountByteSeverityRank(worstBytes);
@@ -149,9 +160,16 @@ function deriveDiskHeadroomSummary(
     ) {
       worstBytes = mount;
     }
-    if (mount.freeInodeRatio !== null && mount.freeInodes !== null) {
-      if (!worstInodes || mount.freeInodeRatio < worstInodes.freeInodeRatio!) {
+    const inodeMargin = diskMountInodeMargin(mount);
+    if (inodeMargin !== undefined) {
+      const tighter =
+        worstInodes === undefined ||
+        inodeMargin < worstInodeMargin! ||
+        (inodeMargin === worstInodeMargin &&
+          mount.freeInodes! < worstInodes.freeInodes!);
+      if (tighter) {
         worstInodes = mount;
+        worstInodeMargin = inodeMargin;
       }
     }
   }
@@ -254,6 +272,7 @@ function resolveDiskReading(
   diskSpace: DaemonDiskSpaceSnapshot | undefined,
 ): DiskHeadroomReading | undefined {
   if (!diskSpace?.enabled) return undefined;
+  if (diskSpace.sampledAtMs <= 0) return undefined;
   const summary = deriveDiskHeadroomSummary(diskSpace);
   if (!summary) return undefined;
 
@@ -282,9 +301,6 @@ function resolveDiskReading(
     minFreeRatio: summary.minFreeRatio,
     ...(summary.minFreeInodeRatio !== undefined
       ? { minFreeInodeRatio: summary.minFreeInodeRatio }
-      : {}),
-    ...(summary.minFreeInodes !== undefined
-      ? { minFreeInodes: summary.minFreeInodes }
       : {}),
     displayValue: formatCompactBytes(summary.minFreeBytes),
   };

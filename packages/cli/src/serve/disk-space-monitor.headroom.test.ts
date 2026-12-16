@@ -144,4 +144,33 @@ describe('disk-space-monitor headroom summary', () => {
     expect(summarizeDiskHeadroom(snap.mounts)).toEqual(snap.headroom);
     monitor.dispose();
   });
+
+  it('ranks inode headroom by margin above warnEnterInodes rather than raw ratio', async () => {
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/big-ok', role: 'qwen_home' },
+        { path: '/small-tight', role: 'workspace' },
+      ],
+      stat: async (p) => ({ dev: p === '/big-ok' ? 51 : 52 }),
+      statfs: async (p) =>
+        p === '/big-ok'
+          ? // ratio 0.0055, warnEnterInodes 50k -> margin 1.1 (healthy)
+            statFsBytes(500 * GIB, 1000 * GIB, {
+              free: 55_000,
+              total: 10_000_000,
+            })
+          : // ratio 0.0475, warnEnterInodes 1k -> margin 0.95 (warning)
+            statFsBytes(500 * GIB, 1000 * GIB, {
+              free: 950,
+              total: 20_000,
+            }),
+    });
+    const snap = await monitor.refresh();
+    expect(snap.level).toBe('warning');
+    expect(snap.headroom?.minFreeInodeRatio).toBe(0.0475);
+    expect(snap.headroom?.minFreeInodes).toBe(950);
+    expect(summarizeDiskHeadroom(snap.mounts)?.minFreeInodeRatio).toBe(0.0475);
+    monitor.dispose();
+  });
 });

@@ -76,10 +76,6 @@ export interface HostMemoryMonitorOptions {
   readonly getDaemonTreeRssBytes?: () => number;
   readonly getBudgetTotalBytes?: () => number | undefined;
   readonly now?: () => number;
-  readonly warnEnterRatio?: number;
-  readonly warnExitRatio?: number;
-  readonly critEnterRatio?: number;
-  readonly critExitRatio?: number;
 }
 
 export interface HostMemoryMonitor {
@@ -193,82 +189,120 @@ export function evaluateHostMemoryLevel(
   return 'ok';
 }
 
+type OptionalTextRead =
+  | { readonly kind: 'ok'; readonly text: string }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'failed' };
+
+type LinuxMemorySample =
+  | { readonly kind: 'reading'; readonly reading: MemoryReading }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'failed' };
+
+function readErrorCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
 async function readOptionalText(
   readFile: (filePath: string) => Promise<string>,
   filePath: string,
-): Promise<string | undefined> {
+): Promise<OptionalTextRead> {
   try {
-    return await readFile(filePath);
-  } catch {
-    return undefined;
+    return { kind: 'ok', text: await readFile(filePath) };
+  } catch (error) {
+    const code = readErrorCode(error);
+    // Real fs errors carry a code; embedded readers and tests may reject with
+    // a bare Error('ENOENT'), so also treat a code-less rejection as absent.
+    if (code === undefined || code === 'ENOENT') {
+      return { kind: 'missing' };
+    }
+    return { kind: 'failed' };
   }
 }
 
 async function sampleLinuxMemory(
   readFile: (filePath: string) => Promise<string>,
   hostTotalBytes: number,
-): Promise<MemoryReading | undefined> {
+): Promise<LinuxMemorySample> {
   // 1. Linux cgroup v2 working set (`memory.current - inactive_file`).
-  const v2MaxRaw = await readOptionalText(readFile, CGROUP_V2_MAX_PATH);
-  if (v2MaxRaw !== undefined) {
-    const limit = parseCgroupLimit(v2MaxRaw, hostTotalBytes, false);
+  const v2Max = await readOptionalText(readFile, CGROUP_V2_MAX_PATH);
+  if (v2Max.kind === 'failed') return { kind: 'failed' };
+  if (v2Max.kind === 'ok') {
+    const limit = parseCgroupLimit(v2Max.text, hostTotalBytes, false);
     if (limit !== undefined) {
-      const v2CurRaw = await readOptionalText(readFile, CGROUP_V2_CURRENT_PATH);
+      const v2Cur = await readOptionalText(readFile, CGROUP_V2_CURRENT_PATH);
+      if (v2Cur.kind === 'failed') return { kind: 'failed' };
       const current =
-        v2CurRaw !== undefined ? parseNonNegativeInt(v2CurRaw) : undefined;
+        v2Cur.kind === 'ok' ? parseNonNegativeInt(v2Cur.text) : undefined;
       if (current !== undefined) {
-        const statRaw = await readOptionalText(readFile, CGROUP_V2_STAT_PATH);
+        const v2Stat = await readOptionalText(readFile, CGROUP_V2_STAT_PATH);
+        if (v2Stat.kind === 'failed') return { kind: 'failed' };
         const inactiveFile =
-          statRaw !== undefined
-            ? parseCgroupInactiveFile(statRaw, ['inactive_file'])
+          v2Stat.kind === 'ok'
+            ? parseCgroupInactiveFile(v2Stat.text, ['inactive_file'])
             : 0;
         const usedBytes = Math.min(limit, Math.max(0, current - inactiveFile));
         return {
-          source: 'cgroup_v2',
-          scope: 'cgroup',
-          usedBytes,
-          availableBytes: Math.max(0, limit - usedBytes),
-          totalBytes: limit,
+          kind: 'reading',
+          reading: {
+            source: 'cgroup_v2',
+            scope: 'cgroup',
+            usedBytes,
+            availableBytes: Math.max(0, limit - usedBytes),
+            totalBytes: limit,
+          },
         };
       }
     }
   }
 
   // 2. Linux cgroup v1 working set (`memory.usage_in_bytes - total_inactive_file`).
-  const v1LimitRaw = await readOptionalText(readFile, CGROUP_V1_LIMIT_PATH);
-  if (v1LimitRaw !== undefined) {
-    const limit = parseCgroupLimit(v1LimitRaw, hostTotalBytes, true);
+  const v1Limit = await readOptionalText(readFile, CGROUP_V1_LIMIT_PATH);
+  if (v1Limit.kind === 'failed') return { kind: 'failed' };
+  if (v1Limit.kind === 'ok') {
+    const limit = parseCgroupLimit(v1Limit.text, hostTotalBytes, true);
     if (limit !== undefined) {
-      const v1UsageRaw = await readOptionalText(readFile, CGROUP_V1_USAGE_PATH);
+      const v1Usage = await readOptionalText(readFile, CGROUP_V1_USAGE_PATH);
+      if (v1Usage.kind === 'failed') return { kind: 'failed' };
       const usage =
-        v1UsageRaw !== undefined ? parseNonNegativeInt(v1UsageRaw) : undefined;
+        v1Usage.kind === 'ok' ? parseNonNegativeInt(v1Usage.text) : undefined;
       if (usage !== undefined) {
-        const statRaw = await readOptionalText(readFile, CGROUP_V1_STAT_PATH);
+        const v1Stat = await readOptionalText(readFile, CGROUP_V1_STAT_PATH);
+        if (v1Stat.kind === 'failed') return { kind: 'failed' };
         const inactiveFile =
-          statRaw !== undefined
-            ? parseCgroupInactiveFile(statRaw, [
+          v1Stat.kind === 'ok'
+            ? parseCgroupInactiveFile(v1Stat.text, [
                 'total_inactive_file',
                 'inactive_file',
               ])
             : 0;
         const usedBytes = Math.min(limit, Math.max(0, usage - inactiveFile));
         return {
-          source: 'cgroup_v1',
-          scope: 'cgroup',
-          usedBytes,
-          availableBytes: Math.max(0, limit - usedBytes),
-          totalBytes: limit,
+          kind: 'reading',
+          reading: {
+            source: 'cgroup_v1',
+            scope: 'cgroup',
+            usedBytes,
+            availableBytes: Math.max(0, limit - usedBytes),
+            totalBytes: limit,
+          },
         };
       }
     }
   }
 
   // 3. Bare-metal Linux `/proc/meminfo` (`MemAvailable` excludes reclaimable page cache).
-  const meminfoRaw = await readOptionalText(readFile, PROC_MEMINFO_PATH);
-  if (meminfoRaw !== undefined) {
-    return parseProcMeminfo(meminfoRaw);
+  const meminfo = await readOptionalText(readFile, PROC_MEMINFO_PATH);
+  if (meminfo.kind === 'failed') return { kind: 'failed' };
+  if (meminfo.kind === 'ok') {
+    const reading = parseProcMeminfo(meminfo.text);
+    if (reading) return { kind: 'reading', reading };
   }
-  return undefined;
+  return { kind: 'unavailable' };
 }
 
 export function createHostMemoryMonitor(
@@ -284,10 +318,10 @@ export function createHostMemoryMonitor(
   const getBudgetTotalBytes = options.getBudgetTotalBytes;
   const now = options.now ?? (() => Date.now());
   const thresholds = {
-    warnEnter: options.warnEnterRatio ?? HOST_MEMORY_WARN_ENTER_RATIO,
-    warnExit: options.warnExitRatio ?? HOST_MEMORY_WARN_EXIT_RATIO,
-    critEnter: options.critEnterRatio ?? HOST_MEMORY_CRIT_ENTER_RATIO,
-    critExit: options.critExitRatio ?? HOST_MEMORY_CRIT_EXIT_RATIO,
+    warnEnter: HOST_MEMORY_WARN_ENTER_RATIO,
+    warnExit: HOST_MEMORY_WARN_EXIT_RATIO,
+    critEnter: HOST_MEMORY_CRIT_ENTER_RATIO,
+    critExit: HOST_MEMORY_CRIT_EXIT_RATIO,
   };
 
   let latest: HostMemorySnapshot = {
@@ -310,7 +344,13 @@ export function createHostMemoryMonitor(
     let reading: MemoryReading | undefined;
 
     if (platform === 'linux') {
-      reading = await sampleLinuxMemory(readFile, hostTotalBytes);
+      const sampled = await sampleLinuxMemory(readFile, hostTotalBytes);
+      // A non-ENOENT read failure must not silently fall through to a coarser
+      // layer: a transient EMFILE/EIO on memory.current would publish the host
+      // fallback's "ok" at the container's OOM edge, and a memory.stat failure
+      // would count reclaimable page cache as used. Preserve the last reading.
+      if (sampled.kind === 'failed') return latest;
+      if (sampled.kind === 'reading') reading = sampled.reading;
     }
 
     if (!reading) {
@@ -408,7 +448,8 @@ export function createHostMemoryMonitor(
 
 export interface HostMemoryWorkspaceRuntimeCandidate {
   readonly bridge: {
-    readonly isAlive?: () => boolean;
+    readonly liveChannelCount?: number;
+    readonly isChannelLive?: () => boolean;
     readonly getChildResourceSnapshot?: () =>
       | { readonly rssBytes: number }
       | undefined;
@@ -423,8 +464,13 @@ export function readDaemonTreeRssBytes(
   let total = process.memoryUsage().rss;
   const workspaces = getWorkspaces?.();
   if (!workspaces) return total;
+  const seenBridges = new Set<object>();
   for (const ws of workspaces) {
-    if (ws.bridge.isAlive && !ws.bridge.isAlive()) continue;
+    if (seenBridges.has(ws.bridge)) continue;
+    seenBridges.add(ws.bridge);
+    const live =
+      ws.bridge.liveChannelCount ?? (ws.bridge.isChannelLive?.() ? 1 : 0);
+    if (live <= 0) continue;
     const snap = ws.bridge.getChildResourceSnapshot?.();
     if (snap && Number.isFinite(snap.rssBytes) && snap.rssBytes > 0) {
       total += snap.rssBytes;

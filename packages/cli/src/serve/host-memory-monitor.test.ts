@@ -9,6 +9,7 @@ import {
   applyHostMemoryToIssues,
   buildHostMemoryIssue,
   createHostMemoryMonitor,
+  createManagedHostMemorySource,
   evaluateHostMemoryLevel,
   readDaemonTreeRssBytes,
   type HostMemorySnapshot,
@@ -207,6 +208,127 @@ describe('host-memory-monitor', () => {
     });
   });
 
+  it('falls back to /proc/meminfo when the cgroup limit is below 1 MiB or at least the host total', async () => {
+    const meminfo =
+      'MemTotal:       16777216 kB\nMemAvailable:    4194304 kB\n';
+    const run = async (memoryMax: string) => {
+      const monitor = createHostMemoryMonitor({
+        autoStart: false,
+        platform: 'linux',
+        totalmem: () => 16 * GiB,
+        readFile: async (p: string) => {
+          if (p === '/sys/fs/cgroup/memory.max') return memoryMax;
+          if (p === '/proc/meminfo') return meminfo;
+          throw new Error('ENOENT');
+        },
+        now: () => 43_000,
+      });
+      disposers.push(() => monitor.dispose());
+      return monitor.refresh();
+    };
+
+    expect(await run(String(1024 * 1024 - 1))).toMatchObject({
+      source: 'meminfo',
+      scope: 'host',
+      usedRatio: 0.75,
+    });
+    expect(await run(String(16 * GiB))).toMatchObject({
+      source: 'meminfo',
+      scope: 'host',
+      usedRatio: 0.75,
+    });
+  });
+
+  it('keeps the previous reading when cgroup reads fail with non-ENOENT errors instead of falling back', async () => {
+    const limit = 8 * GiB;
+    const meminfo =
+      'MemTotal:       67108864 kB\nMemAvailable:   33554432 kB\n';
+    let failure: 'none' | 'max' | 'current' = 'none';
+    const readFile = async (p: string): Promise<string> => {
+      if (p === '/sys/fs/cgroup/memory.max') {
+        if (failure === 'max') {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
+        return String(limit);
+      }
+      if (p === '/sys/fs/cgroup/memory.current') {
+        if (failure === 'current') {
+          throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+        }
+        return String(Math.round(limit * 0.95));
+      }
+      if (p === '/sys/fs/cgroup/memory.stat') return 'inactive_file 0\n';
+      if (p === '/proc/meminfo') return meminfo;
+      throw new Error('ENOENT');
+    };
+    const monitor = createHostMemoryMonitor({
+      autoStart: false,
+      platform: 'linux',
+      totalmem: () => 64 * GiB,
+      readFile,
+      now: () => 10_000,
+    });
+    disposers.push(() => monitor.dispose());
+
+    const first = await monitor.refresh();
+    expect(first).toMatchObject({
+      source: 'cgroup_v2',
+      scope: 'cgroup',
+      level: 'critical',
+      usedRatio: 0.95,
+    });
+
+    failure = 'current';
+    const afterCurrentFailure = await monitor.refresh();
+    expect(afterCurrentFailure).toEqual(first);
+    expect(afterCurrentFailure.source).not.toBe('meminfo');
+    expect(afterCurrentFailure.level).not.toBe('ok');
+
+    failure = 'max';
+    expect(await monitor.refresh()).toEqual(first);
+  });
+
+  it('does not count reclaimable page cache as used when memory.stat fails', async () => {
+    const limit = 8 * GiB;
+    let statFailure = false;
+    const monitor = createHostMemoryMonitor({
+      autoStart: false,
+      platform: 'linux',
+      totalmem: () => 64 * GiB,
+      readFile: async (p: string) => {
+        if (p === '/sys/fs/cgroup/memory.max') return String(limit);
+        if (p === '/sys/fs/cgroup/memory.current') {
+          return String(Math.round(limit * 0.5));
+        }
+        if (p === '/sys/fs/cgroup/memory.stat') {
+          if (statFailure) {
+            throw Object.assign(new Error('EIO'), { code: 'EIO' });
+          }
+          return `inactive_file ${Math.round(limit * 0.4)}\n`;
+        }
+        if (p === '/proc/meminfo') {
+          return 'MemTotal:       67108864 kB\nMemAvailable:   33554432 kB\n';
+        }
+        throw new Error('ENOENT');
+      },
+      now: () => 11_000,
+    });
+    disposers.push(() => monitor.dispose());
+
+    const first = await monitor.refresh();
+    expect(first).toMatchObject({
+      source: 'cgroup_v2',
+      scope: 'cgroup',
+      usedRatio: 0.1,
+      level: 'ok',
+    });
+
+    statFailure = true;
+    const after = await monitor.refresh();
+    expect(after).toEqual(first);
+    expect(after.usedBytes).not.toBe(Math.round(limit * 0.5));
+  });
+
   it('applies hysteresis on enter/exit transitions across warning and critical', () => {
     const t = {
       warnEnter: 0.85,
@@ -224,6 +346,8 @@ describe('host-memory-monitor', () => {
     expect(evaluateHostMemoryLevel('critical', 0.89, t)).toBe('critical');
     // Drops from critical to warning at 0.88, and to ok at 0.80
     expect(evaluateHostMemoryLevel('critical', 0.88, t)).toBe('warning');
+    // A critical reading inside the warning hold band keeps the alert on.
+    expect(evaluateHostMemoryLevel('critical', 0.82, t)).toBe('warning');
     expect(evaluateHostMemoryLevel('critical', 0.79, t)).toBe('ok');
   });
 
@@ -269,29 +393,220 @@ describe('host-memory-monitor', () => {
       message:
         'Container memory limit is critically low (94% used, 512 MB available of 8.0 GB).',
     });
+    // daemon_tree has no host-level truth to alarm on, even at a warning level.
+    expect(
+      buildHostMemoryIssue({
+        ...warnSnap,
+        scope: 'daemon_tree',
+        source: 'daemon_tree',
+      }),
+    ).toBeUndefined();
   });
 
-  it('aggregates daemon root RSS plus alive workspace child RSS', () => {
+  it('aggregates daemon root RSS plus live workspace child RSS and ignores excluded snapshots', () => {
+    const baseRss = process.memoryUsage().rss;
+    const sharedBridge = {
+      liveChannelCount: 1,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({ rssBytes: 300 * 1024 * 1024 }),
+    };
+    const total = readDaemonTreeRssBytes(() => [
+      { bridge: sharedBridge },
+      { bridge: sharedBridge },
+      {
+        bridge: {
+          liveChannelCount: 0,
+          isChannelLive: () => true,
+          getChildResourceSnapshot: () => ({ rssBytes: 999 * 1024 * 1024 }),
+        },
+      },
+      {
+        bridge: {
+          isChannelLive: () => false,
+          getChildResourceSnapshot: () => ({ rssBytes: 999 * 1024 * 1024 }),
+        },
+      },
+      {
+        bridge: {
+          liveChannelCount: 1,
+          getChildResourceSnapshot: () => undefined,
+        },
+      },
+      {
+        bridge: {
+          liveChannelCount: 1,
+          getChildResourceSnapshot: () => ({ rssBytes: Number.NaN }),
+        },
+      },
+      {
+        bridge: {
+          liveChannelCount: 1,
+          getChildResourceSnapshot: () => ({ rssBytes: -(5 * 1024 * 1024) }),
+        },
+      },
+    ]);
+    expect(total).toBeGreaterThanOrEqual(baseRss + 300 * 1024 * 1024);
+    expect(total).toBeLessThan(baseRss + 450 * 1024 * 1024);
+  });
+
+  it('counts a child snapshot when liveChannelCount is absent and isChannelLive is true', () => {
     const baseRss = process.memoryUsage().rss;
     const total = readDaemonTreeRssBytes(() => [
       {
         bridge: {
-          isAlive: () => true,
+          isChannelLive: () => true,
           getChildResourceSnapshot: () => ({ rssBytes: 100 * 1024 * 1024 }),
-        },
-      },
-      {
-        bridge: {
-          isAlive: () => false,
-          getChildResourceSnapshot: () => ({ rssBytes: 999 * 1024 * 1024 }),
         },
       },
     ]);
     expect(total).toBeGreaterThanOrEqual(baseRss + 100 * 1024 * 1024);
-    expect(total).toBeLessThan(baseRss + 500 * 1024 * 1024);
   });
 
-  it('stops polling once disposed', async () => {
+  it('returns the daemon root RSS only when workspaces are not yet available', () => {
+    const baseline = process.memoryUsage().rss;
+    expect(readDaemonTreeRssBytes(() => undefined)).toBeGreaterThanOrEqual(
+      baseline,
+    );
+  });
+
+  it('carries hysteresis state across consecutive monitor samples without threshold overrides', async () => {
+    const limit = 8 * GiB;
+    const currentFor = (ratio: number) => String(Math.round(limit * ratio));
+    let current = currentFor(0.93);
+    const monitor = createHostMemoryMonitor({
+      autoStart: false,
+      platform: 'linux',
+      totalmem: () => 64 * GiB,
+      readFile: async (p) => {
+        if (p === '/sys/fs/cgroup/memory.max') return String(limit);
+        if (p === '/sys/fs/cgroup/memory.current') return current;
+        if (p === '/sys/fs/cgroup/memory.stat') return 'inactive_file 0\n';
+        throw new Error('ENOENT');
+      },
+      now: () => 50_000,
+    });
+    disposers.push(() => monitor.dispose());
+
+    expect((await monitor.refresh()).level).toBe('critical');
+    current = currentFor(0.89);
+    expect((await monitor.refresh()).level).toBe('critical');
+    current = currentFor(0.87);
+    expect((await monitor.refresh()).level).toBe('warning');
+    current = currentFor(0.82);
+    expect((await monitor.refresh()).level).toBe('warning');
+    current = currentFor(0.79);
+    expect((await monitor.refresh()).level).toBe('ok');
+  });
+
+  it('dedupes concurrent refreshes into a single in-flight sample', async () => {
+    let reads = 0;
+    const monitor = createHostMemoryMonitor({
+      autoStart: false,
+      platform: 'linux',
+      totalmem: () => 16 * GiB,
+      readFile: async (p) => {
+        if (p === '/proc/meminfo') {
+          reads += 1;
+          await Promise.resolve();
+          return 'MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n';
+        }
+        throw new Error('ENOENT');
+      },
+      now: () => 60_000,
+    });
+    disposers.push(() => monitor.dispose());
+
+    const [first, second] = await Promise.all([
+      monitor.refresh(),
+      monitor.refresh(),
+    ]);
+    expect(reads).toBe(1);
+    expect(first).toBe(second);
+  });
+
+  it('does not overwrite the snapshot when disposed mid-sample', async () => {
+    let release!: (value: string) => void;
+    const gate = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    const monitor = createHostMemoryMonitor({
+      autoStart: false,
+      platform: 'linux',
+      totalmem: () => 16 * GiB,
+      readFile: async (p) => {
+        if (p === '/proc/meminfo') return gate;
+        throw new Error('ENOENT');
+      },
+      now: () => 7_777,
+    });
+
+    const pending = monitor.refresh();
+    monitor.dispose();
+    release('MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n');
+    await pending;
+    expect(monitor.snapshot().sampledAtMs).toBe(0);
+  });
+
+  it('createManagedHostMemorySource runs the monitor with options and disposes it, and passes injected getters through', async () => {
+    vi.useFakeTimers();
+    const treeRss = Math.round(1.9 * GiB);
+    const getTreeRss = vi.fn(() => treeRss);
+    const source = createManagedHostMemorySource(undefined, {
+      platform: 'darwin',
+      totalmem: () => 64 * GiB,
+      getDaemonTreeRssBytes: getTreeRss,
+      getBudgetTotalBytes: () => 2 * GiB,
+      now: () => 80_000,
+    });
+    disposers.push(source.dispose);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(source.getSnapshot()).toMatchObject({
+      source: 'daemon_tree',
+      usedBytes: treeRss,
+      totalBytes: 2 * GiB,
+      sampledAtMs: 80_000,
+    });
+    expect(getTreeRss).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getTreeRss).toHaveBeenCalledTimes(2);
+    source.dispose();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(getTreeRss).toHaveBeenCalledTimes(2);
+
+    const fixed: HostMemorySnapshot = {
+      enabled: true,
+      level: 'ok',
+      source: 'meminfo',
+      scope: 'host',
+      usedBytes: 1,
+      availableBytes: 1,
+      totalBytes: 2,
+      usedRatio: 0.5,
+      sampledAtMs: 1,
+    };
+    const injected = createManagedHostMemorySource(() => fixed);
+    expect(injected.getSnapshot()).toBe(fixed);
+    expect(() => injected.dispose()).not.toThrow();
+  });
+
+  it('returns the enabled-but-unsampled sentinel snapshot before the first tick', () => {
+    const probe = createHostMemoryMonitor({ autoStart: false });
+    disposers.push(() => probe.dispose());
+    expect(probe.snapshot()).toEqual({
+      enabled: true,
+      level: 'ok',
+      source: 'daemon_tree',
+      scope: 'daemon_tree',
+      usedBytes: 0,
+      availableBytes: 0,
+      totalBytes: 0,
+      usedRatio: 0,
+      sampledAtMs: 0,
+    });
+  });
+
+  it('polls on the interval until disposed', async () => {
     vi.useFakeTimers();
     let reads = 0;
     const monitor = createHostMemoryMonitor({
@@ -308,8 +623,10 @@ describe('host-memory-monitor', () => {
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(reads).toBe(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reads).toBe(2);
     monitor.dispose();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(reads).toBe(1);
+    expect(reads).toBe(2);
   });
 });

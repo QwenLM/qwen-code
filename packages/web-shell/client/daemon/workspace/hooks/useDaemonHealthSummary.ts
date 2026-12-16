@@ -190,7 +190,8 @@ export function useDaemonHealthSummary(options: {
   // A daemon (or a test fixture) may answer with an envelope carrying no
   // `runtime` block at all; guard the nested read so a partial payload degrades
   // to "no reading" instead of throwing the App into its root ErrorBoundary.
-  const loadAdmission = report?.runtime?.loadAdmission;
+  const rawLoadAdmission = report?.runtime?.loadAdmission;
+  const loadAdmission = fresh ? rawLoadAdmission : undefined;
   const rawHostMemory = report?.runtime?.hostMemory;
   const hostMemory =
     fresh && rawHostMemory?.enabled === true ? rawHostMemory : undefined;

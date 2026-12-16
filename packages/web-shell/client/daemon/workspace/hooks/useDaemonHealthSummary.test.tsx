@@ -340,4 +340,63 @@ describe('useDaemonHealthSummary capability negotiation and fallback', () => {
     });
     expect(latest?.hostMemory).toBeUndefined();
   });
+
+  it('clears loadAdmission on poll error just like the fresh resource snapshots', async () => {
+    mocks.state.capabilities = {
+      features: ['daemon_status', 'daemon_status_lightweight'],
+    };
+    const baseReport = healthReport();
+    mocks.loadDaemonStatus.mockResolvedValueOnce({
+      ...baseReport,
+      runtime: {
+        ...baseReport.runtime,
+        loadAdmission: {
+          enabled: true,
+          overloaded: true,
+          reason: 'cpu_load',
+          loadRatio: 2.5,
+          eventLoopLagP99Ms: 100,
+          sampledAtMs: 1_000,
+        },
+        hostMemory: {
+          enabled: true,
+          level: 'warning',
+          source: 'meminfo',
+          scope: 'host',
+          usedBytes: 56 * 1024 ** 3,
+          availableBytes: 8 * 1024 ** 3,
+          totalBytes: 64 * 1024 ** 3,
+          usedRatio: 0.875,
+          sampledAtMs: 1_000,
+        },
+        diskSpace: {
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 1_000,
+          mounts: [],
+        },
+      },
+    });
+
+    let latest: ReturnType<typeof useDaemonHealthSummary> | undefined;
+    function Harness() {
+      latest = useDaemonHealthSummary({ enabled: true });
+      return null;
+    }
+
+    await act(async () => {
+      root.render((<Harness />) as ReactNode);
+    });
+    expect(latest?.loadAdmission?.overloaded).toBe(true);
+    expect(latest?.pollOverloaded).toBe(true);
+
+    mocks.loadDaemonStatus.mockRejectedValueOnce(new Error('poll failed'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DAEMON_HEALTH_POLL_INTERVAL_MS);
+    });
+    expect(latest?.loadAdmission).toBeUndefined();
+    expect(latest?.hostMemory).toBeUndefined();
+    expect(latest?.diskSpace).toBeUndefined();
+    expect(latest?.pollOverloaded).toBe(false);
+  });
 });

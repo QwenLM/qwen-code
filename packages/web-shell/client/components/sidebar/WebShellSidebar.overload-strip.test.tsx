@@ -166,6 +166,9 @@ function renderSidebar(
     onLoadStandaloneSession?: (id: string) => void;
     onStandaloneNotice?: (message: string) => void;
     diskSpace?: SidebarProps['diskSpace'];
+    loadAdmission?: SidebarProps['loadAdmission'];
+    hostMemory?: SidebarProps['hostMemory'];
+    showResourceStrip?: SidebarProps['showResourceStrip'];
     onInspectDiskSpace?: () => void;
     daemonHealthStatus?: SidebarProps['daemonHealthStatus'];
     daemonIssueCount?: number;

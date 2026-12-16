@@ -139,6 +139,29 @@ function isTighterByteMount(
   return candidate.freeBytes < current.freeBytes;
 }
 
+function inodeHeadroomMargin(
+  mount: DiskSpaceMountSnapshot,
+): number | undefined {
+  if (mount.freeInodes === null || mount.freeInodeRatio === null) {
+    return undefined;
+  }
+  return mount.warnEnterInodes !== null && mount.warnEnterInodes > 0
+    ? mount.freeInodes / mount.warnEnterInodes
+    : mount.freeInodeRatio;
+}
+
+function isTighterInodeMount(
+  candidate: DiskSpaceMountSnapshot,
+  current: DiskSpaceMountSnapshot,
+  candidateMargin: number,
+  currentMargin: number,
+): boolean {
+  if (candidateMargin !== currentMargin) {
+    return candidateMargin < currentMargin;
+  }
+  return candidate.freeInodes! < current.freeInodes!;
+}
+
 export function summarizeDiskHeadroom(
   mounts: readonly DiskSpaceMountSnapshot[],
   byteLevels?: ReadonlyMap<string, DiskSpaceLevel>,
@@ -146,16 +169,24 @@ export function summarizeDiskHeadroom(
   if (mounts.length === 0) return undefined;
   let worstBytesMount = mounts[0]!;
   let worstInodeMount: DiskSpaceMountSnapshot | undefined;
+  let worstInodeMargin: number | undefined;
   for (const mount of mounts) {
     if (isTighterByteMount(mount, worstBytesMount, byteLevels)) {
       worstBytesMount = mount;
     }
-    if (mount.freeInodeRatio !== null && mount.freeInodes !== null) {
+    const inodeMargin = inodeHeadroomMargin(mount);
+    if (inodeMargin !== undefined) {
       if (
-        !worstInodeMount ||
-        mount.freeInodeRatio < worstInodeMount.freeInodeRatio!
+        worstInodeMount === undefined ||
+        isTighterInodeMount(
+          mount,
+          worstInodeMount,
+          inodeMargin,
+          worstInodeMargin!,
+        )
       ) {
         worstInodeMount = mount;
+        worstInodeMargin = inodeMargin;
       }
     }
   }

@@ -24,11 +24,13 @@ export interface DaemonResourceCopy {
   readonly loadTooltip: (reading: LoadHeadroomReading) => string;
   readonly memoryTooltip: (reading: MemoryHeadroomReading) => string;
   readonly diskTooltip: (reading: DiskHeadroomReading) => string;
+  readonly isolate: (value: string) => string;
 }
 
 const LRI = '\u2066';
 const PDI = '\u2069';
 const ltr = (value: string | number): string => `${LRI}${value}${PDI}`;
+const identity = (value: string): string => value;
 
 function formatLoadMeta(r: LoadHeadroomReading): string {
   const parts: string[] = [];
@@ -41,19 +43,138 @@ function formatLoadMeta(r: LoadHeadroomReading): string {
   return parts.join(' · ');
 }
 
-function formatMemMeta(r: MemoryHeadroomReading): string {
-  return `${r.usedPercent}% (${formatCompactBytes(r.usedBytes)} / ${formatCompactBytes(r.totalBytes)}, ${formatCompactBytes(r.availableBytes)} free)`;
+interface MemMetaFormat {
+  readonly open: string;
+  readonly close: string;
+  readonly itemSeparator: string;
+  readonly availablePrefix: string;
+  readonly availableSuffix: string;
+  readonly isolateUsage: boolean;
 }
 
-function formatDiskMeta(r: DiskHeadroomReading): string {
-  const freePct = Math.round(r.minFreeRatio * 100);
-  const base = `${formatCompactBytes(r.minFreeBytes)} / ${formatCompactBytes(r.minFreeTotalBytes)} (${freePct}%)`;
-  if (r.minFreeInodeRatio !== undefined) {
-    const inodeUsedPct = Math.round((1 - r.minFreeInodeRatio) * 100);
-    return `${base} · inodes ${inodeUsedPct}%`;
+function formatMemMeta(
+  r: MemoryHeadroomReading,
+  format: MemMetaFormat,
+): string {
+  const used = formatCompactBytes(r.usedBytes);
+  const total = formatCompactBytes(r.totalBytes);
+  const available = formatCompactBytes(r.availableBytes);
+  const usage = `${r.usedPercent}%${format.open}${used} / ${total}`;
+  if (format.isolateUsage) {
+    return `${ltr(`${usage}${format.close}`)}${format.itemSeparator}${format.availablePrefix}${ltr(available)}`;
   }
-  return base;
+  return `${usage}${format.itemSeparator}${format.availablePrefix}${available}${format.availableSuffix}${format.close}`;
 }
+
+interface DiskMetaFormat {
+  readonly open: string;
+  readonly close: string;
+  readonly freePercentPrefix: string;
+  readonly inodePrefix: string;
+  readonly inodeSuffix: string;
+  readonly isolate: (value: string) => string;
+}
+
+function formatDiskMeta(
+  r: DiskHeadroomReading,
+  format: DiskMetaFormat,
+): string {
+  const freePct = Math.round(r.minFreeRatio * 100);
+  const base = `${formatCompactBytes(r.minFreeBytes)} / ${formatCompactBytes(r.minFreeTotalBytes)}${format.open}${format.freePercentPrefix}${freePct}%${format.close}`;
+  if (r.minFreeInodeRatio === undefined) return format.isolate(base);
+  const inodeUsedPct = Math.round((1 - r.minFreeInodeRatio) * 100);
+  return `${format.isolate(base)}${format.inodePrefix}${format.isolate(`${inodeUsedPct}%`)}${format.inodeSuffix}`;
+}
+
+const MEM_META_EN: MemMetaFormat = {
+  open: ' (',
+  close: ')',
+  itemSeparator: ', ',
+  availablePrefix: '',
+  availableSuffix: ' free',
+  isolateUsage: false,
+};
+
+const MEM_META_ZH_CN: MemMetaFormat = {
+  open: '（',
+  close: '）',
+  itemSeparator: '，',
+  availablePrefix: '剩余 ',
+  availableSuffix: '',
+  isolateUsage: false,
+};
+
+const MEM_META_ZH_TW: MemMetaFormat = {
+  open: '（',
+  close: '）',
+  itemSeparator: '，',
+  availablePrefix: '剩餘 ',
+  availableSuffix: '',
+  isolateUsage: false,
+};
+
+const MEM_META_RU: MemMetaFormat = {
+  open: ' (',
+  close: ')',
+  itemSeparator: ', ',
+  availablePrefix: 'свободно ',
+  availableSuffix: '',
+  isolateUsage: false,
+};
+
+const MEM_META_AR: MemMetaFormat = {
+  open: ' (',
+  close: ')',
+  itemSeparator: '، ',
+  availablePrefix: 'متاح ',
+  availableSuffix: '',
+  isolateUsage: true,
+};
+
+const DISK_META_EN: DiskMetaFormat = {
+  open: ' (',
+  close: ')',
+  freePercentPrefix: '',
+  inodePrefix: ' · inodes ',
+  inodeSuffix: ' used',
+  isolate: identity,
+};
+
+const DISK_META_ZH_CN: DiskMetaFormat = {
+  open: '（',
+  close: '）',
+  freePercentPrefix: '剩余 ',
+  inodePrefix: ' · inode 已用 ',
+  inodeSuffix: '',
+  isolate: identity,
+};
+
+const DISK_META_ZH_TW: DiskMetaFormat = {
+  open: '（',
+  close: '）',
+  freePercentPrefix: '剩餘 ',
+  inodePrefix: ' · inode 已用 ',
+  inodeSuffix: '',
+  isolate: identity,
+};
+
+const DISK_META_RU: DiskMetaFormat = {
+  open: ' (',
+  close: ')',
+  freePercentPrefix: '',
+  inodePrefix: ' · inode занято ',
+  inodeSuffix: '',
+  isolate: identity,
+};
+
+const DISK_META_AR: DiskMetaFormat = {
+  open: ' (',
+  close: ')',
+  freePercentPrefix: '',
+  inodePrefix: ' · عقد الفهرسة مستهلكة ',
+  inodeSuffix: '',
+  isolate: ltr,
+};
 
 const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
   en: {
@@ -73,10 +194,11 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
           : r.scope === 'host'
             ? 'Host memory'
             : 'Daemon tree RSS';
-      return `${scopeLabel}: ${formatMemMeta(r)} — open Daemon Status`;
+      return `${scopeLabel}: ${formatMemMeta(r, MEM_META_EN)} — open Daemon Status`;
     },
     diskTooltip: (r) =>
-      `Lowest monitored disk headroom: ${formatDiskMeta(r)} — open Daemon Status`,
+      `Lowest monitored disk headroom: ${formatDiskMeta(r, DISK_META_EN)} — open Daemon Status`,
+    isolate: identity,
   },
   'zh-CN': {
     groupLabel: 'Daemon 资源余量',
@@ -94,18 +216,11 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
           : r.scope === 'host'
             ? '宿主机内存'
             : 'Daemon 进程树 RSS';
-      const avail = formatCompactBytes(r.availableBytes);
-      return `${scopeLabel}：${r.usedPercent}%（${formatCompactBytes(r.usedBytes)} / ${formatCompactBytes(r.totalBytes)}，剩余 ${avail}）— 打开 Daemon 状态`;
+      return `${scopeLabel}：${formatMemMeta(r, MEM_META_ZH_CN)} — 打开 Daemon 状态`;
     },
-    diskTooltip: (r) => {
-      const freePct = Math.round(r.minFreeRatio * 100);
-      const base = `${formatCompactBytes(r.minFreeBytes)} / ${formatCompactBytes(r.minFreeTotalBytes)}（剩余 ${freePct}%）`;
-      const inodePart =
-        r.minFreeInodeRatio !== undefined
-          ? ` · inode 已用 ${Math.round((1 - r.minFreeInodeRatio) * 100)}%`
-          : '';
-      return `最紧挂载点磁盘余量：${base}${inodePart} — 打开 Daemon 状态`;
-    },
+    diskTooltip: (r) =>
+      `最紧挂载点磁盘余量：${formatDiskMeta(r, DISK_META_ZH_CN)} — 打开 Daemon 状态`,
+    isolate: identity,
   },
   'zh-TW': {
     groupLabel: 'Daemon 資源餘量',
@@ -123,18 +238,11 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
           : r.scope === 'host'
             ? '主機記憶體'
             : 'Daemon 程序樹 RSS';
-      const avail = formatCompactBytes(r.availableBytes);
-      return `${scopeLabel}：${r.usedPercent}%（${formatCompactBytes(r.usedBytes)} / ${formatCompactBytes(r.totalBytes)}，剩餘 ${avail}）— 開啟 Daemon 狀態`;
+      return `${scopeLabel}：${formatMemMeta(r, MEM_META_ZH_TW)} — 開啟 Daemon 狀態`;
     },
-    diskTooltip: (r) => {
-      const freePct = Math.round(r.minFreeRatio * 100);
-      const base = `${formatCompactBytes(r.minFreeBytes)} / ${formatCompactBytes(r.minFreeTotalBytes)}（剩餘 ${freePct}%）`;
-      const inodePart =
-        r.minFreeInodeRatio !== undefined
-          ? ` · inode 已用 ${Math.round((1 - r.minFreeInodeRatio) * 100)}%`
-          : '';
-      return `最緊掛載點磁碟餘量：${base}${inodePart} — 開啟 Daemon 狀態`;
-    },
+    diskTooltip: (r) =>
+      `最緊掛載點磁碟餘量：${formatDiskMeta(r, DISK_META_ZH_TW)} — 開啟 Daemon 狀態`,
+    isolate: identity,
   },
   ru: {
     groupLabel: 'Запас ресурсов daemon',
@@ -153,18 +261,11 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
           : r.scope === 'host'
             ? 'Память хоста'
             : 'RSS дерева daemon';
-      const avail = formatCompactBytes(r.availableBytes);
-      return `${scopeLabel}: ${r.usedPercent}% (${formatCompactBytes(r.usedBytes)} / ${formatCompactBytes(r.totalBytes)}, свободно ${avail}) — открыть статус daemon`;
+      return `${scopeLabel}: ${formatMemMeta(r, MEM_META_RU)} — открыть статус daemon`;
     },
-    diskTooltip: (r) => {
-      const freePct = Math.round(r.minFreeRatio * 100);
-      const base = `${formatCompactBytes(r.minFreeBytes)} / ${formatCompactBytes(r.minFreeTotalBytes)} (${freePct}%)`;
-      const inodePart =
-        r.minFreeInodeRatio !== undefined
-          ? ` · inode ${Math.round((1 - r.minFreeInodeRatio) * 100)}%`
-          : '';
-      return `Минимальный запас диска: ${base}${inodePart} — открыть статус daemon`;
-    },
+    diskTooltip: (r) =>
+      `Минимальный запас диска: ${formatDiskMeta(r, DISK_META_RU)} — открыть статус daemon`,
+    isolate: identity,
   },
   ar: {
     groupLabel: 'هامش موارد الخادم',
@@ -183,22 +284,11 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
           : r.scope === 'host'
             ? 'ذاكرة المضيف'
             : 'ذاكرة شجرة الخادم';
-      const usage = ltr(
-        `${r.usedPercent}% (${formatCompactBytes(r.usedBytes)} / ${formatCompactBytes(r.totalBytes)})`,
-      );
-      return `${scopeLabel}: ${usage}، متاح ${ltr(formatCompactBytes(r.availableBytes))} — فتح حالة الخادم`;
+      return `${scopeLabel}: ${formatMemMeta(r, MEM_META_AR)} — فتح حالة الخادم`;
     },
-    diskTooltip: (r) => {
-      const freePct = Math.round(r.minFreeRatio * 100);
-      const base = ltr(
-        `${formatCompactBytes(r.minFreeBytes)} / ${formatCompactBytes(r.minFreeTotalBytes)} (${freePct}%)`,
-      );
-      const inodePart =
-        r.minFreeInodeRatio !== undefined
-          ? ` · عقد الفهرسة ${ltr(`${Math.round((1 - r.minFreeInodeRatio) * 100)}%`)}`
-          : '';
-      return `أقل هامش متاح للقرص: ${base}${inodePart} — فتح حالة الخادم`;
-    },
+    diskTooltip: (r) =>
+      `أقل هامش متاح للقرص: ${formatDiskMeta(r, DISK_META_AR)} — فتح حالة الخادم`,
+    isolate: ltr,
   },
 };
 
@@ -217,16 +307,18 @@ export function formatResourceSummaryLine(
   const copy = getDaemonResourceCopy(language);
   const parts: string[] = [];
   if (headroom.load && (!onlyAttention || headroom.load.level !== 'normal')) {
-    parts.push(`${copy.loadShort} ${headroom.load.displayValue}`);
+    parts.push(`${copy.loadShort} ${copy.isolate(headroom.load.displayValue)}`);
   }
   if (
     headroom.memory &&
     (!onlyAttention || headroom.memory.level !== 'normal')
   ) {
-    parts.push(`${copy.memoryShort} ${headroom.memory.displayValue}`);
+    parts.push(
+      `${copy.memoryShort} ${copy.isolate(headroom.memory.displayValue)}`,
+    );
   }
   if (headroom.disk && (!onlyAttention || headroom.disk.level !== 'normal')) {
-    parts.push(`${copy.diskShort} ${headroom.disk.displayValue}`);
+    parts.push(`${copy.diskShort} ${copy.isolate(headroom.disk.displayValue)}`);
   }
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }

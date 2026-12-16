@@ -177,4 +177,18 @@ describe('DaemonStatusFooterButton', () => {
       'Daemon Status\nLoad 0.8x · MEM 62% · DSK 132G',
     );
   });
+
+  it('keeps the degraded health label in the hover title when a resource summary is present', () => {
+    const { button } = mount({
+      healthStatus: 'warning',
+      issueCount: 2,
+      resourceSummaryText: 'Load 0.8x · MEM 62%',
+    });
+    expect(button.getAttribute('aria-label')).toBe(
+      'Daemon Status — Warning (2 issues)',
+    );
+    expect(button.getAttribute('title')).toBe(
+      'Daemon Status — Warning (2 issues)\nLoad 0.8x · MEM 62%',
+    );
+  });
 });

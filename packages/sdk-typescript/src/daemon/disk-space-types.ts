@@ -37,13 +37,21 @@ export interface DaemonDiskSpaceMountSnapshot {
 }
 
 export interface DaemonDiskHeadroomSummary {
-  /** Lowest available byte count across sampled mounts. */
+  /**
+   * Free bytes of the tightest sampled mount (the smallest headroom margin
+   * relative to its `warnEnterBytes` floor, breaking ties by fewer free
+   * bytes); not necessarily the lowest free bytes across all mounts.
+   */
   minFreeBytes: number;
   /** Total byte capacity of the mount that holds `minFreeBytes`. */
   minFreeTotalBytes: number;
-  /** `minFreeBytes / minFreeTotalBytes` in [0, 1]. */
+  /** `minFreeBytes / minFreeTotalBytes` in [0, 1] for that tightest mount. */
   minFreeRatio: number;
-  /** Lowest free inode ratio in [0, 1] across mounts that report inodes. */
+  /**
+   * Free inode ratio in [0, 1] of the mount with the smallest inode headroom
+   * margin relative to its `warnEnterInodes` floor (breaking ties by fewer
+   * free inodes); not necessarily the lowest free-inode ratio across mounts.
+   */
   minFreeInodeRatio?: number;
   /** Free inode count of the mount that holds `minFreeInodeRatio`. */
   minFreeInodes?: number;

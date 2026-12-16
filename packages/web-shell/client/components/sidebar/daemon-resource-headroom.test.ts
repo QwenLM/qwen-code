@@ -166,6 +166,195 @@ describe('daemon-resource-headroom', () => {
     expect(result.memory?.level).toBe('normal');
     expect(result.memory?.scope).toBe('daemon_tree');
     expect(hasActiveHostMemoryAlert(snap)).toBe(false);
+    expect(
+      hasActiveHostMemoryAlert({ ...snap, level: 'warning' as const }),
+    ).toBe(false);
+    expect(
+      hasActiveHostMemoryAlert({ ...snap, level: 'critical' as const }),
+    ).toBe(false);
+  });
+
+  it('mirrors the daemon fallback lag threshold for old daemons without thresholds', () => {
+    const build = (eventLoopLagP99Ms: number) =>
+      buildDaemonResourceHeadroom({
+        loadAdmission: {
+          enabled: true,
+          overloaded: false,
+          reason: null,
+          loadRatio: 0.5,
+          eventLoopLagP99Ms,
+          sampledAtMs: 5_000,
+        },
+      });
+    expect(build(500).load?.level).toBe('normal');
+    expect(build(800).load?.level).toBe('elevated');
+  });
+
+  it('elevates on high event-loop lag with a sub-threshold load ratio', () => {
+    const result = buildDaemonResourceHeadroom({
+      loadAdmission: {
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0.5,
+        eventLoopLagP99Ms: 900,
+        sampledAtMs: 5_000,
+      },
+    });
+    expect(result.load?.level).toBe('elevated');
+  });
+
+  it('passes hard tiers through the load, memory, and disk resolvers', () => {
+    const overloaded = buildDaemonResourceHeadroom({
+      loadAdmission: {
+        enabled: true,
+        overloaded: true,
+        reason: 'cpu_load',
+        loadRatio: 2.5,
+        eventLoopLagP99Ms: 20,
+        sampledAtMs: 5_000,
+      },
+    });
+    expect(overloaded.load?.level).toBe('critical');
+
+    for (const level of ['warning', 'critical'] as const) {
+      const memory = buildDaemonResourceHeadroom({
+        hostMemory: {
+          enabled: true,
+          level,
+          source: 'meminfo',
+          scope: 'host',
+          usedBytes: 60 * GiB,
+          availableBytes: 4 * GiB,
+          totalBytes: 64 * GiB,
+          usedRatio: 0.9375,
+          sampledAtMs: 5_000,
+        },
+      });
+      expect(memory.memory?.level).toBe(level);
+    }
+
+    const disk = buildDaemonResourceHeadroom({
+      diskSpace: {
+        enabled: true,
+        level: 'critical',
+        sampledAtMs: 5_000,
+        mounts: [],
+        headroom: {
+          minFreeBytes: 300 * GiB,
+          minFreeTotalBytes: 500 * GiB,
+          minFreeRatio: 0.6,
+        },
+      },
+    });
+    expect(disk.disk?.level).toBe('critical');
+  });
+
+  it('ignores enabled-but-unsampled sentinel snapshots except an active overload', () => {
+    const unsampled = buildDaemonResourceHeadroom({
+      loadAdmission: {
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0,
+        eventLoopLagP99Ms: 0,
+        sampledAtMs: 0,
+      },
+      hostMemory: {
+        enabled: true,
+        level: 'ok',
+        source: 'meminfo',
+        scope: 'host',
+        usedBytes: 0,
+        availableBytes: 64 * GiB,
+        totalBytes: 64 * GiB,
+        usedRatio: 0,
+        sampledAtMs: 0,
+      },
+    });
+    expect(unsampled.load).toBeUndefined();
+    expect(unsampled.memory).toBeUndefined();
+
+    const unsampledOverload = buildDaemonResourceHeadroom({
+      loadAdmission: {
+        enabled: true,
+        overloaded: true,
+        reason: 'cpu_load',
+        loadRatio: 2.5,
+        eventLoopLagP99Ms: 0,
+        sampledAtMs: 0,
+      },
+    });
+    expect(unsampledOverload.load?.level).toBe('critical');
+  });
+
+  it('ignores disk snapshots that have not completed a sample yet', () => {
+    const result = buildDaemonResourceHeadroom({
+      diskSpace: {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: 0,
+        tickSampledAtMs: 5_000,
+        mounts: [],
+        headroom: {
+          minFreeBytes: 300 * GiB,
+          minFreeTotalBytes: 500 * GiB,
+          minFreeRatio: 0.6,
+        },
+      },
+    });
+    expect(result.disk).toBeUndefined();
+  });
+
+  it('ranks client-side inode headroom by margin above warnEnterInodes', () => {
+    const baseMount = (
+      overrides: Partial<DaemonDiskSpaceMountSnapshot>,
+    ): DaemonDiskSpaceMountSnapshot => ({
+      deviceKey: 'dev:1',
+      probePath: '/mnt',
+      paths: ['/mnt'],
+      roles: ['workspace'],
+      level: 'ok',
+      reason: null,
+      freeBytes: 500 * GiB,
+      totalBytes: 1000 * GiB,
+      freeRatio: 0.5,
+      freeInodes: 55_000,
+      totalInodes: 10_000_000,
+      freeInodeRatio: 0.0055,
+      warnEnterBytes: 100 * GiB,
+      warnExitBytes: 120 * GiB,
+      critEnterBytes: 20 * GiB,
+      critExitBytes: 30 * GiB,
+      warnEnterInodes: 50_000,
+      warnExitInodes: 60_000,
+      critEnterInodes: 10_000,
+      critExitInodes: 15_000,
+      ...overrides,
+    });
+    const result = buildDaemonResourceHeadroom({
+      diskSpace: {
+        enabled: true,
+        level: 'warning',
+        sampledAtMs: 5_000,
+        mounts: [
+          baseMount({ deviceKey: 'dev:big-ok' }),
+          baseMount({
+            deviceKey: 'dev:small-tight',
+            level: 'warning',
+            reason: 'inodes',
+            freeInodes: 950,
+            totalInodes: 20_000,
+            freeInodeRatio: 0.0475,
+            warnEnterInodes: 1_000,
+            warnExitInodes: 1_200,
+            critEnterInodes: 200,
+            critExitInodes: 300,
+          }),
+        ],
+      },
+    });
+    expect(result.disk?.minFreeInodeRatio).toBe(0.0475);
   });
 
   it('derives disk headroom from older-daemon mounts without letting inode alerts mask byte-tight mounts', () => {

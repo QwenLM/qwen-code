@@ -1533,4 +1533,105 @@ describe('daemon-status-export', () => {
       'System memory (host/meminfo): level=warning, used=56.00 GiB / 64.00 GiB (88%), available=8.00 GiB',
     );
   });
+
+  it('takes System memory from the fresher report and prints negative states and daemon_tree scope qualifiers', () => {
+    const GIB = 1024 ** 3;
+    const base = makeSummaryReport();
+    const stale = makeSummaryReport({
+      generatedAt: '2026-12-10T10:00:00.000Z',
+      runtime: {
+        ...base.runtime,
+        hostMemory: {
+          enabled: true,
+          level: 'ok',
+          source: 'meminfo',
+          scope: 'host',
+          usedBytes: 10 * GIB,
+          availableBytes: 90 * GIB,
+          totalBytes: 100 * GIB,
+          usedRatio: 0.1,
+          sampledAtMs: 1_000,
+        },
+      },
+    });
+    const fresh = makeSummaryReport({
+      generatedAt: '2026-12-10T10:05:00.000Z',
+      runtime: {
+        ...base.runtime,
+        hostMemory: {
+          enabled: true,
+          level: 'warning',
+          source: 'meminfo',
+          scope: 'host',
+          usedBytes: 88 * GIB,
+          availableBytes: 12 * GIB,
+          totalBytes: 100 * GIB,
+          usedRatio: 0.88,
+          sampledAtMs: 2_000,
+        },
+      },
+    });
+    const freshText = formatDaemonDiagnosticsSummary({
+      report: stale,
+      fullReport: fresh,
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    expect(freshText).toContain(
+      'System memory (host/meminfo): level=warning, used=88.00 GiB / 100.00 GiB (88%), available=12.00 GiB',
+    );
+    expect(freshText).not.toContain('used=10.00 GiB');
+
+    const renderHost = (hostMemory: unknown) =>
+      formatDaemonDiagnosticsSummary({
+        report: makeSummaryReport({
+          runtime: { ...base.runtime, hostMemory } as never,
+        }),
+        effectiveStatus: 'warning',
+        issues: [],
+      });
+    expect(renderHost(undefined)).toContain('System memory: not reported');
+    expect(
+      renderHost({
+        enabled: false,
+        level: 'ok',
+        source: 'daemon_tree',
+        scope: 'daemon_tree',
+        usedBytes: 0,
+        availableBytes: 0,
+        totalBytes: 0,
+        usedRatio: 0,
+        sampledAtMs: 5_000,
+      }),
+    ).toContain('System memory: disabled');
+    const unsampled = renderHost({
+      enabled: true,
+      level: 'ok',
+      source: 'meminfo',
+      scope: 'host',
+      usedBytes: 0,
+      availableBytes: 64 * GIB,
+      totalBytes: 64 * GIB,
+      usedRatio: 0,
+      sampledAtMs: 0,
+    });
+    expect(unsampled).toContain('System memory: not yet sampled');
+    expect(unsampled).not.toContain('System memory (');
+
+    const tree = renderHost({
+      enabled: true,
+      level: 'ok',
+      source: 'daemon_tree',
+      scope: 'daemon_tree',
+      usedBytes: Math.round(1.2 * GIB),
+      availableBytes: Math.round(62.8 * GIB),
+      totalBytes: 64 * GIB,
+      usedRatio: 0.019,
+      sampledAtMs: 5_000,
+    });
+    expect(tree).toContain('treeRss=1.20 GiB');
+    expect(tree).toContain('denominator=64.00 GiB');
+    expect(tree).not.toContain('(2%)');
+    expect(tree).not.toContain('available=62.80 GiB');
+  });
 });
