@@ -575,6 +575,9 @@
   --foreground: #24272e;
   --card: #ffffff;
   --card-foreground: #24272e;
+  /* Expanded tool cards wrap a --secondary code block; a --secondary card on
+     the gray canvas would leave that nested surface with no tonal step. */
+  --tool-card-bg: var(--card);
   --table-section-bg: #eef1f5;
   --popover: #ffffff;
   --popover-foreground: #24272e;
