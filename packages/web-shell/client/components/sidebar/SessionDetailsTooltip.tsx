@@ -90,6 +90,7 @@ export interface SessionDetailsContentProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -399,6 +400,7 @@ export function SessionDetailsContent({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot = false,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -595,8 +597,12 @@ export function SessionDetailsContent({
   const backgroundOnly =
     !session.hasActivePrompt && session.hasRunningBackgroundTasks;
   const runningDot =
-    !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
-  const backgroundDot = !waiting && backgroundOnly;
+    !suppressStatusDot &&
+    !waiting &&
+    !backgroundOnly &&
+    !completedUnread &&
+    session.hasActivePrompt;
+  const backgroundDot = !suppressStatusDot && !waiting && backgroundOnly;
   const isSheet = variant === 'sheet';
   const renderPrGroup = ({
     catalogPr,
@@ -963,6 +969,7 @@ interface SessionDetailsTooltipProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -985,6 +992,7 @@ export function SessionDetailsTooltip({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -1356,6 +1364,7 @@ export function SessionDetailsTooltip({
           time={time}
           completedUnread={completedUnread}
           statusLabel={statusLabel}
+          suppressStatusDot={suppressStatusDot}
           workspaceLabel={workspaceLabel}
           parentSession={parentSession}
           childSessionCount={childSessionCount}

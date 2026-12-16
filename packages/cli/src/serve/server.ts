@@ -424,9 +424,12 @@ import {
 } from '../commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
 import { writeStderrLine, writeStderrLineSafe } from '../utils/stdioHelpers.js';
-import { loadSettings, SettingScope } from '../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { getModelProvidersOwnerScope } from '../config/modelProvidersScope.js';
+import { getModelProvidersOwnerScope } from '@qwen-code/settings/config/modelProvidersScope.js';
 import { registerLiveRoutes } from './routes/live.js';
 import { registerLiveSetupRoutes } from './routes/live-setup.js';
 import { LiveHostCoordinator } from './live/live-host-coordinator.js';
@@ -759,13 +762,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     import('./workspace-service/types.js').PersistUserSkillsActivationResult
   >;
   contextFilename?: string;
-  persistSetting?: (
-    workspace: string,
-    scope: import('../config/settings.js').SettingScope,
-    key: string,
-    value: unknown,
-    assertGenerationOpen?: () => void,
-  ) => Promise<void | import('../config/settings.js').LoadedSettings>;
+  persistSetting?: DaemonWorkspaceServiceDeps['persistSetting'];
   persistSettings?: (
     workspace: string,
     writes: import('./workspace-service/types.js').WorkspaceSettingsWrites,

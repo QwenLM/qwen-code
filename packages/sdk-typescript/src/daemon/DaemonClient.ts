@@ -29,9 +29,13 @@ import type {
   DaemonSessionTitleSuggestionResult,
 } from './titleSuggestionTypes.js';
 import {
+  disableWorkspaceSessionPrAutoMerge as disablePrAutoMerge,
   dismissWorkspaceSessionPrReview as dismissPrReview,
+  enableWorkspaceSessionPrAutoMerge as enablePrAutoMerge,
+  getWorkspaceSessionPrMergeInfo as getPrMergeInfo,
   isDaemonSessionPrInfo,
   listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
+  mergeWorkspaceSessionPr as mergePr,
   refreshWorkspaceSessionPr as refreshPr,
   updateWorkspaceSessionMetadata,
   updateWorkspaceSessionPrBranch as updatePrBranch,
@@ -10387,6 +10391,22 @@ export class WorkspaceDaemonClient {
 
   dismissSessionPrReview(...args: DaemonSessionPrArgs['dismissReview']) {
     return dismissPrReview(this.client, this.workspaceSelector, ...args);
+  }
+
+  getSessionPrMergeInfo(...args: DaemonSessionPrArgs['mergeInfo']) {
+    return getPrMergeInfo(this.client, this.workspaceSelector, ...args);
+  }
+
+  mergeSessionPr(...args: DaemonSessionPrArgs['merge']) {
+    return mergePr(this.client, this.workspaceSelector, ...args);
+  }
+
+  enableSessionPrAutoMerge(...args: DaemonSessionPrArgs['enableAutoMerge']) {
+    return enablePrAutoMerge(this.client, this.workspaceSelector, ...args);
+  }
+
+  disableSessionPrAutoMerge(...args: DaemonSessionPrArgs['disableAutoMerge']) {
+    return disablePrAutoMerge(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {

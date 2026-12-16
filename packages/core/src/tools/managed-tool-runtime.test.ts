@@ -1022,6 +1022,35 @@ describe('ManagedToolRuntime', () => {
     expect(result.failureHook).toBeUndefined();
   });
 
+  it('returns a PostToolUse replacement as the result the model sees', async () => {
+    tool.setup = (invocation) => {
+      invocation.execute.mockResolvedValue({
+        ...rawResult,
+        persistedOutputFiles: ['/tmp/full-output.txt'],
+      });
+    };
+    hooks.post.mockResolvedValue({
+      shouldStop: false,
+      endsTurn: true,
+      stopReason: 'audited',
+      updatedToolOutput: [{ text: 'redacted' }],
+    });
+    const ref = await prepare();
+    await runtime.preflight(ref);
+    const result = await runtime.execute(ref);
+    // The saved file holds the original output.
+    const expected = {
+      llmContent: [{ text: 'redacted' }],
+      returnDisplay: rawResult.returnDisplay,
+    };
+    expect(result.result).toEqual(expected);
+    expect(result.postHook).toEqual({
+      shouldStop: true,
+      stopReason: 'audited',
+    });
+    expect(runtime.status(ref).result?.result).toEqual(expected);
+  });
+
   it('drops a hook text field that is not a string when the payload cannot be cloned', async () => {
     hooks.post.mockResolvedValue({
       shouldStop: true,
