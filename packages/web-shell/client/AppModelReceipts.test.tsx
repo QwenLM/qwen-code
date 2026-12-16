@@ -183,4 +183,23 @@ describe('composer selection receipts', () => {
     });
     expect(testState.latestChatEditorProps?.currentModel).toBe('model-a');
   });
+
+  it('routes a /model argument command through the session-only boundary request', async () => {
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      state: {},
+    };
+    mockConnection.currentModel = 'model-a';
+    renderApp();
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/model model-b');
+      await flush();
+    });
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('model-b', {});
+    expect(testState.latestChatEditorProps?.currentModel).toBe('model-a');
+  });
 });

@@ -23140,16 +23140,10 @@ export function App({
                 return true;
               }
               const owner = sessionOwnerGuard.capture();
-              sessionActions
-                .setModel(modelArg)
-                .then(() => {
-                  if (!owner.isCurrent()) return;
-                  setPendingModel(modelArg);
-                })
-                .catch((error: unknown) => {
-                  if (!owner.isCurrent()) return;
-                  reportError(error, t('model.switch'));
-                });
+              sessionActions.setModel(modelArg, {}).catch((error: unknown) => {
+                if (!owner.isCurrent()) return;
+                reportError(error, t('model.switch'));
+              });
             } else {
               if (
                 isStandaloneModelPickerUnavailable({
