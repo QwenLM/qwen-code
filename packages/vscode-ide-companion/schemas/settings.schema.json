@@ -36,12 +36,12 @@
           "minimum": 0
         },
         "newSessionModel": {
-          "description": "Default for new workspace threads without a model selection.",
+          "description": "Default model channel for new Web Shell workspace threads without a model selection.",
           "type": "string",
           "default": "default"
         },
         "subSessionModel": {
-          "description": "Used for new delegated sessions unless a model is specified.",
+          "description": "Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).",
           "type": "string",
           "default": "default"
         },

@@ -131,26 +131,8 @@ export function confirmedModelChannel(models: unknown) {
     : undefined;
 }
 
-export function resolveConfirmedModelChannel(
-  models: unknown,
-  cwd: string,
-  environment?: Readonly<NodeJS.ProcessEnv>,
-) {
-  const selection = confirmedModelSelection(models);
-  if (!selection) return undefined;
-  if (!environment) return confirmedModelChannel(models);
-  try {
-    const loaded = readSettingsSnapshot(cwd, {
-      environment,
-      workspaceTrusted: true,
-      tolerateUnsupportedVersion: true,
-    });
-    return catalog(loaded, environment).find(
-      (row) => row.modelId === selection.modelId,
-    )?.value;
-  } catch {
-    return undefined;
-  }
+export function resolveConfirmedModelChannel(models: unknown) {
+  return confirmedModelChannel(models);
 }
 
 function catalog(

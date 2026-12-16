@@ -2151,11 +2151,7 @@ export function createSubSessionLauncher(
                       info.callerSessionId,
                     )
                   : await bridge.getSessionContextStatus(info.callerSessionId);
-                return resolveConfirmedModelChannel(
-                  status.state.models,
-                  boundWorkspace,
-                  opts.modelPolicyEnv,
-                );
+                return resolveConfirmedModelChannel(status.state.models);
               },
             );
           } catch (error) {
@@ -3331,11 +3327,7 @@ export function createSubSessionLauncher(
                       info.callerSessionId,
                     )
                   : await bridge.getSessionContextStatus(info.callerSessionId);
-                return resolveConfirmedModelChannel(
-                  status.state.models,
-                  boundWorkspace,
-                  opts.modelPolicyEnv,
-                );
+                return resolveConfirmedModelChannel(status.state.models);
               },
             }
           : {}),

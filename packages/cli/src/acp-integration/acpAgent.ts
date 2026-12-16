@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
+import { buildModelBaseUrlOverrideLayers } from '../utils/modelConfigUtils.js';
 import { handleChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
@@ -16621,6 +16622,8 @@ class QwenAgent implements Agent {
           (merged as { experimental?: { sessionWorkflow?: unknown } })
             .experimental?.sessionWorkflow === true;
         const reloadedSessionWorkflow = readSessionWorkflow(newMerged);
+        const reloadedBaseUrlOverrideLayers =
+          buildModelBaseUrlOverrideLayers(newMerged);
         // Apply the reloaded gate to live sessions unconditionally. A
         // merged↔merged diff against `oldMerged` is unreliable here:
         // `this.settings` is a replaceable "latest loaded" cache that many
@@ -16662,6 +16665,7 @@ class QwenAgent implements Agent {
         const results = await Promise.allSettled(
           sessions.map(async ([id, session]) => {
             const config = session.getConfig();
+            config.setBaseUrlOverrideLayers(reloadedBaseUrlOverrideLayers);
             if (hookFailures.has(config)) {
               skipped.push(id);
               return;
@@ -19011,28 +19015,37 @@ class QwenAgent implements Agent {
         : config.getCurrentModelRegistryBaseUrl?.(),
     );
 
+    const effectiveBaseUrl = config.getContentGeneratorConfig?.()?.baseUrl;
     const mappedAvailableModels = filterModelEntriesForDisplay(
       modelOptions,
-    ).map(({ model, modelId }) => ({
-      modelId,
-      name: model.label,
-      description: model.description ?? null,
-      _meta: {
-        contextLimit:
-          model.contextWindowSize ??
-          tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
-        authType: model.authType,
-        baseModelId: model.id,
-        ...(model.modalities !== undefined
-          ? { modalities: model.modalities }
-          : {}),
-        ...(model.baseUrl !== undefined
-          ? { baseUrl: sanitizeProviderBaseUrl(model.baseUrl) }
-          : {}),
-        ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
-        isRuntime: model.isRuntimeModel === true,
-      },
-    }));
+    ).map(({ model, modelId }) => {
+      const baseUrl =
+        modelId === currentModelId &&
+        typeof effectiveBaseUrl === 'string' &&
+        effectiveBaseUrl.trim() !== ''
+          ? effectiveBaseUrl
+          : model.baseUrl;
+      return {
+        modelId,
+        name: model.label,
+        description: model.description ?? null,
+        _meta: {
+          contextLimit:
+            model.contextWindowSize ??
+            tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
+          authType: model.authType,
+          baseModelId: model.id,
+          ...(model.modalities !== undefined
+            ? { modalities: model.modalities }
+            : {}),
+          ...(baseUrl !== undefined
+            ? { baseUrl: sanitizeProviderBaseUrl(baseUrl) }
+            : {}),
+          ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
+          isRuntime: model.isRuntimeModel === true,
+        },
+      };
+    });
 
     return {
       currentModelId,

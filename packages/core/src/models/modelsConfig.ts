@@ -76,7 +76,6 @@ function compatibleAuthScope(selected: string, authType: AuthType): boolean {
 
 export interface ModelBaseUrlOverrideLayers {
   cli?: string;
-  envBaseUrls?: Readonly<Record<string, string>>;
   settings?: { selectedType?: string; baseUrl?: string };
 }
 
@@ -97,9 +96,8 @@ function resolveAmbientSwitchBaseUrl(
       source: { kind: 'cli', detail: '--openaiBaseUrl' },
     };
   }
-  const envSource = layers ? (layers.envBaseUrls ?? {}) : environment;
   for (const envKey of AUTH_ENV_MAPPINGS[authType].baseUrl) {
-    const value = envSource[envKey];
+    const value = environment[envKey];
     if (value?.trim()) {
       return { value, source: { kind: 'env', envKey } };
     }
@@ -197,7 +195,7 @@ export interface ModelsConfigOptions {
  */
 export class ModelsConfig {
   private readonly modelRegistry: ModelRegistry;
-  private readonly baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
+  private baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   private subscriptionCatalogIdentity?: string;
   private subscriptionModelsRevision = 0;
   private subscriptionScenesRevision = 0;
@@ -1852,6 +1850,10 @@ export class ModelsConfig {
       modelProvidersConfig,
       providerProtocolConfig,
     );
+  }
+
+  updateBaseUrlOverrideLayers(layers?: ModelBaseUrlOverrideLayers): void {
+    this.baseUrlOverrideLayers = layers;
   }
 
   /** The raw providers config the registry was last built from. */

@@ -383,16 +383,9 @@ describe('workspace session model policy', () => {
         },
       ],
     };
-    expect(
-      resolveConfirmedModelChannel(defaultMetaModels, '/source', {
-        OPENAI_BASE_URL: 'https://a.example/v1',
-      }),
-    ).toBe(a);
-    expect(
-      resolveConfirmedModelChannel(defaultMetaModels, '/source', {
-        OPENAI_BASE_URL: 'https://b.example/v1',
-      }),
-    ).toBe(b);
+    expect(resolveConfirmedModelChannel(defaultMetaModels)).toBe(
+      confirmedModelChannel(defaultMetaModels),
+    );
     const qwenOauth = {
       merged: {
         security: { auth: { selectedType: 'qwen-oauth' } },

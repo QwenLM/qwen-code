@@ -5571,6 +5571,10 @@ export class Config {
     this.baseLlmClient?.clearPerModelGeneratorCache();
   }
 
+  setBaseUrlOverrideLayers(layers?: ModelBaseUrlOverrideLayers): void {
+    this.modelsConfig.updateBaseUrlOverrideLayers(layers);
+  }
+
   getReasoningSnapshot(): ReasoningSnapshot {
     return (this.reasoningSnapshot ??= captureReasoningSnapshot(
       this.getAllConfiguredModels(),

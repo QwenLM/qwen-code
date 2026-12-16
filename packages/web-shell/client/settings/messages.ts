@@ -59,7 +59,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Channel unavailable — select another',
   'settings.label.serve.newSessionModel': 'New session model',
   'settings.description.serve.newSessionModel':
-    'For new workspace threads without an explicit model. Existing sessions stay unchanged.',
+    'For new Web Shell workspace threads without an explicit model. Existing sessions stay unchanged.',
   'settings.label.serve.subSessionModel': 'Sub-session model',
   'settings.description.serve.subSessionModel':
     'Choose a fixed channel or inherit the confirmed parent model. Explicit selections take priority.',
@@ -280,7 +280,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.advisorModel': '顾问模型',
   'settings.label.serve.newSessionModel': '新主会话模型',
   'settings.description.serve.newSessionModel':
-    '仅用于未指定模型的新会话，不影响已有会话。',
+    '仅用于未指定模型的新 Web Shell 主会话，不影响已有会话。',
   'settings.label.serve.subSessionModel': '子会话模型',
   'settings.description.serve.subSessionModel':
     '可固定渠道或继承父会话已生效的模型。显式指定的模型优先。',

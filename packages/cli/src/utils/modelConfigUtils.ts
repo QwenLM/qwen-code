@@ -8,10 +8,7 @@ import {
   normalizeReasoningEffort,
   REASONING_EFFORT_TIERS,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import {
-  AUTH_ENV_MAPPINGS,
-  MODEL_GENERATION_CONFIG_FIELDS,
-} from '@qwen-code/qwen-code-core/models/constants.js';
+import { MODEL_GENERATION_CONFIG_FIELDS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
 import type { ModelBaseUrlOverrideLayers } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import {
@@ -360,6 +357,25 @@ function findUniqueCrossProtocolModel(
   return { protocol, provider };
 }
 
+export function buildModelBaseUrlOverrideLayers(
+  settings: Pick<Settings, 'security'>,
+  cliBaseUrl?: string,
+): ModelBaseUrlOverrideLayers {
+  const settingsAuthType = settings.security?.auth?.selectedType;
+  const settingsBaseUrl = settings.security?.auth?.baseUrl;
+  return {
+    ...(cliBaseUrl?.trim() ? { cli: cliBaseUrl } : {}),
+    ...(settingsBaseUrl?.trim()
+      ? {
+          settings: {
+            ...(settingsAuthType ? { selectedType: settingsAuthType } : {}),
+            baseUrl: settingsBaseUrl,
+          },
+        }
+      : {}),
+  };
+}
+
 export function resolveCliGenerationConfig(
   inputs: CliGenerationConfigInputs,
 ): ResolvedCliGenerationConfig {
@@ -532,28 +548,10 @@ export function resolveCliGenerationConfig(
   const settingsAuthType = settings.security?.auth?.selectedType;
   const settingsAuthMatches =
     !settingsAuthType || isSameOrCompatibleAuthType(settingsAuthType, authType);
-  const envBaseUrls: Record<string, string> = {};
-  for (const mapping of Object.values(AUTH_ENV_MAPPINGS)) {
-    for (const envKey of mapping.baseUrl) {
-      const value = env[envKey];
-      if (typeof value === 'string' && value.trim() !== '') {
-        envBaseUrls[envKey] = value;
-      }
-    }
-  }
-  const settingsBaseUrl = settings.security?.auth?.baseUrl;
-  const baseUrlOverrideLayers: ModelBaseUrlOverrideLayers = {
-    ...(argv.openaiBaseUrl?.trim() ? { cli: argv.openaiBaseUrl } : {}),
-    ...(Object.keys(envBaseUrls).length > 0 ? { envBaseUrls } : {}),
-    ...(settingsBaseUrl?.trim()
-      ? {
-          settings: {
-            ...(settingsAuthType ? { selectedType: settingsAuthType } : {}),
-            baseUrl: settingsBaseUrl,
-          },
-        }
-      : {}),
-  };
+  const baseUrlOverrideLayers = buildModelBaseUrlOverrideLayers(
+    settings,
+    argv.openaiBaseUrl,
+  );
 
   const configSources: ModelConfigSourcesInput = {
     authType,

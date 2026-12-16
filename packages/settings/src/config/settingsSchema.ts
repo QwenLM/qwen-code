@@ -415,7 +415,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: false,
         default: 'default' as string,
         description:
-          'Default for new workspace threads without a model selection.',
+          'Default model channel for new Web Shell workspace threads without a model selection.',
         showInDialog: false,
       },
       subSessionModel: {
@@ -425,7 +425,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: false,
         default: 'default' as string,
         description:
-          'Used for new delegated sessions unless a model is specified.',
+          'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
         showInDialog: false,
       },
       maxConcurrentSubSessionsPerCaller: {
