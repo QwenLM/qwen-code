@@ -14,6 +14,7 @@ import {
   realpath,
   rename,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -89,6 +90,10 @@ async function worktreeFixture(options?: {
   cwdSidecarInWorktree?: boolean;
   legacySidecar?: boolean;
   invalidWorktreeRoot?: boolean;
+  worktreeRoot?: string;
+  beforeResumeSession?: () => Promise<void>;
+  mutateSidecarToWorkspaceRoot?: boolean;
+  relocationError?: string;
 }) {
   const root = await realpath(
     await mkdtemp(path.join(tmpdir(), 'sub-wt-recovery-')),
@@ -123,6 +128,7 @@ async function worktreeFixture(options?: {
   };
   await writeWorktreeSession(sidecarPath, sidecar);
   await createWorktreeSessionMarkerExclusive(worktreePath, sessionId);
+  const sidecarJson = await readFile(sidecarPath, 'utf8');
   const execution: BridgeSessionExecutionSnapshot = {
     workspaceCwd,
     effectiveCwd: workspaceCwd,
@@ -137,9 +143,25 @@ async function worktreeFixture(options?: {
     defaultMode: 'default',
     sessionExecution: { [sessionId]: execution },
     events: (pid) => [chunkFor(pid, 'ok'), turnComplete(pid)],
+    beforeResumeSession: async () => {
+      await options?.beforeResumeSession?.();
+      if (options?.mutateSidecarToWorkspaceRoot) {
+        await writeFile(
+          sidecarPath,
+          JSON.stringify({
+            ...JSON.parse(sidecarJson),
+            worktreePath: workspaceCwd,
+          }),
+          'utf8',
+        );
+      }
+    },
   });
   fake.bridge.setSessionWorktree = vi.fn((id, worktree) => {
     expect(id).toBe(sessionId);
+    if (options?.relocationError) {
+      throw new Error(options.relocationError);
+    }
     Object.assign(execution, { effectiveCwd: worktree.path, worktree });
   });
   const resumeSpy = vi.spyOn(fake.bridge, 'resumeSession');
@@ -173,7 +195,9 @@ async function worktreeFixture(options?: {
     isTrusted: options?.isTrusted ?? (() => true),
     ...(options?.invalidWorktreeRoot
       ? { getWorktreeRoot: () => INVALID_WORKTREE_ROOT_SENTINEL }
-      : {}),
+      : options?.worktreeRoot !== undefined
+        ? { getWorktreeRoot: () => options.worktreeRoot }
+        : {}),
     restoreColdWorktreeSession: createSubSessionWorktreeRestorer({
       getRuntime: () => runtime,
       getArchiveCoordinator: () => archiveCoordinator,
@@ -201,7 +225,7 @@ async function worktreeFixture(options?: {
     service,
     sidecarPath,
     sidecar,
-    sidecarJson: await readFile(sidecarPath, 'utf8'),
+    sidecarJson,
     markerPath: path.join(worktreePath, '.qwen-session'),
     execution,
     fake,
@@ -295,6 +319,216 @@ it('refuses a worktree session whose sidecar is missing instead of falling back 
     await expect(lstat(fixture.sidecarPath)).rejects.toMatchObject({
       code: 'ENOENT',
     });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a missing sidecar when recorded cwd is under the default root but worktree.root was changed', async () => {
+  const fixture = await worktreeFixture({ worktreeRoot: '.trees' });
+  try {
+    const recordedCwd = path.join(
+      fixture.workspaceCwd,
+      '.qwen',
+      'worktrees',
+      'task',
+    );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        recordedCwd,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await rm(fixture.worktreePath, { recursive: true, force: true });
+    await expect(fixture.followUp()).rejects.toThrow(
+      /destination worktree state is missing or invalid.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a missing sidecar when recorded cwd sits under an old custom root with a git admin entry', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const recordedCwd = path.join(fixture.workspaceCwd, '.trees', 'task');
+    const adminDir = path.join(
+      fixture.workspaceCwd,
+      '.git',
+      'worktrees',
+      'task',
+    );
+    await mkdir(adminDir, { recursive: true });
+    await writeFile(
+      path.join(adminDir, 'gitdir'),
+      `${path.join(recordedCwd, '.git')}\n`,
+      'utf8',
+    );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        recordedCwd,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await rm(fixture.worktreePath, { recursive: true, force: true });
+    await expect(fixture.followUp()).rejects.toThrow(
+      /destination worktree state is missing or invalid.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('allows an ordinary cold session /cd into another repository linked worktree', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    await mkdir(path.join(fixture.workspaceCwd, '.git'), {
+      recursive: true,
+    });
+    const otherRepo = path.join(fixture.root, 'other-repo');
+    const otherAdmin = path.join(otherRepo, '.git', 'worktrees', 'other-wt');
+    const otherWorktree = path.join(fixture.root, 'other-wt');
+    await mkdir(otherAdmin, { recursive: true });
+    await mkdir(otherWorktree, { recursive: true });
+    await writeFile(path.join(otherAdmin, 'commondir'), '../..\n', 'utf8');
+    await writeFile(
+      path.join(otherWorktree, '.git'),
+      `gitdir: ${otherAdmin}\n`,
+      'utf8',
+    );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        otherWorktree,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).resolves.toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
+    expect(fixture.resumeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceCwd: fixture.workspaceCwd }),
+    );
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('still refuses an ordinary cold session /cd into another worktree of the bound repository', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const boundGitDir = path.join(fixture.workspaceCwd, '.git');
+    const adminDir = path.join(boundGitDir, 'worktrees', 'other');
+    const otherWorktree = path.join(fixture.workspaceCwd, '.custom', 'other');
+    await mkdir(adminDir, { recursive: true });
+    await mkdir(otherWorktree, { recursive: true });
+    await writeFile(path.join(adminDir, 'commondir'), '../..\n', 'utf8');
+    await writeFile(
+      path.join(otherWorktree, '.git'),
+      `gitdir: ${adminDir}\n`,
+      'utf8',
+    );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        otherWorktree,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).rejects.toThrow(
+      /destination worktree state is missing or invalid.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('allows a cold session whose recorded cwd equals the bound workspace when worktree.root is invalid', async () => {
+  const fixture = await worktreeFixture({ invalidWorktreeRoot: true });
+  try {
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).resolves.toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('fails closed when walking the recorded cwd hits an unreadable path', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const loop = path.join(fixture.workspaceCwd, 'loop');
+    await symlink('loop', loop);
+    const recordedCwd = path.join(loop, 'task');
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        recordedCwd,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).rejects.toThrow(
+      /destination worktree state is missing or invalid.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('rejects a legacy sidecar that becomes invalid during restore and cleans up', async () => {
+  const fixture = await worktreeFixture({
+    legacySidecar: true,
+    mutateSidecarToWorkspaceRoot: true,
+  });
+  try {
+    await expect(fixture.followUp()).rejects.toThrow(
+      /worktree sidecar path failed containment/,
+    );
+    expect(fixture.fake.prompts).toEqual([]);
+    expect(fixture.fake.kills).toContain(fixture.sessionId);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('fails closed with cleanup when legacy worktree relocation throws', async () => {
+  const fixture = await worktreeFixture({
+    legacySidecar: true,
+    relocationError: 'relocation exploded',
+  });
+  try {
+    await expect(fixture.followUp()).rejects.toThrow(
+      /Could not restore the destination worktree session: relocation exploded/,
+    );
+    expect(fixture.fake.prompts).toEqual([]);
+    expect(fixture.fake.kills).toContain(fixture.sessionId);
   } finally {
     await fixture.cleanup();
   }

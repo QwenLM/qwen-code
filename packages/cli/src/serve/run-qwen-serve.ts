@@ -16,7 +16,10 @@ import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { stopSubSessionLaunchers } from './runtime-app-shutdown.js';
+import {
+  createSingleFlightDisposer,
+  stopSubSessionLaunchers,
+} from './runtime-app-shutdown.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
@@ -4901,7 +4904,6 @@ async function runQwenServeImpl(
       () => runtimeStartupError,
     );
   const shutdownBridges = new WeakSet<AcpSessionBridge>();
-  const disposedRuntimeApps = new WeakMap<Application, Promise<void>>();
   const stoppedExtensionReconcilers = new WeakSet<Application>();
   const stoppedTrustPolicyMonitors = new WeakSet<Application>();
   const stopTrustPolicyMonitor = (app: Application | undefined): void => {
@@ -4984,16 +4986,9 @@ async function runQwenServeImpl(
       daemonLog.warn(message),
     );
   };
-  const disposeRuntimeAppResources = (
-    app: Application | undefined,
-  ): Promise<void> => {
-    if (!app) return Promise.resolve();
-    const existing = disposedRuntimeApps.get(app);
-    if (existing) return existing;
-    const pending = disposeRuntimeAppResourcesImpl(app);
-    disposedRuntimeApps.set(app, pending);
-    return pending;
-  };
+  const disposeRuntimeAppResources = createSingleFlightDisposer(
+    (app: Application) => disposeRuntimeAppResourcesImpl(app),
+  );
   const disposeRuntimeAppResourcesImpl = async (
     app: Application,
   ): Promise<void> => {
