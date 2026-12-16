@@ -64,12 +64,51 @@ function redactPemPrivateKeyBlocks(text: string): {
   return { text: out + text.slice(cursor), count };
 }
 
+const BENIGN_QUOTED_PROSE_LEAD_WORDS = new Set([
+  'must',
+  'should',
+  'need',
+  'needs',
+  'can',
+  'cannot',
+  'may',
+  'might',
+  'will',
+  'would',
+  'could',
+  'is',
+  'are',
+  'was',
+  'were',
+  'do',
+  'does',
+  'did',
+  'has',
+  'have',
+  'had',
+  'minimum',
+  'maximum',
+  'example',
+  'please',
+  'never',
+  'always',
+  'only',
+  'use',
+  'avoid',
+  'ensure',
+  'keep',
+  'note',
+]);
+
 function isBenignQuotedProse(value: string): boolean {
-  if (value.length > 16 || !/\s/.test(value) || /[^A-Za-z\s]/.test(value)) {
+  if (value.length > 16 || /[^A-Za-z\s]/.test(value)) {
     return false;
   }
-  const firstWord = value.trimStart().split(/\s+/, 1)[0] ?? '';
-  return firstWord.length <= 8;
+  const words = value.trim().split(/\s+/).filter(Boolean);
+  if (words.length < 3) {
+    return false;
+  }
+  return BENIGN_QUOTED_PROSE_LEAD_WORDS.has((words[0] ?? '').toLowerCase());
 }
 
 const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{

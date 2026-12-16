@@ -376,11 +376,45 @@ describe('managed-local-fork extractor', () => {
     expect(secondPass.redactedCount).toBe(0);
   });
 
+  it('redacts passphrase-like quoted credential values and heuristic boundaries', () => {
+    const redactedCases = [
+      'password: "correct horse"',
+      'api_key: "my secret"',
+      'password: "alpha bravo"',
+      'password: "abcdefgh ijklmno"',
+      'PASSWORD="abcdefg hjklmno"',
+      'password: "alpha bravo car"',
+      'password: "must be"',
+      'password: "must be l0ng"',
+      'password: "must be very long"',
+    ];
+    const result = redactHandoffText(redactedCases.join('\n'));
+
+    for (const forbidden of [
+      'correct horse',
+      'my secret',
+      'alpha bravo',
+      'abcdefgh',
+      'abcdefg',
+      'must be',
+    ]) {
+      expect(result.text).not.toContain(forbidden);
+    }
+    expect(result.redactedCount).toBe(redactedCases.length);
+
+    const secondPass = redactHandoffText(result.text);
+    expect(secondPass.text).toBe(result.text);
+    expect(secondPass.redactedCount).toBe(0);
+  });
+
   it('preserves benign quoted prose after credential keys', () => {
     const source = [
       'password: "must be long"',
       "password: 'must be long'",
       'The password: "must be long"',
+      'password: "MUST BE LONG"',
+      'password: "Should be long"',
+      'password: "use a long token"',
     ].join('\n');
 
     const result = redactHandoffText(source);

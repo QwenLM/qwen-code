@@ -148,8 +148,14 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
     markers, so re-redacting an edited multi-line prompt preserves turn
     headings, line structure, and is idempotent. Quoted inline credential
     values are replaced in full (including spaces, opposite quotes, backticks,
-    or escaped quotes); short letter-only multiword quoted prose after
-    credential keys (for example `password: "must be long"`) is preserved.
+    or escaped quotes). A narrow prose exemption preserves only values of at
+    most 16 characters containing solely letters and whitespace, with at least
+    three words and an instructional or auxiliary leading word from a fixed
+    allowlist (for example `password: "must be long"`). Passphrase-like values
+    such as `password: "correct horse"` or `api_key: "my secret"`, shorter
+    values, values with digits or punctuation, and non-allowlisted leading
+    words are still redacted; an allowlisted auxiliary-led three-word phrase
+    within the boundary remains unredacted by design.
     Split key/value credentials (env, YAML, JSON, `Authorization:` forms) are
     matched by a linear line-aware scanner that strips shell/env/decorated
     prefixes by slicing only the matched prefix, and accepts YAML/Markdown/
