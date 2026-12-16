@@ -38,6 +38,13 @@ describe('splitMarkdownTableRow', () => {
     expect(splitMarkdownTableRow(' ` | backtick ')).toEqual(['`', 'backtick']);
   });
 
+  it('treats an unpaired escaped backtick as literal text', () => {
+    expect(splitMarkdownTableRow(' \\` | Meaning ')).toEqual([
+      '\\`',
+      'Meaning',
+    ]);
+  });
+
   it('treats an unclosed multi-backtick run as literal text', () => {
     expect(splitMarkdownTableRow('``a | `b | c')).toEqual(['``a', '`b', 'c']);
   });

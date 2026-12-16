@@ -19,6 +19,7 @@ import { useRenderMode } from '../contexts/RenderModeContext.js';
 import { parseCodeFenceInfo } from './markdown-utilities.js';
 import {
   fitPendingSlice,
+  hasUnclosedBacktickRun,
   splitMarkdownTableRow,
   TABLE_ROW_RE,
   TABLE_SEPARATOR_RE,
@@ -534,15 +535,17 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
       tableHeaders.length > 0 &&
       /^\s*\|/.test(line) &&
       (!tableRowMatch ||
-        splitMarkdownTableRow(tableRowMatch[1]).length < tableHeaders.length)
+        splitMarkdownTableRow(tableRowMatch[1]).length < tableHeaders.length ||
+        hasUnclosedBacktickRun(tableRowMatch[1]))
     ) {
       // Live streaming frontier: the final line is a row still being typed —
       // either mid-cell (`| a | b` with no closing `|` yet) or closed but with
       // fewer cells than the header (`| a |` while `| a | b | c |` is coming, an
       // intermediate that itself matches the row regex). Both would otherwise
       // render as a padded row that fills in cell by cell and flips as the
-      // closing `|`/columns arrive, jittering the frame. Hold the row back until
-      // it has all its columns: skip it so `inTable` stays set and the
+      // closing `|`/columns arrive, jittering the frame. An unclosed backtick is
+      // the same case: its closer would turn pipes already counted as column
+      // breaks into code. Hold the row back until it has all its columns: skip it so `inTable` stays set and the
       // end-of-content handler renders only the COMPLETE rows as a live table.
       // The whole row (border + all cells) then appears in one step. Guarded on
       // `tableHeaders.length > 0` so the header + separator never blank out with

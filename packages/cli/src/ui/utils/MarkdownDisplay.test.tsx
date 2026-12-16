@@ -530,6 +530,40 @@ Some text before.
       expect(output).not.toContain('four');
     });
 
+    it('never draws cells split inside a code span that is still streaming', () => {
+      const table = `| A | B |
+|---|---|
+| one | two |
+`;
+      const row = '| `a|b|c` | d |';
+      const frame = (length: number) => {
+        const { lastFrame } = renderWithProviders(
+          <MarkdownDisplay
+            {...baseProps}
+            text={(table + row.slice(0, length)).replace(/\n/g, eol)}
+            isPending={true}
+          />,
+        );
+        return lastFrame() ?? '';
+      };
+      const held = frame(0);
+      for (let length = 1; length < row.length; length++) {
+        expect(frame(length)).toBe(held);
+      }
+      expect(frame(row.length)).toContain('a|b|c');
+    });
+
+    it('draws a row with an unmatched backtick once the next line starts', () => {
+      const text = `| A | B |
+|---|---|
+| \` | tick |
+| one`.replace(/\n/g, eol);
+      const { lastFrame } = renderWithProviders(
+        <MarkdownDisplay {...baseProps} text={text} isPending={true} />,
+      );
+      expect(lastFrame() ?? '').toContain('tick');
+    });
+
     it('renders the previously-held frontier row once it terminates', () => {
       const text = `| A | B |
 |---|---|

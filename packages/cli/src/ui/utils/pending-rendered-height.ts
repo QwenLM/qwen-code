@@ -61,15 +61,14 @@ function hasClosingBacktickRun(
   return false;
 }
 
-/**
- * Splits one markdown table row into its cells, honouring escaped pipes
- * (`\|`), inline code spans and inline math spans. Shared so table detection
- * and the renderer agree on column counts.
- */
-export function splitMarkdownTableRow(row: string): string[] {
+function scanMarkdownTableRow(row: string): {
+  cells: string[];
+  hasUnclosedBacktickRun: boolean;
+} {
   const cells: string[] = [];
   let current = '';
   let activeCodeFenceLength = 0;
+  let hasUnclosedBacktickRun = false;
 
   for (let index = 0; index < row.length; index++) {
     const char = row[index]!;
@@ -94,6 +93,8 @@ export function splitMarkdownTableRow(row: string): string[] {
         // the start of a code span, so it must not hide the row's later pipes.
         if (hasClosingBacktickRun(row, index + runLength, runLength)) {
           activeCodeFenceLength = runLength;
+        } else {
+          hasUnclosedBacktickRun = true;
         }
       } else if (runLength === activeCodeFenceLength) {
         activeCodeFenceLength = 0;
@@ -122,7 +123,24 @@ export function splitMarkdownTableRow(row: string): string[] {
   }
 
   cells.push(current.trim());
-  return cells;
+  return { cells, hasUnclosedBacktickRun };
+}
+
+/**
+ * Splits one markdown table row into its cells, honouring escaped pipes
+ * (`\|`), inline code spans and inline math spans. Shared so table detection
+ * and the renderer agree on column counts.
+ */
+export function splitMarkdownTableRow(row: string): string[] {
+  return scanMarkdownTableRow(row).cells;
+}
+
+/**
+ * True when a partial streamed row could still split differently: its closing
+ * backtick may be on the way, which would turn the pipes before it into code.
+ */
+export function hasUnclosedBacktickRun(row: string): boolean {
+  return scanMarkdownTableRow(row).hasUnclosedBacktickRun;
 }
 
 /** Estimated terminal rows a non-table line occupies once wrapped to `width`. */
