@@ -3708,13 +3708,18 @@ export const AppContainer = (props: AppContainerProps) => {
             // an error for a turn whose messages are already in the model's
             // context and never displayed.
             const injectedMessages = (err as { messages?: Content[] }).messages;
-            if (
-              Array.isArray(injectedMessages) &&
-              injectedMessages.length > 0
-            ) {
+            const hasInjectedMessages =
+              Array.isArray(injectedMessages) && injectedMessages.length > 0;
+            if (hasInjectedMessages) {
               renderSpeculatedMessages(injectedMessages);
             }
             if (appliedFiles.length > 0 || damagedFiles.length > 0) {
+              if (!hasInjectedMessages) {
+                historyManager.addItem(
+                  { type: 'user', text: submittedValue, sentToModel: false },
+                  Date.now(),
+                );
+              }
               // Resubmitting would either run the same tool calls over edits
               // that already landed (the second run compounds the first), or
               // run them over a file that a failed copy left truncated or

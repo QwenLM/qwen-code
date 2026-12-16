@@ -698,6 +698,11 @@ describe('AppContainer State Management', () => {
       ),
     );
 
+    expect(historyManager.addItem).toHaveBeenNthCalledWith(
+      1,
+      { type: 'user', text: suggestion, sentToModel: false },
+      expect.any(Number),
+    );
     expect(addMessage).not.toHaveBeenCalled();
     expect(logSpeculationMock).toHaveBeenCalledOnce();
     const event = logSpeculationMock.mock.calls[0]![1] as SpeculationEvent;
