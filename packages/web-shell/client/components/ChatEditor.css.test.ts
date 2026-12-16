@@ -286,7 +286,7 @@ describe('Model picker desktop fit', () => {
         decls: [
           'width: max-content',
           'min-width: 280px',
-          'max-width: min(420px, var(--radix-popover-content-available-width, 420px), calc(100vw - 16px))',
+          'max-width: min(500px, var(--radix-popover-content-available-width, 500px), calc(100vw - 16px))',
         ],
       },
     ]);

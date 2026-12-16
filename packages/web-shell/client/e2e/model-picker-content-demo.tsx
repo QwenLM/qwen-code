@@ -46,7 +46,19 @@ const models = [
       ].map((label) => ({ id: `${label}(openai)`, label }))
     : []),
   ...(params.has('longNames')
-    ? longNames.map((label) => ({ id: `${label}(openai)`, label }))
+    ? longNames.map((label) => ({
+        id: `${label}(openai)`,
+        label,
+        ...(params.get('reasoning') === '1'
+          ? {
+              reasoningPreview: {
+                enabled: true,
+                effort: 'xhigh',
+                efforts: ['low', 'medium', 'xhigh'],
+              },
+            }
+          : {}),
+      }))
     : []),
   ...(params.has('manyModels')
     ? Array.from({ length: 20 }, (_, index) => ({

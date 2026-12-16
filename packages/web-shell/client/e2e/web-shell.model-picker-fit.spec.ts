@@ -53,29 +53,50 @@ async function metrics(target: Locator) {
 test('provider-prefixed model names stay on one line in the desktop picker', async ({
   page,
 }) => {
-  const popover = await openDesktopPicker(page, 'longNames');
+  const popover = await openDesktopPicker(page, 'longNames&reasoning=1');
   const width = await popover.evaluate(
     (element) => element.getBoundingClientRect().width,
   );
   // The floor is 280px; the catalogue's widest row pushes past it, up to the cap.
   expect(width).toBeGreaterThan(280);
-  expect(width).toBeLessThanOrEqual(420);
+  expect(width).toBeLessThanOrEqual(500);
 
   for (const name of prefixed) {
-    const row = label(popover, name);
-    await expect(row).toHaveText(name);
-    const measured = await metrics(row);
+    const row = popover.locator(`[data-model-id="${name}(openai)"]`);
+    const rowLabel = row.locator('[class*="dropdownItemLabel"]');
+    await expect(rowLabel).toHaveText(name);
+    await expect(
+      row.locator('[data-web-shell-model-row-effort]'),
+    ).not.toBeEmpty();
+    const measured = await row.evaluate((element) => {
+      const label = element.querySelector<HTMLElement>(
+        '[class*="dropdownItemLabel"]',
+      )!;
+      const nameRow = element.querySelector<HTMLElement>(
+        '[class*="dropdownItemNameRow"]',
+      );
+      const style = getComputedStyle(label);
+      return {
+        clientWidth: label.clientWidth,
+        scrollWidth: label.scrollWidth,
+        height: label.getBoundingClientRect().height,
+        nameRowHeight: nameRow?.getBoundingClientRect().height ?? 0,
+        lineHeight: Number.parseFloat(style.lineHeight),
+      };
+    });
     // One line, and nothing clipped: the dated suffix that tells two snapshots
-    // apart is on the same line as the model it belongs to.
+    // apart is on the same line as the model it belongs to, and the inline
+    // reasoning label shares that line.
     expect(measured.height).toBeLessThanOrEqual(measured.lineHeight + 1);
     expect(measured.scrollWidth).toBeLessThanOrEqual(measured.clientWidth + 1);
+    expect(measured.nameRowHeight).toBeLessThanOrEqual(measured.lineHeight + 1);
   }
 });
 
 test('a name past the width cap still wraps rather than ellipsizing', async ({
   page,
 }) => {
-  const popover = await openDesktopPicker(page, 'longNames');
+  const popover = await openDesktopPicker(page, 'longNames&reasoning=1');
   const measured = await metrics(label(popover, pastCap));
   expect(measured.text).toBe(pastCap);
   expect(measured.whiteSpace).toBe('normal');
@@ -86,7 +107,10 @@ test('a name past the width cap still wraps rather than ellipsizing', async ({
 test('the desktop list shows more rows than the floor height fits', async ({
   page,
 }) => {
-  const popover = await openDesktopPicker(page, 'longNames&manyModels');
+  const popover = await openDesktopPicker(
+    page,
+    'longNames&reasoning=1&manyModels',
+  );
   const list = popover.locator('[class*="dropdownList"]');
   const measured = await list.evaluate((element) => {
     const rows = [...element.querySelectorAll('[data-model-id]')];
