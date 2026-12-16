@@ -113,6 +113,35 @@ describe('retry-status-notifier', () => {
     });
   });
 
+  it('skips the active delay at most once and clears it with the retry', () => {
+    const notify = vi.fn();
+    const skipDelay = vi.fn();
+    const notifier = new RetryStatusNotifier({
+      sessionId: 'session-5',
+      notify,
+    });
+    notifier.onRetry({
+      attempt: 1,
+      maxRetries: 3,
+      delayMs: 2_000,
+      skipDelay,
+    });
+    expect(notifier.skipRetryDelay()).toBe(true);
+    expect(notifier.skipRetryDelay()).toBe(false);
+    expect(skipDelay).toHaveBeenCalledOnce();
+
+    const nextSkip = vi.fn();
+    notifier.onRetry({
+      attempt: 2,
+      maxRetries: 3,
+      delayMs: 4_000,
+      skipDelay: nextSkip,
+    });
+    notifier.clear();
+    expect(notifier.skipRetryDelay()).toBe(false);
+    expect(nextSkip).not.toHaveBeenCalled();
+  });
+
   it('clears an active retry when a retry event carries no retryInfo', () => {
     const notify = vi.fn();
     const notifier = new RetryStatusNotifier({

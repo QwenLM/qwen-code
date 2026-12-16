@@ -49,6 +49,7 @@ function render(
     backgroundKind?: string;
     trailing?: ReactNode;
     onCancel?: () => void;
+    onRetryNow?: () => void;
     cancelArmed?: boolean;
     retryStatus?: {
       attempt: number;
@@ -786,6 +787,82 @@ describe('StreamingStatus retry status', () => {
     expect(retry?.getAttribute('title')).toBe(
       '重试中（第 3/10 次），4分12秒 后重试 — 503 · upstream overloaded',
     );
+  });
+
+  it('renders the inline retry-now button during retry and invokes onRetryNow', () => {
+    vi.useFakeTimers();
+    const onRetryNow = vi.fn();
+    const container = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+        onRetryNow,
+      },
+    );
+
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-streaming-retry-now]',
+    );
+    expect(button?.textContent).toBe('Retry now');
+    expect(
+      container.querySelector(
+        '[class*="streamingMeta"] button[data-web-shell-streaming-retry-now]',
+      ),
+    ).toBe(button);
+    act(() => {
+      button?.click();
+    });
+    expect(onRetryNow).toHaveBeenCalledOnce();
+    expect(button?.disabled).toBe(true);
+    act(() => {
+      button?.click();
+    });
+    expect(onRetryNow).toHaveBeenCalledOnce();
+  });
+
+  it('localizes the retry-now button in zh-CN and omits it outside retry', () => {
+    const retryContainer = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+        onRetryNow: vi.fn(),
+      },
+      'zh-CN',
+    );
+    expect(
+      retryContainer.querySelector('[data-web-shell-streaming-retry-now]')
+        ?.textContent,
+    ).toBe('立即重试');
+
+    const activeContainer = render({}, { onRetryNow: vi.fn() });
+    expect(
+      activeContainer.querySelector('[data-web-shell-streaming-retry-now]'),
+    ).toBeNull();
+
+    const noCallbackContainer = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+      },
+    );
+    expect(
+      noCallbackContainer.querySelector('[data-web-shell-streaming-retry-now]'),
+    ).toBeNull();
   });
 });
 

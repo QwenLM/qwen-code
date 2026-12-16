@@ -525,6 +525,7 @@ import {
   STATUS_SCHEMA_VERSION,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  SKIP_RETRY_DELAY_EXT_METHOD,
   mapDomainErrorToErrorKind,
   type AcpPreflightKind,
   type ServeErrorKind,
@@ -10550,6 +10551,7 @@ class QwenAgent implements Agent {
       method === PROMPT_CANCEL_METHOD ||
       method === MID_TURN_SEND_NOW_METHOD ||
       method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD ||
+      method === SKIP_RETRY_DELAY_EXT_METHOD ||
       method.startsWith('qwen/control/session/') ||
       method.startsWith('qwen/status/session/') ||
       method.startsWith('qwen/session/') ||
@@ -14290,6 +14292,17 @@ class QwenAgent implements Agent {
         }
 
         return { language: resolvedLanguage, sessions, failed };
+      }
+      case SKIP_RETRY_DELAY_EXT_METHOD: {
+        const sessionId = params['sessionId'];
+        if (typeof sessionId !== 'string' || sessionId.length === 0) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid or missing sessionId',
+          );
+        }
+        const session = this.sessionOrThrow(sessionId);
+        return { skipped: session.skipRetryDelay() };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle:
         return handleChapterTitle(params, this.sessionOrThrow.bind(this));

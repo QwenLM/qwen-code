@@ -2538,6 +2538,28 @@ export function createDaemonSessionActions({
       }
     },
 
+    async retryNow() {
+      const session = requireSessionForAction(
+        addNotice,
+        sessionRef.current,
+        'Retry now failed',
+        'retry_now',
+      );
+      try {
+        return await withActionTimeout(
+          session.retryNow(),
+          'Retry now timed out',
+        );
+      } catch (error) {
+        throw dispatchActionError(
+          addNotice,
+          'Retry now failed',
+          error,
+          'retry_now',
+        );
+      }
+    },
+
     async refreshModels(beforeRefresh, options) {
       const session = sessionRef.current;
       const before = getConnection();

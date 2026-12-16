@@ -4429,6 +4429,7 @@ export const ZH: Messages = {
   'status.disconnected': '断开连接',
   'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.retryNow': '立即重试',
   'stream.retryStatus': (v) =>
     `重试中 ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
   'stream.retryStatusTitle': (v) =>

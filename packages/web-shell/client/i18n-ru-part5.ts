@@ -627,6 +627,7 @@ export const RU_PART5: Record<
   'status.disconnected': 'Нет соединения',
   'stream.cancel': 'esc — отмена',
   'stream.cancelArmed': 'Нажмите Esc ещё раз, чтобы остановить',
+  'stream.retryNow': 'Повторить сейчас',
   'stream.retryStatus': (v) =>
     `Повтор ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
   'stream.retryStatusTitle': (v) =>

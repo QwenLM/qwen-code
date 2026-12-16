@@ -4890,6 +4890,23 @@ whether callers are sharing a default `sessionScope: "single"` session. For
 independent per-thread conversations, create sessions with
 `sessionScope: "thread"` so prompts serialize only within that thread.
 
+### `POST /session/:id/retry-now`
+
+Skip the active model-retry backoff wait on the live session so its next attempt runs immediately. Idempotent: an idle session, or a runtime whose child does not support the extension, returns `{ "skipped": false }` instead of failing.
+
+```bash
+curl -X POST http://127.0.0.1:4170/session/$SID/retry-now
+# → 200 {"skipped":true}
+```
+
+Response (200):
+
+```json
+{ "skipped": true }
+```
+
+Errors: `404` when the live session does not exist. The route is scoped to the owning live session runtime and never falls back to the primary workspace.
+
 ### `POST /session/:id/sub-sessions`
 
 A person sends a prompt from the page of session `:id` using `session_sub_session_send`. A send queues a turn and reports its result to the open session. On the same daemon, a person can select any other active session in a trusted workspace or start a new session. Choosing the workspace approves that local send, the target keeps its own approval mode and the delegation depth limit does not apply.

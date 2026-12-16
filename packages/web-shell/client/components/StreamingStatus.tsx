@@ -21,6 +21,8 @@ interface StreamingStatusProps {
   backgroundKind?: string;
   /** Live model-retry backoff state; shown in the single-line status row. */
   retryStatus?: StreamingRetryStatus;
+  /** Skip the active retry backoff wait and retry immediately. */
+  onRetryNow?: () => void;
   /**
    * When true, the daemon reports the session has an in-flight prompt. The
    * indicator stays visible even while streamingState is idle, so long tool
@@ -84,6 +86,7 @@ export function StreamingStatus({
   backgroundLabel,
   backgroundKind,
   retryStatus,
+  onRetryNow,
   hasActivePrompt,
   showResponseTokensPerSecond = false,
   onCancel,
@@ -105,6 +108,10 @@ export function StreamingStatus({
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
   const [, setRetryTick] = useState(0);
+  const [retryNowBusy, setRetryNowBusy] = useState(false);
+  const retryNowBusyTimerRef = useRef<
+    ReturnType<typeof setTimeout> | undefined
+  >(undefined);
   // A finger emits touchstart before the compatibility mousedown, which tells
   // us not to dismiss the software keyboard mid-tap: the viewport resize
   // would move this button before its click arrives (#12462).
@@ -147,6 +154,25 @@ export function StreamingStatus({
     const interval = setInterval(() => setRetryTick((tick) => tick + 1), 1000);
     return () => clearInterval(interval);
   }, [isActive, retryAt]);
+
+  useEffect(() => {
+    if (!isActive || retryStatus) return;
+    if (retryNowBusyTimerRef.current !== undefined) {
+      clearTimeout(retryNowBusyTimerRef.current);
+      retryNowBusyTimerRef.current = undefined;
+    }
+    setRetryNowBusy(false);
+  }, [isActive, retryStatus]);
+
+  useEffect(
+    () => () => {
+      if (retryNowBusyTimerRef.current !== undefined) {
+        clearTimeout(retryNowBusyTimerRef.current);
+        retryNowBusyTimerRef.current = undefined;
+      }
+    },
+    [],
+  );
 
   if (!isActive) return null;
   const retryNow = Date.now();
@@ -235,6 +261,18 @@ export function StreamingStatus({
     retryTitleDetails.length > 0
       ? `${retryTitleBase} — ${retryTitleDetails.join(' · ')}`
       : retryTitleBase;
+  const handleRetryNowClick = () => {
+    if (!onRetryNow || retryNowBusy) return;
+    setRetryNowBusy(true);
+    onRetryNow();
+    if (retryNowBusyTimerRef.current !== undefined) {
+      clearTimeout(retryNowBusyTimerRef.current);
+    }
+    retryNowBusyTimerRef.current = setTimeout(() => {
+      retryNowBusyTimerRef.current = undefined;
+      setRetryNowBusy(false);
+    }, 800);
+  };
 
   return (
     <>
@@ -268,6 +306,29 @@ export function StreamingStatus({
               {timeStr}
               {tokenStr}
               {tokenRateStr}
+            </>
+          )}
+          {retryStatus && onRetryNow && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className={styles.cancelHint}
+                data-web-shell-streaming-retry-now
+                onTouchStart={() => {
+                  pressWasTouchRef.current = true;
+                }}
+                onPointerDown={(event) => {
+                  pressWasTouchRef.current = event.pointerType !== 'mouse';
+                }}
+                onMouseDown={(event) => {
+                  if (pressWasTouchRef.current) event.preventDefault();
+                }}
+                onClick={handleRetryNowClick}
+                disabled={retryNowBusy || !onRetryNow}
+              >
+                {t('stream.retryNow')}
+              </button>
             </>
           )}
           {' · '}

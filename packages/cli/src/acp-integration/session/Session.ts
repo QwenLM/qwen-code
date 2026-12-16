@@ -2515,6 +2515,10 @@ export class Session implements SessionContext {
    */
   private permissionQueue = new SessionPermissionQueue();
   private readonly retryStatusNotifier: RetryStatusNotifier;
+  private readonly activeModelSendOverrides = new Map<
+    symbol,
+    string | undefined
+  >();
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -11561,10 +11565,9 @@ export class Session implements SessionContext {
       return { responseStream: null, stopReason: 'cancelled' };
     }
 
-    const model =
-      options.getModelOverride?.() ??
-      options.modelOverride ??
-      this.config.getModel();
+    const requestModelOverride =
+      options.getModelOverride?.() ?? options.modelOverride;
+    const model = requestModelOverride ?? this.config.getModel();
     const requestRouteKey = await this.#requestRouteKeyForModel(model);
     if (abortSignal.aborted) {
       debugLogger.debug(
@@ -11690,8 +11693,10 @@ export class Session implements SessionContext {
     // marks. Only the ledger key is normalized — promptId keeps its prompt
     // identity.
     const ledgerTurnKey = deriveLedgerTurnKey(promptId);
+    const sendLockToken = Symbol('session-model-send');
     let sourceStream: AsyncGenerator<StreamEvent>;
     try {
+      this.activeModelSendOverrides.set(sendLockToken, requestModelOverride);
       const historyPromptId = options.historyPromptId ?? options.promptId;
       if (options.newTurn && !abortSignal.aborted) {
         this.config
@@ -11733,16 +11738,19 @@ export class Session implements SessionContext {
         },
       );
     } catch (error) {
+      this.activeModelSendOverrides.delete(sendLockToken);
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
       throw error;
     }
     if (!sourceStream) {
+      this.activeModelSendOverrides.delete(sendLockToken);
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
       return { responseStream: null, stopReason: 'end_turn' };
     }
     const config = this.config;
     const callResponses = this.#callResponses;
     const retryStatusNotifier = this.retryStatusNotifier;
+    const activeModelSendOverrides = this.activeModelSendOverrides;
     const responseStream = (async function* () {
       let committed = false;
       let receivedChunk = false;
@@ -11795,6 +11803,7 @@ export class Session implements SessionContext {
           commitMemoryDelivery();
         }
       } finally {
+        activeModelSendOverrides.delete(sendLockToken);
         retryStatusNotifier.clear();
         if (!committed && receivedChunk && abortSignal.aborted) {
           commitMemoryDelivery();
@@ -15907,6 +15916,10 @@ export class Session implements SessionContext {
       });
   }
 
+  skipRetryDelay(): boolean {
+    return this.retryStatusNotifier.skipRetryDelay();
+  }
+
   /**
    * Sets the model for the current session.
    * Validates the model ID and switches the model via Config.
@@ -15998,6 +16011,13 @@ export class Session implements SessionContext {
         throw RequestError.invalidParams(undefined, error.message);
       }
       throw error;
+    }
+
+    const hasLockedModelOverride = [
+      ...this.activeModelSendOverrides.values(),
+    ].some(Boolean);
+    if (!hasLockedModelOverride) {
+      this.skipRetryDelay();
     }
 
     const after = this.config.getContentGeneratorConfig?.();

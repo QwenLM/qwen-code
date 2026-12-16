@@ -1080,6 +1080,9 @@ function makeBridge(
     async cancelSession(sessionId: string) {
       cancelCalls.push(sessionId);
     },
+    async skipRetryDelay() {
+      return { skipped: false };
+    },
     recordHeartbeat(sessionId: string) {
       heartbeatCalls.push(sessionId);
       return { sessionId, lastSeenAt: 1_782_921_600_000 };

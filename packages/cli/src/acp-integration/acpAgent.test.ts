@@ -31258,6 +31258,7 @@ describe('QwenAgent sessionIdContext binding', () => {
       cancelPendingPrompt?: ReturnType<typeof vi.fn>;
       releaseTodoStopGuardQueuedPromptWait?: ReturnType<typeof vi.fn>;
       sendMidTurnInputNow?: ReturnType<typeof vi.fn>;
+      skipRetryDelay?: ReturnType<typeof vi.fn>;
     } = {},
   ) {
     const id = overrides.sessionId ?? sessionId;
@@ -31280,6 +31281,8 @@ describe('QwenAgent sessionIdContext binding', () => {
         overrides.releaseTodoStopGuardQueuedPromptWait ??
         vi.fn().mockReturnValue(true),
       sendMidTurnInputNow: overrides.sendMidTurnInputNow ?? vi.fn(),
+      skipRetryDelay:
+        overrides.skipRetryDelay ?? vi.fn().mockReturnValue(false),
     };
   }
 
@@ -31310,6 +31313,28 @@ describe('QwenAgent sessionIdContext binding', () => {
     );
 
     runSpy.mockRestore();
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('routes _qwencode/skip_retry_delay to the session', async () => {
+    const { agent, agentPromise } = await bootAgent();
+    await agent.initialize({ clientCapabilities: {} });
+    const skipRetryDelay = vi
+      .fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValue(false);
+    (agent as unknown as { sessions: Map<string, unknown> }).sessions.set(
+      sessionId,
+      makeSession({ skipRetryDelay }),
+    );
+    await expect(
+      agent.extMethod('_qwencode/skip_retry_delay', { sessionId }),
+    ).resolves.toEqual({ skipped: true });
+    await expect(
+      agent.extMethod('_qwencode/skip_retry_delay', { sessionId }),
+    ).resolves.toEqual({ skipped: false });
+    expect(skipRetryDelay).toHaveBeenCalledTimes(2);
     mockConnectionState.resolve();
     await agentPromise;
   });

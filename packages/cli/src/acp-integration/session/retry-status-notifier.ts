@@ -15,6 +15,7 @@ export interface RetryInfoLike {
   errorMessage?: string;
   statusCode?: number;
   phase?: string;
+  skipDelay?: () => void;
 }
 
 export interface RetryStatusNotificationPayload {
@@ -112,6 +113,7 @@ export function buildRetryStatusNotification(
 
 export class RetryStatusNotifier {
   private active = false;
+  private activeSkipDelay: (() => void) | undefined;
 
   constructor(
     private readonly options: {
@@ -130,6 +132,7 @@ export class RetryStatusNotifier {
       this.clear();
       return;
     }
+    this.activeSkipDelay = retryInfo.skipDelay;
     const payload = buildRetryStatusNotification(
       this.options.sessionId,
       retryInfo,
@@ -142,7 +145,16 @@ export class RetryStatusNotifier {
     );
   }
 
+  skipRetryDelay(): boolean {
+    const skipDelay = this.activeSkipDelay;
+    this.activeSkipDelay = undefined;
+    if (!skipDelay) return false;
+    skipDelay();
+    return true;
+  }
+
   clear(): void {
+    this.activeSkipDelay = undefined;
     if (!this.active) return;
     this.active = false;
     const payload: RetryStatusClearPayload = {

@@ -2924,6 +2924,15 @@ export function ChatPane({
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
                           retryStatus={activeSessionRetryStatus}
+                          onRetryNow={
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  void actions
+                                    .retryNow()
+                                    .catch(() => undefined);
+                                }
+                          }
                           onCancel={
                             readOnly
                               ? undefined

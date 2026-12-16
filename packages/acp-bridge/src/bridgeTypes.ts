@@ -2689,6 +2689,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   ): Promise<void>;
 
   /**
+   * Skip the active model-retry backoff wait for the session. Idempotent:
+   * returns `{ skipped: false }` when no wait is active or the child runtime
+   * does not support the extension. Throws `SessionNotFoundError` when the
+   * id is unknown.
+   */
+  skipRetryDelay(
+    sessionId: string,
+    context?: BridgeClientRequestContext,
+  ): Promise<{ skipped: boolean }>;
+
+  /**
    * Subscribe to the session's event stream. Throws
    * `SessionNotFoundError` when the id is unknown.
    */
