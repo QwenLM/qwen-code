@@ -37,7 +37,7 @@ function useSubSessionTasks(
   enabled: boolean,
   refreshKey = 0,
   lockedWorkspaceCwd?: string,
-): DaemonSessionSubSessionTaskStatus[] {
+) {
   const actions = useActions();
   const ownerGuard = useDaemonSessionOwnerGuard();
   const ownerRef = useRef(ownerGuard.capture());
@@ -49,12 +49,18 @@ function useSubSessionTasks(
     : 0;
   const [tasks, setTasks] = useState<DaemonSessionSubSessionTaskStatus[]>([]);
   const [tick, setTick] = useState(0);
+  const request = useMemo(
+    () => ({ actions, enabled, owner, refreshKey, sessionId, tick, version }),
+    [actions, enabled, owner, refreshKey, sessionId, tick, version],
+  );
+  const [successfulRequest, setSuccessfulRequest] = useState<typeof request>();
 
   useEffect(() => {
     setTasks([]);
   }, [owner, sessionId]);
 
   useEffect(() => {
+    const { actions, enabled, owner, sessionId } = request;
     if (!enabled || !sessionId) return;
     let disposed = false;
     actions
@@ -67,12 +73,13 @@ function useSubSessionTasks(
         if (disposed || !owner.isCurrent() || snapshot.sessionId !== sessionId)
           return;
         setTasks(snapshot.subSessions ?? []);
+        setSuccessfulRequest(request);
       })
       .catch(() => undefined);
     return () => {
       disposed = true;
     };
-  }, [actions, enabled, owner, refreshKey, sessionId, tick, version]);
+  }, [request]);
 
   const running = tasks.some((task) => task.status === 'running');
   useEffect(() => {
@@ -85,13 +92,17 @@ function useSubSessionTasks(
   }, [running]);
 
   // A locked workspace may not list launches into another one.
-  return useMemo(
+  const visible = useMemo(
     () =>
       lockedWorkspaceCwd
         ? tasks.filter((task) => task.workspaceCwd === lockedWorkspaceCwd)
         : tasks,
     [lockedWorkspaceCwd, tasks],
   );
+  return {
+    tasks: visible,
+    currentTasks: successfulRequest === request ? visible : undefined,
+  };
 }
 
 /**
@@ -109,6 +120,7 @@ export function useEnvironmentSubSessions(deps: {
     capabilities?: { features: readonly string[] };
   };
   refreshKey: number;
+  tasksSupported?: boolean;
   lockedWorkspaceCwd?: string;
   workspaceCwd?: string;
   logicalSessionKey: string | undefined;
@@ -148,6 +160,7 @@ export function useEnvironmentSubSessions(deps: {
   const {
     connection,
     refreshKey,
+    tasksSupported = true,
     lockedWorkspaceCwd,
     workspaceCwd,
     logicalSessionKey,
@@ -159,9 +172,10 @@ export function useEnvironmentSubSessions(deps: {
     setEnvironmentPanelOpen,
     persistEnvironmentPanelOpen,
   } = deps;
-  const tasks = useSubSessionTasks(
+  const { tasks, currentTasks } = useSubSessionTasks(
     connection.sessionId,
-    connection.status === 'connected' &&
+    tasksSupported &&
+      connection.status === 'connected' &&
       connection.capabilities?.features.includes(
         SESSION_SUB_SESSION_SEND_FEATURE,
       ) === true,
@@ -311,6 +325,7 @@ export function useEnvironmentSubSessions(deps: {
   return useMemo(
     () => ({
       tasks,
+      currentTasks,
       props: {
         subSessions: tasks,
         subSessionWorkspaceCwd: workspaceCwd,
@@ -334,6 +349,7 @@ export function useEnvironmentSubSessions(deps: {
       cancellingIds,
       catalogSummaries,
       connection.sessionId,
+      currentTasks,
       onCancelSubSession,
       onOpenPanel,
       onOpenSubSession,

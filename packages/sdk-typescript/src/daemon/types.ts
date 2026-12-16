@@ -17,6 +17,7 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
+import type { DaemonCleanupSnapshot } from './cleanup-types.js';
 import type {
   DaemonExtensionInstallType,
   DaemonExtensionOriginSource,
@@ -25,6 +26,12 @@ import type {
   DaemonExtensionDetails,
 } from './extension-status-types.js';
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
+import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
+
+export type {
+  DaemonWorkspaceRemovalActivity,
+  DaemonWorkspaceRemovalResult,
+} from './workspace-removal-types.js';
 import type {
   DaemonStatusChannelSnapshot,
   DaemonStatusReportIssue,
@@ -35,7 +42,6 @@ import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
-import type { DaemonHookEntry } from './hook-status-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
@@ -45,11 +51,6 @@ import type {
 } from './task-runtime-types.js';
 import type { DaemonWorktreeInfo } from './worktree-types.js';
 
-export type {
-  DaemonHookEntry,
-  DaemonHookHealthStatus,
-  DaemonHookSource,
-} from './hook-status-types.js';
 export type {
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
@@ -87,15 +88,7 @@ export type {
   DaemonSessionArtifactTurnAttribution,
   KnownDaemonSessionArtifactTurnAction,
 } from './session-artifacts.js';
-export type {
-  DaemonSessionIssueInfo,
-  DaemonSessionPrActivity,
-  DaemonSessionPrCommentActivity,
-  DaemonSessionPrInfo,
-  DaemonSessionPrMergeStateStatus,
-  DaemonSessionPrReviewDecision,
-  DaemonSessionPrRole,
-} from './session-pr-types.js';
+export type * from './session-pr-types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -273,17 +266,6 @@ export interface DaemonGitCloneJob {
   error?: { code: string; message: string };
 }
 
-export interface DaemonWorkspaceRemovalActivity {
-  sessions: number;
-  activePrompts: number;
-  pendingSessionStarts: number;
-  acpConnections: number;
-  memoryTasks: number;
-  channelWorkers: number;
-  voiceSessions?: number;
-  workspaceRuntime?: number;
-}
-
 export interface DaemonRuntimeStopRequest {
   confirmInterruptions: true;
   expectedChannelId: string;
@@ -367,15 +349,6 @@ export interface DaemonWorkspaceRuntimeStopResult
   workspaceId: string;
   committedAcpChildren: number;
   maxConcurrentChildren: number | null;
-}
-
-export interface DaemonWorkspaceRemovalResult {
-  removed: true;
-  workspaceId: string;
-  workspaceCwd: string;
-  forced: boolean;
-  persistedRegistrationRemoved: boolean;
-  activity: DaemonWorkspaceRemovalActivity;
 }
 
 /** In-progress Git operation detected from the repo's transient state. */
@@ -679,7 +652,7 @@ export type DaemonGitHubPullRequestChecks =
   | 'pending'
   | 'none';
 
-/** A single open pull request in the list. */
+/** A single pull request in the workspace list. */
 export interface DaemonGitHubPullRequest {
   number: number;
   title: string;
@@ -687,11 +660,22 @@ export interface DaemonGitHubPullRequest {
   /** Author login, or empty when the account was deleted. */
   author: string;
   headRefName: string;
-  state: 'open' | 'draft';
+  baseRefName?: string;
+  state: 'open' | 'draft' | 'merged' | 'closed';
   reviewDecision: DaemonGitHubPullRequestReviewDecision | null;
   checks: DaemonGitHubPullRequestChecks;
   /** Unix timestamp in seconds. */
   updatedAt: number;
+}
+
+/** Query parameters for `GET /workspaces/:workspace/github/prs`. */
+export interface DaemonGitHubPullRequestsQuery {
+  state?: 'open' | 'closed' | 'merged' | 'all';
+  author?: string;
+  search?: string;
+  limit?: number;
+  refresh?: boolean;
+  signal?: AbortSignal;
 }
 
 /** Response from `GET /workspaces/:workspace/github/prs`. */
@@ -701,6 +685,10 @@ export interface DaemonGitHubPullRequestList {
   /** `false` when the workspace is not a git repository. */
   available: boolean;
   pullRequests: DaemonGitHubPullRequest[];
+  /** Epoch milliseconds when the list was fetched from GitHub. */
+  fetchedAt?: number;
+  truncated?: boolean;
+  limit?: number;
 }
 
 /** One changed file within a pull request's file list. */
@@ -730,6 +718,13 @@ export interface DaemonGitHubPullRequestFiles {
 export interface DaemonGitHubPullRequestCreateResult {
   url: string;
   number: number | null;
+}
+
+/** Response from `GET /workspaces/:workspace/github/pr-template`. */
+export interface DaemonGitHubPullRequestTemplate {
+  v: 1;
+  workspaceCwd: string;
+  template: string | null;
 }
 
 /** Response from `GET /workspaces/:workspace/github/prs/resolve`. */
@@ -769,6 +764,8 @@ export interface DaemonBrand {
 /** Capabilities envelope returned from `GET /capabilities`. */
 export interface DaemonCapabilities {
   v: 1;
+  /** The default local home has no project store yet. */
+  firstTaskAvailable?: true;
   /**
    * Serve protocol versions supported by the daemon. Optional because this is
    * additive to v=1; older v=1 daemons omit it.
@@ -1418,6 +1415,7 @@ export interface DaemonStatusReport {
         heapLimitBytes: number;
       };
     };
+    cleanup?: DaemonCleanupSnapshot;
     /** Optional daemon-process performance counters. */
     perf?: {
       eventLoop: {
@@ -1550,6 +1548,8 @@ export interface DaemonGeneratedUiStatus {
 export interface DaemonSession {
   generatedUi?: DaemonGeneratedUiStatus;
   startupConfigApplied?: SessionStartupConfigApplied;
+  /** Effective automatic long-term memory policy ('on' or 'off') acknowledged by the daemon. */
+  automaticMemory?: 'on' | 'off';
   sessionId: string;
   /** Immutable runtime ownership root used for daemon routing. */
   workspaceCwd: string;
@@ -1851,6 +1851,8 @@ export interface DaemonSessionSummary {
   /** Present for live sessions in status and workspace-list responses. */
   pendingInteractions?: DaemonPendingInteraction[];
   isArchived?: boolean;
+  /** ISO 8601 timestamp when the session was archived; absent for active or pre-upgrade legacy archives. */
+  archivedAt?: string;
   isPinned?: boolean;
   pinnedAt?: string;
   groupId?: string | null;
@@ -2053,11 +2055,19 @@ export type DaemonSessionGroupFilter =
 
 export interface DaemonSessionListPageOptions {
   /**
-   * Descending order. Creation time requires session_created_at_sort, recency
-   * requires session_recency_sort, and question time or explicit updatedAt
-   * requires session_last_user_prompt_sort.
+   * Ordering key. Archive time (`archivedAt`) and alphabetical (`alphabetical`)
+   * require `session_archived_at_sort`, creation time requires
+   * `session_created_at_sort`, recency requires `session_recency_sort`, and
+   * question time or explicit `updatedAt` requires
+   * `session_last_user_prompt_sort`.
    */
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
+  sortBy?:
+    | 'updatedAt'
+    | 'lastUserPromptAt'
+    | 'recencyAt'
+    | 'createdAt'
+    | 'archivedAt'
+    | 'alphabetical';
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;
@@ -5173,6 +5183,10 @@ export interface DaemonRemoveMidTurnMessageResult {
   removed: boolean;
 }
 
+export interface DaemonReorderMidTurnMessagesResult {
+  reordered: boolean;
+}
+
 /**
  * `requested` is true when user messages were waiting in the mid-turn queue
  * and the agent was asked to deliver them now; false when none were waiting.
@@ -6132,141 +6146,21 @@ export interface DaemonRewindResult {
 // Issue #4514 T3.9: workspace + session hooks diagnostic surfaces.
 // ---------------------------------------------------------------------------
 
-/**
- * Widened event-name union for hook events. Core's `HookEventName` is a
- * closed enum; the `(string & {})` arm keeps SDK consumers forward-compat
- * when the daemon returns a new event name not yet in the SDK's enum.
- */
-export type DaemonHookEventName =
-  | 'PreToolUse'
-  | 'PostToolUse'
-  | 'PostToolUseFailure'
-  | 'PostToolBatch'
-  | 'Notification'
-  | 'UserPromptSubmit'
-  | 'UserPromptExpansion'
-  | 'SessionStart'
-  | 'Stop'
-  | 'SubagentStart'
-  | 'SubagentStop'
-  | 'PreCompact'
-  | 'PostCompact'
-  | 'SessionEnd'
-  | 'PermissionRequest'
-  | 'PermissionDenied'
-  | 'StopFailure'
-  | 'TodoCreated'
-  | 'TodoCompleted'
-  | 'InstructionsLoaded'
-  | 'FileChanged'
-  | (string & {});
-
-export type DaemonHookMatcherKind =
-  | 'toolName'
-  | 'agentType'
-  | 'trigger'
-  | 'sessionTrigger'
-  | 'error'
-  | 'notificationType'
-  | 'commandName'
-  | 'filePath';
-
-export interface DaemonHookEventMeta {
-  description: string;
-  matcherKind?: DaemonHookMatcherKind;
-}
-
-export interface DaemonCommandHookConfig {
-  type: 'command';
-  command: string;
-  /** Display text for an exec-form hook, with settings placeholders intact. */
-  commandText?: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  env?: Record<string, string>;
-  async?: boolean;
-  shell?: 'bash' | 'powershell';
-  statusMessage?: string;
-}
-
-export interface DaemonHttpHookConfig {
-  type: 'http';
-  url: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  headers?: Record<string, string>;
-  allowedEnvVars?: string[];
-  if?: string;
-  statusMessage?: string;
-  once?: boolean;
-}
-
-export interface DaemonFunctionHookConfig {
-  type: 'function';
-  id?: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  errorMessage?: string;
-  statusMessage?: string;
-}
-
-export interface DaemonPromptHookConfig {
-  type: 'prompt';
-  prompt: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  model?: string;
-  statusMessage?: string;
-}
-
-export interface DaemonUnknownHookConfig {
-  type: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  statusMessage?: string;
-}
-
-export type DaemonHookConfig =
-  | DaemonCommandHookConfig
-  | DaemonHttpHookConfig
-  | DaemonFunctionHookConfig
-  | DaemonPromptHookConfig
-  | DaemonUnknownHookConfig;
-
-export interface DaemonWorkspaceHooksStatus {
-  v: 1;
-  workspaceCwd: string;
-  initialized: boolean;
-  disabled: boolean;
-  hooks: DaemonHookEntry[];
-  events: Record<string, DaemonHookEventMeta>;
-  /** Project hooks await the user's approval; see the hooks approve control. */
-  pendingApproval?: boolean;
-  /** Sanitized display lines of the withheld hooks, for the approval prompt. */
-  pendingApprovalHooks?: string[];
-  /**
-   * The hash of the block the prompt renders. Echo it back to
-   * `approveWorkspaceHooks` so the decision binds to the exact block the
-   * user reviewed; a block that changed since the render stays pending.
-   */
-  pendingApprovalHash?: string;
-  errors?: DaemonStatusCell[];
-}
-
-export interface DaemonSessionHooksStatus {
-  v: 1;
-  sessionId: string;
-  workspaceCwd: string;
-  disabled: boolean;
-  hooks: DaemonHookEntry[];
-  errors?: DaemonStatusCell[];
-}
-
+export type {
+  DaemonHookEventName,
+  DaemonHookMatcherKind,
+  DaemonHookEventMeta,
+  DaemonCommandHookConfig,
+  DaemonHttpHookConfig,
+  DaemonFunctionHookConfig,
+  DaemonPromptHookConfig,
+  DaemonUnknownHookConfig,
+  DaemonHookConfig,
+  DaemonHookSource,
+  DaemonHookEntry,
+  DaemonWorkspaceHooksStatus,
+  DaemonSessionHooksStatus,
+} from './hooks-types.js';
 // ---------------------------------------------------------------------------
 // Workspace extensions diagnostic surface.
 // ---------------------------------------------------------------------------
@@ -6278,6 +6172,7 @@ export type {
   DaemonExtensionUpdateState,
   DaemonExtensionDetails,
 } from './extension-status-types.js';
+export type { DaemonHookHealthStatus } from './hooks-management-types.js';
 
 export interface DaemonExtensionEntry {
   /** SHA-256 of the last verified local replacement ZIP. */
@@ -6350,6 +6245,20 @@ export interface ExtensionManagementInstallRequest
   extends ExtensionInstallRequest {
   consent: true;
   activation: ExtensionInitialActivation;
+  /** Optional opaque caller-supplied digest persisted with the binding/install. */
+  sourceDigest?: string;
+}
+
+export interface ExtensionPruneRequest {
+  dryRun?: boolean;
+  missingWorkspaces?: boolean;
+  pruneDisabled?: boolean;
+}
+
+export interface PrunedExtensionSlot {
+  extensionId: string;
+  name: string;
+  versionSlot: string;
 }
 
 export type ExtensionActivationState = 'enabled' | 'disabled';
@@ -6378,6 +6287,9 @@ export interface WorkspaceExtensionProjectionEntry {
   extensionId: string;
   name: string;
   version: string;
+  versionKey?: string;
+  versionSlot?: string;
+  sourceDigest?: string;
   defaultActivation: ExtensionActivationState;
   workspaceActivation: ExtensionWorkspaceActivation;
   effectiveActivation: ExtensionActivationState;
@@ -6446,13 +6358,18 @@ export interface ExtensionOperationResult {
     | 'updated'
     | 'uninstalled'
     | 'checked'
-    | 'refreshed';
+    | 'refreshed'
+    | 'pruned';
   source?: string;
   name?: string;
   version?: string;
   extensionId?: string;
   versionKey?: string;
   versionSlot?: string;
+  sourceDigest?: string;
+  dryRun?: boolean;
+  removedWorkspaceRefs?: number;
+  pruned?: PrunedExtensionSlot[];
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   refreshed?: number;
@@ -6629,36 +6546,10 @@ export interface DaemonSubscriptionActivation {
   runtimeSync: DaemonModelProviderRuntimeSyncResult;
 }
 
-/**
- * WeChat login state. The credential is process-global (one account.json in
- * the daemon's home), so these views are served outside any workspace scope.
- * Neither carries the bot token: it is consumed by the daemon when it saves
- * the account and is never returned to a client.
- */
-export interface DaemonWeixinAccountStatus {
-  /** False once the daemon has disposed these routes; login is unavailable. */
-  enabled: boolean;
-  configured: boolean;
-  userId?: string;
-  savedAt?: string;
-}
-
-export interface DaemonWeixinLoginFlow {
-  id: string;
-  /** Not monotonic: `scanned` can return to `waiting` with a replacement QR. */
-  status: 'waiting' | 'scanned' | 'ready' | 'expired' | 'error';
-  /** Block-glyph QR rendering, absent when the encoder could not render it. */
-  qrText?: string;
-  /**
-   * The URL the operator scans. A live status does not guarantee one: while
-   * the daemon mints a replacement after an expiry the view has neither this
-   * nor qrText, and terminal views have neither. Derive the scan prompt from
-   * these two fields, never from `status`.
-   */
-  qrcodeUrl?: string;
-  /** Set on the failure terminals only; `ready` carries none. */
-  errorCode?: string;
-}
+export type {
+  DaemonWeixinAccountStatus,
+  DaemonWeixinLoginFlow,
+} from './weixin-types.js';
 
 export type {
   ManagedLocalLogSource,

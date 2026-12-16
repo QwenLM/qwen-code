@@ -96,6 +96,24 @@ final class JournalWriterLifecycle {
         return head;
     }
 
+    RestoreHead lockRecoveryImageWriter(String tenant, String workspace, String session, String writer,
+            long generation, String token) {
+        JournalStoreRows.validateScope(tenant, workspace, session);
+        fencing.requireCredential(tenant, workspace, session, token);
+        JournalStoreRows.validateStableId(writer, "writerId", 128);
+        JournalStoreRows.validateCounter(generation, "writerGeneration", 1);
+        // No tenant guard: publication holds no row before the Session root
+        // and copies no resource, so retention has nothing to protect here.
+        lockPublicationWriter(tenant, workspace, session, writer, generation, token, false, false);
+        fencing.requireOrdinaryAdmission(tenant, session);
+        RestoreHead head = storeRows.restoreHead(storeRows.requireHeadForUpdate(tenant, session));
+        if (!"READY".equals(head.recoveryStatus())) {
+            throw JournalStoreRows.conflict("managed_session_recovery_blocked",
+                    "The Session is blocked from recovery image publication.");
+        }
+        return head;
+    }
+
     JdbcManagedSessionStore.PublicationWriter lockPublicationWriter(String tenant, String workspace,
             String session, String writer, long generation, String token) {
         return lockPublicationWriter(tenant, workspace, session, writer, generation, token, true, true);

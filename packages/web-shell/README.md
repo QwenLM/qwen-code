@@ -1072,7 +1072,9 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 没有可用项目工作区时，侧栏不再显示合成的空「工作区」文件夹。
 主题可通过 `footer.items` 中的 `theme` 显示为底部按钮；若宿主希望把主题放入自己的
 设置，省略该项，在宿主设置中更新受控的 `theme` 属性，并通过 `onThemeChange`
-接收 WebShell 内的主题切换。
+接收 WebShell 内的主题切换。`footer.items` 还支持 `fontScale`（字号快捷切换控件），
+设置白名单（`settings.includeItems`）需包含 `builtin:font-size` 才会显示
+设置页的「字号大小」一栏；两者共享同一份浏览器本地字号偏好。
 
 双栏模式下，桌面端左侧包含常驻图标栏和可收起的首页栏。
 首页保留新建会话、置顶和工作区会话；
@@ -1176,7 +1178,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 `WebShellSettingsOptions.includeItems` 与 `excludeItems` 接受 `WebShellSettingItemId` 值。可导入 `WEB_SHELL_SETTING_ITEM_IDS` 获取受支持的只读列表。这些 ID 是经过整理的别名，而不是 daemon 的配置路径：`setting:language` 对应语言控件（界面语言），`setting:output-language` 对应模型输出语言（用户作用域，仅用户标签页显示），`setting:fast-model` 对应快速模型选择器。即使内部 schema 路径变化，别名也保持稳定。未知的运行时 ID 不匹配任何条目；配置白名单后，尚无公开别名的字段也会隐藏。
 
-前端内置块有自己的 ID：`builtin:chat-width`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
+前端内置块有自己的 ID：`builtin:chat-width`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
 
 归档会话管理位于 **设置 → 归档会话**，直接展示现有归档列表及工作区分组；侧边栏不再常驻“已归档”区块。只有进入该分类时才加载归档，离开后停止相关订阅。该分类沿用原有侧边栏归档功能的能力限制，禁用侧边栏的嵌入宿主不展示此分类；可通过 `builtin:archived-sessions` 控制其设置入口。嵌入宿主需在 `sidebar.footer.items` 中提供 `settings`，使用设置白名单时需加入 `builtin:archived-sessions`；既有白名单升级后不会自动加入该入口，隐藏设置入口或排除此分类会隐藏归档管理界面，底层归档 API 不受影响。支持来源元数据时，归档页内可独立切换任务／频道，不改变侧边栏活跃会话的筛选。
 
@@ -1202,7 +1204,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 ```
 
 公共类型 `WebShellModelManagementOptions` 的两个字段独立控制，省略均为 `true`。
-`allowAdd: false` 隐藏新增按钮和 `/auth` 建议，并在主窗口、欢迎页、分屏和侧任务中拦截手动输入的 `/auth` 及其别名 `/connect`、`/login`。输入框提交时，拦截位于宿主 `onSlashCommand` 回调之后、隐藏命令转发之前，宿主回调返回 `true` 即可接管；消息编辑、重试和侧任务初始发送不调用该回调。命令快照就绪后，daemon 命令按解析身份判断，同名项目/用户命令可保留；App 本地 `/auth` 路由仍是配置弹框入口。快照未就绪时，输入框保守拒绝配置命令名称；侧任务保留这类初始提示词等待加载，五秒后提示等待状态，信息到达后重新检查。添加模型弹框无法打开或保存。
+`allowAdd: false` 隐藏新增按钮和 `/auth` 建议，并在主窗口、欢迎页、分屏和侧任务中拦截手动输入的 `/auth`（含别名 `/connect`、`/login`）以及通过 `/config` 写入 `model.name`、`model.baseUrl` 或 `security.auth.*`（含布尔开关 `/config security.auth.useExternal`）的命令；只读 `/config` 查询及其他设置写入不受影响。输入框提交时，拦截位于宿主 `onSlashCommand` 回调之后、隐藏命令转发之前，宿主回调返回 `true` 即可接管；消息编辑、重试和侧任务初始发送不调用该回调。命令快照就绪后，daemon 命令按解析身份判断，同名项目/用户命令可保留；App 本地 `/auth` 路由仍是配置弹框入口。快照未就绪时，输入框保守拒绝配置命令名称；侧任务保留这类初始提示词等待加载，五秒后提示等待状态，信息到达后重新检查。添加模型弹框无法打开或保存。
 `allowDelete: false` 隐藏模型删除按钮并阻止删除动作。模型列表、当前标识、选择、`/model`、参数编辑及会话 `/delete` 保持原行为。
 
 动态收紧策略会关闭相关弹框或确认，之后的浏览器队列发送读取最新策略。已交给 SDK/daemon 的请求不能由 props 撤销。恢复允许不会重新打开旧弹框。
@@ -1496,11 +1498,13 @@ Chart/Data 控件、无数据提示和错误提示默认跟随 WebShell 语言�
 | `/fork`          | 本地实现 + ACP 透传 | 启动共享当前上下文的后台智能体。                                                                                        |
 | `/insight`       | ACP 透传            | 查看 insight 相关信息。                                                                                                 |
 
-## 当前会话内容搜索
+## 当前会话内容搜索与目录
 
-`conversationSearchThreshold` 控制搜索入口的消息数阈值，默认 `10`。
-当前会话的用户和助手消息数严格超过阈值时显示入口（默认第 11 条起），
-搜索图标位于左侧会话时间轴下方，采用适配窄栏的小尺寸；时间轴刻度隐藏时同步隐藏搜索入口。
+`conversationSearchThreshold` 控制纯搜索入口的消息数阈值，默认 `10`。
+当 daemon 支持会话轮次索引且当前会话至少包含 4 轮时，入口合并为统一的「搜索与目录」按钮：
+桌面宽屏下位于左侧会话时间轴下方并与刻度对齐，窄屏下放入标准聊天顶栏（无顶栏插槽的宿主在左上角提供单一入口）；
+点开后空态直接展示按本地日期分组、每页 25 轮的会话目录，输入关键词即时切换为消息搜索，清空后返回目录。
+不支持轮次索引或不足 4 轮的会话在用户和助手消息数严格超过 `conversationSearchThreshold` 时（默认第 11 条起）显示搜索入口，并在时间轴隐藏时同步隐藏。
 `WebShell` 和 `WebShellWithProviders` 均支持此 prop，例如
 `<WebShellWithProviders conversationSearchThreshold={20} {...connectionProps} />`。
 

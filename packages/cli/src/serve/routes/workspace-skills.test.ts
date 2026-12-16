@@ -36,7 +36,7 @@ import {
   registerWorkspaceQualifiedSkillsRoutes,
   registerWorkspaceSkillsRoutes,
 } from './workspace-skills.js';
-import type { UserSkillActivation } from '../../config/skill-settings.js';
+import type { UserSkillActivation } from '@qwen-code/serve/support/config/skill-settings.js';
 
 function createHarness(
   trusted = true,

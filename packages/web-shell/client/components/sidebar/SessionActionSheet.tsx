@@ -80,12 +80,14 @@ export interface SessionActionSheetProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
   stack?: SessionStackDetails;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
+  prActions?: SessionDetailsContentProps['prActions'];
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -100,12 +102,14 @@ export function SessionActionSheet({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot,
   workspaceLabel,
   parentSession,
   childSessionCount,
   stack,
   readOnly = false,
   onRefreshPr,
+  prActions,
   showDetails,
   actions,
   groupPicker,
@@ -317,12 +321,14 @@ export function SessionActionSheet({
             time={time}
             completedUnread={completedUnread}
             statusLabel={statusLabel}
+            suppressStatusDot={suppressStatusDot}
             workspaceLabel={workspaceLabel}
             parentSession={parentSession}
             childSessionCount={childSessionCount}
             stack={stack}
             readOnly={readOnly}
             onRefreshPr={onRefreshPr}
+            prActions={prActions}
             variant="sheet"
             resetSignal={open}
             onActionTriggered={() => onOpenChange(false)}

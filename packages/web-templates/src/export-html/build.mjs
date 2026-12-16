@@ -324,6 +324,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
 // with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
 // it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 24aab3c1e4 (#20575 and the web-shell/table-controls drift since
+// d6c3fd66f0) plus this contrast/typography slice measures 2,147,506 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,954,642, separate; +15,699 CSS
+// over the d6c3fd row above from the slice's scaled-typography CSS and main's
+// merged table controls). The +2,283 JS over that row is main's drift: this
+// slice changes no production JS/TS and the stylesheet is lifted out before
+// the JS budget check, so its CSS contributes zero renderer-JS bytes.
+// Third-party inputs are unchanged (first-party 2,133,695, lucide-react
+// 1,574,512, katex 601,340, react-dom 545,403) and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
 // Merging main 8cd4d89b76e3 (#20332 hidden-skill opacity, #20495 daemon perf
 // trim, #20377 managed kill, #20575 effort tiers, #20572 auth enforcedType,
 // #20580 stream timer arming, #20493 hook terminalSequence) on top of
@@ -341,7 +351,38 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_486;
+// Merging main d987c59ed4c3 on top of that row with the
+// session-external-records branch measures 2,153,436 injected JS bytes
+// (component CSS 1,988,057, byte identical to main's own build of the same
+// base), +1,750 over main's 2,151,686. The growth is this branch's extension
+// of parseQwenAgentMessageMeta in @qwen-code/sdk-protocol/session-agents: the
+// three bounded validators for the new _meta.qwenAgentMessage fields
+// (parseFiniteTimestamp, parseAgentMessageUsage, parseRemoteTarget) and their
+// allowlist spreads are called from the parser the document entry already uses
+// to render agent turns, so they are reachable and cannot be shaken out. Only
+// first-party input grows (2,149,722 -> 2,153,724); the third-party mix is
+// unchanged (lucide-react 1,574,512, katex 601,340, react-dom 545,403) and no
+// FORBIDDEN_DOCUMENT_INPUTS violation is reported. Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
+// Merging main 8bc317c6b625 on top of the table readability slice (which adds
+// the 5-locale markdownTable.readability.cellDialogTitle key and the
+// table-value-format module) measures 2,153,787 injected JS bytes on Node
+// 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
+// with the same 713 / 1,713 margins so the hard ceiling clears.
+// Merging main db93ab93a7a0 on top of the cancel-reason branch: the pinned
+// merge tree over base 5091f3fd2d measures 2,155,837 injected JS bytes on CI
+// Node 22.23.4 x64 (component CSS 1,981,697, unchanged from that base row),
+// +2,198 over main's own 2,153,639 there — six new turn.stopped* keys in the
+// three catalogs the document entry inlines (EN, ZH-CN and AR; zh-TW and RU
+// are transcript-stubbed) plus the transcript-reachable promptCancellation
+// normalizer. Main has since measured 2,153,709 at b587564a74 (+70, and
+// db93ab93a7a0 touches only packages/core, which the transcript entry does
+// not import), so this merged tree projects to 2,155,907, inside the
+// re-tracked ceiling. Re-track with the same 713 / 1,713 margins.
+// Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
+// validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_587;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

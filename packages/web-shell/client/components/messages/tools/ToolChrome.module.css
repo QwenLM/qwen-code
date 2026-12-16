@@ -132,7 +132,10 @@
 }
 
 .chatSummaryThoughtLabel {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -146,7 +149,10 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: inherit;
   opacity: 0;
   pointer-events: none;
@@ -211,7 +217,10 @@
   margin-top: 4px;
   padding-inline-start: 21px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   opacity: 0.9;
 }
@@ -239,7 +248,10 @@
 .workflowFallback {
   padding: 10px 12px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -354,7 +366,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   font-weight: 400;
 }
 
@@ -481,7 +497,11 @@
   gap: 8px;
   min-width: 0;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   font-weight: 400;
 }
 
@@ -492,16 +512,26 @@
 
 .iconError {
   color: var(--error-color);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .lineName {
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .lineArg {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -511,7 +541,10 @@
 
 .lineElapsed {
   margin-inline-start: auto;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   flex-shrink: 0;
 }
 
@@ -589,11 +622,14 @@
 
 .lineOutput {
   margin-inline-start: 16px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .expandedCard {
@@ -628,7 +664,11 @@
   max-width: 100%;
   overflow-wrap: anywhere;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   font-weight: 500;
 }
 
@@ -636,8 +676,11 @@
   min-width: 0;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -661,7 +704,11 @@
 .payloadLabel {
   margin-bottom: 4px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
@@ -680,7 +727,10 @@
   border-radius: 5px;
   background: var(--muted);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -696,7 +746,11 @@
 .payloadTruncated {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .payloadTruncated {
@@ -711,7 +765,11 @@
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   cursor: pointer;
 }
 
@@ -754,7 +812,10 @@
 .expandedOutput {
   margin: 0;
   padding: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
@@ -786,7 +847,10 @@
 
 .todoProgress {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
@@ -812,7 +876,11 @@
   align-items: center;
   gap: 4px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .shellBody {
@@ -836,7 +904,11 @@
 .shellFailure {
   margin: 0;
   color: var(--destructive);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -859,7 +931,11 @@
 .shellSection summary,
 .shellDetails summary {
   color: color-mix(in srgb, var(--foreground) 75%, var(--muted-foreground));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 500;
   cursor: pointer;
 }
@@ -877,7 +953,11 @@
   grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 12px;
   margin-bottom: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .shellDetails dt {

@@ -22,6 +22,7 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   GitForkIcon,
+  GitPullRequestIcon,
   PencilIcon,
   PlusIcon,
   PlugIcon,
@@ -64,6 +65,7 @@ export interface WorkspaceMenuActions {
   openTerminal?: () => void;
   newSession?: () => void;
   newWorktreeSession?: () => void;
+  openPullRequests?: () => void;
   createGroup?: () => void;
   moveUp?: () => void;
   moveDown?: () => void;
@@ -75,6 +77,7 @@ export interface WorkspaceMenuActions {
   managementTargets?: readonly WorkspaceMenuManagementTarget[];
   reload?: () => void;
   remove?: () => void;
+  removeDisabledReason?: string;
 }
 
 type ContentProps = ComponentProps<typeof DropdownMenuContent>;
@@ -131,12 +134,14 @@ export function hasWorkspaceMenuActions(
       actions.openTerminal ||
       actions.newSession ||
       actions.newWorktreeSession ||
+      actions.openPullRequests ||
       actions.createGroup ||
       actions.moveUp ||
       actions.moveDown ||
       visibleManagementEntries(actions).length > 0 ||
       actions.reload ||
-      actions.remove,
+      actions.remove ||
+      actions.removeDisabledReason,
   );
 }
 
@@ -258,6 +263,19 @@ export function WorkspaceMenu({
       </DropdownMenuItem>,
     );
   }
+  if (actions.openPullRequests) {
+    primary.push(
+      <DropdownMenuItem
+        key="pull-requests"
+        className={itemClass}
+        data-web-shell-workspace-menu-prs
+        onSelect={actions.openPullRequests}
+      >
+        <GitPullRequestIcon />
+        {t('githubPrs.title')}
+      </DropdownMenuItem>,
+    );
+  }
   if (actions.createGroup) {
     primary.push(
       <DropdownMenuItem
@@ -355,6 +373,24 @@ export function WorkspaceMenu({
       >
         <Trash2Icon />
         {t('sidebar.removeWorkspace')}
+      </DropdownMenuItem>,
+    ]);
+  } else if (actions.removeDisabledReason) {
+    sections.push([
+      <DropdownMenuItem
+        key="remove"
+        disabled
+        className={`${itemClass ?? ''} items-start`.trim()}
+        title={actions.removeDisabledReason}
+        aria-label={`${t('sidebar.removeWorkspace')}: ${workspace.cwd} (${actions.removeDisabledReason})`}
+      >
+        <Trash2Icon className="mt-0.5 shrink-0" />
+        <span className="flex min-w-0 flex-col">
+          <span>{t('sidebar.removeWorkspace')}</span>
+          <span className="text-[11px] font-normal text-muted-foreground">
+            {actions.removeDisabledReason}
+          </span>
+        </span>
       </DropdownMenuItem>,
     ]);
   }

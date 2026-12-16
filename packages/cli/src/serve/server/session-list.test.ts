@@ -46,6 +46,7 @@ import type {
 } from '../acp-session-bridge.js';
 import {
   InvalidCursorError,
+  MAX_SESSION_PAGE_SIZE,
   clearPersistedSessionListCacheForTest,
   getPersistedSessionListCacheVersions,
   hasActivePersistedSessionsCached,
@@ -789,12 +790,12 @@ describe('merged session catalog pagination', () => {
 
   it.each([
     { options: undefined, expectedSize: 20 },
-    { options: { size: 1_000 }, expectedSize: 100 },
+    { options: { size: 1_000 }, expectedSize: MAX_SESSION_PAGE_SIZE },
   ])(
     'bounds live-only pages to $expectedSize rows',
     async ({ options, expectedSize }) => {
       const { bridge } = bridgeFor(
-        Array.from({ length: 101 }, (_, i) => summary(i)),
+        Array.from({ length: MAX_SESSION_PAGE_SIZE + 1 }, (_, i) => summary(i)),
       );
 
       const result = await listWorkspaceSessionsForResponse(
