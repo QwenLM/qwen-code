@@ -5,12 +5,15 @@
  */
 
 export {
+  createStreamingChatRecordProjector,
   projectChatRecordsToDaemonTranscript,
+  projectChatRecordsToDaemonTranscriptAsync,
   TranscriptProjectionInputError,
 } from './ui/chat-record-transcript.js';
 export type {
   ChatRecordTranscriptOptions,
   ChatRecordTranscriptProjection,
+  StreamingChatRecordProjector,
   TranscriptProjectionDiagnostic,
   TranscriptProjectionInputErrorCode,
 } from './ui/chat-record-transcript.js';

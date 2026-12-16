@@ -141,7 +141,7 @@ function readSingleLinkRegularFile(filePath) {
 
 let atomicTmpSeq = 0;
 
-function writeAtomicPrivate(filePath, content) {
+export function writeAtomicPrivate(filePath, content) {
   try {
     const st = lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
@@ -763,7 +763,9 @@ export function buildExecutionRecord({
   workerPid = null,
   workerExe = null,
   workerExitEvidence = null,
+  commandExitCode = null,
   providerLifecycle = null,
+  bwrapIsolation = null,
   prTrust = null,
   executionClass = null,
 }) {
@@ -814,6 +816,15 @@ export function buildExecutionRecord({
     record.workerExitEvidence = workerExitEvidence;
   } else if (backend === 'provider-vm') {
     record.providerLifecycle = providerLifecycle;
+  } else if (backend === 'bwrap') {
+    if (supervisorPid !== null) record.supervisorPid = supervisorPid;
+    record.workerPid = workerPid;
+    record.workerExe = workerExe;
+    record.workerExitEvidence = workerExitEvidence;
+    if (Number.isInteger(commandExitCode)) {
+      record.commandExitCode = commandExitCode;
+    }
+    record.bwrapIsolation = bwrapIsolation;
   }
   return record;
 }
@@ -856,7 +867,9 @@ export function writeExecutionRecordAndBoundary({
   const liveErrors = [];
   if (
     verifyLivePid &&
-    (normalized.backend === 'firecracker' || normalized.backend === 'vfkit') &&
+    (normalized.backend === 'firecracker' ||
+      normalized.backend === 'vfkit' ||
+      normalized.backend === 'bwrap') &&
     Number.isInteger(normalized.workerPid) &&
     normalized.workerPid > 1 &&
     inspectPidState(normalized.workerPid).alive
@@ -921,6 +934,8 @@ export function writeExecutionRecordAndBoundary({
   let mode;
   if (normalized.executionClass === 'hardware-isolated') {
     mode = normalized.backend === 'provider-vm' ? 'vm' : 'microvm';
+  } else if (normalized.backend === 'bwrap') {
+    mode = 'bwrap';
   } else {
     mode = 'container';
   }

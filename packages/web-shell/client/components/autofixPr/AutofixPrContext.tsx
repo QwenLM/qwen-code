@@ -8,11 +8,18 @@ import { createContext, useContext } from 'react';
 import type { DaemonAutofixPrWatchList } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { AutofixPrWatchesReloadOptions } from '../../hooks/useAutofixPrWatches';
 import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
+import type {
+  AutofixPrFleetSnapshot,
+  WatchFleetMode,
+  WatchFleetPreferences,
+} from './watch-fleet-model';
 
 export interface AutofixPrStartSessionRequest {
   prompt: string;
   workspaceCwd?: string;
   sessionTitle?: string;
+  /** Propagate non-silent dispatch failures to the fleet controller. */
+  surfaceFailure?: boolean;
 }
 
 export interface AutofixPrInSessionRequest {
@@ -22,6 +29,80 @@ export interface AutofixPrInSessionRequest {
   workspaceCwd?: string;
   /** Localized copy for a dispatch failure; defaults to the start copy. */
   failureFallback?: string;
+  /** Keep the current view instead of switching to chat (fleet fallback). */
+  keepView?: boolean;
+  /** Propagate non-silent dispatch failures to the fleet controller. */
+  surfaceFailure?: boolean;
+}
+
+export interface AutofixPrDirectStartRequest {
+  prUrl: string;
+  prNumber: number;
+  sessionId?: string;
+  workspaceId?: string;
+  workspaceCwd?: string;
+  /** Fallback slash command when Slice 1 REST start is unsupported (404). */
+  fallbackPrompt: string;
+  sessionTitle?: string;
+}
+
+export interface AutofixPrStartOutcome {
+  ok: boolean;
+  transport: 'rest' | 'legacy_session' | 'legacy_new_session';
+  queued?: boolean;
+  degraded?: boolean;
+  error?: string;
+}
+
+export interface AutofixPrBatchStartSummary {
+  total: number;
+  started: number;
+  queued: number;
+  degradedCount: number;
+  failed: Array<{ prNumber: number; prUrl: string; error: string }>;
+}
+
+export type AutofixPrFleetNotice =
+  | { kind: 'batch_started'; started: number; queued: number }
+  | { kind: 'batch_degraded'; started: number; total: number }
+  | {
+      kind: 'batch_partial_failure';
+      started: number;
+      total: number;
+      failed: AutofixPrBatchStartSummary['failed'];
+    }
+  | { kind: 'single_degraded'; prNumber: number }
+  | { kind: 'paused' }
+  | { kind: 'resumed' }
+  | { kind: 'control_unsupported' }
+  | { kind: 'error'; message: string };
+
+export interface AutofixPrFleetContextValue {
+  preferences: WatchFleetPreferences;
+  setMode: (mode: WatchFleetMode) => void;
+  setAuditOnStart: (auditOnStart: boolean) => void;
+  snapshot: AutofixPrFleetSnapshot | null;
+  fleetApiAvailable: boolean;
+  fleetMutationAvailable: boolean;
+  /** Whether the Slice 1 direct-start REST route is usable on this daemon. */
+  directStartAvailable: boolean;
+  pendingPrKeys: ReadonlySet<string>;
+  /** Targets admitted to a running batch but not yet dispatched. */
+  admittedPrKeys: ReadonlySet<string>;
+  queuedPrKeys: ReadonlySet<string>;
+  busyAction: 'pause' | 'resume' | 'batch' | null;
+  batchProgress: { completed: number; total: number } | null;
+  lastNotice: AutofixPrFleetNotice | null;
+  clearNotice: () => void;
+  startWatchNonPreemptive: (
+    request: AutofixPrDirectStartRequest,
+  ) => Promise<AutofixPrStartOutcome>;
+  startBatchWatch: (
+    targets: ReadonlyArray<AutofixPrDirectStartRequest>,
+  ) => Promise<AutofixPrBatchStartSummary>;
+  pauseFleet: () => Promise<void>;
+  resumeFleet: () => Promise<void>;
+  reloadFleet: () => Promise<void>;
 }
 
 export interface AutofixPrContextValue {
@@ -38,6 +119,14 @@ export interface AutofixPrContextValue {
    * `loaded && error === null`.
    */
   isWatchStateReady?: (workspaceCwd?: string) => boolean;
+  /**
+   * Return the watch list scoped to `workspaceCwd`'s own workspace, if loaded.
+   * When omitted (single-workspace fixtures), `getAutofixWatchListForWorkspace`
+   * falls back to the sole primary `''` list and fails closed otherwise.
+   */
+  getWatchListForWorkspace?: (
+    workspaceCwd?: string,
+  ) => DaemonAutofixPrWatchList | undefined;
   /** Whether a new `/autofix-pr` session can be started for `workspaceCwd`. */
   canStartInWorkspace: (workspaceCwd?: string) => boolean;
   /** Start `/autofix-pr` (or `resume` / `stop`) in a dedicated session. */
@@ -46,6 +135,9 @@ export interface AutofixPrContextValue {
   startInSession: (request: AutofixPrInSessionRequest) => Promise<void>;
   /** Open an active watch's owning Web Shell session, or the PR watches page. */
   openWatch: (entry: IndexedAutofixPrWatch) => Promise<void>;
+  openPrLinks?: (url: string) => void;
+  /** Optional fleet controller (non-preemptive start, batch watch, Slice 3 fleet controls). */
+  fleet?: AutofixPrFleetContextValue;
 }
 
 /** True only when watch state for `workspaceCwd` is known (loaded without error). */
@@ -56,6 +148,24 @@ export function isAutofixWatchStateReady(
   if (!ctx.loaded) return false;
   if (ctx.isWatchStateReady) return ctx.isWatchStateReady(workspaceCwd);
   return ctx.error === null;
+}
+
+/**
+ * Return the watch list belonging to `workspaceCwd`'s own workspace. Multi-
+ * workspace contexts without `getWatchListForWorkspace` fail closed so watch
+ * ownership can never leak across workspaces.
+ */
+export function getAutofixWatchListForWorkspace(
+  ctx: AutofixPrContextValue,
+  workspaceCwd?: string,
+): DaemonAutofixPrWatchList | undefined {
+  if (ctx.getWatchListForWorkspace) {
+    return ctx.getWatchListForWorkspace(workspaceCwd);
+  }
+  if (ctx.lists.size === 1 && ctx.lists.has('')) {
+    return ctx.lists.get('');
+  }
+  return undefined;
 }
 
 export const AutofixPrContext = createContext<AutofixPrContextValue | null>(

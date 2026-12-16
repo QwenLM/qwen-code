@@ -1,0 +1,165 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import express from 'express';
+import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import {
+  MANAGED_USER_SHELL_WORKER_ROUTE,
+  registerManagedUserShellRoutes,
+} from './managed-user-shell-routes.js';
+
+const IDENTITY = {
+  token: 'test-token',
+  leaseId: 'lease-1',
+  epoch: 7,
+  tenantId: 'tenant-a',
+};
+const AUTH_HEADERS = {
+  Authorization: 'Bearer test-token',
+  'Cache-Control': 'no-store',
+  'X-Qwen-Managed-Lease-Id': 'lease-1',
+  'X-Qwen-Managed-Lease-Epoch': '7',
+  'Content-Type': 'application/json',
+};
+
+let server: Server | undefined;
+let terminals: ManagedRuntimeTerminals | undefined;
+
+afterEach(async () => {
+  terminals?.dispose();
+  terminals = undefined;
+  if (server) {
+    const closing = server;
+    server = undefined;
+    await new Promise<void>((resolve) => {
+      closing.close(() => resolve());
+      closing.closeAllConnections();
+    });
+  }
+});
+
+async function start(): Promise<string> {
+  terminals = new ManagedRuntimeTerminals(IDENTITY, process.cwd(), process.env);
+  const app = express();
+  registerManagedUserShellRoutes(app, IDENTITY, terminals);
+  server = createServer(app);
+  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+}
+
+async function post(
+  origin: string,
+  body: unknown,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(origin + MANAGED_USER_SHELL_WORKER_ROUTE.path, {
+    method: 'POST',
+    headers: AUTH_HEADERS,
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+const commandId = (): string => `cmd-${Date.now()}-${randomUUID()}`;
+
+const validBody = (overrides: Record<string, unknown> = {}) => ({
+  protocolVersion: 1,
+  sessionId: 'session-a',
+  executionId: commandId(),
+  cwdRelative: '.',
+  command: 'echo ok',
+  ...overrides,
+});
+
+describe('managed user-shell route', () => {
+  it('refuses malformed bodies with managed_user_shell_invalid', async () => {
+    const origin = await start();
+    const cases = [
+      ['an empty object', {}],
+      ['an extra envelope key', { ...validBody(), extra: true }],
+      ['a wrong protocol version', validBody({ protocolVersion: 2 })],
+      ['an empty session id', validBody({ sessionId: '' })],
+      ['a non-string execution id', validBody({ executionId: 7 })],
+      ['an empty command', validBody({ command: '' })],
+      ['a NUL byte in the command', validBody({ command: 'echo\0x' })],
+    ];
+    for (const [, body] of cases) {
+      const answer = await post(origin, body);
+      expect(answer.status).toBe(400);
+      expect(answer.body).toEqual({ code: 'managed_user_shell_invalid' });
+    }
+  });
+
+  it('refuses a path-traversal cwd before starting a PTY', async () => {
+    const origin = await start();
+    const answer = await post(origin, validBody({ cwdRelative: '../x' }));
+    expect(answer.status).toBe(409);
+    expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+  });
+
+  it('refuses a stale command id before starting a PTY', async () => {
+    const origin = await start();
+    const stale = `cmd-${Date.now() - 120_000}-${randomUUID()}`;
+    const answer = await post(origin, validBody({ executionId: stale }));
+    expect(answer.status).toBe(409);
+    expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+  });
+
+  it('refuses a second concurrent command for the same owner', async () => {
+    const origin = await start();
+    const controller = new AbortController();
+    const first = terminals!.runCommand(
+      'session-a',
+      commandId(),
+      '.',
+      'sleep 30',
+      controller.signal,
+    );
+    try {
+      const answer = await post(
+        origin,
+        validBody({ sessionId: 'session-a', command: 'echo second' }),
+      );
+      expect(answer.status).toBe(409);
+      expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+    } finally {
+      controller.abort();
+      await first.catch(() => {});
+    }
+  });
+
+  it('answers a completed command with the pinned envelope key set', async () => {
+    const origin = await start();
+    const body = validBody();
+    const answer = await post(origin, body);
+    expect(answer.status).toBe(200);
+    // The TS↔Java envelope is hand-encoded on both sides; pin its key set so a
+    // rename on either side reds this suite instead of drifting to a 409.
+    expect(Object.keys(answer.body).sort()).toEqual(
+      [
+        'aborted',
+        'executionId',
+        'exitCode',
+        'output',
+        'protocolVersion',
+        'timedOut',
+        'truncated',
+      ].sort(),
+    );
+    expect(answer.body).toMatchObject({
+      protocolVersion: 1,
+      executionId: body.executionId,
+      output: expect.any(String),
+      exitCode: expect.any(Number),
+      truncated: false,
+      timedOut: false,
+      aborted: false,
+    });
+  });
+});

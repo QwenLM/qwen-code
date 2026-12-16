@@ -135,6 +135,18 @@ describe('must-translate locale coverage', () => {
     expect(ruTranslations['Copied to clipboard']).toBe(
       'Скопировано в буфер обмена',
     );
+    const terminologyOffenders = Object.entries(ruTranslations).filter(
+      ([, value]) => {
+        const text =
+          typeof value === 'function'
+            ? value({})
+            : Array.isArray(value)
+              ? value.join('\n')
+              : value;
+        return /таймаут/i.test(text) || /мост[а-яё]*\s+зрен/i.test(text);
+      },
+    );
+    expect(terminologyOffenders).toEqual([]);
     await setLanguageAsync('ru');
     expect(t('{{count}} extensions', { count: '5' })).toBe('5 расширений');
   });
@@ -236,6 +248,26 @@ describe('must-translate locale coverage', () => {
         .map(({ path }) => path);
 
       expect(fallbackDescriptions).toEqual([]);
+    },
+    SLOW_LOCALE_TEST_TIMEOUT_MS,
+  );
+
+  it.each(NON_ENGLISH_LANGUAGES)(
+    'translates all AskUserQuestion recommended and shortcut hint keys in %s',
+    async (language) => {
+      const askUserKeys = [
+        '(Recommended)',
+        '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
+        '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
+        '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel',
+        '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel',
+        '↑/↓: Navigate | Enter: Select | Esc: Cancel',
+      ] as const;
+
+      await setLanguageAsync(language.code);
+      for (const key of askUserKeys) {
+        expect(t(key)).not.toBe(key);
+      }
     },
     SLOW_LOCALE_TEST_TIMEOUT_MS,
   );

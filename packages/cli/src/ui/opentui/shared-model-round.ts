@@ -35,6 +35,8 @@ export interface SharedRoundOptions {
   duplicates: AgentLoopDuplicateState;
   /** Run the round on the event-bus kernel. */
   useEventBus: boolean;
+  /** Allow speculative streaming dispatch for eligible read-only tools. */
+  streamingToolDispatch?: boolean;
   /**
    * After the turn hands off its executor, before the batch reads `duplicates`.
    */
@@ -49,9 +51,9 @@ class SharedModelRoundClosed extends Error {
 }
 
 /**
- * A round on the shared agent loop (`experimental.unifiedAgentLoop`), its
- * model request and its tool batch in one `runAgentLoop` call, on the
- * event-bus kernel under `experimental.eventBusAgentLoop`. The turn reads
+ * A round on the shared agent loop, its model request and its tool batch in
+ * one `runAgentLoop` call, on the event-bus kernel under
+ * `experimental.eventBusAgentLoop`. The turn reads
  * the model round as an event stream: the loop sends the round, collects its
  * tool calls, drops those of an attempt a retry or fallback replaced, and
  * turns the client's terminal events into a stop reason.
@@ -122,6 +124,12 @@ export function sharedModelRound(
       // The turn records the results only while it is current.
       deferRecording: true,
       useEventBus: options.useEventBus,
+      ...(options.streamingToolDispatch !== undefined && {
+        streamingToolDispatch: options.streamingToolDispatch,
+      }),
+      // The next prompt starts once this turn ends, so a cancelled batch's
+      // tools must stop first, as they do on the procedural loop.
+      waitForCancelledToolBatch: true,
       executor: {
         run: async (requests, runSignal, hooks) =>
           (await executor)?.run(requests, runSignal, hooks) ?? [],

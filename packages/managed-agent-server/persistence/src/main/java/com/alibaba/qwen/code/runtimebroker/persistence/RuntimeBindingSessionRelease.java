@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAdmission;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -245,12 +246,40 @@ final class RuntimeBindingSessionRelease {
                                 "Runtime Session has an active operation",
                                 false);
                     }
+                    // A failed terminal acquisition can leave an ACQUIRING row
+                    // without a storage claim. No worker context could have been
+                    // installed: claim sets execution_storage_id before dispatch,
+                    // and mount handback requires a READY Session. Close it here
+                    // under the same row lock that fences a concurrent claim.
+                    RuntimeSessionRecord.State nextState = neverClaimedUserShell(connection, current)
+                            ? RuntimeSessionRecord.State.RELEASED : RuntimeSessionRecord.State.RELEASING;
                     return JdbcRuntimeSessionRepository.compareAndSet(
                             connection,
                             current,
                             current.withState(
-                                    RuntimeSessionRecord.State.RELEASING,
+                                    nextState,
                                     JdbcRepositorySupport.databaseNow(connection)));
                 });
+    }
+
+    private static boolean neverClaimedUserShell(Connection connection,
+            RuntimeSessionRecord session) throws SQLException {
+        String digest = session.getSession().getScope().getCapabilityDigest();
+        if (session.getState() != RuntimeSessionRecord.State.ACQUIRING
+                || !"terminal".equals(session.getSession().getTurnKind())
+                || !(WorkspaceExecutionProfile.isExternalShell(digest)
+                        || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest))) {
+            return false;
+        }
+        try (var statement = connection.prepareStatement("SELECT 1 FROM ma_runtime_session"
+                + " WHERE scope_id = ? AND runtime_session_id = ?"
+                + " AND execution_storage_id IS NULL AND is_rewind_pending = FALSE FOR UPDATE")) {
+            JdbcRepositorySupport.setIdentity(statement, 1,
+                    JdbcRepositorySupport.scopeKey(session.getSession().getScope()));
+            JdbcRepositorySupport.setIdentity(statement, 2, session.getRuntimeSessionId());
+            try (var row = statement.executeQuery()) {
+                return row.next();
+            }
+        }
     }
 }

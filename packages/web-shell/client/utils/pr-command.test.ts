@@ -164,13 +164,27 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     expect(canonicalPrUrl('ftp://github.com/o/r/pull/42')).toBeUndefined();
   });
 
-  it('canonicalizes session PR URLs case-insensitively across origin and path (matching core)', () => {
+  it('canonicalizes session PR URLs across case, trailing slashes, query, fragment, and whitespace', () => {
     expect(
       canonicalSessionPrUrl('https://GITHUB.COM/QwenLM/qwen-code/pull/42/'),
     ).toBe('https://github.com/qwenlm/qwen-code/pull/42');
     expect(
       canonicalSessionPrUrl('https://github.com/qwenlm/qwen-code/pull/42'),
     ).toBe('https://github.com/qwenlm/qwen-code/pull/42');
+    // An out-of-range port makes `new URL()` throw, so the fallback answers;
+    // it lowercases and strips trailing slashes the same way core does.
+    expect(canonicalSessionPrUrl('HTTPS://GitHub.com:99999/o/r/pull/42/')).toBe(
+      'https://github.com:99999/o/r/pull/42',
+    );
+    // The fallback drops the query and the fragment like the parse branch:
+    // a parser-refused URL and its cache-buster name the same PR.
+    expect(
+      canonicalSessionPrUrl('HTTPS://GitHub.com:99999/o/r/pull/42/?w=1#diff'),
+    ).toBe('https://github.com:99999/o/r/pull/42');
+    // The fallback also ignores surrounding whitespace, as the parser does.
+    expect(
+      canonicalSessionPrUrl('  HTTPS://GitHub.com:99999/o/r/pull/42/  '),
+    ).toBe('https://github.com:99999/o/r/pull/42');
   });
 
   it.each([
@@ -339,11 +353,21 @@ describe('executeDirectPrCommand', () => {
       'Could not read the PR bindings for this session.\nUsage: /pr <number | url>',
     );
 
-    // Binding when status reports prsUnreadable must refuse instead of
-    // overwriting a corrupt sidecar with a single new binding.
+    // Explicit `/pr <number | url>` recovers a corrupt sidecar (matching CLI
+    // `/pr` and `BindSessionPrDialog`) instead of deadlocking on the same
+    // unreadable-sidecar error as bare `/pr`.
     corrupt.sessionStatus.mockResolvedValueOnce({
       sessionId: 'sess-1',
       prsUnreadable: true,
+      worktree: { path: '/work/repo/.qwen/worktrees/wt-corrupt' },
+    });
+    corrupt.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/work/repo',
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
     });
     const bindOnCorrupt = await executeDirectPrCommand({
       rawArgs: '42',
@@ -353,11 +377,58 @@ describe('executeDirectPrCommand', () => {
       capabilities: corrupt.capabilities,
       t,
     });
-    expect(bindOnCorrupt.message).toBe(
-      'Could not read the PR bindings for this session.\nUsage: /pr <number | url>',
+    expect(corrupt.workspaceGitHubResolvePullRequest).toHaveBeenCalledWith(
+      '42',
+      '/work/repo/.qwen/worktrees/wt-corrupt',
+      'sess-1',
     );
-    expect(corrupt.workspaceGitHubResolvePullRequest).not.toHaveBeenCalled();
-    expect(corrupt.updateSessionMetadata).not.toHaveBeenCalled();
+    expect(corrupt.updateSessionMetadata).toHaveBeenCalledWith(
+      'sess-1',
+      {
+        pr: {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+        },
+      },
+      undefined,
+    );
+    expect(bindOnCorrupt.message).toBe(
+      'Bound PR #42 to this session: https://github.com/o/r/pull/42',
+    );
+    expect(bindOnCorrupt.boundPrs).toEqual([
+      {
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'open',
+      },
+    ]);
+
+    // Real sidecar I/O failures (e.g. EACCES) still surface through the PATCH
+    // error path rather than reporting a silent success.
+    corrupt.sessionStatus.mockResolvedValueOnce({
+      sessionId: 'sess-1',
+      prsUnreadable: true,
+    });
+    corrupt.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/work/repo',
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    corrupt.updateSessionMetadata.mockRejectedValueOnce(new Error('EACCES'));
+    const bindOnIoFailure = await executeDirectPrCommand({
+      rawArgs: '42',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: corrupt.client,
+      capabilities: corrupt.capabilities,
+      t,
+    });
+    expect(bindOnIoFailure.message).toBe('Failed to bind PR #42: EACCES');
+    expect(bindOnIoFailure.boundPrs).toBeUndefined();
 
     // Transient sessionStatus failure during bind must not abort binding.
     const transient = createHarness({ statusError: new Error('status 503') });

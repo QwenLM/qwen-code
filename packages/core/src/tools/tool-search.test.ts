@@ -5,6 +5,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { CallableTool, Content } from '@google/genai';
 import type { ConfigParameters } from '../config/config.js';
 import { Config, ApprovalMode } from '../config/config.js';
@@ -39,6 +42,7 @@ import { truncateLlmContent } from './truncation.js';
 import { finalizeToolResponses } from './tool-response-finalizer.js';
 import { goalToolResultProvenance } from '../goals/goal-tool-result-provenance.js';
 import { buildGoalVerifierEvidenceWindow } from '../goals/goal-evidence.js';
+import { buildDeferredToolsReminder } from '../core/environmentContext.js';
 
 const baseConfigParams: ConfigParameters = {
   cwd: '/tmp',
@@ -131,6 +135,176 @@ const expectReviewed = (registry: ToolRegistry, tool: AnyDeclarativeTool) =>
   expect(registry.getReviewedDeclaration(tool.name)).toBe(
     deferredDeclarationFingerprint(tool),
   );
+
+describe('notebook_edit deferral', () => {
+  const notebookEdit = ToolNames.NOTEBOOK_EDIT;
+  const bridge = [ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL];
+
+  async function withSession(
+    params: Partial<ConfigParameters>,
+    test: (
+      registry: ToolRegistry,
+      cwd: string,
+      chat: LlmChat,
+    ) => Promise<void> | void,
+  ) {
+    const cwd = await mkdtemp(join(tmpdir(), 'deferred-notebook-'));
+    const config = new Config({
+      ...baseConfigParams,
+      cwd,
+      targetDir: cwd,
+      ...params,
+    });
+    try {
+      await config.initialize({
+        skipLlmInitialization: true,
+        skipHooks: true,
+        skipMcpDiscovery: true,
+      });
+      const chat = await config.getLlmClient().startChat();
+      await test(config.getToolRegistry(), cwd, chat);
+    } finally {
+      await config.shutdown();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+
+  it('announces the tool by name and keeps its schema behind the bridge', async () => {
+    await withSession({}, async (registry, cwd, chat) => {
+      expect(registry.getTool(notebookEdit)).toBeDefined();
+      const declarations = registry.getFunctionDeclarations();
+      const names = declarations.map(({ name }) => name);
+      expect(names).toEqual(expect.arrayContaining(bridge));
+      expect(names).not.toContain(notebookEdit);
+      expect(buildDeferredToolsReminder(registry)).toMatch(
+        /^- "notebook_edit"$/m,
+      );
+
+      const notebookPath = join(cwd, 'analysis.ipynb');
+      await writeFile(
+        notebookPath,
+        JSON.stringify({
+          nbformat: 4,
+          nbformat_minor: 5,
+          metadata: {},
+          cells: [
+            {
+              cell_type: 'markdown',
+              id: 'notes',
+              metadata: {},
+              source: ['old'],
+            },
+          ],
+        }),
+      );
+      const signal = new AbortController().signal;
+      const read = await registry
+        .getTool(ToolNames.READ_FILE)!
+        .build({ file_path: notebookPath })
+        .execute(signal);
+      expect(read.error).toBeUndefined();
+      expect(read.llmContent).toContain('notes');
+
+      const searchTool = registry.getTool(ToolNames.TOOL_SEARCH)!;
+      add(registry, {
+        name: 'export_notes',
+        description: 'Exports cells from a Jupyter notebook (.ipynb).',
+        shouldDefer: true,
+      });
+      for (const query of [
+        'notebook',
+        'ipynb',
+        'jupyter',
+        'cell',
+        'select:notebook_edit',
+      ]) {
+        const searchResult = await searchTool
+          .build({ query, max_results: 1 })
+          .execute(signal);
+        expect(searchResult.error).toBeUndefined();
+        expect(searchResult.llmContent).toContain('"name":"notebook_edit"');
+        expect(searchResult.llmContent).toContain('"notebook_path"');
+        chat.addHistory({
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: query,
+                name: searchTool.name,
+                args: { query },
+              },
+            },
+          ],
+        });
+        chat.addHistory({
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                id: query,
+                name: searchTool.name,
+                response: { output: searchResult.llmContent },
+              },
+            },
+          ],
+        });
+      }
+
+      const call = await resolve(registry, notebookEdit, {
+        notebook_path: notebookPath,
+        cell_id: 'notes',
+        new_source: 'updated',
+      });
+      if ('error' in call) throw call.error;
+      expect(call.tool.name).toBe(notebookEdit);
+      const result = await call.tool.build(call.arguments).execute(signal);
+      expect(result.error).toBeUndefined();
+      expect(
+        JSON.parse(await readFile(notebookPath, 'utf8')).cells[0].source,
+      ).toEqual(['updated']);
+      expect(registry.getFunctionDeclarations()).toEqual(declarations);
+    });
+  });
+
+  it.each<{
+    label: string;
+    params: Partial<ConfigParameters>;
+    declared: boolean;
+  }>([
+    {
+      label: 'only in tools.eager',
+      params: { eagerTools: [notebookEdit] },
+      declared: false,
+    },
+    {
+      label: 'in tools.visible',
+      params: { visibleTools: [notebookEdit] },
+      declared: true,
+    },
+    {
+      label: 'with tool search disabled',
+      params: { permissions: { deny: bridge } },
+      declared: true,
+    },
+    {
+      label: 'within the preload budget',
+      params: { toolSearchThreshold: 100 },
+      declared: true,
+    },
+    { label: 'in bare mode', params: { bareMode: true }, declared: true },
+  ])('sets the notebook declaration $label', async ({ params, declared }) => {
+    await withSession(params, (registry) => {
+      expect(
+        registry
+          .getFunctionDeclarations()
+          .some(({ name }) => name === notebookEdit),
+      ).toBe(declared);
+      expect(
+        /^- "notebook_edit"$/m.test(buildDeferredToolsReminder(registry) ?? ''),
+      ).toBe(!declared);
+    });
+  });
+});
 
 /** The slack `send_message` MCP tool declaring one string property. */
 const slackTool = (prop: string) =>

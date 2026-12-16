@@ -90,7 +90,10 @@ RUN set -e; \
   npm run bundle; \
   npm run prepare:package; \
   cd dist; \
-  npm pack
+  dist_dir="$(pwd)"; \
+  npm pack; \
+  native_arch="$(node -p "process.arch")"; \
+  (cd "../dist-native/linux-${native_arch}" && npm pack --pack-destination "${dist_dir}")
 
 # Runtime stage
 # Digest-pinned for the same reason as the builder stage above.

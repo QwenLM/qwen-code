@@ -27,6 +27,13 @@ beforeEach(async () => {
   server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    // The local context-window probe sends bodyless GET /v1/models and
+    // GET /props; this mock only serves chat completions.
+    if (req.method !== 'POST') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end('{}');
+      return;
+    }
     requests.push(JSON.parse(Buffer.concat(chunks).toString()));
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     for (const [delta, finishReason] of [
@@ -136,7 +143,10 @@ it('uses the five Hosted declarations to filter the prompt sent to the model', a
   const { wire, system } = await request(hostedTools);
   expect(wire.tools?.map((tool) => tool.function.name)).toEqual(hostedTools);
   expect
-    .soft(system.includes("To read files use 'read_file'"), 'read guidance')
+    .soft(
+      system.includes('**Prefer Dedicated Tools:**'),
+      'dedicated tool guidance',
+    )
     .toBe(true);
   expect
     .soft(system.includes('**Monitor Processes:**'), 'monitor guidance')
@@ -172,8 +182,8 @@ it('omits tool-specific guidance and worked calls from a no-tool request', async
   expect(wire.tools ?? []).toEqual([]);
   expect
     .soft(
-      system.includes("To read files use 'read_file'"),
-      'unavailable read guidance',
+      system.includes('**Prefer Dedicated Tools:**'),
+      'unavailable dedicated tool guidance',
     )
     .toBe(false);
   expect

@@ -774,6 +774,7 @@ export default {
     'L\'extensió "{{name}}" no té cap configuració.',
   'Settings for "{{name}}":': 'Configuració per a "{{name}}":',
   '(workspace)': '(espai de treball)',
+  '(workspace default)': '(per defecte de l’espai de treball)',
   '(user)': '(usuari)',
   '[not set]': '[no establert]',
   '[value stored in keychain]': '[valor emmagatzemat al clauer]',
@@ -854,8 +855,6 @@ export default {
   'No hook events found.': "No s'han trobat esdeveniments de hook.",
   '{{count}} hook configured': '{{count}} hook configurat',
   '{{count}} hooks configured': '{{count}} hooks configurats',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'Aquest menú és de només lectura. Per afegir o modificar hooks, editeu settings.json directament o demaneu-ho a Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Torneu a obrir aquest menú per recarregar les definicions dels hooks.',
   'Hook controls and HTTP security settings require a restart.':
@@ -1886,10 +1885,17 @@ export default {
   Cancel: 'Cancel·la',
   'Your answers:': 'Les vostres respostes:',
   '(not answered)': '(sense resposta)',
+  '(Recommended)': '(Recomanat)',
   'Ready to submit your answers?':
     'Preparats per enviar les vostres respostes?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navegar | ←/→: Canviar de pestanya | Return: Seleccionar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Canviar de pestanya | Space: Alternar | Return: Confirmar | Esc: Cancel·lar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Canviar de pestanya | Return: Seleccionar | Esc: Cancel·lar',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | Space: Alternar | Return: Confirmar | Esc: Cancel·lar',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navegar | Return: Seleccionar | Esc: Cancel·lar',
   'Authenticate using Qwen OAuth': "Autentica't amb Qwen OAuth",
@@ -2138,6 +2144,8 @@ export default {
     'No es poden comprovar les actualitzacions: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     "Actualització correcta! La nova versió s'utilitzarà en la propera execució.",
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Ja hi ha una actualització en curs. Reinicieu Qwen Code quan acabi.',
   'Update downloaded. It will be applied after you exit this session.':
     "Actualització descarregada. S'aplicarà després de sortir d'aquesta sessió.",
   'Update failed: {{error}}': 'Actualització fallida: {{error}}',
@@ -2414,6 +2422,8 @@ export default {
   'toolDisplayName.AutofixPr': 'Autocorrecció de PR',
   'toolDisplayName.LoopWakeup': 'Desperta el bucle',
   'toolDisplayName.CreateSubSession': 'Crea subsessió',
+  'toolDisplayName.ListSubSessions': 'Llista les subsessions',
+  'toolDisplayName.WaitSubSessions': 'Espera les subsessions',
   'toolDisplayName.ListAgents': "Llista d'agents",
   'toolDisplayName.TaskCreate': 'Crea tasca',
   'toolDisplayName.TaskUpdate': 'Actualitza tasca',
@@ -2849,4 +2859,113 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     "Els canvis del gestor d'habilitats automàtiques només estan disponibles en espais de treball de confiança. Marca aquesta carpeta com a fiable amb `/trust` i torna-ho a provar.",
   'Kept model as {{model}}': 'Model mantingut com a {{model}}',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Ús: /hooks [list | doctor | disable <objectiu|--broken|--all> | enable <objectiu|--all> | remove <objectiu> [--scope <àmbit>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'No hi ha cap sistema de hooks actiu per recarregar. Els canvis a la configuració de hooks tenen efecte després de reiniciar aquesta sessió.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    "L'interruptor de tots els hooks s'ha desat, però el seu valor es llegeix quan s'inicialitza una sessió; reinicia aquesta sessió per aplicar-lo.",
+  'Settings could not be read; the previous hooks are still active.':
+    "No s'ha pogut llegir la configuració; els hooks anteriors continuen actius.",
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    "No s'ha pogut llegir la configuració del sistema ({{paths}}); els seus hooks no han canviat i la resta d'edicions de hooks s'han aplicat.",
+  'Settings written to {{scope}} could not be reloaded.':
+    "La configuració escrita a {{scope}} no s'ha pogut recarregar.",
+  'Workspace settings are not active here; use --scope user.':
+    "La configuració de l'espai de treball no està activa aquí; utilitza --scope user.",
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'No hi ha hooks de {{event}} configurats a la configuració de {{scope}}.',
+  'The {{event}} definition no longer exists.':
+    'La definició de {{event}} ja no existeix.',
+  'Already disabled in user settings: {{key}}.':
+    "Ja desactivat a la configuració d'usuari: {{key}}.",
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    "Tots els {{count}} hooks trencats ja estan desactivats a la configuració d'usuari.",
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    "No s'ha trobat cap entrada per a {{key}} a hooks.disabled.",
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    "S'ha mantingut l'entrada de nom {{name}} a hooks.disabled: un altre hook encara la utilitza.",
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    "El mateix hook continua definit a la configuració del sistema i s'executa; aquest fitxer és propietat de l'administrador.",
+  'Remove: /hooks remove {{target}}': 'Elimina: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Els commutadors per hook deseu la configuració; no garanteixen un canvi immediat en la sessió activa.',
+  'A target is required.': 'Cal un objectiu.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    "Els hooks de sistema viuen en un fitxer de configuració propietat de l'administrador i no es poden eliminar aquí.",
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'La clau completa coincideix amb diverses definicions de hook en aquest àmbit. Elimina per un nom de hook únic o edita settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'La clau completa coincideix amb definicions de hook diferents entre àmbits. Especifica --scope user o --scope workspace, o elimina per un nom de hook únic.',
+  'Removed {{key}} from {{scope}} settings.':
+    "S'ha eliminat {{key}} de la configuració de {{scope}}.",
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" coincideix amb més d\'un hook: {{candidates}}',
+  'No hook matches "{{target}}".': 'Cap hook coincideix amb "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Estat dels hooks: {{total}} configurats, {{broken}} trencats, {{warning}} avisos.',
+  'No hook problems found.': "No s'han trobat problemes de hooks.",
+  'Disable: /hooks disable {{key}}': 'Desactiva: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Desactiva tots els hooks trencats: /hooks disable --broken',
+  'No broken hooks found.': "No s'han trobat hooks trencats.",
+  'Disabled {{count}} broken hook(s) in user settings.':
+    "S'han desactivat {{count}} hooks trencats a la configuració d'usuari.",
+  'A target is required, or use --broken or --all.':
+    'Cal un objectiu, o utilitzeu --broken o --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    "S'ha afegit {{key}} a hooks.disabled a la configuració d'usuari.",
+  'disableAllHooks set to false in user settings.':
+    "disableAllHooks s'ha establert a false a la configuració d'usuari.",
+  'Another scope overrides disableAllHooks with false.':
+    'Un altre àmbit substitueix disableAllHooks per false.',
+  'disableAllHooks set to true in user settings.':
+    "disableAllHooks s'ha establert a true a la configuració d'usuari.",
+  'Another scope still sets disableAllHooks: true.':
+    'Un altre àmbit encara estableix disableAllHooks: true.',
+  'A target is required, or use --all.': 'Cal un objectiu, o utilitzeu --all.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Encara desactivat per hooks.disabled a: {{scopes}}.',
+  'Failed to update hooks: {{error}}':
+    "No s'han pogut actualitzar els hooks: {{error}}",
+  'Hook definitions reloaded.': 'Definicions de hooks recarregades.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    "Els hooks s'han desat, però la recàrrega ha fallat: {{error}}",
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Els hooks de sessió no es poden commutar: estan registrats només per a aquesta sessió.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook activat a la configuració de {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook desactivat a la configuració de {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    "S'ha canviat hooks.disabled a la configuració de {{scopes}}.",
+  'All hooks are disabled by disableAllHooks.':
+    'Tots els hooks estan desactivats per disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    "L'espai de treball no és de confiança: els seus hooks es llisten però no s'executen.",
+  'All hooks are still disabled by disableAllHooks: true.':
+    'Tots els hooks continuen desactivats per disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}':
+    "No s'ha pogut commutar el hook: {{error}}",
+  'disabled (hooks.disabled)': 'desactivat (hooks.disabled)',
+  'disabled (enabled: false)': 'desactivat (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'La configuració de hooks del projecte no està disponible en aquesta sessió.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Aquest hook està desactivat per "enabled": false a la definició de l\'extensió; edita el fitxer de hooks de l\'extensió per reactivar-lo.',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Aquest hook està desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Continua desactivat per "enabled": false a la definició de l\'extensió; edita el fitxer de hooks de l\'extensió per reactivar-lo.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Continua desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Espai o d per commutar · Retorn per seleccionar · Esc per tornar',
+  'Health:': 'Estat:',
+  'Press Space or d to toggle this hook.':
+    'Premeu Espai o d per commutar aquest hook.',
+  'Space or d to toggle · Esc to go back':
+    'Espai o d per commutar · Esc per tornar',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'Per afegir o modificar hooks, editeu settings.json directament o demaneu-ho a Qwen Code.',
 };

@@ -320,6 +320,7 @@ if (state && typeof state === 'object') {
   delete state.lintDiffPath;
   delete state.ledgerPrNumber;
   delete state.prevLedger;
+  delete state.isolatedForkPublication;
 }
 // The trusted CLI derives the verdict and body from the draft findings.
 writeFileSync(

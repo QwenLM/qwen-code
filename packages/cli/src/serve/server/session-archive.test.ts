@@ -31,7 +31,7 @@ import {
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   danglingInFlightPromptIds,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   BridgeTimeoutError,
@@ -57,8 +57,8 @@ import {
 } from './session-archive.js';
 import { createScheduledTaskWithExistingSession } from '../routes/scheduled-tasks.js';
 import { Session } from '../../acp-integration/session/Session.js';
-import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
   makeRetainedSession,
   makeRetentionRepo,
@@ -1638,7 +1638,7 @@ describe('unarchiveDaemonSessions', () => {
       alreadyActive: [sessionId],
       errors: [],
     });
-    const records = readPromptLedgerRecords(activeLedger);
+    const records = await readPromptLedgerRecordsAsync(activeLedger);
     expect(records.map((record) => record.at)).toEqual([1, 2]);
     expect(danglingInFlightPromptIds(records)).toEqual([]);
     expect(fs.existsSync(archivedLedger)).toBe(false);

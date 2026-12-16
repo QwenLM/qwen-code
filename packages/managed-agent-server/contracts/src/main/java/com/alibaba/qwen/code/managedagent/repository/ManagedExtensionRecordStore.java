@@ -13,9 +13,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 public interface ManagedExtensionRecordStore {
     public JsonNode currentMcpSettings(String tenant, String session);
@@ -98,6 +101,8 @@ public interface ManagedExtensionRecordStore {
     public TaskPage listTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit);
 
+    public List<TaskRow> listUsageTasks(String tenantId, String sessionId, int limit);
+
     public TaskPage listChildTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit);
 
@@ -128,6 +133,12 @@ public interface ManagedExtensionRecordStore {
         } catch (JsonProcessingException error) {
             return null;
         }
+    }
+
+    /** One entry per record line; null where {@link #parse} refuses the line. */
+    public static List<JsonNode> parseRecords(byte[] bytes) {
+        return Arrays.stream(new String(bytes, StandardCharsets.UTF_8).split("\n"))
+                .map(ManagedExtensionRecordStore::parse).collect(Collectors.toList());
     }
 
     public static boolean finite(JsonNode node) {

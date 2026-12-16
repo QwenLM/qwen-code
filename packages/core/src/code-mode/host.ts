@@ -205,6 +205,9 @@ function normalizeGeneratedImage(value: unknown): {
 // accepts native flags but does not name the async global-script flag.
 const ASYNC_GLOBAL_SCRIPT = 1 << 7;
 const RESET_NOTICE = '\nThe runtime was reset; session bindings were lost.';
+const REDECLARATION_PREFIX = "redeclaration of '";
+const REDECLARATION_HINT =
+  'Top-level bindings persist across cells. Assign to an initialized let, wrap temporary declarations in { ... }, or submit .reset as the entire cell to clear bindings. Use var from the start for declarations you may retry.';
 
 async function createGuest(persistent: boolean) {
   const quickjs = await newQuickJSWASMModuleFromVariant(variant);
@@ -262,11 +265,22 @@ async function createGuest(persistent: boolean) {
   );
   install.dispose();
   const parse = vm.unwrapResult(vm.evalCode('JSON.parse'));
+  let reservedGlobalNames: Set<string> | undefined;
+  if (persistent) {
+    const names = vm.unwrapResult(
+      vm.evalCode(`Object.getOwnPropertyNames(globalThis).filter(
+        (name) => !Object.getOwnPropertyDescriptor(globalThis, name).configurable
+      )`),
+    );
+    reservedGlobalNames = new Set(vm.dump(names) as string[]);
+    names.dispose();
+  }
   return {
     vm,
     bridge,
     refresh,
     parse,
+    reservedGlobalNames,
     nextTimerId: 1,
     inventory: persistent ? createBindingInventory(vm) : undefined,
   };
@@ -543,7 +557,21 @@ async function execute(message: ExecuteMessage): Promise<void> {
     if (evaluated.error) {
       const dumped = vm.dump(evaluated.error);
       evaluated.error.dispose();
-      throw new Error(errorMessage(dumped));
+      const reason = errorMessage(dumped);
+      if (
+        message.persistent === true &&
+        isRecord(dumped) &&
+        dumped['name'] === 'SyntaxError' &&
+        typeof dumped['message'] === 'string' &&
+        dumped['message'].startsWith(REDECLARATION_PREFIX)
+      ) {
+        const name = dumped['message'].slice(REDECLARATION_PREFIX.length, -1);
+        const hint = guest.reservedGlobalNames?.has(name)
+          ? `'${name}' is reserved by the REPL. Choose a different name.`
+          : REDECLARATION_HINT;
+        throw new Error(`${reason.trimEnd()}\n\n${hint}`);
+      }
+      throw new Error(reason);
     }
     const promiseHandle = evaluated.value;
     const nativePromise = vm.resolvePromise(promiseHandle);

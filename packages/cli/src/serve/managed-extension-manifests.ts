@@ -66,10 +66,7 @@ export function stageManagedExtensionManifests(input: {
         .map((setting) => [setting.envVar, environment[setting.envVar]!]),
     );
     for (const [name, raw] of Object.entries(contributions.mcpServers)) {
-      const recipe = parseManagedMcpRecipe(raw) as unknown as Record<
-        string,
-        unknown
-      >;
+      const recipe = parseManagedMcpRecipe(raw);
       const transport =
         recipe['command'] !== undefined
           ? 'stdio'
@@ -113,6 +110,9 @@ export function stageManagedExtensionManifests(input: {
         ...(recipe['discoveryTimeoutMs'] === undefined
           ? {}
           : { discoveryTimeoutMs: Number(recipe['discoveryTimeoutMs']) }),
+        ...(recipe.includeTools === undefined
+          ? {}
+          : { includeTools: recipe.includeTools }),
         ...(description === undefined ? {} : { description }),
       };
       const unchanged = input.mcp.matchingSessionDefinition(

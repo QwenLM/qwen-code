@@ -16,13 +16,13 @@ import {
   useConfirmUpdateRequests,
   usePluginChoiceRequests,
 } from './useExtensionUpdates.js';
-import {
-  QWEN_DIR,
-  type ExtensionManager,
-  type Extension,
-  type ExtensionUpdateInfo,
-  ExtensionUpdateState,
+import type {
+  ExtensionManager,
+  Extension,
+  ExtensionUpdateInfo,
 } from '@qwen-code/qwen-code-core';
+import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import { MessageType } from '../types.js';
 

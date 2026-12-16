@@ -161,6 +161,32 @@ describe('vouchedScanRoots', () => {
     expect(await vouchedScanRootsAsync(adversarial)).toEqual([bare, wt]);
   });
 
+  it('requires onlyRoots-selected roots to pass vouching before being returned', async () => {
+    const badTargetWt = join(dir, 'bad-target-only-roots');
+    mkdirSync(badTargetWt, { recursive: true });
+    writeFileSync(
+      join(badTargetWt, '.git'),
+      `gitdir: ${join(foreign, '.git')}\n`,
+    );
+    const plantedTmp = join(badTargetWt, '.qwen', 'tmp');
+    mkdirSync(plantedTmp, { recursive: true });
+    writeFileSync(
+      join(plantedTmp, 'autofix-pr-7-state.json'),
+      JSON.stringify({ forged: true }),
+    );
+
+    expect(
+      await vouchedScanRootsAsync([bare, badTargetWt], {
+        onlyRoots: new Set([badTargetWt]),
+      }),
+    ).toEqual([bare]);
+    expect(
+      await vouchedScanRootsAsync([bare, wt], {
+        onlyRoots: new Set([wt]),
+      }),
+    ).toEqual([bare, wt]);
+  });
+
   it('scales linearly with worktree count and yields to the event loop asynchronously', async () => {
     const makeRoots = (n: number) => [
       bare,
@@ -313,6 +339,13 @@ describe('stateDefect', () => {
             task: 'aaaaaaaaaaaa',
             note: 'run cleanup --force first',
           },
+          lastWatch: {
+            every: 10,
+            reply: false,
+            resolve: false,
+            instructions: 'keep api',
+            note: 'extra',
+          },
           ended: { at: 'a', reason: 'b', note: 'x' },
           needsHuman: [{ sha: 's', at: 'a', text: 't', note: 'x' }],
         }),
@@ -324,8 +357,26 @@ describe('stateDefect', () => {
         instructions: '',
         task: 'aaaaaaaaaaaa',
       });
+      expect(read.lastWatch).toEqual({
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep api',
+      });
       expect(read.ended).toEqual({ at: 'a', reason: 'b' });
       expect(read.needsHuman).toEqual([{ sha: 's', at: 'a', text: 't' }]);
+      // Saved restart settings must never carry a stale scheduled task id.
+      expect(
+        stateDefect({
+          ...valid,
+          lastWatch: {
+            every: 10,
+            reply: false,
+            instructions: '',
+            task: 'aaaaaaaaaaaa',
+          } as unknown as NonNullable<AutofixPrState['lastWatch']>,
+        }),
+      ).toBe('lastWatch');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -386,6 +437,8 @@ describe('stateDefect', () => {
       ['needsHuman', [{ sha: 'a', at: 'b' }]],
       ['inPlace', 'yes'],
       ['inPlaceWatch', 1],
+      ['autonomous', false],
+      ['autonomous', 'yes'],
     ] as const) {
       expect(stateDefect({ ...valid, [field]: value } as AutofixPrState)).toBe(
         field,

@@ -35,7 +35,7 @@ import {
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { hostedPublicPlanActive } from './hosted-plan-mode.js';
 import { HostedSkillCatalog } from './hosted-skill-catalog.js';
-import { slowHostBudgetMs } from '../test-utils/slow-test-host.js';
+import { slowHostBudgetMs } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import type { HttpToolPublicationOwner } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
