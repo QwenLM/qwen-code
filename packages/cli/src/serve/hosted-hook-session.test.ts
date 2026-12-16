@@ -52,7 +52,7 @@ import {
   commitHostedMcpSettings,
   selectedMcpServers,
 } from './hosted-mcp-settings.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HttpHookRunner } from '@qwen-code/qwen-code-core/hooks/httpHookRunner.js';
 import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';

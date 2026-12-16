@@ -2598,7 +2598,6 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
-          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
@@ -2718,6 +2717,8 @@ describe('Session', () => {
             // Not a cancellation: the session is blocked.
             expect(await outcome).toMatchObject({
               code: -32603,
+              // No cause: the message is not suffixed with "(undefined)".
+              message: unknown.message,
               data: { errorKind: 'managed_runtime_outcome_unknown' },
             });
             expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
@@ -2827,6 +2828,27 @@ describe('Session', () => {
           expect(
             tool.build.mock.results[0]!.value.execute,
           ).not.toHaveBeenCalled();
+        });
+
+        it('keeps the error kind of a raw unknown outcome that carries a cause', async () => {
+          // A raw error can reach the prompt catch by a route that bypasses
+          // the tool batch, such as a cancelled turn's settlement.
+          const unknown = new ManagedRuntimeOutcomeUnknownError(
+            'The Runtime worker stopped answering for a tool call.',
+            { cause: new Error('read ECONNRESET') },
+          );
+          mockChat.sendMessageStream = vi.fn().mockRejectedValue(unknown);
+
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'continue' }],
+            }),
+          ).rejects.toMatchObject({
+            code: -32603,
+            message: `${unknown.message} (read ECONNRESET)`,
+            data: { errorKind: 'managed_runtime_outcome_unknown' },
+          });
         });
 
         it('refuses a turn in a session that is blocked', async () => {
