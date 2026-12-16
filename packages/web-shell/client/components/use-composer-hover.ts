@@ -39,7 +39,10 @@ export function useComposerHover(
     dismiss();
     setPinned(undefined);
   }, [dismiss]);
-  const setModelDropdownOpen = (open: boolean) => setOpen('model', open);
+  const setModelDropdownOpen = useCallback(
+    (open: boolean) => setOpen('model', open),
+    [setOpen],
+  );
   const setEffortOpen = useCallback(
     (open: boolean) => setOpen('effort', open),
     [setOpen],
@@ -114,6 +117,7 @@ export function useComposerHover(
       pinOnClick(event: MouseEvent<HTMLButtonElement>) {
         if (!active) return false;
         event.preventDefault();
+        event.stopPropagation();
         keep();
         // Pinning an already mounted preview skips Radix's open autofocus.
         const trigger = event.currentTarget;

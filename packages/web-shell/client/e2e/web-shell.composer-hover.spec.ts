@@ -5,7 +5,7 @@ import {
 } from './utils/mockDaemon';
 import { completeReplay } from './visuals/harness';
 
-async function setup(page: Page, testInfo: TestInfo) {
+async function setup(page: Page, testInfo: TestInfo, withClock = true) {
   const currentModel = 'qwen3.8-max';
   const scenario = createWebShellDaemonScenario({
     currentModel,
@@ -46,7 +46,9 @@ async function setup(page: Page, testInfo: TestInfo) {
     reloads++;
     return route.fulfill({ json: { status: 'applied' } });
   });
-  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  if (withClock) {
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  }
   await page.goto(`/session/${scenario.sessionId}`);
   await completeReplay(
     page,
@@ -59,7 +61,9 @@ async function setup(page: Page, testInfo: TestInfo) {
     await page.locator('[data-web-shell-composer-expand]').click();
   }
   await expect(model).toBeEnabled();
-  await page.clock.pauseAt(new Date('2026-01-01T00:05:00Z'));
+  if (withClock) {
+    await page.clock.pauseAt(new Date('2026-01-01T00:05:00Z'));
+  }
   return {
     daemon,
     reloads: () => reloads,
@@ -188,4 +192,30 @@ test('ignores mouse hover on a narrow viewport', async ({ page }, testInfo) => {
   await page.clock.runFor(350);
   await expect(popup).toHaveCount(0);
   await expect(page.locator('[data-web-shell-model-sheet]')).toHaveCount(0);
+});
+
+test('pins the effort preview and restores its trigger focus after a cross-menu handoff', async ({
+  page,
+}, testInfo) => {
+  const { model, effort, popup, reloads } = await setup(page, testInfo, false);
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await editor.click();
+  await effort.hover();
+  await expect(popup).toBeVisible();
+  await model.click();
+  await expect(popup.getByRole('searchbox')).toBeVisible();
+  await expect.poll(reloads).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(popup).toHaveCount(0);
+  await page.mouse.move(1, 1);
+  await effort.hover();
+  await expect(popup).toBeVisible();
+  await effort.click();
+  await expect(popup).toBeVisible();
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(400);
+  await expect(popup).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popup).toHaveCount(0);
+  await expect(effort).toBeFocused();
 });

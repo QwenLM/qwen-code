@@ -4467,7 +4467,10 @@ export const ChatEditor = memo(
                   }}
                   onClick={(event) => event.stopPropagation()}
                   onCloseAutoFocus={(event) => {
-                    if (hover.effort.passiveClose(event)) return;
+                    if (hover.effort.passiveClose(event)) {
+                      effortHandoffRef.current = false;
+                      return;
+                    }
                     if (effortHandoffRef.current) {
                       effortHandoffRef.current = false;
                       event.preventDefault();
