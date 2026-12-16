@@ -238,9 +238,16 @@ export function DaemonStatusWorkspaceDiagnosticsSwitch({
   const selected = selectedWorkspaceId
     ? workspaces.find((workspace) => workspace.id === selectedWorkspaceId)
     : primary;
-  const targetCwd = workspaceTarget?.cwd ?? selected?.cwd;
+  const matchingTarget =
+    workspaceTarget &&
+    (selectedWorkspaceId === undefined
+      ? workspaceTarget.primary
+      : workspaceTarget.id === selectedWorkspaceId)
+      ? workspaceTarget
+      : undefined;
+  const targetCwd = matchingTarget?.cwd ?? selected?.cwd;
   const targetName =
-    workspaceTarget?.displayName ??
+    matchingTarget?.displayName ??
     selected?.displayName ??
     (targetCwd ? formatPathTail(targetCwd) : undefined);
   const errorStatus =
@@ -296,7 +303,7 @@ export function DaemonStatusWorkspaceDiagnosticsSwitch({
           })}
         </select>
       </label>
-      {(targetCwd || targetName || workspaceTarget) && (
+      {(targetCwd || targetName || matchingTarget) && (
         <div className={styles.workspaceTarget}>
           <span className={styles.rowLabel}>
             {t('daemon.full.workspace.target')}
@@ -304,7 +311,7 @@ export function DaemonStatusWorkspaceDiagnosticsSwitch({
           {targetName && (
             <span className={styles.workspaceTargetName}>
               {targetName}
-              {workspaceTarget?.primary && (
+              {matchingTarget?.primary && (
                 <span className={`${styles.badge} ${styles.levelOk}`}>
                   {t('daemon.workspaces.primary')}
                 </span>

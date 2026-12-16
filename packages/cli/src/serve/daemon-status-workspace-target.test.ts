@@ -327,6 +327,11 @@ describe('buildDaemonStatusResponse workspaceTarget', () => {
             workspaceCwd: '/work/primary',
             primary: true,
             displayName: 'Primary',
+            env: {
+              mode: 'runtime-overlay',
+              overlayKeys: [],
+              effectiveEnv: { PRIMARY_HOOK_MARKER: 'primary-only' },
+            },
           }),
         ),
       ]),
@@ -355,6 +360,9 @@ describe('buildDaemonStatusResponse workspaceTarget', () => {
     }
     expect(JSON.stringify(full.workspace['tools'])).toContain('secondary-tool');
     expect(JSON.stringify(full.workspace['hooks'])).toContain('secondary-only');
+    expect(JSON.stringify(full.workspace['hooks'])).not.toContain(
+      'primary-only',
+    );
     expect(primaryBridgeSpy).not.toHaveBeenCalled();
     expect(primaryMcpSpy).not.toHaveBeenCalled();
   });
@@ -537,6 +545,28 @@ describe('GET /daemon/status?detail=full&workspace=', () => {
       expect(res.body.code).toBe('workspace_not_active');
       expect(res.body.state).toBe(state);
     }
+  });
+
+  it('fails closed with 409 when an active entry generation guard is already closed', async () => {
+    const primary = makeRuntime({ workspaceId: PRIMARY_ID, primary: true });
+    const active = makeEntry(makeRuntime());
+    const closed = {
+      ...active,
+      current: {
+        ...active.current!,
+        guard: { ...active.current!.guard, closed: true },
+      },
+    } as typeof active;
+    const app = makeApp(
+      makeOptions(),
+      makeRegistry([makeEntry(primary), closed]),
+    );
+    const res = await request(app).get(
+      `/daemon/status?detail=full&workspace=${SECONDARY_ID}`,
+    );
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('workspace_not_active');
+    expect(res.body.full).toBeUndefined();
   });
 });
 

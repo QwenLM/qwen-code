@@ -110,9 +110,12 @@ remains compatible with older daemons.
   The card shows a loading state while switching, the target workspace path, and
   a friendly notice when an older daemon rejects or ignores the parameter. A
   response without a matching `workspaceTarget` is not presented as the selected
-  workspace's diagnostics. If the summary report is unavailable, an explicit
-  selection is still requested and is validated against the workspace list as
-  soon as one arrives, clearing the selection if it became untrusted or gone.
+  workspace's diagnostics. While a request is in flight, a retained full
+  response whose target metadata belongs to a different selection is ignored
+  for both the target label and the diagnostics export. If the summary report
+  is unavailable, an explicit selection is still requested and is validated
+  against the workspace list as soon as one arrives, clearing the selection if
+  it became untrusted or gone.
 
 ### Diagnostics export
 

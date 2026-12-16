@@ -131,6 +131,54 @@ describe('DaemonStatusWorkspaceDiagnosticsSwitch', () => {
     ).not.toBeNull();
   });
 
+  it('ignores a retained workspace target that belongs to a different selection', () => {
+    mount({
+      selectedWorkspaceId: undefined,
+      loading: true,
+      workspaceTarget: {
+        id: 'ws-sec',
+        cwd: '/srv/projects/secondary-repo',
+        displayName: 'secondary-repo',
+        primary: false,
+      },
+    });
+    let text = container.textContent ?? '';
+    expect(text).toContain('/srv/projects/primary-repo');
+    expect(text).not.toContain('/srv/projects/secondary-repo');
+    act(() => root!.unmount());
+    container.remove();
+
+    mount({
+      selectedWorkspaceId: 'ws-sec',
+      loading: true,
+      workspaceTarget: {
+        id: 'ws-untrusted',
+        cwd: '/srv/projects/untrusted-sandbox',
+        displayName: 'untrusted-sandbox',
+        primary: false,
+      },
+    });
+    text = container.textContent ?? '';
+    expect(text).toContain('/srv/projects/secondary-repo');
+    expect(text).not.toContain('/srv/projects/untrusted-sandbox');
+  });
+
+  it('does not show the unsupported notice when a matching workspace target is present', () => {
+    mount({
+      selectedWorkspaceId: 'ws-sec',
+      fullLoaded: true,
+      workspaceTarget: {
+        id: 'ws-sec',
+        cwd: '/srv/projects/secondary-repo',
+        displayName: 'secondary-repo',
+        primary: false,
+      },
+    });
+    const text = container.textContent ?? '';
+    expect(text).toContain('/srv/projects/secondary-repo');
+    expect(text).not.toContain('does not support per-workspace diagnostics');
+  });
+
   it('explains when an older daemon rejects or ignores the workspace parameter', () => {
     const error = Object.assign(new Error('invalid query'), { status: 400 });
     mount({ selectedWorkspaceId: 'ws-sec', error });

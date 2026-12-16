@@ -39,7 +39,7 @@ function makeReport(): DaemonStatusReport {
         quarantinedCount: 1,
         quarantined: [
           {
-            workspaceCwd: '/work/secondary',
+            workspaceCwd: 'https://user:qsecret@git.example.com/repo',
             channelId: 'ch-quarantine',
             reason: 'drain_timeout',
             startedAt: '2026-07-04T08:00:00.000Z',
@@ -131,6 +131,10 @@ describe('formatDaemonDiagnosticsSummary sharding and quarantine additions', () 
     expect(output).toContain('exitUnverified=yes');
     expect(output).toContain('2026-07-04T08:10:00.000Z');
     expect(output).toContain('engine=native');
+    expect(output).toContain(
+      'workspace=https://[REDACTED]@git.example.com/repo',
+    );
+    expect(output).not.toContain('qsecret');
     expect(output).toContain('Admissions in flight: 3');
     expect(output).toContain('committedAcpChildren=4');
     expect(output).toContain('maxSessionsPerChild=7');

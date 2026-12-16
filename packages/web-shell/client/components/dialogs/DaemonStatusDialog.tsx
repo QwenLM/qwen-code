@@ -1292,6 +1292,10 @@ function DaemonStatusDialogInner({
     diagnosticsWorkspaces,
     activeDiagnosticsWorkspaceId,
   ]);
+  const fullTargetMatchesSelection =
+    activeDiagnosticsWorkspaceId === undefined
+      ? fullReport?.full?.workspaceTarget === undefined
+      : fullReport?.full?.workspaceTarget?.id === activeDiagnosticsWorkspaceId;
   const diagnosticsWorkspaceSwitch =
     report && diagnosticsWorkspaces && diagnosticsWorkspaces.length > 1 ? (
       <DaemonStatusWorkspaceDiagnosticsSwitch
@@ -1302,14 +1306,14 @@ function DaemonStatusDialogInner({
         }
         loading={full.loading}
         error={full.error}
-        workspaceTarget={fullReport?.full?.workspaceTarget}
+        workspaceTarget={
+          fullTargetMatchesSelection
+            ? fullReport?.full?.workspaceTarget
+            : undefined
+        }
         fullLoaded={fullReport?.full !== undefined}
       />
     ) : undefined;
-  const fullTargetMatchesSelection =
-    activeDiagnosticsWorkspaceId === undefined
-      ? fullReport?.full?.workspaceTarget === undefined
-      : fullReport?.full?.workspaceTarget?.id === activeDiagnosticsWorkspaceId;
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
@@ -2039,7 +2043,7 @@ function DaemonStatusDialogInner({
             onClick={() => {
               const text = formatDaemonDiagnosticsSummary({
                 report,
-                fullReport,
+                fullReport: fullTargetMatchesSelection ? fullReport : undefined,
                 effectiveStatus,
                 issues: exportIssues,
                 overloadHint,
