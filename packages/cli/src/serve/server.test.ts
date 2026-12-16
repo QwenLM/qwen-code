@@ -1106,6 +1106,7 @@ const EXPECTED_STAGE1_FEATURES = [
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
   'session_search_stream',
+  'session_automatic_memory_opt_out',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -1245,7 +1246,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web' &&
-      f !== 'session_search_stream',
+      f !== 'session_search_stream' &&
+      f !== 'session_automatic_memory_opt_out',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1353,6 +1355,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'realtime_voice_web',
   'web_terminal',
   'session_search_stream',
+  'session_automatic_memory_opt_out',
 ] as const;
 
 interface FakeBridgeOpts {
@@ -8282,47 +8285,24 @@ describe('createServeApp', () => {
       ).toBe(true);
     });
 
-    it('returns workspace hooks status from the bridge', async () => {
-      const hooks: ServeWorkspaceHooksStatus = {
-        v: 1,
-        workspaceCwd: WS_BOUND,
-        initialized: true,
-        disabled: false,
-        hooks: [
-          {
-            kind: 'hook',
-            eventName: 'PreToolUse',
-            config: { type: 'command', command: 'echo hi' },
-            source: 'project',
-            matcher: 'Bash',
-            enabled: true,
-          },
-        ],
-        events: {
-          PreToolUse: {
-            description: 'Before tool execution',
-            matcherKind: 'toolName',
-          },
-        },
-      };
-      const bridge = fakeBridge({
-        workspaceHooksImpl: async (options) => {
-          expect(options).toEqual({ includeHealth: true });
-          return hooks;
-        },
-      });
+    it.each([true, false])('hooks write gate: paired=%s', async (paired) => {
+      const bridge = fakeBridge();
       const app = createServeApp(
-        { ...baseOpts, workspace: WS_BOUND },
+        { ...baseOpts, token: 'tkn', experimentalPairedEngines: paired },
         undefined,
-        { bridge },
+        { bridge, persistSetting: vi.fn(), persistSettings: vi.fn() },
       );
       const res = await request(app)
-        .get('/workspace/hooks?includeHealth=true')
+        .patch('/workspace/hooks/state')
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ scope: 'user', disableAllHooks: true });
+      expect(res.status).toBe(paired ? 404 : 200);
+      const get = await request(app)
+        .get('/workspace/hooks')
+        .set('Authorization', 'Bearer tkn')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual(hooks);
-      expect(bridge.workspaceHooksCalls).toBe(1);
+      expect(get.body.writable).toBe(paired ? false : true);
     });
 
     it('returns session hooks status from the bridge', async () => {

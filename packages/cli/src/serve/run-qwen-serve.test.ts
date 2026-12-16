@@ -105,7 +105,7 @@ import * as loopLag from '@qwen-code/qwen-code-core/telemetry/event-loop-lag.js'
 import * as serverModule from './server.js';
 import * as daemonLoggerModule from './daemon-logger.js';
 import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log.test-helpers.js';
-import * as sharedEnvKeysModule from '../config/shared-env-keys.js';
+import * as sharedEnvKeysModule from '@qwen-code/settings/config/shared-env-keys.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import * as pemCertificateBlocks from './pem-certificate-blocks.js';
@@ -5973,11 +5973,13 @@ describe('runQwenServe telemetry validation', () => {
           cwd: canonicalizeWorkspace(primary),
           primary: true,
           removable: false,
+          startup: true,
         }),
         expect.objectContaining({
           cwd: canonicalizeWorkspace(secondary),
           primary: false,
-          removable: false,
+          removable: true,
+          startup: true,
         }),
       ]);
 
@@ -12256,7 +12258,7 @@ describe('runQwenServe runtime startup failures', () => {
         'Explicit workspace',
         'Restored workspace',
       ]);
-      expect(restoredRemovable).toEqual([false, false, true]);
+      expect(restoredRemovable).toEqual([false, true, true]);
       // `qwen daemon restart` replays only the explicit startup workspaces;
       // the restored registration stays a removable registration.
       expect(

@@ -7,6 +7,7 @@
 import { Buffer } from 'node:buffer';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
+  CompressionStatus,
   LlmEventType,
   type Config,
   type ServerLlmStreamEvent,
@@ -1246,6 +1247,31 @@ describe('BaseJsonOutputAdapter', () => {
       if (message.type === 'system') {
         expect(message.subtype).toBe('test_subtype');
       }
+    });
+
+    it('emits chat_compressed system message for repetitive_tool_calls recovery (#20673)', () => {
+      adapter.processEvent({
+        type: LlmEventType.ChatCompressed,
+        value: {
+          originalTokenCount: 500,
+          newTokenCount: 220,
+          originalTokenCountIsEstimated: true,
+          newTokenCountIsEstimated: true,
+          compressionStatus: CompressionStatus.COMPRESSED,
+          triggerReason: 'repetitive_tool_calls',
+        },
+      });
+
+      expect(adapter.emittedMessages).toHaveLength(1);
+      expect(adapter.emittedMessages[0]).toMatchObject({
+        type: 'system',
+        subtype: 'chat_compressed',
+        data: {
+          triggerReason: 'repetitive_tool_calls',
+          originalTokenCount: 500,
+          newTokenCount: 220,
+        },
+      });
     });
   });
 

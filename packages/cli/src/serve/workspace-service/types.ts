@@ -167,7 +167,10 @@ export interface DaemonWorkspaceService {
   /** Hook configuration status for the bound workspace. */
   getWorkspaceHooksStatus(
     ctx: WorkspaceRequestContext,
-    options?: { includeHealth?: boolean },
+    options?: {
+      includeHealth?: boolean;
+      environment?: Readonly<NodeJS.ProcessEnv>;
+    },
   ): Promise<ServeWorkspaceHooksStatus>;
 
   /**
