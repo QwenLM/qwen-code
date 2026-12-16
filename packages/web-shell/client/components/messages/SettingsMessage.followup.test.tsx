@@ -74,3 +74,68 @@ it.each(['user', 'workspace'] as const)(
     expect(save).toHaveBeenCalledWith(scope, key, 3);
   },
 );
+
+it.each([1.5, 4])(
+  'keeps the numeric editor for a nonstandard count %s',
+  (count) => {
+    const setting = {
+      ...boolSetting(),
+      category: 'UI',
+      description: 'server description',
+      key: 'ui.enableFollowupSuggestions',
+      values: { effective: false },
+    };
+    const key = 'ui.followupSuggestionCount';
+    const panel = renderPanel(
+      makeState(
+        [
+          setting,
+          {
+            ...setting,
+            key,
+            type: 'number',
+            default: 1,
+            values: { effective: count },
+          },
+        ],
+        vi.fn().mockResolvedValue({ requiresRestart: false }),
+      ),
+      { initialCategory: 'UI', initialScope: 'user' },
+    );
+    expect(
+      panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Follow-up Suggestion Count"]',
+      ),
+    ).toBeNull();
+    const input = panel.querySelector<HTMLInputElement>(`input[name="${key}"]`);
+    expect(input?.type).toBe('number');
+    expect(input?.value).toBe(String(count));
+  },
+);
+
+it('keeps another numeric setting out of the count selector', () => {
+  const panel = renderPanel(
+    makeState(
+      [
+        {
+          ...boolSetting(),
+          category: 'UI',
+          key: 'ui.otherNumber',
+          label: 'Other Number',
+          type: 'number',
+          values: { effective: 2 },
+        },
+      ],
+      vi.fn().mockResolvedValue({ requiresRestart: false }),
+    ),
+    { initialCategory: 'UI', initialScope: 'user' },
+  );
+  expect(
+    panel.querySelector<HTMLButtonElement>('button[aria-label="Other Number"]'),
+  ).toBeNull();
+  const input = panel.querySelector<HTMLInputElement>(
+    'input[name="ui.otherNumber"]',
+  );
+  expect(input?.type).toBe('number');
+  expect(input?.value).toBe('2');
+});

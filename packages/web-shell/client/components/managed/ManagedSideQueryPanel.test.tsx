@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { WebShellLanguage } from '../../i18n';
+import { followupRecapMessages } from '../../followup-recap-messages';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import type { useManagedSideQueries } from './use-managed-side-queries';
 
@@ -73,6 +74,9 @@ describe('ManagedSideQueryPanel', () => {
       expect(
         dialog?.querySelector('textarea')?.getAttribute('aria-label'),
       ).toBe(question);
+      expect(dialog?.textContent).not.toContain(
+        followupRecapMessages[language].managed,
+      );
     },
   );
 });
