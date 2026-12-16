@@ -30,7 +30,7 @@
 - **每次推送的开销。** 借用 3.17 次、持有 11.38 ms。其中 fence 读取持有 0.98 ms，Turn lease 读取 0.77 ms，写入事务 9.51 ms，占事件上报持有时间的 83.6%。
 - **每 Turn。** 借用 18.48 次、持有 66.29 ms，按每个 Turn 的完整生命周期统计；上文的 74 ms 则按负载窗口折算。
 
-多出来的推送来自轮询。admission 之后，Harness 依次进行四次 journal 提交：
+多出来的推送来自轮询。算上 admission 本身的那次提交，每个实测 Turn 共进行五次 journal 提交；admission 之后，Harness 依次进行四次：
 
 1. 用户消息；
 2. 模型尝试开始；
@@ -89,31 +89,32 @@
 现在，批次为空、没有结束标记要发、心跳也未到期时，`tick()` 会跳过发送。新规则在以下四点同时成立时跳过发送：
 
 - 批次中没有公开信封；
-- `hasMore` 为 false，即所有待发信封都能装进一批 `MAX_EVENTS`（64）个信封；
+- 批次中的信封少于 `MAX_EVENTS`（64）个，且 `hasMore` 为 false；
 - 没有需要发送的 `recovery_blocked` 标记；
 - 距上次发送不到 `renewAfterMs`。
 
 空批次中没有公开信封，只是这条规则的一种情况，心跳路径因此保持不变。`wake()` 执行的是同一个 tick，所以唤醒时如果只有只推进游标的信封，同样跳过。
 
-被延后的信封留在游标之后，随下一次推送按顺序发出，无论那次推送由什么触发：公开信封、心跳、`hasMore`、结束标记、`flush()` 或 `park()`。
+被延后的信封留在游标之后，随下一次推送按顺序发出，无论那次推送由什么触发：公开信封、心跳、满批或 `hasMore`、结束标记、`flush()` 或 `park()`。推送成功且 `hasMore` 为 true 时，`tick()` 以 `0` 延迟调度下一次 tick，而不是等待 `intervalMs`（250 ms），这样一批满额的只推进游标信封不会把紧跟在后面的公开事件再拖一个轮询周期。
 
 ### 3.3 复用已构建的信封
 
-为 assistant 或工具结果消息构建信封时要读取消息正文。正文一旦提交，`HttpManagedSessionResourceStore.read` 就要向控制面读取，每次读取占用连接池一次借用。被延后的批次在每个 250 ms tick 都会重建，从头重建会重复这些读取。
+为 assistant、工具结果或 `umsg_` 用户消息构建信封，以及构建 `tool.intent` / `tool.receipt` 进度更新时，都会通过 `session.managed.resources.read` 读取已提交的正文。正文一旦提交，`HttpManagedSessionResourceStore.read` 就要向控制面读取，每次读取占用连接池一次借用。被延后的批次在每个 250 ms tick 都会重建，从头重建会重复这些读取。
 
-- **缓存。** 推送协程用一个以 journal 序号为键的映射保存已构建的信封，并删除序号不超过已确认游标的条目。
-- **上限。** 由于 `hasMore` 会强制发送，映射最多保存 `MAX_EVENTS`（64）个条目。
-- **结果不变。** journal 记录提交后不会改变；而现在每个信封也是在其事件首次进入批次时构建的，所以映射返回的就是现有代码会发送的那个信封。
+- **缓存。** 推送协程用一个以 journal 序号为键的映射保存已构建的信封，删除序号不超过已确认游标的条目，并在 `cursor_mismatch` 和 `finish()` 时清空映射。
+- **失效条件。** 对 assistant 的 `message.committed`，`eventEnvelope(..., true)` 还读取两项可变状态：`deltaBuffer()?.hasStreamedMessage(message.uuid)`（30 秒背压超时触发 `HostedPromptDeltaBuffer.abandon()` 时会将其清空，以便附带 `_meta.reconcileAssistantText`）以及 `stores.supportsEphemeralTextDeltas?.()`（随 `/writers:renew` 刷新）。缓存记录 `(deltaBuffer()?.isAbandoned ?? false, stores.supportsEphemeralTextDeltas?.() === true)`，任一项变化即清空映射，确保背压放弃或能力降级后重新构建最新信封。
+- **上限。** 由于满批 `MAX_EVENTS`（64）个即立即发送，且 `cursor_mismatch` 会清空映射，映射最多保存 64 个条目。`managed_journal_event` 仍携带 `data.record`（`ChatRecord`），分块消息可能超过 64 KiB；在确认后及时删除并在 `finish()` 清空可限制内存驻留时间。
+- **结果不变。** journal 记录提交后不会改变，上述失效规则覆盖了 `eventEnvelope` 读取的可变输入，所以映射返回的就是现有代码会发送的那个信封。
 
 ## 4. 设计决策与理由
 
-| 决策                                  | 理由                                                                                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| 在 Harness 端判断，而不是在控制面判断 | 即使控制面可以忽略一次推送，fence 读取、Turn 读取、等待连接和一次 HTTP 往返的开销仍然存在。只有发送方能省掉这个请求。          |
-| 按信封形态分类，而不是按 journal 类型 | 信封已经体现了 projector 将看到的内容。维护一份 journal 类型清单会重复这层信息，而且可能与之脱节。无法识别的形态一律视为公开。 |
-| 用心跳限定最长延后时间                | 控制面已经这样对待空闲的 Turn：60 秒的 lease 每 20 秒续租一次。只有游标推进的 Turn 保持同样的 lease 余量。                     |
-| 保留 250 ms 轮询                      | 后续增量和工具更新没有自己的唤醒，依赖这次轮询。拉长轮询会推迟公开事件。                                                       |
-| `hasMore` 时立即发送                  | 限定信封映射的大小，也避免大量只推进游标的积压让后面的公开事件多等一次以上推送。                                               |
+| 决策                                        | 理由                                                                                                                                                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 在 Harness 端判断，而不是在控制面判断       | 即使控制面可以忽略一次推送，fence 读取、Turn 读取、等待连接和一次 HTTP 往返的开销仍然存在。只有发送方能省掉这个请求。                                                                                  |
+| 按信封形态分类，而不是按 journal 类型       | 信封已经体现了 projector 将看到的内容。维护一份 journal 类型清单会重复这层信息，而且可能与之脱节。无法识别的形态一律视为公开。                                                                         |
+| 用心跳限定最长延后时间                      | 控制面已经这样对待空闲的 Turn：60 秒的 lease 每 20 秒续租一次。只有游标推进的 Turn 保持同样的 lease 余量（前提是首包校准 `renewAfterMs` 前，配置的 lease 大于默认的 `DEFAULT_RENEW_AFTER_MS` 20 秒）。 |
+| 保留 250 ms 轮询                            | 后续增量和工具更新没有自己的唤醒，依赖这次轮询。拉长轮询会推迟公开事件。                                                                                                                               |
+| 满批或 `hasMore` 时立即发送并在 `0` ms 排空 | 将信封映射上限固定在 64 条，同时避免满额的只推进游标批次让后面的公开事件在一次推送往返之外再多等一个 250 ms 轮询周期。                                                                                 |
 
 ### 考虑过的其他方案
 
@@ -123,14 +124,16 @@
 
 ## 5. 故障与竞争语义
 
-| 情形                           | 行为                                                                                                                                                                                                          |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Harness 在持有被延后信封时退出 | 与现在最长 250 ms 的窗口相同，只是窗口更宽。Turn 在 lease 过期后恢复。恢复时从 `harness_last_event_id` 之后重放 journal 尾部，游标规则会丢弃已记录过的部分。                                                  |
-| Turn 长时间只有游标推进        | `renewAfterMs`（20 秒）到期的心跳会带上被延后的信封并续租 lease，与现在空闲 Turn 获得的续租相同。                                                                                                             |
-| 重试预算                       | `updateHarnessCursor` 记录新事件时会把 `consecutive_failures` 清零。延后之后，只推进游标的进展要等到后续某次推送带上它时才会清零。因此，一个总在首个公开事件之前失败的 Harness 不会再刷新预算。见开放问题 2。 |
-| 推送失败并退避                 | 不变。重试时从映射重建批次，并带上期间被延后的信封。                                                                                                                                                          |
-| `cursor_mismatch` 让游标回退   | journal 记录不会改变，所以映射中仍保留的条目依然有效；已删除的条目会像现在一样重新构建。                                                                                                                      |
-| 结束标记、`flush()`、`park()`  | 不变。三者都会发出所有已提交的信封，包括被延后的信封。                                                                                                                                                        |
+| 情形                                    | 行为                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Harness 在持有被延后信封时退出          | 与现在最长 250 ms 的窗口相同，只是窗口更宽。Turn 在 lease 过期后恢复。恢复时从 `harness_last_event_id` 之后重放 journal 尾部，游标规则会丢弃已记录过的部分。                                                                                                                                           |
+| Turn 长时间只有游标推进                 | `renewAfterMs`（20 秒）到期的心跳会带上被延后的信封并续租 lease，与现在空闲 Turn 获得的续租相同；前提是在首个回执校准 `renewAfterMs` 之前，配置的 `leaseDuration` 大于默认的 `DEFAULT_RENEW_AFTER_MS`（20 秒）。                                                                                       |
+| 重试预算                                | `updateHarnessCursor` 记录新事件时会把 `consecutive_failures` 清零。延后之后，只推进游标的进展要等到后续某次推送带上它时才会清零。因此，一个总在首个公开事件之前失败的 Harness 不会再刷新预算。见开放问题 2。                                                                                          |
+| 推送失败并退避                          | 不变。重试时从映射重建批次，并带上期间被延后的信封。                                                                                                                                                                                                                                                   |
+| 退避期间临时增量 `abandon()` 或能力翻转 | 只要 `deltaBuffer()?.isAbandoned` 或 `supportsEphemeralTextDeltas()` 变化就会清空映射，重试 assistant 的 `message.committed` 时会重新构建 `_meta.reconcileAssistantText`（或在降级时构建为 `session_update`），不会重发过期的只推进游标信封。                                                          |
+| `cursor_mismatch` 让游标回退            | 推送协程在 `cursor_mismatch` 时清空映射并从返回的游标重建，保证 64 条上限成立。如果一个超前的起始游标之后只有只推进游标的信封，游标不匹配会等到下一次推送（最晚心跳）才被发现。                                                                                                                        |
+| 首个公开事件前 202 丢失                 | `HarnessEventIngest.requireOwned` 只在普通推送（`end == null`）时调用 `adoptIngestAdmission`，带结束标记会被拒为 `managed_event_ingest_not_ready`。若丢失 202 的 Turn 在首个公开事件或心跳前进入 `recoveryBlocked()`，首笔推送会带 `end: 'recovery_blocked'`，需改由 dispatcher 重放 `submit()` 补登。 |
+| 结束标记、`flush()`、`park()`           | 不变。三者都会发出所有已提交的信封，包括被延后的信封。                                                                                                                                                                                                                                                 |
 
 ## 6. 预期效果
 
@@ -153,8 +156,9 @@
 
 ## 7. 受影响文件
 
-- `packages/cli/src/serve/hosted-harness-session/event-ingest.ts`：信封分类、`tick()` 中的发送规则，以及 `batch()` 中的信封映射。
+- `packages/cli/src/serve/hosted-harness-session/event-ingest.ts`：信封分类、`tick()` 中的发送规则与 `hasMore` 立即排空，以及 `batch()` 中带失效条件的信封映射。
 - `packages/cli/src/serve/hosted-harness-session/event-ingest.cursor-only.test.ts`（新增）：覆盖第 8 节的用例。现有的 `event-ingest.test.ts` 已接近 1,000 行。
+- `packages/cli/src/serve/hosted-harness-session/observation-routes.test.ts`：调整 `/events/push` 的 `cursor_mismatch` 用例——该用例在 `afterSequence` 之后仅有一条只推进游标的 `managed_journal_event`，不再假设心跳到期前会立即发出。
 
 不涉及 Java、协议或 schema 的改动。
 
@@ -172,10 +176,10 @@
   - `user_message_consumed`；
   - `turn_complete`；
   - `turn_error`。
-- **积压。** 待发的只推进游标的信封达到 64 个及以上时立即发送。
+- **积压与立即排空。** 待发的只推进游标的信封恰好达到 64 个时立即发送；当 64 个只推进游标的信封排在被唤醒的公开事件前面（`hasMore === true`）时，第二批以 `0` ms 立即排空，不等待 250 ms 轮询。
 - **结束标记。** 需要发送的 `recovery_blocked` 标记会连同被延后的信封一起发出，`flush()` 和 `park()` 会把它们全部发出。
-- **正文读取。** 跨多个 tick 被延后的 assistant 信封只读取一次正文。
-- **回归。** 现有的 `event-ingest*.test.ts` 和 Hosted Harness session 测试套件通过，`npm run build`、`npm run typecheck`、ESLint 和 Prettier 也全部通过。
+- **正文读取与缓存失效。** 跨多个 tick 被延后的 assistant 信封只读取一次正文。如果 assistant 的 `message.committed` 已被缓存，随后在退避期间发生 `HostedPromptDeltaBuffer.abandon()` 或 `supportsEphemeralTextDeltas()` 翻转，下一次 tick 会清空缓存并重新构建信封（带 `_meta.reconcileAssistantText` 或降级为 `session_update`）。`cursor_mismatch` 和 `finish()` 也会清空缓存。
+- **回归。** 现有的 `event-ingest*.test.ts`、调整后的 `observation-routes.test.ts` 和 Hosted Harness session 测试套件通过，`npm run build`、`npm run typecheck`、ESLint 和 Prettier 也全部通过。
 
 **本地测量**（一次性 MySQL 8.4）：用首个 token 在 1 秒后才到达的 mock 模型运行 Hosted Turn，让轮询在两次提交之间触发。统计改动前后每 Turn 的 `events:ingest` 请求数和语句数。
 

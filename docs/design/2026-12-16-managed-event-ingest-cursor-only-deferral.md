@@ -30,7 +30,7 @@ Each push borrows a connection three times on the control plane: for the writer 
 - **Cost per push.** 3.17 borrows and 11.38 ms of hold. The fence read held 0.98 ms, the Turn lease read 0.77 ms and the write transaction 9.51 ms, which is 83.6% of ingest hold.
 - **Per Turn.** 18.48 borrows and 66.29 ms of hold, counted over each Turn's whole lifetime. The 74 ms above is normalized over a load window instead.
 
-The poll causes the extra pushes. After admission, the Harness makes four journal commits:
+The poll causes the extra pushes. Including the admission commit itself, each measured Turn makes five journal commits; after admission, the Harness makes four:
 
 1. the user message;
 2. the model attempt start;
@@ -89,31 +89,32 @@ Every other envelope counts as public, including any type added later. This foll
 Today, `tick()` skips the send when the batch is empty, no end marker is due and the heartbeat is not due. The new rule skips it when all four hold:
 
 - no envelope in the batch is public;
-- `hasMore` is false, so everything pending fits in one batch of `MAX_EVENTS` (64) envelopes;
+- the batch has fewer than `MAX_EVENTS` (64) envelopes and `hasMore` is false;
 - no `recovery_blocked` marker is due;
 - less than `renewAfterMs` has passed since the last send.
 
 An empty batch has no public envelope, so it is one case of this rule, and the heartbeat path stays as it is. `wake()` runs the same tick, so a wake that finds only cursor-only envelopes also skips.
 
-Deferred envelopes stay ahead of the cursor. They go out in order with the next push, whatever triggers it: a public envelope, the heartbeat, `hasMore`, an end marker, `flush()` or `park()`.
+Deferred envelopes stay ahead of the cursor. They go out in order with the next push, whatever triggers it: a public envelope, the heartbeat, a full batch or `hasMore`, an end marker, `flush()` or `park()`. When a push succeeds and `hasMore` is true, `tick()` schedules the next tick with `0` delay instead of `intervalMs` (250 ms), so a full cursor-only batch never leaves a waiting public event stranded behind a poll interval.
 
 ### 3.3 Reuse built envelopes
 
-Building an envelope for an assistant or tool-result message reads the message body. Once the body is committed, `HttpManagedSessionResourceStore.read` fetches it from the control plane, which costs a pool borrow. A deferred batch is rebuilt on every 250 ms tick, so rebuilding it from scratch would repeat those reads.
+Building an envelope for an assistant, tool-result, or `umsg_` user message — or for `tool.intent` / `tool.receipt` progress — reads committed bodies through `session.managed.resources.read`. Once committed, `HttpManagedSessionResourceStore.read` fetches them from the control plane, which costs a pool borrow. A deferred batch is rebuilt on every 250 ms tick, so rebuilding it from scratch would repeat those reads.
 
-- **Cache.** The pump keeps the envelopes it has built in a map keyed by journal sequence. It drops entries at or below the acknowledged cursor.
-- **Bound.** The map holds at most `MAX_EVENTS` (64) entries, because `hasMore` forces a send.
-- **Same result.** Journal records do not change after commit. Today the pump builds each envelope when its event first enters a batch, so the map returns the envelope today's code would send.
+- **Cache.** The pump keeps the envelopes it has built in a map keyed by journal sequence. It drops entries at or below the acknowledged cursor, and clears the map on `cursor_mismatch` and in `finish()`.
+- **Invalidation.** `eventEnvelope(..., true)` for an assistant `message.committed` also reads two mutable inputs: `deltaBuffer()?.hasStreamedMessage(message.uuid)` (cleared by `HostedPromptDeltaBuffer.abandon()` on the 30 s backpressure timeout so `_meta.reconcileAssistantText` is attached) and `stores.supportsEphemeralTextDeltas?.()` (refreshed on `/writers:renew`). The cache tracks `(deltaBuffer()?.isAbandoned ?? false, stores.supportsEphemeralTextDeltas?.() === true)` and clears whenever either changes, so an abandoned or downgraded batch always rebuilds fresh envelopes.
+- **Bound.** Because a full batch of `MAX_EVENTS` (64) sends immediately and `cursor_mismatch` clears the map, the map holds at most 64 entries. `managed_journal_event` envelopes still carry `data.record` (`ChatRecord`), which can exceed 64 KiB when chunked; pruning on acknowledgment and clearing in `finish()` limits how long they stay in memory.
+- **Same result.** Journal records do not change after commit, and the invalidation rule above covers the mutable inputs `eventEnvelope` reads, so the map returns the envelope today's code would send.
 
 ## 4. Design decisions and rationale
 
-| Decision                                        | Rationale                                                                                                                                                               |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Decide in the Harness, not in the control plane | A push the control plane could ignore still costs the fence read, the Turn read, a wait for a connection and an HTTP round trip. Only the sender can avoid the request. |
-| Classify by envelope shape, not by journal kind | The envelope already records what the projector will see. A list of journal kinds would duplicate that and could drift. Any shape not recognized counts as public.      |
-| Bound deferral by the heartbeat                 | The control plane already treats an idle Turn this way: its 60 s lease is renewed every 20 s. A Turn whose only progress is cursor-only keeps the same lease margin.    |
-| Keep the 250 ms poll                            | Continuing deltas and tool updates have no wake of their own and depend on it. A longer poll would delay public events.                                                 |
-| Send when `hasMore`                             | This bounds the envelope map. It also keeps a long cursor-only backlog from delaying a later public event by more than one push.                                        |
+| Decision                                              | Rationale                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Decide in the Harness, not in the control plane       | A push the control plane could ignore still costs the fence read, the Turn read, a wait for a connection and an HTTP round trip. Only the sender can avoid the request.                                                                                                                          |
+| Classify by envelope shape, not by journal kind       | The envelope already records what the projector will see. A list of journal kinds would duplicate that and could drift. Any shape not recognized counts as public.                                                                                                                               |
+| Bound deferral by the heartbeat                       | The control plane already treats an idle Turn this way: its 60 s lease is renewed every 20 s. A Turn whose only progress is cursor-only keeps the same lease margin (assuming the configured lease exceeds `DEFAULT_RENEW_AFTER_MS` of 20 s before the first receipt calibrates `renewAfterMs`). |
+| Keep the 250 ms poll                                  | Continuing deltas and tool updates have no wake of their own and depend on it. A longer poll would delay public events.                                                                                                                                                                          |
+| Send on a full batch or `hasMore` and drain at `0` ms | This bounds the envelope map at 64 entries and keeps a full cursor-only batch from delaying a later public event by more than one push round trip (without an extra 250 ms poll wait).                                                                                                           |
 
 ### Alternatives considered
 
@@ -123,14 +124,16 @@ Building an envelope for an assistant or tool-result message reads the message b
 
 ## 5. Failure and race semantics
 
-| Situation                                              | Behavior                                                                                                                                                                                                                                                                                           |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The Harness exits while holding deferred envelopes     | Same as today's window of up to 250 ms, only wider. The Turn recovers when its lease lapses. Recovery replays the journal tail after `harness_last_event_id`, and the cursor rules drop records that were already recorded.                                                                        |
-| A Turn makes only cursor-only progress for a long time | The heartbeat at `renewAfterMs` (20 s) carries the deferred envelopes and renews the lease. This is the same renewal an idle Turn gets today.                                                                                                                                                      |
-| Retry budget                                           | `updateHarnessCursor` resets `consecutive_failures` when it records new events. With deferral, cursor-only progress resets it only when a later push carries that progress. A Harness that keeps failing before its first public event therefore stops refreshing the budget. See open question 2. |
-| A push fails and backs off                             | Unchanged. The retry rebuilds the batch from the map and includes any envelopes deferred in the meantime.                                                                                                                                                                                          |
-| `cursor_mismatch` moves the cursor back                | Entries the map still holds stay valid, because journal records do not change. Entries it already dropped are rebuilt, as they are today.                                                                                                                                                          |
-| End markers, `flush()`, `park()`                       | Unchanged. Each drains every committed envelope, deferred ones included.                                                                                                                                                                                                                           |
+| Situation                                                      | Behavior                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The Harness exits while holding deferred envelopes             | Same as today's window of up to 250 ms, only wider. The Turn recovers when its lease lapses. Recovery replays the journal tail after `harness_last_event_id`, and the cursor rules drop records that were already recorded.                                                                                                                               |
+| A Turn makes only cursor-only progress for a long time         | The heartbeat at `renewAfterMs` (20 s) carries the deferred envelopes and renews the lease. This is the same renewal an idle Turn gets today, assuming the configured `leaseDuration` exceeds `DEFAULT_RENEW_AFTER_MS` (20 s) before the first receipt calibrates `renewAfterMs`.                                                                         |
+| Retry budget                                                   | `updateHarnessCursor` resets `consecutive_failures` when it records new events. With deferral, cursor-only progress resets it only when a later push carries that progress. A Harness that keeps failing before its first public event therefore stops refreshing the budget. See open question 2.                                                        |
+| A push fails and backs off                                     | Unchanged. The retry rebuilds the batch from the map and includes any envelopes deferred in the meantime.                                                                                                                                                                                                                                                 |
+| Ephemeral buffer `abandon()` or capability flip during backoff | The map clears whenever `deltaBuffer()?.isAbandoned` or `supportsEphemeralTextDeltas()` changes, so a retried assistant `message.committed` rebuilds `_meta.reconcileAssistantText` (or `session_update` on a downgrade) instead of re-sending a stale cursor-only envelope.                                                                              |
+| `cursor_mismatch` moves the cursor back                        | The pump clears the map on `cursor_mismatch` and rebuilds from the reported cursor, keeping the 64-entry bound intact. If a stale starting cursor is followed only by cursor-only envelopes, the mismatch is detected on the next push (at latest the heartbeat).                                                                                         |
+| Lost 202 admission before any public event                     | `HarnessEventIngest.requireOwned` calls `adoptIngestAdmission` only on a plain push (`end == null`), refusing end markers with `managed_event_ingest_not_ready`. If a lost-202 Turn hits `recoveryBlocked()` before any public event or heartbeat, its first push carries `end: 'recovery_blocked'` and waits for a dispatcher `submit()` replay instead. |
+| End markers, `flush()`, `park()`                               | Unchanged. Each drains every committed envelope, deferred ones included.                                                                                                                                                                                                                                                                                  |
 
 ## 6. Expected effect
 
@@ -153,8 +156,9 @@ Other kinds of Turn gain less:
 
 ## 7. Affected files
 
-- `packages/cli/src/serve/hosted-harness-session/event-ingest.ts`: the classification, the send rule in `tick()` and the envelope map in `batch()`.
+- `packages/cli/src/serve/hosted-harness-session/event-ingest.ts`: the classification, the send rule and `hasMore` drain in `tick()`, and the invalidated envelope map in `batch()`.
 - `packages/cli/src/serve/hosted-harness-session/event-ingest.cursor-only.test.ts` (new): the cases in §8. The existing `event-ingest.test.ts` is close to 1,000 lines.
+- `packages/cli/src/serve/hosted-harness-session/observation-routes.test.ts`: adjust the `/events/push` `cursor_mismatch` case whose only pending envelope after `afterSequence` is a cursor-only `managed_journal_event`, so it no longer expects an immediate cursor-only push before the heartbeat.
 
 There is no Java, protocol or schema change.
 
@@ -172,10 +176,10 @@ There is no Java, protocol or schema change.
   - `user_message_consumed`;
   - `turn_complete`;
   - `turn_error`.
-- **Backlog.** 64 or more pending cursor-only envelopes are sent at once.
+- **Backlog and immediate drain.** Exactly 64 pending cursor-only envelopes are sent at once; when 64 cursor-only envelopes precede a woken public event (`hasMore === true`), the second batch drains immediately (`0` ms) without waiting for the 250 ms poll.
 - **End markers.** A due `recovery_blocked` marker is sent together with the deferred envelopes, and `flush()` and `park()` drain them.
-- **Body reads.** An assistant envelope deferred over several ticks reads its body once.
-- **Regression.** The existing `event-ingest*.test.ts` files and the Hosted Harness session suites pass, and so do `npm run build`, `npm run typecheck`, ESLint and Prettier.
+- **Body reads and cache invalidation.** An assistant envelope deferred over several ticks reads its body once. If `HostedPromptDeltaBuffer.abandon()` runs or `supportsEphemeralTextDeltas()` flips during backoff after an assistant `message.committed` was cached, the next tick clears the cache and rebuilds the envelope (`_meta.reconcileAssistantText` or `session_update`). `cursor_mismatch` and `finish()` also clear the cache.
+- **Regression.** The existing `event-ingest*.test.ts`, the updated `observation-routes.test.ts`, and the Hosted Harness session suites pass, and so do `npm run build`, `npm run typecheck`, ESLint and Prettier.
 
 **Local measurement** (disposable MySQL 8.4): run Hosted Turns with a mock model whose first token arrives after 1 s, so the poll fires between commits. Count `events:ingest` requests and statements per Turn before and after the change.
 
