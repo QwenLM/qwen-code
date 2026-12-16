@@ -16,8 +16,9 @@ function isSafeModelName(name: string): boolean {
     /^[\w.:-][\w./:+-]{0,127}$/.test(name) &&
     !name.includes('//') &&
     !name.includes('@') &&
-    !/^(?:https?|ftp|file|wss?|ssh|git)(?:\+[a-z0-9.-]+)*:/i.test(name) &&
-    !/[a-z][a-z0-9+.-]*:\//i.test(name) &&
+    !/^(?:https?|ftp|file|wss?|ssh|git)(?:[+.-][a-z0-9.-]+)*:/i.test(name) &&
+    !/^[a-z][a-z0-9+.-]*:[^:]*\//i.test(name) &&
+    !/^[a-z][a-z0-9+.-]*:[a-z][a-z0-9+.-]*:/i.test(name) &&
     !/^[^/]+:\d+(?:\/|$)/.test(name) &&
     !/(?:^|[^\d])\d{1,3}(?:\.\d{1,3}){3}(?:[^\d]|$)/.test(name) &&
     !/^[0-9a-f]*:[0-9a-f:]*:[0-9a-f]*$/i.test(name)

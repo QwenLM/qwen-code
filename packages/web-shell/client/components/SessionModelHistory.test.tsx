@@ -93,6 +93,11 @@ it('shows provider and tag separators without rendering address-like names', () 
                   { name: 'git+https:secret.example/v1' },
                   { name: 'http+unix:/tmp/socket' },
                   { name: 'jar:file:/secret' },
+                  { name: 'git-ssh:secret.example/v1' },
+                  { name: 'http.v2:secret.example/v1' },
+                  { name: 'webdav:secret.example/v1' },
+                  { name: 'custom+thing:secret.example/v1' },
+                  { name: 'jar:file:secret' },
                   { name: '//host/share' },
                   { name: '10.0.0.1' },
                   { name: '10.0.0.1/v1' },
@@ -117,6 +122,10 @@ it('shows provider and tag separators without rendering address-like names', () 
   expect(container.innerHTML).not.toContain('db8');
   expect(container.innerHTML).not.toContain('unix');
   expect(container.innerHTML).not.toContain('jar');
+  expect(container.innerHTML).not.toContain('git-ssh');
+  expect(container.innerHTML).not.toContain('http.v2');
+  expect(container.innerHTML).not.toContain('webdav');
+  expect(container.innerHTML).not.toContain('custom+thing');
 });
 
 it('uses only contiguous Managed revisions from this session and deduplicates replay', () => {
