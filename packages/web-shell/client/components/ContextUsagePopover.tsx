@@ -37,6 +37,8 @@ export function ContextUsagePopover({
   // The card unmounts its content on dismissal, so the draft lives here.
   const [instructions, setInstructions] = useState('');
   const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const latestInstructions = useRef(instructions);
+  latestInstructions.current = instructions;
   const [dismissedResult, setDismissedResult] = useState(controls?.result);
   usePreserveImeEscape(open);
   const id = useId();
@@ -95,7 +97,12 @@ export function ContextUsagePopover({
     }, 150);
   };
   const enterActions = () => {
-    if (!controls?.canCompress && !onOpenDetails && !onShowSnapshot)
+    if (
+      !controls?.canCompress &&
+      !onOpenDetails &&
+      !onShowSnapshot &&
+      !instructionsOpen
+    )
       return false;
     cancelOpen();
     cancelClose();
@@ -344,6 +351,7 @@ export function ContextUsagePopover({
           onRequestPin={pinOpen}
           instructions={instructions}
           onInstructionsChange={setInstructions}
+          getLatestInstructions={() => latestInstructions.current}
           instructionsOpen={instructionsOpen}
           onInstructionsOpenChange={setInstructionsOpen}
         />

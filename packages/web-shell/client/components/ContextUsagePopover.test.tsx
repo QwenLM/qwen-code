@@ -299,6 +299,23 @@ describe('ContextUsagePopover', () => {
     expect(h.card).toBeNull();
   });
 
+  it('resets pinned after closing so a later hover preview closes on leave', async () => {
+    const h = await mount();
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    await advance(1);
+    await act(async () => h.trigger.click());
+    await advance(1);
+    expect(h.card).toBeNull();
+    await act(async () => h.trigger.blur());
+    pointer(h.trigger, 'pointermove');
+    await advance(300);
+    expect(h.card).not.toBeNull();
+    pointer(h.trigger, 'pointerout', document.body);
+    await advance(151);
+    expect(h.card).toBeNull();
+  });
+
   it('keeps the card open when Escape cancels an IME composition in the instructions', async () => {
     const h = await mount();
     await h.update({ supportsCustomInstructions: true });
@@ -357,6 +374,76 @@ describe('ContextUsagePopover', () => {
     pointer(h.trigger, 'pointerdown');
     await act(async () => h.trigger.click());
     expect(instructionsTextarea(h.card!).value).toBe('keep the API notes');
+  });
+
+  it('collapses and clears the form after submit settles while the card is dismissed', async () => {
+    const h = await mount();
+    const deferred = Promise.withResolvers<undefined>();
+    const compress = vi.fn().mockReturnValue(deferred.promise);
+    await h.update({ supportsCustomInstructions: true, compress });
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    await act(async () => instructionsToggle(h.card!).click());
+    await typeInstructions(instructionsTextarea(h.card!), 'keep the API notes');
+    key(instructionsTextarea(h.card!), 'Enter');
+    expect(compress).toHaveBeenCalledExactlyOnceWith({
+      mode: 'summarize',
+      instructions: 'keep the API notes',
+    });
+    key(h.card!, 'Escape');
+    await advance(1);
+    expect(h.card).toBeNull();
+    await act(async () => {
+      deferred.resolve(undefined);
+      await deferred.promise;
+    });
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    expect(h.card!.querySelector('textarea')).toBeNull();
+    expect(
+      h
+        .card!.querySelector('button[aria-expanded]')!
+        .getAttribute('aria-expanded'),
+    ).toBe('false');
+    await act(async () => instructionsToggle(h.card!).click());
+    expect(instructionsTextarea(h.card!).value).toBe('');
+  });
+
+  it('enters actions when only the retained instructions form is available', async () => {
+    const h = await mount({ withDetails: false, withSnapshot: false });
+    await h.update({ supportsCustomInstructions: true });
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    await act(async () => instructionsToggle(h.card!).click());
+    key(h.card!, 'Escape');
+    await advance(1);
+    expect(h.card).toBeNull();
+    await h.update({ canCompress: false });
+    await act(async () => h.trigger.focus());
+    expect(key(h.trigger, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(document.activeElement?.textContent).toBe('Hide focus instructions');
+  });
+
+  it('enters snapshot-only popovers with the keyboard when compression is unavailable', async () => {
+    const h = await mount({ withDetails: false });
+    await h.update({ canCompress: false });
+    await act(async () => h.trigger.focus());
+    expect(key(h.trigger, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(document.activeElement?.textContent).toBe('View snapshot');
+  });
+
+  it('keeps Tab inside the card when focus is in the empty instructions textarea', async () => {
+    const h = await mount({ shadowPortal: true });
+    await h.update({ supportsCustomInstructions: true });
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    await act(async () => instructionsToggle(h.card!).click());
+    const textarea = instructionsTextarea(h.card!);
+    await act(async () => textarea.focus());
+    expect(key(textarea, 'Tab').defaultPrevented).toBe(true);
+    expect((h.portalRoot as ShadowRoot).activeElement?.textContent).toBe(
+      'Compress context',
+    );
   });
 
   it('pins on touch tap and ignores touch hover movement', async () => {

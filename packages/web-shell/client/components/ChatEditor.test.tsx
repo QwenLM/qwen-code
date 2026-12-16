@@ -1753,6 +1753,18 @@ describe('ChatEditor context usage ring', () => {
     ).toBeNull();
   });
 
+  it('opens a read-only popover for inferred usage without host callbacks', async () => {
+    const container = renderChatEditor({
+      tokenCount: 100,
+      contextWindow: 1000,
+    });
+    expect(ring(container)!.disabled).toBe(false);
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(card.querySelector('dl')?.textContent).toContain('100 tokens');
+  });
+
   it('keeps explicit unknown separate from Local inferred counts and preserves the Local details action', async () => {
     const openDetails = vi.fn();
     const container = renderChatEditor({

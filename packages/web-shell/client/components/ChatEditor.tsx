@@ -4552,7 +4552,11 @@ export const ChatEditor = memo(
                 data-hide-during-mobile-voice
                 data-web-shell-context-usage
                 onClick={(e) => e.stopPropagation()}
-                disabled={!contextRingAction && contextUsageKnown === undefined}
+                disabled={
+                  !contextRingAction &&
+                  !knownContextUsage &&
+                  !contextUsageControls
+                }
                 aria-label={
                   knownContextUsage
                     ? t('status.contextUsed', {

@@ -245,6 +245,7 @@ describe('useContextUsageControls', () => {
       expect(h.controls.compressing).toBe(false);
       expect(h.controls.canCompress).toBe(true);
       expect(h.controls.result).toEqual({ kind: 'interrupted' });
+      expect(await operation).toBe('interrupted');
       expect(h.getContextUsage).toHaveBeenCalledTimes(
         phase === 'command' ? 0 : 1,
       );
@@ -306,6 +307,7 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage());
       await operation;
     });
+    expect(await operation).toBe('completed');
     expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
     expect(h.controls.canCompress).toBe(true);
   });
@@ -392,7 +394,9 @@ describe('useContextUsageControls', () => {
     const h = mount();
     const old = h.controls.compress;
     h.unmount();
-    await act(async () => old());
+    await act(async () => {
+      expect(await old()).toBe('skipped');
+    });
     expect(h.sendPrompt).not.toHaveBeenCalled();
     expect(h.onBeforeCompress).not.toHaveBeenCalled();
   });
@@ -417,6 +421,7 @@ describe('useContextUsageControls', () => {
         h.read.resolve(reading);
         await operation;
       });
+      expect(await operation).toBe('refreshFailed');
       expect(h.controls.result).toEqual({ kind: 'refreshFailed' });
       expect(h.controls.canCompress).toBe(true);
     },
@@ -467,6 +472,7 @@ describe('useContextUsageControls', () => {
       h.command.resolve({ stopReason: 'cancelled' });
       await operation;
     });
+    expect(await operation).toBe('cancelled');
     expect(h.controls.result).toEqual({ kind: 'cancelled' });
     expect(h.getContextUsage).not.toHaveBeenCalled();
   });
@@ -535,6 +541,7 @@ describe('useContextUsageControls', () => {
         } else h.command.reject(new Error('compression failed'));
         await operation;
       });
+      expect(await operation).toBe(failRead ? 'refreshFailed' : 'failed');
       expect(h.controls.result).toEqual({
         kind: failRead ? 'refreshFailed' : 'failed',
       });
@@ -584,14 +591,18 @@ describe('useContextUsageControls', () => {
       syncCounters: true,
       syncContextWindow: true,
     });
+    expect(await first).toBe('completed');
     expect(h.controls.result).toEqual({
       kind: 'completed',
       usage: usage('session-a'),
     });
 
+    let second!: Promise<unknown>;
     await act(async () => {
-      await h.controls.compress();
+      second = h.controls.compress();
+      await second;
     });
+    expect(await second).toBe('noop');
     expect(h.controls.result).toEqual({ kind: 'noop' });
   });
 
@@ -654,6 +665,7 @@ describe('useContextUsageControls', () => {
       h.command.resolve({ stopReason: 'end_turn' });
       await operation;
     });
+    expect(await operation).toBe('noop');
     expect(h.controls.result).toEqual({ kind: 'noop' });
     expect(h.getContextUsage).not.toHaveBeenCalled();
   });
@@ -687,6 +699,7 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage());
       await operation;
     });
+    expect(await operation).toBe('completed');
     expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
     expect(h.getContextUsage).toHaveBeenCalledOnce();
   });

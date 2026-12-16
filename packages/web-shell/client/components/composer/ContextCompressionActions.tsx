@@ -18,9 +18,10 @@ import type {
 } from '../../hooks/useContextUsageControls';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import { MAX_COMPRESS_INSTRUCTIONS_CHARS } from './context-compression-modes-messages';
 import styles from './ContextCompressionActions.module.css';
 
-export const MAX_COMPRESS_INSTRUCTIONS_CHARS = 2000;
+export { MAX_COMPRESS_INSTRUCTIONS_CHARS };
 const INSTRUCTIONS_COUNTER_THRESHOLD = 1600;
 
 export interface ContextCompressionActionsProps {
@@ -31,6 +32,7 @@ export interface ContextCompressionActionsProps {
   onRequestPin?: () => void;
   instructions: string;
   onInstructionsChange: (value: string) => void;
+  getLatestInstructions: () => string;
   instructionsOpen: boolean;
   onInstructionsOpenChange: (open: boolean) => void;
 }
@@ -43,6 +45,7 @@ export function ContextCompressionActions({
   onRequestPin,
   instructions,
   onInstructionsChange,
+  getLatestInstructions,
   instructionsOpen,
   onInstructionsOpenChange,
 }: ContextCompressionActionsProps) {
@@ -51,10 +54,17 @@ export function ContextCompressionActions({
   const [submitting, setSubmitting] = useState(false);
   const composing = useRef(false);
   const mounted = useRef(true);
-  const latestInstructions = useRef(instructions);
-  latestInstructions.current = instructions;
+  const formRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const activeElement = () => {
+    const doc = formRef.current?.ownerDocument ?? document;
+    let active: Element | null = doc.activeElement;
+    while (active?.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    return active;
+  };
 
   useEffect(() => {
     mounted.current = true;
@@ -98,17 +108,17 @@ export function ContextCompressionActions({
       } catch {
         return;
       }
-      if (!mounted.current) return;
       const succeeded =
         outcome === undefined ||
         outcome === 'completed' ||
         outcome === 'compressed' ||
         outcome === 'noop';
       if (!succeeded) return;
-      if (latestInstructions.current.trim() !== submitted) return;
+      if (getLatestInstructions().trim() !== submitted) return;
+      const formHadFocus = Boolean(formRef.current?.contains(activeElement()));
       onInstructionsChange('');
       onInstructionsOpenChange(false);
-      toggleRef.current?.focus();
+      if (mounted.current && formHadFocus) toggleRef.current?.focus();
     } finally {
       if (mounted.current) setSubmitting(false);
     }
@@ -233,7 +243,11 @@ export function ContextCompressionActions({
             )}
           </Button>
           {instructionsOpen && (
-            <div id={`${id}-instructions`} className={styles.instructionsForm}>
+            <div
+              ref={formRef}
+              id={`${id}-instructions`}
+              className={styles.instructionsForm}
+            >
               <label className="sr-only" htmlFor={`${id}-input`}>
                 {t('contextCompressionModes.instructionsLabel')}
               </label>
@@ -283,7 +297,9 @@ export function ContextCompressionActions({
               </div>
               {atLimit && (
                 <span className={styles.limitWarning} role="status">
-                  {t('contextCompressionModes.instructionsLimit')}
+                  {t('contextCompressionModes.instructionsLimit', {
+                    max: MAX_COMPRESS_INSTRUCTIONS_CHARS,
+                  })}
                 </span>
               )}
               <div className={styles.instructionsSubmitRow}>

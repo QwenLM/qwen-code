@@ -1728,6 +1728,8 @@ vi.mock('../hooks/useAppTranscriptSummary', async (importOriginal) => {
         testState.blocks as import('@qwen-code/sdk/daemon').DaemonTranscriptBlock[],
         testState.messages as import('../adapters/types').Message[],
         opts,
+        () =>
+          testState.blocks as import('@qwen-code/sdk/daemon').DaemonTranscriptBlock[],
       ),
   };
 });

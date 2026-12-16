@@ -86,6 +86,38 @@ describe('context compression modes messages', () => {
     }
   });
 
+  it('interpolates distinct counter maxima in every catalog and pins defaults', () => {
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const t = getTranslator(language);
+      expect(
+        t('contextCompressionModes.instructionsCounter', {
+          count: 12,
+          max: 4000,
+        }),
+      ).toContain('12 / 4000');
+      expect(
+        t('contextCompressionModes.instructionsCounter', {
+          count: 34,
+          max: 2048,
+        }),
+      ).toContain('34 / 2048');
+      expect(t('contextCompressionModes.instructionsCounter')).toContain(
+        '0 / 2000',
+      );
+    }
+  });
+
+  it('interpolates the cap into the at-limit warning in every catalog', () => {
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const limit = getTranslator(language)(
+        'contextCompressionModes.instructionsLimit',
+        { max: 4000 },
+      );
+      expect(limit).toContain('4000');
+      expect(limit).not.toContain('2000');
+    }
+  });
+
   it('ships a localized argument hint for /compress and none for /compress-fast', () => {
     expect(getTranslator('en')('local.compressArgumentHint')).toBe(
       '[focus instructions]',

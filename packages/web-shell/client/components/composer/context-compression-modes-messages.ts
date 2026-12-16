@@ -8,6 +8,8 @@ type ContextCompressionModesMessage =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
+export const MAX_COMPRESS_INSTRUCTIONS_CHARS = 2000;
+
 export const CONTEXT_COMPRESSION_MODES_MESSAGES_EN: Record<
   string,
   ContextCompressionModesMessage
@@ -26,9 +28,9 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_EN: Record<
   'contextCompressionModes.instructionsHint':
     'Enter to compress · Shift+Enter for a new line',
   'contextCompressionModes.instructionsCounter': (v) =>
-    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
-  'contextCompressionModes.instructionsLimit':
-    'Reached the 2000-character limit.',
+    `${v?.count ?? 0} / ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS}`,
+  'contextCompressionModes.instructionsLimit': (v) =>
+    `Reached the ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS}-character limit.`,
   'contextCompressionModes.compressWithInstructions':
     'Compress with instructions',
 };
@@ -48,8 +50,9 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_ZH: Record<
     '可选：说明摘要中要保留、忽略或强调的内容',
   'contextCompressionModes.instructionsHint': 'Enter 提交 · Shift+Enter 换行',
   'contextCompressionModes.instructionsCounter': (v) =>
-    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
-  'contextCompressionModes.instructionsLimit': '已达 2000 字符上限。',
+    `${v?.count ?? 0} / ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS}`,
+  'contextCompressionModes.instructionsLimit': (v) =>
+    `已达 ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS} 字符上限。`,
   'contextCompressionModes.compressWithInstructions': '带说明压缩',
 };
 
@@ -68,8 +71,9 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW: Record<
     '可選：說明摘要中要保留、忽略或強調的內容',
   'contextCompressionModes.instructionsHint': 'Enter 提交 · Shift+Enter 換行',
   'contextCompressionModes.instructionsCounter': (v) =>
-    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
-  'contextCompressionModes.instructionsLimit': '已達 2000 字元上限。',
+    `${v?.count ?? 0} / ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS}`,
+  'contextCompressionModes.instructionsLimit': (v) =>
+    `已達 ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS} 字元上限。`,
   'contextCompressionModes.compressWithInstructions': '帶說明壓縮',
 };
 
@@ -91,9 +95,9 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_RU: Record<
   'contextCompressionModes.instructionsHint':
     'Enter — сжать · Shift+Enter — новая строка',
   'contextCompressionModes.instructionsCounter': (v) =>
-    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
-  'contextCompressionModes.instructionsLimit':
-    'Достигнут лимит в 2000 символов.',
+    `${v?.count ?? 0} / ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS}`,
+  'contextCompressionModes.instructionsLimit': (v) =>
+    `Достигнут лимит в ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS} символов.`,
   'contextCompressionModes.compressWithInstructions': 'Сжать с пояснениями',
 };
 
@@ -115,7 +119,8 @@ export const CONTEXT_COMPRESSION_MODES_MESSAGES_AR: Record<
   'contextCompressionModes.instructionsHint':
     'Enter للضغط · Shift+Enter لسطر جديد',
   'contextCompressionModes.instructionsCounter': (v) =>
-    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
-  'contextCompressionModes.instructionsLimit': 'تم بلوغ الحد الأقصى 2000 حرف.',
+    `${v?.count ?? 0} / ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS}`,
+  'contextCompressionModes.instructionsLimit': (v) =>
+    `تم بلوغ الحد الأقصى ${v?.max ?? MAX_COMPRESS_INSTRUCTIONS_CHARS} حرف.`,
   'contextCompressionModes.compressWithInstructions': 'ضغط مع التعليمات',
 };

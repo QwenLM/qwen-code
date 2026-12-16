@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState, type ComponentProps } from 'react';
+import { act, useRef, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -23,6 +23,7 @@ type ActionsHostProps = Omit<
   ComponentProps<typeof ContextCompressionActions>,
   | 'instructions'
   | 'onInstructionsChange'
+  | 'getLatestInstructions'
   | 'instructionsOpen'
   | 'onInstructionsOpenChange'
 >;
@@ -30,11 +31,14 @@ type ActionsHostProps = Omit<
 function ActionsHost(props: ActionsHostProps) {
   const [instructions, setInstructions] = useState('');
   const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const latestInstructions = useRef(instructions);
+  latestInstructions.current = instructions;
   return (
     <ContextCompressionActions
       {...props}
       instructions={instructions}
       onInstructionsChange={setInstructions}
+      getLatestInstructions={() => latestInstructions.current}
       instructionsOpen={instructionsOpen}
       onInstructionsOpenChange={setInstructionsOpen}
     />
@@ -90,7 +94,9 @@ async function mount({
   await render();
   return {
     host,
-    controls,
+    get controls() {
+      return controls;
+    },
     compress,
     preserveFocus,
     onRequestPin,
@@ -239,56 +245,70 @@ describe('ContextCompressionActions', () => {
     );
   });
 
-  it('submits custom instructions with Enter, ignores IME composition, and collapses on success', async () => {
-    const deferred = Promise.withResolvers<'completed'>();
-    const compress = vi.fn().mockReturnValue(deferred.promise);
-    const h = await mount({ supportsCustomInstructions: true, compress });
-    await act(async () => h.toggle.click());
-    await h.setInstructions('  Keep the latest diff  ');
-    const submit = h.button('Compress with instructions') as HTMLButtonElement;
-    expect(submit.disabled).toBe(false);
+  it.each(['completed', 'compressed', 'noop'] as const)(
+    'submits custom instructions with Enter, ignores IME composition, and collapses on %s',
+    async (outcome) => {
+      const deferred = Promise.withResolvers<CompressOutcome>();
+      const compress = vi.fn().mockReturnValue(deferred.promise);
+      const h = await mount({ supportsCustomInstructions: true, compress });
+      await act(async () => h.toggle.click());
+      await h.setInstructions('  Keep the latest diff  ');
+      const submit = h.button(
+        'Compress with instructions',
+      ) as HTMLButtonElement;
+      expect(submit.disabled).toBe(false);
 
-    key(h.textarea!, 'Enter', { shiftKey: true });
-    expect(compress).not.toHaveBeenCalled();
+      const shiftEnter = key(h.textarea!, 'Enter', { shiftKey: true });
+      expect(shiftEnter.defaultPrevented).toBe(false);
+      expect(compress).not.toHaveBeenCalled();
 
-    const imeEvent = new KeyboardEvent('keydown', {
-      key: 'Enter',
-      bubbles: true,
-      cancelable: true,
-    });
-    Object.defineProperty(imeEvent, 'isComposing', { value: true });
-    act(() => h.textarea!.dispatchEvent(imeEvent));
-    expect(compress).not.toHaveBeenCalled();
+      const imeEvent = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(imeEvent, 'isComposing', { value: true });
+      act(() => h.textarea!.dispatchEvent(imeEvent));
+      expect(imeEvent.defaultPrevented).toBe(false);
+      expect(compress).not.toHaveBeenCalled();
 
-    act(() =>
-      h.textarea!.dispatchEvent(
-        new CompositionEvent('compositionstart', { bubbles: true }),
-      ),
-    );
-    key(h.textarea!, 'Enter');
-    expect(compress).not.toHaveBeenCalled();
-    act(() =>
-      h.textarea!.dispatchEvent(
-        new CompositionEvent('compositionend', { bubbles: true }),
-      ),
-    );
+      act(() =>
+        h.textarea!.dispatchEvent(
+          new CompositionEvent('compositionstart', { bubbles: true }),
+        ),
+      );
+      const composingEnter = key(h.textarea!, 'Enter');
+      expect(composingEnter.defaultPrevented).toBe(false);
+      expect(compress).not.toHaveBeenCalled();
+      act(() =>
+        h.textarea!.dispatchEvent(
+          new CompositionEvent('compositionend', { bubbles: true }),
+        ),
+      );
 
-    const enter = key(h.textarea!, 'Enter');
-    expect(enter.defaultPrevented).toBe(true);
-    expect(compress).toHaveBeenCalledExactlyOnceWith({
-      mode: 'summarize',
-      instructions: 'Keep the latest diff',
-    });
-    expect(document.activeElement).toBe(h.textarea);
+      const enter = key(h.textarea!, 'Enter');
+      expect(enter.defaultPrevented).toBe(true);
+      expect(compress).toHaveBeenCalledExactlyOnceWith({
+        mode: 'summarize',
+        instructions: 'Keep the latest diff',
+      });
+      expect(document.activeElement).toBe(h.textarea);
 
-    await act(async () => {
-      deferred.resolve('completed');
-      await deferred.promise;
-    });
-    expect(h.textarea).toBeNull();
-    expect(h.toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(document.activeElement).toBe(h.toggle);
-  });
+      await act(async () => {
+        deferred.resolve(outcome);
+        await deferred.promise;
+      });
+      expect(h.textarea).toBeNull();
+      expect(h.toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(h.toggle);
+
+      await act(async () => h.toggle.click());
+      expect(h.textarea!.value).toBe('');
+      expect(
+        (h.button('Compress with instructions') as HTMLButtonElement).disabled,
+      ).toBe(true);
+    },
+  );
 
   it('ignores an Enter keydown with legacy keyCode 229 after composition', async () => {
     const compress = vi.fn().mockResolvedValue('completed');
@@ -321,6 +341,9 @@ describe('ContextCompressionActions', () => {
       'keep the API notes AND the migration steps',
     );
     expect(h.toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      (h.button('Compress with instructions') as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
 
   it('ignores a repeated Enter while a submit is pending and keeps the button disabled', async () => {
@@ -423,10 +446,69 @@ describe('ContextCompressionActions', () => {
     await h.setInstructions('   ');
     const submit = h.button('Compress with instructions') as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
+    key(h.textarea!, 'Enter');
+    expect(h.compress).not.toHaveBeenCalled();
     await act(async () => submit.click());
     expect(h.compress).not.toHaveBeenCalled();
     await act(async () => h.toggle.click());
     expect(h.textarea).toBeNull();
+  });
+
+  it('ignores Enter while compression is unavailable and only pins on expand', async () => {
+    const h = await mount({ supportsCustomInstructions: true });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    await h.update({ canCompress: false });
+    expect(h.controls.canCompress).toBe(false);
+    key(h.textarea!, 'Enter');
+    expect(h.compress).not.toHaveBeenCalled();
+    expect(h.textarea).not.toBeNull();
+    await act(async () => h.toggle.click());
+    expect(h.onRequestPin).toHaveBeenCalledOnce();
+    expect(h.textarea).toBeNull();
+  });
+
+  it('keeps the draft when the toggle collapses and reopens the form', async () => {
+    const h = await mount({ supportsCustomInstructions: true });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    await act(async () => h.toggle.click());
+    expect(h.onRequestPin).toHaveBeenCalledOnce();
+    expect(h.textarea).toBeNull();
+    await act(async () => h.toggle.click());
+    expect(h.textarea!.value).toBe('keep the API notes');
+  });
+
+  it('clears and collapses the form when compress resolves without an outcome', async () => {
+    const compress = vi.fn().mockResolvedValue(undefined);
+    const h = await mount({ supportsCustomInstructions: true, compress });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    key(h.textarea!, 'Enter');
+    await act(async () => {});
+    expect(compress).toHaveBeenCalledOnce();
+    expect(h.textarea).toBeNull();
+    expect(h.toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('leaves focus on another card action when a pending submit succeeds', async () => {
+    const deferred = Promise.withResolvers<CompressOutcome>();
+    const compress = vi.fn().mockReturnValue(deferred.promise);
+    const h = await mount({
+      supportsCustomInstructions: true,
+      compress,
+      onOpenDetails: vi.fn(),
+    });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    key(h.textarea!, 'Enter');
+    const details = h.button('View details');
+    await act(async () => details.focus());
+    await act(async () => {
+      deferred.resolve('completed');
+      await deferred.promise;
+    });
+    expect(document.activeElement).toBe(details);
   });
 
   it('disables the instructions toggle while compression is unavailable', async () => {
