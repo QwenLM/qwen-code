@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   loadSettings,
   resetHomeEnvBootstrapForTesting,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import type { ChannelSettingsSnapshot } from './channel-settings-store.js';
 import { WorkspaceChannelSettingsStore } from './channel-settings-store.js';
 import {

@@ -37,6 +37,20 @@ With a pagination-capable daemon, check that `/load` requests
 Older turns should appear once, in order, without moving the reading position.
 Check that a custom page size still applies to both requests.
 
+## Filling a short conversation view
+
+An older page can contain only timing and lifecycle records. These advance
+the record boundary without adding a chat row. While the visible list cannot
+scroll, use the oldest accepted record ID or the continuation cursor to detect
+progress. Reuse prefetched pages and stop when the list overflows, the
+boundary repeats, history ends, a read fails, or five automatic reads have
+started. The existing one-page prefetch may still be available for manual
+scrolling. Views without a boundary keep the virtual size check.
+
+Open a short final prompt preceded by three metadata-only pages. Verify that
+earlier messages appear once, in order, without scrolling. The latest prompt
+should remain visible. Switching sessions resets the automatic read limit.
+
 ## Restoring a saved reading position
 
 When a [recent session](web-shell-session-snapshots.md) opens above the
