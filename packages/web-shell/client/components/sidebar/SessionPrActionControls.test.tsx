@@ -867,4 +867,127 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
       )?.textContent,
     ).toContain('Branch updated.');
   });
+
+  it('exposes Merge / Auto-merge in the overflow menu for blocked PRs only when merge handlers are present', async () => {
+    const blockedPr = makePr({
+      activity: {
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        mergeStateStatus: 'blocked',
+        checks: 'pending',
+        reviewDecision: 'changes_requested',
+      },
+    });
+    const mergeHandlers = {
+      getMergeInfo: vi.fn(async () => ({
+        state: 'open' as const,
+        isDraft: false,
+        title: 'Blocked PR',
+        headSha: 'a'.repeat(40),
+        allowedMergeMethods: ['squash' as const],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+      })),
+      merge: vi.fn(async () => ({
+        merged: true,
+        method: 'squash' as const,
+        message: 'Merged.',
+      })),
+      enableAutoMerge: vi.fn(async () => ({
+        autoMergeEnabled: true,
+        method: 'squash' as const,
+      })),
+      disableAutoMerge: vi.fn(async () => ({ autoMergeDisabled: true })),
+    };
+    const openMenu = (el: HTMLButtonElement) => {
+      act(() => {
+        el.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+          }),
+        );
+        el.click();
+      });
+    };
+
+    const withMerge = mountTooltip({
+      pr: blockedPr,
+      prActions: { ...makePrActions(), merge: mergeHandlers },
+    });
+    act(() => {
+      withMerge.container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    expect(
+      withMerge.portalRoot.querySelector(
+        `[data-web-shell-session-pr-merge="${blockedPr.url}"]`,
+      ),
+    ).toBeNull();
+    openMenu(
+      withMerge.portalRoot.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-actions-trigger="${blockedPr.url}"]`,
+      )!,
+    );
+    const menuMergeItem = withMerge.portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-pr-menu-merge="42"]',
+    )!;
+    expect(menuMergeItem).not.toBeNull();
+    await act(async () => {
+      menuMergeItem.dispatchEvent(
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+        }),
+      );
+      menuMergeItem.dispatchEvent(
+        new MouseEvent('pointerup', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+        }),
+      );
+      menuMergeItem.click();
+      await Promise.resolve();
+    });
+    expect(
+      withMerge.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-dialog="42"]',
+      ),
+    ).not.toBeNull();
+    expect(mergeHandlers.getMergeInfo).toHaveBeenCalledTimes(1);
+
+    const withoutMerge = mountTooltip({
+      pr: blockedPr,
+      prActions: makePrActions(),
+    });
+    act(() => {
+      withoutMerge.container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    openMenu(
+      withoutMerge.portalRoot.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-actions-trigger="${blockedPr.url}"]`,
+      )!,
+    );
+    expect(
+      withoutMerge.portalRoot.querySelector('[data-web-shell-pr-menu-merge]'),
+    ).toBeNull();
+    expect(
+      withoutMerge.portalRoot.querySelector(
+        '[data-web-shell-pr-menu-update-branch="42"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      withoutMerge.portalRoot.querySelector(
+        '[data-web-shell-pr-menu-dismiss-review="42"]',
+      ),
+    ).not.toBeNull();
+  });
 });
