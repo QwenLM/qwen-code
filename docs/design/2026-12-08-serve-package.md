@@ -134,7 +134,11 @@ it moves piece by piece. The modules moved first import nothing but Node's
 built-ins. Since the migration scheduler, the first that imports core, the
 package depends on core: its `tsconfig.json` copies the core entries as
 serve's does, its tests read core from source, and the checks of core
-subpaths cover it.
+subpaths cover it. Block U's modules import the layer, so serve depends on
+settings from the first of them on: serve's `tsconfig.json` copies the CLI's
+settings entry, its tests read the layer from source, and
+`scripts/tests/core-subpath-exports-resolution.test.js` checks that the layer
+bundles from its source, not its build output, from either package.
 
 `acp-integration` keeps importing moved modules through the re-exports at their
 old paths. Its lint rule from #8084 rejects every specifier with a `serve`

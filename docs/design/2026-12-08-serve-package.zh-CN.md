@@ -106,7 +106,10 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
 东西全都属于配置层，而且配置层分几次搬完的过程中，各文件之间的相对 import 一直有效。最早
 搬入的模块除了 Node 内置模块什么都不引用。从第一个引用 core 的模块（迁移调度器）起，这个包
 依赖 core：`tsconfig.json` 像 serve 那样照抄 core 的条目，包自己的测试从源码读 core，检查
-core 子路径的脚本也把它纳入。
+core 子路径的脚本也把它纳入。块 U 的模块引用配置层，所以从块 U 搬第一个模块起，serve 也依赖
+settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的测试从源码读配置层，
+`scripts/tests/core-subpath-exports-resolution.test.js` 还检查从两个包打包时，配置层都来自
+源码而不是构建产物。
 
 `acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
 规则拒绝任何带 `serve` 路径段的 specifier，但放行从 `@qwen-code/serve/support/` 的静态
