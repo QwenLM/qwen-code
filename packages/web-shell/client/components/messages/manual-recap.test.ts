@@ -107,9 +107,12 @@ describe('manual recap', () => {
       isShellMode: () => false,
       setText: vi.fn(),
     };
+    const dismiss = vi.fn();
+    let current = true;
     const card = captureManualRecap({
       messages: () => messages,
-      current: () => true,
+      current: () => current,
+      dismiss,
       locate: () => true,
       canWrite: () => writable,
       editor: () => editor,
@@ -123,6 +126,12 @@ describe('manual recap', () => {
     messages[1] = { ...answer, content: 'Next: test\nReplaced' };
     expect(card.draft()).toBe(false);
     expect(editor.setText).toHaveBeenCalledExactlyOnceWith('test');
+    current = false;
+    card.dismiss();
+    expect(dismiss).not.toHaveBeenCalled();
+    current = true;
+    card.dismiss();
+    expect(dismiss).toHaveBeenCalledOnce();
   });
 
   it('does not pair an untagged reply to another sender with the previous prompt', () => {
@@ -198,13 +207,13 @@ describe('manual recap', () => {
         'done',
         'blocked',
         'next',
-        'unknown',
         'request',
         'answer',
         'draft',
         'sourceMissing',
         'draftBlocked',
         'unavailable',
+        'dismiss',
       ]) {
         const name = `recap.${key}`;
         expect(t(name)).not.toBe(name);

@@ -3126,7 +3126,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'recap.done': 'تم إنجازه',
   'recap.blocked': 'العوائق',
   'recap.next': 'الخطوة التالية',
-  'recap.unknown': 'غير معروف',
   'recap.request': 'عرض الطلب',
   'recap.answer': 'عرض الرد',
   'recap.draft': 'إضافة الخطوة التالية إلى المسودة',

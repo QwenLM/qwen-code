@@ -614,7 +614,6 @@ export const RU_PART4: Record<
   'recap.done': 'Выполнено',
   'recap.blocked': 'Препятствия',
   'recap.next': 'Следующий шаг',
-  'recap.unknown': 'Неизвестно',
   'recap.request': 'К запросу',
   'recap.answer': 'К ответу',
   'recap.draft': 'Следующий шаг в черновик',

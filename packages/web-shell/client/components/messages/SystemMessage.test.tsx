@@ -60,10 +60,11 @@ describe('SystemMessage — recap', () => {
 });
 
 describe('manual recap', () => {
-  it('shows unknowns without inventing actions in Chinese', () => {
+  it('starts compact and hides missing fields without inventing actions in Chinese', () => {
     const data = new ManualRecap(
       { goal: '检查', requestId: 'u', answerId: undefined },
       vi.fn(() => false),
+      vi.fn(),
       vi.fn(),
     );
     const container = render(
@@ -77,14 +78,20 @@ describe('manual recap', () => {
     );
     expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-manual-recap]')).toHaveLength(1);
+    expect(container.textContent).not.toContain('检查');
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="展开"]')!
+        .click(),
+    );
     expect(
       Array.from(container.querySelectorAll('li'), (li) => li.textContent),
     ).toEqual(['摘要']);
     expect(container.textContent).toContain('目标（请求摘录）');
-    expect(container.textContent?.match(/未知/g)).toHaveLength(3);
+    expect(container.textContent).not.toContain('未知');
     const buttons = container.querySelectorAll('button');
-    expect(buttons).toHaveLength(1);
-    act(() => buttons[0].click());
+    expect(buttons).toHaveLength(3);
+    act(() => buttons[2].click());
     expect(data.locate).toHaveBeenCalledWith('u');
     expect(container.textContent).toContain('来源已不可用');
     expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
@@ -101,6 +108,7 @@ describe('manual recap', () => {
       { goal: 'Goal', requestId: 'u', answerId: 'a', next: 'Unknown' },
       vi.fn(() => true),
       vi.fn(),
+      vi.fn(),
     );
     const message = (
       <SystemMessage
@@ -111,12 +119,21 @@ describe('manual recap', () => {
       />
     );
     const container = render(message);
+    expect(
+      container.querySelector('[aria-label="Draft next step"]'),
+    ).toBeNull();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-expanded="false"]')!
+        .click(),
+    );
+    expect(container.textContent).not.toContain('Unknown');
     const buttons = Array.from(container.querySelectorAll('button'));
-    expect(buttons.map((button) => button.textContent)).toEqual([
-      'Show request',
-      'Show answer',
-    ]);
-    act(() => buttons[1].click());
+    expect(buttons).toHaveLength(4);
+    const answer = buttons.find(
+      (button) => button.textContent === 'Show answer',
+    );
+    act(() => answer!.click());
     expect(data.locate).toHaveBeenCalledWith('a');
     try {
       vi.stubEnv('MODE', 'transcript');

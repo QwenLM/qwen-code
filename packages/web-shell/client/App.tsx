@@ -16125,6 +16125,7 @@ export function App({
     const recap = captureManualRecap({
       messages: () => messagesRef.current,
       current,
+      dismiss: () => setRecapMessage(null),
       locate: (id) => !!messageListRef.current?.scrollToMessage(id),
       canWrite: () =>
         !sessionWriteBlockedRef.current && !promptPreparationOwnerRef.current,

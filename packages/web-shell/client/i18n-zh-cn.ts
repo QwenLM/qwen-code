@@ -3500,7 +3500,6 @@ export const ZH: Messages = {
         'recap.done': '已完成',
         'recap.blocked': '阻塞',
         'recap.next': '下一步',
-        'recap.unknown': '未知',
         'recap.request': '定位请求',
         'recap.answer': '定位回复',
         'recap.draft': '将下一步填入草稿',

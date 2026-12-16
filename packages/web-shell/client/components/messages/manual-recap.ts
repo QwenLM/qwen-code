@@ -112,10 +112,14 @@ export function hasRecapSource(
   );
 }
 
-export function canDraftStep(next: string) {
-  return !/^[!/@]|^(?:unknown|none|n\/a|tbd|未知|无|無|暂无|暫無|нет|неизвестно|غير معروف|لا يوجد|[-—?？]+)[.。]?$/iu.test(
-    next,
+export function isRecapPlaceholder(value: string) {
+  return /^(?:unknown|none|n\/a|tbd|未知|无|無|暂无|暫無|нет|неизвестно|غير معروف|لا يوجد|[-—?？]+)[.。]?$/iu.test(
+    value,
   );
+}
+
+export function canDraftStep(next: string) {
+  return !/^[!/@]/u.test(next) && !isRecapPlaceholder(next);
 }
 
 export function fillRecapDraft(
@@ -140,6 +144,7 @@ export function fillRecapDraft(
 export function captureManualRecap(actions: {
   messages: () => Message[];
   current: () => boolean;
+  dismiss: () => void;
   locate: (id: string) => boolean;
   canWrite: () => boolean;
   editor: () => Parameters<typeof fillRecapDraft>[0];
@@ -158,6 +163,9 @@ export function captureManualRecap(actions: {
       actions.canWrite() &&
       !!evidence.next &&
       fillRecapDraft(actions.editor(), evidence.next),
+    () => {
+      if (actions.current()) actions.dismiss();
+    },
   );
 }
 
@@ -166,5 +174,6 @@ export class ManualRecap {
     readonly evidence: Omit<Evidence, 'requestText' | 'answerText'>,
     readonly locate: (id: string) => boolean,
     readonly draft: () => boolean,
+    readonly dismiss: () => void,
   ) {}
 }

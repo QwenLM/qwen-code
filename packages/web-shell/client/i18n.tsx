@@ -3673,7 +3673,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'recap.done': 'Completed',
         'recap.blocked': 'Blockers',
         'recap.next': 'Next step',
-        'recap.unknown': 'Unknown',
         'recap.request': 'Show request',
         'recap.answer': 'Show answer',
         'recap.draft': 'Draft next step',

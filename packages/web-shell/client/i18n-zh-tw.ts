@@ -3569,7 +3569,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'recap.done': '已完成',
   'recap.blocked': '阻礙',
   'recap.next': '下一步',
-  'recap.unknown': '未知',
   'recap.request': '定位請求',
   'recap.answer': '定位回覆',
   'recap.draft': '將下一步填入草稿',
