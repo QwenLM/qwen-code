@@ -2558,7 +2558,11 @@ export const ToolGroup = memo(function ToolGroup({
           />
         </button>
         {import.meta.env.MODE !== 'transcript' && history && (
-          <ShellHistory history={history} reveal={revealTool} />
+          <ShellHistory
+            history={history}
+            expanded={showGroupContent}
+            reveal={revealTool}
+          />
         )}
         {(showGroupContent || hasMcpApp || hasWorkflow) && (
           <div

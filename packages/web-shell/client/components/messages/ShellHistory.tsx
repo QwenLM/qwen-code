@@ -158,9 +158,11 @@ type History = ReturnType<typeof projectShellHistory>;
 
 export function ShellHistory({
   history,
+  expanded,
   reveal,
 }: {
   history: History;
+  expanded: boolean;
   reveal: (id: string) => void;
 }) {
   const { t } = useI18n();
@@ -168,15 +170,17 @@ export function ShellHistory({
   const { counts, firstFailure } = history;
   const total =
     counts.succeeded + counts.failed + counts.cancelled + counts.unknown;
-  if (total < 2) return null;
+  if (total < 2 || (!expanded && !counts.failed)) return null;
   const failed = t('runningCommands.history.failed', { count: counts.failed });
   return (
-    <div className={styles.summary}>
-      {history.mixed && <span>{t('tasks.kind.shell')}</span>}
-      <span>
-        {t('runningCommands.history.succeeded', { count: counts.succeeded })}
-      </span>
-      {firstFailure !== undefined ? (
+    <div className={expanded ? styles.summary : styles.compact}>
+      {expanded && history.mixed && <span>{t('tasks.kind.shell')}</span>}
+      {expanded && counts.succeeded > 0 && (
+        <span>
+          {t('runningCommands.history.succeeded', { count: counts.succeeded })}
+        </span>
+      )}
+      {firstFailure !== undefined && (
         <button
           type="button"
           className={styles.failure}
@@ -202,15 +206,17 @@ export function ShellHistory({
         >
           {failed}
         </button>
-      ) : (
-        <span>{failed}</span>
       )}
-      <span>
-        {t('runningCommands.history.cancelled', { count: counts.cancelled })}
-      </span>
-      <span>
-        {t('runningCommands.history.unknown', { count: counts.unknown })}
-      </span>
+      {expanded && counts.cancelled > 0 && (
+        <span>
+          {t('runningCommands.history.cancelled', { count: counts.cancelled })}
+        </span>
+      )}
+      {expanded && counts.unknown > 0 && (
+        <span>
+          {t('runningCommands.history.unknown', { count: counts.unknown })}
+        </span>
+      )}
     </div>
   );
 }

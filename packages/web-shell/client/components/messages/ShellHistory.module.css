@@ -1,3 +1,19 @@
+div:has(> .compact) {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  align-items: center;
+  column-gap: 8px;
+}
+
+.compact ~ * {
+  grid-column: 1 / -1;
+}
+
+.compact {
+  white-space: nowrap;
+}
+
+.compact,
 .summary,
 .poll {
   display: flex;

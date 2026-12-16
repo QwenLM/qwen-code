@@ -268,7 +268,12 @@ it('keeps a lone shell turn and a one-shell mixed group free of counters', () =>
       />
     </I18nProvider>,
   );
-  expect(mixed.textContent).not.toContain('1 succeeded');
+  for (const group of [single, mixed]) {
+    act(() =>
+      group.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(),
+    );
+    expect(group.textContent).not.toContain('1 succeeded');
+  }
 });
 
 it('labels Shell calls in a mixed group', () => {
@@ -286,13 +291,40 @@ it('labels Shell calls in a mixed group', () => {
       />
     </I18nProvider>,
   );
+  const toggle = div.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  expect(div.textContent).not.toContain('2 succeeded');
+  act(() => toggle.click());
   const succeeded = Array.from(div.querySelectorAll('span')).find(
     (span) => span.textContent === '2 succeeded',
   );
   expect(succeeded).toBeDefined();
   expect(
     Array.from(succeeded!.parentElement!.children, (el) => el.textContent),
-  ).toEqual(['Shell', '2 succeeded', '0 failed', '0 cancelled', '0 unknown']);
+  ).toEqual(['Shell', '2 succeeded']);
+  act(() => toggle.click());
+  expect(div.textContent).not.toContain('2 succeeded');
+});
+
+it('shows only failures until expanded and hides zero outcomes', () => {
+  const div = mount(
+    <I18nProvider language="en">
+      <ToolGroup
+        tools={[
+          shell('bad', 'false', { status: 'failed' }),
+          shell('cancel', 'sleep 3', { wasCancelled: true }),
+          shell('pending', 'sleep 2', { rawOutput: undefined }),
+        ]}
+      />
+    </I18nProvider>,
+  );
+  const toggle = div.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  const outcomes = () =>
+    Array.from(toggle.nextElementSibling!.children, (el) => el.textContent);
+  expect(outcomes()).toEqual(['1 failed']);
+  act(() => toggle.click());
+  expect(outcomes()).toEqual(['1 failed', '1 cancelled', '1 unknown']);
+  act(() => toggle.click());
+  expect(outcomes()).toEqual(['1 failed']);
 });
 
 it('pauses list follow before revealing the first failure', () => {
