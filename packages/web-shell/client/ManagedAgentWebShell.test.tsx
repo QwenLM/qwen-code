@@ -81,6 +81,7 @@ import { createJavaManagedAgentProvider } from './components/managed/java-manage
 import shellStyles from './App.module.css';
 import { artifact } from './components/managed/managed-tool-result.test-fixtures';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
+import { FONT_SCALE_STORAGE_KEY } from './typography/font-scale';
 
 describe('ManagedAgentWebShell', () => {
   let container: HTMLDivElement;
@@ -738,6 +739,43 @@ describe('ManagedAgentWebShell', () => {
       );
     } finally {
       navigationTarget.remove();
+    }
+  });
+
+  it('copies the font-scale attribute and tokens to host slots and follows preference changes', async () => {
+    localStorage.setItem(FONT_SCALE_STORAGE_KEY, 'large');
+    const provider = { storageKey: 'slot-font-scale' } as ManagedAgentProvider;
+    const navigationTarget = document.createElement('div');
+    document.body.appendChild(navigationTarget);
+    try {
+      await act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={navigationTarget}
+          />,
+        ),
+      );
+      const slot = navigationTarget.firstElementChild as HTMLElement;
+      expect(slot.getAttribute('data-web-shell-font-scale')).toBe('large');
+      expect(slot.style.getPropertyValue('--web-shell-text-base')).toBe(
+        '16.1px',
+      );
+
+      localStorage.setItem(FONT_SCALE_STORAGE_KEY, 'xxlarge');
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: FONT_SCALE_STORAGE_KEY,
+            newValue: 'xxlarge',
+          }),
+        );
+      });
+      expect(slot.getAttribute('data-web-shell-font-scale')).toBe('xxlarge');
+      expect(slot.style.getPropertyValue('--web-shell-text-base')).toBe('21px');
+    } finally {
+      navigationTarget.remove();
+      localStorage.removeItem(FONT_SCALE_STORAGE_KEY);
     }
   });
 
