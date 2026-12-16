@@ -489,7 +489,6 @@ describe('acpModelUtils', () => {
       expect(nested).toMatch(/^sha256:[a-f0-9]{64}$/);
       expect(new Set([invalidA, invalidB, nested]).size).toBe(3);
       expect(invalidA).not.toContain('secret');
-      expect(channelEndpointDigest(invalidA)).toBe(invalidA);
     });
   });
 

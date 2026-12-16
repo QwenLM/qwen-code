@@ -11,6 +11,7 @@ import {
   loadSettings,
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
+import { channelEndpointDigest } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import {
   makeApp,
   makeQualifiedApp,
@@ -385,6 +386,23 @@ describe('workspace session model policy', () => {
     expect(confirmedChannelFor('https://a.example/v1?tenant=a#frag')).toBe(
       queryA,
     );
+    expect(
+      confirmedModelChannel({
+        ...models,
+        availableModels: [
+          {
+            modelId: models.currentModelId,
+            _meta: {
+              ...models.availableModels[0]!._meta,
+              baseUrl: 'https://a.example/v1',
+              channelBaseUrlDigest: channelEndpointDigest(
+                'https://a.example/v1?tenant=a#frag',
+              ),
+            },
+          },
+        ],
+      }),
+    ).toBe(queryA);
     const malformedA = confirmedChannelFor('ftp://user:secret@a.example/v1');
     const malformedB = confirmedChannelFor('ftp://user:secret@b.example/v1');
     const missingBaseUrl = confirmedChannelFor(undefined);

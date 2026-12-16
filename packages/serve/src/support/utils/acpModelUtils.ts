@@ -55,15 +55,12 @@ function isPublicBaseUrlPath(pathname: string): boolean {
   return !/(?:^|\/)[^/]*:[^/]*@/.test(decoded);
 }
 
-const OPAQUE_CHANNEL_ENDPOINT = /^sha256:[a-f0-9]{64}$/;
-
 export function channelEndpointDigest(
   baseUrl: string | undefined,
 ): string | undefined {
   if (baseUrl === undefined) return undefined;
   const trimmed = baseUrl.trim();
   if (trimmed === '') return undefined;
-  if (OPAQUE_CHANNEL_ENDPOINT.test(trimmed)) return trimmed;
   const digest = createHash('sha256')
     .update(sanitizeProviderBaseUrl(trimmed))
     .digest('hex');

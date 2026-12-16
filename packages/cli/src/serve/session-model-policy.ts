@@ -124,9 +124,8 @@ export function confirmedModelChannel(models: unknown) {
     ? channel(
         selection.meta.authType,
         selection.meta.baseModelId,
-        channelEndpointDigest(
-          selection.meta.channelBaseUrlDigest ?? selection.meta.baseUrl,
-        ),
+        selection.meta.channelBaseUrlDigest ??
+          channelEndpointDigest(selection.meta.baseUrl),
         selection.meta.envKey,
       )
     : undefined;
