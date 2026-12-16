@@ -119,6 +119,7 @@ export type DaemonWorkflowModeStatus =
 
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
+  followupScope?: string;
   /** Typed restore-integrity failure waiting for user intervention. */
   worktreeRestoreCode?: string;
   runtimeStopped?: boolean;
