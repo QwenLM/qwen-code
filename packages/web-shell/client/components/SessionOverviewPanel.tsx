@@ -5,6 +5,14 @@
  */
 
 import {
+  buildDaemonResourceHeadroom,
+  type DaemonResourceSnapshots,
+} from './sidebar/daemon-resource-headroom';
+import {
+  DaemonResourcePills,
+  type DaemonResourceInspectTarget,
+} from './sidebar/DaemonResourcePills';
+import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
 } from '../daemon/availability-context.js';
@@ -250,6 +258,8 @@ interface SessionOverviewPanelProps {
   hostLiveStateWorkspaceCwds?: readonly string[];
   sideSessionHost?: OverviewSideSessionHost;
   managedFleet?: SessionOverviewManagedProps;
+  resourceHealth?: DaemonResourceSnapshots;
+  onInspectDaemonResource?: (target: DaemonResourceInspectTarget) => void;
 }
 
 function SessionOverviewPanelInner({
@@ -263,11 +273,18 @@ function SessionOverviewPanelInner({
   hostLiveStateWorkspaceCwds,
   sideSessionHost,
   managedFleet,
+  resourceHealth,
+  onInspectDaemonResource,
 }: SessionOverviewPanelProps & {
   includeOtherWorkspaces: boolean;
   manageLiveState: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const resourceHeadroom = useMemo(
+    () =>
+      resourceHealth ? buildDaemonResourceHeadroom(resourceHealth) : undefined,
+    [resourceHealth],
+  );
   const generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
   const connection = useConnection();
   const connectionRef = useRef(connection);
@@ -2757,21 +2774,30 @@ function SessionOverviewPanelInner({
           </PopoverContent>
         </Popover>
       )}
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="ms-auto"
-        disabled={refreshing}
-        onClick={refresh}
-      >
-        {refreshing ? (
-          <Spinner data-icon="inline-start" />
-        ) : (
-          <RefreshCwIcon data-icon="inline-start" />
+      <div className="ms-auto flex flex-wrap items-center gap-2">
+        {resourceHeadroom?.hasAny && onInspectDaemonResource && (
+          <DaemonResourcePills
+            headroom={resourceHeadroom}
+            language={language}
+            variant="toolbar"
+            onInspect={onInspectDaemonResource}
+          />
         )}
-        {t('sessionsOverview.refresh')}
-      </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={refreshing}
+          onClick={refresh}
+        >
+          {refreshing ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <RefreshCwIcon data-icon="inline-start" />
+          )}
+          {t('sessionsOverview.refresh')}
+        </Button>
+      </div>
     </div>
   );
 
