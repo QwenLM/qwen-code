@@ -3923,7 +3923,7 @@ async function runQwenServeImpl(
   const [{ AutofixConcurrencyGate }, { peekRegisteredAutofixOwner }] =
     await Promise.all([
       import('./server/autofix-concurrency-gate.js'),
-      import('./server/autofix-watch-ownership.js'),
+      import('./server/autofix-watch-owner-cache.js'),
     ]);
   const autofixConcurrencyGate = new AutofixConcurrencyGate({
     registeredOwner: peekRegisteredAutofixOwner,

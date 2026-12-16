@@ -36,10 +36,12 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { resolveStrictWorkspaceRuntime } from './autofix-central-driver.js';
-import type {
-  AutofixConcurrencyGate,
-  AutofixRoundOwner,
-} from './autofix-concurrency-gate.js';
+import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
+import {
+  cacheAutofixWatchOwner,
+  peekRegisteredAutofixOwner,
+  pruneAutofixWatchOwnerCache,
+} from './autofix-watch-owner-cache.js';
 import {
   detectPrTransitions,
   prWatchIdentityFromUrl,
@@ -139,39 +141,15 @@ async function disableIntent(pr: PrWatchIdentity, state: PrWatchState) {
   delete state.autofixBlockedDigest;
   const dir = intentDir();
   await writePrWatchState(dir, pr, state);
-  cacheOwner(dir, pr, state.autofix);
+  cacheAutofixWatchOwner(dir, pr, state.autofix);
 }
 
-// Keyed by `${intentDir()}\0${prKey}` so tests that rotate QWEN_HOME never
-// leak cached owners into another fixture.
-const nativeOwnerCache = new Map<string, AutofixWatchOwner>();
 // Tracks cross-process PR leases whose unlink/release failed transiently so
 // the same process can retry releasing them on the next round instead of
 // staying stuck on `retained`.
 const pendingLeaseReleases = new Map<string, PrWatchOwnerRecord>();
 
-function cacheOwner(
-  dir: string,
-  pr: PrWatchIdentity,
-  owner: AutofixWatchOwner | undefined,
-) {
-  const key = `${dir}\0${prWatchFileKey(pr)}`;
-  if (!owner || owner.disabled) nativeOwnerCache.delete(key);
-  else nativeOwnerCache.set(key, { ...owner });
-}
-
-export function peekRegisteredAutofixOwner(
-  prKey: string,
-): AutofixRoundOwner | undefined {
-  const owner = nativeOwnerCache.get(`${intentDir()}\0${prKey}`);
-  if (!owner || owner.disabled) return undefined;
-  return {
-    workspaceId: owner.workspaceId,
-    sessionId: owner.sessionId,
-    task: owner.task,
-    scheduler: 'native',
-  };
-}
+export { peekRegisteredAutofixOwner };
 
 function locked<T>(pr: PrWatchIdentity, run: () => Promise<T>) {
   return withChannelPidfileLockAsync(prWatchFilePath(intentDir(), pr), run, {
@@ -190,12 +168,12 @@ async function readIntent(pr: PrWatchIdentity) {
   const dir = intentDir();
   const result = await readPrWatchState(dir, pr);
   if (result.kind === 'absent') {
-    cacheOwner(dir, pr, undefined);
+    cacheAutofixWatchOwner(dir, pr, undefined);
     return undefined;
   }
   if (result.kind === 'error') throw result.error;
   requireMatch(result.kind === 'state' && result.state.autofix);
-  cacheOwner(dir, pr, result.state.autofix);
+  cacheAutofixWatchOwner(dir, pr, result.state.autofix);
   return { ...result.state, autofix: result.state.autofix };
 }
 
@@ -218,14 +196,11 @@ export async function listAutofixWatchIntents(signal: AbortSignal) {
     if (result.kind !== 'state') continue;
     const { state } = result;
     if (!state.autofix || prWatchFilePath(dir, state.pr) !== path) continue;
-    cacheOwner(dir, state.pr, state.autofix);
+    cacheAutofixWatchOwner(dir, state.pr, state.autofix);
     seen.add(`${dir}\0${prWatchFileKey(state.pr)}`);
     rows.push(state);
   }
-  const prefix = `${dir}\0`;
-  for (const k of [...nativeOwnerCache.keys()]) {
-    if (k.startsWith(prefix) && !seen.has(k)) nativeOwnerCache.delete(k);
-  }
+  pruneAutofixWatchOwnerCache(`${dir}\0`, seen);
   return rows;
 }
 
@@ -690,7 +665,7 @@ export async function registerAutofixWatch(input: Registration) {
       }
       throw writeErr;
     }
-    cacheOwner(dir, pr, nextOwner);
+    cacheAutofixWatchOwner(dir, pr, nextOwner);
   });
 }
 
@@ -759,7 +734,7 @@ export async function disableAutofixWatch(input: Registration) {
     const dir = intentDir();
     const result = await readPrWatchState(dir, pr);
     if (result.kind === 'absent') {
-      cacheOwner(dir, pr, undefined);
+      cacheAutofixWatchOwner(dir, pr, undefined);
       return;
     }
     if (result.kind === 'error') throw result.error;
@@ -799,7 +774,7 @@ export async function disableAutofixWatch(input: Registration) {
     delete state.autofixRetry;
     delete state.autofixBlockedDigest;
     await writePrWatchState(dir, pr, state);
-    cacheOwner(dir, pr, autofix);
+    cacheAutofixWatchOwner(dir, pr, autofix);
   });
 }
 
