@@ -82,7 +82,7 @@ import {
   withWorkspaceSnapshotConsumers,
   type SnapshotConsumerOperation,
 } from '../workspace-runtime-storage.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 
 const DEFAULT_RETENTION_COUNT = 15;
