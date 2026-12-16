@@ -428,6 +428,18 @@ const SETTINGS_SCHEMA = {
           'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
         showInDialog: false,
       },
+      maxSubSessionDepth: {
+        type: 'integer',
+        label: 'Max Sub-Session Depth',
+        category: 'Advanced',
+        requiresRestart: true,
+        default: 1,
+        minimum: 1,
+        maximum: 100,
+        description:
+          'Maximum depth for new create_sub_session calls in the same project workspace. The first child is level 1. Workspace settings cannot override this limit.',
+        showInDialog: false,
+      },
       maxConcurrentSubSessionsPerCaller: {
         type: 'integer',
         label: 'Max Concurrent Sub-Sessions Per Caller',

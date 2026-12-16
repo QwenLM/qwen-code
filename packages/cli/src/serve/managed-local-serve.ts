@@ -44,6 +44,7 @@ import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
+import { ensureManagedLocalAssetManifestPaths } from './managed-local-assets-bridge.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -67,6 +68,7 @@ export function managedLocalJavaEnvironment(
   runtime: ManagedLocalRuntime,
   models: readonly ManagedLocalModel[] = [],
   approvalMode: ManagedLocalApprovalMode = 'default',
+  assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const environment = Object.fromEntries(
@@ -149,6 +151,12 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_NODE_EXECUTABLE: process.execPath,
     QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: runtime.cliEntry,
     QWEN_HOME: path.join(directory, 'worker-home'),
+    ...(assetManifestPaths
+      ? {
+          QWEN_MANAGED_MCP_CONFIG: assetManifestPaths.mcpManifestPath,
+          QWEN_MANAGED_HOOK_CONFIG: assetManifestPaths.hookManifestPath,
+        }
+      : {}),
   };
 }
 
@@ -317,6 +325,8 @@ export async function runManagedLocalServe(
 
   try {
     const { models, defaultModelId } = loadManagedLocalModels();
+    const assetManifestPaths =
+      await ensureManagedLocalAssetManifestPaths(directory);
     if (state.javaPort === options.port) {
       throw new Error(
         'Public --port conflicts with a persisted private service port. Choose another public port.',
@@ -383,6 +393,7 @@ export async function runManagedLocalServe(
         runtime,
         models,
         approvalMode,
+        assetManifestPaths,
       ),
       false,
     );
@@ -508,8 +519,8 @@ export async function runManagedLocalServe(
           actorId,
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
-          modelPresets,
           dataDirectory: directory,
+          modelPresets,
           localOps: {
             startedAt,
             javaPid: serverChild.pid,

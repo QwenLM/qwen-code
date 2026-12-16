@@ -86,7 +86,13 @@ function setup(subSessionModel?: string) {
     canAcceptBackgroundNotifications: true,
   });
   vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
-    state: { models },
+    state: {
+      models,
+      configOptions: [
+        { id: 'model', currentValue: 'parent(openai)' },
+        { id: 'reasoning_effort', currentValue: 'high' },
+      ],
+    },
     canAcceptBackgroundNotifications: true,
   } as never);
   const launcher = createSubSessionLauncher({
@@ -223,7 +229,7 @@ describe('workspace session model policy', () => {
     expect(launched.sessionId).toBeTruthy();
     launcher.stop();
   });
-  it('keeps session creation on the agent default when settings cannot be read', async () => {
+  it('keeps caller selection when policy settings cannot be read', async () => {
     const { launcher, fake } = setup();
     vi.mocked(loadSettings).mockImplementationOnce(() => {
       throw new Error('unsupported settings version');
@@ -234,17 +240,27 @@ describe('workspace session model policy', () => {
     });
     await launcher.launch(info);
     expect(fake.spawns).toHaveLength(1);
-    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
+    expect(fake.spawns[0]).toMatchObject({
+      startupConfig: {
+        modelServiceId: 'parent(openai)',
+        reasoningEffort: 'high',
+      },
+    });
     launcher.stop();
   });
-  it('keeps the agent default independent from the new thread default', async () => {
+  it('keeps the child default independent from the new thread default', async () => {
     const { launcher, fake } = setup();
     expect(await resolveSessionModelPolicy('/target', {})).toEqual({
       modelServiceId: 'chat(openai)',
     });
     await launcher.launch(info);
     expect(fake.spawns).toHaveLength(1);
-    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
+    expect(fake.spawns[0]).toMatchObject({
+      startupConfig: {
+        modelServiceId: 'parent(openai)',
+        reasoningEffort: 'high',
+      },
+    });
     launcher.stop();
   });
   it('keeps legacy explicit requests when no child policy is set', async () => {

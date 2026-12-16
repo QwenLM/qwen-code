@@ -35,6 +35,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markd
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_RU } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
+import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_RU } from './components/managed/local-workspace-managed-import-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_RU } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
@@ -99,6 +100,7 @@ export const RU: Messages = {
   ...OVERVIEW_MESSAGES_RU,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_RU,
   ...DAEMON_OPS_MESSAGES_RU,
+  ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_RU,
   ...WORKSPACE_PRS_S1_MESSAGES_RU,
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,
