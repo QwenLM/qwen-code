@@ -30,7 +30,7 @@ vi.mock(
   },
 );
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   SettingScope: {
     User: 'User',
     Workspace: 'Workspace',
@@ -40,7 +40,7 @@ vi.mock('../../config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn().mockReturnValue({ isTrusted: true }),
 }));
 

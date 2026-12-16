@@ -62,15 +62,15 @@ import { AsyncHookRegistry } from '@qwen-code/qwen-code-core/hooks/asyncHookRegi
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 
-import { SettingScope } from '../../config/settings.js';
-import * as settingsModule from '../../config/settings.js';
+import { SettingScope } from '@qwen-code/settings/config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 import type {
   AgentSideConnection,
   RequestPermissionResponse,
   SessionNotification,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 import {
   CHANNEL_PROMPT_META_KEY,

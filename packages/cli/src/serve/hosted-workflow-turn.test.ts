@@ -9,7 +9,7 @@ import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DefinitionPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import { loadCliConfig } from '../config/config.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   HostedWorkflowTurnError,
   parseHostedWorkflowLaunchBlock,
@@ -88,7 +88,7 @@ vi.mock('../config/config.js', () => ({
     };
   }),
 }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(() => ({
     merged: {},
     getSystemHooks: () => undefined,

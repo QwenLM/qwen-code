@@ -449,8 +449,16 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
     [
+      './client/components/oauth-session-messages.ts',
+      './client/components/oauth-session-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/typography/font-scale-messages.ts',
+      './client/typography/font-scale-messages.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/workspace-hooks-messages.ts',
@@ -473,6 +481,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/overview/overview-messages.transcript-stub.ts',
     ],
     [
+      './client/components/transcript-too-large-messages.ts',
+      './client/components/transcript-too-large-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/workspaces/workspace-removal-messages.ts',
       './client/components/workspaces/workspace-removal-messages.transcript-stub.ts',
     ],
@@ -485,12 +497,20 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/workspace-prs-s2-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/workspace-prs-s3-messages.ts',
+      './client/components/dialogs/workspace-prs-s3-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/autofixPr/watch-fleet-messages.ts',
       './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
     ],
     [
       './client/components/managed/managed-local-ops-messages.ts',
       './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-prs-s1-messages.ts',
+      './client/components/dialogs/workspace-prs-s1-messages.transcript-stub.ts',
     ],
     [
       './client/components/monitor/monitor-messages.ts',
