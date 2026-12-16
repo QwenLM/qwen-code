@@ -2,7 +2,10 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import type {
+  DaemonSessionActions,
+  DaemonSessionContextUsageStatus,
+} from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
 import { ContextUsagePanel } from './ContextUsagePanel';
@@ -35,6 +38,35 @@ function reading(): ContextUsageReading {
         memoryFiles: 5,
         skills: 10,
         messages: 21_460,
+      },
+      builtinTools: [],
+      mcpTools: [],
+      memoryFiles: [],
+      skills: [],
+      showDetails: true,
+    },
+  };
+}
+
+function usageStatus(): DaemonSessionContextUsageStatus {
+  return {
+    v: 1,
+    sessionId: 's-1',
+    workspaceCwd: '/workspace',
+    formattedText: '',
+    usage: {
+      modelName: 'context-model',
+      totalTokens: 21_500,
+      contextWindowSize: 100_000,
+      breakdown: {
+        systemPrompt: 10,
+        builtinTools: 10,
+        mcpTools: 5,
+        memoryFiles: 5,
+        skills: 10,
+        messages: 21_460,
+        freeSpace: 78_500,
+        autocompactBuffer: 10,
       },
       builtinTools: [],
       mcpTools: [],
@@ -210,13 +242,7 @@ describe('ContextUsagePanel compression feedback', () => {
       compress,
       result: {
         kind: 'completed',
-        usage: {
-          v: 1,
-          sessionId: 's-1',
-          workspaceCwd: '/workspace',
-          formattedText: '',
-          usage: reading().usage,
-        },
+        usage: usageStatus(),
         beforeTokens: 84_200,
         beforeContextWindow: 100_000,
         afterTokens: 21_500,

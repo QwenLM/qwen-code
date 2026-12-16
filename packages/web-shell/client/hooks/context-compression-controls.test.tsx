@@ -239,6 +239,10 @@ describe('useContextUsageControls compression feedback state', () => {
     expect(h.controls.disabledReason).toBeUndefined();
     expect(h.controls.compressing).toBe(true);
 
+    h.update({}, { writeBlocked: true });
+    expect(h.controls.disabledReason).toBeUndefined();
+    h.update({}, { writeBlocked: false });
+
     act(() => {
       vi.advanceTimersByTime(5_000);
     });
@@ -291,6 +295,35 @@ describe('useContextUsageControls compression feedback state', () => {
       await operation;
     });
     expect(second.controls.result).toEqual({ kind: 'failed' });
+  });
+
+  it('strips format characters from string and plain-object failure messages', async () => {
+    const fromString = mount();
+    let operation!: Promise<void>;
+    act(() => {
+      operation = fromString.controls.compress();
+    });
+    await act(async () => {
+      fromString.command.reject('string \u202E\u200Bmessage');
+      await operation;
+    });
+    expect(fromString.controls.result).toEqual({
+      kind: 'failed',
+      message: 'string message',
+    });
+
+    const fromObject = mount();
+    act(() => {
+      operation = fromObject.controls.compress();
+    });
+    await act(async () => {
+      fromObject.command.reject({ message: 'object\u0007 \u2066message' });
+      await operation;
+    });
+    expect(fromObject.controls.result).toEqual({
+      kind: 'failed',
+      message: 'object message',
+    });
   });
 
   it('cancels daemon compression in place and keeps cancelling until it settles', async () => {

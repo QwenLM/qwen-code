@@ -780,6 +780,11 @@ export const handleSlashCommand = async (
   }
 
   if (!result) {
+    if (abortController.signal.aborted) {
+      const cancellation = new Error('Operation cancelled.');
+      cancellation.name = 'AbortError';
+      throw cancellation;
+    }
     // Command executed but returned no result (e.g., void return)
     return {
       type: 'message',

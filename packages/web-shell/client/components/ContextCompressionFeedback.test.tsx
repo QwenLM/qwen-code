@@ -3,7 +3,7 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/web-shell/daemon-react-sdk';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { ContextCompressionFeedback } from './ContextCompressionFeedback';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -48,7 +48,7 @@ function usage(
 
 function render(
   props: ComponentProps<typeof ContextCompressionFeedback>,
-  language = 'en',
+  language: WebShellLanguage = 'en',
 ) {
   const container = document.createElement('div');
   document.body.appendChild(container);

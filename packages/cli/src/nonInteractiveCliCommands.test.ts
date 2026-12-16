@@ -1230,6 +1230,29 @@ describe('handleSlashCommand', () => {
     }
   });
 
+  it('does not report success when a void-returning command was aborted', async () => {
+    const mockCommand = {
+      name: 'compress',
+      description: 'Compress context',
+      kind: CommandKind.BUILT_IN,
+      supportedModes: ['non_interactive', 'acp'] as const,
+      action: vi.fn().mockImplementation(async () => {
+        abortController.abort();
+        return undefined;
+      }),
+    };
+    mockGetCommands.mockReturnValue([mockCommand]);
+
+    await expect(
+      handleSlashCommand(
+        '/compress',
+        abortController,
+        mockConfig,
+        mockSettings,
+      ),
+    ).rejects.toThrow('Operation cancelled.');
+  });
+
   describe('disabled slash commands', () => {
     const mockDisabledCommand = {
       name: 'help',

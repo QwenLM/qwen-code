@@ -77,7 +77,7 @@ function sanitizeCompressionError(error: unknown): string | undefined {
   }
   if (!raw) return undefined;
   const cleaned = raw
-    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned) return undefined;

@@ -23,8 +23,8 @@ edit composer entry wiring owned by parallel slices.
 
 `ContextCompressionControls` gains an optional `disabledReason` for daemon
 controls with the ordered values `disconnected`, `loading`, `catching_up`,
-`busy`, `write_blocked`, `commands_loading`, `goal_loading`, `goal_blocked`,
-and `unsupported`. The first matching condition wins; missing command lists or
+`busy`, `write_blocked`, `commands_loading`, `unsupported`, `goal_loading`,
+and `goal_blocked`. The first matching condition wins; missing command lists or
 Goal state are reported as loading rather than as a definite backend or Goal
 reason, and an unsupported backend is resolved before reading the Goal gate.
 Compressing clears the reason because the operation itself already explains the

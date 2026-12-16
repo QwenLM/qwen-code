@@ -20,7 +20,7 @@ Web Shell 的手动上下文压缩是一次可能持续数秒的同步模型调�
 
 `ContextCompressionControls` 为 daemon 控件增加可选的 `disabledReason`，取值
 按优先级为 `disconnected`、`loading`、`catching_up`、`busy`、`write_blocked`、
-`commands_loading`、`goal_loading`、`goal_blocked` 和 `unsupported`。第一个
+`commands_loading`、`unsupported`、`goal_loading` 和 `goal_blocked`。第一个
 命中的条件生效；命令列表或 Goal 状态尚未加载时报告加载中而不是确定的
 后端/Goal 原因，且「后端不支持」先于 Goal 门判定。压缩进行中会清空该原因，
 因为操作本身已经说明了禁用状态。daemon hook 在压缩开始时快照

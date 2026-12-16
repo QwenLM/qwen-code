@@ -104,7 +104,9 @@ export function ContextUsagePopover({
     }, 150);
   };
   const enterActions = () => {
-    if (!controls?.canCompress && !onOpenDetails) return false;
+    if (!controls?.canCompress && !controls?.canCancel && !onOpenDetails) {
+      return false;
+    }
     cancelOpen();
     cancelClose();
     if (contentRef.current) {

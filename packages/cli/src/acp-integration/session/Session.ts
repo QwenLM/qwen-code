@@ -7697,7 +7697,13 @@ export class Session implements SessionContext {
                     0,
                   ),
                 );
-                return { stopReason: 'end_turn' };
+                return {
+                  stopReason:
+                    slashCommandResult.type === 'stream_messages' &&
+                    pendingSend.signal.aborted
+                      ? 'cancelled'
+                      : 'end_turn',
+                };
               }
             } else {
               // Normal processing for non-slash commands. promptLast keeps the
@@ -21261,7 +21267,7 @@ export class Session implements SessionContext {
               ]
             : []),
         ];
-        if (outputHistoryItems.length > 0) {
+        if (outputHistoryItems.length > 0 && !abortSignal.aborted) {
           recorder?.recordSlashCommand({
             phase: 'result',
             rawCommand: originalPrompt
