@@ -16,7 +16,7 @@ import {
   turnError,
 } from './__tests__/create-sub-session-fakes.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: () => {},
 }));
 

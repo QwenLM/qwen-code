@@ -4,9 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  resolve: {
+    alias: [
+      // As in packages/cli/vitest.config.ts: serve is read from source. The
+      // CI lane for a Java-only change runs a suite that loads serve modules
+      // and builds no package.
+      {
+        find: /^@qwen-code\/serve\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../../packages/serve/src')}/$1`,
+      },
+    ],
+  },
   test: {
     globals: true,
     environment: 'node',

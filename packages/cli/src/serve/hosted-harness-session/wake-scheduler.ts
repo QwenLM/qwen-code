@@ -13,7 +13,7 @@ import { AUTOMATION_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runti
 import { CHANNEL_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-channel-operations.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { hostedApprovalResumeShapeRefusal } from '../hosted-action-parking.js';
 import {
   findHostedApprovalContinuation,
