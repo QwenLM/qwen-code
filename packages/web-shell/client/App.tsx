@@ -24034,7 +24034,6 @@ export function App({
       reconcileCatalogRename,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
-      setPendingModel,
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
