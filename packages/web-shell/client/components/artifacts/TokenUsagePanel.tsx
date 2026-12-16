@@ -26,9 +26,12 @@ import { SpeedSpread, TokenUsageTrend } from './TokenUsageTrend';
 import { sampleSpeed, type TrendSeries } from './usageTrend';
 import {
   formatCompact,
+  formatOutputSpeedTooltip,
+  formatSpeed,
   inputTokens,
   outputSpeed,
   outputTokens,
+  resolvePrimaryOutputSpeed,
   summarizeSessionUsage,
   totalTokens,
   type SessionUsageModelMetrics,
@@ -53,6 +56,8 @@ const NESTED_RUN_TOOLS = new Set([
 interface TokenUsagePanelProps {
   sessionActions?: UsageStatsReader;
   sessionId?: string;
+  /** Active model ID in the session; aligns hero speed with ComposerUsageStats. */
+  currentModel?: string;
   /** Read cadence while visible; Managed backends poll slower than daemon. */
   pollIntervalMs?: number;
   /** False while a keep-alive host hides this tab; pauses polling until reactivated. */
@@ -123,6 +128,7 @@ const OUTCOME_ICONS = {
 export function TokenUsagePanel({
   sessionActions,
   sessionId,
+  currentModel,
   pollIntervalMs = POLL_INTERVAL_MS,
   active = true,
 }: TokenUsagePanelProps) {
@@ -226,6 +232,7 @@ export function TokenUsagePanel({
       ) : (
         <TokenUsageBody
           status={status}
+          currentModel={currentModel}
           lastUpdated={lastUpdated}
           onRefresh={() => refresh(true)}
         />
@@ -263,10 +270,12 @@ interface TimeBreakdown {
 
 function TokenUsageBody({
   status,
+  currentModel,
   lastUpdated,
   onRefresh,
 }: {
   status: SessionUsagePanelSnapshot;
+  currentModel?: string;
   lastUpdated: number;
   onRefresh: () => void;
 }) {
@@ -295,13 +304,29 @@ function TokenUsageBody({
     );
   }
   const { generation } = totals;
-  const speed = outputSpeed(generation, totals.legacySpeed);
+  const speedReading = resolvePrimaryOutputSpeed(status, totals, currentModel);
+  const speed = speedReading?.speed;
+  const formatRate =
+    speedReading?.isRecent || speedReading?.modelLabel
+      ? formatSpeed
+      : (rate: number) => rate.toFixed(1);
+  const speedTitle = formatOutputSpeedTooltip(speedReading, formatRate, t);
+  const firstTokenMs =
+    speedReading?.firstTokenMs ??
+    (generation.timedRequests > 0
+      ? generation.totalTtftMs / generation.timedRequests
+      : undefined);
   const sessionCacheUnknown =
     status.cacheHitUnknown === true ||
     (totals.hasUnknownCacheBucket &&
       (totals.cachedKnownPrompt === 0 ||
         totals.cachedKnownPrompt < totals.prompt));
-  const figures: Array<{ label: string; value: string; wide?: true }> = [
+  const figures: Array<{
+    label: string;
+    value: string;
+    wide?: true;
+    title?: string;
+  }> = [
     {
       label: t('tokenUsage.total'),
       value: formatCompact(totals.total),
@@ -327,17 +352,16 @@ function TokenUsageBody({
       ? [
           {
             label: t('tokenUsage.outputSpeed'),
-            value: t('tokenUsage.tokensPerSecond', { rate: speed.toFixed(1) }),
+            value: t('tokenUsage.tokensPerSecond', { rate: formatRate(speed) }),
+            ...(speedTitle ? { title: speedTitle } : {}),
           },
         ]
       : []),
-    ...(generation.timedRequests > 0
+    ...(firstTokenMs !== undefined
       ? [
           {
             label: t('tokenUsage.firstToken'),
-            value: formatDuration(
-              generation.totalTtftMs / generation.timedRequests,
-            ),
+            value: formatDuration(firstTokenMs),
           },
         ]
       : []),
@@ -365,8 +389,15 @@ function TokenUsageBody({
           )}
         </div>
         <dl className={styles.hero} data-testid="token-usage-hero">
-          {figures.map(({ label, value, wide }) => (
-            <div key={label} data-wide={wide}>
+          {figures.map(({ label, value, wide, title }) => (
+            <div
+              key={label}
+              data-wide={wide}
+              title={title}
+              role={title ? 'group' : undefined}
+              tabIndex={title ? 0 : undefined}
+              aria-label={title ? `${label}: ${value}. ${title}` : undefined}
+            >
               <dt>{label}</dt>
               <dd>{value}</dd>
             </div>

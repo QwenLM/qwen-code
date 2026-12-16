@@ -35,6 +35,7 @@ import {
   isTieredEffortWireModel,
 } from '../../modalityDefaults.js';
 import { createDebugLogger } from '../../../utils/debugLogger.js';
+import { wrapFetchForRequestDispatch } from '../../loggingContentGenerator/request-dispatch.js';
 import { buildSessionAwareFetch } from '../../outbound-session-id.js';
 import { filterIsolatedModelOverrides } from './utils.js';
 
@@ -152,10 +153,12 @@ export class DefaultOpenAICompatibleProvider
       maxRetries,
       defaultHeaders,
       ...(runtimeOptions || {}),
-      fetch: buildSessionAwareFetch(
-        runtimeOptions?.fetch,
-        this.cliConfig,
-        this.contentGeneratorConfig.customHeaders,
+      fetch: wrapFetchForRequestDispatch(
+        buildSessionAwareFetch(
+          runtimeOptions?.fetch,
+          this.cliConfig,
+          this.contentGeneratorConfig.customHeaders,
+        ),
       ),
     });
   }

@@ -262,12 +262,10 @@ describe('useComposerCore mobile textarea backend', () => {
   });
 
   describe('slash command authorization', () => {
-    it('first Send fills an empty slash suggestion without submitting', async () => {
+    it('Send neither fills nor submits an empty slash suggestion', async () => {
       mockTouchDevice();
       const onSubmit = vi.fn();
-      const onAcceptFollowup = vi.fn(() => {
-        act(() => latest!.insertText('/clear'));
-      });
+      const onAcceptFollowup = vi.fn();
       await mount({
         sessionId: 'command-empty',
         onSubmit,
@@ -282,19 +280,15 @@ describe('useComposerCore mobile textarea backend', () => {
       await act(async () => latest!.submitText());
 
       expect(onSubmit).not.toHaveBeenCalled();
-      expect(onAcceptFollowup).toHaveBeenCalledWith('tab');
-      expect(latest!.mobileComposer!.value).toBe('/clear');
-      await act(async () => latest!.submitText());
-      expect(onSubmit).toHaveBeenCalledOnce();
-      expect(onSubmit.mock.calls[0][0]).toBe('/clear');
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+      expect(latest!.hasContent).toBe(false);
+      expect(latest!.mobileComposer!.value).toBe('');
     });
 
-    it('replaces a slash-prefix draft rather than appending the completion', async () => {
+    it('sends the slash prefix unchanged', async () => {
       mockTouchDevice();
       const onSubmit = vi.fn();
-      const onAcceptFollowup = vi.fn(() => {
-        act(() => latest!.insertText('/clear'));
-      });
+      const onAcceptFollowup = vi.fn();
       await mount({
         sessionId: 'command-prefix',
         onSubmit,
@@ -312,13 +306,9 @@ describe('useComposerCore mobile textarea backend', () => {
 
       await act(async () => latest!.submitText());
 
-      expect(latest!.mobileComposer!.value).toBe('/clear');
-      expect(textarea.value).toBe('/clear');
-      expect(onSubmit).not.toHaveBeenCalled();
-      expect(onAcceptFollowup).toHaveBeenCalledWith('tab');
-      await act(async () => latest!.submitText());
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
       expect(onSubmit).toHaveBeenCalledOnce();
-      expect(onSubmit.mock.calls[0][0]).toBe('/clear');
+      expect(onSubmit.mock.calls[0][0]).toBe('/cl');
     });
 
     it('does not turn an exactly typed slash command into another accept', async () => {
@@ -341,10 +331,10 @@ describe('useComposerCore mobile textarea backend', () => {
 
       expect(onSubmit).toHaveBeenCalledOnce();
       expect(onSubmit.mock.calls[0][0]).toBe('/clear');
-      expect(onAcceptFollowup).not.toHaveBeenCalledWith('tab');
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
     });
 
-    it('keeps ordinary prose completion on the one-Send fast path', async () => {
+    it('sends ordinary prose without the hidden suffix', async () => {
       mockTouchDevice();
       const onSubmit = vi.fn();
       await mount({
@@ -361,15 +351,13 @@ describe('useComposerCore mobile textarea backend', () => {
       await act(async () => latest!.submitText());
 
       expect(onSubmit).toHaveBeenCalledOnce();
-      expect(onSubmit.mock.calls[0][0]).toBe('run the tests');
+      expect(onSubmit.mock.calls[0][0]).toBe('run');
     });
 
     it('does not carry a suggested command acceptance across sessions', async () => {
       mockTouchDevice();
       const onSubmit = vi.fn();
-      const onAcceptFollowup = vi.fn(() => {
-        act(() => latest!.insertText('/clear'));
-      });
+      const onAcceptFollowup = vi.fn();
       const controller = await mount({
         sessionId: 'command-session-a',
         onSubmit,
@@ -389,7 +377,7 @@ describe('useComposerCore mobile textarea backend', () => {
       expect(onSubmit).not.toHaveBeenCalled();
       await act(async () => latest!.submitText());
       expect(onSubmit).not.toHaveBeenCalled();
-      expect(onAcceptFollowup).toHaveBeenCalledTimes(1);
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
     });
   });
 

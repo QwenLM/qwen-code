@@ -3985,6 +3985,9 @@ function ManagedSessionsContent({
                       sessionId={currentSummary.sessionId}
                       loadStats={loadManagedUsageStats}
                       refreshSignal={`${currentSummary.compactionRevision}:${modelContext?.observedAt ?? ''}:${currentSummary.activeTurnId ?? ''}:${currentSummary.phase}`}
+                      currentModel={
+                        selectedModel ?? modelContext?.modelId ?? undefined
+                      }
                       running={isManagedSessionRunning(currentSummary.phase)}
                       active={interactive}
                       onOpen={() =>
@@ -4071,6 +4074,7 @@ function ManagedSessionsContent({
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
+              currentModel={selectedModel ?? modelContext?.modelId ?? undefined}
               compression={compression.controls}
               contextRevision={contextUsageRevision}
               initialItemId={outputTarget.itemId}
