@@ -84,7 +84,9 @@ describe('GET /usage/dashboard by local date', () => {
     onTestFinished,
   }) => {
     vi.stubEnv('TZ', 'America/Nuuk');
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     expect(new Date(2026, 2, 28, 23, 30).getDate()).toBe(29);
     const app = express();
     registerUsageStatsRoutes(app, {
