@@ -810,6 +810,98 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     ).not.toBeNull();
   });
 
+  it('shows stack position, keeps stack numbering under filters, and opens the dependency chain', async () => {
+    const stackPr = (number: number, head: string, base: string) => ({
+      number,
+      url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+      state: 'open' as const,
+      headRefName: head,
+      baseRefName: base,
+    });
+    sessionsState.sessions = [
+      makeSession('base', {
+        displayName: 'Base Task',
+        prs: [stackPr(701, 'feat/base', 'main')],
+      }),
+      makeSession('middle', {
+        displayName: 'Middle Task',
+        hasTurnError: true,
+        prs: [stackPr(702, 'feat/middle', 'feat/base')],
+      }),
+      makeSession('top', {
+        displayName: 'Top Task',
+        prs: [stackPr(703, 'feat/top', 'feat/middle')],
+      }),
+      makeSession('solo', { displayName: 'Solo Task' }),
+    ];
+
+    renderPanel('en');
+    await flushAsync();
+
+    const stackBadge = (title: string) =>
+      rowByTitle(title).querySelector<HTMLElement>(
+        '[data-web-shell-overview-stack]',
+      );
+    expect(stackBadge('Base Task')?.textContent?.trim()).toBe('1/3');
+    expect(
+      stackBadge('Middle Task')?.getAttribute('data-web-shell-overview-stack'),
+    ).toBe('2/3');
+    expect(stackBadge('Top Task')?.textContent?.trim()).toBe('3/3');
+    expect(stackBadge('Solo Task')).toBeNull();
+
+    // Filtering away sibling members must not renumber the remaining stack.
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-filter="error"]')!,
+      ),
+    );
+    expect(rowTitles()).toEqual(['Middle Task']);
+    expect(
+      stackBadge('Middle Task')?.getAttribute('data-web-shell-overview-stack'),
+    ).toBe('2/3');
+
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-filter="all"]')!,
+      ),
+    );
+    const stackOnly = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-stack-only-toggle]',
+    )!;
+    act(() => click(stackOnly));
+    expect(stackOnly.getAttribute('aria-pressed')).toBe('true');
+    expect(rowTitles().sort()).toEqual([
+      'Base Task',
+      'Middle Task',
+      'Top Task',
+    ]);
+
+    act(() => click(stackBadge('Middle Task')!));
+    await flushAsync();
+    const details = document.body.querySelector(
+      '[data-web-shell-overview-stack-details]',
+    );
+    expect(details?.textContent).toContain('Stack 2/3');
+    const members = Array.from(
+      details!.querySelectorAll('[data-web-shell-overview-stack-member]'),
+    );
+    expect(members.map((member) => member.textContent?.trim())).toEqual([
+      '#701',
+      '#702 (current)',
+      '#703',
+    ]);
+    expect(
+      details!.querySelector('[data-web-shell-overview-stack-current]')
+        ?.textContent,
+    ).toContain('#702');
+    act(() => click(members[0]!));
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'base',
+      '/ws-primary',
+      undefined,
+    );
+  });
+
   it('renders localized zh-CN mission-control labels, progress pills, and confirmation dialogs', async () => {
     sessionsState.sessions = [
       makeSession('s-err-zh', {

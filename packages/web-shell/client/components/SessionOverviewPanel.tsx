@@ -53,6 +53,7 @@ import {
   GitPullRequestIcon,
   InfoIcon,
   LayersIcon,
+  ListTreeIcon,
   PowerOffIcon,
   ShieldQuestionIcon,
   DownloadIcon,
@@ -159,6 +160,7 @@ import {
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
 import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
+import { OverviewStackBadge } from './overview/OverviewStackBadge';
 import { OverviewWithSideSession } from './overview/OverviewSplitShell';
 import {
   OVERVIEW_COMPACT_COLUMN_VISIBILITY,
@@ -678,6 +680,10 @@ function SessionOverviewPanelInner({
       fallbackStatusSessions,
     ],
   );
+  const cardsById = useMemo(
+    () => new Map(cards.map((card) => [card.sessionId, card])),
+    [cards],
+  );
   const sideSession = useOverviewSideSession({
     host: sideSessionHost,
     cards,
@@ -696,6 +702,7 @@ function SessionOverviewPanelInner({
   const [groupByParent, setGroupByParent] = useState<boolean>(() =>
     readGroupByParentPreference(),
   );
+  const [stackOnly, setStackOnly] = useState(false);
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -820,10 +827,17 @@ function SessionOverviewPanelInner({
     }
     return list;
   }, [modelCards, excludedWorkspaceCwds, searchQuery]);
+  const stackScopedCards = useMemo(
+    () =>
+      stackOnly
+        ? searchedCards.filter((card) => Boolean(card.stack))
+        : searchedCards,
+    [searchedCards, stackOnly],
+  );
   const clearLocalSelection = useCallback(() => setRowSelection({}), []);
   const localFilterCounts = useMemo(
-    () => countOverviewFilters(searchedCards),
-    [searchedCards],
+    () => countOverviewFilters(stackScopedCards),
+    [stackScopedCards],
   );
   const managed = useOverviewManagedFleet({
     managedFleet,
@@ -847,8 +861,10 @@ function SessionOverviewPanelInner({
   }, [managed.providerFilter, closeSideSession]);
   const filteredCards = useMemo(
     () =>
-      searchedCards.filter((card) => matchesOverviewFilter(card, statusFilter)),
-    [searchedCards, statusFilter],
+      stackScopedCards.filter((card) =>
+        matchesOverviewFilter(card, statusFilter),
+      ),
+    [stackScopedCards, statusFilter],
   );
   const toggleGroupByParent = useCallback(() => {
     setGroupByParent((prev) => {
@@ -1912,6 +1928,7 @@ function SessionOverviewPanelInner({
   }, [
     excludedWorkspaceCwds,
     groupByParent,
+    stackOnly,
     searchQuery,
     statusFilter,
     model,
@@ -1921,7 +1938,14 @@ function SessionOverviewPanelInner({
   // Sessions genuinely removed by a filter are dropped by the prune below.
   useEffect(() => {
     setRowSelection({});
-  }, [excludedWorkspaceCwds, searchQuery, statusFilter, model, channel]);
+  }, [
+    excludedWorkspaceCwds,
+    searchQuery,
+    statusFilter,
+    stackOnly,
+    model,
+    channel,
+  ]);
   // Prune against the filtered sessions, not the rendered rows: collapsing a
   // parent group hides child rows without removing the sessions, and a pure
   // view toggle must not destroy their selection.
@@ -2165,6 +2189,15 @@ function SessionOverviewPanelInner({
                       >
                         {t('sessionsOverview.current')}
                       </Badge>
+                    )}
+                    {card.stack && (
+                      <OverviewStackBadge
+                        stack={card.stack}
+                        currentSessionId={card.sessionId}
+                        cardsById={cardsById}
+                        onOpenCard={openSession}
+                        t={t}
+                      />
                     )}
                     {isOrphanChild && (
                       <Badge
@@ -2590,6 +2623,7 @@ function SessionOverviewPanelInner({
     [
       batchBusy,
       busyIds,
+      cardsById,
       canArchiveCard,
       canCancelCard,
       canDeleteCard,
@@ -2955,6 +2989,18 @@ function SessionOverviewPanelInner({
               <LayersIcon data-icon="inline-start" />
               {t('sessionsOverview.groupByParent')}
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={stackOnly ? 'secondary' : 'outline'}
+              aria-pressed={stackOnly}
+              title={t('sessionsOverview.stackOnlyHint')}
+              data-web-shell-overview-stack-only-toggle
+              onClick={() => setStackOnly((prev) => !prev)}
+            >
+              <ListTreeIcon data-icon="inline-start" />
+              {t('sessionsOverview.stackOnly')}
+            </Button>
             {sideSession.supported && (
               <OverviewSidePanelToggle
                 enabled={sideSession.sidePanelEnabled}
@@ -3031,6 +3077,7 @@ function SessionOverviewPanelInner({
                       : cards.length ||
                           searchQuery.trim() ||
                           statusFilter !== 'all' ||
+                          stackOnly ||
                           excludedWorkspaceCwds.size
                         ? t('sessionsOverview.noData')
                         : t('sessionsOverview.empty')}

@@ -462,3 +462,97 @@ describe('overview-model parent/child grouping', () => {
     expect(readGroupByParentPreference()).toBe(false);
   });
 });
+
+describe('overview-model stack derivation', () => {
+  it('attaches stack order and membership derived from stacked PR bases', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('base', {
+          prs: [
+            makePr(701, {
+              headRefName: 'feat/base',
+              baseRefName: 'main',
+            }),
+          ],
+        }),
+        makeSession('middle', {
+          prs: [
+            makePr(702, {
+              headRefName: 'feat/middle',
+              baseRefName: 'feat/base',
+            }),
+          ],
+        }),
+        makeSession('top', {
+          prs: [
+            makePr(703, {
+              headRefName: 'feat/top',
+              baseRefName: 'feat/middle',
+            }),
+          ],
+        }),
+        makeSession('solo'),
+      ],
+      undefined,
+    );
+
+    const byId = new Map(cards.map((card) => [card.sessionId, card]));
+    expect(byId.get('base')?.stack).toMatchObject({
+      stackPosition: 1,
+      stackSize: 3,
+      stackChain: ['base', 'middle', 'top'],
+      upstreamSessionIds: [],
+      downstreamSessionIds: ['middle'],
+    });
+    expect(byId.get('middle')?.stack).toMatchObject({
+      stackPosition: 2,
+      stackSize: 3,
+      upstreamSessionIds: ['base'],
+      downstreamSessionIds: ['top'],
+    });
+    expect(byId.get('top')?.stack).toMatchObject({
+      stackPosition: 3,
+      stackSize: 3,
+      upstreamSessionIds: ['middle'],
+      downstreamSessionIds: [],
+    });
+    expect(byId.get('solo')?.stack).toBeUndefined();
+  });
+
+  it('attaches stacks derived from worktree bases and explicit dependencies', () => {
+    const cards = deriveSessionCards(
+      [
+        makeSession('wt-parent', {
+          worktree: {
+            slug: 'wt-parent',
+            path: '/tmp/wt-parent',
+            branch: 'feat/wt-parent',
+          },
+        }),
+        makeSession('wt-child', {
+          worktree: {
+            slug: 'wt-child',
+            path: '/tmp/wt-child',
+            branch: 'feat/wt-child',
+            baseBranch: 'feat/wt-parent',
+          },
+        }),
+        makeSession('dep-parent'),
+        makeSession('dep-child', { dependsOnSessionIds: ['dep-parent'] }),
+      ],
+      undefined,
+    );
+
+    const byId = new Map(cards.map((card) => [card.sessionId, card]));
+    expect(byId.get('wt-child')?.stack).toMatchObject({
+      stackPosition: 2,
+      stackSize: 2,
+      upstreamSessionIds: ['wt-parent'],
+    });
+    expect(byId.get('dep-child')?.stack).toMatchObject({
+      stackPosition: 2,
+      stackSize: 2,
+      upstreamSessionIds: ['dep-parent'],
+    });
+  });
+});

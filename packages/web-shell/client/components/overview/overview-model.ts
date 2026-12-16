@@ -12,6 +12,10 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { derivePrAttention } from '../../utils/prAttention';
+import {
+  deriveSessionStacks,
+  type SessionStackInfo,
+} from '../sidebar/session-stack';
 
 export type SessionCardStatus =
   | 'needsApproval'
@@ -77,6 +81,8 @@ export interface SessionCard {
   sourceId?: string;
   worktree?: DaemonSessionSummary['worktree'];
   parentSessionId?: string;
+  /** Derived from the full session set before any overview filter runs. */
+  stack?: SessionStackInfo;
   hasActivePrompt: boolean;
   hasRunningBackgroundTasks: boolean;
   pendingPromptCount: number;
@@ -363,6 +369,7 @@ export function deriveSessionCards(
   const statusByIdentity = new Map(
     statusSessions.map((session) => [getSessionIdentity(session), session]),
   );
+  const stacks = deriveSessionStacks(sessions);
   const cards = sessions.map((session): SessionCard => {
     const statusSession = statusByIdentity.get(getSessionIdentity(session));
     const needsApproval =
@@ -422,6 +429,9 @@ export function deriveSessionCards(
       ...(session.worktree ? { worktree: session.worktree } : {}),
       ...(session.parentSessionId
         ? { parentSessionId: session.parentSessionId }
+        : {}),
+      ...(stacks.has(session.sessionId)
+        ? { stack: stacks.get(session.sessionId)! }
         : {}),
       hasActivePrompt,
       hasRunningBackgroundTasks: session.hasRunningBackgroundTasks === true,
