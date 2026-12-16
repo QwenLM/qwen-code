@@ -46,14 +46,36 @@ describe('GET /usage/dashboard by local date', () => {
   it('does not reuse a load that started before midnight for the next day', async () => {
     const app = express();
     const loadSources = vi.fn(async () => {
+      const ledgerDaily = new Map();
+      if (new Date().getMonth() === 2) {
+        ledgerDaily.set(
+          '2025-02-28',
+          new Map([
+            [
+              'late',
+              {
+                requests: 1,
+                inputTokens: 67,
+                outputTokens: 10,
+                cachedTokens: 0,
+                thoughtsTokens: 0,
+                totalTokens: 77,
+                apiDurationMs: 1,
+              },
+            ],
+          ]),
+        );
+      }
       vi.setSystemTime(new Date(2025, 2, 1));
-      return { records: [], ledgerDaily: new Map() };
+      return { records: [], ledgerDaily };
     });
     registerUsageStatsRoutes(app, { loadSources });
     const result = await request(app)
       .get('/usage/dashboard?date=yesterday')
       .expect(200);
     expect(result.body.date).toBe('2025-02-28');
+    expect(result.body.summary.totalTokens).toBe(77);
+    expect(loadSources).toHaveBeenCalledTimes(2);
     await request(app).get('/usage/dashboard?range=today').expect(200);
     expect(loadSources).toHaveBeenCalledTimes(2);
   });
