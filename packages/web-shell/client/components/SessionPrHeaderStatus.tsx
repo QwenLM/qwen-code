@@ -224,6 +224,7 @@ interface SessionPrHeaderStatusProps {
   readOnly?: boolean;
   capabilityFeatures?: readonly string[];
   prActions?: SessionPrActionHandlers;
+  prDetails?: SessionDetailsContentProps['details'];
   onOpen: () => void;
   /** Absent on hosts that cannot force a daemon-side PR re-read. */
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -327,6 +328,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   prActions,
   onOpen,
   onSendSyncFollowUp,
+  prDetails,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
   const autofixPr = useAutofixPrOptional();
@@ -483,6 +485,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
       readOnly={readOnly}
       onRefreshPr={onRefreshPr}
       prActions={prActions}
+      details={readOnly ? undefined : prDetails}
       openOnClick
       open={detailsOpen}
       onOpenChange={handleOpenChange}
@@ -545,6 +548,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}
           prActions={prActions}
+          details={readOnly ? undefined : prDetails}
           showDetails
           actions={NO_SESSION_ACTIONS}
           returnFocusEl={summaryElement}
@@ -566,6 +570,7 @@ export function renderSessionPrHeaderStatus(
     readOnly?: boolean;
     capabilityFeatures?: readonly string[];
     prActions?: SessionPrActionHandlers;
+    prDetails?: SessionDetailsContentProps['details'];
     onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
     onSendSyncFollowUp?: (
       targetSessionId: string,
@@ -587,6 +592,7 @@ export function renderSessionPrHeaderStatus(
       prActions={extras?.prActions}
       onOpen={onOpen}
       onRefreshPr={extras?.onRefreshPr}
+      prDetails={extras?.prDetails}
       hidePrSummary={extras?.hidePrSummary}
       onSendSyncFollowUp={extras?.onSendSyncFollowUp}
     />

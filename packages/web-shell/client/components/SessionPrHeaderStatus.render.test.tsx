@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonSessionPrInfo,
@@ -48,6 +48,7 @@ function makeSession(prs: DaemonSessionPrInfo[]): DaemonSessionSummary {
 function renderViaHelper(
   compact: boolean,
   onRefreshPr: (pr: DaemonSessionPrInfo) => Promise<DaemonSessionPrInfo>,
+  prDetails?: ReactNode,
 ) {
   const container = document.createElement('div');
   const portalRoot = document.createElement('div');
@@ -65,7 +66,7 @@ function renderViaHelper(
             compact,
             vi.fn(),
             undefined,
-            { onRefreshPr },
+            { onRefreshPr, prDetails },
           )}
         </WebShellPortalRootContext.Provider>
       </I18nProvider>,
@@ -139,4 +140,22 @@ describe('renderSessionPrHeaderStatus helper', () => {
     });
     expect(onRefreshPr).toHaveBeenCalledTimes(1);
   });
+
+  it.each([false, true])(
+    'forwards prDetails into the details surface (compact=%s)',
+    (compact) => {
+      const pr = makePr(42);
+      const { container, portalRoot } = renderViaHelper(
+        compact,
+        vi.fn(async () => pr),
+        <div data-testid="pr-details-marker">PR details</div>,
+      );
+
+      act(() => summary(container).click());
+
+      expect(
+        portalRoot.querySelector('[data-testid="pr-details-marker"]'),
+      ).not.toBeNull();
+    },
+  );
 });
