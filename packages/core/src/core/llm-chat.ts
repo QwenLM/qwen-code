@@ -8032,18 +8032,15 @@ export class LlmChat {
       }
     }
 
-    if (
-      streamError === null &&
-      !hasToolCall &&
-      (protocolTagDetector.leaked ||
-        (taskNotificationFilter.stripped && !contentText))
-    ) {
-      throw new InvalidStreamError(
-        protocolTagDetector.leaked
-          ? 'Model response started with leaked protocol tags.'
-          : 'Model response contained only leaked task notification XML.',
-        'PROTOCOL_TAG_LEAK',
-      );
+    const leakError = taskNotificationFilter.getLeakError(
+      protocolTagDetector.leaked,
+      Boolean(
+        hasAnyContent ||
+          getPlainTextFromParts(transportContinuationPrefix).trim(),
+      ),
+    );
+    if (streamError === null && !hasToolCall && leakError) {
+      throw new InvalidStreamError(leakError, 'PROTOCOL_TAG_LEAK');
     }
 
     // Stream validation logic: A stream is considered successful if:

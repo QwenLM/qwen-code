@@ -425,4 +425,35 @@ describe('LlmChat background task notification XML leak filtering (#20807)', () 
       ]);
     }
   });
+
+  it('does not retry as PROTOCOL_TAG_LEAK when a stripped envelope accompanies a thought part', async () => {
+    const chunk: GenerateContentResponse = {
+      candidates: [
+        {
+          content: {
+            role: 'model',
+            parts: [
+              { thought: true, text: 'Reporting the background task.' },
+              {
+                text: '<task-notification>\n<status>completed</status>\n</task-notification>',
+              },
+            ],
+          },
+          finishReason: 'STOP',
+        },
+      ],
+    } as unknown as GenerateContentResponse;
+    const result = await runChatTurn(
+      'prompt-id-task-notification-thought-with-envelope',
+      streamOf(chunk),
+    );
+    expect(result.generateContentStream).toHaveBeenCalledTimes(1);
+    expect(result.events.some((e) => e.type === StreamEventType.RETRY)).toBe(
+      false,
+    );
+    expect(result.chat.getHistory().at(-1)?.parts).toEqual([
+      { thought: true, text: 'Reporting the background task.' },
+    ]);
+    expect(result.recordAssistantTurn).toHaveBeenCalledTimes(1);
+  });
 });

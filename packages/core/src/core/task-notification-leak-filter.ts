@@ -40,29 +40,26 @@ const TASK_NOTIFICATION_CHILD_TAGS = new Set([
   'reported-failures',
   'recovery',
   'diagnostics',
-]);
-
-const SINGLE_LINE_CHILD_TAGS = new Set([
-  'task-id',
-  'tool-use-id',
-  'kind',
-  'status',
-  'event-count',
-  'cwd',
-  'pid',
-  'exit-code',
-  'remaining',
-  'all-terminal',
-  'output-file',
-  'total_tokens',
-  'tool_uses',
-  'duration_ms',
+  'session-link',
+  'daemon',
+  'message',
+  'teammate',
+  'workspace',
+  'plan-approval-request',
+  'agent-id',
+  'event',
+  'untrusted_objective',
 ]);
 
 const MAX_HOLD_CHARS = 16 * 1024;
 const MAX_LINE_CLASSIFY_CHARS = 4096;
 
-type HtmlBlockType = 1 | 2 | 3 | 4 | 5;
+type HtmlBlockType = 1 | 2 | 3 | 4 | 5 | 6;
+
+// CommonMark §4.6 type-6 block tags, excluding `summary` which is also a
+// task-notification child tag and must not disable leak detection across lines.
+const HTML_BLOCK_TYPE6_START_RE =
+  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
 
 type InvalidCandidateReason =
   | 'unconditional'
@@ -119,6 +116,7 @@ function detectHtmlBlockStart(content: string): HtmlBlockType | null {
   if (content.startsWith('<?')) return 3;
   if (content.startsWith('<![CDATA[')) return 5;
   if (/^<![a-zA-Z]/.test(content)) return 4;
+  if (HTML_BLOCK_TYPE6_START_RE.test(content)) return 6;
   return null;
 }
 
@@ -631,14 +629,40 @@ function indexOfLowerCase(text: string, needle: string, from: number): number {
   return -1;
 }
 
-function hasLineBreakBetween(
-  text: string,
-  start: number,
-  end: number,
-): boolean {
-  for (let i = start; i < end; i++) {
-    const ch = text[i];
-    if (ch === '\r' || ch === '\n') return true;
+function hasTagOutsideInlineCode(text: string, needle: string): boolean {
+  let ticks = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '\\' && ticks === 0) {
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let end = i;
+      while (end < text.length && text[end] === '`') end++;
+      const run = end - i;
+      if (ticks === 0) {
+        ticks = run;
+      } else if (ticks === run) {
+        ticks = 0;
+      }
+      i = end;
+      continue;
+    }
+    if (ticks === 0 && ch === '<' && i + needle.length <= text.length) {
+      let matched = true;
+      for (let j = 1; j < needle.length; j++) {
+        let code = text.charCodeAt(i + j);
+        if (code >= 65 && code <= 90) code += 32;
+        if (code !== needle.charCodeAt(j)) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) return true;
+    }
+    i++;
   }
   return false;
 }
@@ -648,26 +672,21 @@ function findClosingTag(
   fromIndex: number,
   scanFrom: number,
   tagName: string,
-  singleLine: boolean,
 ):
   | { kind: 'found'; closeStart: number; endIndex: number }
-  | { kind: 'prefix'; resumeFrom: number }
-  | { kind: 'invalid' } {
+  | {
+      kind: 'prefix';
+      resumeFrom: number;
+    } {
   const prefix = `</${tagName}`;
   let searchFrom = Math.max(fromIndex, scanFrom);
   while (searchFrom < body.length) {
     const closeStart = indexOfLowerCase(body, prefix, searchFrom);
     if (closeStart === -1) {
-      if (singleLine && hasLineBreakBetween(body, scanFrom, body.length)) {
-        return { kind: 'invalid' };
-      }
       return {
         kind: 'prefix',
         resumeFrom: Math.max(fromIndex, body.length - (prefix.length - 1)),
       };
-    }
-    if (singleLine && hasLineBreakBetween(body, scanFrom, closeStart)) {
-      return { kind: 'invalid' };
     }
     let cursor = closeStart + prefix.length;
     while (
@@ -727,6 +746,8 @@ export class TaskNotificationLeakFilter {
   private parseOpenTagLineStart = 0;
   private parseOpenTagScanPos = 0;
   private parseHasInteriorCandidate = false;
+  private parseWhitespaceLineBreaks = 0;
+  private emittedOpenEnvelope = false;
   private suppressUntilEnvelopeClose = false;
   private envelopeCloseTail = '';
   private hasVisibleEmittedText = false;
@@ -758,6 +779,7 @@ export class TaskNotificationLeakFilter {
     this.parseOpenTagLineStart = 0;
     this.parseOpenTagScanPos = 0;
     this.parseHasInteriorCandidate = false;
+    this.parseWhitespaceLineBreaks = 0;
   }
 
   private startHold(
@@ -808,11 +830,25 @@ export class TaskNotificationLeakFilter {
           }
 
           const nextLineState = this.computeCompletedLineState();
+          if (
+            this.fence === null &&
+            !this.inIndentedCodeBlock &&
+            this.htmlBlockType === null &&
+            nextLineState.fence === null &&
+            !nextLineState.inIndentedCodeBlock &&
+            nextLineState.htmlBlockType === null
+          ) {
+            this.noteEmittedLineForEnvelopeOpener(this.currentLineBuffer);
+          }
           const closingTopLevelFence =
             this.fence !== null && this.containers.length === 0;
+          const inTopLevelHtmlBlock =
+            nextLineState.htmlBlockType !== null &&
+            nextLineState.containers.length === 0;
           if (
             !this.suppressUntilEnvelopeClose &&
             !closingTopLevelFence &&
+            !inTopLevelHtmlBlock &&
             nextLineState.fence === null &&
             nextLineState.inlineCodeTicks === 0
           ) {
@@ -878,15 +914,7 @@ export class TaskNotificationLeakFilter {
           this.parsePos,
           this.parseOpenTagScanPos,
           current,
-          SINGLE_LINE_CHILD_TAGS.has(current),
         );
-        if (match.kind === 'invalid') {
-          return {
-            kind: 'invalid',
-            failPos: this.parseOpenTagLineStart,
-            reason: 'open-tag-single-line',
-          };
-        }
         if (match.kind === 'prefix') {
           this.parseOpenTagScanPos = match.resumeFrom;
           return { kind: 'prefix' };
@@ -903,17 +931,36 @@ export class TaskNotificationLeakFilter {
         continue;
       }
 
-      while (
-        this.parsePos < body.length &&
-        (body[this.parsePos] === ' ' ||
-          body[this.parsePos] === '\t' ||
-          body[this.parsePos] === '\r' ||
-          body[this.parsePos] === '\n')
+      while (this.parsePos < body.length) {
+        const ch = body[this.parsePos];
+        if (ch === '\n') {
+          this.parseWhitespaceLineBreaks++;
+          this.parsePos++;
+        } else if (ch === ' ' || ch === '\t' || ch === '\r') {
+          this.parsePos++;
+        } else {
+          break;
+        }
+      }
+      if (
+        !this.parseSawEnvelopeOpen &&
+        this.parseSawChildTag &&
+        this.parseWhitespaceLineBreaks >= 2
       ) {
-        this.parsePos++;
+        return { kind: 'invalid', failPos: 0, reason: 'unconditional' };
       }
       if (this.parsePos === body.length) return { kind: 'prefix' };
+      this.parseWhitespaceLineBreaks = 0;
       if (body[this.parsePos] !== '<') {
+        if (this.parseSawEnvelopeOpen) {
+          const nextLt = body.indexOf('<', this.parsePos);
+          if (nextLt === -1) {
+            this.parsePos = body.length;
+            return { kind: 'prefix' };
+          }
+          this.parsePos = nextLt;
+          continue;
+        }
         return {
           kind: 'invalid',
           failPos: this.parsePos,
@@ -1072,6 +1119,17 @@ export class TaskNotificationLeakFilter {
       return { emitted: '', reprocess: '' };
     }
 
+    if (this.emittedOpenEnvelope) {
+      const openerPrefix = `<${TASK_NOTIFICATION_TAG}`;
+      const lowerStart = body.slice(0, openerPrefix.length).toLowerCase();
+      const couldBeNewEnvelope =
+        openerPrefix.startsWith(lowerStart) ||
+        lowerStart.startsWith(openerPrefix);
+      if (!couldBeNewEnvelope) {
+        return this.releasePending(leadingGap, body, isFinal);
+      }
+    }
+
     const classification = this.classifyPendingBody(body, unclosedAtEof);
 
     if (classification.kind === 'complete-line') {
@@ -1080,7 +1138,11 @@ export class TaskNotificationLeakFilter {
       if (consumedTotal <= MAX_HOLD_CHARS) {
         this.strippedAny = true;
         const remainder = body.slice(classification.consumedBodyLength);
-        this.startHold(false, false, true);
+        this.startHold(
+          this.pendingPrevAllowsIndentedCode,
+          this.pendingWasInIndentedCode,
+          true,
+        );
         return { emitted: '', reprocess: remainder };
       }
       return this.releaseOversizedPending();
@@ -1125,7 +1187,11 @@ export class TaskNotificationLeakFilter {
   } {
     const raw = this.pending;
     this.clearHold();
-    if (waitForEnvelopeClose) {
+    if (
+      waitForEnvelopeClose &&
+      (indexOfLowerCase(raw, `<${TASK_NOTIFICATION_TAG}`, 0) !== -1 ||
+        indexOfLowerCase(raw, `</${TASK_NOTIFICATION_TAG}`, 0) !== -1)
+    ) {
       this.suppressUntilEnvelopeClose = true;
       this.envelopeCloseTail = '';
     }
@@ -1262,6 +1328,7 @@ export class TaskNotificationLeakFilter {
     return (
       !this.suppressUntilEnvelopeClose &&
       this.fence === null &&
+      !(this.htmlBlockType !== null && this.containers.length === 0) &&
       this.inlineCodeTicks === 0
     );
   }
@@ -1315,139 +1382,88 @@ export class TaskNotificationLeakFilter {
     const content = stripLeadingUpToThreeSpaces(inner);
     const indented = hasFourColumnIndent(inner);
 
+    const state = (
+      overrides: Partial<CompletedLineState>,
+    ): CompletedLineState => ({
+      allowsIndentedCode: false,
+      inParagraph: false,
+      htmlBlockType: null,
+      linkRefPending: false,
+      linkRefTitlePending: false,
+      fence: null,
+      inIndentedCodeBlock: false,
+      inlineCodeTicks: 0,
+      containers: parsed.frames,
+      ...overrides,
+    });
+
     if (fence !== null) {
-      if (isClosingFenceLine(inner, fence)) {
-        return {
-          allowsIndentedCode: true,
-          inParagraph: false,
-          htmlBlockType: null,
-          linkRefPending: false,
-          linkRefTitlePending: false,
-          fence: null,
-          inIndentedCodeBlock: false,
-          inlineCodeTicks: 0,
-          containers: parsed.frames,
-        };
-      }
-      return {
-        allowsIndentedCode: false,
-        inParagraph: false,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: 0,
-        containers: parsed.frames,
-      };
+      return isClosingFenceLine(inner, fence)
+        ? state({ allowsIndentedCode: true })
+        : state({ fence });
     }
 
     if (inIndentedCodeBlock) {
       if (innerBlank || indented) {
-        return {
+        return state({
           allowsIndentedCode: true,
-          inParagraph: false,
-          htmlBlockType: null,
-          linkRefPending: false,
-          linkRefTitlePending: false,
-          fence: null,
           inIndentedCodeBlock: true,
           inlineCodeTicks: innerBlank ? 0 : inlineCodeTicks,
-          containers: parsed.frames,
-        };
+        });
       }
       inIndentedCodeBlock = false;
       inParagraph = false;
     }
 
-    if (innerBlank) {
-      return {
-        allowsIndentedCode: true,
-        inParagraph: false,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: 0,
-        containers: parsed.frames,
-      };
-    }
-
     if (htmlBlockType !== null) {
+      if (htmlBlockType === 6) {
+        if (innerBlank) {
+          return state({ allowsIndentedCode: true });
+        }
+        return state({
+          allowsIndentedCode: parsed.frames.length > 0,
+          htmlBlockType: 6,
+        });
+      }
       const closed =
         matchesHtmlBlockEnd(htmlBlockType, content) ||
         (overflowTail.length > 0 &&
           matchesHtmlBlockEnd(htmlBlockType, overflowTail));
-      return {
+      return state({
         allowsIndentedCode: closed || parsed.frames.length > 0,
-        inParagraph: false,
         htmlBlockType: closed ? null : htmlBlockType,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
-        containers: parsed.frames,
-      };
+      });
+    }
+
+    if (innerBlank) {
+      return state({ allowsIndentedCode: true });
     }
 
     if (indented) {
       if (allowsIndentedCode) {
-        return {
+        return state({
           allowsIndentedCode: true,
-          inParagraph: false,
-          htmlBlockType: null,
-          linkRefPending: false,
-          linkRefTitlePending: false,
-          fence: null,
           inIndentedCodeBlock: true,
-          inlineCodeTicks: 0,
-          containers: parsed.frames,
-        };
+        });
       }
-      return {
-        allowsIndentedCode: false,
+      return state({
         inParagraph: true,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
         inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
-        containers: parsed.frames,
-      };
+      });
     }
 
     if (linkRefTitlePending && parseLinkTitle(content, 0)) {
-      return {
-        allowsIndentedCode: true,
-        inParagraph: false,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: 0,
-        containers: parsed.frames,
-      };
+      return state({ allowsIndentedCode: true });
     }
     linkRefTitlePending = false;
 
     if (linkRefPending) {
       const refKind = isLinkRefDestContinuation(inner);
       if (refKind !== 'none') {
-        return {
+        return state({
           allowsIndentedCode: true,
-          inParagraph: false,
-          htmlBlockType: null,
-          linkRefPending: false,
           linkRefTitlePending: refKind === 'dest-only',
-          fence: null,
-          inIndentedCodeBlock: false,
-          inlineCodeTicks: 0,
-          containers: parsed.frames,
-        };
+        });
       }
       linkRefPending = false;
       inParagraph = true;
@@ -1456,130 +1472,48 @@ export class TaskNotificationLeakFilter {
 
     const openingFence = matchOpeningFence(content);
     if (openingFence !== null) {
-      return {
-        allowsIndentedCode: false,
-        inParagraph: false,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: openingFence,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: 0,
-        containers: parsed.frames,
-      };
+      return state({ fence: openingFence });
     }
 
-    if (isAtxHeading(content)) {
-      return {
-        allowsIndentedCode: true,
-        inParagraph: false,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
-        containers: parsed.frames,
-      };
-    }
-    if (inParagraph && isSetextUnderline(content)) {
-      return {
-        allowsIndentedCode: true,
-        inParagraph: false,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
-        containers: parsed.frames,
-      };
-    }
-    if (isThematicBreak(content)) {
-      return {
-        allowsIndentedCode: true,
-        inParagraph: false,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
-        containers: parsed.frames,
-      };
+    if (
+      isAtxHeading(content) ||
+      (inParagraph && isSetextUnderline(content)) ||
+      isThematicBreak(content)
+    ) {
+      return state({ allowsIndentedCode: true });
     }
     const htmlStart = detectHtmlBlockStart(content);
     if (htmlStart !== null) {
       const closed =
-        matchesHtmlBlockEnd(htmlStart, content) ||
-        (overflowTail.length > 0 &&
-          matchesHtmlBlockEnd(htmlStart, overflowTail));
-      return {
+        htmlStart !== 6 &&
+        (matchesHtmlBlockEnd(htmlStart, content) ||
+          (overflowTail.length > 0 &&
+            matchesHtmlBlockEnd(htmlStart, overflowTail)));
+      return state({
         allowsIndentedCode: closed || parsed.frames.length > 0,
-        inParagraph: false,
         htmlBlockType: closed ? null : htmlStart,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
-        containers: parsed.frames,
-      };
+      });
     }
     if (/^<\/[a-zA-Z][a-zA-Z0-9-]*[ \t]*>[ \t]*$/.test(content)) {
-      return {
-        allowsIndentedCode: true,
-        inParagraph: false,
-        htmlBlockType: null,
-        linkRefPending: false,
-        linkRefTitlePending: false,
-        fence: null,
-        inIndentedCodeBlock: false,
-        inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
-        containers: parsed.frames,
-      };
+      return state({ allowsIndentedCode: true });
     }
     if (!inParagraph && content.startsWith('[')) {
       const refKind = classifyLinkRefLine(content);
       if (refKind === 'complete-title' || refKind === 'complete-dest') {
-        return {
+        return state({
           allowsIndentedCode: true,
-          inParagraph: false,
-          htmlBlockType: null,
-          linkRefPending: false,
           linkRefTitlePending: refKind === 'complete-dest',
-          fence: null,
-          inIndentedCodeBlock: false,
-          inlineCodeTicks: 0,
-          containers: parsed.frames,
-        };
+        });
       }
       if (refKind === 'need-dest') {
-        return {
-          allowsIndentedCode: false,
-          inParagraph: false,
-          htmlBlockType: null,
-          linkRefPending: true,
-          linkRefTitlePending: false,
-          fence: null,
-          inIndentedCodeBlock: false,
-          inlineCodeTicks: 0,
-          containers: parsed.frames,
-        };
+        return state({ linkRefPending: true });
       }
     }
 
-    return {
-      allowsIndentedCode: false,
+    return state({
       inParagraph: true,
-      htmlBlockType: null,
-      linkRefPending: false,
-      linkRefTitlePending: false,
-      fence: null,
-      inIndentedCodeBlock: false,
       inlineCodeTicks: scanInlineTicks(inner, inlineCodeTicks),
-      containers: parsed.frames,
-    };
+    });
   }
 
   private emit(text: string): string {
@@ -1610,6 +1544,16 @@ export class TaskNotificationLeakFilter {
           this.currentLineBuffer,
           this.currentLineOverflowTail,
         );
+        if (
+          this.fence === null &&
+          !this.inIndentedCodeBlock &&
+          this.htmlBlockType === null &&
+          next.fence === null &&
+          !next.inIndentedCodeBlock &&
+          next.htmlBlockType === null
+        ) {
+          this.noteEmittedLineForEnvelopeOpener(this.currentLineBuffer);
+        }
         this.previousLineAllowsIndentedCode = next.allowsIndentedCode;
         this.inParagraph = next.inParagraph;
         this.htmlBlockType = next.htmlBlockType;
@@ -1647,6 +1591,16 @@ export class TaskNotificationLeakFilter {
         }
         this.atLineStart = false;
       }
+    }
+  }
+
+  private noteEmittedLineForEnvelopeOpener(line: string): void {
+    if (hasTagOutsideInlineCode(line, `</${TASK_NOTIFICATION_TAG}`)) {
+      this.emittedOpenEnvelope = false;
+    } else if (hasTagOutsideInlineCode(line, `<${TASK_NOTIFICATION_TAG}`)) {
+      this.emittedOpenEnvelope = true;
+    } else if (/^[ \t]*$/.test(line)) {
+      this.emittedOpenEnvelope = false;
     }
   }
 }
@@ -1754,6 +1708,8 @@ export class TaskNotificationPartFilter {
       const text = this.filter.accept(part.text);
       if (text) {
         filtered.push({ ...part, text });
+      } else if (part.text.length === 0) {
+        filtered.push(part);
       }
       if (this.filter.hasPending) {
         this.heldTemplate ??= part;
@@ -1768,5 +1724,18 @@ export class TaskNotificationPartFilter {
       parts: filtered,
       suppressedChunk: hadNonEmptyText && filtered.length === 0,
     };
+  }
+
+  getLeakError(
+    protocolTagLeaked: boolean,
+    hasTurnContent: boolean,
+  ): string | undefined {
+    if (protocolTagLeaked) {
+      return 'Model response started with leaked protocol tags.';
+    }
+    if (this.filter.stripped && !hasTurnContent) {
+      return 'Model response contained only leaked task notification XML.';
+    }
+    return undefined;
   }
 }

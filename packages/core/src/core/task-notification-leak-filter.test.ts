@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { TaskNotificationLeakFilter } from './task-notification-leak-filter.js';
+import {
+  TaskNotificationLeakFilter,
+  TaskNotificationPartFilter,
+} from './task-notification-leak-filter.js';
 
 const run = (chunks: string[]): { output: string; stripped: boolean } => {
   const filter = new TaskNotificationLeakFilter();
@@ -516,5 +519,145 @@ describe('TaskNotificationLeakFilter', () => {
       stripped: true,
     });
     expect(performance.now() - startUnclosedLeak).toBeLessThan(500);
+  });
+
+  it('preserves raw HTML blocks, blank-line boundaries, post-strip indented code, and mid-line openers', () => {
+    const rawHtmlSamples = [
+      'Example HTML:\n<pre>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</pre>\nDone.',
+      'Example HTML:\n<!--\n<task-notification>\n<status>completed</status>\n</task-notification>\n-->\nDone.',
+      'Example HTML:\n<script>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</script>\nDone.',
+      'Example HTML:\n<details>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</details>\nDone.',
+    ];
+    for (const sample of rawHtmlSamples) {
+      expect(run([sample])).toEqual({ output: sample, stripped: false });
+      expect(run(byChar(sample))).toEqual({ output: sample, stripped: false });
+    }
+
+    const blankLineBoundary =
+      'Use these tags:\n<summary>Example</summary>\n\n</task-notification>\nAfter.';
+    expect(run([blankLineBoundary])).toEqual({
+      output: blankLineBoundary,
+      stripped: false,
+    });
+    expect(run(byChar(blankLineBoundary))).toEqual({
+      output: blankLineBoundary,
+      stripped: false,
+    });
+
+    const indentedExample =
+      '    <task-notification>\n    <status>completed</status>\n    </task-notification>';
+    const headingThenLeakThenIndented =
+      '# Example\n<task-notification>\n<status>completed</status>\n</task-notification>\n' +
+      indentedExample;
+    expect(run([headingThenLeakThenIndented])).toEqual({
+      output: `# Example\n${indentedExample}`,
+      stripped: true,
+    });
+    expect(run(byChar(headingThenLeakThenIndented))).toEqual({
+      output: `# Example\n${indentedExample}`,
+      stripped: true,
+    });
+
+    const closedFenceThenLeakThenIndented =
+      '~~~txt\nok\n~~~\n<task-notification>\n<status>completed</status>\n</task-notification>\n' +
+      indentedExample;
+    expect(run([closedFenceThenLeakThenIndented])).toEqual({
+      output: `~~~txt\nok\n~~~\n\n${indentedExample}`,
+      stripped: true,
+    });
+    expect(run(byChar(closedFenceThenLeakThenIndented))).toEqual({
+      output: `~~~txt\nok\n~~~\n\n${indentedExample}`,
+      stripped: true,
+    });
+
+    for (const prefix of ['Done. ', '- ', '> ']) {
+      const midLineOpener = `${prefix}<task-notification>\n<status>completed</status>\n</task-notification>`;
+      expect(run([midLineOpener])).toEqual({
+        output: midLineOpener,
+        stripped: false,
+      });
+      expect(run(byChar(midLineOpener))).toEqual({
+        output: midLineOpener,
+        stripped: false,
+      });
+    }
+  });
+
+  it('strips producer child tags, goal check-in text, multi-line child values, and leaks after headings or benign oversized tags', () => {
+    const producerEnvelope =
+      'Prose.\n<task-notification>\n' +
+      '<task-id>1</task-id>\n' +
+      '<agent-id>a1</agent-id>\n' +
+      '<session-link>qwen-session://x</session-link>\n' +
+      '<daemon>d1</daemon>\n' +
+      '<message>hello</message>\n' +
+      '<teammate>t1</teammate>\n' +
+      '<workspace>/tmp/ws</workspace>\n' +
+      '<plan-approval-request request="r1" revision="1">\nstep 1\n</plan-approval-request>\n' +
+      '<event>stdout line</event>\n' +
+      '<status>\ncompleted\n</status>\n' +
+      '</task-notification>';
+    expect(run([producerEnvelope])).toEqual({
+      output: 'Prose.',
+      stripped: true,
+    });
+    expect(run(byChar(producerEnvelope))).toEqual({
+      output: 'Prose.',
+      stripped: true,
+    });
+
+    const goalCheckin =
+      'Done.\n<task-notification>\n' +
+      '<summary>Goal check-in: background work still running</summary>\n' +
+      '<untrusted_objective>\nShip fix\n</untrusted_objective>\n' +
+      'This goal is still active.\n' +
+      '</task-notification>';
+    expect(run([goalCheckin])).toEqual({ output: 'Done.', stripped: true });
+    expect(run(byChar(goalCheckin))).toEqual({
+      output: 'Done.',
+      stripped: true,
+    });
+
+    const unmatchedHeadingTick =
+      '# Use `code\n<task-notification>\n<status>completed</status>\n</task-notification>';
+    expect(run([unmatchedHeadingTick])).toEqual({
+      output: '# Use `code',
+      stripped: true,
+    });
+    expect(run(byChar(unmatchedHeadingTick))).toEqual({
+      output: '# Use `code',
+      stripped: true,
+    });
+
+    const benignOversizedPrefix = `Done.\n<summary>${'x'.repeat(17 * 1024)}</summary>`;
+    const oversizedThenLeak =
+      `${benignOversizedPrefix}\n` +
+      '<task-notification>\n<status>completed</status>\n</task-notification>';
+    expect(run([oversizedThenLeak])).toEqual({
+      output: `${benignOversizedPrefix}\n`,
+      stripped: true,
+    });
+    expect(
+      run([
+        oversizedThenLeak.slice(0, 17 * 1024),
+        oversizedThenLeak.slice(17 * 1024),
+      ]),
+    ).toEqual({
+      output: benignOversizedPrefix,
+      stripped: true,
+    });
+  });
+
+  it('preserves already-empty signed text parts in TaskNotificationPartFilter', () => {
+    const partFilter = new TaskNotificationPartFilter();
+    expect(
+      partFilter.filterParts(
+        [{ text: 'reply' }, { text: '', thoughtSignature: 'sig' }],
+        true,
+      ),
+    ).toEqual({
+      parts: [{ text: 'reply' }, { text: '', thoughtSignature: 'sig' }],
+      suppressedChunk: false,
+    });
   });
 });
