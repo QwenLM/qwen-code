@@ -8,7 +8,7 @@ import express from 'express';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { createHostedHarnessContract } from './hosted-harness-contract.js';
 import {
   createHostedHarnessLocalDispatch,
@@ -19,10 +19,15 @@ import {
   startHostedHarnessWorkPoll,
 } from './hosted-harness-work-poll.js';
 
-vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/stdioHelpers.js')>()),
-  writeStderrLineSafe: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStderrLineSafe: vi.fn(),
+  }),
+);
 
 const BOOT_ID = '11111111-1111-4111-8111-111111111111';
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';

@@ -21,7 +21,7 @@ import {
 import { openVoiceStream } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import { openQwenAsrRealtimeStream } from '@qwen-code/serve/support/ui/voice/qwen-asr-realtime-session.js';
 import { openVoiceStreamWithRetry } from '@qwen-code/serve/support/ui/voice/voice-stream-retry.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { SessionModelUsage } from '@qwen-code/acp-bridge/status';
 import type { ProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 import type {

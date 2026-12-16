@@ -34,7 +34,7 @@ import {
 import {
   writeStdoutLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 
 // The handler reads the raw string from fd 0 (`--stdin`) and writes the
@@ -100,7 +100,7 @@ vi.mock(
   },
 );
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),
 }));

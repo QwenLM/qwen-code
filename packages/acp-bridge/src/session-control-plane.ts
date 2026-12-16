@@ -48,6 +48,7 @@ import {
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
 import { forwardPrompt } from './channel-connection.js';
+import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
 import {
   type CancelNotification,
@@ -1506,7 +1507,7 @@ function broadcastPromptCancelled(
   sessionId: string,
   promptId: string | undefined,
   originatorClientId: string | undefined,
-  reason?: 'forward_failed',
+  reason?: 'forward_failed' | 'user',
 ): void {
   try {
     entry.events.publish({
@@ -1531,7 +1532,7 @@ function broadcastPromptCancelledOnce(
   sessionId: string,
   promptId: string | undefined,
   originatorClientId: string | undefined,
-  reason?: 'forward_failed',
+  reason?: 'forward_failed' | 'user',
 ): void {
   if (
     (promptId !== undefined && entry.cancelBroadcastPromptId === promptId) ||
@@ -1599,6 +1600,9 @@ function broadcastTurnComplete(
         ? {
             cancelledAt: rawPromptCancelled['cancelledAt'],
             elapsedMs: rawPromptCancelled['elapsedMs'],
+            ...(rawPromptCancelled['reason'] === 'user'
+              ? { reason: 'user' }
+              : {}),
           }
         : undefined;
     const published = entry.events.publish({
@@ -12512,11 +12516,15 @@ export function createSessionControlPlane(
                 // trigger the cancel path on running prompts too.
                 const abortSignal = pendingAbort.signal;
                 const onAbort = () => {
+                  const isUserCancel =
+                    abortSignal.reason === USER_CANCEL_ABORT_REASON ||
+                    pendingEntry.userCancelRequested;
                   broadcastPromptCancelledOnce(
                     entry,
                     sessionId,
                     pendingEntry.promptId,
                     originatorClientId,
+                    isUserCancel ? 'user' : undefined,
                   );
                   cancelDispatchedTurnApprovals();
                   if (
@@ -12526,11 +12534,9 @@ export function createSessionControlPlane(
                     void forwardRunningPromptCancel(entry, pendingEntry, {
                       sessionId,
                       _meta: {
-                        [PROMPT_CANCEL_REASON_META_KEY]:
-                          abortSignal.reason === USER_CANCEL_ABORT_REASON ||
-                          pendingEntry.userCancelRequested
-                            ? 'user'
-                            : 'interrupted',
+                        [PROMPT_CANCEL_REASON_META_KEY]: isUserCancel
+                          ? 'user'
+                          : 'interrupted',
                       },
                     }).catch((err) => {
                       writeStderrLine(
@@ -12739,6 +12745,9 @@ export function createSessionControlPlane(
           entry.backgroundTurn?.turnId ??
           runningPrompt?.promptId,
         cancelOriginatorClientId,
+        req?._meta?.[PROMPT_CANCEL_REASON_META_KEY] === 'user'
+          ? 'user'
+          : undefined,
       );
       // ACP spec: cancelling a prompt MUST resolve outstanding
       // requestPermission calls with outcome.cancelled. Do this *before*
@@ -14980,10 +14989,15 @@ export function createSessionControlPlane(
     },
 
     async getSessionContextStatus(sessionId) {
-      return statusCache.read(sessionId, 'context', () =>
-        requestSessionStatus(
-          sessionId,
-          SERVE_STATUS_EXT_METHODS.sessionContext,
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      return statusCache.read(sessionId, 'context', async () =>
+        modelSwitch.guardedContext(
+          entry,
+          await requestSessionStatus<ServeSessionContextStatus>(
+            sessionId,
+            SERVE_STATUS_EXT_METHODS.sessionContext,
+          ),
         ),
       );
     },
@@ -15604,7 +15618,11 @@ export function createSessionControlPlane(
 
     async setSessionModel(sessionId, req, context) {
       const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
+      if (!entry) {
+        if (modelSwitch.hasModelSwitchGuard(req))
+          throw new SessionBusyError(sessionId, 'Session no longer live');
+        throw new SessionNotFoundError(sessionId);
+      }
       const originatorClientId = resolveTrustedClientId(
         entry,
         context?.clientId,
@@ -15655,7 +15673,7 @@ export function createSessionControlPlane(
       // `model_switch_failed`). Both depend on ACP exposing a cancel
       // signal for `unstable_setSessionModel`.
       const transportClosed = getTransportClosedReject(entry);
-      const work = entry.modelChangeQueue.then(async () => {
+      const apply = async (track: (call: Promise<unknown>) => void) => {
         // A1: suppress the agent's current_model_update notification (this
         // path drives Session.setModel, which emits it) while the bridge
         // owns the change. Publish the authoritative model_switched INSIDE
@@ -15671,11 +15689,13 @@ export function createSessionControlPlane(
         let succeeded = false;
         statusCache.invalidate(entry.events, 'context');
         try {
+          const call = conn.unstable_setSessionModel(normalized);
+          track(call);
           const result = await raceLongLived(
             withTimeout(
-              conn.unstable_setSessionModel(normalized),
+              call,
               initTimeoutMs,
-              'setSessionModel',
+              modelSwitch.modelSwitchTimeoutLabel(normalized),
             ),
             transportClosed,
           );
@@ -15709,13 +15729,27 @@ export function createSessionControlPlane(
             );
           }
         }
+      };
+      const work = modelSwitch.queueModelChange(entry, normalized, apply, {
+        beginSideRequest,
+        transportClosed,
+        readContext: () =>
+          requestSessionStatus<ServeSessionContextStatus>(
+            sessionId,
+            SERVE_STATUS_EXT_METHODS.sessionContext,
+          ),
+        assertOwner: () => {
+          assertAttachableSessionEntry(sessionId, entry);
+          assertSessionResetNotPending(sessionId);
+          assertChannelAdmitsPrompts(entry);
+          resolveTrustedClientId(entry, context?.clientId);
+        },
+        busy: () =>
+          hasLocalIdleEvictionBlocker(entry, retiringSessions) ||
+          !!entry.mcpAppCalls?.size ||
+          childWorkIsUnknown(entry) ||
+          childReportsHeldWork(entry),
       });
-      // Tail-swallow on the queue so a model-change failure doesn't poison
-      // every subsequent change (matches `applyModelServiceId`'s pattern).
-      entry.modelChangeQueue = work.then(
-        () => undefined,
-        () => undefined,
-      );
       let response: SetSessionModelResponse;
       try {
         response = await work;
@@ -15725,15 +15759,17 @@ export function createSessionControlPlane(
         // their UI / retry. Without this the only signal is the HTTP
         // 5xx, which doesn't reach passive viewers. `publish()` never
         // throws (see `publishModelSwitched`), so no wrapper.
-        entry.events.publish({
-          type: 'model_switch_failed',
-          data: {
-            sessionId: entry.sessionId,
-            requestedModelId: req.modelId,
-            error: extractErrorMessage(err),
-          },
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
+        if (!modelSwitch.isModelSwitchGuardRefusal(err)) {
+          entry.events.publish({
+            type: 'model_switch_failed',
+            data: {
+              sessionId: entry.sessionId,
+              requestedModelId: req.modelId,
+              error: extractErrorMessage(err),
+            },
+            ...(originatorClientId ? { originatorClientId } : {}),
+          });
+        }
         throw err;
       }
       return response;
@@ -15981,8 +16017,12 @@ export function createSessionControlPlane(
       requestSessionStatus,
     }),
 
-    async generateSessionRecap(sessionId) {
-      return await runGenerateSessionRecap(titleSuggestionDeps, sessionId);
+    async generateSessionRecap(sessionId, context) {
+      return await runGenerateSessionRecap(
+        titleSuggestionDeps,
+        sessionId,
+        context?.trigger,
+      );
     },
 
     async suggestSessionTitle(sessionId, options, context) {
@@ -16711,7 +16751,9 @@ export function createSessionControlPlane(
             `${SERVE_CONTROL_EXT_METHODS.sessionExternalRecord} returned no recordId`,
           );
         }
-        return { sessionId, recordId, created: response['created'] === true };
+        const created = response['created'] === true;
+        if (created) markSessionCatalogChanged();
+        return { sessionId, recordId, created };
       } finally {
         entry.pendingAgentNotificationCount = Math.max(
           0,
