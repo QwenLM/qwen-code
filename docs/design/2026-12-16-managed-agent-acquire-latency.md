@@ -25,7 +25,8 @@ spent in any remote call:
 - `HarnessWorkPoll` delivers queued requests to the Harness long poll. A request
   queued on the instance that holds the poll wakes it at once
   (`onRequestQueued`). A request queued on another instance is found only by the
-  holder's 50 ms tick.
+  holder's tick, which ran every 50 ms when these traces were taken and now runs
+  every 250 ms on `dev/managed-agent`.
 - `HolderWaits` wakes Java callers waiting for a reply or a claim. A reply
   recorded on the caller's instance wakes it at once (`requestAnswered`). A
   reply recorded on another instance is found only by the caller's 50 ms tick.
@@ -56,30 +57,33 @@ notification channel, and DataAgent-side changes.
   so the extra reads are bounded by the time callers actually wait.
 - `HarnessWorkPoll` ticks every 10 ms. Each tick runs the pending-request read
   (`findPendingBoots`, served by `idx_ma_harness_request_delivery`). The claim
-  demand count and the unaddressed-preparation probe still run every fifth tick
-  (50 ms), because claims are rarer than requests and the demand count scans
-  more of `ma_session`.
+  demand count and the unaddressed-preparation probe run every 25th tick
+  (250 ms), keeping their current interval, because claims are rarer than
+  requests and the demand count scans more of `ma_session`.
 - The safety rechecks (5 s), the liveness check (500 ms), and every in-process
   wake are unchanged.
 
-Expected effect: the average cross-instance wait per hop drops from about 25 ms
-to about 5 ms. A Harness request has two such hops, request delivery and reply,
-so it saves about 40 ms when both cross instances.
+Expected effect: the average cross-instance wait per hop drops to about 5 ms,
+from about 25 ms at the 50 ms tick the traces measured (and about 125 ms for
+request delivery at the current 250 ms work-poll tick). A Harness request has
+two such hops, request delivery and reply, so against the traces it saves about
+40 ms when both cross instances.
 
 Cost: while any Harness poll is open, each Java instance runs up to 100
-pending-request reads per second instead of 20. Each read is one indexed
-lookup bounded by the polling boots. Demand reads stay at 20 per second.
+pending-request reads per second instead of 4 (20 at the traced 50 ms tick).
+Each read is one indexed lookup bounded by the polling boots. Demand and
+preparation reads stay at 4 per second.
 
 ### JDBC spans
 
 A Druid filter (`ManagedJdbcTracingFilter`) records client spans for the
 Managed Agent pool:
 
-| Span | Covers |
-|---|---|
-| `jdbc.connection.acquire` | Borrowing a pooled connection, including pool wait |
-| `<OPERATION> <table>`, for example `SELECT ma_storage` | One statement execution |
-| `COMMIT` / `ROLLBACK` | Ending a transaction |
+| Span                                                   | Covers                                             |
+| ------------------------------------------------------ | -------------------------------------------------- |
+| `jdbc.connection.acquire`                              | Borrowing a pooled connection, including pool wait |
+| `<OPERATION> <table>`, for example `SELECT ma_storage` | One statement execution                            |
+| `COMMIT` / `ROLLBACK`                                  | Ending a transaction                               |
 
 - Attributes: `db.system.name` (the pool's database type), `db.operation.name`,
   `db.collection.name` (the first table after `INTO`, `UPDATE`, or `FROM`,
@@ -135,8 +139,12 @@ there.
   attributes and no SQL text; function `FROM` clauses such as
   `EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))` do not shadow table names;
   a failed statement is marked as an error; no span is recorded without an
-  active span; `ManagedTelemetryConfiguration` installs the filter on
+  active span; an untraced batch never builds its batch SQL, while a traced one
+  is recorded; `ManagedTelemetryConfiguration` installs the filter on
   `managedAgentDataSource` only when telemetry is enabled.
+- `HarnessWorkPollCadenceTest`: while a poll is held, the pending-request read
+  runs every tick, and the demand and preparation reads run at most once every
+  ten ticks.
 - Existing `HarnessWorkPoll*Test`, `HarnessPoolConnectorTest`, and
   `ManagedTelemetryIntegrationTest` pass with the new ticks and filter.
 - Pre-production: with two or more replicas, compare the `/load` and prompt

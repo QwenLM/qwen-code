@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.druid.pool.DruidDataSource;
+import com.alibaba.druid.proxy.jdbc.StatementProxy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
@@ -30,17 +31,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 class ManagedJdbcTracingFilterTest {
     private final SpanRecorder recorder = new SpanRecorder();
+    private final ManagedJdbcTracingFilter filter = new ManagedJdbcTracingFilter(
+            new StaticListableBeanFactory(Map.of("tracer", recorder.tracer)).getBeanProvider(ManagedTracer.class));
     private DruidDataSource source;
 
     @BeforeEach
     void open() throws SQLException {
         source = new DruidDataSource();
         source.setUrl("jdbc:h2:mem:jdbc-tracing-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
-        source.getProxyFilters().add(new ManagedJdbcTracingFilter(
-                new StaticListableBeanFactory(Map.of("tracer", recorder.tracer)).getBeanProvider(ManagedTracer.class)));
+        source.getProxyFilters().add(filter);
         source.init();
         try (Connection connection = source.getConnection(); Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE ma_item (id BIGINT PRIMARY KEY, state VARCHAR(16))");
@@ -134,6 +139,26 @@ class ManagedJdbcTracingFilterTest {
 
         assertTrue(recorder.spans("SELECT ma_item").isEmpty());
         assertTrue(recorder.spans("jdbc.connection.acquire").isEmpty());
+    }
+
+    @Test
+    void readsBatchSqlOnlyForATracedBatch() throws SQLException {
+        StatementProxy untraced = mock(StatementProxy.class);
+        filter.statementExecuteBatchBefore(untraced);
+        verify(untraced, never()).getBatchSql();
+
+        try (ManagedTracer.SpanScope ignored = recorder.tracer.spanBuilder("request").start();
+                Connection connection = source.getConnection();
+                PreparedStatement insert = connection.prepareStatement(
+                        "INSERT INTO ma_item (id, state) VALUES (?, 'PENDING')")) {
+            insert.setLong(1, 1);
+            insert.addBatch();
+            insert.setLong(1, 2);
+            insert.addBatch();
+            insert.executeBatch();
+        }
+
+        assertEquals(1, recorder.spans("INSERT ma_item").size());
     }
 
     @Test

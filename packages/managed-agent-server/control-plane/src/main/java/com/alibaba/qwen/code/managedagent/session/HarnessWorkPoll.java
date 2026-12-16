@@ -63,9 +63,9 @@ public class HarnessWorkPoll {
     // what no tick reads, such as a writer lease that lapses under recorded demand.
     private static final long RECHECK_MILLIS = 5_000;
     // A request queued on another instance waits for this instance's tick, so the pending-request read runs every
-    // tick; claim demand and unaddressed preparations, which are rarer and costlier to read, run every fifth.
+    // tick; claim demand and unaddressed preparations, which are rarer and costlier to read, run every 250 ms.
     private static final long TICK_MILLIS = 10;
-    private static final int DEMAND_TICKS = 5;
+    private static final int DEMAND_TICKS = 25;
     private static final int MAX_SLOTS = 100;
     private static final int MAX_REQUESTS = 32;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
@@ -481,7 +481,7 @@ public class HarnessWorkPoll {
 
     /**
      * Wakes the waiters with work, while any poll is open: one query finds the boots among them with a pending
-     * item, other than a Turn start for a boot that reported no free Turn slot, and every fifth tick one reads the
+     * item, other than a Turn start for a boot that reported no free Turn slot, and every 250 ms one reads the
      * unreserved claim demand, whose change wakes every waiter, since any may claim it. Demand that stays
      * unclaimable leaves the mark unchanged, so it wakes no one again.
      */

@@ -111,7 +111,10 @@ final class ManagedJdbcTracingFilter extends FilterEventAdapter {
 
     @Override
     protected void statementExecuteBatchBefore(StatementProxy statement) {
-        startStatement(statement, statement.getBatchSql());
+        // Druid joins the whole batch into a new string, so an untraced batch must not ask for it.
+        if (activeTracer() != null) {
+            startStatement(statement, statement.getBatchSql());
+        }
     }
 
     @Override
