@@ -22,7 +22,12 @@ import {
   requestConsentOrFail,
   requestChoicePluginNonInteractive,
 } from './consent.js';
-import { getCurrentLanguage, t } from '../../i18n/index.js';
+import {
+  getCurrentLanguage,
+  initializeI18n,
+  resolveLanguageSetting,
+  t,
+} from '../../i18n/index.js';
 
 interface SyncArgs {
   consent?: boolean;
@@ -32,6 +37,9 @@ export async function handleSync(args: SyncArgs = {}) {
   try {
     const workspaceDir = process.cwd();
     const settings = loadSettings(workspaceDir).merged;
+    await initializeI18n(
+      resolveLanguageSetting(settings.general?.language as string),
+    );
     const isTrusted = isWorkspaceTrusted(settings).isTrusted === true;
     if (!isTrusted) {
       throw new Error(

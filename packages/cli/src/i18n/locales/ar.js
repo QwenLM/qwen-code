@@ -3121,5 +3121,6 @@ export default {
     'الذكريات سياق استشاري فقط وليست قواعد ملزمة. استخدم /permissions للقواعد التي يجب فرضها.',
   'advisory context only; use /permissions for enforced rules':
     'سياق استشاري فقط؛ استخدم /permissions للقواعد الملزمة',
-  'Plugin selection requires an interactive terminal.': 'اختيار المكوّن الإضافي يتطلب طرفية تفاعلية.',
+  'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".':
+    'يتطلب اختيار إضافة طرفية تفاعلية. أعد التشغيل في طرفية، أو حدد الإضافة في المصدر، مثل "marketplace-url:plugin-name".',
 };

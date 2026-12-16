@@ -2847,5 +2847,6 @@ export default {
     '記憶僅為建議性上下文，並非強制規則。必須強制執行的規則請使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '僅為建議性上下文；強制規則請使用 /permissions',
-  'Plugin selection requires an interactive terminal.': '外掛選擇需要互動式終端機。',
+  'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".':
+    '選取外掛需要互動式終端機。請在終端機中重新執行，或在來源中指定外掛名稱，例如 "marketplace-url:plugin-name"。',
 };

@@ -2300,5 +2300,6 @@ export default {
     'Space または d で切り替え · Esc で戻る',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
-  'Plugin selection requires an interactive terminal.': 'プラグインの選択には対話的なターミナルが必要です。',
+  'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".':
+    'プラグインを選択するには対話型ターミナルが必要です。ターミナルで再実行するか、ソースでプラグイン名を指定してください（例: "marketplace-url:plugin-name"）。',
 };

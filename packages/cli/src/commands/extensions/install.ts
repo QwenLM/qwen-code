@@ -23,7 +23,12 @@ import {
   requestConsentNonInteractive,
   requestChoicePluginNonInteractive,
 } from './consent.js';
-import { t, getCurrentLanguage } from '../../i18n/index.js';
+import {
+  t,
+  getCurrentLanguage,
+  initializeI18n,
+  resolveLanguageSetting,
+} from '../../i18n/index.js';
 
 interface InstallArgs {
   source: string;
@@ -97,6 +102,9 @@ export async function handleInstall(args: InstallArgs) {
       : requestConsentOrFail.bind(null, requestConsentNonInteractive);
     const workspaceDir = process.cwd();
     const settings = loadSettings(workspaceDir).merged;
+    await initializeI18n(
+      resolveLanguageSetting(settings.general?.language as string),
+    );
     extensionManager = new ExtensionManager({
       workspaceDir,
       locale: getCurrentLanguage(),

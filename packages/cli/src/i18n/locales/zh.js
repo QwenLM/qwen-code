@@ -3040,5 +3040,6 @@ export default {
     '记忆仅为建议性上下文，并非强制规则。必须强制执行的规则请使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '仅为建议性上下文；强制规则请使用 /permissions',
-  'Plugin selection requires an interactive terminal.': '插件选择需要交互式终端。',
+  'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".':
+    '选择插件需要交互式终端。请在终端中重新运行，或在来源中指定插件名称，例如 "marketplace-url:plugin-name"。',
 };

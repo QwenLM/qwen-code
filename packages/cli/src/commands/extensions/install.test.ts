@@ -19,6 +19,10 @@ const mockIsWorkspaceTrusted = vi.hoisted(() => vi.fn());
 const mockLoadSettings = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
+const mockInitializeI18n = vi.hoisted(() => vi.fn());
+const mockResolveLanguageSetting = vi.hoisted(() =>
+  vi.fn((language?: string) => language || 'auto'),
+);
 // Recording pass-throughs rather than inline arrows: the stub keeps the
 // settings term as the whole story for this file, so the assertions below pin
 // that `install.ts` still routes through the resolvers at all.
@@ -75,6 +79,19 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
   clearScreen: vi.fn(),
 }));
 
+vi.mock('../../i18n/index.js', () => ({
+  t: (text: string, params?: Record<string, string>) =>
+    params
+      ? Object.entries(params).reduce(
+          (acc, [key, value]) => acc.replace(`{{${key}}}`, value),
+          text,
+        )
+      : text,
+  getCurrentLanguage: () => 'en',
+  initializeI18n: mockInitializeI18n,
+  resolveLanguageSetting: mockResolveLanguageSetting,
+}));
+
 describe('extensions install command', () => {
   it('should fail if no source is provided', () => {
     const validationParser = yargs([])
@@ -96,6 +113,22 @@ describe('handleInstall', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('initializes i18n from the loaded language setting', async () => {
+    mockLoadSettings.mockReturnValue({
+      merged: { general: { language: 'zh' } },
+    });
+    mockParseInstallSource.mockResolvedValue({
+      type: 'local',
+      source: '/extension',
+    });
+    mockInstallExtension.mockResolvedValue({ name: 'test-extension' });
+
+    await handleInstall({ source: '/extension' });
+
+    expect(mockResolveLanguageSetting).toHaveBeenCalledWith('zh');
+    expect(mockInitializeI18n).toHaveBeenCalledWith('zh');
   });
 
   it('passes an undecided workspace to the manager as untrusted', async () => {

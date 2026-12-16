@@ -433,22 +433,41 @@ describe('requestConsentOrFail', () => {
 });
 
 describe('requestChoicePluginNonInteractive', () => {
-  let originalIsTTY: PropertyDescriptor | undefined;
+  const expectedMessage =
+    'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".';
+  let originalStdinIsTTY: PropertyDescriptor | undefined;
+  let originalStdoutIsTTY: PropertyDescriptor | undefined;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    originalIsTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    originalStdinIsTTY = Object.getOwnPropertyDescriptor(
+      process.stdin,
+      'isTTY',
+    );
+    originalStdoutIsTTY = Object.getOwnPropertyDescriptor(
+      process.stdout,
+      'isTTY',
+    );
     Object.defineProperty(process.stdin, 'isTTY', {
+      configurable: true,
+      value: true,
+    });
+    Object.defineProperty(process.stdout, 'isTTY', {
       configurable: true,
       value: true,
     });
   });
 
   afterEach(() => {
-    if (originalIsTTY) {
-      Object.defineProperty(process.stdin, 'isTTY', originalIsTTY);
+    if (originalStdinIsTTY) {
+      Object.defineProperty(process.stdin, 'isTTY', originalStdinIsTTY);
     } else {
       delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
+    if (originalStdoutIsTTY) {
+      Object.defineProperty(process.stdout, 'isTTY', originalStdoutIsTTY);
+    } else {
+      delete (process.stdout as { isTTY?: boolean }).isTTY;
     }
   });
 
@@ -465,7 +484,24 @@ describe('requestChoicePluginNonInteractive', () => {
 
     await expect(
       requestChoicePluginNonInteractive(marketplace),
-    ).rejects.toThrow('Plugin selection requires an interactive terminal.');
+    ).rejects.toThrow(expectedMessage);
+    expect(prompts).not.toHaveBeenCalled();
+  });
+
+  it('should reject when stdout is not a terminal', async () => {
+    Object.defineProperty(process.stdout, 'isTTY', {
+      configurable: true,
+      value: false,
+    });
+    const marketplace: ClaudeMarketplaceConfig = {
+      name: 'test-marketplace',
+      owner: { name: 'Test Owner', email: 'test@example.com' },
+      plugins: [{ name: 'plugin1', version: '1.0.0', source: 'src1' }],
+    };
+
+    await expect(
+      requestChoicePluginNonInteractive(marketplace),
+    ).rejects.toThrow(expectedMessage);
     expect(prompts).not.toHaveBeenCalled();
   });
 

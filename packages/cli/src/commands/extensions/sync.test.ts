@@ -21,6 +21,10 @@ import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionM
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const mockIsExtensionCommittedWithWarningsError = vi.hoisted(() => vi.fn());
+const mockInitializeI18n = vi.hoisted(() => vi.fn());
+const mockResolveLanguageSetting = vi.hoisted(() =>
+  vi.fn((language?: string) => language || 'auto'),
+);
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
@@ -48,6 +52,8 @@ vi.mock('@qwen-code/qwen-code-core/telemetry/config.js', () => ({
 
 vi.mock('../../i18n/index.js', () => ({
   getCurrentLanguage: () => 'en',
+  initializeI18n: mockInitializeI18n,
+  resolveLanguageSetting: mockResolveLanguageSetting,
   t: (text: string, params?: Record<string, string>) =>
     params
       ? Object.entries(params).reduce(
@@ -96,6 +102,17 @@ describe('extensions sync command', () => {
       expect(exitSpy).toHaveBeenCalledWith(1);
     },
   );
+
+  it('initializes i18n from the loaded language setting', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: { general: { language: 'zh' } },
+    });
+
+    await handleSync({ consent: true });
+
+    expect(mockResolveLanguageSetting).toHaveBeenCalledWith('zh');
+    expect(mockInitializeI18n).toHaveBeenCalledWith('zh');
+  });
 
   it('syncs declared workspace extensions in a trusted workspace', async () => {
     mockSyncWorkspaceExtensions.mockResolvedValue({

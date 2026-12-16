@@ -50,8 +50,12 @@ export async function requestChoicePluginNonInteractive(
     throw new Error(t('No plugins available in this marketplace.'));
   }
 
-  if (!process.stdin.isTTY) {
-    throw new Error(t('Plugin selection requires an interactive terminal.'));
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error(
+      t(
+        'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".',
+      ),
+    );
   }
 
   // Build choices for prompts select
