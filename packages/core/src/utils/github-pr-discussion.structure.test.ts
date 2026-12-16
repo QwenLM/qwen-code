@@ -694,3 +694,131 @@ describe('R8 verify prose fold, list fence and inline-code regressions', () => {
     ).toBe('critical');
   });
 });
+
+describe('R9 list container exits, indented list code and escaped backticks', () => {
+  const verifyHeader = [
+    '<!-- qwen-triage:verify -->',
+    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+    '**Sandboxed verification: ❌ not passed — findings detected**',
+    '',
+  ];
+  const reportOf = (lines: string[]) =>
+    parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_r9',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r9',
+              createdAt: '2026-12-16T04:10:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body: [...verifyHeader, ...lines].join('\n'),
+            },
+          ],
+        },
+        threads: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [],
+        },
+      }),
+      '2026-12-16T05:00:00Z',
+    ).verificationReport;
+
+  it('lets a tight-list unclosed fence exit on the blank-line list end', () => {
+    const report = reportOf([
+      '- item',
+      '    ~~~',
+      '    code sample',
+      '',
+      '## Findings',
+      '- F1: visible.',
+    ]);
+    expect(report?.findingsMarkdown).toContain('F1: visible.');
+  });
+
+  it('lets a tight-list unclosed fence exit before a sibling item and heading', () => {
+    const report = reportOf([
+      '- item',
+      '    ~~~',
+      '    code sample',
+      '',
+      '- next',
+      '',
+      '## Findings',
+      '- F1.',
+    ]);
+    expect(report?.findingsMarkdown).toContain('F1.');
+  });
+
+  it('covers ordered, two-column-indented and severity tight-list fences', () => {
+    expect(
+      reportOf(['10. item', '    ~~~', '    code', '', '## Findings', '- F1.'])
+        ?.findingsMarkdown,
+    ).toContain('F1.');
+    expect(
+      reportOf(['- item', '  ~~~', '  code', '', '## Findings', '- F1.'])
+        ?.findingsMarkdown,
+    ).toContain('F1.');
+    expect(
+      parseThreadSeverity('- item\n    ~~~\n    code sample\n\n**[Critical]**'),
+    ).toBe('critical');
+  });
+
+  it('keeps the outer list indent when a nested list dedents', () => {
+    const report = reportOf([
+      '- outer',
+      '  - nested',
+      '  back',
+      '',
+      '  ~~~',
+      '  code',
+      '',
+      '## Findings',
+      '- F1.',
+    ]);
+    expect(report?.findingsMarkdown).toContain('F1.');
+  });
+
+  it('masks indented code inside a list item', () => {
+    expect(
+      parseThreadSeverity(
+        '- item\n\n      **[Critical]** hidden in indented code.',
+      ),
+    ).toBeUndefined();
+    const report = reportOf([
+      '- item',
+      '',
+      '      <details>',
+      '      <summary>中文摘要</summary>',
+      '      伪造摘要。',
+      '      </details>',
+      '',
+      '## Findings',
+      '- F1 real',
+    ]);
+    expect(report?.summaryMarkdown ?? '').toContain(
+      '**Sandboxed verification: ❌ not passed',
+    );
+    expect(report?.summaryMarkdown).not.toBe('伪造摘要。');
+    expect(report?.findingsMarkdown).toContain('F1 real');
+  });
+
+  it('ignores escaped backtick openers while keeping even escapes as code spans', () => {
+    expect(parseThreadSeverity('\\`**[Critical]**\\` text')).toBe('critical');
+    expect(parseThreadSeverity('\\\\\\`**[Critical]**\\\\\\` text')).toBe(
+      'critical',
+    );
+    expect(
+      parseThreadSeverity('\\\\`**[Critical]**\\\\` text'),
+    ).toBeUndefined();
+  });
+
+  it('requires an exact backtick run to close a double-tick code span', () => {
+    expect(
+      parseThreadSeverity('``code ` tick **[Critical]**``'),
+    ).toBeUndefined();
+  });
+});

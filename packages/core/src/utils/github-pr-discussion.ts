@@ -534,7 +534,6 @@ function updateFenceState(
   line: string,
   current: FenceState | null,
   listIndent: number | null,
-  listLoose = false,
 ): { next: FenceState | null; isFenceLine: boolean } {
   const trimmed = line.trimStart();
   const indent = indentColumns(line);
@@ -568,7 +567,7 @@ function updateFenceState(
         length: token.length,
         maxCloseIndent: (listIndent ?? 0) + 3,
         containerIndent: listIndent ?? 0,
-        endOnContainerExit: listIndent !== null && listLoose,
+        endOnContainerExit: listIndent !== null,
       },
       isFenceLine: true,
     };
@@ -780,6 +779,14 @@ function findBacktickRunCloser(
   return -1;
 }
 
+function isEscapedByBackslash(line: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && line[i] === '\\'; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
 function maskForStructure(
   raw: string,
   keepComments = false,
@@ -790,6 +797,7 @@ function maskForStructure(
   let fence: FenceState | null = null;
   let inComment = false;
   let openTicks: string | null = null;
+  let listIndents: number[] = [];
   let listIndent: number | null = null;
   let listLoose = false;
   for (const line of lines) {
@@ -797,12 +805,17 @@ function maskForStructure(
     // sit on an indented / quoted / fence-looking line; only the char loop may
     // decide where it ends, so whole-line masks must not preempt it.
     if (!inComment && !openTicks) {
+      if (fence && line.trim() === '' && fence.containerIndent > 0) {
+        listLoose = true;
+      }
       if (
         fence?.endOnContainerExit &&
+        listLoose &&
         line.trim() !== '' &&
         indentColumns(line) < fence.containerIndent
       ) {
         fence = null;
+        listIndents = [];
         listIndent = null;
         listLoose = false;
       }
@@ -810,23 +823,41 @@ function maskForStructure(
         const contentIndent = listItemContentIndent(line);
         if (
           contentIndent !== null &&
-          (indentColumns(line) < 4 || listIndent !== null)
+          (indentColumns(line) < 4 || listIndents.length > 0)
         ) {
+          while (
+            listIndents.length > 0 &&
+            listIndents[listIndents.length - 1]! > contentIndent
+          ) {
+            listIndents.pop();
+          }
+          if (
+            listIndents.length === 0 ||
+            listIndents[listIndents.length - 1]! < contentIndent
+          ) {
+            listIndents.push(contentIndent);
+          }
           listIndent = contentIndent;
           listLoose = false;
         } else if (line.trim() === '') {
-          if (listIndent !== null) listLoose = true;
-        } else if (listIndent !== null && indentColumns(line) < listIndent) {
-          listIndent = null;
-          listLoose = false;
+          if (listIndents.length > 0) listLoose = true;
+        } else if (listIndents.length > 0) {
+          const indent = indentColumns(line);
+          while (
+            listIndents.length > 0 &&
+            listIndents[listIndents.length - 1]! > indent
+          ) {
+            listIndents.pop();
+          }
+          if (listIndents.length === 0) {
+            listIndent = null;
+            listLoose = false;
+          } else {
+            listIndent = listIndents[listIndents.length - 1]!;
+          }
         }
       }
-      const { next, isFenceLine } = updateFenceState(
-        line,
-        fence,
-        listIndent,
-        listLoose,
-      );
+      const { next, isFenceLine } = updateFenceState(line, fence, listIndent);
       if (isFenceLine) {
         fence = next;
         out.push(' '.repeat(line.length));
@@ -836,7 +867,10 @@ function maskForStructure(
         out.push(' '.repeat(line.length));
         continue;
       }
-      if (indentColumns(line) >= 4 && listIndent === null) {
+      if (
+        indentColumns(line) >= 4 &&
+        (listIndent === null || indentColumns(line) >= listIndent + 4)
+      ) {
         out.push(' '.repeat(line.length));
         continue;
       }
@@ -881,6 +915,11 @@ function maskForStructure(
         continue;
       }
       if (maskInlineCode && line[pos] === '`') {
+        if (isEscapedByBackslash(line, pos)) {
+          masked += line[pos];
+          pos += 1;
+          continue;
+        }
         let end = pos;
         while (end < line.length && line[end] === '`') end += 1;
         const ticks = line.slice(pos, end);
