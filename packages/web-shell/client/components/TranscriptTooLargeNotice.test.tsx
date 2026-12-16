@@ -588,6 +588,85 @@ describe('TranscriptTooLargeNotice', () => {
     expect(state.loadSession).not.toHaveBeenCalled();
   });
 
+  it('keeps reopen inert when the 413 carries no sessionId', async () => {
+    state.connection = {
+      transcriptTooLarge: {
+        snapshotSize: 1358873327,
+        maxBytes: 1073741824,
+        message: 'Transcript snapshot ... too large to index',
+      },
+      capabilities: { features: ['session_transcript_compact'] },
+      workspaceCwd: '/ws',
+      sessionContext: { kind: 'workspace', cwd: '/ws' },
+    };
+    await mount();
+    expect(query('transcript-too-large-notice')).not.toBeNull();
+    expect(query('transcript-too-large-compact')).toBeNull();
+    expect(query('transcript-too-large-download')).toBeNull();
+    const reopen = query('transcript-too-large-reopen') as HTMLButtonElement;
+    expect(reopen).not.toBeNull();
+    // A live-looking Reopen that resolves without doing anything would leave
+    // the card with no working action at all.
+    expect(reopen.disabled).toBe(true);
+  });
+
+  it('aborts the compact request at the 120s deadline and offers a retry', async () => {
+    await loadLanguage('en');
+    let signal: AbortSignal | undefined;
+    state.compactMock.mockImplementation(
+      (opts: { signal?: AbortSignal }) =>
+        new Promise((_, reject) => {
+          signal = opts.signal;
+          opts.signal?.addEventListener('abort', () => {
+            reject(
+              new DOMException('This operation was aborted', 'AbortError'),
+            );
+          });
+        }),
+    );
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <TranscriptTooLargeNotice
+            connection={state.connection as unknown as DaemonConnectionState}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        query('transcript-too-large-compact')!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+      });
+      expect(signal?.aborted).toBe(false);
+      await act(async () => {
+        vi.advanceTimersByTime(119_999);
+      });
+      expect(signal?.aborted).toBe(false);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(signal?.aborted).toBe(true);
+      expect(query('transcript-too-large-error')?.textContent).toContain(
+        'Compaction failed',
+      );
+      const button = query('transcript-too-large-compact') as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      expect(button.textContent).toContain('Retry');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not stray-reload when the card unmounts mid-compact', async () => {
     let finishCompact: () => void = () => {};
     state.compactMock.mockImplementation(

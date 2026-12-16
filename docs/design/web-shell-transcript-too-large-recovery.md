@@ -130,6 +130,9 @@ is React 18/19 compatible, and keeps touch targets >= 44px. It renders only when
    - The compact POST carries a caller-owned 120 s deadline signal, so the REST
      bridge's 30 s default does not cut off a lossless rewrite of a >1 GiB
      transcript.
+   - When the 413 payload has no `sessionId`, no action can target the session:
+     Reopen is rendered disabled and compaction/export are not offered instead
+     of showing buttons that resolve silently.
    - A standalone/Live connection never borrows the provider workspace cwd, so
      reopen does not pass a workspace cwd alongside its `sessionContext` and
      compact uses the primary route; workspace-scoped sessions still use the

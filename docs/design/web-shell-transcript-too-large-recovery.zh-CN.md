@@ -112,6 +112,8 @@ provider 的 load 起点都会在目标就是该标记所描述的会话时保�
      导出与重开动作。
    - 压缩 POST 自带调用方控制的 120 s 截止 signal，避免 REST 桥默认 30 s 超时
      截断对 >1 GiB transcript 的无损重写。
+   - 413 载荷没有 `sessionId` 时没有任何动作能定位到会话：Reopen 渲染为禁用，
+     也不提供压缩/导出，而不是挂出点击后静默无效的按钮。
    - standalone/Live 连接绝不借用 provider 的 workspace cwd，因此重开不会把
      workspace cwd 与其 `sessionContext` 一起传入，压缩走 primary 路由；
      workspace 作用域会话仍使用 workspace-qualified 路由。

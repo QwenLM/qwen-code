@@ -402,7 +402,7 @@ export function TranscriptTooLargeNotice({
               type="button"
               variant="outline"
               className="h-11 min-h-11 px-4"
-              disabled={busy}
+              disabled={busy || !sessionId}
               onClick={handleReopen}
               data-testid="transcript-too-large-reopen"
             >
@@ -420,6 +420,7 @@ export function TranscriptTooLargeNotice({
               <Button
                 type="button"
                 className="h-11 min-h-11 px-4"
+                disabled={!sessionId}
                 onClick={handleReopen}
                 data-testid="transcript-too-large-reopen"
               >
