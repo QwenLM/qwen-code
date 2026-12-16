@@ -1916,17 +1916,10 @@ describe('touch editing-row keys', () => {
 
   it('returns false for a refused follow-up chip without recording history or committing', async () => {
     mockTouchDevice();
-    const onSubmit = vi.fn(
-      (
-        _text: string,
-        _images?: unknown,
-        _files?: unknown,
-        _commitAccepted?: () => void,
-      ) => {
-        _commitAccepted?.();
-        return false;
-      },
-    );
+    const onSubmit = vi.fn((...args: unknown[]) => {
+      (args[3] as (() => void) | undefined)?.();
+      return false;
+    });
     await mount({ sessionId: 'chip-refused', onSubmit });
     const commitAccepted = vi.fn();
     let submitted = true;
