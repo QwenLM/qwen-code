@@ -177,6 +177,66 @@ describe('overview model switch guard', () => {
     ).not.toBe('injected');
   });
 
+  it('refuses guarded writes for voice and standalone sources', async () => {
+    const status = {
+      v: 1,
+      sessionId: 's',
+      workspaceCwd: WS_A,
+      state: {
+        models: {
+          currentModelId: 'a',
+          availableModels: [
+            {
+              modelId: 'a',
+              _meta: {
+                authType: 'openai',
+                baseModelId: 'a',
+                baseUrl: 'https://one.invalid/v1',
+                isRuntime: false,
+              },
+            },
+          ],
+        },
+      },
+    } as unknown as ServeSessionContextStatus;
+    const request: SetSessionModelRequest = {
+      sessionId: 's',
+      modelId: 'a',
+      _meta: {
+        [MODEL_SWITCH_GUARD_META_KEY]: 'token',
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+      },
+    };
+    const deps = {
+      beginSideRequest: () => () => {},
+      transportClosed: new Promise<never>(() => {}),
+      readContext: async () => status,
+      assertOwner: () => {},
+      busy: () => false,
+    };
+    for (const owner of [
+      { sourceType: 'qwen-live' },
+      { sourceId: 'realtime_voice:s' },
+      { sourceType: 'standalone' },
+    ]) {
+      const apply = vi.fn(async () => undefined);
+      const entry = {
+        sessionId: 's',
+        workspaceCwd: WS_A,
+        ...owner,
+        modelChangeQueue: Promise.resolve(),
+        promptQueue: Promise.resolve(),
+        pendingPromptCount: 0,
+        pendingAgentNotificationCount: 0,
+        sideRequestCount: 0,
+      };
+      await expect(
+        queueModelChange(entry, { ...request }, apply, deps),
+      ).rejects.toBeInstanceOf(SessionBusyError);
+      expect(apply).not.toHaveBeenCalled();
+    }
+  });
+
   it('refuses guarded switches when notification, background, side work or busy is active', async () => {
     const base = {
       sessionId: 's',

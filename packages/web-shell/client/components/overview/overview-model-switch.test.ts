@@ -276,23 +276,47 @@ describe('overview model switch', () => {
       undefined,
     );
     const value = context('s');
-    let calls = 0;
-    const client = {
-      sessionContext: vi.fn(async () => {
-        if (calls++ === 0) return value;
-        throw { status: 404 };
-      }),
-      setSessionModel: vi.fn(async () => ({})),
-    };
-    const row = await inspectModel(card!, client);
-    const result: ModelRow[] = [];
-    await runSwitch([row], row.routes[1]!.key, client, (item) =>
-      result.push(item),
-    );
-    expect(result[0]?.status).toBe('offline');
-    expect(result[0]?.guard).toBeUndefined();
-    expect(result[0]?.routes).toHaveLength(2);
-    expect(result[0]?.current?.id).toBe('a');
+    type ContextValue = ReturnType<typeof context>;
+    const readbacks: Array<[string, () => ContextValue]> = [
+      [
+        'offline',
+        () => {
+          throw { status: 404 };
+        },
+      ],
+      [
+        'unavailable',
+        () => {
+          throw { status: 500 };
+        },
+      ],
+      [
+        'changed',
+        () => ({
+          ...value,
+          modelSwitchGuard: { workspaceCwd: '/other', token: 'guard-s' },
+        }),
+      ],
+    ];
+    for (const [expected, readback] of readbacks) {
+      let calls = 0;
+      const client = {
+        sessionContext: vi.fn(async () => {
+          if (calls++ === 0) return value;
+          return readback();
+        }),
+        setSessionModel: vi.fn(async () => ({})),
+      };
+      const row = await inspectModel(card!, client);
+      const result: ModelRow[] = [];
+      await runSwitch([row], row.routes[1]!.key, client, (item) =>
+        result.push(item),
+      );
+      expect(result[0]?.status).toBe(expected);
+      expect(result[0]?.guard).toBeUndefined();
+      expect(result[0]?.routes).toHaveLength(2);
+      expect(result[0]?.current?.id).toBe('a');
+    }
   });
 
   it('fails closed for mismatched sessions, duplicate routes and rejection mappings', async () => {
@@ -341,6 +365,10 @@ describe('overview model switch', () => {
       ).status,
     ).toBe('unavailable');
     expect(grade({ ...card!, status: 'active' })).toBe('busy');
+    expect(grade({ ...card!, status: 'running' })).toBe('busy');
+    expect(grade({ ...card!, hasActivePrompt: true })).toBe('busy');
+    expect(grade({ ...card!, pendingPromptCount: 1 })).toBe('busy');
+    expect(grade({ ...card!, hasRunningBackgroundTasks: true })).toBe('busy');
   });
 
   it('drops unsafe advertised routes from selectable targets', async () => {
@@ -361,6 +389,7 @@ describe('overview model switch', () => {
         baseUrl: 'https://x.example/v1',
         envKey: 'bad-key',
       }) as never,
+      raw('runtime', { baseUrl: 'https://x.example/v1', isRuntime: true }),
       { ...option('trim ', 'source') } as never,
     );
     const row = await inspectModel(card!, {
