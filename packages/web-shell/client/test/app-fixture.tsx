@@ -52,6 +52,7 @@ import type {
 import type {
   WebShellArtifactCustomization,
   WebShellAssistantFeedbackOptions,
+  WebShellComposerTextOptions,
 } from '../customization';
 
 import { StandaloneContext } from '../config/standalone';
@@ -505,7 +506,7 @@ type MockComposerHandle = {
   hasAttachments: () => boolean;
   hasInput: () => boolean;
   isShellMode: () => boolean;
-  insertText: (text: string) => void;
+  insertText: (text: string, options?: WebShellComposerTextOptions) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
   setText: (text: string) => void;
@@ -1944,9 +1945,14 @@ vi.mock('../components/ChatEditor', async () => {
             isShellMode: () => false,
             addTags: editorAddTags,
             carryDraftToWorkspace: editorCarryDraft,
-            insertText: (text) => {
-              testState.prompt += text;
-              editorInsertText(text);
+            insertText: (text, options) => {
+              testState.prompt =
+                options?.mode === 'replace' ? text : testState.prompt + text;
+              if (options === undefined) {
+                editorInsertText(text);
+              } else {
+                editorInsertText(text, options);
+              }
             },
             selectFollowupChip: (text, commitAccepted) => {
               latestPropsRef.current.onSubmit(
