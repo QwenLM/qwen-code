@@ -36,6 +36,27 @@ export interface DaemonDiskSpaceMountSnapshot {
   critExitInodes: number | null;
 }
 
+export interface DaemonDiskHeadroomSummary {
+  /**
+   * Free bytes of the tightest sampled mount (the smallest headroom margin
+   * relative to its `warnEnterBytes` floor, breaking ties by fewer free
+   * bytes); not necessarily the lowest free bytes across all mounts.
+   */
+  minFreeBytes: number;
+  /** Total byte capacity of the mount that holds `minFreeBytes`. */
+  minFreeTotalBytes: number;
+  /** `minFreeBytes / minFreeTotalBytes` in [0, 1] for that tightest mount. */
+  minFreeRatio: number;
+  /**
+   * Free inode ratio in [0, 1] of the mount with the smallest inode headroom
+   * margin relative to its `warnEnterInodes` floor (breaking ties by fewer
+   * free inodes); not necessarily the lowest free-inode ratio across mounts.
+   */
+  minFreeInodeRatio?: number;
+  /** Free inode count of the mount that holds `minFreeInodeRatio`. */
+  minFreeInodes?: number;
+}
+
 /**
  * Cached daemon disk-space health snapshot (`GET /daemon/status` `runtime.diskSpace`).
  * Additive and advisory-only; older daemons omit this field.
@@ -48,4 +69,6 @@ export interface DaemonDiskSpaceSnapshot {
   /** Epoch ms of the latest sampling attempt even when every probe failed; absent on older daemons. */
   tickSampledAtMs?: number;
   mounts: readonly DaemonDiskSpaceMountSnapshot[];
+  /** Compact worst-mount headroom summary kept even in `detail=health` when healthy. */
+  headroom?: DaemonDiskHeadroomSummary;
 }

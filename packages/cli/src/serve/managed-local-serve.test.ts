@@ -56,9 +56,26 @@ vi.mock('./managed-local-web.js', () => ({
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
-vi.mock('./run-qwen-serve.js', () => ({
-  runQwenServe: mocks.startWeb,
-}));
+vi.mock('./run-qwen-serve.js', async () => {
+  const { existsSync } = await import('node:fs');
+  const path = await import('node:path');
+  return {
+    runQwenServe: mocks.startWeb,
+    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
+      if (!path.isAbsolute(raw)) {
+        throw new Error(
+          `Invalid --workspace "${raw}": must be an absolute path.`,
+        );
+      }
+      if (!existsSync(raw)) {
+        throw new Error(
+          `Invalid --workspace "${raw}": directory does not exist.`,
+        );
+      }
+      return raw;
+    },
+  };
+});
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
@@ -105,6 +122,9 @@ describe('Managed local service environment', () => {
       models,
     );
     expect(JSON.parse(environment['SPRING_APPLICATION_JSON']!)).toEqual({
+      'server.address': '127.0.0.1',
+      'server.port': '5011',
+      'qwen.managed-agent.harness.approval-mode': 'default',
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
