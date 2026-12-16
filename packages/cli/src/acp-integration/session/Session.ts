@@ -534,6 +534,7 @@ import {
   resolveAcpModelOption,
 } from '../../utils/acpModelUtils.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
+import { assertGuardedModelSwitchRoute } from './model-switch-route.js';
 import {
   getPersistScopeForModelSelection,
   getWritableScopes,
@@ -548,6 +549,7 @@ import {
   settingExistsInScope,
 } from '../../config/settingsUtils.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
   recordDaemonSessionApprovalModeFromConfig,
@@ -5300,6 +5302,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    disposeSessionRecap(this);
     this.disposed = true;
     this.closing = true;
     this.followupAbort?.abort();
@@ -15901,6 +15904,7 @@ export class Session implements SessionContext {
       );
     }
     const parsed = resolvedRoute ?? parseAcpModelOption(rawModelId);
+    assertGuardedModelSwitchRoute(params, resolvedRoute?.routeMeta);
     const previousAuthType = this.config.getAuthType?.();
     const previousModelId =
       this.config.getActiveRuntimeModelSnapshot?.()?.id ??
