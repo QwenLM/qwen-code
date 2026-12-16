@@ -18,6 +18,23 @@
   }
 }
 
+.headerAction {
+  display: inline-flex;
+}
+
+.headerAction > button {
+  width: 32px;
+  height: 32px;
+  margin-inline-start: 0;
+  margin-top: 0;
+  border-radius: 6px;
+}
+
+.headerAction > button > svg {
+  width: 16px;
+  height: 16px;
+}
+
 .navigation {
   display: none;
   position: absolute;
