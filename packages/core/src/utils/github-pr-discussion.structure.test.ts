@@ -675,6 +675,19 @@ describe('R8 verify prose fold, list fence and inline-code regressions', () => {
     expect(report?.findingsMarkdown).toContain('F1: visible finding.');
   });
 
+  it('keeps an escaped closing tag after a same-line structural open as literal', () => {
+    const report = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '<details>\\</details>',
+      '第一段。',
+      '</details>',
+      '第二段应保留。',
+      '</details>',
+    ]);
+    expect(report?.summaryMarkdown).toContain('第二段应保留。');
+  });
+
   it('skips a longer backtick run when closing a single-tick code span', () => {
     expect(
       parseThreadSeverity('Use `code`` and then `**[Critical]**` text'),
