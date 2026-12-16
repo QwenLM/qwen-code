@@ -140,7 +140,11 @@ it.each(WEB_SHELL_LANGUAGES)(
     vi.setSystemTime(now);
     const host = document.createElement('div');
     const root = createRoot(host);
-    const editor = { getText: vi.fn(() => ''), insertText: vi.fn() };
+    const editor = {
+      getText: vi.fn(() => ''),
+      isShellMode: vi.fn(() => false),
+      insertText: vi.fn(),
+    };
     const text = statusMessages[language];
     const onGit = vi.fn(),
       onTasks = vi.fn();

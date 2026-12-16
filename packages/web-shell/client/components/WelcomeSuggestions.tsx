@@ -27,6 +27,7 @@ import {
 } from '../welcome-suggestions';
 import { useI18n } from '../i18n';
 import type { EditorHandle } from '../hooks/useComposerCore';
+import { fillComposerSuggestion } from './followup-suggestion-fill';
 import { Button } from './ui/button';
 
 export function useWelcomeSuggestions(
@@ -207,9 +208,9 @@ export function FirstTaskSuggestions({
       label={t('welcome.taskSuggestions')}
       suggestions={suggestions}
       onSelect={(index) => {
-        if (!editor.isShellMode() && !editor.hasInput() && !editor.getText()) {
-          editor.setText(suggestions[index]!.prompt);
-        }
+        fillComposerSuggestion(editor, suggestions[index]!.prompt, {
+          apply: 'set',
+        });
       }}
     />
   );

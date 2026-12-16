@@ -6,6 +6,8 @@
 
 import type { WebShellLanguage } from '../i18n';
 
+// Welcome's `welcome.exitShellForSuggestion` names task suggestions; this list
+// edits a suggestion, so it keeps its own surface-specific shell copy.
 const en = {
   fill: 'Edit in composer',
   send: 'Send now',

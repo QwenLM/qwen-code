@@ -4,14 +4,16 @@
 
 ## Problem and scope
 
-The transcript currently sends a two-line suggestion on click. Touch users cannot reliably inspect hidden text first. Change only `FollowupSuggestions.tsx`, its local messages and tests; retain `useFollowupTranscriptTail` and the existing daemon, composer, host and single-suggestion contracts.
+The transcript currently sends a two-line suggestion on click. Touch users cannot reliably inspect hidden text first. This change covers `FollowupSuggestions.tsx`, its local messages, the shared composer-fill eligibility helper across suggestion surfaces, line-break-safe composer insertion, collapsed-composer expansion wiring, and component/browser tests. It retains `useFollowupTranscriptTail` and the existing daemon, composer, host and single-suggestion contracts.
 
 ## Decisions
 
-- The body fills an empty editor and focuses it. If text exists, explain that the draft was kept instead: even append-mode insertion can replace selected text. Only consume a successful fill.
+- The body fills an empty editor and focuses it. If text exists, explain that the draft was kept instead: even append-mode insertion can replace selected text. Only consume a successful fill. A shared `fillComposerSuggestion` helper owns the shell-mode/draft guards and expands a collapsed composer before writing, while each surface keeps its own flow and message.
+- Composer insertion normalizes CRLF/CR to LF before dispatching into CodeMirror, so the insertion and caret length agree with `Text.of` and interior line breaks do not throw.
 - A separate Send control keeps `data-web-shell-followup-chip` and calls `selectFollowupChip` with the original text and acceptance callback. Never submit draft attachments. Guard repeated activation without permanently locking retries: a dispatch is not proof of admission.
-- Dismiss calls `onCommitFollowup`. Folding and showing full text are reversible local group actions, reset for new content. One full-text toggle avoids measuring overflow during resize and zoom. Use native buttons, semantic colors and local messages for all five languages.
+- Dismiss calls `onCommitFollowup`. Folding and showing full text are reversible local group actions, reset for new content. The full-text toggle swaps its action label without a conflicting `aria-pressed`; `aria-controls` links the disclosure toggle to the always-mounted list region. Pointer focus guards keep composer focus, and focus returns to the editor only when focus was already inside the list.
+- Use native buttons, semantic colors and local messages for all five languages.
 
 ## Acceptance and open questions
 
-Component tests check disabled controls, focus, retries and draft safety. Browser tests exercise a live mock turn, narrow layout, 44px targets, full text, fill, dismissal and exact send payload. No open protocol questions.
+Component tests check disabled controls, focus return, retries, localized rendered strings, draft safety, expansion and the shared fill helper. Browser tests cover a live mock turn on desktop CodeMirror and touch textarea backends, narrow layout, 44px targets, full text, fill, draft retention, dismissal and exact send payload. No open protocol questions.

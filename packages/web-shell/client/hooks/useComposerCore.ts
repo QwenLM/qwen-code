@@ -5832,16 +5832,19 @@ export function useComposerCore(
 
   const insertText = useCallback(
     (text: string, options?: WebShellComposerTextOptions) => {
+      // CodeMirror's Text.of normalizes line breaks when inserting, so
+      // dispatch and caret positions must use the normalized length too.
+      const normalizedText = text.replace(/\r\n?/g, '\n');
       if (isTouchComposer) {
         const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
-        if (text) {
+        if (normalizedText) {
           historyBrowseActiveRef.current = false;
           dismissedMobileSlashVersionRef.current = null;
           let nextText: string;
           let caret: number;
           if (options?.mode === 'replace') {
-            nextText = text;
-            caret = text.length;
+            nextText = normalizedText;
+            caret = normalizedText.length;
             setMobileText(nextText);
           } else {
             const current = mobileTextRef.current;
@@ -5862,8 +5865,9 @@ export function useComposerCore(
                   : el
                     ? el.selectionEnd
                     : current.length;
-            caret = start + text.length;
-            nextText = current.slice(0, start) + text + current.slice(end);
+            caret = start + normalizedText.length;
+            nextText =
+              current.slice(0, start) + normalizedText + current.slice(end);
             setMobileText(nextText);
             // A controlled textarea resets the caret to the end when its
             // value changes; put it back after React re-renders, matching
@@ -5891,15 +5895,19 @@ export function useComposerCore(
         return;
       }
       const view = viewRef.current;
-      if (!view || !text) {
+      if (!view || !normalizedText) {
         view?.focus();
         return;
       }
       if (options?.mode === 'replace') {
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: text },
+          changes: {
+            from: 0,
+            to: view.state.doc.length,
+            insert: normalizedText,
+          },
           effects: clearInlineTagsEffect.of(),
-          selection: { anchor: text.length },
+          selection: { anchor: normalizedText.length },
           scrollIntoView: true,
         });
         view.focus();
@@ -5919,7 +5927,7 @@ export function useComposerCore(
           : position === 'end'
             ? view.state.doc.length
             : selection.to;
-      let insert = text;
+      let insert = normalizedText;
       let skipInsert = false;
       let caretOverride: number | null = null;
       const openAtMenu = text === '@';

@@ -79,6 +79,7 @@ import { visualViewportBottomInset } from './utils/visualViewportInset';
 import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import { fillComposerSuggestion } from './components/followup-suggestion-fill';
 import { useStatusTail } from './components/status-actions/StatusTail';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
@@ -25969,12 +25970,14 @@ export function App({
       ) {
         return;
       }
-      if (editor.isShellMode()) {
+      const outcome = fillComposerSuggestion(editor, prompt, {
+        apply: 'set',
+        replaceDraft: true,
+        onBeforeReplace: () => editor.saveCurrentDraftToHistory(),
+      });
+      if (outcome === 'shell') {
         pushToast('info', t('welcome.exitShellForSuggestion'));
-        return;
       }
-      editor.saveCurrentDraftToHistory();
-      editor.setText(prompt);
     },
   );
   const hasCollapsibleChatContent =
@@ -26453,6 +26456,7 @@ export function App({
       suggestions: followupSuggestions,
       disabled: tailDisabled,
       editorRef,
+      expand: expandMobileComposerIfCollapsed,
       onCommitFollowup: clearFollowup,
     });
   const transcriptTail = useAsyncUserQuestionTail({

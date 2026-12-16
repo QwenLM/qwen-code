@@ -15,14 +15,20 @@ import {
 const long =
   'Explain the trade-offs of ' + 'long-filename-'.repeat(9) + 'end.ts';
 
-async function openList(page: Page, info: TestInfo) {
+async function openList(
+  page: Page,
+  info: TestInfo,
+  options: { composer?: 'textarea' } = {},
+) {
   const scenario = createWebShellDaemonScenario({ events: [] });
   const { sessionId } = scenario;
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(info.project.use.baseURL),
   });
   await page.setViewportSize({ width: 360, height: 820 });
-  await page.goto(`/session/${sessionId}?theme=dark&lang=en`);
+  const query = new URLSearchParams({ theme: 'dark', lang: 'en' });
+  if (options.composer) query.set('composer', options.composer);
+  await page.goto(`/session/${sessionId}?${query.toString()}`);
   await daemon.sse.waitForConnection(sessionId);
   await daemon.sendEvent(replayCompleteEvent({ sessionId, replayedCount: 0 }));
   const editor = page.getByRole('textbox');
@@ -134,5 +140,27 @@ test('@smoke fold and restore the group then dismiss without sending', async ({
   await expect(group.getByRole('listitem')).toHaveCount(2);
   await group.getByRole('button', { name: 'Dismiss all' }).click();
   await expect(group).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(1);
+});
+
+test('@smoke touch textarea backend keeps drafts and fills without sending', async ({
+  page,
+}, info) => {
+  const { group, daemon, editor, readDraft } = await openList(page, info, {
+    composer: 'textarea',
+  });
+  await editor.fill('keep this draft');
+  const body = group.getByRole('button', {
+    name: 'Edit in composer: Compare costs',
+  });
+  await body.click();
+  await expect(group.getByRole('status')).toContainText('Draft kept');
+  expect(await readDraft()).toBe('keep this draft');
+  expect(await group.count()).toBe(1);
+  await editor.fill('');
+  await body.click();
+  await expect(group).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  expect(await readDraft()).toBe('Compare costs');
   expect(daemon.promptRequests()).toHaveLength(1);
 });

@@ -9,6 +9,7 @@ import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import { followupKey } from '../../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
+import { fillComposerSuggestion } from '../followup-suggestion-fill';
 import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
 import { statusActions, type StatusInput } from './actions';
@@ -39,7 +40,10 @@ interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
   sessionKey?: string;
   suggestions?: readonly string[];
   empty: boolean;
-  editorRef: RefObject<Pick<EditorHandle, 'getText' | 'insertText'> | null>;
+  editorRef: RefObject<Pick<
+    EditorHandle,
+    'getText' | 'insertText' | 'isShellMode'
+  > | null>;
   expand: () => void;
   onGit: () => void;
   onTasks?: () => void;
@@ -126,10 +130,9 @@ export function useStatusTail(options: Options) {
               if (kind === 'git') options.onGit();
               else if (kind === 'failed') onTasks?.();
               else if (kind === 'draft') {
-                const editor = editorRef.current;
-                if (!editor || editor.getText() !== '') return;
-                options.expand();
-                editor.insertText(text.prompt);
+                fillComposerSuggestion(editorRef.current, text.prompt, {
+                  expand: options.expand,
+                });
               } else setTrigger(event.currentTarget);
             }}
           >

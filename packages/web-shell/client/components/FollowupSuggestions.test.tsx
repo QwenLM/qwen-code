@@ -10,8 +10,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
+import type { EditorHandle } from '../hooks/useComposerCore';
 import { followupListMessages } from './followup-list-messages';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import {
   FollowupSuggestions,
   useFollowupTranscriptTail,
@@ -29,6 +30,9 @@ function renderSuggestions(props: {
   disabled?: boolean;
   language?: WebShellLanguage;
   onSelect?: (text: string) => void;
+  editorRef?: RefObject<EditorHandle | null>;
+  onCommitFollowup?: () => void;
+  expand?: () => void;
 }) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -40,8 +44,9 @@ function renderSuggestions(props: {
           suggestions={props.suggestions}
           disabled={props.disabled}
           onSelect={props.onSelect ?? vi.fn()}
-          editorRef={{ current: null }}
-          onCommitFollowup={vi.fn()}
+          editorRef={props.editorRef ?? { current: null }}
+          expand={props.expand}
+          onCommitFollowup={props.onCommitFollowup ?? vi.fn()}
         />
       </I18nProvider>,
     );
@@ -65,19 +70,71 @@ describe('FollowupSuggestions', () => {
     ['zh-TW', '立即傳送'],
     ['ru', 'Отправить сейчас'],
     ['ar', 'إرسال الآن'],
-  ] as const)('uses localized list actions in %s', (language, label) => {
-    const el = renderSuggestions({ suggestions: ['A'], language });
-    expect(
-      el
-        .querySelector('[data-web-shell-followup-chip]')
-        ?.getAttribute('aria-label'),
-    ).toBe(`${label}: A`);
-    for (const message of Object.values(followupListMessages[language])) {
-      expect(message.trim()).not.toBe('');
-      if (language !== 'en')
-        expect(Object.values(followupListMessages.en)).not.toContain(message);
-    }
-  });
+  ] as const)(
+    'uses localized rendered actions and notices in %s',
+    (language, label) => {
+      const labels = followupListMessages[language];
+      let draft = '';
+      let shellMode = false;
+      const editorRef = {
+        current: {
+          getText: vi.fn(() => draft),
+          isShellMode: vi.fn(() => shellMode),
+          insertText: vi.fn(),
+          focus: vi.fn(),
+        } as never,
+      };
+      const el = renderSuggestions({
+        suggestions: ['A'],
+        language,
+        editorRef,
+        onCommitFollowup: vi.fn(),
+      });
+      const buttons = Array.from(el.querySelectorAll('button'));
+      expect(
+        el
+          .querySelector('[data-web-shell-followup-chip]')
+          ?.getAttribute('aria-label'),
+      ).toBe(`${label}: A`);
+      expect(
+        el
+          .querySelector('[data-web-shell-followup-fill]')
+          ?.getAttribute('aria-label'),
+      ).toBe(`${labels.fill}: A`);
+      const dismiss = buttons.find(
+        (button) => button.getAttribute('aria-label') === labels.dismiss,
+      );
+      expect(dismiss?.getAttribute('title')).toBe(labels.dismiss);
+      const fullToggle = buttons.find(
+        (button) => button.textContent === labels.full,
+      )!;
+      expect(fullToggle).toBeTruthy();
+      act(() => fullToggle.click());
+      expect(fullToggle.textContent).toBe(labels.brief);
+      expect(fullToggle.hasAttribute('aria-pressed')).toBe(false);
+
+      draft = ' ';
+      act(() =>
+        el
+          .querySelector<HTMLButtonElement>('[data-web-shell-followup-fill]')!
+          .click(),
+      );
+      expect(el.querySelector('[role=status]')?.textContent).toBe(labels.kept);
+      draft = '';
+      shellMode = true;
+      act(() =>
+        el
+          .querySelector<HTMLButtonElement>('[data-web-shell-followup-fill]')!
+          .click(),
+      );
+      expect(el.querySelector('[role=status]')?.textContent).toBe(labels.shell);
+      for (const message of Object.values(labels)) {
+        expect(message.trim()).not.toBe('');
+        if (language !== 'en')
+          expect(Object.values(followupListMessages.en)).not.toContain(message);
+      }
+    },
+  );
 
   it('renders nothing when the list is empty', () => {
     const el = renderSuggestions({ suggestions: [] });
@@ -100,12 +157,21 @@ describe('FollowupSuggestions', () => {
     expect(chips[0]?.textContent).toBe('list unpaid policies');
     expect(chips[1]?.textContent).toBe('group by due date');
 
-    const mouseDown = new MouseEvent('mousedown', {
-      bubbles: true,
-      cancelable: true,
-    });
-    chips[1]!.dispatchEvent(mouseDown);
-    expect(mouseDown.defaultPrevented).toBe(true);
+    for (const control of [
+      chips[1]!,
+      el.querySelector<HTMLButtonElement>('[data-web-shell-followup-fill]')!,
+      el.querySelector<HTMLButtonElement>('button[aria-expanded]')!,
+      Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent === 'Show full text',
+      )!,
+    ]) {
+      const mouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      control.dispatchEvent(mouseDown);
+      expect(mouseDown.defaultPrevented).toBe(true);
+    }
 
     act(() => chips[1]!.click());
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('group by due date');
@@ -159,14 +225,16 @@ describe('FollowupSuggestions', () => {
 
   it('toggles full suggestion text and preview state', () => {
     const el = renderSuggestions({ suggestions: ['A long suggestion'] });
-    const toggle = el.querySelector<HTMLButtonElement>('button[aria-pressed]')!;
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    const toggle = Array.from(
+      el.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Show full text')!;
+    expect(toggle.hasAttribute('aria-pressed')).toBe(false);
     expect(toggle.textContent).toBe('Show full text');
     act(() => toggle.click());
-    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle.hasAttribute('aria-pressed')).toBe(false);
     expect(toggle.textContent).toBe('Show previews');
     act(() => toggle.click());
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.hasAttribute('aria-pressed')).toBe(false);
     expect(toggle.textContent).toBe('Show full text');
   });
 
@@ -257,6 +325,7 @@ describe('useFollowupTranscriptTail', () => {
     hidden?: boolean;
     disabled?: boolean;
     unrelated?: number;
+    expand?: () => void;
   }) {
     result = useFollowupTranscriptTail({
       leadingTail: props.leadingTail,
@@ -265,6 +334,7 @@ describe('useFollowupTranscriptTail', () => {
       hidden: props.hidden,
       disabled: props.disabled,
       editorRef,
+      expand: props.expand,
       onCommitFollowup: commit,
     });
     return <I18nProvider language="en">{result.tailContent}</I18nProvider>;
@@ -372,6 +442,31 @@ describe('useFollowupTranscriptTail', () => {
     expect(commit).toHaveBeenCalledOnce();
   });
 
+  it('expands a collapsed composer only when a fill is eligible', () => {
+    const expand = vi.fn();
+    mount({ suggestions: ['A'], expand });
+    setDraft('existing');
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(expand).not.toHaveBeenCalled();
+    setDraft('');
+    setShellMode(true);
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(expand).not.toHaveBeenCalled();
+    setShellMode(false);
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(expand).toHaveBeenCalledOnce();
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
+  it('clears the status notice after an accepted send', () => {
+    mount({ suggestions: ['A'] });
+    setDraft('existing');
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(button('[role=status]').textContent).toContain('Draft kept');
+    act(() => button('[data-web-shell-followup-chip]').click());
+    expect(container!.querySelector('[role=status]')).toBeNull();
+  });
+
   it('keeps whitespace and shell input intact and leaves explicit send available', () => {
     mount({ suggestions: ['A', 'B'] });
     setDraft(' ');
@@ -465,6 +560,32 @@ describe('useFollowupTranscriptTail', () => {
     )!;
     act(() => chip.click());
     expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
+    expect(editor.focus).not.toHaveBeenCalled();
+  });
+
+  it('returns focus when another chip held focus before a pointer click', () => {
+    mount({ suggestions: ['A', 'B'] });
+    const chips = container!.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    );
+    chips[0]!.focus();
+    act(() => chips[1]!.click());
+    expect(editor.selectFollowupChip).toHaveBeenCalledWith('B', commit);
+    expect(editor.focus).toHaveBeenCalledOnce();
+  });
+
+  it('returns focus on dismiss when another list control held focus', () => {
+    mount({ suggestions: ['A'] });
+    button('[data-web-shell-followup-fill]').focus();
+    act(() => button('[aria-label="Dismiss all"]').click());
+    expect(commit).toHaveBeenCalledOnce();
+    expect(editor.focus).toHaveBeenCalledOnce();
+  });
+
+  it('does not refocus on dismiss when focus is outside the list', () => {
+    mount({ suggestions: ['A'] });
+    act(() => button('[aria-label="Dismiss all"]').click());
+    expect(commit).toHaveBeenCalledOnce();
     expect(editor.focus).not.toHaveBeenCalled();
   });
 

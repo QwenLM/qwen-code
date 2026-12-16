@@ -20,12 +20,14 @@ import { useI18n } from '../i18n';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import { followupListMessages } from './followup-list-messages';
+import { fillComposerSuggestion } from './followup-suggestion-fill';
 import { Button } from './ui/button';
 
 export interface FollowupSuggestionsProps {
   readonly suggestions: readonly string[];
   readonly disabled?: boolean;
   readonly editorRef: RefObject<EditorHandle | null>;
+  readonly expand?: () => void;
   readonly onCommitFollowup: () => void;
   readonly onSelect: (text: string) => boolean | void;
 }
@@ -37,6 +39,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
   disabled = false,
   editorRef,
+  expand,
   onCommitFollowup,
   onSelect,
 }: FollowupSuggestionsProps) {
@@ -48,6 +51,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   const [notice, setNotice] = useState<'kept' | 'shell'>();
   const firingRef = useRef(false);
   const lastSend = useRef(-Infinity);
+  const groupRef = useRef<HTMLDivElement>(null);
   const items = useMemo(() => {
     const seen = new Set<string>();
     const out: Array<{ key: string; text: string }> = [];
@@ -73,13 +77,11 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   function fill(text: string) {
     const editor = editorRef.current;
     if (!editor || firingRef.current) return;
-    if (editor.isShellMode()) return setNotice('shell');
-    if (editor.getText()) return setNotice('kept');
+    const outcome = fillComposerSuggestion(editor, text, { expand });
+    if (outcome === 'shell') return setNotice('shell');
+    if (outcome === 'draft') return setNotice('kept');
     setNotice(undefined);
-    editor.insertText(text);
-    // CodeMirror normalizes line breaks on insert, so compare the same
-    // normalized key the list uses rather than the raw suggestion text.
-    if (followupKey(editor.getText()) === followupKey(text)) {
+    if (outcome === 'filled') {
       firingRef.current = true;
       try {
         onCommitFollowup();
@@ -110,6 +112,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
 
   return (
     <div
+      ref={groupRef}
       className="mt-3 w-full min-w-0 text-foreground"
       data-web-shell-followup-chips
       role="group"
@@ -124,6 +127,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
           disabled={disabled}
           aria-expanded={open}
           aria-controls={listId}
+          onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             setOpen(!open);
             setNotice(undefined);
@@ -141,7 +145,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
             variant="ghost"
             className={control}
             disabled={disabled}
-            aria-pressed={full}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => setFull(!full)}
           >
             {full ? labels.brief : labels.full}
@@ -155,10 +159,12 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
           title={labels.dismiss}
           aria-label={labels.dismiss}
           onMouseDown={(event) => event.preventDefault()}
-          onClick={(event) => {
-            const focused = event.currentTarget.matches(':focus');
+          onClick={() => {
+            const wasFocusedInList = Boolean(
+              groupRef.current?.contains(document.activeElement),
+            );
             onCommitFollowup();
-            if (focused) editorRef.current?.focus();
+            if (wasFocusedInList) editorRef.current?.focus();
           }}
         >
           <XIcon aria-hidden="true" />
@@ -185,6 +191,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
                 aria-label={`${labels.fill}: ${text}`}
                 data-web-shell-followup-fill
                 className={`${control} flex-1 justify-start text-start font-normal`}
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => fill(text)}
               >
                 <PencilIcon aria-hidden="true" />
@@ -203,8 +210,11 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
                 data-web-shell-followup-chip
                 className="size-[44px] cursor-pointer"
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) =>
-                  send(text, event.currentTarget.matches(':focus'))
+                onClick={() =>
+                  send(
+                    text,
+                    Boolean(groupRef.current?.contains(document.activeElement)),
+                  )
                 }
               >
                 <span className="sr-only">{text}</span>
@@ -224,6 +234,7 @@ export interface UseFollowupTranscriptTailOptions {
   readonly hidden?: boolean;
   readonly disabled?: boolean;
   readonly editorRef: RefObject<EditorHandle | null>;
+  readonly expand?: () => void;
   readonly onCommitFollowup: () => void;
 }
 
@@ -240,6 +251,7 @@ export function useFollowupTranscriptTail({
   hidden = false,
   disabled = false,
   editorRef,
+  expand,
   onCommitFollowup,
 }: UseFollowupTranscriptTailOptions): {
   tailContent: ReactNode | undefined;
@@ -261,6 +273,7 @@ export function useFollowupTranscriptTail({
           key={JSON.stringify(suggestions)}
           suggestions={suggestions ?? []}
           editorRef={editorRef}
+          expand={expand}
           onCommitFollowup={onCommitFollowup}
           disabled={effectiveDisabled}
           onSelect={onSelect}
@@ -274,6 +287,7 @@ export function useFollowupTranscriptTail({
     effectiveDisabled,
     onSelect,
     editorRef,
+    expand,
     onCommitFollowup,
   ]);
   return { tailContent, tailKey: leadingTailKey };

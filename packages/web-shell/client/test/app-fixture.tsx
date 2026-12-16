@@ -504,6 +504,7 @@ type MockComposerHandle = {
   addTags: (tags: unknown, options?: unknown) => void;
   hasAttachments: () => boolean;
   hasInput: () => boolean;
+  isShellMode: () => boolean;
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
@@ -1940,9 +1941,13 @@ vi.mock('../components/ChatEditor', async () => {
                   testState.inputAnnotations?.length,
               ),
             hasInput: () => testState.prompt.trim().length > 0,
+            isShellMode: () => false,
             addTags: editorAddTags,
             carryDraftToWorkspace: editorCarryDraft,
-            insertText: editorInsertText,
+            insertText: (text) => {
+              testState.prompt += text;
+              editorInsertText(text);
+            },
             selectFollowupChip: (text, commitAccepted) => {
               latestPropsRef.current.onSubmit(
                 text,

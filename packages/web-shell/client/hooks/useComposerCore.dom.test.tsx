@@ -5991,3 +5991,13 @@ describe('useComposerCore prepareSubmit gate', () => {
     );
   });
 });
+
+describe('insertText line endings', () => {
+  it('normalizes CRLF before dispatching into CodeMirror', async () => {
+    await mount({ sessionId: 'crlf-insert' });
+    act(() => latest!.insertText('First line\r\nSecond line'));
+    expect(latest!.getText()).toBe('First line\nSecond line');
+    act(() => latest!.insertText('A\r\nB', { mode: 'replace' }));
+    expect(latest!.getText()).toBe('A\nB');
+  });
+});
