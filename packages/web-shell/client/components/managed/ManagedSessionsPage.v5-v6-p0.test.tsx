@@ -1424,4 +1424,237 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     );
     expect(cancelButtons.length).toBe(1);
   });
+
+  it('R1-1b: rejected retry preserves an unrelated draft and the next retry submits that draft', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Upstream model timed out',
+      },
+    });
+    const submitPrompt = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Rejected input'), { status: 400 }),
+      )
+      .mockResolvedValueOnce({ sessionId: 's1', turnId: 't-retry-2' });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-reject-draft',
+      submitPrompt,
+      getTranscript: vi.fn().mockResolvedValue({
+        ...makeManagedSessionTranscript('s1'),
+        events: [
+          {
+            id: 1,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'accepted',
+            at: 1000,
+            data: { prompt: [{ type: 'text', text: 'Turn one prompt' }] },
+          },
+          {
+            id: 2,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'failed',
+            at: 2000,
+            data: { message: 'Upstream model timed out' },
+          },
+        ],
+      }),
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, 'keep my draft');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush(2);
+    });
+
+    const firstRetry = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-retry-btn"]',
+    )!;
+    await act(async () => {
+      firstRetry.click();
+      await flush();
+    });
+    expect(submitPrompt).toHaveBeenNthCalledWith(
+      1,
+      's1',
+      { text: 'Turn one prompt' },
+      expect.any(Object),
+    );
+    // The rejected retry resubmitted the historical prompt, so the unrelated
+    // composer draft must survive the rejection-path restore untouched.
+    expect(input.value).toBe('keep my draft');
+
+    const secondRetry = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-retry-btn"]',
+    );
+    expect(secondRetry).not.toBeNull();
+    await act(async () => {
+      secondRetry!.click();
+      await flush();
+    });
+    expect(submitPrompt).toHaveBeenCalledTimes(2);
+    expect(submitPrompt).toHaveBeenLastCalledWith(
+      's1',
+      { text: 'keep my draft' },
+      expect.any(Object),
+    );
+  });
+
+  it('R1-3a: a standing stoppedReason is never restamped as a retryable turn error', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      // No summary.failure: the only failure text is the transcript-leg
+      // standing verdict, which is transport state, not a failed Turn.
+    });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-stopped-reason',
+      getTranscript: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ...makeManagedSessionTranscript('s1'),
+          events: [
+            {
+              id: 1,
+              sessionId: 's1',
+              turnId: 't1',
+              type: 'accepted',
+              at: 1000,
+              data: { prompt: [{ type: 'text', text: 'Original prompt' }] },
+            },
+          ],
+          lastEventId: 1,
+        })
+        .mockRejectedValue(
+          Object.assign(new Error('history pruned'), { status: 404 }),
+        ),
+      // The gap forces a resync whose definite 404 books the standing
+      // transcript verdict while the bootstrapped prompt stays visible.
+      subscribeEvents: vi.fn().mockImplementation(async function* () {
+        yield { id: 2, sessionId: 's1', type: 'stream_gap', at: 3000 };
+      }),
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush(8);
+    });
+
+    const systemRows = [
+      ...container.querySelectorAll('[data-msg-role="system"]'),
+    ];
+    expect(systemRows.some((row) => row.textContent === 'history pruned')).toBe(
+      true,
+    );
+    expect(
+      container.querySelector('[data-msg-source="turn_error"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="mock-retry-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelectorAll('[data-msg-retryable="true"]').length,
+    ).toBe(0);
+
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'y',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(provider.submitPrompt).not.toHaveBeenCalled();
+  });
+
+  it('R2-3: home header provides the only Cancel turn while an approval hides the composer', async () => {
+    const pendingAction: ManagedAgentPendingAction = {
+      actionId: 'act-home-stop',
+      sessionId: 's1',
+      turnId: 't-active',
+      functionCallId: 'fc-home-stop',
+      toolName: 'run_shell_command',
+      inputRevision: 1,
+      policyRevision: 'hosted-tool-approval/1',
+      createdAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60_000,
+      options: [
+        { id: 'deny', label: 'Deny' },
+        { id: 'allow', label: 'Allow once' },
+      ],
+    };
+    const summary = makeRunningSummary('s1', {
+      capabilities: { canSend: false, canCancel: true, actions: true },
+    });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-home-stop',
+      actions: {
+        listPending: vi.fn().mockResolvedValue([pendingAction]),
+        respond: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            hostSessionOnly
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const stopButtons = [...container.querySelectorAll('button')].filter(
+      (button) => button.textContent === 'Cancel turn',
+    );
+    expect(stopButtons.length).toBe(1);
+    await act(async () => {
+      stopButtons[0]!.click();
+      await flush();
+    });
+    expect(provider.cancel).toHaveBeenCalledOnce();
+  });
 });
