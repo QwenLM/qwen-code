@@ -4,14 +4,11 @@ import { expect, test } from '@playwright/test';
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
-
 const workspaceCwd = '/tmp/tree-touch-workspace';
-
 /**
  * The coarse-pointer inline sub-session expander is a real 40px target after
  * the title. Taps on the title open its session; only the expander toggles the
@@ -53,26 +50,22 @@ test('enlarges the sub-session expander tap target without covering the session 
       },
     ],
   });
-
   await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
   await page.route(/\/session-groups(?:\?|$)/, async (route) => {
     await route.fulfill({ json: { groups: [], colorOptions: [] } });
   });
-
   await page.goto('/?lang=en');
   const menu = page.getByRole('button', { name: 'Toggle menu', exact: true });
   await expect(menu).toBeVisible();
   const body = page.locator('[data-web-shell-sidebar-body]');
   if (!(await body.isVisible())) await menu.click();
   await expect(body).toBeVisible();
-
   const section = page.locator(`[data-sidebar-workspace="${workspaceCwd}"]`);
   const toggle = section.locator('[class*="sessionTreeToggle"]').first();
   await expect(toggle).toBeVisible();
   await toggle.scrollIntoViewIfNeeded();
-
   const geometry = await toggle.evaluate((el) => {
     const row = el.closest('[class*="sessionRow"]') ?? el.parentElement!;
     const title = row.querySelector('[data-web-shell-session-title]');
@@ -94,7 +87,6 @@ test('enlarges the sub-session expander tap target without covering the session 
       hitBeforeToggle: hit(t.x - 2, t.y + t.height / 2),
     };
   });
-
   expect(geometry.titleLeft).not.toBeNull();
   // The inline pill is a real 40px target after the title; it doesn't expand
   // backwards over the title to enlarge its tap area.

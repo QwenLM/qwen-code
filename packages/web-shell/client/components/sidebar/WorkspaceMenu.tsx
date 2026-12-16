@@ -253,7 +253,6 @@ export function WorkspaceMenu({
     primary.push(
       <DropdownMenuItem
         key="pull-requests"
-        className={itemClass}
         data-web-shell-workspace-menu-prs
         onSelect={actions.openPullRequests}
       >

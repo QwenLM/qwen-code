@@ -4,7 +4,6 @@
  * Copyright 2025 Qwen
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, describe, expect, it } from 'vitest';
 import type {
   DaemonSessionSummary,
@@ -26,15 +25,17 @@ import {
   shouldShowWorkspaceSessionsSkeleton,
 } from './sidebar-workspace-priority';
 import { writeWorkspaceExpanded } from './workspaceExpansion';
-
-function makeWorkspace(
+const makeWorkspace = (
   id: string,
   cwd: string,
   primary = false,
-): DaemonWorkspaceCapability {
-  return { id, cwd, primary, trusted: true, removable: !primary };
-}
-
+): DaemonWorkspaceCapability => ({
+  id,
+  cwd,
+  primary,
+  trusted: true,
+  removable: !primary,
+});
 const QUERY_OPTIONS = {
   sortBy: 'recencyAt',
   organizationEnabled: true,
@@ -56,13 +57,19 @@ const makeSession = (
   updatedAt: new Date().toISOString(),
   ...extra,
 });
+const waiting = (id: string, cwd: string) =>
+  makeSession(id, cwd, { isWaitingForPermission: true });
 const getId = (s: DaemonSessionSummary) => `${s.workspaceCwd}:${s.sessionId}`;
-const freshSnap = (sessions: DaemonSessionSummary[]) => [
+const freshSnap = (
+  sessions: DaemonSessionSummary[],
+  extra: Partial<SessionCatalogSnapshot> = {},
+) => [
   {
     loading: false,
     stale: false,
     updatedAt: Date.now(),
     page: { sessions },
+    ...extra,
   },
 ];
 const attention = (
@@ -78,12 +85,16 @@ const attention = (
     isCurrentSession: () => false,
     ...overrides,
   });
-
+const queriesFor = (...cwds: string[]) =>
+  buildSecondaryActiveQueries(cwds, QUERY_OPTIONS);
+const expectAttention = (
+  expected: boolean,
+  overrides: Partial<Parameters<typeof hasLoadedSidebarActivityAttention>[0]>,
+) => expect(attention(overrides)).toBe(expected);
 describe('sidebar-workspace-priority', () => {
   afterEach(() => {
     window.localStorage.clear();
   });
-
   it('orders active expanded workspaces first, then expanded in visual order, then collapsed', () => {
     const workspaces = [
       makeWorkspace('ws-primary', '/work/primary', true),
@@ -93,7 +104,6 @@ describe('sidebar-workspace-priority', () => {
       makeWorkspace('ws-tail', '/work/tail'),
     ];
     writeWorkspaceExpanded('ws-collapsed', false);
-
     const result = orderLiveStateWorkspaceCwds({
       workspaces,
       eligibleCwds: new Set(workspaces.map((w) => w.cwd)),
@@ -108,7 +118,6 @@ describe('sidebar-workspace-priority', () => {
       secondaryExpanded: { 'ws-tail': false },
       activeWorkspaceCwds: ['/work/alpha', '/work/collapsed'],
     });
-
     expect(result.workspaceCwds).toEqual([
       '/work/alpha',
       '/work/primary',
@@ -122,7 +131,6 @@ describe('sidebar-workspace-priority', () => {
       '/work/qwen-code',
     ]);
   });
-
   it('matches WorkspaceSection session catalog query keys when sortBy is aligned', () => {
     const [secondaryQuery] = buildSecondaryActiveQueries(['/work/qwen-code'], {
       sortBy: 'recencyAt',
@@ -145,51 +153,44 @@ describe('sidebar-workspace-priority', () => {
       getSessionCatalogQueryKey(workspaceSectionQuery),
     );
   });
-
   it('omits secondary pinned queries on live-state daemons unless the active page is truncated', () => {
     const cwds = ['/work/a', '/work/b', '/work/c', '/work/d'];
-    const queries = buildSecondaryActiveQueries(cwds, QUERY_OPTIONS);
+    const queries = queriesFor(...cwds);
     const snapshots: SessionCatalogSnapshot[] = [
       emptySnapshot(),
       emptySnapshot({ nextCursor: 'cursor-2' }),
       emptySnapshot({ truncated: true }),
       { loading: true, stale: true, page: undefined },
     ];
-
-    expect(
-      selectSecondaryPinnedWorkspaceCwds(queries, snapshots, new Set(cwds)),
-    ).toEqual(['/work/b', '/work/c']);
+    const selected = selectSecondaryPinnedWorkspaceCwds(
+      queries,
+      snapshots,
+      new Set(cwds),
+    );
+    expect(selected).toEqual(['/work/b', '/work/c']);
     expect(
       selectSecondaryPinnedWorkspaceCwds(queries, snapshots, new Set()),
     ).toEqual(cwds);
     expect(
-      buildSecondaryPinnedQueries(
-        selectSecondaryPinnedWorkspaceCwds(queries, snapshots, new Set(cwds)),
-        'default',
-      ).map((q) => q.workspaceCwd),
+      buildSecondaryPinnedQueries(selected, 'default').map(
+        (q) => q.workspaceCwd,
+      ),
     ).toEqual(['/work/b', '/work/c']);
   });
-
   it('attributes a truncated page to its own query cwd when the query order differs from the workspace list', () => {
-    // Only the middle workspace is truncated, and the queries are deliberately
-    // ordered unlike the sidebar's workspace list. Reading the cwd off a
-    // parallel workspace array would name the wrong workspace here.
-    const queries = buildSecondaryActiveQueries(
-      ['/work/z', '/work/m', '/work/a'],
-      QUERY_OPTIONS,
-    );
+    // Only the middle workspace is truncated and query order differs from workspace order.
+    const cwds = ['/work/z', '/work/m', '/work/a'];
+    const queries = queriesFor(...cwds);
     const snapshots = [
       emptySnapshot(),
       emptySnapshot({ nextCursor: 'more' }),
       emptySnapshot(),
     ];
-    const covered = new Set(['/work/z', '/work/m', '/work/a']);
-
+    const covered = new Set(cwds);
     expect(
       selectSecondaryPinnedWorkspaceCwds(queries, snapshots, covered),
     ).toEqual(['/work/m']);
-    // Negative control: with no truncated page nothing is subscribed, so the
-    // assertion above is not satisfied by an always-subscribe implementation.
+    // Negative control: no truncated page subscribes nothing.
     expect(
       selectSecondaryPinnedWorkspaceCwds(
         queries,
@@ -198,15 +199,10 @@ describe('sidebar-workspace-priority', () => {
       ),
     ).toEqual([]);
   });
-
   it('skips workspaces whose snapshot has not arrived instead of shifting later pages onto them', () => {
-    const queries = buildSecondaryActiveQueries(
-      ['/work/a', '/work/b', '/work/c'],
-      QUERY_OPTIONS,
-    );
+    const queries = queriesFor('/work/a', '/work/b', '/work/c');
     const covered = new Set(['/work/a', '/work/b', '/work/c']);
-    // A short snapshot array must not let index 1's truncated page be credited
-    // to a workspace whose snapshot is missing.
+    // A short snapshot array must not credit index 1 to a missing workspace.
     expect(
       selectSecondaryPinnedWorkspaceCwds(
         queries,
@@ -218,12 +214,8 @@ describe('sidebar-workspace-priority', () => {
       [],
     );
   });
-
   it('falls back to a pinned page when the covered workspace active page failed, but not while it is merely loading', () => {
-    const queries = buildSecondaryActiveQueries(
-      ['/work/a', '/work/b'],
-      QUERY_OPTIONS,
-    );
+    const queries = queriesFor('/work/a', '/work/b');
     const covered = new Set(['/work/a', '/work/b']);
     const failed: SessionCatalogSnapshot[] = [
       { loading: false, stale: true, error: new Error('unavailable') },
@@ -232,9 +224,7 @@ describe('sidebar-workspace-priority', () => {
     expect(
       selectSecondaryPinnedWorkspaceCwds(queries, failed, covered),
     ).toEqual(['/work/a']);
-
-    // Negative control: a page that is still loading must not arm a pinned
-    // fetch, or every workspace would fetch pinned on the first paint.
+    // Negative control: a merely loading page must not arm a pinned fetch.
     expect(
       selectSecondaryPinnedWorkspaceCwds(
         queries,
@@ -243,27 +233,19 @@ describe('sidebar-workspace-priority', () => {
       ),
     ).toEqual([]);
   });
-
   it('keeps deduping covered workspaces when one listed workspace is outside live-state coverage', () => {
-    // Real daemons also list Live Conversations, which live-state cannot cover.
-    // An all-or-nothing coverage flag used to disable the dedupe for every
-    // workspace as soon as that one entry appeared.
-    const queries = buildSecondaryActiveQueries(
-      ['/work/a', '/conversations', '/work/c'],
-      QUERY_OPTIONS,
-    );
+    // Uncovered Live Conversations must not disable dedupe for covered workspaces.
+    const queries = queriesFor('/work/a', '/conversations', '/work/c');
     const snapshots = [
       emptySnapshot(),
       emptySnapshot(),
       emptySnapshot({ nextCursor: 'more' }),
     ];
     const covered = new Set(['/work/a', '/work/c']);
-
     expect(
       selectSecondaryPinnedWorkspaceCwds(queries, snapshots, covered),
     ).toEqual(['/conversations', '/work/c']);
-    // Negative control: with full coverage and no truncation nothing is
-    // subscribed, so the result above is not an always-subscribe artifact.
+    // Negative control: full coverage with no truncation subscribes nothing.
     expect(
       selectSecondaryPinnedWorkspaceCwds(
         queries,
@@ -272,7 +254,6 @@ describe('sidebar-workspace-priority', () => {
       ),
     ).toEqual([]);
   });
-
   it('keeps the primary pinned page reachable for truncated, errored, and legacy arms, and skips it otherwise', () => {
     const base = {
       loadPinnedSessions: true,
@@ -284,9 +265,9 @@ describe('sidebar-workspace-priority', () => {
     const pinnedFallback = (
       overrides: Partial<Parameters<typeof shouldLoadPrimaryPinnedFallback>[0]>,
     ) => shouldLoadPrimaryPinnedFallback({ ...base, ...overrides });
-    // Untruncated live-state primary: the active page already carries pins.
+    // Untruncated live-state primary needs no pinned fallback.
     expect(pinnedFallback({ liveStateEnabled: true })).toBe(false);
-    // Truncated / errored / legacy arms must not hide beyond-page-1 pins.
+    // Truncated / errored / legacy arms must keep beyond-page-1 pins reachable.
     const reachable = [
       { liveStateEnabled: true, nextCursor: 'more' },
       { liveStateEnabled: true, truncated: true },
@@ -302,15 +283,13 @@ describe('sidebar-workspace-priority', () => {
         includePrimaryWorkspaceSessions: false,
       }),
     ).toBe(false);
-    // An untruncated/failing/legacy page must not resurrect the fallback when
-    // the Pinned section itself is hidden. The feature flag wins every arm.
+    // Hidden Pinned section still suppresses every arm.
     for (const override of reachable) {
       expect(pinnedFallback({ ...override, loadPinnedSessions: false })).toBe(
         false,
       );
     }
   });
-
   it('shows the loading skeleton only while loading or awaiting a reachable live-state sync', () => {
     const base = {
       hasPage: false,
@@ -333,161 +312,74 @@ describe('sidebar-workspace-priority', () => {
     expect(skeleton({})).toBe(false);
     expect(skeleton({ loading: true })).toBe(true);
     expect(skeleton(syncing)).toBe(true);
-    // Negative arms: an error notice, an unavailable daemon, or a settled
-    // page must never be masked by a permanent skeleton.
-    // Paired with loading so only the error guard can prevent the skeleton;
-    // an error-only arm would be false under either implementation.
+    // Errors, unavailable daemons and settled pages must never show a skeleton.
     expect(skeleton({ error: true, loading: true })).toBe(false);
     expect(skeleton({ ...syncing, error: true })).toBe(false);
     expect(skeleton({ ...syncing, liveStateAvailable: false })).toBe(false);
     expect(skeleton({ ...syncing, catalogRequestsEnabled: false })).toBe(false);
     expect(skeleton({ hasPage: true, loading: true })).toBe(false);
   });
-
   it('derives the closed Activity dot from loaded and bounded attention pages', () => {
-    expect(
-      attention({
-        sessions: [makeSession('s1', '/work/a')],
-        secondaryActiveSnapshots: freshSnap([
-          makeSession('s2', '/work/b', { isWaitingForPermission: true }),
-        ]),
-      }),
-    ).toBe(true);
-
-    // Archived or current completed sessions do not raise the bell dot.
-    expect(
-      attention({
-        sessions: [makeSession('s1', '/work/a')],
-        secondaryActiveSnapshots: freshSnap([
-          makeSession('s2', '/work/b', {
-            isArchived: true,
-            isWaitingForPermission: true,
-          }),
-        ]),
-        completedUnreadIds: new Set(['/work/a:s1']),
-        isCurrentSession: (s) => s.sessionId === 's1',
-      }),
-    ).toBe(false);
-
-    expect(
-      attention({
-        attentionFallbackSessions: [
-          makeSession('collapsed', '/work/b', {
-            isWaitingForPermission: true,
-          }),
-        ],
-        allowedWorkspaceCwds: new Set(['/work/a', '/work/b']),
-      }),
-    ).toBe(true);
-
-    // Foreign-workspace rows merged into any loaded or fallback list cannot
-    // raise the bell dot for a workspace the sidebar is not displaying.
-    const foreign = makeSession('foreign', '/work/other', {
-      isWaitingForPermission: true,
+    expectAttention(true, {
+      sessions: [makeSession('s1', '/work/a')],
+      secondaryActiveSnapshots: freshSnap([waiting('s2', '/work/b')]),
     });
-    expect(
-      attention({
-        sessions: [foreign],
-        secondaryActiveSnapshots: freshSnap([foreign]),
-        attentionFallbackSessions: [foreign],
-        allowedWorkspaceCwds: new Set(['/work/a', '/work/b']),
+    // Archived or current completed sessions do not raise the dot.
+    expectAttention(false, {
+      sessions: [makeSession('s1', '/work/a')],
+      secondaryActiveSnapshots: freshSnap([
+        makeSession('s2', '/work/b', {
+          isArchived: true,
+          isWaitingForPermission: true,
+        }),
+      ]),
+      completedUnreadIds: new Set(['/work/a:s1']),
+      isCurrentSession: (s) => s.sessionId === 's1',
+    });
+    expectAttention(true, {
+      attentionFallbackSessions: [waiting('collapsed', '/work/b')],
+      allowedWorkspaceCwds: new Set(['/work/a', '/work/b']),
+    });
+    // Foreign-workspace rows cannot raise the dot for a hidden workspace.
+    const foreign = waiting('foreign', '/work/other');
+    expectAttention(false, {
+      sessions: [foreign],
+      secondaryActiveSnapshots: freshSnap([foreign]),
+      attentionFallbackSessions: [foreign],
+      allowedWorkspaceCwds: new Set(['/work/a', '/work/b']),
+    });
+    // R5-1: a pre-visible retained page must not certify attention.
+    expectAttention(false, {
+      secondaryActiveSnapshots: freshSnap([waiting('stale', '/work/b')], {
+        updatedAt: 1000,
       }),
-    ).toBe(false);
-
-    // R5-1: a retained secondary page that predates the visible window must
-    // not certify attention; removing the freshness filter turns this red.
-    expect(
-      attention({
-        secondaryActiveSnapshots: [
-          {
-            loading: false,
-            stale: false,
-            updatedAt: 1000,
-            page: {
-              sessions: [
-                makeSession('stale', '/work/b', {
-                  isWaitingForPermission: true,
-                }),
-              ],
-            },
-          },
-        ],
-        visibleSince: 2000,
+      visibleSince: 2000,
+    });
+    // R7-1: a fresh page mid-refresh still certifies attention.
+    expectAttention(true, {
+      secondaryActiveSnapshots: freshSnap([waiting('refreshing', '/work/b')], {
+        loading: true,
+        stale: true,
       }),
-    ).toBe(false);
-
-    // R7-1: a refresh in flight keeps the committed page (loading flipped,
-    // page retained), so a provably fresh page must still certify attention.
-    // Re-inserting the !snapshot.loading term turns this red.
-    expect(
-      attention({
-        secondaryActiveSnapshots: [
-          {
-            loading: true,
-            stale: true,
-            updatedAt: Date.now(),
-            page: {
-              sessions: [
-                makeSession('refreshing', '/work/b', {
-                  isWaitingForPermission: true,
-                }),
-              ],
-            },
-          },
-        ],
+    });
+    // R7-2: the live-state patch stamp, not the commit stamp, certifies freshness.
+    expectAttention(true, {
+      secondaryActiveSnapshots: freshSnap([waiting('patched', '/work/b')], {
+        updatedAt: 1000,
+        liveStateAppliedAt: 3000,
       }),
-    ).toBe(true);
-
-    // R7-2: a page committed before the visible window but live-state-patched
-    // since is fresh — the patch stamp, not the commit stamp, certifies it.
-    // Reverting to the updatedAt-only gate turns this red.
-    expect(
-      attention({
-        secondaryActiveSnapshots: [
-          {
-            loading: false,
-            stale: false,
-            updatedAt: 1000,
-            liveStateAppliedAt: 3000,
-            page: {
-              sessions: [
-                makeSession('patched', '/work/b', {
-                  isWaitingForPermission: true,
-                }),
-              ],
-            },
-          },
-        ],
-        visibleSince: 2000,
+      visibleSince: 2000,
+    });
+    // R8-4: the fresher fallback wins per identity over a retained wait.
+    expectAttention(false, {
+      secondaryActiveSnapshots: freshSnap([waiting('shared', '/work/b')], {
+        updatedAt: 3000,
       }),
-    ).toBe(true);
-
-    // R8-4: a retained page committed inside the visible window still shows a
-    // wait, but the fresher compatibility fallback reports the same identity
-    // resolved. The fallback must win per identity, so the bell stays dark;
-    // restoring the page-before-fallback OR turns this red.
-    expect(
-      attention({
-        secondaryActiveSnapshots: [
-          {
-            loading: false,
-            stale: false,
-            updatedAt: 3000,
-            page: {
-              sessions: [
-                makeSession('shared', '/work/b', {
-                  isWaitingForPermission: true,
-                }),
-              ],
-            },
-          },
-        ],
-        visibleSince: 2000,
-        attentionFallbackSessions: [
-          makeSession('shared', '/work/b', { isWaitingForPermission: false }),
-        ],
-        allowedWorkspaceCwds: new Set(['/work/b']),
-      }),
-    ).toBe(false);
+      visibleSince: 2000,
+      attentionFallbackSessions: [
+        makeSession('shared', '/work/b', { isWaitingForPermission: false }),
+      ],
+      allowedWorkspaceCwds: new Set(['/work/b']),
+    });
   });
 });

@@ -274,37 +274,9 @@ describe('activity controller', () => {
     open = false;
     await render();
     expect(fixtures.queries).toHaveLength(0);
-  });
-
-  it('subscribes zero catalog queries while closed and loads on demand when opened', async () => {
-    const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
-    let open = false;
-    function Probe() {
-      useActivityCatalog({
-        client,
-        workspaceCwds: ['/w1', '/w2'],
-        enabled: true,
-        open,
-        liveStateEnabled: true,
-        sortBy: 'recencyAt',
-        onArchivedCurrent: vi.fn(),
-      });
-      return null;
-    }
-
-    const render = async () => {
-      await act(async () => {
-        root.render(<Probe />);
-        await Promise.resolve();
-      });
-    };
-
-    await render();
-    expect(fixtures.queries).toHaveLength(0);
     expect(fixtures.lastOptions).toEqual(
       expect.objectContaining({ enabled: false, autoLoad: false }),
     );
-
     open = true;
     await render();
     expect(fixtures.queries).toHaveLength(2);

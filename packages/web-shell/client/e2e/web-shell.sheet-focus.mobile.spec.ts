@@ -4,12 +4,10 @@ import { expect, test } from '@playwright/test';
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
-
 test('returns real keyboard focus after sheet navigation and Escape @smoke', async ({
   page,
 }, testInfo) => {
@@ -42,7 +40,6 @@ test('returns real keyboard focus after sheet navigation and Escape @smoke', asy
     exact: true,
   });
   await expect(sidebar).toBeVisible();
-
   await page
     .getByRole('button', { name: 'Display options', exact: true })
     .click();
@@ -58,7 +55,6 @@ test('returns real keyboard focus after sheet navigation and Escape @smoke', asy
   await expect(
     page.getByRole('button', { name: 'Display options', exact: true }),
   ).toBeFocused();
-
   const trigger = sidebar
     .getByRole('button', { name: 'Workspace actions', exact: true })
     .first();

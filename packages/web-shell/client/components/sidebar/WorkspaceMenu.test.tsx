@@ -16,6 +16,7 @@ import {
   WorkspaceMenu,
   hasWorkspaceMenuActions,
   type WorkspaceMenuActions,
+  type WorkspaceMenuProps,
 } from './WorkspaceMenu';
 import { resolveWorkspaceManagementTargets } from './workspaceOverviewModel';
 
@@ -107,6 +108,23 @@ const escapeSheet = async () => {
     sheetEl()?.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
     );
+  });
+};
+const touchMenu = (
+  actions: WorkspaceMenuActions,
+  props: Partial<WorkspaceMenuProps> = {},
+) => (
+  <WorkspaceMenu
+    workspace={workspace}
+    actions={actions}
+    touchFriendly
+    {...props}
+  />
+);
+const clickItem = async (item: HTMLElement) => {
+  await act(async () => {
+    item.click();
+    await Promise.resolve();
   });
 };
 
@@ -475,13 +493,16 @@ describe('WorkspaceMenu', () => {
     const rename = vi.fn();
     const onOpenChange = vi.fn();
     await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{ rename, copyPath: vi.fn(), remove: vi.fn() }}
-        summary={{ path: '/home/shaojin.wensj/git/qwen-code', branch: 'main' }}
-        touchFriendly
-        onOpenChange={onOpenChange}
-      />,
+      touchMenu(
+        { rename, copyPath: vi.fn(), remove: vi.fn() },
+        {
+          summary: {
+            path: '/home/shaojin.wensj/git/qwen-code',
+            branch: 'main',
+          },
+          onOpenChange,
+        },
+      ),
     );
     const touchItems = await open();
     expect(onOpenChange).toHaveBeenLastCalledWith(true);
@@ -489,10 +510,7 @@ describe('WorkspaceMenu', () => {
       item.textContent?.includes('Rename…'),
     );
     expect(renameBtn).toBeDefined();
-    await act(async () => {
-      renameBtn!.click();
-      await Promise.resolve();
-    });
+    await clickItem(renameBtn!);
     expect(rename).toHaveBeenCalledOnce();
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
 
@@ -510,12 +528,7 @@ describe('WorkspaceMenu', () => {
     await render(
       <WorkspaceDetailsTooltip label="api-service" cwd={workspace.cwd}>
         <div>
-          <WorkspaceMenu
-            workspace={workspace}
-            actions={{ copyPath: vi.fn() }}
-            contentStyle={{ zIndex: 99 }}
-            touchFriendly
-          />
+          {touchMenu({ copyPath: vi.fn() }, { contentStyle: { zIndex: 99 } })}
         </div>
       </WorkspaceDetailsTooltip>,
     );
@@ -554,20 +567,12 @@ describe('WorkspaceMenu', () => {
       // state update commits; the closing sheet must not steal focus back.
       queueMicrotask(() => outsideTarget.focus());
     });
-    await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{ rename }}
-        touchFriendly
-      />,
-    );
+    await render(touchMenu({ rename }));
     await open();
     const trigger = triggerEl();
     const renameBtn = itemByText('Rename');
     expect(renameBtn).toBeDefined();
-    await act(async () => {
-      renameBtn!.click();
-    });
+    await clickItem(renameBtn!);
     await vi.waitFor(() => {
       expect(sheetEl()).toBeNull();
     });
@@ -576,12 +581,7 @@ describe('WorkspaceMenu', () => {
 
     const preventCloseFocus = vi.fn((event: Event) => event.preventDefault());
     await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{ copyPath: vi.fn() }}
-        onCloseAutoFocus={preventCloseFocus}
-        touchFriendly
-      />,
+      touchMenu({ copyPath: vi.fn() }, { onCloseAutoFocus: preventCloseFocus }),
     );
     await open();
     const suppressedTrigger = triggerEl();
@@ -594,20 +594,12 @@ describe('WorkspaceMenu', () => {
   });
 
   it('R5-3: returns focus to the trigger after a non-dialog action (Copy path)', async () => {
-    await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{ copyPath: vi.fn() }}
-        touchFriendly
-      />,
-    );
+    await render(touchMenu({ copyPath: vi.fn() }));
     await open();
     const trigger = triggerEl();
     const copyBtn = itemByText('Copy path');
     expect(copyBtn).toBeDefined();
-    await act(async () => {
-      copyBtn!.click();
-    });
+    await clickItem(copyBtn!);
     await vi.waitFor(() => {
       expect(sheetEl()).toBeNull();
       expect(document.activeElement).toBe(trigger);
@@ -629,13 +621,7 @@ describe('WorkspaceMenu', () => {
     });
     expect(openPullRequests).toHaveBeenCalledTimes(1);
 
-    await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{ openPullRequests }}
-        touchFriendly
-      />,
-    );
+    await render(touchMenu({ openPullRequests }));
     const touchItems = await open();
     expect(labels(touchItems)).toEqual(['Pull requests']);
     expect(touchItems[0]?.className).toContain('min-h-11');

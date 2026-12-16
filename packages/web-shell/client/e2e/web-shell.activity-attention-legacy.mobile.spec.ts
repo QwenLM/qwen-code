@@ -5,15 +5,12 @@ import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
-
 const primary = '/tmp/attention-primary';
 const collapsed = '/tmp/attention-collapsed';
-
 async function mountAttention(
   page: Page,
   testInfo: TestInfo,
@@ -84,7 +81,6 @@ async function mountAttention(
     );
   return { requests, attentionRoots };
 }
-
 test('shows waiting attention in a collapsed workspace without live state @smoke', async ({
   page,
 }, testInfo) => {
@@ -94,7 +90,6 @@ test('shows waiting attention in a collapsed workspace without live state @smoke
   expect(attentionRoots()).toHaveLength(1);
   expect(attentionRoots()[0]!.searchParams.has('sourceType')).toBe(false);
 });
-
 test('keeps a session outside the Tasks source filter observable without fanning out to idle workspaces @smoke', async ({
   page,
 }, testInfo) => {
@@ -126,7 +121,6 @@ test('keeps a session outside the Tasks source filter observable without fanning
   ).toBeVisible();
   expect(attentionRoots(collapsed)).toHaveLength(closedRoots.length);
 });
-
 test('sends zero closed-Activity compatibility roots on modern daemons with source filtering when no unloaded session needs attention @smoke', async ({
   page,
 }, testInfo) => {

@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import {
@@ -12,7 +11,6 @@ import {
   type SessionCatalogQuery,
 } from './session-catalog-store';
 import { freshSecondaryAttentionSessions } from '../components/sidebar/sidebar-workspace-priority';
-
 function query(
   workspaceCwd: string,
   routeKind: SessionCatalogQuery['routeKind'] = 'legacy',
@@ -23,7 +21,6 @@ function query(
     options: { pageSize: 1000, archiveState: 'active' },
   };
 }
-
 type LiveSession = Parameters<SessionCatalogStore['applyLiveState']>[1][number];
 const live = (
   sessionId: string,
@@ -38,23 +35,19 @@ const live = (
 });
 const waiting = (sessionId = 'wait') =>
   live(sessionId, { isWaitingForPermission: true });
-
 describe('SessionCatalogStore (live-state applied stamp)', () => {
   let legacy: ReturnType<typeof vi.fn>;
   let store: SessionCatalogStore;
-
   beforeEach(() => {
     vi.useFakeTimers();
     legacy = vi.fn();
-    const client = {
+    store = new SessionCatalogStore({
       listWorkspaceSessionsPage: legacy,
       workspaceByCwd: vi.fn(() => ({
         listWorkspaceSessionsPage: vi.fn(),
       })),
-    } as unknown as DaemonClient;
-    store = new SessionCatalogStore(client);
+    } as unknown as DaemonClient);
   });
-
   afterEach(() => {
     store.dispose();
     vi.useRealTimers();
@@ -63,7 +56,6 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
       value: false,
     });
   });
-
   async function loadPage(
     target: SessionCatalogQuery,
     sessions: LiveSession[],
@@ -72,16 +64,12 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
     legacy.mockResolvedValue({ sessions });
     await store.loadOnce(target);
   }
-
   it('R9-1: stamps liveStateAppliedAt on an agreeing live-state pass so a retained waiting page stays fresh across a reopen', async () => {
     const target = query('/work');
     const row = waiting();
     await loadPage(target, [row]);
     expect(store.getSnapshot(target).updatedAt).toBe(1_000_000);
-
-    // Reopen the sidebar later; the visible-window boundary advances past the
-    // page commit stamp. An identical live-state payload mutates nothing, but
-    // the pass was applied.
+    // Reopening advances the visible boundary past the commit stamp.
     vi.setSystemTime(2_000_000);
     vi.setSystemTime(2_000_500);
     store.applyLiveState('/work', [row]);
@@ -94,81 +82,65 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
       ),
     ).toEqual(['wait']);
   });
-
   it('M7: stamps liveStateAppliedAt on a mutating pass too, not only an agreeing one', async () => {
     const target = query('/work');
     const row = live('row');
     await loadPage(target, [row]);
     expect(store.getSnapshot(target).liveStateAppliedAt).toBeUndefined();
-
-    // This pass changes the row, so it takes the mutating writer rather than
-    // the agreeing one R9-1 pins. Both must stamp, or a row that started
-    // waiting just before the visible window would leave its page stale.
+    // The mutating writer must stamp too, like the agreeing writer.
     vi.setSystemTime(2_000_000);
     store.applyLiveState('/work', [{ ...row, isWaitingForPermission: true }]);
     const snapshot = store.getSnapshot(target);
     expect(snapshot.page?.sessions[0].isWaitingForPermission).toBe(true);
     expect(snapshot.liveStateAppliedAt).toBe(2_000_000);
   });
-
-  it('advances liveStateAppliedAt in place without waking subscribers on an agreeing pass', async () => {
-    const target = query('/work');
+  it('advances liveStateAppliedAt in place and wakes once when an agreeing pass flips a page stale->fresh', async () => {
+    const freshTarget = query('/work-fresh');
     const row = live('row');
-    await loadPage(target, [row]);
+    await loadPage(freshTarget, [row]);
     const listener = vi.fn();
-    const unsubscribe = store.subscribe(target, listener);
-    const before = store.getSnapshot(target);
+    const unsubscribe = store.subscribe(freshTarget, listener);
+    const before = store.getSnapshot(freshTarget);
     expect(before.liveStateAppliedAt).toBeUndefined();
-
     vi.setSystemTime(2_000_000);
-    store.applyLiveState('/work', [row]);
-    // Same snapshot reference: no subscriber wake, and the stamp advanced
-    // in place for readers that consult it on the next natural render.
-    expect(store.getSnapshot(target)).toBe(before);
+    store.applyLiveState('/work-fresh', [row]);
+    // Same reference advances in place without waking subscribers.
+    expect(store.getSnapshot(freshTarget)).toBe(before);
     expect(before.liveStateAppliedAt).toBe(2_000_000);
     expect(listener).not.toHaveBeenCalled();
-
-    // A later agreeing pass stays on the same reference too.
     vi.setSystemTime(2_000_500);
-    store.applyLiveState('/work', [row]);
-    expect(store.getSnapshot(target)).toBe(before);
+    store.applyLiveState('/work-fresh', [row]);
+    expect(store.getSnapshot(freshTarget)).toBe(before);
     expect(before.liveStateAppliedAt).toBe(2_000_500);
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();
-  });
-
-  it('wakes subscribers once when an agreeing pass flips a page stale->fresh across the visible window', async () => {
     const target = query('/work');
-    const row = waiting();
-    await loadPage(target, [row]);
-    const listener = vi.fn();
-    const unsubscribe = store.subscribe(target, listener);
-    const before = store.getSnapshot(target);
-
-    // The surface reopens after the page's commit stamp.
+    const waitRow = waiting();
+    await loadPage(target, [waitRow]);
+    const flipListener = vi.fn();
+    const unsubscribeFlip = store.subscribe(target, flipListener);
+    const stale = store.getSnapshot(target);
+    // Reopen after commit: the flip pass publishes once so consumers re-check.
     store.noteStatusSurfaceVisible(2_000_000);
     vi.setSystemTime(2_000_500);
-    store.applyLiveState('/work', [row]);
-
+    store.applyLiveState('/work', [waitRow]);
     // This pass is the one that re-certifies the page: publish it so the
     // consumer re-checks freshness instead of waiting for an unrelated render.
-    expect(listener).toHaveBeenCalledTimes(1);
+    expect(flipListener).toHaveBeenCalledTimes(1);
     const flipped = store.getSnapshot(target);
-    expect(flipped).not.toBe(before);
+    expect(flipped).not.toBe(stale);
     expect(flipped.liveStateAppliedAt).toBe(2_000_500);
     expect(
       freshSecondaryAttentionSessions([flipped], 2_000_000).map(
         (session) => session.sessionId,
       ),
     ).toEqual(['wait']);
-
-    // Subsequent agreeing passes remain fresh across the boundary, so they
-    // only advance the stamp in place and stay silent.
+    // Later agreeing passes only advance in place and stay silent.
     vi.setSystemTime(2_001_000);
-    store.applyLiveState('/work', [row]);
-    expect(listener).toHaveBeenCalledTimes(1);
+    store.applyLiveState('/work', [waitRow]);
+    expect(flipListener).toHaveBeenCalledTimes(1);
     expect(store.getSnapshot(target)).toBe(flipped);
     expect(flipped.liveStateAppliedAt).toBe(2_001_000);
-    unsubscribe();
+    unsubscribeFlip();
   });
 });

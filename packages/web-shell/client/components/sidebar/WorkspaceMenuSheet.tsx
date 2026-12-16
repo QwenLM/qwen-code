@@ -22,6 +22,7 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   GitForkIcon,
+  GitPullRequestIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -229,6 +230,22 @@ export function WorkspaceMenuSheet({
         <span className="min-w-0 flex-1 truncate">
           {t('sidebar.newWorktreeTask')}
         </span>
+      </button>,
+    );
+  }
+  if (actions.openPullRequests) {
+    const openPullRequests = actions.openPullRequests;
+    primary.push(
+      <button
+        key="pull-requests"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        data-web-shell-workspace-menu-prs
+        onClick={() => runAction(openPullRequests)}
+      >
+        <GitPullRequestIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t('githubPrs.title')}</span>
       </button>,
     );
   }

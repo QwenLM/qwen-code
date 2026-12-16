@@ -4,7 +4,6 @@
  * Copyright 2025 Qwen
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
@@ -16,9 +15,7 @@ import {
 import autofixStyles from '../autofixPr/AutofixPrActionButton.module.css';
 import sidebarStyles from './WebShellSidebar.module.css';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
-
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 // A minimal ready context with no watches so the open PR renders the "start"
 // Autofix action; without a provider AutofixPrActionButton returns null and
 // the enlarged-control contract could not be observed at all.
@@ -36,7 +33,6 @@ const autofixContext: AutofixPrContextValue = {
   startInSession: async () => undefined,
   openWatch: async () => undefined,
 };
-
 describe('SessionDetailsTooltip sheet touch styling', () => {
   it('marks the sheet variant container for enlarged touch PR and Autofix controls', () => {
     const container = document.createElement('div');
@@ -82,7 +78,6 @@ describe('SessionDetailsTooltip sheet touch styling', () => {
       expect(
         link?.closest(`.${sidebarStyles.sessionDetailsRow}`),
       ).not.toBeNull();
-
       // The Autofix control renders (provider mounted) and is NOT compact in
       // the sheet variant — compact={!isSheet} must be false here.
       const autofixButton = sheetBox?.querySelector<HTMLButtonElement>(
