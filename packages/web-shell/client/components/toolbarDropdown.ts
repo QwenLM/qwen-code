@@ -241,3 +241,97 @@ export function resolveToolbarModelLabel({
     nextConfirmedModelLabel,
   };
 }
+
+export function measureMobileLiveToolbarBudget({
+  toolbarWidth,
+  leadingWidth,
+  currentExpansionWidth,
+  gap,
+  toolbarRight,
+  rightGap,
+  toggle,
+  isMobile,
+  showAddMenuAction,
+  mobileVoiceActive,
+  liveVoiceSupported,
+}: {
+  toolbarWidth: number;
+  leadingWidth: number;
+  currentExpansionWidth: number;
+  gap: number;
+  toolbarRight: HTMLElement;
+  rightGap: number;
+  toggle: HTMLElement | null;
+  isMobile: boolean;
+  showAddMenuAction: boolean;
+  mobileVoiceActive: boolean;
+  liveVoiceSupported: boolean;
+}): {
+  labelBudget: number;
+  mobileLiveTriggerFits: boolean;
+} {
+  const toggleSpace = toggle
+    ? toggle.getBoundingClientRect().width + rightGap
+    : 0;
+  const liveInline = isMobile
+    ? toolbarRight.querySelector<HTMLElement>(
+        '[data-web-shell-live-inline-trigger][data-active="false"]',
+      )
+    : null;
+  const liveInlineSpace = liveInline
+    ? liveInline.getBoundingClientRect().width + rightGap
+    : 0;
+  // Measure direct visible children excluding optional controls so a transient
+  // flex-wrap frame cannot under-report toolbarRight's width.
+  let unwrappedRightWidth = 0;
+  if (isMobile) {
+    let visibleChildren = 0;
+    for (const child of Array.from(toolbarRight.children)) {
+      if (
+        child === toggle ||
+        (liveInline !== null &&
+          (child === liveInline || child.contains(liveInline)))
+      ) {
+        continue;
+      }
+      const rect = child.getBoundingClientRect();
+      if (rect.width <= 0) continue;
+      const style = getComputedStyle(child);
+      unwrappedRightWidth +=
+        rect.width +
+        (Number.parseFloat(style.marginLeft) || 0) +
+        (Number.parseFloat(style.marginRight) || 0);
+      visibleChildren += 1;
+    }
+    if (visibleChildren > 1) {
+      unwrappedRightWidth += rightGap * (visibleChildren - 1);
+    }
+  }
+  const effectiveRightWidth = Math.max(
+    toolbarRight.getBoundingClientRect().width - toggleSpace - liveInlineSpace,
+    unwrappedRightWidth,
+  );
+  const availableWidth = getToolbarExpansionBudget({
+    toolbarWidth,
+    leadingWidth,
+    rightWidth: Math.ceil(effectiveRightWidth),
+    currentExpansionWidth,
+    gap,
+  });
+  const liveSlotWidth = Math.ceil(46 + rightGap);
+  // On mobile when Live Voice is enabled, reserve the inline action slot before
+  // optional chip labels expand so a short model name never evicts the Live
+  // button while a longer model name keeps it.
+  const mobileLiveTriggerFits =
+    isMobile &&
+    showAddMenuAction &&
+    !mobileVoiceActive &&
+    liveVoiceSupported &&
+    availableWidth >= liveSlotWidth;
+  return {
+    labelBudget: mobileLiveTriggerFits
+      ? Math.max(0, availableWidth - liveSlotWidth)
+      : availableWidth,
+    mobileLiveTriggerFits,
+  };
+}

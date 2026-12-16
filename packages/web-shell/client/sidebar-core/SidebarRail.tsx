@@ -166,6 +166,7 @@ export function SidebarNavigationSheet({
   daemonStatus,
   versionLabel,
   themeControl,
+  promoteLive = false,
   entries,
   home,
   settingsActive,
@@ -184,6 +185,7 @@ export function SidebarNavigationSheet({
   daemonStatus?: ReactNode;
   versionLabel?: string;
   themeControl?: SidebarFooterThemeControl | null;
+  promoteLive?: boolean;
 }) {
   const { t } = useI18n();
   const brand = useBrandName();
@@ -201,17 +203,27 @@ export function SidebarNavigationSheet({
       remaining.delete(key);
       return entry ? [entry] : [];
     });
-  const work = [
-    take('home', 'sessions'),
-    take('event-inbox', 'monitor'),
-    take('goals', 'artifacts'),
-  ];
+  const livePromoted = Boolean(promoteLive && remaining.has('live'));
+  const work = livePromoted
+    ? [
+        take('home', 'sessions'),
+        take('live', 'event-inbox'),
+        take('monitor', 'goals'),
+        take('artifacts'),
+      ]
+    : [
+        take('home', 'sessions'),
+        take('event-inbox', 'monitor'),
+        take('goals', 'artifacts'),
+      ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
-  const tools = [
-    take('channels', 'channel-events'),
-    take('live', 'plugins'),
-    take('agents'),
-  ];
+  const tools = livePromoted
+    ? [take('channels', 'channel-events'), take('plugins', 'agents')]
+    : [
+        take('channels', 'channel-events'),
+        take('live', 'plugins'),
+        take('agents'),
+      ];
   for (const entry of remaining.values()) work.push([entry]);
   return (
     <>

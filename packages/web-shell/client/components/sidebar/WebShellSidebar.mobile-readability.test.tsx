@@ -714,4 +714,91 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       expect(preview!.hasAttribute('data-action-sheet')).toBe(coarse);
     },
   );
+
+  it('promotes Live in the phone navigation sheet only when realtime voice is enabled in capabilities', async () => {
+    const navLabels = () => {
+      const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+      return Array.from(sheet.querySelectorAll('nav button')).map((b) =>
+        b.getAttribute('aria-label'),
+      );
+    };
+    const openSheet = () =>
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-navigation-trigger]',
+          )!
+          .click(),
+      );
+
+    // Disabled baseline: Live stays in the tools section after Channels and Live monitor.
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      showLive: true,
+      onOpenLive: () => {},
+      onOpenEventInbox: () => {},
+      onOpenLiveMonitor: () => {},
+      canOpenSessionsOverview: true,
+      footer: { items: ['sessionsOverview'] },
+      primaryNav: {
+        items: [
+          'eventInbox',
+          'liveMonitor',
+          'channels',
+          'live',
+          'goals',
+          'plugins',
+        ],
+      },
+    });
+    await flushSidebar();
+    openSheet();
+    const disabledLabels = navLabels();
+    expect(disabledLabels.indexOf('Live monitor')).toBeGreaterThan(-1);
+    expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
+      disabledLabels.indexOf('Channels'),
+    );
+    expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
+      disabledLabels.indexOf('Live monitor'),
+    );
+
+    // Enabled via realtime_voice_web: Live moves right below Home / Session Overview.
+    workspace.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features, 'realtime_voice_web'],
+      workspaceCwd: '/tmp/project',
+    };
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      showLive: true,
+      onOpenLive: () => {},
+      onOpenEventInbox: () => {},
+      onOpenLiveMonitor: () => {},
+      canOpenSessionsOverview: true,
+      footer: { items: ['sessionsOverview'] },
+      primaryNav: {
+        items: [
+          'eventInbox',
+          'liveMonitor',
+          'channels',
+          'live',
+          'goals',
+          'plugins',
+        ],
+      },
+    });
+    await flushSidebar();
+    const enabledLabels = navLabels();
+    expect(enabledLabels.indexOf('Live monitor')).toBeGreaterThan(-1);
+    expect(enabledLabels.indexOf('Live')).toBeLessThan(
+      enabledLabels.indexOf('Live monitor'),
+    );
+    expect(enabledLabels.indexOf('Live')).toBeLessThan(
+      enabledLabels.indexOf('Channels'),
+    );
+  });
 });
