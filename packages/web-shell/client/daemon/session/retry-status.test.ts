@@ -99,5 +99,17 @@ describe('daemon retry status events', () => {
     expect(resolveSessionRetryStatus(undefined, status)).toEqual(status);
     expect(resolveSessionRetryStatus(null, status)).toBeUndefined();
     expect(resolveSessionRetryStatus(status, undefined)).toEqual(status);
+    const explicitClear = applyEvent(
+      {
+        status: 'connected',
+        workspaceCwd: '/workspace',
+        sessionId: 's1',
+      },
+      {
+        type: 'retry_status',
+        data: { sessionId: 's1', active: false },
+      } as DaemonEvent,
+    );
+    expect(explicitClear.retryStatus).toBeNull();
   });
 });

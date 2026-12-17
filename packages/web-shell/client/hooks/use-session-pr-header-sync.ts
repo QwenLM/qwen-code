@@ -338,10 +338,7 @@ export function mergeSessionSummary(
   const branch =
     source === 'catalog' ? (next.branch ?? prev.branch) : next.branch;
   const displayName = next.displayName ?? prev.displayName;
-  const retryStatus =
-    source === 'catalog'
-      ? (next.retryStatus ?? prev.retryStatus)
-      : next.retryStatus;
+  const retryStatus = next.retryStatus;
   const merged: DaemonSessionSummary = {
     ...prev,
     ...next,

@@ -56,10 +56,24 @@ describe('Session retry skip control', () => {
     pinLegacyLoop();
     const { promptPromise, skipDelay } = await startWaitingPrompt();
     await session.setModel(
-      { sessionId: 'test-session-id', modelId: 'qwen3-code-plus' },
+      { sessionId: 'test-session-id', modelId: 'qwen3-coder-plus' },
       { persistDefault: false },
     );
     expect(skipDelay).toHaveBeenCalledOnce();
+    const result = await promptPromise;
+    expect(result).toEqual({ stopReason: 'end_turn' });
+  });
+
+  it('does not wake the retry wait when setModel keeps the same route', async () => {
+    pinLegacyLoop();
+    const { promptPromise, skipDelay, releaseWait } =
+      await startWaitingPrompt();
+    await session.setModel(
+      { sessionId: 'test-session-id', modelId: 'qwen3-code-plus' },
+      { persistDefault: false },
+    );
+    expect(skipDelay).not.toHaveBeenCalled();
+    releaseWait();
     const result = await promptPromise;
     expect(result).toEqual({ stopReason: 'end_turn' });
   });
@@ -77,7 +91,7 @@ describe('Session retry skip control', () => {
       await startWaitingPrompt();
     try {
       await session.setModel(
-        { sessionId: 'test-session-id', modelId: 'qwen3-code-plus' },
+        { sessionId: 'test-session-id', modelId: 'qwen3-coder-plus' },
         { persistDefault: false },
       );
       expect(skipDelay).not.toHaveBeenCalled();

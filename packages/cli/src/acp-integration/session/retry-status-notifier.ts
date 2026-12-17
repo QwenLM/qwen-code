@@ -164,6 +164,10 @@ export class RetryStatusNotifier {
     return this.hasLockedModelOverride() ? false : this.skipRetryDelay();
   }
 
+  skipIfModelChanged(changed: boolean): boolean {
+    return changed ? this.skipIfModelUnlocked() : false;
+  }
+
   observeLlmEvent(event: { type: string; retryInfo?: RetryInfoLike }): void {
     if (event.type === 'retry') {
       this.onRetry(event.retryInfo);

@@ -650,7 +650,7 @@ export function updateConnectionFromDaemonEvent(
         const parsed = parseDaemonRetryStatusEvent(data);
         if (!parsed) return current;
         if (!parsed.active) {
-          return current.retryStatus === undefined
+          return current.retryStatus === null
             ? current
             : { ...current, retryStatus: null };
         }
