@@ -130,6 +130,7 @@ export function buildBootstrapDaemonStatusHealthResponse(input: {
   runtimeError?: string;
   hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
 }): DaemonStatusHealthResponse {
   const diskSpace = compactDiskSpaceForHealth(input.diskSpace);
   return {
@@ -158,6 +159,7 @@ export function buildBootstrapDaemonStatusHealthResponse(input: {
       },
       ...(input.hostMemory ? { hostMemory: input.hostMemory } : {}),
       ...(diskSpace ? { diskSpace } : {}),
+      ...(input.hostResources ? { hostResources: input.hostResources } : {}),
     },
   };
 }

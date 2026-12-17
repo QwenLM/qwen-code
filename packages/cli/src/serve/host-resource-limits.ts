@@ -757,3 +757,44 @@ export function buildHostResourceIssues(
 
   return issues;
 }
+
+export function applyHostResourceLimitsToIssues(
+  issues: { push(issue: DaemonStatusIssue): unknown },
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot | undefined,
+): HostResourceLimitsSnapshot | undefined {
+  const snapshot = getHostResourceLimitsSnapshot?.();
+  if (!snapshot?.enabled) return undefined;
+  for (const issue of buildHostResourceIssues(snapshot)) {
+    issues.push(issue);
+  }
+  return snapshot;
+}
+
+export function createManagedHostResourceLimitsSource(
+  injected: (() => HostResourceLimitsSnapshot) | undefined,
+  options?: HostResourceLimitsMonitorOptions,
+): {
+  readonly getSnapshot: () => HostResourceLimitsSnapshot;
+  readonly recordAcpControlRpcOutcome: (outcome: {
+    readonly timedOut: boolean;
+  }) => void;
+  readonly dispose: () => void;
+} {
+  if (injected) {
+    return {
+      getSnapshot: injected,
+      recordAcpControlRpcOutcome: () => {},
+      dispose: () => {},
+    };
+  }
+  const monitor = createHostResourceLimitsMonitor({
+    ...options,
+    autoStart: true,
+  });
+  return {
+    getSnapshot: () => monitor.snapshot(),
+    recordAcpControlRpcOutcome: (outcome) =>
+      monitor.recordAcpControlRpcOutcome(outcome),
+    dispose: () => monitor.stop(),
+  };
+}
