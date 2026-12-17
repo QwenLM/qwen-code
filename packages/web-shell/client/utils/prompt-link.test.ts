@@ -117,8 +117,14 @@ describe('parsePromptLink', () => {
       'https://example.org/session/#prompt=text',
       'https://example.org/session/%ZZ#prompt=text',
       'https://example.org/session/abc/extra#prompt=text',
+      'https://example.org/session/abc/session#prompt=text',
+      'https://example.org/session/abc/extra/session#prompt=text',
+      'https://example.org/session/abc/extra/session/#prompt=text',
       'https://example.org/app/session/abc/extra#prompt=text',
       'https://example.org/app/session/abc/extra/#prompt=text',
+      'https://example.org/app/session/abc/session#prompt=text',
+      'https://example.org/app/session/abc/session/#prompt=text',
+      'https://example.org/my/session/app/v2/#prompt=text',
     ]) {
       expect(parsePromptLink(new URL(bad))).toBeUndefined();
     }

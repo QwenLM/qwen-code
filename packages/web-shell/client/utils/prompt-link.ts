@@ -103,7 +103,7 @@ function isAllowedTagSequenceOffset(offset: number, source: string): boolean {
 
 function hasMalformedSessionPath(pathname: string): boolean {
   const segments = pathname.split('/').filter(Boolean);
-  const sessionIndex = segments.lastIndexOf('session');
+  const sessionIndex = segments.indexOf('session');
   if (sessionIndex === -1) return false;
   if (sessionIndex === segments.length - 1) return segments.length === 1;
   return sessionIndex !== segments.length - 2;

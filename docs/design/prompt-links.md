@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The standalone client understands session URLs but cannot receive a draft. Treat linked text as untrusted, not as a user turn. Support `/#prompt=...` and `/session/<id>#prompt=...` (including reverse-proxy base paths and optional `?workspace=<id>`) on the same daemon. Non-chat routes (`/settings`, `/pr-watches`, etc.), standalone/live contexts, and malformed route-relative `/session/` paths are ignored; root chat under a base path ending in `/session` remains valid. No sharing UI, guest access, managed host, checkout, model or permission selection. A fragment avoids sending text in HTTP navigation but is not confidential; do not share secrets.
+The standalone client understands session URLs but cannot receive a draft. Treat linked text as untrusted, not as a user turn. Support `/#prompt=...` and `/session/<id>#prompt=...` (including reverse-proxy base paths and optional `?workspace=<id>`) on the same daemon. Non-chat routes (`/settings`, `/pr-watches`, etc.), standalone/live contexts, and malformed route-relative `/session/` paths are ignored; root chat under a base path ending in `/session` remains valid. Base paths containing an internal `/session/` segment are conservatively ignored because the pathname alone cannot distinguish them from malformed session routes. No sharing UI, guest access, managed host, checkout, model or permission selection. A fragment avoids sending text in HTTP navigation but is not confidential; do not share secrets.
 
 ## Design
 
