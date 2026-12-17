@@ -482,7 +482,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,009,311); the FORBIDDEN_DOCUMENT_INPUTS guard passes and the
 // third-party input mix is unchanged. Re-track to the merged measurement
 // with the derived 713 / 1,713 warning and ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_969;
+// Merging main 7347d91a1e1c with the trajectory polish branch measures
+// 2,167,637 injected JS bytes on this host's full build (component CSS
+// 2,009,311); the FORBIDDEN_DOCUMENT_INPUTS guard passes and the
+// third-party input mix is unchanged. Re-track to the merged measurement
+// with the derived 713 / 1,713 warning and ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_637;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

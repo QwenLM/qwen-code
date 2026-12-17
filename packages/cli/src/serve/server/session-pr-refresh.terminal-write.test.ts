@@ -158,6 +158,22 @@ afterEach(async () => {
 });
 
 describe('recordListedPrStates terminal write skipping', () => {
+  it('feeds the checked active sidecar and committed change without another listing', async () => {
+    const { runtime } = await createFixture([{ number: 42 }]);
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'merged')],
+    });
+    const observePrs = vi.fn();
+    await refreshWorkspaceSessionPrStates(runtime, undefined, { observePrs });
+    expect(observePrs).toHaveBeenNthCalledWith(1, runtime, SESSION_ID, [
+      expect.objectContaining({ state: 'open' }),
+    ]);
+    expect(observePrs).toHaveBeenNthCalledWith(2, runtime, SESSION_ID, [
+      expect.objectContaining({ state: 'merged' }),
+    ]);
+    expect(githubMocks.fetchGitHubPullRequests).toHaveBeenCalledTimes(1);
+  });
   it('skips rewrites for already-merged and already-closed PRs while still writing open PRs and reporting listedKeys', async () => {
     const { runtime, watchDir } = await createFixture([
       { number: 42, state: 'merged' },
