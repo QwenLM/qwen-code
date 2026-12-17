@@ -177,17 +177,70 @@ describe('readTranscriptTailUuid reverse scan and stat cache', () => {
     expect(await readTranscriptTailUuidAsync(transcriptPath)).toBeUndefined();
   });
 
-  it('does not serve a stale uuid on a same-size in-place overwrite inside the coarse timestamp window', async () => {
+  it('does not cache fresh-mtime entries inside the coarse timestamp window and serves updated uuids under frozen stat', async () => {
     const dir = makeTempDir('qwen-ptl-racy-');
     const transcriptPath = path.join(dir, 'racy.jsonl');
 
+    // Write a fresh file (mtime inside the 25ms racy window) and verify the
+    // second read reopens the file instead of serving a cached entry.
     fs.writeFileSync(transcriptPath, `${JSON.stringify({ uuid: 'racy-1' })}\n`);
-    expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe('racy-1');
+    const frozenStat = fs.lstatSync(transcriptPath, { bigint: true });
+    const lstatSpy = vi
+      .spyOn(fs.promises, 'lstat')
+      .mockResolvedValue(frozenStat);
+    const openSpy = vi.spyOn(fs.promises, 'open');
 
-    // Immediate same-size in-place overwrite may share identical
-    // (dev, ino, size, mtimeNs, ctimeNs) on coarse-jiffy filesystems.
-    fs.writeFileSync(transcriptPath, `${JSON.stringify({ uuid: 'racy-2' })}\n`);
-    expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe('racy-2');
+    try {
+      expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe('racy-1');
+      expect(openSpy).toHaveBeenCalledTimes(1);
+
+      // Same-size in-place overwrite with a frozen stat identity (simulating a
+      // coarse-jiffy filesystem where mtimeNs/ctimeNs do not advance) must still
+      // re-open and read the updated uuid because the first read was inside the
+      // coarse timestamp racy window and was not cached.
+      fs.writeFileSync(
+        transcriptPath,
+        `${JSON.stringify({ uuid: 'racy-2' })}\n`,
+      );
+      expect(await readTranscriptTailUuidAsync(transcriptPath)).toBe('racy-2');
+      expect(openSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      lstatSpy.mockRestore();
+      openSpy.mockRestore();
+    }
     expect(readTranscriptTailUuid(transcriptPath)).toBe('racy-2');
+  });
+
+  it('evicts the oldest entries once the 512-entry tail-UUID LRU cache limit is exceeded', async () => {
+    const dir = makeTempDir('qwen-ptl-lru-');
+    const totalFiles = 520;
+    const files: string[] = [];
+    const past = new Date(Date.now() - 10_000);
+
+    for (let i = 0; i < totalFiles; i += 1) {
+      const filePath = path.join(dir, `s-${String(i).padStart(4, '0')}.jsonl`);
+      fs.writeFileSync(filePath, `${JSON.stringify({ uuid: `u-${i}` })}\n`);
+      fs.utimesSync(filePath, past, past);
+      files.push(filePath);
+    }
+
+    for (let i = 0; i < totalFiles; i += 1) {
+      expect(await readTranscriptTailUuidAsync(files[i]!)).toBe(`u-${i}`);
+    }
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    try {
+      // Most recently read entry must still be cached (0 opens).
+      expect(await readTranscriptTailUuidAsync(files[totalFiles - 1]!)).toBe(
+        `u-${totalFiles - 1}`,
+      );
+      expect(openSpy).toHaveBeenCalledTimes(0);
+
+      // Oldest entry (index 0, past the 512-entry cap) must have been evicted (1 open).
+      expect(await readTranscriptTailUuidAsync(files[0]!)).toBe('u-0');
+      expect(openSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

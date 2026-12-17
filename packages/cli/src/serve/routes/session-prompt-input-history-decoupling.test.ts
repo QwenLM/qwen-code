@@ -556,4 +556,50 @@ describe('POST /session/:id/prompt input-history 202 decoupling', () => {
     expect(failedSnap.status).toBe(200);
     expect(failedSnap.body.entries).toEqual([]);
   });
+
+  it('flushWorkspaceInputHistoryWritesForTesting(workspaceCwd) waits for writes under a custom runtime base dir without blocking sibling workspaces', async () => {
+    const wsA = makeHarness();
+    const wsB = makeHarness();
+
+    const writeStarted = createDeferred();
+    const releaseWrite = createDeferred();
+    atomicWriteGate.nextGates.push({
+      started: writeStarted.resolve,
+      gate: releaseWrite.promise,
+    });
+
+    try {
+      await request(wsA.app)
+        .post(`/session/${wsA.sessionId}/prompt`)
+        .send({ prompt: [{ type: 'text', text: 'custom-runtime-a' }] })
+        .expect(202);
+
+      await writeStarted.promise;
+
+      // Flushing an unrelated workspace resolves immediately even while wsA is gated.
+      await flushWorkspaceInputHistoryWritesForTesting(wsB.workspaceDir);
+
+      // Flushing wsA by workspaceCwd must remain pending until wsA's write finishes,
+      // even though this call runs outside wsA's custom sessionRuntimeBaseDir context.
+      let flushedA = false;
+      const flushAPromise = flushWorkspaceInputHistoryWritesForTesting(
+        wsA.workspaceDir,
+      ).then(() => {
+        flushedA = true;
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(flushedA).toBe(false);
+
+      releaseWrite.resolve();
+      await flushAPromise;
+      expect(flushedA).toBe(true);
+
+      const persisted = JSON.parse(await fsp.readFile(wsA.historyFile, 'utf8'));
+      expect(persisted.items).toEqual([
+        expect.objectContaining({ text: 'custom-runtime-a', count: 1 }),
+      ]);
+    } finally {
+      releaseWrite.resolve();
+    }
+  });
 });

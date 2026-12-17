@@ -57,6 +57,7 @@ type PathEchoMap = Map<
 >;
 
 const writeQueueByPath = new Map<string, Promise<unknown>>();
+const writeQueueWorkspaceByPath = new Map<string, string>();
 const pendingEchoByPath = new Map<string, PathEchoMap>();
 
 type PromptMutationOp =
@@ -86,6 +87,7 @@ type PromptMutationOp =
     };
 
 interface PromptFileState {
+  readonly workspaceCwd: string;
   baseLoaded: boolean;
   baseReadyPromise: Promise<void>;
   diskItems: InputHistoryItem[];
@@ -202,16 +204,21 @@ export async function flushWorkspaceInputHistoryWritesForTesting(
   workspaceCwd?: string,
 ): Promise<void> {
   if (workspaceCwd !== undefined) {
-    const promptPath = getWorkspaceInputHistoryFilePath(workspaceCwd, 'prompt');
-    const shellPath = getWorkspaceInputHistoryFilePath(workspaceCwd, 'shell');
+    const targetWorkspace = path.resolve(workspaceCwd);
     while (true) {
-      const promptLoop = activePromptStates.get(promptPath)?.loopPromise;
-      const shellWrite = writeQueueByPath.get(shellPath);
-      if (!promptLoop && !shellWrite) return;
-      await Promise.all([
-        promptLoop?.catch(() => {}),
-        shellWrite?.catch(() => {}),
-      ]);
+      const pending: Array<Promise<unknown>> = [];
+      for (const state of activePromptStates.values()) {
+        if (state.workspaceCwd === targetWorkspace) {
+          pending.push(state.loopPromise.catch(() => {}));
+        }
+      }
+      for (const [filePath, pendingWrite] of writeQueueByPath.entries()) {
+        if (writeQueueWorkspaceByPath.get(filePath) === targetWorkspace) {
+          pending.push(pendingWrite.catch(() => {}));
+        }
+      }
+      if (pending.length === 0) return;
+      await Promise.all(pending);
     }
   }
   while (activePromptStates.size > 0 || writeQueueByPath.size > 0) {
@@ -391,23 +398,20 @@ async function writeAtomicPromptJson(
 
 function serializeByPath<T>(
   filePath: string,
+  workspaceCwd: string,
   task: () => Promise<T>,
 ): Promise<T> {
   const previous = writeQueueByPath.get(filePath) ?? Promise.resolve();
   const next = previous.catch(() => {}).then(task);
   writeQueueByPath.set(filePath, next);
-  void next.then(
-    () => {
-      if (writeQueueByPath.get(filePath) === next) {
-        writeQueueByPath.delete(filePath);
-      }
-    },
-    () => {
-      if (writeQueueByPath.get(filePath) === next) {
-        writeQueueByPath.delete(filePath);
-      }
-    },
-  );
+  writeQueueWorkspaceByPath.set(filePath, path.resolve(workspaceCwd));
+  const cleanup = () => {
+    if (writeQueueByPath.get(filePath) === next) {
+      writeQueueByPath.delete(filePath);
+      writeQueueWorkspaceByPath.delete(filePath);
+    }
+  };
+  void next.then(cleanup, cleanup);
   return next;
 }
 
@@ -694,6 +698,7 @@ async function runPromptStateLoop(
 
 function enqueuePromptMutation(
   filePath: string,
+  workspaceCwd: string,
   opSpec:
     | Omit<Extract<PromptMutationOp, { kind: 'append' }>, 'resolve' | 'reject'>
     | Omit<Extract<PromptMutationOp, { kind: 'pin' }>, 'resolve' | 'reject'>
@@ -707,6 +712,7 @@ function enqueuePromptMutation(
       return;
     }
     const state: PromptFileState = {
+      workspaceCwd: path.resolve(workspaceCwd),
       baseLoaded: false,
       baseReadyPromise: Promise.resolve(),
       diskItems: [],
@@ -801,13 +807,13 @@ export async function appendWorkspaceInputHistory(
 
   const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, kind);
   if (kind === 'shell') {
-    return serializeByPath(filePath, async () => {
+    return serializeByPath(filePath, workspaceCwd, async () => {
       const entries = await appendShellHistoryFile(filePath, trimmed);
       return { kind, entries, revision: computeRevision(entries) };
     });
   }
 
-  return enqueuePromptMutation(filePath, {
+  return enqueuePromptMutation(filePath, workspaceCwd, {
     kind: 'append',
     trimmed,
     now,
@@ -831,7 +837,7 @@ export async function setWorkspaceInputHistoryPinned(
   }
 
   const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, 'prompt');
-  return enqueuePromptMutation(filePath, {
+  return enqueuePromptMutation(filePath, workspaceCwd, {
     kind: 'pin',
     trimmed,
     pinned,
@@ -853,7 +859,7 @@ export async function deleteWorkspaceInputHistoryEntry(
   }
 
   const filePath = getWorkspaceInputHistoryFilePath(workspaceCwd, 'prompt');
-  return enqueuePromptMutation(filePath, {
+  return enqueuePromptMutation(filePath, workspaceCwd, {
     kind: 'delete',
     trimmed,
     now,
