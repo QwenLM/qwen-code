@@ -8,6 +8,7 @@
   --traj-request: #2a78d6;
   --traj-tool: #eb6834;
   --traj-subagent: #1baf7a;
+  --traj-phase: #7c5cdb;
   --traj-ttft: color-mix(in srgb, var(--traj-request) 45%, var(--background));
 
   position: relative;
@@ -28,6 +29,7 @@
   --traj-request: #3987e5;
   --traj-tool: #d95926;
   --traj-subagent: #199e70;
+  --traj-phase: #9b7ef0;
 }
 
 .labels {
@@ -186,6 +188,10 @@
   );
 }
 
+.span[data-phase='true'] {
+  background: var(--traj-phase);
+}
+
 .span[data-error='true'] {
   background: var(--destructive);
 }
@@ -277,7 +283,8 @@
 }
 
 .legend .ttftKey,
-.legend .afterKey {
+.legend .afterKey,
+.legend .phaseKey {
   width: 8px;
   height: 8px;
   border-radius: 2px;
@@ -288,6 +295,9 @@
 }
 .afterKey {
   background: var(--traj-request);
+}
+.phaseKey {
+  background: var(--traj-phase);
 }
 .errorKey {
   color: var(--destructive);
