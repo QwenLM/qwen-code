@@ -510,7 +510,9 @@ export interface ResolveRelevantAutoMemoryPromptOptions {
    * selector was going to score anyway, so it costs no extra scan or I/O.
    *
    * Fires at most once and never after `abortSignal` aborts. When the
-   * deterministic pass finds nothing, it publishes the compact router.
+   * deterministic pass finds nothing, structured mode publishes the compact
+   * router and legacy mode publishes an empty result so the initial wait ends
+   * immediately without blocking on the model selector.
    */
   onFastResult?: (result: RelevantAutoMemoryPromptResult) => void;
   /** @internal Reuses parsed documents within one Config session. */
@@ -778,16 +780,14 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
               ),
             ].slice(0, MAX_FAST_RECALL_DOCS);
         fastCandidateCount = fastDocs.length;
-        if (!legacy || fastDocs.length > 0) {
-          publishedFast = createRecallResult(
-            treeSnapshot,
-            fastDocs,
-            fastDocs.length > 0 ? 'heuristic' : 'none',
-            bodyPresentVersions,
-            legacy,
-          );
-          options.onFastResult(publishedFast);
-        }
+        publishedFast = createRecallResult(
+          treeSnapshot,
+          fastDocs,
+          fastDocs.length > 0 ? 'heuristic' : 'none',
+          bodyPresentVersions,
+          legacy,
+        );
+        options.onFastResult(publishedFast);
       }
       fastDurationMs = Date.now() - fastStartedAt;
       // Count before rendering: a second candidate trimmed by the prompt
