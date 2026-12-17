@@ -513,6 +513,46 @@ it('allows an ordinary cold session /cd into another repository linked worktree 
   }
 });
 
+it('allows an ordinary cold session /cd into another repository linked worktree when worktree.root is invalid', async () => {
+  const fixture = await worktreeFixture({ invalidWorktreeRoot: true });
+  try {
+    const otherRepo = path.join(fixture.root, 'other-repo');
+    const otherAdmin = path.join(otherRepo, '.git', 'worktrees', 'other-wt');
+    const otherWorktree = path.join(
+      fixture.root,
+      'other-clone',
+      '.qwen',
+      'worktrees',
+      'other-wt',
+    );
+    await mkdir(otherAdmin, { recursive: true });
+    await mkdir(otherWorktree, { recursive: true });
+    await writeFile(path.join(otherAdmin, 'commondir'), '../..\n', 'utf8');
+    await writeFile(
+      path.join(otherWorktree, '.git'),
+      `gitdir: ${otherAdmin}\n`,
+      'utf8',
+    );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        otherWorktree,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).resolves.toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
+    expect(fixture.fake.prompts).toHaveLength(1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 it('refuses a symlink-aliased deleted bound worktree under a changed root', async () => {
   const fixture = await worktreeFixture();
   try {
