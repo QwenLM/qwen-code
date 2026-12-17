@@ -246,12 +246,65 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     // The stable branch drops the slice only when the window proves coverage;
     // here it cannot, so the owed turn must reach the model exactly once.
     expect(sentinelCount(extraHistory)).toBe(1);
-    // The window entries stay first (pinned prefix bytes unchanged) and the
-    // unproven residue is appended after them.
-    expect(textParts(extraHistory).slice(0, 40)).toEqual(
+    // The older unproven residue stays before the window entries, matching
+    // main's [residue, tail] history order; the pinned window bytes follow it.
+    expect(textParts(extraHistory).slice(0, 2)).toEqual([SENTINEL, 'ack 3']);
+    expect(textParts(extraHistory).slice(2)).toEqual(
       textParts(turns(60).slice(20)),
     );
-    expect(textParts(extraHistory).slice(40)).toEqual([SENTINEL, 'ack 3']);
+  });
+
+  it('keeps a pending older parked turn before the newer window on pin eviction', async () => {
+    process.env[EXTRACT_STABLE_WINDOW_ENV] = '1';
+
+    expect((await schedule(2)).skippedReason).toBeUndefined();
+    expect((await readCursor())['windowStartCurated']).toBe(0);
+    expect((await schedule(4)).skippedReason).toBe('cadence');
+
+    // Sixteen newer session pins age this session's pin out of the 16-entry
+    // map, and no matching legacy top-level window fields remain: the next
+    // run has to seed at the last-40 tail (curated index 20) with the parked
+    // slice (curated 2..3) still pending.
+    const cursorPath = getAutoMemoryExtractCursorPath(projectRoot);
+    const raw = JSON.parse(await fs.readFile(cursorPath, 'utf-8')) as Record<
+      string,
+      unknown
+    >;
+    raw['windows'] = Object.fromEntries(
+      Array.from({ length: 16 }, (_, index) => {
+        const id = `other-${index}`;
+        return [
+          id,
+          {
+            epoch: 1,
+            windowStartCurated: 0,
+            coveredCurated: 1,
+            windowHeadHash: 'h',
+            updatedAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+          },
+        ];
+      }),
+    );
+    for (const key of [
+      'epoch',
+      'windowStartCurated',
+      'coveredCurated',
+      'windowHeadHash',
+      'windowEpochId',
+    ]) {
+      delete raw[key];
+    }
+    await fs.writeFile(cursorPath, JSON.stringify(raw));
+
+    expect((await schedule(60)).skippedReason).toBeUndefined();
+    expect((await readCursor())['windowStartCurated']).toBe(20);
+
+    const texts = textParts(lastExtraHistory());
+    // The older parked instruction (curated 2) must precede the newer turn in
+    // the window (curated 58); both reach the extractor exactly once.
+    expect(sentinelCount(lastExtraHistory())).toBe(1);
+    expect(texts.indexOf(SENTINEL)).toBeGreaterThanOrEqual(0);
+    expect(texts.indexOf('turn 58')).toBeGreaterThan(texts.indexOf(SENTINEL));
   });
 
   it('is a no-op when the window already proves coverage (steady state)', async () => {

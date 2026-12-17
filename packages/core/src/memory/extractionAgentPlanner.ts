@@ -447,16 +447,20 @@ export async function runAutoMemoryExtractionByAgent(
     // covered curated index, so a parked #13004 slice normally sits inside it.
     // A first or rebased epoch has no coverage yet and seeds at the last-40
     // tail, which can sit after the parked turns — so prove coverage with the
-    // existing content proof instead of trusting the window. Only the unproven
-    // residue is appended, after the window entries, so the pinned prefix bytes
-    // stay unchanged.
+    // existing content proof instead of trusting the window. The unproven
+    // residue is the older prefix of the parked slice, so it stays BEFORE the
+    // window entries, matching main's [residue, tail] order: the model reads
+    // history in order, and appending older turns after newer ones (an old
+    // instruction after its correction) can invert precedence. On a
+    // coverage-less or evicted-pin run the prefix cache is being established
+    // anyway; steady-state runs keep byte-identical pinned prefixes.
     const windowEntries = slimCompactionInput(
       historyWindow.curatedHistory.slice(historyWindow.windowStart),
       config.getEffectiveInputModalities(),
     ).slimmedHistory;
     extraHistory = buildAgentHistory([
-      ...windowEntries,
       ...uncoveredParkedPrefix(parked, windowEntries),
+      ...windowEntries,
     ]);
   } else {
     const tail = cacheSafe.history.slice(-EXTRACT_TAIL_ENTRIES);
