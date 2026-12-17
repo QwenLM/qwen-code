@@ -7202,6 +7202,35 @@ describe('loadCliConfig with includeDirectories', () => {
       maskedPaths: expect.any(Array),
     });
     expect(normal.getBareMode()).toBe(false);
+    const loadSandboxedIde = (overrides: Partial<CliArgs>) =>
+      loadCliConfig(
+        { ide: { enabled: true } },
+        { ...argv, bare: false, ...overrides },
+        policy.workspace,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        { shellExecutionSandbox: policy },
+      );
+    const prevTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    Object.defineProperty(process.stdin, 'isTTY', {
+      value: true,
+      configurable: true,
+    });
+    try {
+      const interactive = await loadSandboxedIde({ prompt: undefined });
+      const headless = await loadSandboxedIde({ prompt: 'run headless' });
+      expect([interactive.getIdeMode(), headless.getIdeMode()]).toEqual([
+        true,
+        false,
+      ]);
+    } finally {
+      if (prevTTY) Object.defineProperty(process.stdin, 'isTTY', prevTTY);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
     vi.stubEnv('QWEN_AGENT_EXECUTION_BACKEND', 'docker');
     await expect(
       loadCliConfig(
