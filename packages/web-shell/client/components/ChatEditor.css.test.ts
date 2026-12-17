@@ -255,6 +255,83 @@ describe('Model picker labels', () => {
   });
 });
 
+describe('Model picker desktop fit', () => {
+  // The formatter wraps both the :not() guard and the min() values, so compare
+  // selectors without whitespace and declarations with collapsed whitespace.
+  const squeeze = (selector: string) => selector.replace(/\s+/g, '');
+  const normalize = (entry: Entry) => ({
+    ...entry,
+    selectors: entry.selectors.map(squeeze),
+    decls: entry.decls.map((decl) =>
+      decl.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')'),
+    ),
+  });
+  const anchoredPicker = (selector: string) =>
+    selector.includes('[data-web-shell-toolbar-popover]') &&
+    selector.includes('[data-web-shell-model-picker]');
+  const desktopOnly = squeeze(
+    ':global([data-web-shell-toolbar-popover][data-web-shell-model-picker]:not([data-web-shell-compact-overlay]))',
+  );
+  const floor = squeeze(
+    ':global([data-web-shell-toolbar-popover][data-web-shell-model-picker])',
+  );
+
+  it('grows the anchored picker to its widest row inside a capped range', () => {
+    expect(
+      entries((selector) => squeeze(selector) === desktopOnly).map(normalize),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [desktopOnly],
+        decls: [
+          'width: max-content',
+          'min-width: 280px',
+          'max-width: min(500px, var(--radix-popover-content-available-width, 500px), calc(100vw - 16px))',
+        ],
+      },
+    ]);
+  });
+
+  it('lets the anchored list use the height above the trigger', () => {
+    const selector = `${desktopOnly}.dropdownCheck`;
+    expect(
+      entries((candidate) => squeeze(candidate) === selector).map(normalize),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [selector],
+        decls: [
+          'max-height: min(420px, var(--radix-popover-content-available-height, 420px))',
+        ],
+      },
+    ]);
+  });
+
+  it('keeps the compact overlay on the fixed floor', () => {
+    const anchored = entries(anchoredPicker).map(normalize);
+    expect(anchored.filter((entry) => entry.selectors.includes(floor))).toEqual(
+      [
+        {
+          at: '',
+          selectors: [floor],
+          decls: ['width: 280px', 'padding: 8px', 'gap: 0'],
+        },
+      ],
+    );
+    // Dropping the guard would widen the VS Code companion's picker too, where
+    // the shared-prefix rows are meant to wrap.
+    const widening = anchored.filter((entry) =>
+      entry.decls.includes('width: max-content'),
+    );
+    expect(widening.length).toBeGreaterThan(0);
+    for (const entry of widening) {
+      for (const selector of entry.selectors) {
+        expect(selector).toContain(':not([data-web-shell-compact-overlay])');
+      }
+    }
+  });
+});
+
 describe('Model sheet touch floor', () => {
   // The sheet also stands in for the popover in narrow desktop windows, so
   // every sizing rule it carries must stay behind the same pointer query the

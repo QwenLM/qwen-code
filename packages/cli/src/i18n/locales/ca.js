@@ -749,6 +749,35 @@ export default {
   'Release tag:': 'Etiqueta de versió:',
   'Enabled (User):': 'Activada (Usuari):',
   'Enabled (Workspace):': 'Activada (Espai de treball):',
+  'Workspaces:': 'Espais de treball:',
+  'Include versioned extensions bound only to other workspaces.':
+    'Inclou les extensions versionades vinculades només a altres espais de treball.',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    'No hi ha extensions actives en aquest espai de treball. Utilitza --all per veure totes les versions instal·lades.',
+  'Removes unreferenced versioned extensions.':
+    'Elimina les extensions versionades sense referències.',
+  'Show what would be pruned without modifying disk or store state.':
+    "Mostra què s'eliminaria sense modificar el disc ni l'estat del magatzem.",
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    "Elimina abans de netejar els vincles de versió el directori d'espai de treball dels quals ja no existeix al disc.",
+  'No unused extension versions to prune.':
+    "No hi ha versions d'extensions sense ús per netejar.",
+  'Would prune {{count}} stale workspace reference(s).':
+    "S'eliminarien {{count}} referència(es) d'espai de treball obsoleta(es).",
+  'Pruned {{count}} stale workspace reference(s).':
+    "S'han eliminat {{count}} referència(es) d'espai de treball obsoleta(es).",
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    "S'eliminaria {{name}} ({{slot}}) a {{directory}}",
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    "S'ha eliminat {{name}} ({{slot}}) a {{directory}}",
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'Ranura de versió mostrada per extensions list --all, o "primary" per a la instal·lació global.',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    'No s\'ha trobat l\'extensió "{{name}}" que coincideixi amb la ranura "{{slot}}".',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    'Diverses extensions coincideixen amb "{{name}}" i la ranura "{{slot}}". Utilitza el nom de l\'extensió.',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    'Instal·la una nova versió de "{{name}}" amb --scope workspace per canviar-hi aquest espai de treball.',
   'Context files:': 'Fitxers de context:',
   'Skills:': 'Habilitats:',
   'Agents:': 'Agents:',
@@ -1279,6 +1308,8 @@ export default {
     "No s'ha pogut comprimir l'historial del xat perquè el resum de compressió s'ha truncat.",
   'Could not compress chat history due to an API error.':
     "No s'ha pogut comprimir l'historial del xat per un error de l'API.",
+  'Could not compress chat history due to an API error: {{detail}}.':
+    "No s'ha pogut comprimir l'historial del xat per un error de l'API: {{detail}}.",
   'Could not compress chat history because it is too large for the context window.':
     "No s'ha pogut comprimir l'historial del xat perquè és massa gran per a la finestra de context.",
   // ============================================================================
