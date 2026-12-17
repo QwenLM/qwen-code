@@ -179,6 +179,10 @@ describe('TaskNotificationLeakFilter', () => {
   it('preserves fenced code blocks, inline code spans, indented code blocks, and blockquotes', () => {
     const preserved = [
       'user<task-notification> is an opening tag.',
+      // A mention that quotes the closing tag, delivered with and without a
+      // terminating newline.
+      'user<task-notification> is closed by </task-notification>',
+      'user<task-notification> is closed by </task-notification>\n',
       'user data\nuser',
       '```xml\nuser<task-notification>\n</task-notification>\n```',
       'user<task-notification> is an opening tag.\n\n```xml\n<task-notification>\n</task-notification>\n```',

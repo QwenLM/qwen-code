@@ -279,8 +279,9 @@ export class TaskNotificationLeakFilter {
       }
 
       // Prose that only mentions the tag is not an envelope: release its line
-      // before a later closing tag can swallow the prose after it.
-      if (this.holdLineStart === 0 && nl !== -1 && isRoleMention(line)) {
+      // before a later closing tag can swallow the prose after it. An
+      // unterminated line only reaches here on the final flush.
+      if (this.holdLineStart === 0 && isRoleMention(line)) {
         const remainder = this.holdBuf.slice(lineEnd);
         this.holdBuf = this.holdBuf.slice(0, lineEnd);
         return { out: out + this.failOpenHold(true), remainder };
