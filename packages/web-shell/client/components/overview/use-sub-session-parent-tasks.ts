@@ -21,7 +21,6 @@ export interface UseSubSessionParentTasksOptions {
   parents: readonly SubSessionParentCandidate[];
   activeParentKeys: ReadonlySet<string>;
   refreshVersion?: number;
-  enabled?: boolean;
 }
 
 export interface UseSubSessionParentTasksResult {
@@ -36,7 +35,6 @@ export function useSubSessionParentTasks({
   parents,
   activeParentKeys,
   refreshVersion = 0,
-  enabled = true,
 }: UseSubSessionParentTasksOptions): UseSubSessionParentTasksResult {
   const signals = useWorkspaceEventSignals();
   const [snapshots, setSnapshots] = useState<
@@ -49,8 +47,8 @@ export function useSubSessionParentTasks({
   clientRef.current = client;
   const parentsRef = useRef(parents);
   parentsRef.current = parents;
-  const parentsByKeyRef = useRef(
-    new Map(parents.map((parent) => [parent.key, parent])),
+  const parentsByKeyRef = useRef<Map<string, SubSessionParentCandidate>>(
+    new Map(),
   );
   parentsByKeyRef.current = new Map(
     parents.map((parent) => [parent.key, parent]),
@@ -110,7 +108,7 @@ export function useSubSessionParentTasks({
             includeRemoteSubSessions: true,
           },
         );
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || !parentsByKeyRef.current.has(key)) return;
         if (response.subSessions === undefined) {
           unsupportedRef.current = true;
           setUnsupported(true);
@@ -131,7 +129,7 @@ export function useSubSessionParentTasks({
           return next;
         });
       } catch (error) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || !parentsByKeyRef.current.has(key)) return;
         const message =
           error instanceof Error ? error.message : String(error ?? '');
         setSnapshots((previous) => {
@@ -199,7 +197,6 @@ export function useSubSessionParentTasks({
   const lastRefreshMarkerRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!enabled) return;
     const signatureChanged = lastSignatureRef.current !== signature;
     const refreshChanged = lastRefreshMarkerRef.current !== refreshMarker;
     if (!signatureChanged && !refreshChanged) return;
@@ -228,12 +225,12 @@ export function useSubSessionParentTasks({
     if (parentsRef.current.length > 0) {
       fetchParents(parentsRef.current, refreshChanged);
     }
-  }, [enabled, fetchParents, refreshMarker, signature]);
+  }, [fetchParents, refreshMarker, signature]);
 
   const versions = signals?.subSessionTaskVersions;
   const versionsRef = useRef<Record<string, number> | undefined>(undefined);
   useEffect(() => {
-    if (!enabled || !versions) return;
+    if (!versions) return;
     if (versionsRef.current === undefined) {
       versionsRef.current = { ...versions };
       return;
@@ -252,10 +249,9 @@ export function useSubSessionParentTasks({
     if (changedParents.length > 0) {
       fetchParents(changedParents, true);
     }
-  }, [enabled, fetchParents, versions]);
+  }, [fetchParents, versions]);
 
   useEffect(() => {
-    if (!enabled) return;
     const refreshActiveParents = () => {
       if (document.hidden) return;
       const activeKeys = new Set(activeParentKeysRef.current);
@@ -283,7 +279,7 @@ export function useSubSessionParentTasks({
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [enabled, fetchParents]);
+  }, [fetchParents]);
 
   const refresh = useCallback(() => {
     setLocalRefresh((value) => value + 1);

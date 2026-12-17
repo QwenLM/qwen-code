@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import {
+  copyFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -21,7 +22,10 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { WorktreeSession } from '@qwen-code/qwen-code-core';
-import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  createWorktreeSessionMarkerExclusive,
+  GitWorktreeService,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
@@ -95,6 +99,7 @@ async function worktreeFixture(options?: {
   mutateSidecarToWorkspaceRoot?: boolean;
   relocationError?: string;
   transcriptCwdInWorktree?: boolean;
+  onWarning?: (message: string, fields?: Record<string, unknown>) => void;
 }) {
   const root = await realpath(
     await mkdtemp(path.join(tmpdir(), 'sub-wt-recovery-')),
@@ -198,6 +203,7 @@ async function worktreeFixture(options?: {
     boundWorkspace: workspaceCwd,
     runtimeBaseDir,
     isTrusted: options?.isTrusted ?? (() => true),
+    ...(options?.onWarning ? { warn: options.onWarning } : {}),
     ...(options?.invalidWorktreeRoot
       ? { getWorktreeRoot: () => INVALID_WORKTREE_ROOT_SENTINEL }
       : options?.worktreeRoot !== undefined
@@ -605,6 +611,82 @@ it('refuses recorded cwd from the transcript head when the worktree sidecar is m
   }
 });
 
+it('refuses when recorded cwd evidence is unreadable', async () => {
+  const fixture = await worktreeFixture();
+  const readCwdSpy = vi
+    .spyOn(SessionService.prototype, 'readSessionRecordedCwdIfReadable')
+    .mockResolvedValue({ status: 'unreadable' });
+  try {
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).rejects.toThrow(
+      /destination session cwd could not be verified.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    readCwdSpy.mockRestore();
+    await fixture.cleanup();
+  }
+});
+
+it('classifies recorded cwd evidence as found, unreadable, or absent', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const chatsDir = fixture.service.getChatsDirForArchiveState('active');
+    const cwdSidecarPath = sessionCwdSidecarPath(chatsDir, fixture.sessionId);
+    const transcriptPath = fixture.service.getSessionTranscriptPath(
+      fixture.sessionId,
+    );
+    await expect(
+      fixture.service.readSessionRecordedCwdIfReadable(
+        fixture.sessionId,
+        'active',
+      ),
+    ).resolves.toEqual({ status: 'found', cwd: fixture.workspaceCwd });
+
+    await writeFile(
+      transcriptPath,
+      `${JSON.stringify({ sessionId: fixture.sessionId, type: 'user' })}\n`,
+      'utf8',
+    );
+    await expect(
+      fixture.service.readSessionRecordedCwdIfReadable(
+        fixture.sessionId,
+        'active',
+      ),
+    ).resolves.toEqual({ status: 'unreadable' });
+
+    expect(writeSessionCwdSidecar(cwdSidecarPath, fixture.workspaceCwd)).toBe(
+      true,
+    );
+    await expect(
+      fixture.service.readSessionRecordedCwdIfReadable(
+        fixture.sessionId,
+        'active',
+      ),
+    ).resolves.toEqual({ status: 'found', cwd: fixture.workspaceCwd });
+
+    await rm(transcriptPath);
+    await writeFile(cwdSidecarPath, '{invalid', 'utf8');
+    await expect(
+      fixture.service.readSessionRecordedCwdIfReadable(
+        fixture.sessionId,
+        'active',
+      ),
+    ).resolves.toEqual({ status: 'unreadable' });
+
+    await rm(cwdSidecarPath);
+    await expect(
+      fixture.service.readSessionRecordedCwdIfReadable(
+        fixture.sessionId,
+        'active',
+      ),
+    ).resolves.toEqual({ status: 'absent' });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 it('still refuses an ordinary cold session /cd into another worktree of the bound repository', async () => {
   const fixture = await worktreeFixture();
   try {
@@ -652,7 +734,8 @@ it('allows a cold session whose recorded cwd equals the bound workspace when wor
 });
 
 it('fails closed when walking the recorded cwd hits an unreadable path', async () => {
-  const fixture = await worktreeFixture();
+  const warn = vi.fn();
+  const fixture = await worktreeFixture({ onWarning: warn });
   try {
     const loop = path.join(fixture.workspaceCwd, 'loop');
     await symlink('loop', loop);
@@ -672,6 +755,13 @@ it('fails closed when walking the recorded cwd hits an unreadable path', async (
     );
     expect(fixture.resumeSpy).not.toHaveBeenCalled();
     expect(fixture.fake.prompts).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(
+      'sub-session recorded cwd classification failed; refusing to dispatch in the main workspace',
+      expect.objectContaining({
+        sessionId: fixture.sessionId,
+        error: expect.any(String),
+      }),
+    );
   } finally {
     await fixture.cleanup();
   }
@@ -684,7 +774,7 @@ it('rejects a legacy sidecar that becomes invalid during restore and cleans up',
   });
   try {
     await expect(fixture.followUp()).rejects.toThrow(
-      /worktree sidecar path failed containment/,
+      /destination worktree path is outside the allowed worktree roots\. Fix the sidecar or worktree\.root setting before retrying\. The follow-up was not sent to the main workspace\./,
     );
     expect(fixture.fake.prompts).toEqual([]);
     expect(fixture.fake.kills).toContain(fixture.sessionId);
@@ -933,7 +1023,7 @@ it('refuses a legacy sidecar that fails containment before restoring', async () 
       'utf8',
     );
     await expect(fixture.followUp()).rejects.toThrow(
-      /worktree sidecar path failed containment/,
+      /destination worktree path is outside the allowed worktree roots\. Fix the sidecar or worktree\.root setting before retrying\. The follow-up was not sent to the main workspace\./,
     );
     expect(fixture.resumeSpy).not.toHaveBeenCalled();
     expect(fixture.fake.prompts).toEqual([]);
@@ -956,6 +1046,7 @@ it('refuses a legacy sidecar whose checkout is missing before restoring', async 
 
 it('restores a legacy sidecar that still carries its ownership marker', async () => {
   const fixture = await worktreeFixture({ legacySidecar: true });
+  const repoTopSpy = vi.spyOn(GitWorktreeService.prototype, 'getRepoTopLevel');
   try {
     await expect(fixture.followUp()).resolves.toMatchObject({
       sessionId: fixture.sessionId,
@@ -969,7 +1060,9 @@ it('restores a legacy sidecar that still carries its ownership marker', async ()
       }),
     ]);
     expect(await readFile(fixture.markerPath, 'utf8')).toBe(fixture.sessionId);
+    expect(repoTopSpy).toHaveBeenCalledTimes(1);
   } finally {
+    repoTopSpy.mockRestore();
     await fixture.cleanup();
   }
 });
@@ -1064,6 +1157,28 @@ it('refuses an archived worktree session with an unarchive instruction', async (
     );
     await expect(fixture.followUp()).rejects.toThrow(
       /is archived\. Unarchive it before sending a follow-up/,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a session present in both active and archived storage', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const activeTranscript = fixture.service.getSessionTranscriptPath(
+      fixture.sessionId,
+    );
+    const archivedDir = fixture.service.getChatsDirForArchiveState('archived');
+    await mkdir(archivedDir, { recursive: true });
+    await copyFile(
+      activeTranscript,
+      path.join(archivedDir, `${fixture.sessionId}.jsonl`),
+    );
+    await expect(fixture.followUp()).rejects.toThrow(
+      /exists in both active and archived storage\. Resolve the conflict before sending a follow-up/,
     );
     expect(fixture.resumeSpy).not.toHaveBeenCalled();
     expect(fixture.fake.prompts).toEqual([]);

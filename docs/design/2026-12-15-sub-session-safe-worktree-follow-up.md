@@ -35,6 +35,7 @@ Concurrency deduplication comes from the normal restore pipeline: the requested-
 - A failed restore of a strict worktree session can leave a restored live entry in the bridge until idle reaping; it is not handed to the prompt path because target readiness still fails, but the entry may be visible to session listings briefly.
 - Follow-up-triggered restore uses the daemon restore pipeline without a client-disconnect cancellation predicate, so once started it runs to completion before dispatch or refusal.
 - Legacy sidecars without `workspaceCwd` retain the lock-free legacy behavior of normal restore; strict sidecars verify recorded workspace and ownership.
+- The cold follow-up recorded-cwd guard distinguishes readable, definitively absent, and unreadable/invalid cwd evidence: unreadable or invalid cwd sidecars and transcript heads fail closed with an actionable refusal, and only a definitively absent cwd sidecar and transcript (legacy records with no cwd evidence) falls through to ordinary resume.
 - Workspaces already untrusted or with invalid `worktree.root` keep failing closed.
 - The change does not hot-patch installed daemons, does not alter remote daemon protocol, and does not cover Windows/macOS unit jobs that CI skips in the PR phase.
 - Real-environment verification uses an isolated daemon and local stub provider; it does not certify a release or an external provider.

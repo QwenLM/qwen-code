@@ -211,6 +211,96 @@ function taskToneClass(task: SubSessionTaskState): string {
   }
 }
 
+function SubSessionsFollowUpDialog({
+  open,
+  busy,
+  eligibleCount,
+  blockedCount,
+  onOpenChange,
+  onConfirm,
+}: {
+  open: boolean;
+  busy: boolean;
+  eligibleCount: number;
+  blockedCount: number;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: (prompt: string) => void;
+}) {
+  const { t } = useI18n();
+  const promptId = useId();
+  const [prompt, setPrompt] = useState('');
+  useEffect(() => {
+    if (!open) setPrompt('');
+  }, [open]);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (busy) return;
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent
+        data-testid="subsessions-follow-up-dialog"
+        showCloseButton={false}
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {t('sessionsOverview.subSessions.followUpDialogTitle')}
+          </DialogTitle>
+          <DialogDescription>
+            {t('sessionsOverview.subSessions.followUpDialogDescription', {
+              count: eligibleCount,
+            })}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-2">
+          <Label htmlFor={promptId}>
+            {t('sessionsOverview.subSessions.followUpPromptLabel')}
+          </Label>
+          <Textarea
+            id={promptId}
+            value={prompt}
+            onChange={(event) => setPrompt(event.target.value)}
+            placeholder={t(
+              'sessionsOverview.subSessions.followUpPromptPlaceholder',
+            )}
+            disabled={busy}
+            rows={4}
+          />
+          {blockedCount > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {t('sessionsOverview.subSessions.followUpBlockedSelected', {
+                count: blockedCount,
+              })}
+            </p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onOpenChange(false)}
+          >
+            {t('sessionsOverview.subSessions.cancel')}
+          </Button>
+          <Button
+            type="button"
+            disabled={busy || prompt.trim().length === 0 || eligibleCount === 0}
+            data-testid="subsessions-follow-up-confirm"
+            onClick={() => onConfirm(prompt)}
+          >
+            {t('sessionsOverview.subSessions.followUpConfirm', {
+              count: eligibleCount,
+            })}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function SubSessionsOverview({
   cards,
   excludedWorkspaceCwds,
@@ -244,13 +334,11 @@ export function SubSessionsOverview({
     () => new Set(),
   );
   const [followUpOpen, setFollowUpOpen] = useState(false);
-  const [followUpPrompt, setFollowUpPrompt] = useState('');
   const [pendingStopRows, setPendingStopRows] = useState<
     SubSessionRow[] | null
   >(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
-  const followUpPromptId = useId();
 
   const plan = useMemo(
     () =>
@@ -483,91 +571,92 @@ export function SubSessionsOverview({
     [visibleRows],
   );
 
-  const confirmFollowUp = useCallback(() => {
-    const prompt = followUpPrompt.trim();
-    const callerSessionId = followUpPolicy.callerSessionId;
-    if (
-      !prompt ||
-      batchBusy ||
-      !callerSessionId ||
-      !client ||
-      typeof client.sendToSubSession !== 'function'
-    ) {
-      return;
-    }
-    const targets: Array<{
-      row: SubSessionRow;
-      request: SendToSubSessionRequest;
-    }> = [];
-    for (const row of selectedRows) {
-      const request = buildSubSessionFollowUpRequest(
-        row,
-        followUpPolicy,
-        prompt,
-      );
-      if (request) targets.push({ row, request });
-    }
-    if (targets.length === 0) return;
-    setFollowUpOpen(false);
-    setFollowUpPrompt('');
-    setBatchResult(null);
-    setBatchBusy(true);
-    const clientId = connection.clientId;
-    void (async () => {
-      try {
-        const settled = await Promise.allSettled(
-          targets.map(async ({ request }) => {
-            await client.sendToSubSession(callerSessionId, request, clientId);
-          }),
+  const confirmFollowUp = useCallback(
+    (promptText: string) => {
+      const prompt = promptText.trim();
+      const callerSessionId = followUpPolicy.callerSessionId;
+      if (
+        !prompt ||
+        batchBusy ||
+        !callerSessionId ||
+        !client ||
+        typeof client.sendToSubSession !== 'function'
+      ) {
+        return;
+      }
+      const targets: Array<{
+        row: SubSessionRow;
+        request: SendToSubSessionRequest;
+      }> = [];
+      for (const row of selectedRows) {
+        const request = buildSubSessionFollowUpRequest(
+          row,
+          followUpPolicy,
+          prompt,
         );
-        if (!mountedRef.current) return;
-        const items: BatchResultItem[] = settled.map((outcome, index) => {
-          const row = targets[index]!.row;
-          if (outcome.status === 'fulfilled') {
-            return { key: row.key, label: row.label, ok: true };
-          }
-          return {
-            key: row.key,
-            label: row.label,
-            ok: false,
-            error: errorMessage(outcome.reason),
-          };
-        });
-        setBatchResult({ action: 'followUp', items });
-        const succeededKeys = new Set(
-          items.filter((item) => item.ok).map((item) => item.key),
-        );
-        if (succeededKeys.size > 0) {
-          setSelectedKeys((previous) => {
-            const next = new Set(previous);
-            for (const key of succeededKeys) next.delete(key);
-            return next;
+        if (request) targets.push({ row, request });
+      }
+      if (targets.length === 0) return;
+      setFollowUpOpen(false);
+      setBatchResult(null);
+      setBatchBusy(true);
+      const clientId = connection.clientId;
+      void (async () => {
+        try {
+          const settled = await Promise.allSettled(
+            targets.map(async ({ request }) => {
+              await client.sendToSubSession(callerSessionId, request, clientId);
+            }),
+          );
+          if (!mountedRef.current) return;
+          const items: BatchResultItem[] = settled.map((outcome, index) => {
+            const row = targets[index]!.row;
+            if (outcome.status === 'fulfilled') {
+              return { key: row.key, label: row.label, ok: true };
+            }
+            return {
+              key: row.key,
+              label: row.label,
+              ok: false,
+              error: errorMessage(outcome.reason),
+            };
           });
-          for (const { row } of targets) {
-            if (!row.daemonLink && succeededKeys.has(row.key)) {
-              onRefreshWorkspace?.(row.workspaceCwd);
+          setBatchResult({ action: 'followUp', items });
+          const succeededKeys = new Set(
+            items.filter((item) => item.ok).map((item) => item.key),
+          );
+          if (succeededKeys.size > 0) {
+            setSelectedKeys((previous) => {
+              const next = new Set(previous);
+              for (const key of succeededKeys) next.delete(key);
+              return next;
+            });
+            for (const { row } of targets) {
+              if (!row.daemonLink && succeededKeys.has(row.key)) {
+                onRefreshWorkspace?.(row.workspaceCwd);
+              }
             }
           }
+          await Promise.resolve()
+            .then(() => onRefreshCatalog?.())
+            .catch(() => undefined);
+          refreshParentTasks();
+        } finally {
+          if (mountedRef.current) setBatchBusy(false);
         }
-        await Promise.resolve()
-          .then(() => onRefreshCatalog?.())
-          .catch(() => undefined);
-        refreshParentTasks();
-      } finally {
-        if (mountedRef.current) setBatchBusy(false);
-      }
-    })();
-  }, [
-    batchBusy,
-    client,
-    connection.clientId,
-    followUpPolicy,
-    followUpPrompt,
-    onRefreshCatalog,
-    onRefreshWorkspace,
-    refreshParentTasks,
-    selectedRows,
-  ]);
+      })();
+    },
+    [
+      batchBusy,
+      client,
+      connection.clientId,
+      followUpPolicy,
+      onRefreshCatalog,
+      onRefreshWorkspace,
+      refreshParentTasks,
+      selectedRows,
+    ],
+  );
 
   const confirmStop = useCallback(() => {
     const targetRows = pendingStopRows;
@@ -1235,76 +1324,14 @@ export function SubSessionsOverview({
         </div>
       )}
 
-      <Dialog
+      <SubSessionsFollowUpDialog
         open={followUpOpen}
-        onOpenChange={(open) => {
-          if (batchBusy) return;
-          setFollowUpOpen(open);
-          if (!open) setFollowUpPrompt('');
-        }}
-      >
-        <DialogContent
-          data-testid="subsessions-follow-up-dialog"
-          showCloseButton={false}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {t('sessionsOverview.subSessions.followUpDialogTitle')}
-            </DialogTitle>
-            <DialogDescription>
-              {t('sessionsOverview.subSessions.followUpDialogDescription', {
-                count: eligibleFollowUpRows.length,
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor={followUpPromptId}>
-              {t('sessionsOverview.subSessions.followUpPromptLabel')}
-            </Label>
-            <Textarea
-              id={followUpPromptId}
-              value={followUpPrompt}
-              onChange={(event) => setFollowUpPrompt(event.target.value)}
-              placeholder={t(
-                'sessionsOverview.subSessions.followUpPromptPlaceholder',
-              )}
-              disabled={batchBusy}
-              rows={4}
-            />
-            {blockedFollowUpCount > 0 && (
-              <p className="text-xs text-muted-foreground">
-                {t('sessionsOverview.subSessions.followUpBlockedSelected', {
-                  count: blockedFollowUpCount,
-                })}
-              </p>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={batchBusy}
-              onClick={() => setFollowUpOpen(false)}
-            >
-              {t('sessionsOverview.subSessions.cancel')}
-            </Button>
-            <Button
-              type="button"
-              disabled={
-                batchBusy ||
-                followUpPrompt.trim().length === 0 ||
-                eligibleFollowUpRows.length === 0
-              }
-              data-testid="subsessions-follow-up-confirm"
-              onClick={confirmFollowUp}
-            >
-              {t('sessionsOverview.subSessions.followUpConfirm', {
-                count: eligibleFollowUpRows.length,
-              })}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        busy={batchBusy}
+        eligibleCount={eligibleFollowUpRows.length}
+        blockedCount={blockedFollowUpCount}
+        onOpenChange={setFollowUpOpen}
+        onConfirm={confirmFollowUp}
+      />
 
       <AlertDialog
         open={pendingStopRows !== null}

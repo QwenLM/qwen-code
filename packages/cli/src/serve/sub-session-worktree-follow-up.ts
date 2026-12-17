@@ -96,11 +96,11 @@ function describeFollowUpRestoreFailure(
       return `The destination worktree state is missing or invalid. Open the destination session or inspect its worktree sidecar, then retry. ${notSent}`;
     case 'Worktree sidecar changed during restore':
       return `The destination worktree state changed during restore. Retry the follow-up. ${notSent}`;
-    case 'Worktree sidecar belongs to another workspace':
+    case 'legacy sidecar belongs to another workspace':
       return `The destination worktree belongs to another workspace. Open the destination session in that workspace, then retry. ${notSent}`;
     case 'Worktree sidecar workspace is missing or inaccessible':
       return `The destination worktree workspace directory is missing or inaccessible. Restore the workspace or open the destination session, then retry. ${notSent}`;
-    case 'Worktree sidecar path failed containment':
+    case 'worktree sidecar path failed containment':
       return `The destination worktree path is outside the allowed worktree roots. Fix the sidecar or worktree.root setting before retrying. ${notSent}`;
     case 'Worktree relocation was rejected':
     case 'Active session is outside its worktree':

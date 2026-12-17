@@ -232,10 +232,14 @@ import {
 import {
   copySessionCwdSidecar,
   moveSessionCwdSidecar,
-  readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
 } from './session-cwd-sidecar.js';
+import {
+  readProjectSessionHeadResult,
+  readSessionRecordedCwdEvidence,
+  type SessionRecordedCwdReadResult,
+} from './session-recorded-cwd.js';
 import {
   moveSessionArtifactSummarySidecar,
   readSessionArtifactSummarySidecar,
@@ -1511,28 +1515,15 @@ export class SessionService {
     sessionId: string,
     filePath: string,
   ): Promise<ChatRecord | undefined> {
-    try {
-      const records = await jsonl.readLines<ChatRecord>(filePath, 1);
-      if (records.length === 0) {
-        return undefined;
-      }
-      const firstRecord = records[0];
-      if (
-        typeof firstRecord.sessionId !== 'string' ||
-        typeof firstRecord.cwd !== 'string' ||
-        firstRecord.sessionId.toLowerCase() !== sessionId.toLowerCase() ||
-        !(await this.sessionBelongsToCurrentProject(sessionId, firstRecord.cwd))
-      ) {
-        return undefined;
-      }
-      return firstRecord;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return undefined;
-      }
-      this.warn(`readProjectSessionHead: failed to read ${filePath}: ${error}`);
-      throw error;
-    }
+    const result = await readProjectSessionHeadResult(
+      sessionId,
+      filePath,
+      (id, cwd) => this.sessionBelongsToCurrentProject(id, cwd),
+      (message) => this.warn(message),
+    );
+    if (result.status === 'readable') return result.head;
+    if (result.status === 'unreadable') throw result.error;
+    return undefined;
   }
 
   /**
@@ -1567,24 +1558,26 @@ export class SessionService {
     return this.readCreationMetadataInternal(sessionId, [state], true);
   }
 
-  /** Reads a session's durable cwd from its cwd sidecar or transcript head. */
+  /**
+   * Reads a session's durable cwd from its cwd sidecar or transcript head,
+   * distinguishing a definitive absence (no sidecar and no transcript file)
+   * from unreadable or invalid cwd evidence, which callers must fail closed on.
+   */
   async readSessionRecordedCwdIfReadable(
     sessionId: string,
     state: SessionArchiveState,
-  ): Promise<string | undefined> {
-    const cwdSidecar = readSessionCwdSidecar(
-      sessionCwdSidecarPath(this.getChatsDirForState(state), sessionId),
-    );
-    if (cwdSidecar) return cwdSidecar.cwd;
-    try {
-      const head = await this.readProjectSessionHead(
-        sessionId,
-        this.getSessionFilePath(sessionId, state),
-      );
-      return typeof head?.cwd === 'string' ? head.cwd : undefined;
-    } catch {
-      return undefined;
-    }
+  ): Promise<SessionRecordedCwdReadResult> {
+    return readSessionRecordedCwdEvidence({
+      sessionId,
+      chatsDir: this.getChatsDirForState(state),
+      readProjectHead: () =>
+        readProjectSessionHeadResult(
+          sessionId,
+          this.getSessionFilePath(sessionId, state),
+          (id, cwd) => this.sessionBelongsToCurrentProject(id, cwd),
+          (message) => this.warn(message),
+        ),
+    });
   }
 
   async readSessionReferenceSource(sessionId: string, signal: AbortSignal) {

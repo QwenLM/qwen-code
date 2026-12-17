@@ -73,4 +73,20 @@ describe('restoreColdWorktreeFollowUp typed integrity refusal mapping', () => {
       /destination worktree checkout is missing or inaccessible.*not sent to the main workspace/s,
     );
   });
+
+  it.each([
+    [
+      new Error('legacy sidecar belongs to another workspace'),
+      /destination worktree belongs to another workspace\. Open the destination session in that workspace, then retry\. The follow-up was not sent to the main workspace\./,
+    ],
+    [
+      new Error('worktree sidecar path failed containment'),
+      /destination worktree path is outside the allowed worktree roots\. Fix the sidecar or worktree\.root setting before retrying\. The follow-up was not sent to the main workspace\./,
+    ],
+  ])(
+    'maps legacy plain error "%s" to an actionable refusal',
+    async (error, pattern) => {
+      await expect(followUpWithRestoreError(error)).rejects.toThrow(pattern);
+    },
+  );
 });

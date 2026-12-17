@@ -204,6 +204,25 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
         const options = launcherOptions.get(canonicalizeWorkspace(cwd));
         expect(typeof options?.restoreColdWorktreeSession).toBe('function');
       }
+      const missingSessionId = '00000000-0000-4000-8000-000000000000';
+      const secondaryOptions = launcherOptions.get(
+        canonicalizeWorkspace(secondary),
+      );
+      const primaryOptions = launcherOptions.get(
+        canonicalizeWorkspace(primary),
+      );
+      await expect(
+        secondaryOptions!.restoreColdWorktreeSession!({
+          sessionId: missingSessionId,
+          workspaceCwd: secondaryOptions!.boundWorkspace,
+        }),
+      ).rejects.not.toThrow(/belongs to another workspace/i);
+      await expect(
+        secondaryOptions!.restoreColdWorktreeSession!({
+          sessionId: missingSessionId,
+          workspaceCwd: primaryOptions!.boundWorkspace,
+        }),
+      ).rejects.toThrow(/belongs to another workspace/i);
       await expect(
         launcherOptions
           .get(canonicalizeWorkspace(primary))

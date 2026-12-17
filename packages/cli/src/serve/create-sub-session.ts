@@ -552,6 +552,8 @@ export interface CreateSubSessionLauncherOptions {
   isTrusted?: (bridge: AcpSessionBridge) => boolean;
   /** Optional lazy resolver for the workspace's `worktree.root` setting (or fail-closed sentinel). */
   getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  /** Optional daemon warning sink for fail-closed classification details. */
+  warn?: (message: string, fields?: Record<string, unknown>) => void;
   /** Durable sub-session task registry; defaults from `runtimeBaseDir`. */
   taskRegistry?: SubSessionTaskRegistry;
   /**
@@ -1903,6 +1905,7 @@ export function createSubSessionLauncher(
     readDaemonLinks = readDaemonLinkFile,
     isTrusted,
     getWorktreeRoot,
+    warn,
     restoreColdWorktreeSession,
   } = opts;
   const firstTurnTimeoutMs = opts.firstTurnTimeoutMs ?? FIRST_TURN_TIMEOUT_MS;
@@ -2184,17 +2187,28 @@ export function createSubSessionLauncher(
       result.state === 'valid' ? [result.session] : [],
     );
     if (!isLive && validWorktrees.length === 0 && storedId !== undefined) {
-      const recordedCwd = await service.readSessionRecordedCwdIfReadable(
+      const recordedCwdResult = await service.readSessionRecordedCwdIfReadable(
         storedId,
         'active',
       );
-      if (recordedCwd !== undefined) {
-        const { recordedInWorktree, invalidWorktreeRoot } =
+      if (recordedCwdResult.status === 'unreadable') {
+        throw new Error(
+          'The destination session cwd could not be verified. Open the destination session or inspect its worktree state, then retry; the follow-up was not sent to the main workspace.',
+        );
+      }
+      if (recordedCwdResult.status === 'found') {
+        const { recordedInWorktree, invalidWorktreeRoot, classificationError } =
           classifyRecordedSubSessionCwd(
-            recordedCwd,
+            recordedCwdResult.cwd,
             boundWorkspace,
             worktreeRoot,
           );
+        if (classificationError !== undefined) {
+          warn?.(
+            'sub-session recorded cwd classification failed; refusing to dispatch in the main workspace',
+            { sessionId: storedId, error: classificationError },
+          );
+        }
         if (recordedInWorktree) {
           if (invalidWorktreeRoot) {
             throw new InvalidWorktreeRootError(
