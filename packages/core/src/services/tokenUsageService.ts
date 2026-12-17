@@ -136,7 +136,7 @@ function addRecordToTotals(
   totals.apiDurationMs += record.apiDurationMs;
 }
 
-function normalizedOutputTokens(record: TokenUsageRecord): number {
+export function normalizedOutputTokens(record: TokenUsageRecord): number {
   return outputIncludesThoughts(record.authType)
     ? record.outputTokens
     : record.outputTokens + record.thoughtsTokens;
@@ -381,8 +381,15 @@ export function pruneCompletedMonthCache(
 // Metadata stays internal so the caller-facing aggregate map keeps its shape.
 const completedMonthSignatures = new WeakMap<
   TokenUsageCompletedMonthCache,
-  Map<string, fs.Stats>
+  Map<string, LedgerMonth>
 >();
+
+interface LedgerMonth {
+  filePath: string;
+  stats: fs.Stats;
+  bytesRead: number;
+  dropped: boolean;
+}
 
 type LedgerSessionIds = Map<string, Map<string, Set<string>>>;
 const ledgerSessionIds = new WeakMap<
@@ -757,30 +764,49 @@ async function accumulateMonthByDay(
   filePath: string,
   sinceLocalDate: string,
   table: TokenUsageDailyByModel,
-): Promise<void> {
-  if (!isRustUsageScanDisabled()) {
-    let fileSize: number | undefined;
-    try {
-      const stats = await fs.promises.stat(filePath);
-      if (stats.isFile()) {
-        fileSize = stats.size;
-      }
-    } catch {
-      // Let the legacy JS stream path surface the original filesystem error.
-    }
-    if (fileSize !== undefined && fileSize >= getRustTokenLedgerMinBytes()) {
-      const rustResult = await aggregateTokenUsageMonthWithRust(
+  stats: fs.Stats,
+): Promise<LedgerMonth> {
+  if (
+    !isRustUsageScanDisabled() &&
+    stats.isFile() &&
+    stats.size >= getRustTokenLedgerMinBytes()
+  ) {
+    const rustResult = await aggregateTokenUsageMonthWithRust(
+      filePath,
+      sinceLocalDate,
+      stats.size,
+    );
+    // A racing append leaves the native scanner's EOF unknown. Replay
+    // through JS to capture the exact byte count for hourly reads.
+    if (
+      rustResult !== null &&
+      (await fs.promises.stat(filePath)).size === stats.size
+    ) {
+      applyRustTokenLedgerResult(table, rustResult, filePath);
+      return {
         filePath,
-        sinceLocalDate,
-        fileSize,
-      );
-      if (rustResult !== null) {
-        applyRustTokenLedgerResult(table, rustResult, filePath);
-        return;
-      }
+        stats,
+        bytesRead: stats.size,
+        dropped: rustResult.dropped > 0,
+      };
     }
   }
-  const fileStream = fs.createReadStream(filePath);
+  const result = await streamLedgerRecords(filePath, (record) => {
+    if (record.localDate < sinceLocalDate) return;
+    rememberLatestLedgerDay(table, record);
+    rememberLedgerSession(table, record);
+    rememberLedgerExecution(table, record);
+    applyTokenUsageRecordToDaily(table, record, 1);
+  });
+  return { filePath, stats, ...result };
+}
+
+async function streamLedgerRecords(
+  filePath: string,
+  visit: (row: TokenUsageRecord) => void,
+  options?: { fd: fs.promises.FileHandle; end: number },
+): Promise<{ dropped: boolean; bytesRead: number }> {
+  const fileStream = fs.createReadStream(filePath, options);
   const rl = readline.createInterface({
     input: fileStream,
     crlfDelay: Infinity,
@@ -789,16 +815,17 @@ async function accumulateMonthByDay(
   try {
     for await (const line of rl) {
       if (line.trim().length === 0) continue;
-      for (const record of jsonl.parseLineTolerant<unknown>(line, filePath)) {
+      const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
+        line,
+        filePath,
+      );
+      if (!parsed.complete) dropped++;
+      for (const record of parsed.records) {
         if (!isTokenUsageRecord(record)) {
           dropped++;
           continue;
         }
-        if (record.localDate < sinceLocalDate) continue;
-        rememberLatestLedgerDay(table, record);
-        rememberLedgerSession(table, record);
-        rememberLedgerExecution(table, record);
-        applyTokenUsageRecordToDaily(table, record, 1);
+        visit(record);
       }
     }
   } finally {
@@ -808,6 +835,7 @@ async function accumulateMonthByDay(
   if (dropped > 0) {
     debugLogger.warn(`Dropped ${dropped} invalid record(s) from ${filePath}`);
   }
+  return { dropped: dropped > 0, bytesRead: fileStream.bytesRead };
 }
 
 /**
@@ -835,6 +863,7 @@ export async function loadTokenUsageDailyByModel(
 ): Promise<TokenUsageDailyByModel> {
   const table: TokenUsageDailyByModel = new Map();
   const dir = usageDir();
+  const months = new Map<string, LedgerMonth>();
   let files: string[];
   try {
     files = await fs.promises.readdir(dir);
@@ -850,43 +879,33 @@ export async function loadTokenUsageDailyByModel(
     }
     const month = file.slice(FILE_PREFIX.length, -FILE_EXTENSION.length);
     if (!isValidMonth(month) || month < sinceMonth) continue;
-    const filePath = path.join(dir, file);
+    const filePath = path.resolve(dir, file);
+    // Capture the byte boundary before reading so later appends cannot leak into a snapshot.
+    const stats = await fs.promises.stat(filePath);
     if (completedMonthCache && month < currentMonth) {
       let monthTable = completedMonthCache.get(filePath);
-      if (monthTable) {
-        const previous = completedMonthSignatures
-          .get(completedMonthCache)
-          ?.get(filePath);
-        if (!previous) {
-          monthTable = undefined;
-        } else {
-          const stats = await fs.promises.stat(filePath);
-          if (
-            stats.mtimeMs !== previous.mtimeMs ||
-            stats.size !== previous.size
-          ) {
-            monthTable = undefined;
-          } else {
-            // Refresh insertion order so bounded LRU caches retain hot months.
-            completedMonthCache.delete(filePath);
-            completedMonthCache.set(filePath, monthTable);
-          }
-        }
-      }
-      if (!monthTable) {
-        // A later append must invalidate this snapshot, not inherit its new signature.
-        const stats = await fs.promises.stat(filePath);
-        monthTable = new Map();
-        await accumulateMonthByDay(filePath, '', monthTable);
-        // Mirror the hit-path recency touch so a just-rebuilt month is not the
-        // next eviction victim of the bounded LRU cache.
-        completedMonthCache.delete(filePath);
-        completedMonthCache.set(filePath, monthTable);
-        const signatures =
-          completedMonthSignatures.get(completedMonthCache) ?? new Map();
-        signatures.set(filePath, stats);
+      let signatures = completedMonthSignatures.get(completedMonthCache);
+      if (!signatures) {
+        signatures = new Map();
         completedMonthSignatures.set(completedMonthCache, signatures);
       }
+      let snapshot = signatures.get(filePath);
+      if (
+        !monthTable ||
+        !snapshot ||
+        snapshot.stats.mtimeMs !== stats.mtimeMs ||
+        snapshot.stats.size !== stats.size ||
+        snapshot.stats.ino !== stats.ino ||
+        snapshot.stats.dev !== stats.dev
+      ) {
+        monthTable = new Map();
+        snapshot = await accumulateMonthByDay(filePath, '', monthTable, stats);
+        signatures.set(filePath, snapshot);
+      }
+      months.set(month, snapshot);
+      // Refresh insertion order so bounded LRU caches retain hot months.
+      completedMonthCache.delete(filePath);
+      completedMonthCache.set(filePath, monthTable);
       let aggregates = monthTable;
       if (sinceLocalDate > `${month}-01`) {
         // Reuse whole-month aggregates, but never their out-of-window evidence.
@@ -897,7 +916,15 @@ export async function loadTokenUsageDailyByModel(
         const scopedEvidence: TokenUsageDailyByModel =
           cachedEvidence ?? new Map();
         if (!cachedEvidence) {
-          await accumulateMonthByDay(filePath, sinceLocalDate, scopedEvidence);
+          months.set(
+            month,
+            await accumulateMonthByDay(
+              filePath,
+              sinceLocalDate,
+              scopedEvidence,
+              stats,
+            ),
+          );
           aggregates = scopedEvidence;
         }
         mergeTokenUsageSessionIds(table, scopedEvidence);
@@ -929,10 +956,70 @@ export async function loadTokenUsageDailyByModel(
         }
       }
     } else {
-      await accumulateMonthByDay(filePath, sinceLocalDate, table);
+      months.set(
+        month,
+        await accumulateMonthByDay(filePath, sinceLocalDate, table, stats),
+      );
     }
   }
+  loadedLedgerMonths.set(table, months);
   return table;
+}
+
+// A later request need not run inside the loader's runtime scope. Never
+// reconstruct paths from ambient storage or from caller-supplied metadata.
+const loadedLedgerMonths = new WeakMap<
+  TokenUsageDailyByModel,
+  Map<string, LedgerMonth>
+>();
+
+export function copyLedgerMonths(
+  source: TokenUsageDailyByModel,
+  target: TokenUsageDailyByModel,
+): void {
+  const months = loadedLedgerMonths.get(source);
+  if (months) loadedLedgerMonths.set(target, months);
+}
+
+export function ledgerMonthDropped(
+  table: TokenUsageDailyByModel,
+  month: string,
+): boolean {
+  return loadedLedgerMonths.get(table)?.get(month)?.dropped ?? false;
+}
+
+/** True when the original month could not be fully recovered or changed. */
+export async function streamLedgerMonth(
+  table: TokenUsageDailyByModel,
+  month: string,
+  visit: (row: TokenUsageRecord) => void,
+): Promise<boolean> {
+  const snapshot = loadedLedgerMonths.get(table)?.get(month);
+  if (!snapshot?.bytesRead) return true;
+  const { filePath, stats, bytesRead } = snapshot;
+  const fd = await fs.promises.open(filePath, 'r');
+  try {
+    const current = await fd.stat();
+    if (
+      current.dev !== stats.dev ||
+      current.ino !== stats.ino ||
+      current.size < bytesRead ||
+      (current.size === stats.size && current.mtimeMs !== stats.mtimeMs)
+    )
+      return true;
+    // Ledgers are append-only. Pin both the open file and the original EOF.
+    const result = await streamLedgerRecords(filePath, visit, {
+      fd,
+      end: bytesRead - 1,
+    });
+    return (
+      result.dropped ||
+      result.bytesRead !== bytesRead ||
+      current.size !== bytesRead
+    );
+  } finally {
+    await fd.close();
+  }
 }
 
 /** The latest day can be copied without letting older rows exhaust its budget. */

@@ -1477,6 +1477,9 @@ describe('post-merge push lane', () => {
       'fetch --no-tags --deepen=300 --filter=blob:none',
     );
     expect(fetchCode).toContain('git merge-base --all "${LINT_BASE_SHA}" HEAD');
+    expect(fetchCode).toContain(
+      '[ "${merge_base}" != "${LINT_BASE_SHA}" ] || return 0',
+    );
     expect(fetchCode).toContain('history_usable || state=$?');
     expect(fetchCode).toContain("reason='deepen fetch aborted'; break;");
     expect(fetchCode).toContain(
@@ -1588,13 +1591,32 @@ describe('post-merge push lane', () => {
   );
 
   it.each([
-    ['first fetch aborts', 1, 99, 99, 1, 0, 'deepen fetch aborted'],
-    ['third fetch aborts', 3, 99, 99, 3, 2, 'deepen fetch aborted'],
-    ['cap exhausted', 0, 99, 99, 3, 3, 'deepen cap reached'],
-    ['initially ambiguous', 0, 99, 0, 0, 0, 'ambiguous merge base'],
-    ['ambiguous after final deepen', 0, 99, 3, 3, 3, 'ambiguous merge base'],
-    ['already usable', 0, 0, 99, 0, 0, null],
-    ['shallow boundary recovered', 0, 1, 99, 1, 1, null],
+    ['first fetch aborts', 1, 99, 99, 1, 0, 'deepen fetch aborted', false],
+    ['third fetch aborts', 3, 99, 99, 3, 2, 'deepen fetch aborted', false],
+    ['cap exhausted', 0, 99, 99, 3, 3, 'deepen cap reached', false],
+    ['initially ambiguous', 0, 99, 0, 0, 0, 'ambiguous merge base', false],
+    [
+      'ambiguous after final deepen',
+      0,
+      99,
+      3,
+      3,
+      3,
+      'ambiguous merge base',
+      false,
+    ],
+    ['already usable', 0, 0, 99, 0, 0, null, false],
+    ['shallow boundary recovered', 0, 1, 99, 1, 1, null, false],
+    [
+      'base already merged despite shallow boundary',
+      0,
+      99,
+      99,
+      0,
+      0,
+      null,
+      true,
+    ],
   ])(
     'reports incremental history: %s',
     (
@@ -1605,6 +1627,7 @@ describe('post-merge push lane', () => {
       attempts,
       deepens,
       reason,
+      baseMerged,
     ) => {
       const dir = mkdtempSync(join(tmpdir(), 'qwen-lint-history-'));
       try {
@@ -1661,7 +1684,7 @@ describe('post-merge push lane', () => {
               ...process.env,
               LINT_BASE_SHA: 'a'.repeat(40),
               LINT_HEAD_SHA: 'b'.repeat(40),
-              MERGE_BASE: 'c'.repeat(40),
+              MERGE_BASE: (baseMerged ? 'a' : 'c').repeat(40),
               BOUNDARY: 'e'.repeat(40),
               SHALLOW_PATH: shallow,
               GITHUB_STEP_SUMMARY: summary,

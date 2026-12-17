@@ -13,7 +13,8 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { BundledLanguage, ThemedToken } from 'shiki';
 import { useI18n } from '../../i18n';
-import { useTheme, WebShellThemeId } from '../../themeContext';
+import { useTheme, usePresetId, WebShellThemeId } from '../../themeContext';
+import { presets, type WebShellPresetId } from '../../themes/presets';
 import {
   getCodeHighlighter,
   isTooLargeToHighlight,
@@ -57,7 +58,12 @@ async function buildRows(
   hunks: DaemonDiffHunk[],
   path: string,
   theme: string,
+  presetId: WebShellPresetId,
 ): Promise<DiffRow[]> {
+  const colorReplacements =
+    presets[presetId].syntax === 'graphite'
+      ? SYNTAX_COLOR_REPLACEMENTS
+      : undefined;
   const { resolvedLang } = resolveFenceLanguage(languageForPath(path));
   let highlighter: Awaited<ReturnType<typeof getCodeHighlighter>> | null = null;
   if (resolvedLang !== 'text') {
@@ -97,7 +103,7 @@ async function buildRows(
           newTokens = highlighter.codeToTokens(newCode, {
             lang,
             theme,
-            colorReplacements: SYNTAX_COLOR_REPLACEMENTS,
+            colorReplacements,
           }).tokens;
         } catch {
           newTokens = null;
@@ -108,7 +114,7 @@ async function buildRows(
           oldTokens = highlighter.codeToTokens(oldCode, {
             lang,
             theme,
-            colorReplacements: SYNTAX_COLOR_REPLACEMENTS,
+            colorReplacements,
           }).tokens;
         } catch {
           oldTokens = null;
@@ -183,6 +189,7 @@ function DiffHunks({ hunks, path }: { hunks: DaemonDiffHunk[]; path: string }) {
   const { t } = useI18n();
   const theme = useTheme();
   const shikiTheme = shikiThemeFor(theme);
+  const presetId = usePresetId();
   const [rows, setRows] = useState<DiffRow[] | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -190,7 +197,7 @@ function DiffHunks({ hunks, path }: { hunks: DaemonDiffHunk[]; path: string }) {
     let cancelled = false;
     setRows(null);
     setFailed(false);
-    buildRows(hunks, path, shikiTheme)
+    buildRows(hunks, path, shikiTheme, presetId)
       .then((built) => {
         if (!cancelled) setRows(built);
       })
@@ -204,7 +211,7 @@ function DiffHunks({ hunks, path }: { hunks: DaemonDiffHunk[]; path: string }) {
     return () => {
       cancelled = true;
     };
-  }, [hunks, path, shikiTheme]);
+  }, [hunks, path, shikiTheme, presetId]);
 
   if (failed) {
     return (

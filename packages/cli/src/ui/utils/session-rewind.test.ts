@@ -46,6 +46,8 @@ function setup() {
     snapshots.findIndex((snapshot) => snapshot.promptId === promptId),
   );
   const client = { getHistoryShallow: () => api, truncateHistory };
+  const getRejectedPromptSuccessor =
+    vi.fn<(id: string) => string | null | undefined>();
   const config = {
     getShellExecutionSandbox: () => undefined,
     getLlmClient: vi.fn(() => client),
@@ -53,6 +55,7 @@ function setup() {
     getChatRecordingService: vi.fn(() => ({
       rewindRecording,
       getRewindTurnIndex,
+      getRejectedPromptSuccessor,
     })),
   } as unknown as Config;
   const commit = vi.fn(() => {
@@ -67,6 +70,7 @@ function setup() {
     rewindRecording,
     getSnapshots,
     getRewindTurnIndex,
+    getRejectedPromptSuccessor,
     snapshots,
     api,
     commit,
@@ -74,6 +78,38 @@ function setup() {
 }
 
 describe('shared rewind transaction', () => {
+  it.each([null, 'p3'])(
+    'removes the rejected prompt and its successors (next %s)',
+    async (next) => {
+      const h = setup();
+      h.api.pop();
+      h.getRejectedPromptSuccessor.mockReturnValue(next);
+      if (next) {
+        h.history.push({ type: 'user', id: 5, text: 'later', promptId: next });
+        h.api.push({ role: 'user', parts: [{ text: 'later' }] });
+        markApiHistoryPrompt(h.api[2], next);
+      }
+      const result = await rewindSession(
+        h.config,
+        h.history,
+        h.history[3],
+        'conversation',
+        h.commit,
+        () => true,
+      );
+      expect(result.messages).toEqual([]);
+      expect(h.getRejectedPromptSuccessor).toHaveBeenCalledWith('p2');
+      expect(h.truncateHistory).toHaveBeenCalledWith(2);
+      expect(h.commit).toHaveBeenCalledWith(h.history.slice(0, 3), 'same');
+      expect(h.rewindRecording).toHaveBeenCalledWith(
+        1,
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(h.rewind).not.toHaveBeenCalled();
+    },
+  );
+
   it('uses identified duplicate text and the recorded boundary, committing UI before the recording branch', async () => {
     const h = setup();
     const result = await rewindSession(

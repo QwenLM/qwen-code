@@ -373,8 +373,6 @@ const EN: Messages = {
   'managed.discarded': 'Request discarded. The draft is back in the composer.',
   'managed.newRequired': 'Start a new task to send another message.',
   'managed.truncated': '[Details truncated]',
-  'managed.userShell.timedOut': 'Timed out',
-  'managed.userShell.exitCode': (v) => `Exit code: ${v?.code}`,
   'managed.actions.title': 'Pending requests',
   'managed.actions.root': 'This session',
   'managed.actions.child': (v) => `Child session · ${v?.session}`,
@@ -1083,7 +1081,6 @@ const EN: Messages = {
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
   'timeline.outline': 'Conversation outline',
-  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.chapter': 'Conversation chapter',
   'timeline.chapterTurns': (v) => {
@@ -1486,6 +1483,8 @@ const EN: Messages = {
   'restartRecovery.hide': 'Hide',
   'restartRecovery.continue': 'Continue',
   'restartRecovery.continueAll': 'Continue all',
+  'restartRecovery.dismiss': 'Dismiss',
+  'restartRecovery.dismissAll': 'Dismiss all',
   'restartRecovery.confirmToolTurn': 'Confirm and continue',
   'restartRecovery.toolTurnHint':
     'This task stopped during a tool call. Continuing closes the unfinished call as failed before the model resumes.',
@@ -1497,8 +1496,11 @@ const EN: Messages = {
   'restartRecovery.notContinuable':
     'This task is no longer waiting for recovery.',
   'restartRecovery.failed': 'Could not continue',
+  'restartRecovery.dismissFailed': 'Could not dismiss',
   'restartRecovery.batchStopped':
     'No reply from the daemon. Earlier sessions may already be running; check their state before retrying.',
+  'restartRecovery.dismissBatchStopped':
+    'No reply from the daemon. Earlier dismissals may already have been saved; refresh before retrying.',
   'restartRecovery.loadFailed': 'Could not read interrupted tasks',
   'restartRecovery.retry': 'Retry',
   'restartRecovery.truncated':
@@ -1801,11 +1803,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
-  'contextUsage.accessibleUsage': (v) =>
-    `${v?.used} of ${v?.total} tokens used`,
   'contextUsage.viewDetails': 'View details',
-  'contextUsage.viewInConversation':
-    'Click to view the breakdown in the conversation.',
   'daemon.title': 'Daemon Status',
   'daemon.connection.title': 'Connections',
   'daemon.connection.target': 'Current target',
@@ -2165,6 +2163,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyCancel': 'Cancel',
   'editor.historyDeletePrompt': 'Remove this entry from history?',
   'editor.historyDeleteConfirm': 'Remove',
+  'editor.longSessionHintShort': 'Long chat. Try a new one.',
+  'editor.longSessionHint':
+    'This chat is long. A new chat may give better results.',
+  'editor.continuationTitle': 'Reference this chat and continue in a new one',
+  'editor.continuationPrompt':
+    'Please read the previous chat and continue where we left off.',
+  'editor.continuationUnavailable':
+    'Could not read the previous chat. Retry or remove the reference.',
+  'editor.continuationAttachments':
+    'Only text and file references can move to a new chat. Keep other attachments in this chat.',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -3448,6 +3456,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'shell.result.empty': 'No output',
   'shell.result.unavailable': 'Output is unavailable for this tool call.',
   'shell.result.exited': (v) => `Exited with code ${v?.code}`,
+  'shell.card.aborted': 'Aborted',
+  'shell.card.timedOut': 'Timed out',
+  'shell.card.failed': 'Failed',
+  'shell.card.exitCode': (v) => `exit ${v?.code}`,
+  'shell.card.rerun': 'Run again',
+  'shell.card.edit': 'Edit command',
+  'shell.card.stop': 'Stop',
+  'shell.card.openTerminal': 'Open in terminal',
+  'shell.card.expand': 'Show all',
+  'shell.card.collapse': 'Show less',
+  'shell.card.copyOutput': 'Copy output',
   'turnCalls.open': 'View tool calls',
   'turnCalls.title': 'Tool calls',
   'turnCalls.count': (v) => `${v?.count ?? 0} tool calls`,
@@ -4274,7 +4293,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
-  'model.shortcuts': 'Model shortcuts',
   'model.section': 'Model',
   'model.search': 'Search models',
   'reasoning.options': 'Options',
@@ -4288,8 +4306,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'reasoning.effort.high': 'High',
   'reasoning.effort.xhigh': 'Extra High',
   'reasoning.effort.max': 'Max',
-  'reasoning.effort.hint':
-    'Enable extended reasoning before answering. Choose Off for faster replies.',
   'reasoning.updateFailed': 'Failed to update reasoning options',
   'model.setFast': 'Set Fast Model',
   'model.setVoice': 'Set Voice Model',
@@ -5953,12 +5969,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
-  'welcome.explore': 'Explore project',
-  'welcome.explorePrompt':
-    'Explain what this project does and point out its main files. Do not change any files.',
-  'welcome.run': 'How to run',
-  'welcome.runPrompt':
-    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': 'Explore project',
+        'welcome.explorePrompt':
+          'Explain what this project does and point out its main files. Do not change any files.',
+        'welcome.run': 'How to run',
+        'welcome.runPrompt':
+          'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+      } satisfies Messages)),
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
