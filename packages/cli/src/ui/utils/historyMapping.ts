@@ -6,9 +6,12 @@
 
 import type { HistoryItem, HistoryItemUser } from '../types.js';
 import type { Content } from '@google/genai';
-import type { ApiUserPromptOptions } from '@qwen-code/qwen-code-core';
+import type {
+  ApiUserPromptOptions,
+  ChatRecordingService,
+} from '@qwen-code/qwen-code-core';
 import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
-import { findApiHistoryPromptIndex } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { findRewindCutPoint } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { getStartupContextLength } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { isApiUserPrompt } from '@qwen-code/qwen-code-core/services/api-user-prompt.js';
 import { isSlashCommand } from './commandUtils.js';
@@ -89,8 +92,8 @@ function findLastSuccessfulCompressionIndex(history: HistoryItem[]): number {
  * Computes the number of API Content[] entries to keep when rewinding
  * to a specific user turn in the UI history.
  *
- * Identified turns require exactly one matching entry in the retained region
- * of each history; a missing or ambiguous identity returns -1. Legacy turns
+ * A rejected input has an explicit cut but no model entry. Other turns
+ * require a unique matching entry in the retained region. Legacy turns
  * require a shared source-record link rather than positional mapping.
  *
  * Note: In IDE mode, additional user Content entries may be injected for
@@ -108,6 +111,8 @@ export function computeApiTruncationIndex(
   uiHistory: HistoryItem[],
   targetUserItemId: number,
   apiHistory: Content[],
+  recorder?: ChatRecordingService,
+  chat?: { getRejectedPromptCutPoint(id: string): number | undefined },
 ): number {
   const targetIndex = uiHistory.findIndex(
     (item) => item.id === targetUserItemId,
@@ -141,7 +146,13 @@ export function computeApiTruncationIndex(
     ) {
       return -1;
     }
-    return findApiHistoryPromptIndex(apiHistory, rewindId, startIndex);
+    return findRewindCutPoint(
+      apiHistory,
+      rewindId,
+      startIndex,
+      recorder,
+      chat?.getRejectedPromptCutPoint?.(rewindId),
+    );
   }
   return -1;
 }
