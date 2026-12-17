@@ -3920,9 +3920,10 @@ async function runQwenServeImpl(
   // The parsed `ParsedAllowOriginPatterns` is then re-derived in
   // `createServeApp` to avoid threading an extra option shape through;
   // re-parsing is O(n) over operator-listed patterns and only happens
-  // once at boot. This runs after OAuth bootstrap so a pure-OAuth
-  // deployment (`allowBearer: false`) admits a non-loopback exact origin
-  // without an unused bearer token; `*` still requires a token.
+  // once at boot. This runs after OAuth bootstrap so an OAuth-enabled
+  // deployment (`remoteOAuthRuntime`, regardless of `allowBearer`) admits a
+  // non-loopback exact origin without an unused bearer token; `*` and loopback
+  // port wildcards still require a token.
   if (opts.allowOrigins && opts.allowOrigins.length > 0) {
     // `InvalidAllowOriginPatternError` already names the bad pattern
     // and the canonical form; surface it verbatim.

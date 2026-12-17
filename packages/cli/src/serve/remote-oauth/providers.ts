@@ -257,10 +257,7 @@ export class RemoteOAuthProviderClient {
   readonly #jwksCache = new Map<string, CachedEntry<JwkEntry[]>>();
 
   constructor(options: RemoteOAuthProviderClientOptions = {}) {
-    this.#fetch = createOutboundFetch(
-      options.env ?? process.env,
-      options.fetchImpl,
-    );
+    this.#fetch = createOutboundFetch(options.env ?? {}, options.fetchImpl);
     this.#now = options.now ?? (() => Date.now());
   }
 

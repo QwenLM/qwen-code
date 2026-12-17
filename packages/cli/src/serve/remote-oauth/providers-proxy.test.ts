@@ -242,7 +242,7 @@ describe('RemoteOAuthProviderClient outbound proxy support', () => {
     expect(target.hits()).toBe(2);
   });
 
-  it('falls back to process.env when env is not provided', async () => {
+  it('does not consult process.env when env is not provided', async () => {
     const target = createGitHubIdp();
     const targetPort = await listen(target.server);
     const proxy = createTunnelingProxy();
@@ -264,7 +264,7 @@ describe('RemoteOAuthProviderClient outbound proxy support', () => {
 
     expect(identity.subject).toBe('424242');
     expect(target.hits()).toBe(2);
-    expect(proxy.connects).toContain(`127.0.0.1:${targetPort}`);
+    expect(proxy.connects).toHaveLength(0);
   });
 
   it('prefers a custom fetchImpl over configured proxies', async () => {
