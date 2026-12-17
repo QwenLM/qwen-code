@@ -480,8 +480,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merging latest main (including #21014 sidebar parent activity sort, #21043
 // settings, #21083 desktop turn header icons) plus the model-retry visibility
 // UI and its five locale catalogs measures 2,171,417 injected JS bytes
-// (component CSS 2,009,288) on Node 22.23.4. Re-track with the same margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_171_417;
+// (component CSS 2,009,288) on Node 22.23.4. Merging #21108 Channels activity
+// logs transcript stubs lowers the merged measurement to 2,167,085 injected JS
+// bytes (component CSS 2,009,288). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_085;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
