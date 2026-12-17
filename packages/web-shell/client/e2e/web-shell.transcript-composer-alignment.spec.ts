@@ -176,6 +176,9 @@ for (const navigation of [true, false]) {
     ]) {
       await page.setViewportSize({ width, height: 900 });
       await expectSameEdges(message, composer);
+      const padding = width <= 600 ? '12px' : '20px';
+      await expect(messageList).toHaveCSS('padding-left', padding);
+      await expect(messageList).toHaveCSS('padding-right', padding);
       await expect
         .poll(async () => {
           const scrollBox = await messageList.boundingBox();
