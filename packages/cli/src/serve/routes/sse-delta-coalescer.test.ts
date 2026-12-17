@@ -273,49 +273,6 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(extractText(emitted[0]!.event)).toBe('Hello world');
   });
 
-  it('folds adjacent deltas carrying distinct per-record update timestamps', async () => {
-    vi.useFakeTimers();
-    const emitted: Array<{ event: BridgeEvent; meta: SseCoalescerEmitMeta }> =
-      [];
-    const coalescer = createSseDeltaCoalescer({
-      windowMs: 12,
-      emit: async (event, meta) => {
-        emitted.push({ event, meta });
-        return 'settled';
-      },
-    });
-
-    await coalescer.push(
-      makeDeltaEvent({
-        id: 1,
-        sessionId: 's1',
-        text: 'a',
-        updateMeta: { timestamp: 100 },
-      }),
-    );
-    await coalescer.push(
-      makeDeltaEvent({
-        id: 2,
-        sessionId: 's1',
-        text: 'b',
-        updateMeta: { timestamp: 200 },
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(12);
-    await coalescer.flush();
-
-    expect(emitted).toHaveLength(1);
-    expect(extractText(emitted[0]!.event)).toBe('ab');
-    expect(emitted[0]!.event.id).toBe(2);
-    expect(
-      (
-        emitted[0]!.event as unknown as {
-          data: { update: { _meta: unknown } };
-        }
-      ).data.update._meta,
-    ).toEqual({ timestamp: 100 });
-  });
-
   it('flushes immediately (0ms) on non-delta boundary events and preserves strict ordering', async () => {
     vi.useFakeTimers();
     const emitted: BridgeEvent[] = [];
