@@ -17,7 +17,7 @@
 第一版让受支持的本地流程在 PR 代码执行前 fail closed：
 
 1. coordinate prepare 默认按 `container` 执行，保留旧 watch prompt；只有 `vm` 和 `host` 要求显式选择新执行方式。
-2. VM 或宿主选择必须有以下两者之一：维护者对本人或同仓 PR 的显式本地信任决定；或对他人 fork、且绑定当前仓库、PR、head、round 和每注册 nonce 的真实维护者批准评论及可信 watch 的 in-flight 注册。每次实际 `--start` 都分配新 nonce。
+2. VM 或宿主选择必须有以下两者之一：经认证且拥有目标仓库写及以上权限的维护者对当前精确 PR head 的显式本地信任决定（`--trust-pr-head`，支持本人 PR、同仓 PR 及外部 fork PR，无需发公开 PR 评论）；或可选的、绑定当前仓库、PR、head、round 和每注册 nonce 的真实维护者批准评论及可信 watch 的 in-flight 注册。每次实际 `--start` 都分配新 nonce。
 3. prepare 把形成的声明写入现有宿主 context 快照，并在产物目录保存一份副本。
 4. 发布检查器把副本与宿主快照对账，保留现有报告规则和 CI lane 检查。
 
@@ -34,8 +34,8 @@ coordinate path 新增以下参数：
 | `--execution container`  | 下一执行阶段将进入真实容器；prepare 不签发容器声明。                                                              |
 | `--execution vm`         | 运营方选择 VM，并提供批准与 attestation。                                                                         |
 | `--execution host`       | 运营方选择经豁免的宿主轮次，并提供批准。                                                                          |
-| `--trust-pr-head`        | 对维护者本人或同仓 PR head 的显式本地信任；与 `--approval` 互斥。                                                 |
-| `--approval <permalink>` | 用于他人 fork 的维护者 issue comment 永久链接；替代 `--trust-pr-head`。                                           |
+| `--trust-pr-head`        | 经认证维护者对当前精确 PR head 的显式本地信任（本人、同仓或外部 fork，无需公开 PR 评论）；与 `--approval` 互斥。  |
+| `--approval <permalink>` | 可选的维护者带标记 issue comment 永久链接；替代 `--trust-pr-head`。                                               |
 | `--state-root <dir>`     | 存放批准所在 head/round/registrationNonce in-flight 注册的可信绝对目录，必须位于 PR 克隆之外；`--approval` 必填。 |
 | `--round <r>`            | 正整数轮次号；`vm` 和 `host` 必填。                                                                               |
 | `--reason <text>`        | 本轮为何在可观测容器之外运行；`vm` 和 `host` 必填。                                                               |
@@ -49,18 +49,17 @@ coordinate path 的 `--execution` 默认为 `container`，使旧 watch prompt �
 
 ### 本地可信 head 批准
 
-对于维护者本人的 PR（包括其 fork）或同仓 collaboration PR，`--trust-pr-head` 记录显式本地决定，不要求公开批准评论。prepare 通过 `gh` 证明：
+对于维护者显式本地批准的任意 PR head——包括本人 PR（含本人 fork）、同仓 collaboration PR 或外部 fork PR——`--trust-pr-head` 记录显式本地决定，不要求往 PR 发公开批准评论。是否在本机宿主或 VM 运行属于维护者个人的本地风控决策，不应为了本地脚本校验往外部 PR 评论区发内部审批噪音。prepare 通过 `gh` 证明：
 
 - 当前用户就是预期的本地运营方；
 - 该用户对目标仓库有 `write`、`maintain` 或 `admin` 权限；
-- PR 作者是该用户，或 `isCrossRepository` 为 false；
 - 写出声明前，干净检出的 HEAD 与可信 `headRefOid` 精确相同。
 
-作者相同或同仓位置本身都不会自动选择宿主执行。显式标志信任当前完整 head 在本轮运行，包括合作者写的提交。head 与 round 绑定阻止记录被静默沿用。运营方用认证 login 表示，不设置 `--by`。无人值守 watch 不得自行添加该标志。
+prepare 根据可信 PR 元数据记录 `basis`：`own-pr`（作者是当前用户）、`same-repository`（`isCrossRepository` 为 false）或 `external-fork`（`isCrossRepository` 为 true 且快照带有非空 `author.login` 且不同于当前用户；作者缺失、`null` 或空白时，prepare 与 checker 两侧均 fail closed 拒绝）。这些来源本身都不会自动选择宿主执行。显式标志信任当前完整 head 在本轮运行，包括外部贡献者或合作者写的提交。head 与 round 绑定阻止记录被静默沿用。运营方用认证 login 表示，不设置 `--by`。无人值守 watch 不得自行添加该标志。
 
-### 他人 fork 的批准评论
+### 可选的 PR 批准评论
 
-对于其他 fork，即使是新轮次，也先以 40 位 head 和未使用的正整数轮次运行 `node <trusted-clone>/scripts/verify-pr-watch-state.mjs <n> --start --head <40hex> --round <r> --repo <owner>/<repo> --state-root "<trusted-dir>"`，其中 state root 必须是位于 PR 克隆外的可信绝对目录；注册留在 PR 克隆外，并先于任何 PR 代码执行。轮次继续使用现有 complete/release 命令。prepare 要求单链接普通状态文件中存在该仓库、PR、head 和 round 的唯一实际 in-flight 条目，并且包括每个中间 `.qwen/tmp` 目录在内的完整规范化路径都位于 PR 克隆之外。每次实际 `--start` 都分配并打印一个 `registrationNonce`；head 前缀匹配与当前注册条目的查找统一归 watch-state 所有。该 nonce 在此注册的 in-flight prepare 重试和执行模式切换期间保持不变。带 nonce 的注册在 `--complete` 和 `--release` 时必须通过 `--registration-nonce <nonce>` 重复其 start 的值；不会替调用方从当前状态推定。verified 记录保留该 nonce 供 replay 校验。即使 head/round 相同地重启，旧 nonce 也不能消费替换注册的 live 标记或覆盖其已完成 verdict。之后在任意可信 state root 中的 `--start` 得到不同的 nonce，无法沿用旧评论。缺失或陈旧的身份都会被拒绝，并且不改变状态。
+当维护者更希望在 PR 上留下公开批准评论记录（作为 `--trust-pr-head` 的替代方式）时，即使是新轮次，也先以 40 位 head 和未使用的正整数轮次运行 `node <trusted-clone>/scripts/verify-pr-watch-state.mjs <n> --start --head <40hex> --round <r> --repo <owner>/<repo> --state-root "<trusted-dir>"`，其中 state root 必须是位于 PR 克隆外的可信绝对目录；注册留在 PR 克隆外，并先于任何 PR 代码执行。轮次继续使用现有 complete/release 命令。prepare 要求单链接普通状态文件中存在该仓库、PR、head 和 round 的唯一实际 in-flight 条目，并且包括每个中间 `.qwen/tmp` 目录在内的完整规范化路径都位于 PR 克隆之外。每次实际 `--start` 都分配并打印一个 `registrationNonce`；head 前缀匹配与当前注册条目的查找统一归 watch-state 所有。该 nonce 在此注册的 in-flight prepare 重试和执行模式切换期间保持不变。带 nonce 的注册在 `--complete` 和 `--release` 时必须通过 `--registration-nonce <nonce>` 重复其 start 的值；不会替调用方从当前状态推定。verified 记录保留该 nonce 供 replay 校验。即使 head/round 相同地重启，旧 nonce 也不能消费替换注册的 live 标记或覆盖其已完成 verdict。之后在任意可信 state root 中的 `--start` 得到不同的 nonce，无法沿用旧评论。缺失或陈旧的身份都会被拒绝，并且不改变状态。
 
 没有 nonce 的 legacy in-flight 条目仍可由现有 complete/release 命令读取，但不能授权新的评论批准。运营方必须显式释放并重开以分配 nonce，再请求新的标记批准；prepare 绝不静默把旧评论迁移成对新注册的授权。
 
@@ -87,7 +86,7 @@ VM 的 `mode` 为 `vm`。只有完整 HTML comment 在列零独占一行时，�
 
 ## 记录与发布
 
-prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效时，把 `executionApproval` 对象加入 `--context-out` 原本就写出的同一份宿主 context 字节。对象包含 `mode`、`source`、`by`、`basis`、`reason`、可选 `attestation`、`head`、`round` 和认证所得权限。`source` 为 `local-trust` 或 `comment`；`basis` 对本地信任为 `own-pr` 或 `same-repository`，对评论为 `maintainer-comment`。本地决定没有 `approval` 永久链接；评论决定增加 `approval`、观测到的评论 id 和正文 sha256，以及它的 `registrationNonce`。声明的 `mode` 沿用现有词汇：`vm` 或 `waived`。
+prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效时，把 `executionApproval` 对象加入 `--context-out` 原本就写出的同一份宿主 context 字节。对象包含 `mode`、`source`、`by`、`basis`、`reason`、可选 `attestation`、`head`、`round` 和认证所得权限。`source` 为 `local-trust` 或 `comment`；`basis` 对本地信任为 `own-pr`、`same-repository` 或 `external-fork`，对评论为 `maintainer-comment`。本地决定没有 `approval` 永久链接；评论决定增加 `approval`、观测到的评论 id 和正文 sha256，以及它的 `registrationNonce`。声明的 `mode` 沿用现有词汇：`vm` 或 `waived`。
 
 产物中的 `boundary.json` 携带同一对象。发布使用与宿主 `executionApproval` 的深度严格对账，不是忽略额外字段的子集检查：声明字段键必须完全一致，评论批准还必须包括同一个 `registrationNonce`。prepare 打印的 context sha256 同时覆盖批准字节。
 
@@ -103,7 +102,7 @@ prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效
 解析当前 head
 → 每个新的评论批准 head/round 都注册；watch / re-verification 在批准等待前注册（R17-2）
 → 选择 container / vm / host
-→ vm / host 选择显式本地信任，或注册并请求他人 fork 的批准评论
+→ vm / host 对任意 PR 选择显式本地信任，或可选地注册并请求带标记的批准评论
 → 用匹配的 execution 与批准参数运行 prepare
 → 只有相关边界/批准门禁通过后才执行 PR 代码
 ```
@@ -116,7 +115,7 @@ prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效
 
 无人值守 watch 不得编造宿主批准。它选择容器，或停下等待维护者，不能为未来未知 head 持久保存 `--trust-pr-head`。未带 `--execution` 的旧持久 watch prompt 保持容器默认值：既不会在 cursor 交付后被拒绝，也不会被提升为未经批准的宿主轮次。
 
-请求本地信任时说明：作者或仓库匹配不是自动豁免，标志信任的是当前完整 head。索要他人 fork 的批准时说明：评论记录不可信代码将在哪里运行；它位于 PR 可写产物树之外；不是代码评审或合并批准；并且在执行前而不是只在发布时检查。
+请求本地信任时说明：PR 来源（本人、同仓或外部 fork）不是自动豁免，标志信任的是当前完整 head。索要可选评论批准时说明：评论记录不可信代码将在哪里运行；它位于 PR 可写产物树之外；不是代码评审或合并批准；并且在执行前而不是只在发布时检查。
 
 ## 涉及文件
 
@@ -142,7 +141,8 @@ prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效
 - **除向后兼容的容器调用外，显式选择执行方式。**无人值守 watch 退出本地信任。只有宿主/VM 必须选择新模式；省略参数保留旧容器行为，但不宣称容器 gate 已通过。
 - **批准随现有可信 context 保存。**第二个宿主文件、摘要参数和 containment 实现会重复已经审计的信任路径。容器与 CI 快照不含 `executionApproval`；共享坐标只增加 `isCrossRepository`。
 - **强制绑定 head、round 与一个注册身份。**只匹配 PR、head/round 会让已完成的批准在另一个可信 state root 中新的 `--start` 后被复用。标记评论必须携带当前 in-flight 注册持有的精确 nonce；新短 head 注册走同一规范化查找，无 nonce 的 legacy 注册 fail closed，而不是猜测身份。
-- **远端验证权限与本地信任资格。**直接查询仓库权限；本地信任还要求当前用户是 PR 作者或该 PR 不是 cross-repository。两个事实各自都不构成隐式豁免。
+- **远端验证权限与本地信任来源。**对每次本地信任批准（含外部 fork）直接查询仓库 `write`/`maintain`/`admin` 权限；prepare 记录精确 PR 来源（`own-pr`、`same-repository` 或 `external-fork`，其中 `external-fork` 要求可识别的非空 `author.login`），checker 按可信快照复验 `basis`。这些来源各自都不构成隐式豁免。
+- **外部 fork 采用私有宿主持有批准是有意权衡。**将 `--trust-pr-head` 扩展到外部 fork，意味着维护者在自有工作站或 VM 上运行时，有意用 `--context-out` 中私有的、经摘要绑定的宿主持有 `executionApproval` 替代公开可独立审计的 PR 评论记录。在自有边界运行已审计的 head 属于维护者个人的本地风控决定，不应为此向外部 PR 线程写入内部审批噪音；需要公开评论留痕时，仍可使用可选的 `--approval <permalink>`。
 - **发布仍是审计。**预检不替代 checker；副本对账抓住 PR 一侧替换声明的行为。
 - **本改动有意拒绝旧宿主/VM 产物，而不是拒绝旧容器调用。**新流程可以显式指定容器，旧流程继续工作；宿主与 VM 调用方必须提供新批准字段，评论批准还需可信注册。CI 自有记录不使用这份契约。
 - **预检不是 containment。**文档不得把它描述成后续命令确实运行在所选边界内的证明，也不得声称能防御绕过 prepare 的调用方。
@@ -150,7 +150,7 @@ prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效
 ## 验证与验收标准
 
 - 单元测试与 CLI 测试证明参数拒绝早于产物创建，且拒绝不会写出新的权威批准快照。
-- fake-`gh` 见证覆盖本人 fork 与同仓 PR 的合法本地信任、保留 attestation 的本地信任 VM、评论支撑的合法宿主和 VM 批准、不合格他人 fork 的本地信任尝试、评论不存在、错误 PR、重复或畸形标记、错误 head/round/nonce、评论作者权限不足（带管理员诱饵）以及 API 失败。替身按请求投影 PR 字段，并按 login 响应权限查询。
+- fake-`gh` 见证覆盖本人 fork、同仓 PR 与外部 fork PR 的合法本地信任、保留 attestation 的本地信任 VM、评论支撑的合法宿主和 VM 批准、权限不足时的本地信任拒绝（含外部 fork）、评论不存在、错误 PR、重复或畸形标记、错误 head/round/nonce、评论作者权限不足（带管理员诱饵）以及 API 失败。替身按请求投影 PR 字段，并按 login 响应权限查询。
 - 合法 prepare 产生相同的产物声明与宿主 context 批准；checker 接受匹配的副本。
 - 编辑或删除产物声明、替换批准、改动 source 或 round、或移动可信 head 后，发布失败。
 - 现有容器夹具测试与边界内门禁套件保持全绿，宿主 coordinate prepare 不增加 observed-marker 要求。

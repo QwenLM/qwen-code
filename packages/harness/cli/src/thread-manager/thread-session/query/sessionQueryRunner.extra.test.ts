@@ -6,12 +6,12 @@
  */
 
 /**
- * `extra`（SDK 盖在 user 消息上的元数据，含 started_at_ms / submitted_at_ms）
+ * `extra`（SDK 盖在 user 消息上的遥测元数据，含 started_at_ms / submitted_at_ms）
  * 在 thread-manager 链路上的透传守卫。
  *
  * ## 背景
  * 进程内会话此前漏了这条透传：SDK 盖的提交时间戳在 daemon 链路上到不了引擎，
- * 统计里 `userMessageTiming.extra` 恒为空。这里用源码级守卫钉住三处转发。
+ * 遥测里 `userMessageTiming.extra` 恒为空。这里用源码级守卫钉住三处转发。
  *
  * 含 isSynthetic 护栏：合成消息不带宿主的提交时间，否则一轮 kickoff 会被记成宿主提交。
  *

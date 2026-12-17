@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.workspace.ChildResultRelay;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -9,10 +11,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 // FG10 (issue #14165): the gate-side half of the workflow child_run fault
 // gates. `state` answers the JDBC ground truth the driver sequences on;
@@ -26,13 +30,18 @@ final class HostedWorkflowProbe implements AutoCloseable {
     private final JdbcTemplate jdbc;
     private final String tenant;
     private final ChildResultRelay relay;
+    private final HarnessPlacementStore placements;
+    private final WriterCredentialPolicy credentials;
     private volatile Throwable failure;
 
     HostedWorkflowProbe(JdbcTemplate jdbc, String tenant,
-            ChildResultRelay relay, HttpServer server) {
+            ChildResultRelay relay, HarnessPlacementStore placements,
+            WriterCredentialPolicy credentials, HttpServer server) {
         this.jdbc = jdbc;
         this.tenant = tenant;
         this.relay = relay;
+        this.placements = placements;
+        this.credentials = credentials;
         server.createContext("/fg10/", exchange -> {
             try {
                 assertThat(exchange.getRequestMethod()).isEqualTo("POST");
@@ -41,6 +50,8 @@ final class HostedWorkflowProbe implements AutoCloseable {
                 assertThat(route).hasSize(4);
                 String sessionId = route[2];
                 Object response = switch (route[3]) {
+                    case "parent-placement" -> parentPlacement(sessionId,
+                            JSON.readTree(exchange.getRequestBody()).path("bootId").asText());
                     case "state" -> state(sessionId);
                     case "tamper-envelope" -> tamperEnvelope(sessionId,
                             JSON.readTree(exchange.getRequestBody()));
@@ -61,6 +72,19 @@ final class HostedWorkflowProbe implements AutoCloseable {
                 exchange.close();
             }
         });
+    }
+
+    private Map<String, Object> parentPlacement(String sessionId, String bootId) {
+        assertThat(bootId).isNotBlank();
+        placements.recordDemand(tenant, sessionId);
+        var placement = await().atMost(Duration.ofSeconds(20)).until(
+                () -> placements.get(tenant, sessionId),
+                candidate -> candidate != null && bootId.equals(candidate.bootId()));
+        return Map.of("workspaceId", placement.workspaceId(),
+                "harnessPlacement", Map.of("instanceId", placement.instanceId(),
+                        "bootId", placement.bootId(), "placementEpoch", placement.epoch()),
+                "writerToken", credentials.issue(tenant, placement.workspaceId(), sessionId,
+                        placement.instanceId(), placement.bootId(), placement.epoch()));
     }
 
     private Map<String, Object> state(String sessionId) {

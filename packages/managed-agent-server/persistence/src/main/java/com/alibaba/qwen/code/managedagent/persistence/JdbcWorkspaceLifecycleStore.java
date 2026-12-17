@@ -9,6 +9,8 @@ import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcHarnessResources;
@@ -150,7 +152,8 @@ public class JdbcWorkspaceLifecycleStore
     public static void requireIdleJournalForRetirement(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session) {
         var heads = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, state, compacted_through_revision, journal_revision"
                 + " FROM ma_session_head"
-                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
+                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
+                + JdbcLockClauses.share(jdbc),
                 tenant, session);
         if (!heads.isEmpty()) {
             var head = heads.getFirst();
@@ -161,13 +164,19 @@ public class JdbcWorkspaceLifecycleStore
                 return;
             }
         }
-        requireIdleJournal(jdbc, json, tenant, session);
+        requireIdleJournal(jdbc, json, tenant, session, false, false, null, LockMode.SHARE);
     }
 
     public static Set<String> requireIdleJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session, boolean allowCleanup, boolean v2, JdbcJournalPacks packs) {
+        return requireIdleJournal(jdbc, json, tenant, session, allowCleanup, v2, packs, LockMode.UPDATE);
+    }
+
+    private static Set<String> requireIdleJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session,
+            boolean allowCleanup, boolean v2, JdbcJournalPacks packs, LockMode lock) {
         var heads = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, compacted_through_revision, journal_revision"
                 + " FROM ma_session_head"
-                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
+                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
+                + JdbcLockClauses.clause(jdbc, lock),
                 tenant, session);
         if (heads.isEmpty()) {
             return Set.of();
@@ -188,9 +197,9 @@ public class JdbcWorkspaceLifecycleStore
         // is repeated as a locking read, which reads the journal as committed
         // now and decides on that (#13800 R2-3). Only a journal that still
         // falls short of its own head fails closed.
-        var scan = scanJournal(jdbc, json, tenant, session, v2, false, packs);
+        var scan = scanJournal(jdbc, json, tenant, session, v2, LockMode.NONE, packs);
         if (scan.maxRevision() < headRevision) {
-            scan = scanJournal(jdbc, json, tenant, session, v2, true, packs);
+            scan = scanJournal(jdbc, json, tenant, session, v2, lock, packs);
             if (scan.maxRevision() < headRevision) {
                 throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_journal_unverified");
             }
@@ -208,14 +217,15 @@ public class JdbcWorkspaceLifecycleStore
     }
 
     private static JournalScan scanJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session,
-            boolean v2, boolean locking, JdbcJournalPacks packs) {
+            boolean v2, LockMode lock, JdbcJournalPacks packs) {
         final long[] maxScanned = {0};
         var pending = new HashSet<String>();
         var cleanup = new HashMap<String, String>();
         var settled = new HashSet<String>();
         var accepted = new HashSet<String>();
+        var queuedAutomations = new HashSet<String>();
         jdbc.query("SELECT journal_revision, record_bytes, record_digest, byte_length FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
-                + " ORDER BY journal_revision" + (locking ? " FOR UPDATE" : ""), row -> {
+                + " ORDER BY journal_revision" + JdbcLockClauses.clause(jdbc, lock), row -> {
                 long revision = row.getLong("journal_revision");
                 maxScanned[0] = Math.max(maxScanned[0], revision);
                 byte[] bytes = row.getBytes("record_bytes");
@@ -238,6 +248,8 @@ public class JdbcWorkspaceLifecycleStore
                             String source = event.path("payload").path("source").asText();
                             if (!v2 || !List.of("monitor", "child_agent", "automation", "session_message", "channel", "loop").contains(source)) {
                                 pending.add(turn);
+                            } else if ("automation".equals(source)) {
+                                queuedAutomations.add(turn);
                             }
                         } else if (v2 && "activation.changed".equals(event.path("kind").asText())
                                 && "turn".equals(event.path("payload").path("subject").path("type").asText())) {
@@ -245,7 +257,21 @@ public class JdbcWorkspaceLifecycleStore
                             if (!settled.contains(active)) {
                                 pending.add(active);
                             }
+                        } else if (!queuedAutomations.isEmpty() && "model.attempt".equals(event.path("kind").asText())
+                                && "started".equals(event.path("payload").path("state").asText())
+                                && "managed-hosted-model-route".equals(event.path("payload").path("routeRef").path("kind").asText())) {
+                            // Resident automation turns share the Session activation. Their main
+                            // attempt is committed under the journal fence before calling the model.
+                            String attempt = event.path("payload").path("attemptId").asText();
+                            int suffix = attempt.lastIndexOf(":main:");
+                            if (suffix > 0) {
+                                String active = attempt.substring(0, suffix);
+                                if (queuedAutomations.remove(active)) {
+                                    pending.add(active);
+                                }
+                            }
                         } else if ("turn.settled".equals(event.path("kind").asText())) {
+                            queuedAutomations.remove(turn);
                             pending.remove(turn);
                             settled.add(turn);
                         }
@@ -334,7 +360,7 @@ public class JdbcWorkspaceLifecycleStore
         if (operation.lifecycleProtocolVersion() == 2) {
             verifyResources(operation);
         }
-        var writers = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, state, CASE WHEN writer_lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS live_writer FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
+        var writers = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, state, CASE WHEN " + HeadLiveness.writerLive("ma_session_head") + " THEN 1 ELSE 0 END AS live_writer FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
                 operation.tenantId(), operation.sessionId());
         if (!writers.isEmpty() && (!operation.tenantId().equals(writers.getFirst().get("tenant_id"))
                 || !operation.sessionId().equals(writers.getFirst().get("session_id")))) {
@@ -484,7 +510,7 @@ public class JdbcWorkspaceLifecycleStore
     }
 
     private boolean neverInitialized(OperationRecord operation) {
-        var heads = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, journal_revision, CASE WHEN state = 'ACTIVE' AND writer_lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS live_writer FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
+        var heads = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, journal_revision, CASE WHEN state = 'ACTIVE' AND " + HeadLiveness.writerLive("ma_session_head") + " THEN 1 ELSE 0 END AS live_writer FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
                 operation.tenantId(), operation.sessionId());
         if (!heads.isEmpty() && (!operation.tenantId().equals(heads.getFirst().get("tenant_id"))
                 || !operation.sessionId().equals(heads.getFirst().get("session_id"))
@@ -498,13 +524,23 @@ public class JdbcWorkspaceLifecycleStore
                         Integer.class, operation.tenantId(), operation.sessionId()) == 0
                 && records.listRecords(operation.tenantId(), operation.sessionId(), "hook_execution").isEmpty()
                 && records.listRecords(operation.tenantId(), operation.sessionId(), "hook_registration").isEmpty()
-                && (operation.lifecycleProtocolVersion() != 2 || jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding"
-                        + " WHERE tenant_id = ? AND isolation_class = 'session' AND isolation_key = ?", Integer.class,
-                        operation.tenantId(), operation.sessionId()) == 0
+                && (operation.lifecycleProtocolVersion() != 2
+                        || !hasDedicatedRuntimeActivity(operation.tenantId(), operation.sessionId())
                         && !jdbc.execute((ConnectionCallback<Boolean>) connection -> RuntimeAdmissionFences
                                 .hasSharedRuntimeSessions(connection, operation.tenantId(), operation.sessionId()))
                         && jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?",
                                 Integer.class, operation.tenantId(), operation.sessionId()) == 0);
+    }
+
+    private boolean hasDedicatedRuntimeActivity(String tenantId, String sessionId) {
+        return !jdbc.queryForList(
+                        "SELECT 1 FROM ma_runtime_binding b JOIN ma_runtime_session s ON s.binding_id = b.binding_id"
+                                + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ? LIMIT 1",
+                        Integer.class, tenantId, sessionId).isEmpty()
+                || !jdbc.queryForList(
+                        "SELECT 1 FROM ma_runtime_binding b JOIN ma_tool_execution e ON e.binding_id = b.binding_id"
+                                + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ? LIMIT 1",
+                        Integer.class, tenantId, sessionId).isEmpty();
     }
 
     private String latestHookExecutionResource(OperationRecord operation, String occurrence) {

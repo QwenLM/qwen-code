@@ -864,7 +864,7 @@ export function AgentCreatePage({
                         <span>
                           {host.label}
                           {host.status === 'offline' && (
-                            <span className="ml-2 text-xs text-muted-foreground">
+                            <span className="ms-2 text-xs text-muted-foreground">
                               {t('collab.agentStatus.offline')}
                             </span>
                           )}
@@ -1128,7 +1128,7 @@ export function AgentCreatePage({
       </div>
 
       <Dialog open={generationOpen} onOpenChange={setGenerationDialogOpen}>
-        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[calc(100vh_-_2rem_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t('agent.create.modelGenerate')}</DialogTitle>
             <DialogDescription>
@@ -1257,7 +1257,7 @@ function GenerationFieldLabel({
             type="button"
             variant="outline"
             size="sm"
-            className="ml-auto"
+            className="ms-auto"
             onClick={onCancel}
           >
             {t('common.cancel')}
@@ -1268,7 +1268,7 @@ function GenerationFieldLabel({
           type="button"
           variant="outline"
           size="sm"
-          className="ml-auto"
+          className="ms-auto"
           disabled={disabled}
           onClick={onGenerate}
         >

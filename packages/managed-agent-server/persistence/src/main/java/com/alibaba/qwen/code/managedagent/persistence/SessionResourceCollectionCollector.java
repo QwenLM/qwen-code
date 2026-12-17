@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /**
@@ -53,6 +54,7 @@ public final class SessionResourceCollectionCollector {
     private final LongSupplier clock;
     private final boolean mysqlOnly;
     private final String owner = UUID.randomUUID().toString();
+    private final ReentrantLock runLock = new ReentrantLock();
     private long lastLedgerScanNanos;
     private long ledgerScanId;
     private long ledgerScanRoundEnd;
@@ -99,38 +101,48 @@ public final class SessionResourceCollectionCollector {
         }
     }
 
-    public synchronized boolean runOnce() {
-        if (!mysqlOnly && !properties.getToolPublication().isGcEnabled()) {
-            return false;
+    public boolean runOnce() {
+        runLock.lock();
+        try {
+            if (!mysqlOnly && !properties.getToolPublication().isGcEnabled()) {
+                return false;
+            }
+            boolean projectionChanged = !mysqlOnly && projections.runOnce();
+            // Bounded reconciliation pages run at a coarse cadence; claim-time re-evaluation is authoritative.
+            // The cadence reads a monotonic clock: a wall-clock step back (NTP, VM resume) would
+            // otherwise keep the difference negative and silently stall ledger creation for the step.
+            long scanNow = clock.getAsLong();
+            if (scanNow - lastLedgerScanNanos >= LEDGER_SCAN_NANOS) {
+                lastLedgerScanNanos = scanNow;
+                ensureLedgers();
+            }
+            Claim claim = claim();
+            if (claim == null) {
+                return projectionChanged;
+            }
+            return collect(claim) || projectionChanged;
+        } finally {
+            runLock.unlock();
         }
-        boolean projectionChanged = !mysqlOnly && projections.runOnce();
-        // Bounded reconciliation pages run at a coarse cadence; claim-time re-evaluation is authoritative.
-        // The cadence reads a monotonic clock: a wall-clock step back (NTP, VM resume) would
-        // otherwise keep the difference negative and silently stall ledger creation for the step.
-        long scanNow = clock.getAsLong();
-        if (scanNow - lastLedgerScanNanos >= LEDGER_SCAN_NANOS) {
-            lastLedgerScanNanos = scanNow;
-            ensureLedgers();
-        }
-        Claim claim = claim();
-        if (claim == null) {
-            return projectionChanged;
-        }
-        return collect(claim) || projectionChanged;
     }
 
-    public synchronized void wake(String tenant, String session) {
-        // An unsolicited or stale message must not create a Session or tenant guard during lock acquisition.
-        String key = operationKey(tenant, session);
-        boolean pending = !jdbc.query("SELECT operation_ref FROM ma_operation"
-                        + " WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC'"
-                        + " AND tenant_id = ? AND session_id = ? AND state <> 'SUCCEEDED'",
-                (row, index) -> row.getString(1), key, tenant, session).isEmpty();
-        if (pending) {
-            Claim claim = claim(tenant, session);
-            if (claim != null) {
-                collect(claim);
+    public void wake(String tenant, String session) {
+        runLock.lock();
+        try {
+            // An unsolicited or stale message must not create a Session or tenant guard during lock acquisition.
+            String key = operationKey(tenant, session);
+            boolean pending = !jdbc.query("SELECT operation_ref FROM ma_operation"
+                            + " WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC'"
+                            + " AND tenant_id = ? AND session_id = ? AND state <> 'SUCCEEDED'",
+                    (row, index) -> row.getString(1), key, tenant, session).isEmpty();
+            if (pending) {
+                Claim claim = claim(tenant, session);
+                if (claim != null) {
+                    collect(claim);
+                }
             }
+        } finally {
+            runLock.unlock();
         }
     }
 
@@ -193,7 +205,7 @@ public final class SessionResourceCollectionCollector {
             transactions.executeWithoutResult(status -> {
                 String tenant = (String) row.get("tenant_id");
                 String session = (String) row.get("session_id");
-                ToolPublicationRetentionStore.lockGenericSession(jdbc, tenant, session);
+                ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
                 enqueue(jdbc, tenant, session, current);
             });
         }
@@ -240,9 +252,7 @@ public final class SessionResourceCollectionCollector {
     Claim claim(String tenant, String session) {
         String key = operationKey(tenant, session);
         return JdbcManagedSessionStore.skipContended(transactions, status -> {
-            JdbcManagedSessionStore.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(
-                    jdbc, tenant, JdbcManagedSessionStore.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-            var head = ToolPublicationRetentionStore.lockSessionHead(jdbc, tenant, session);
+            var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
             var rows = jdbc.query(
                     "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch"
                             + " FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC'"
@@ -374,9 +384,8 @@ public final class SessionResourceCollectionCollector {
 
     private Boolean page(Claim claim) {
         // Session locks precede the ledger row lock, matching claim()'s order.
-        JdbcManagedSessionStore.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(
-                jdbc, claim.tenant(), JdbcManagedSessionStore.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-        var head = ToolPublicationRetentionStore.lockSessionHead(jdbc, claim.tenant(), claim.session());
+        var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
+                jdbc, claim.tenant(), claim.session());
         var row =
                 jdbc.query(
                                 "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC' FOR UPDATE",
@@ -484,7 +493,7 @@ public final class SessionResourceCollectionCollector {
     private boolean deleteArtifactBatch(String tenant, String session) {
         String scope = JdbcManagedToolResultStore.scope(tenant, session);
         var artifacts = jdbc.query("SELECT artifact_id FROM ma_artifact WHERE scope_ref = ?"
-                        + " ORDER BY creation_sequence, artifact_id LIMIT ? FOR UPDATE",
+                        + " ORDER BY creation_sequence, artifact_id LIMIT ?",
                 (row, index) -> row.getString(1), scope, PAGE_ROWS);
         for (String artifact : artifacts) {
             jdbc.update(
@@ -503,20 +512,16 @@ public final class SessionResourceCollectionCollector {
 
     private void defer(Claim claim) {
         transactions.executeWithoutResult(
-                status -> {
-                    ToolPublicationRetentionStore.lockGenericSession(
-                            jdbc, claim.tenant(), claim.session());
-                    jdbc.update(
-                            "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
-                                + " available_at = ?, failure_code = 'collection_retry', state ="
-                                + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
-                                + " 'SESSION_RESOURCE_GC' AND claim_owner = ? AND claim_generation"
-                                + " = ?",
-                            ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
-                            operationKey(claim.tenant(), claim.scope()),
-                            owner,
-                            claim.generation());
-                });
+                status -> jdbc.update(
+                        "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
+                            + " available_at = ?, failure_code = 'collection_retry', state ="
+                            + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
+                            + " 'SESSION_RESOURCE_GC' AND claim_owner = ? AND claim_generation"
+                            + " = ?",
+                        ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
+                        operationKey(claim.tenant(), claim.scope()),
+                        owner,
+                        claim.generation()));
     }
 
     record Claim(String scope, String tenant, String session, long generation, String cursor) {}

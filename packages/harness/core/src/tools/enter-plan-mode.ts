@@ -105,7 +105,7 @@ export class EnterPlanModeInvocation extends BaseToolInvocation<
     this.config.planStateManager.enter();
     // Reset pre-approved prompts — they were authorized for the previous plan session only.
     this.config.resetPreApprovedPrompts?.();
-    this.config.notifyPlanStateChanged();
+    this.config.notifyPlanStateChanged('model_tool');
 
     // Ensure plans directory exists so that the agent can write the plan file.
     const plansDir = this.config.storage.getPlansDir();

@@ -303,6 +303,30 @@ describe('AddMenu', () => {
     ).toBe('false');
   });
 
+  it('labels the workflow menu item in Chinese', async () => {
+    renderWith(
+      baseProps({
+        workflow: {
+          workflowModeStatus: 'ready',
+          workflowMode: {
+            requested: false,
+            available: true,
+            effective: false,
+          },
+          onWorkflowModeChange: vi.fn(),
+        },
+      }),
+      'zh-CN',
+    );
+    await openMenu();
+    const row = menuItem('composer-add-menu-workflow')!;
+    const label = row.querySelector('.truncate')?.textContent ?? '';
+    const aria = row.getAttribute('aria-label') ?? '';
+    expect(label).toBe('工作流');
+    expect(aria).toBe('工作流模式');
+    expect(aria).toContain(label);
+  });
+
   it.each([false, true])(
     'toggles Workflow from the menu (simple: %s)',
     async (simpleMode) => {
@@ -385,6 +409,13 @@ describe('AddMenu', () => {
     renderWith(baseProps());
     await openMenu();
     // The menu is open, so the missing entry is not an unopened menu.
+    expect(menuItem('composer-add-menu-file')).not.toBeNull();
+    expect(menuItem('composer-add-menu-plan')).toBeNull();
+  });
+
+  it('hides a host-supplied Plan entry in the simple desktop menu', async () => {
+    renderWith(baseProps({ simpleMode: true, plan: planControl() }));
+    await openMenu();
     expect(menuItem('composer-add-menu-file')).not.toBeNull();
     expect(menuItem('composer-add-menu-plan')).toBeNull();
   });
@@ -1117,6 +1148,24 @@ describe('mobile AddMenu', () => {
       expect(menuItem('composer-add-menu-reference-file')).not.toBeNull();
     },
   );
+  it('hides a host-supplied Plan entry in the simple mobile drawer', async () => {
+    renderWith(
+      mobileProps({
+        simpleMode: true,
+        plan: { checked: false, onToggle: vi.fn() },
+        getWorkspaceActions: () => ({
+          listDirectory: vi.fn().mockResolvedValue([]),
+        }),
+      }),
+    );
+    await openMenu();
+    expect(
+      portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
+    ).not.toBeNull();
+    expect(menuItem('composer-add-menu-reference-file')).not.toBeNull();
+    expect(menuItem('composer-add-menu-plan')).toBeNull();
+  });
+
   it('uses the scoped bottom drawer and supports reference search and back', async () => {
     const props = mobileProps({
       getWorkspaceActions: () => ({
@@ -1140,6 +1189,33 @@ describe('mobile AddMenu', () => {
       portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
     ).toBeNull();
     expect(props.onInsertReference).not.toHaveBeenCalled();
+  });
+  it('selects a saved session in the touch composer', async () => {
+    const sessionId = '479b3d4a-684d-4645-8e31-2f911021d8d6';
+    const props = mobileProps({
+      getWorkspaceActions: () => ({
+        listSessionReferences: async () => [
+          {
+            sessionId,
+            workspaceCwd: '/workspace',
+            displayName: 'Saved review',
+            lastUserPromptAt: '2026-12-02T00:00:00.000Z',
+          },
+        ],
+      }),
+    });
+    renderWith(props);
+    await openMenu();
+    await tap('Sessions');
+    await typeIntoSearch('composer-add-menu-sessions-search', 'review');
+    await act(async () => menuItem('composer-add-menu-sessions-item')!.click());
+    await settle();
+    expect(props.onInsertReference).toHaveBeenCalledExactlyOnceWith({
+      id: `@session:${sessionId}`,
+      kind: 'session',
+      value: 'Saved review',
+      serialized: `@session:${sessionId}`,
+    });
   });
   it.each([
     ['Photos', 'image/*', null, 'attach'],
@@ -1322,13 +1398,22 @@ describe('mobile AddMenu', () => {
       portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
     ).toBeNull();
   });
-  it('opens live voice from a tiled row after closing the drawer', async () => {
+  it('opens live voice from a tiled row after closing the drawer and prepares synchronously inside the tap gesture', async () => {
     const props = mobileProps();
+    const order: string[] = [];
+    const onPrepareLiveVoice = vi.fn(() => {
+      order.push('prepare');
+      expect(
+        portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
+      ).not.toBeNull();
+    });
     const onLiveVoice = vi.fn(() => {
+      order.push('open');
       expect(
         portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
       ).toBeNull();
     });
+    props.mobileActions!.onPrepareLiveVoice = onPrepareLiveVoice;
     props.mobileActions!.onLiveVoice = onLiveVoice;
     renderWith(props);
     await openMenu();
@@ -1339,7 +1424,9 @@ describe('mobile AddMenu', () => {
       row.querySelector(':scope > span[aria-hidden="true"] svg'),
     ).not.toBeNull();
     await tap('Open Live Voice');
+    expect(onPrepareLiveVoice).toHaveBeenCalledOnce();
     expect(onLiveVoice).toHaveBeenCalledOnce();
+    expect(order).toEqual(['prepare', 'open']);
   });
 
   it.each(['en', 'zh-CN'] as const)(
@@ -1422,5 +1509,50 @@ describe('AddMenu BTW entry', () => {
     await act(async () => menuItem('composer-add-menu-btw')!.click());
     await settle();
     expect(onSelect).toHaveBeenCalledOnce();
+  });
+
+  it('replays a pending mobile close action on immediate reopen before onCloseAutoFocus fires', async () => {
+    const onSelect = vi.fn();
+    renderWith(
+      baseProps({
+        btw: { onSelect },
+        mobileActions: {
+          commands: [],
+          onHistory: vi.fn(),
+          onToggleShell: vi.fn(),
+          shellMode: false,
+        },
+      }),
+    );
+    await openMenu();
+    await act(async () => {
+      menuItem('composer-add-menu-btw')!.click();
+    });
+    // Reopen before the deferred onCloseAutoFocus timer fires: handleOpenChange
+    // must flush the pending action synchronously and clear it so a later close
+    // cannot invoke it a second time.
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-add-menu-trigger"]',
+        )!
+        .click();
+    });
+    expect(onSelect).toHaveBeenCalledOnce();
+    await settle();
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+
+  it('offers Input history in the desktop Add menu when onHistory is provided', async () => {
+    const onHistory = vi.fn();
+    renderWith(baseProps({ onHistory }));
+    await openMenu();
+    const item = menuItem('composer-add-menu-history');
+    expect(item).not.toBeNull();
+    expect(item?.textContent).toContain('Input history');
+    expect(item?.textContent).toContain('Ctrl+R');
+    await act(async () => item!.click());
+    await settle();
+    expect(onHistory).toHaveBeenCalledOnce();
   });
 });

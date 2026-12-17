@@ -27,6 +27,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.ObjectProvider;
 
@@ -1059,9 +1060,12 @@ class OperationRetryTerminalStateTest {
     // Harness whose workspace close still cannot settle past it terminates
     // with the code that says exactly what stayed unsettled — never with
     // the delivery failure that would claim the settle never happened
-    // (review round 9, R9-4).
-    @Test
-    void aSettledCompletionTerminatesUnsettledPastTheSettledBudget() {
+    // (review round 9, R9-4). A pull-only close that found no live holder
+    // asked no Harness, so the same failure keeps its own code.
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "boot-1")
+    void aSettledCompletionTerminatesUnsettledPastTheSettledBudget(String answered) {
         AgentStateStore store = mock(AgentStateStore.class);
         JdbcManagedSessionStore sessionStore = mock(JdbcManagedSessionStore.class);
         HarnessConnector harness = mock(HarnessConnector.class);
@@ -1075,7 +1079,7 @@ class OperationRetryTerminalStateTest {
                         null, "ACTIVE", "boot-1", null, 0, 0, 0, 1, 1, null,
                         1, BOUND_WORKSPACE, "yolo", TOOL_PROFILE));
         when(harness.isAvailable()).thenReturn(true);
-        when(harness.closeSession(any(OperationRecord.class))).thenReturn("boot-1");
+        when(harness.closeSession(any(OperationRecord.class))).thenReturn(answered);
         when(sessionStore.hasLiveWriter("tenant", "session"))
                 .thenReturn(false);
         when(runtimeWarmer.supportsWorkspaceClose(BOUND_WORKSPACE)).thenReturn(true);
@@ -1105,7 +1109,8 @@ class OperationRetryTerminalStateTest {
 
             verify(store).failOperation(eq("tenant"), eq("session"),
                     eq("op-close"), anyString(), eq(1L),
-                    eq("session_close_completion_unsettled"));
+                    eq(answered == null ? "workspace_close_execution_unsettled"
+                            : "session_close_completion_unsettled"));
             verify(store, never()).completeOperation(anyString(), anyString(),
                     anyString(), anyString(), anyLong(), anyBoolean());
             verify(store, never()).blockLifecycleOperation(anyString(),

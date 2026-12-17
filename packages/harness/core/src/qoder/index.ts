@@ -80,6 +80,7 @@ export {
 
 // Business tracking context
 export {
+  BusinessProduct,
   BusinessProductCLI,
   BusinessTypeAgent,
   BusinessTypeCodeReview,
@@ -92,9 +93,11 @@ export {
 } from './business-info.js';
 export type {
   BusinessInfo,
-  BusinessProduct,
   BusinessType,
   BusinessStage,
+  CommandLocation,
+  CmdInfo,
+  EnvInfo,
 } from './business-info.js';
 export {
   isUiLanguagePreference,

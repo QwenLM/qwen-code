@@ -18,6 +18,8 @@ export interface GeneratedUiDocument {
   html: string;
   css: string;
   javascript: string;
+  /** The cardId of the earlier card this one revises. */
+  revises?: string;
 }
 
 const MONEY_JS = `

@@ -183,7 +183,7 @@ describe('McpPromptLoader', () => {
 
   describe('loadCommands', () => {
     const mockConfigWithPrompts = {
-      getMcpClientManager: () => ({
+      getSessionMcpManager: () => ({
         getMcpServers: () => ({
           'test-server': { httpUrl: 'https://test-server.com' },
         }),
@@ -246,7 +246,7 @@ describe('McpPromptLoader', () => {
     it('should normalize the server segment in the command name but keep raw server name elsewhere', async () => {
       const rawServerName = 'my server__x';
       const mockConfigWithWeirdServer = {
-        getMcpClientManager: () => ({
+        getSessionMcpManager: () => ({
           getMcpServers: () => ({
             [rawServerName]: { httpUrl: 'https://test-server.com' },
           }),

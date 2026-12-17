@@ -39,6 +39,8 @@ export interface ModelRedactedThinkingBlock {
 export interface ModelToolUseBlock {
   readonly type: 'tool_use';
   readonly id: string;
+  /** 上游调用关联键可与消息项 id 不同，历史回放需原样保留。 */
+  readonly callId?: string;
   readonly name: string;
   /** Parsed from the incremental `input_json_delta` fragments. */
   readonly input: Record<string, unknown>;

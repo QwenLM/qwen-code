@@ -29,11 +29,11 @@ import {
   shouldEnterAlternateScreen,
   writeToStdout,
   getVersion,
-  markStartupMilestone,
   rememberApproval,
   createPermissionRequestHookBridge,
   permissionPromptNotifier,
   BRAND_CLI_NAME,
+  markStartupMilestone,
 } from '@qwen-code/core';
 import type { LoadedSettings } from './config/settings.js';
 import type { SessionUiBinding } from './ui/session/prepareSessionUi.js';
@@ -92,7 +92,7 @@ function createTuiPermissionQueue(config: Config) {
     hookBridge: tuiHookBridge,
     onPromptShown: permissionPromptNotifier(config),
     getCurrentMode: () => config.getPermissionMode(),
-    askFacts: config.permissionAskChannel.askFacts,
+    askMetrics: config.permissionTelemetry.askMetrics,
     onRemember: (scope, suggestions) => {
       // 队列早于会话权限对象创建；记住审批时才解析当前模块。
       const permission = config.permission;
@@ -170,7 +170,7 @@ export async function startInteractiveUI(
   });
   consolePatcher.patch();
   // Use process 'exit' event instead of registerCleanup so consolePatcher stays
-  // active throughout all async cleanup (hooks, et al.) and only restores
+  // active throughout all async cleanup (hooks, telemetry, etc.) and only restores
   // console at the very end — preventing debug/warn leaks to terminal on exit.
   process.on('exit', consolePatcher.cleanup);
 

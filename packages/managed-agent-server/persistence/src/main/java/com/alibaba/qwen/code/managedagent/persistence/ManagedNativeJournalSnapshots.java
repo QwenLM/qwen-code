@@ -489,7 +489,8 @@ public class ManagedNativeJournalSnapshots {
 
     private static boolean structured(String kind) {
         return kind.equals("managed-checkpoint") || kind.equals("managed-checkpoint-history")
-                || kind.equals("managed-message-chunks") || kind.equals("managed-tool-result-manifest")
+                || kind.equals("managed-message-chunks") || kind.equals("managed-hook-input-chunks")
+                || kind.equals("managed-tool-result-manifest")
                 || kind.equals("managed-tool-result-page") || kind.equals("managed-action-options")
                 || ManagedHostedRecoveryRecords.KINDS.contains(kind)
                 || ManagedExtensionRecords.DOMAINS.stream().anyMatch(domain -> kind.equals("managed-" + domain));

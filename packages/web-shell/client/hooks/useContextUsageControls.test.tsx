@@ -11,6 +11,11 @@ import {
   useContextUsageControls,
   type ContextUsageControls,
 } from './useContextUsageControls';
+import {
+  resolveWebShellBackendCapabilities,
+  WebShellCustomizationProvider,
+  type WebShellBackendCapabilities,
+} from '../customization';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -55,7 +60,10 @@ function usage(sessionId = 'session-a'): DaemonSessionContextUsageStatus {
   };
 }
 
-function mount() {
+function mount(options?: {
+  backendCapabilities?: WebShellBackendCapabilities;
+  viaContext?: boolean;
+}) {
   const command = deferred<{ stopReason: 'end_turn' | 'cancelled' }>();
   const read = deferred<DaemonSessionContextUsageStatus>();
   const onBeforeCompress = vi.fn();
@@ -97,6 +105,9 @@ function mount() {
       busy,
       writeBlocked,
       onBeforeCompress,
+      ...(options?.viaContext
+        ? {}
+        : { backendCapabilities: options?.backendCapabilities }),
     });
     return null;
   }
@@ -106,7 +117,15 @@ function mount() {
     act(() =>
       root.render(
         <StrictMode>
-          <Probe />
+          {options?.viaContext ? (
+            <WebShellCustomizationProvider
+              value={{ backendCapabilities: options.backendCapabilities }}
+            >
+              <Probe />
+            </WebShellCustomizationProvider>
+          ) : (
+            <Probe />
+          )}
         </StrictMode>,
       ),
     );
@@ -172,7 +191,7 @@ describe('useContextUsageControls', () => {
     'settles compression after same-session recovery during the %s',
     async (phase) => {
       const h = mount();
-      let operation!: Promise<void>;
+      let operation!: Promise<unknown>;
       act(() => {
         operation = h.controls.compress();
       });
@@ -198,7 +217,7 @@ describe('useContextUsageControls', () => {
     'keeps compression pending across client replacement during the %s, then reports an unknown outcome on %s',
     async (phase, settlement) => {
       const h = mount();
-      let operation!: Promise<void>;
+      let operation!: Promise<unknown>;
       act(() => {
         operation = h.controls.compress();
       });
@@ -223,6 +242,7 @@ describe('useContextUsageControls', () => {
       expect(h.controls.compressing).toBe(false);
       expect(h.controls.canCompress).toBe(true);
       expect(h.controls.result).toEqual({ kind: 'interrupted' });
+      expect(await operation).toBe('interrupted');
       expect(h.getContextUsage).toHaveBeenCalledTimes(
         phase === 'command' ? 0 : 1,
       );
@@ -238,7 +258,7 @@ describe('useContextUsageControls', () => {
     async (field) => {
       const h = mount();
       const original = h.controls.compress;
-      let operation!: Promise<void>;
+      let operation!: Promise<unknown>;
       act(() => {
         operation = original();
       });
@@ -258,7 +278,7 @@ describe('useContextUsageControls', () => {
 
   it('waits for completion, submits once, and reads fresh usage through the owner', async () => {
     const h = mount();
-    let operation!: Promise<void>;
+    let operation!: Promise<unknown>;
     act(() => {
       operation = h.controls.compress();
       void h.controls.compress();
@@ -284,6 +304,7 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage());
       await operation;
     });
+    expect(await operation).toBe('completed');
     expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
     expect(h.controls.canCompress).toBe(true);
   });
@@ -370,7 +391,9 @@ describe('useContextUsageControls', () => {
     const h = mount();
     const old = h.controls.compress;
     h.unmount();
-    await act(async () => old());
+    await act(async () => {
+      expect(await old()).toBe('skipped');
+    });
     expect(h.sendPrompt).not.toHaveBeenCalled();
     expect(h.onBeforeCompress).not.toHaveBeenCalled();
   });
@@ -379,7 +402,7 @@ describe('useContextUsageControls', () => {
     'does not report an invalid reading as completion: %s',
     async (kind) => {
       const h = mount();
-      let operation!: Promise<void>;
+      let operation!: Promise<unknown>;
       act(() => {
         operation = h.controls.compress();
       });
@@ -395,6 +418,7 @@ describe('useContextUsageControls', () => {
         h.read.resolve(reading);
         await operation;
       });
+      expect(await operation).toBe('refreshFailed');
       expect(h.controls.result).toEqual({ kind: 'refreshFailed' });
       expect(h.controls.canCompress).toBe(true);
     },
@@ -404,7 +428,7 @@ describe('useContextUsageControls', () => {
     'ignores completion after source %s',
     async (change) => {
       const h = mount();
-      let operation!: Promise<void>;
+      let operation!: Promise<unknown>;
       act(() => {
         operation = h.controls.compress();
       });
@@ -421,7 +445,7 @@ describe('useContextUsageControls', () => {
 
   it('does not apply a delayed read to a replacement session', async () => {
     const h = mount();
-    let operation!: Promise<void>;
+    let operation!: Promise<unknown>;
     act(() => {
       operation = h.controls.compress();
     });
@@ -437,7 +461,7 @@ describe('useContextUsageControls', () => {
 
   it('reports cancellation without claiming success or refreshing', async () => {
     const h = mount();
-    let operation!: Promise<void>;
+    let operation!: Promise<unknown>;
     act(() => {
       operation = h.controls.compress();
     });
@@ -445,6 +469,7 @@ describe('useContextUsageControls', () => {
       h.command.resolve({ stopReason: 'cancelled' });
       await operation;
     });
+    expect(await operation).toBe('cancelled');
     expect(h.controls.result).toEqual({ kind: 'cancelled' });
     expect(h.getContextUsage).not.toHaveBeenCalled();
   });
@@ -453,7 +478,7 @@ describe('useContextUsageControls', () => {
     'keeps the replacement compression active when a stale %s settles',
     async (stage) => {
       const h = mount();
-      let first!: Promise<void>;
+      let first!: Promise<unknown>;
       act(() => {
         first = h.controls.compress();
       });
@@ -468,7 +493,7 @@ describe('useContextUsageControls', () => {
       const nextRead = deferred<DaemonSessionContextUsageStatus>();
       h.sendPrompt.mockReturnValueOnce(nextCommand.promise);
       h.getContextUsage.mockReturnValueOnce(nextRead.promise);
-      let second!: Promise<void>;
+      let second!: Promise<unknown>;
       act(() => {
         second = h.controls.compress();
       });
@@ -501,7 +526,7 @@ describe('useContextUsageControls', () => {
   it('distinguishes command failure from post-compression read failure', async () => {
     for (const failRead of [false, true]) {
       const h = mount();
-      let operation!: Promise<void>;
+      let operation!: Promise<unknown>;
       act(() => {
         operation = h.controls.compress();
       });
@@ -513,11 +538,179 @@ describe('useContextUsageControls', () => {
         } else h.command.reject(new Error('compression failed'));
         await operation;
       });
+      expect(await operation).toBe(failRead ? 'refreshFailed' : 'failed');
       expect(h.controls.result).toEqual({
         kind: failRead ? 'refreshFailed' : 'failed',
       });
       expect(h.controls.canCompress).toBe(true);
       expect(h.sendPrompt).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it('hides context usage controls when backendCapabilities.contextUsage is false', () => {
+    const h = mount({
+      backendCapabilities: { contextUsage: false },
+      viaContext: true,
+    });
+    expect(h.controls).toBeUndefined();
+  });
+
+  it('delegates compression to backendCapabilities.compressContext and handles completed and noop outcomes', async () => {
+    const compressContext = vi
+      .fn<
+        (
+          sessionId: string,
+          signal?: AbortSignal,
+        ) => Promise<{ outcome: 'compressed' | 'noop' }>
+      >()
+      .mockResolvedValueOnce({ outcome: 'compressed' })
+      .mockResolvedValueOnce({ outcome: 'noop' });
+    const h = mount({
+      backendCapabilities: { contextUsage: true, compressContext },
+    });
+    h.update({ commands: [] });
+    expect(h.controls.canCompress).toBe(true);
+
+    let first!: Promise<unknown>;
+    act(() => {
+      first = h.controls.compress();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      h.read.resolve(usage('session-a'));
+      await first;
+    });
+    expect(compressContext).toHaveBeenCalledWith('session-a');
+    expect(h.sendPrompt).not.toHaveBeenCalled();
+    expect(h.getContextUsage).toHaveBeenCalledWith({
+      detail: true,
+      silent: true,
+      syncCounters: true,
+      syncContextWindow: true,
+    });
+    expect(await first).toBe('completed');
+    expect(h.controls.result).toEqual({
+      kind: 'completed',
+      usage: usage('session-a'),
+    });
+
+    let second!: Promise<unknown>;
+    await act(async () => {
+      second = h.controls.compress();
+      await second;
+    });
+    expect(await second).toBe('noop');
+    expect(h.controls.result).toEqual({ kind: 'noop' });
+  });
+
+  it('advertises custom instructions only on the daemon compress path', () => {
+    const h = mount();
+    expect(h.controls.supportsCustomInstructions).toBe(true);
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'custom-command' },
+      ],
+    });
+    expect(h.controls.supportsCustomInstructions).toBe(false);
+  });
+
+  it('hides daemon-only custom instructions for a backend compressContext', () => {
+    const compressContext = vi.fn().mockResolvedValue({
+      outcome: 'compressed',
+    });
+    const h = mount({
+      backendCapabilities: { contextUsage: true, compressContext },
+    });
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+      ],
+    });
+    expect(h.controls.supportsCustomInstructions).toBe(false);
+  });
+
+  it('sends trimmed custom instructions as a single-line /compress argument', async () => {
+    const h = mount();
+    let operation!: Promise<unknown>;
+    act(() => {
+      operation = h.controls.compress({
+        instructions: '  Keep\n\nthe\r\ndiff  ',
+      });
+    });
+    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith(
+      '/compress Keep the diff',
+      { suppressInputHistory: true },
+    );
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+  });
+
+  it('sends plain /compress when custom instructions are blank', async () => {
+    const h = mount();
+    let operation!: Promise<unknown>;
+    act(() => {
+      operation = h.controls.compress({ instructions: '  \n\t ' });
+    });
+    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress', {
+      suppressInputHistory: true,
+    });
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+  });
+
+  it('ignores custom instructions on the backend compression path', async () => {
+    const compressContext = vi.fn().mockResolvedValue({
+      outcome: 'compressed',
+    });
+    const h = mount({
+      backendCapabilities: { contextUsage: true, compressContext },
+    });
+    let operation!: Promise<unknown>;
+    act(() => {
+      operation = h.controls.compress({ instructions: 'focus' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(compressContext).toHaveBeenCalledWith('session-a');
+    expect(h.sendPrompt).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveWebShellBackendCapabilities', () => {
+  it('keeps every daemon capability on and context-usage sync off by default', () => {
+    expect(resolveWebShellBackendCapabilities(undefined)).toEqual({
+      contextUsage: true,
+      plan: true,
+      approval: true,
+      tasks: true,
+      contextUsageSync: false,
+    });
+  });
+
+  it('drops compressContext when contextUsage is disabled', () => {
+    const compressContext = vi.fn();
+    expect(
+      resolveWebShellBackendCapabilities({
+        contextUsage: false,
+        compressContext,
+      }),
+    ).toEqual({
+      contextUsage: false,
+      plan: true,
+      approval: true,
+      tasks: true,
+      contextUsageSync: false,
+    });
   });
 });

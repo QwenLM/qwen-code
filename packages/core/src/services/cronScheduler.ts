@@ -91,7 +91,14 @@ export const WAKEUP_MAX_SECONDS = 3600;
 const WAKEUP_DEFAULT_SECONDS = 1200;
 const WAKEUP_CHAIN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+function coverageEnd(until: number | undefined, anchor: number): number {
+  return until !== undefined && Number.isFinite(until)
+    ? Math.min(until, anchor + 15 * 60_000)
+    : -Infinity;
+}
+
 export interface CronJob {
+  coveredUntil?: number;
   id: string;
   cronExpr: string;
   prompt: string;
@@ -126,6 +133,7 @@ export interface CronJob {
    */
   taskPrompt?: string;
   delivery?: CronTaskDelivery;
+  deliveries?: CronTaskDelivery[];
   /** Identifies one natural fire across persistence and session annotation. */
   runId?: string;
   /** One-shot that was due while no owning session ran — fired late. */
@@ -795,6 +803,13 @@ export class CronScheduler {
   }
 
   /**
+   * Returns whether at least one self-paced loop wakeup is pending.
+   */
+  get hasPendingWakeups(): boolean {
+    return this.wakeups.size > 0;
+  }
+
+  /**
    * Whether any gate is still running, durable jobs included. A started gate
    * is a fire this process has already consumed — a durable catch-up's stamp
    * is on disk before its gate decides — so headless mode waits for it even
@@ -1066,7 +1081,9 @@ export class CronScheduler {
         const anchor = t.recurring
           ? (t.lastFiredAt ?? t.createdAt)
           : t.createdAt;
-        const nextFire = computeNextFireMs(t.cron, anchor, jitter);
+        const resumeAt = coverageEnd(t.prLink?.coveredUntil, anchor);
+        if (now < resumeAt) continue;
+        const nextFire = computeNextFireMs(t.cron, anchor, jitter, resumeAt);
         if (nextFire === null || nextFire >= now) continue;
         // A live scheduler may reload after another one-shot rewrites the shared
         // tasks file but before this armed job's next 1s tick. Leave that brief
@@ -1323,6 +1340,7 @@ export class CronScheduler {
             prompt: buildMissedCronNotification(runnable),
             missed: true,
             delivery: undefined,
+            deliveries: undefined,
           });
           this.removeMissedFromDisk(runnable);
         }
@@ -2395,7 +2413,17 @@ export class CronScheduler {
       return 'none';
     }
 
-    job.lastFiredAt = matchedMinuteMs;
+    if (
+      currentMs <
+      coverageEnd(job.coveredUntil, job.lastFiredAt ?? job.createdAt)
+    ) {
+      return 'none';
+    }
+    // A covered patrol can match the preceding jittered slot at the 15-minute cap.
+    job.lastFiredAt =
+      job.coveredUntil !== undefined && currentMs < job.coveredUntil
+        ? currentMs
+        : matchedMinuteMs;
 
     // The previous gate run has not settled: it covers this slot. Consuming
     // the slot (stamped above) rather than deferring it keeps a slow probe
@@ -2545,6 +2573,12 @@ function durableTaskToJob(
     ...(task.groupId ? { groupId: task.groupId } : {}),
     ...(task.name ? { name: task.name } : {}),
     ...(task.delivery && task.sessionId ? { delivery: task.delivery } : {}),
+    ...(task.deliveries && task.sessionId
+      ? { deliveries: task.deliveries }
+      : {}),
+    ...(task.prLink?.coveredUntil
+      ? { coveredUntil: task.prLink.coveredUntil }
+      : {}),
     ...(task.gate ? { gate: task.gate } : {}),
     // The in-memory summary may be newer than the file's: a quiet settle
     // (other than one ending a failure streak) is persisted only with the
@@ -2583,6 +2617,7 @@ function jobToDurableTask(job: CronJob): DurableCronTask {
       ...(job.sessionMode ? { sessionMode: job.sessionMode } : {}),
       ...(job.name ? { name: job.name } : {}),
       ...(job.delivery ? { delivery: job.delivery } : {}),
+      ...(job.deliveries ? { deliveries: job.deliveries } : {}),
       ...(job.gateStatus ? { gateStatus: job.gateStatus } : {}),
     },
     job.gate,
@@ -2597,11 +2632,16 @@ function computeNextFireMs(
   cronExpr: string,
   afterMs: number,
   jitterMs: number,
+  resumeAt = -Infinity,
 ): number | null {
   try {
-    const afterDate = new Date(afterMs);
+    // At lease expiry, processJob can still fire a slot in its jitter window.
+    const earliestSlot =
+      Math.floor(resumeAt / 60_000) * 60_000 -
+      cronJitterWindowMinutes(jitterMs) * 60_000;
+    const afterDate = new Date(Math.max(afterMs, earliestSlot - 1));
     const next = nextFireTime(cronExpr, afterDate);
-    return next.getTime() + jitterMs;
+    return Math.max(resumeAt, next.getTime() + jitterMs);
   } catch {
     return null;
   }
@@ -2619,28 +2659,28 @@ function computeNextFireMs(
  * can't be projected. Callers should treat a disabled task as "no next fire".
  */
 // Memoize the (expensive, up to three minute-stepping cron scans) computation:
-// deterministic per (id, cron, recurring, anchor), and the route recomputes it
+// deterministic per (id, cron, recurring, anchor, resumeAt), and the route recomputes it
 // per task on every GET/POST/PATCH/run response. A sparse cron (yearly, leap-day)
 // costs hundreds of ms per scan, so an un-memoized 50-task list could stall the
-// event loop for seconds. A task re-keys only when its anchor advances (a fire)
-// or its schedule is edited, so steady-state GETs are all cache hits.
+// event loop for seconds. Re-key on fires, schedule edits and coverage changes.
 const nextDurableFireCache = new Map<string, number | null>();
 const NEXT_DURABLE_FIRE_CACHE_MAX = 512;
 
 export function nextDurableFireMs(
   task: Pick<
     DurableCronTask,
-    'id' | 'cron' | 'recurring' | 'lastFiredAt' | 'createdAt'
+    'id' | 'cron' | 'recurring' | 'lastFiredAt' | 'createdAt' | 'prLink'
   >,
 ): number | null {
   const anchor = task.recurring
     ? (task.lastFiredAt ?? task.createdAt)
     : task.createdAt;
-  const key = `${task.id}\x00${task.cron}\x00${task.recurring ? 1 : 0}\x00${anchor}`;
+  const resumeAt = coverageEnd(task.prLink?.coveredUntil, anchor);
+  const key = `${task.id}\x00${task.cron}\x00${task.recurring ? 1 : 0}\x00${anchor}\x00${resumeAt}`;
   const cached = nextDurableFireCache.get(key);
   if (cached !== undefined) return cached;
   const jitter = computeJitter(task.id, task.cron, task.recurring);
-  const result = computeNextFireMs(task.cron, anchor, jitter);
+  const result = computeNextFireMs(task.cron, anchor, jitter, resumeAt);
   // Clear wholesale on overflow (re-warms on the next request) rather than track
   // LRU — the working set is the current task list, well under the cap.
   if (nextDurableFireCache.size >= NEXT_DURABLE_FIRE_CACHE_MAX) {
@@ -2664,6 +2704,7 @@ export function nextCronJobFireMs(
     | 'lastFiredAt'
     | 'jitterMs'
     | 'fireAtMs'
+    | 'coveredUntil'
   >,
 ): number | null {
   if (job.fireAtMs !== undefined) {
@@ -2672,10 +2713,16 @@ export function nextCronJobFireMs(
   const anchor = job.recurring
     ? (job.lastFiredAt ?? job.createdAt)
     : job.createdAt;
-  const key = `${job.id}\x00${job.cronExpr}\x00${job.recurring ? 1 : 0}\x00${anchor}\x00${job.jitterMs}`;
+  const resumeAt = coverageEnd(job.coveredUntil, anchor);
+  const key = `${job.id}\x00${job.cronExpr}\x00${job.recurring ? 1 : 0}\x00${anchor}\x00${resumeAt}\x00${job.jitterMs}`;
   const cached = nextDurableFireCache.get(key);
   if (cached !== undefined) return cached;
-  const result = computeNextFireMs(job.cronExpr, anchor, job.jitterMs);
+  const result = computeNextFireMs(
+    job.cronExpr,
+    anchor,
+    job.jitterMs,
+    resumeAt,
+  );
   if (nextDurableFireCache.size >= NEXT_DURABLE_FIRE_CACHE_MAX) {
     nextDurableFireCache.clear();
   }

@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import WebSocket from 'ws';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { type AcpHttpHandle, mountAcpHttp } from './index.js';
 import { DeviceFlowRegistry } from '../auth/device-flow.js';
 import { CdpTunnelRegistry } from '../cdp-tunnel/cdp-tunnel-registry.js';
@@ -26,7 +26,7 @@ import { ClientMcpSenderRegistry } from './client-mcp-sender-registry.js';
 import { WorkspaceRememberTaskLane } from '../workspace-remember.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
@@ -36,7 +36,9 @@ import { countSseStream, getSseOccupancy } from '../sse-occupancy.js';
 
 const setupGithubMock = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 vi.mock('../../services/setup-github.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/setup-github.js')>()),
   setupGithub: setupGithubMock,

@@ -24,7 +24,9 @@ import { logLoopFinished, logToolResults } from '../../core/query-diagnostics.js
 import type { Terminal } from '../../core/query-event.js';
 import { createContinuationState } from '../../core/query-runtime-state.js';
 import { classifyStopFailureError } from '../../core/stream-errors.js';
+import type { ToolUseContext } from '../../tools/tool-types.js';
 import {
+  prepareMainModelRequest,
   resolveEffectiveContextWindow,
   resolveThinkingBudget,
 } from '../llm/request-preparation.js';
@@ -63,6 +65,37 @@ export async function handleToolResults(
   const toolSignal = state.control.toolSignal;
   const cancelSignal = state.control.abort.signal;
 
+  const hasUnknownToolOutcomes = summary.hasUnknownOutcomes;
+  let nextContext = state.toolUseContext;
+  // Compose the tool results in model order on an unpublished context.
+  for (const result of executeResults) {
+    const modifyContext = result.control.contextModifier;
+    if (!modifyContext) continue;
+    try {
+      nextContext = modifyContext(nextContext);
+    } catch (error) {
+      if (!interrupted) throw error;
+      // Preserve settled results before terminating on a post-tool failure.
+      settled.terminalInterruption = true;
+      interrupted.failure.error = error;
+      interrupted.failure.kind = 'terminal';
+      break;
+    }
+  }
+  const stopAfterInterruptedTools = () =>
+    !!interrupted &&
+    (settled.terminalInterruption ||
+      toolSignal.aborted ||
+      hasUnknownToolOutcomes);
+  const commitSkillModel =
+    hookStopAttachment ||
+    stopAfterInterruptedTools() ||
+    !nextContext.skillOverrides
+      ? undefined
+      : await prepareSkillOverrides(ctx, nextContext.skillOverrides);
+  state.toolUseContext = nextContext;
+  const skillModelOverrideError = commitSkillModel?.();
+
   logToolResults({
     sessionId: sid,
     promptId,
@@ -85,38 +118,17 @@ export async function handleToolResults(
         .length,
     },
   });
+  input.taskTelemetry.recordToolResults(toolUseBlocks, toolResults);
+  ctx.reportLoopIteration(toolUseBlocks.length);
 
-  const hasUnknownToolOutcomes = summary.hasUnknownOutcomes;
-
-  // Tool results carry contextModifier entries (e.g. Skill activation); apply
-  // them in model order so overrides and overlays persist across requests.
-  for (const result of executeResults) {
-    const modifyContext = result.control.contextModifier;
-    if (!modifyContext) continue;
-    try {
-      state.toolUseContext = modifyContext(state.toolUseContext);
-    } catch (error) {
-      if (!interrupted) throw error;
-      // Preserve settled results before terminating on a post-tool failure.
-      settled.terminalInterruption = true;
-      interrupted.failure.error = error;
-      interrupted.failure.kind = 'terminal';
-      break;
-    }
-  }
   if (interrupted && settled.terminalInterruption) {
     state.control.turnAbort.abort('Model stream interrupted');
   }
 
   // PostToolUse hooks with continue:false request a stop through an
-  // attachment. A failed modifier may have partially changed the context;
-  // preserve the failure and settled results without a normal stop.
-  const stopAfterInterruptedTools =
-    !!interrupted &&
-    (settled.terminalInterruption ||
-      toolSignal.aborted ||
-      hasUnknownToolOutcomes);
-  if (hookStopAttachment && !stopAfterInterruptedTools) {
+  // attachment. Preserve a modifier failure and settled results without a
+  // normal stop.
+  if (hookStopAttachment && !stopAfterInterruptedTools()) {
     runLogger.log(
       `[AgentLoop] Hook stopped continuation: ${(hookStopAttachment as { message: string }).message}`,
     );
@@ -135,10 +147,6 @@ export async function handleToolResults(
     });
     return;
   }
-
-  const skillModelOverrideError = stopAfterInterruptedTools
-    ? undefined
-    : await applySkillOverrides(ctx);
 
   // Reset response text: only the final turn's text matters for after-hook
   state.cumulativeResponseText = '';
@@ -216,6 +224,9 @@ export async function handleToolResults(
 
   // Supplementary messages requested by tools.
   for (const result of executeResults) {
+    if (result.supplementaryMessages.length) {
+      result.control.commitSkillActivation?.();
+    }
     for (const supplementaryMessage of result.supplementaryMessages) {
       ctx.emit(supplementaryMessage);
       nextMessages.push(supplementaryMessage);
@@ -251,25 +262,26 @@ export async function handleToolResults(
   await ctx.request('tool_results');
 }
 
-/** Honors Skill model and effort overrides for the following requests. */
-async function applySkillOverrides(
+/** Prepare model and effort changes for publication with the tool context. */
+async function prepareSkillOverrides(
   ctx: ConversationContext,
-): Promise<Error | undefined> {
+  overrides: NonNullable<ToolUseContext['skillOverrides']>,
+): Promise<(() => Error | undefined) | undefined> {
   const { state } = ctx;
   const { input } = state;
   const options = input.params;
-  const model = state.model!;
-  const overrides = state.toolUseContext.skillOverrides;
+  const previousModel = state.model!;
+  const model = { ...previousModel };
+  const messages: string[] = [];
   const manager = input.config.getModelProviderManager();
   const selectInput = input.selectInput;
   const signal = state.control.abort.signal;
   const agentId = options.isSubagent
     ? (options.agentId ?? options.promptId)
     : undefined;
-  let skillModelOverrideError: Error | undefined;
 
   if (
-    overrides?.model &&
+    overrides.model &&
     overrides.model !== model.key &&
     overrides.model !== model.selectedSkillModel
   ) {
@@ -297,21 +309,15 @@ async function applySkillOverrides(
         model: skillSelection.model,
         config: skillSelection.config,
       };
+      await prepareMainModelRequest(state, skillResolution, signal);
       model.policyLabels = skillSelection.policy?.labels ?? model.policyLabels;
       model.selectionSource = skillSelection.policy?.overridden
         ? 'sdk-policy'
         : 'explicit';
-      runLogger.log(
+      messages.push(
         `[AgentLoop] Skill model override: ${model.key} → ${skillResolution.model.key}`,
       );
-      if (skillResolution.model.key !== model.key) {
-        if (state.lifecycle) {
-          // Provider-owned queue leases are released by the request scope.
-          void endModelRequestScope(input.sessionId, state.lifecycle.requestSetId);
-        }
-        model.key = skillResolution.model.key;
-        input.queryEndState.model = model.key;
-      }
+      model.key = skillResolution.model.key;
       model.resolution = skillResolution;
       if (
         options.resolveSystemPrompt &&
@@ -327,7 +333,7 @@ async function applySkillOverrides(
       model.contextWindow = resolveEffectiveContextWindow(state, model);
       model.selectedSkillModel = nextModel;
     } catch (error) {
-      skillModelOverrideError =
+      const overrideError =
         !input.config.getModelPolicy &&
         (error instanceof ModelNotFoundError ||
           error instanceof FatalRoutingError)
@@ -335,12 +341,15 @@ async function applySkillOverrides(
               `Skill model "${nextModel}" is not available in the current model list. Load the model through the model list before activating the Skill.`,
             )
           : toError(error);
+      return () => overrideError;
     }
   }
 
-  if (!skillModelOverrideError && overrides?.effort) {
-    const skillEffort = parseReasoningEffortLevel(overrides.effort);
-    if (skillEffort !== undefined) {
+  const skillEffort = overrides.effort
+    ? parseReasoningEffortLevel(overrides.effort)
+    : undefined;
+  if (skillEffort !== undefined) {
+    try {
       model.resolution = await raceWithAbortSignal(
         manager.select({
           purpose: selectInput.purpose,
@@ -359,10 +368,29 @@ async function applySkillOverrides(
       );
       const previousBudget = model.thinkingBudget;
       model.thinkingBudget = resolveThinkingBudget(model);
-      runLogger.log(
+      messages.push(
         `[AgentLoop] Skill effort override: ${previousBudget} → ${model.thinkingBudget}`,
       );
+    } catch (error) {
+      return () => {
+        throw error;
+      };
     }
   }
-  return skillModelOverrideError;
+  if (messages.length === 0) return;
+  return () => {
+    state.model = model;
+    if (model.key !== previousModel.key) {
+      input.queryEndState.model = model.key;
+      if (state.lifecycle) {
+        // Provider-owned queue leases are released by the request scope.
+        void endModelRequestScope(
+          input.sessionId,
+          state.lifecycle.requestSetId,
+        );
+      }
+    }
+    for (const message of messages) runLogger.log(message);
+    return undefined;
+  };
 }

@@ -5,12 +5,38 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { join } from 'node:path';
+import type { ProjectResourcePaths } from '../../../paths/resourcePaths.js';
 import {
   loadSkillDirectorySet,
   type SkillDirectorySet,
   type SkillProvider,
   type SkillProviderContribution,
 } from './skillProvider.js';
+
+export function getProjectSkillDirectorySets(
+  paths: ProjectResourcePaths,
+  additionalDirectories: readonly string[],
+  loadFromAgentsDirectory: boolean,
+  agentSkillsDirOverride?: string,
+): [SkillDirectorySet, ...SkillDirectorySet[]] {
+  const agentsDir = (root: string) =>
+    loadFromAgentsDirectory ? join(root, '.agents', 'skills') : undefined;
+  return [
+    {
+      skillsDir: paths.project.skillsDir,
+      commandsDir: paths.project.commandsDir,
+      agentSkillsDir: loadFromAgentsDirectory
+        ? (agentSkillsDirOverride ?? agentsDir(paths.cwd))
+        : undefined,
+    },
+    ...additionalDirectories.map((directory) => ({
+      skillsDir: join(directory, paths.configDirName, 'skills'),
+      commandsDir: join(directory, paths.configDirName, 'commands'),
+      agentSkillsDir: agentsDir(directory),
+    })),
+  ];
+}
 
 /**
  * Project skills include the primary workspace followed by --add-dir roots.

@@ -22,7 +22,9 @@ vi.mock('./utils/updateCheck.js', () => ({
 vi.mock('./handleAutoUpdate.js', () => ({ handleAutoUpdate }));
 vi.mock('../utils/installationInfo.js', () => ({ getInstallationInfo }));
 vi.mock('./standalone-update.js', () => ({ performStandaloneUpdate }));
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine,
+}));
 vi.mock('../i18n/index.js', () => ({
   t: (message: string, params?: Record<string, string | number>) =>
     params
@@ -139,6 +141,26 @@ describe('updateBeforeRelaunch', () => {
     expect(writeStderrLine).toHaveBeenCalledWith(
       'Update downloaded. It will be applied after you exit this session.',
     );
+  });
+
+  it('reports a busy updater without relaunching the old version', async () => {
+    getInstallationInfo.mockReturnValue({
+      isStandalone: true,
+      standaloneDir: '/qwen',
+    });
+    performStandaloneUpdate.mockRejectedValue(
+      Object.assign(new Error('Another update is already in progress'), {
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+      }),
+    );
+
+    await expect(updateBeforeRelaunch(settings, '/repo', true)).resolves.toBe(
+      false,
+    );
+    expect(writeStderrLine.mock.calls).toEqual([
+      ['Update available'],
+      ['An update is already in progress. Restart Qwen Code when it finishes.'],
+    ]);
   });
 
   it('surfaces the real error when a standalone update throws', async () => {

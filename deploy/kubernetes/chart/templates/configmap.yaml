@@ -8,7 +8,7 @@ data:
   settings.json: |
     {{- $model := required "Set model.id to an OpenAI-compatible model ID." .Values.model.id }}
     {{- $baseUrl := required "Set model.baseUrl to the OpenAI-compatible endpoint." .Values.model.baseUrl }}
-    {{- dict "security" (dict "auth" (dict "selectedType" "openai")) "model" (dict "name" $model) "modelProviders" (dict "openai" (list (dict "id" $model "baseUrl" $baseUrl "envKey" "OPENAI_API_KEY"))) "telemetry" (dict "enabled" false) | toPrettyJson | nindent 4 }}
+    {{- dict "security" (dict "auth" (dict "selectedType" "openai")) "model" (dict "name" $model "catalogRefresh" false) "modelProviders" (dict "openai" (list (dict "id" $model "baseUrl" $baseUrl "envKey" "OPENAI_API_KEY"))) "telemetry" (dict "enabled" false) | toPrettyJson | nindent 4 }}
   mysql-init.sql: |
     GRANT SELECT ON performance_schema.user_variables_by_thread TO 'qwen'@'%';
   {{- if .Values.web.enabled }}

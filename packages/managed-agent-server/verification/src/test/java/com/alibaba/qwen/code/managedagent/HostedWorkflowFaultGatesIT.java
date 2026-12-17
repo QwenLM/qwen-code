@@ -1,8 +1,10 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.workspace.ChildResultRelay;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -101,14 +103,11 @@ class HostedWorkflowFaultGatesIT {
         String node = System.getProperty("node.executable");
         Files.createDirectory(temporary.resolve("runtime"));
         // The publication service base-url must name the public connector
-        // before boot — and so must the two loopback peers the driver
-        // owns: the store proxy (the server-side session-store.base-url,
-        // so the relay-created child Session's store traffic crosses it)
-        // and the packaged Harness (harness.base-url). All three ports are
-        // pinned before Spring boots.
+        // before boot — and so must the store proxy the driver owns (the
+        // server-side session-store.base-url, so the relay-created child
+        // Session's store traffic crosses it).
         int port = reservePort();
         int storeProxyPort = reservePort();
-        int harnessPort = reservePort();
 
         var arguments = new ArrayList<>(List.of("--server.address=127.0.0.1",
                 "--server.port=" + port,
@@ -121,11 +120,11 @@ class HostedWorkflowFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
                         + storeProxyPort,
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:"
-                        + harnessPort,
                 "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
                 "--qwen.managed-agent.harness.capability-digest=sha256:"
                         + "a".repeat(64),
@@ -150,14 +149,12 @@ class HostedWorkflowFaultGatesIT {
             arguments.add(
                     "--qwen.managed-agent.child-relay.scan-delay=3600s");
         }
-        List<Path> workspaces = new ArrayList<>();
         for (int index = 0; index < cases.size(); index++) {
             // Per-case evidence lives under target/fg10-cases/ — the CI
             // artifact carries it (the FG7 lesson: evidence in @TempDir
             // evaporates before anyone can diagnose a lane failure).
             Path workspace = Files.createDirectory(
                     casesRoot.resolve(cases.get(index)));
-            workspaces.add(workspace);
             String prefix = "--qwen.managed-agent.runtime-broker.workspace-mounts["
                     + index + "].";
             arguments.add(prefix + "tenant-id=" + tenant);
@@ -205,14 +202,14 @@ class HostedWorkflowFaultGatesIT {
                     .selection(new WorkspaceSelection(workspaceId, "child"))
                     .build());
             sessions.add(Map.of("name", cases.get(index), "sessionId",
-                    created.sessionId(), "workspaceId", workspaceId,
-                    "directory",
-                    workspaces.get(index).resolve("child").toString()));
+                    created.sessionId()));
         }
         gateServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0),
                 0);
         HostedWorkflowProbe probe = new HostedWorkflowProbe(jdbc, tenant,
-                spring.getBean(ChildResultRelay.class), gateServer);
+                spring.getBean(ChildResultRelay.class),
+                spring.getBean(HarnessPlacementStore.class),
+                spring.getBean(WriterCredentialPolicy.class), gateServer);
         gateServer.start();
         try (probe) {
             Path config = temporary.resolve("driver.json");
@@ -227,7 +224,6 @@ class HostedWorkflowFaultGatesIT {
             driverConfig.put("statusGateUrl", "http://127.0.0.1:"
                     + gateServer.getAddress().getPort());
             driverConfig.put("storeProxyPort", storeProxyPort);
-            driverConfig.put("harnessPort", harnessPort);
             driverConfig.put("cases", sessions);
             driverConfig.put("resultFile", resultFile.toString());
             json.writeValue(config.toFile(), driverConfig);

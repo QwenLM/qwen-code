@@ -59,7 +59,7 @@
   margin-bottom: 4px;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -76,7 +76,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -90,9 +90,9 @@
   background: var(--accent);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
-  line-height: 1.5;
-  text-align: left;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: calc(1.5 * var(--web-shell-leading-scale, 1));
+  text-align: start;
 }
 
 .scheduledTaskBubble {
@@ -144,7 +144,7 @@
 
 .scheduledTaskEyebrow {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -152,7 +152,7 @@
 .scheduledTaskName {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 15px;
+  font-size: var(--web-shell-text-md, 15px);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -171,7 +171,7 @@
   align-items: baseline;
   gap: 5px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .scheduledTaskMetaItem code,
@@ -179,7 +179,7 @@
   overflow: hidden;
   color: var(--foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -193,13 +193,13 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1;
 }
 
 .scheduledTaskId {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .scheduledTaskId code {
@@ -212,8 +212,8 @@
   padding-top: 12px;
   border-top: 1px solid var(--border);
   color: var(--foreground);
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: calc(1.55 * var(--web-shell-leading-scale, 1));
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -323,7 +323,7 @@
   padding: 3px 10px;
   border: 0;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   cursor: pointer;
 }
 
@@ -365,13 +365,13 @@
   min-height: 28px;
   align-items: center;
   margin: 0 0.25ch;
-  padding-right: 8px;
+  padding-inline-end: 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.2;
   vertical-align: middle;
 }
@@ -380,7 +380,7 @@
   position: absolute;
   z-index: calc(var(--web-shell-tooltip-z-index, 1000) + 1);
   top: calc(100% + 6px);
-  left: 0;
+  inset-inline-start: 0;
   min-width: 160px;
   max-width: min(320px, 80vw);
   padding: 8px 10px;
@@ -390,7 +390,7 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.5;
   opacity: 0;
   pointer-events: none;
@@ -428,7 +428,7 @@
   width: 16px;
   height: 16px;
   flex: 0 0 auto;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   color: var(--muted-foreground);
   background: currentColor;
   mask: var(--user-message-tag-icon-url) center / contain no-repeat;
@@ -444,17 +444,19 @@
 }
 
 .messageTagLabel {
-  padding: 3px 0 3px 7px;
+  padding-block: 3px;
+  padding-inline: 7px 0;
   color: var(--agent-blue-500);
 }
 
 .messageTagIcon + .messageTagLabel {
-  padding-left: 0.5ch;
+  padding-inline-start: 0.5ch;
 }
 
 .messageTagValue {
   max-width: 32ch;
-  padding: 3px 0 3px 0.5ch;
+  padding-block: 3px;
+  padding-inline: 0.5ch 0;
   color: var(--foreground, #e4e4e4);
   opacity: 1;
 }
@@ -475,7 +477,7 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   line-height: 1.4;
 }
 
@@ -553,6 +555,6 @@
 
 .fileTagIcon {
   flex: 0 0 auto;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   color: var(--muted-foreground);
 }

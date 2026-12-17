@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
 import com.alibaba.qwen.code.managedagent.harness.QwenHostedHarnessConnector;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessBoundary;
 import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
@@ -35,6 +36,8 @@ import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachmen
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachmentsOf;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.bootWithFreshPorts;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.clearAttachments;
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.connectorHolding;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.connectorOwning;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.ephemeralFloor;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.followingPort;
@@ -164,6 +167,39 @@ class HostedGateTestSupportTest {
         assertThatThrownBy(() -> attachmentsOf(decorated))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("attachments");
+    }
+
+    @Test
+    void pullPoolChannelsResolveAttachmentsHoldingConnectorAndClearAcrossChannels() {
+        var pool = mock(HarnessPoolConnector.class);
+        var leafA = mock(QwenHostedHarnessConnector.class);
+        var leafB = mock(QwenHostedHarnessConnector.class);
+        var mapA = new LinkedHashMap<Object, HarnessSessionRef>();
+        var mapB = new LinkedHashMap<Object, HarnessSessionRef>();
+        HarnessSessionRef refA = ref("session-a");
+        HarnessSessionRef refB = ref("session-b");
+        mapA.put("k-a", refA);
+        mapB.put("k-b", refB);
+        ReflectionTestUtils.setField(leafA, "attachments", mapA);
+        ReflectionTestUtils.setField(leafB, "attachments", mapB);
+        record FakeChannel(QwenHostedHarnessConnector connector) { }
+        var channels = new LinkedHashMap<Object, Object>();
+        channels.put("a", new FakeChannel(leafA));
+        channels.put("b", new FakeChannel(leafB));
+        ReflectionTestUtils.setField(pool, "channels", channels);
+        var decorated = new SdkHarnessBoundary(pool);
+
+        assertThat(connectorOwning(decorated)).isSameAs(pool);
+        assertThat(attachment(decorated, "session-a")).isSameAs(refA);
+        assertThat(attachment(decorated, "session-b")).isSameAs(refB);
+        assertThat(attachment(decorated, "session-c")).isNull();
+        assertThat(connectorHolding(decorated, "session-b")).isSameAs(leafB);
+        assertThat(connectorHolding(decorated, "session-c")).isSameAs(pool);
+
+        clearAttachments(decorated);
+        assertThat(mapA).isEmpty();
+        assertThat(mapB).isEmpty();
+        assertThat(attachment(decorated, "session-a")).isNull();
     }
 
     // Declares its delegate as the concrete connector, not the interface.

@@ -51,7 +51,7 @@ describe('AutoDream hook identity', () => {
   let handler: HookEventHandler;
   let starts: HookStartPayload[];
   let ends: HookEndPayload[];
-  let action: ReturnType<typeof vi.fn>;
+  let action: ReturnType<typeof vi.fn<RuntimeHookConfig['action']>>;
   let unsubscribe: Array<() => void>;
 
   beforeEach(async () => {

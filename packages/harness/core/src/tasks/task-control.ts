@@ -79,6 +79,7 @@ function emitStoppedAgentEvents(
   publicTaskId: string,
   endTime: number,
 ): void {
+  const notify = registry.claimAgentStoppedNotification(task.id, task.executionId);
   registry.update(task.id, {
     status: 'killed',
     endTime,
@@ -94,17 +95,19 @@ function emitStoppedAgentEvents(
       endTime,
     }),
   );
-  enqueueSubagentSdkEvent(
-    sessionId,
-    createTaskNotificationEvent({
+  if (notify) {
+    enqueueSubagentSdkEvent(
       sessionId,
-      taskId: publicTaskId,
-      toolUseId: task.toolUseId,
-      status: 'stopped',
-      outputFile: task.outputPath ?? '',
-      summary: task.description,
-    }),
-  );
+      createTaskNotificationEvent({
+        sessionId,
+        taskId: publicTaskId,
+        toolUseId: task.toolUseId,
+        status: 'stopped',
+        outputFile: task.outputPath ?? '',
+        summary: task.description,
+      }),
+    );
+  }
   enqueueBackgroundTasksChangedFromRegistry(sessionId, registry);
 }
 
@@ -150,6 +153,7 @@ export async function stopTask(options: {
   sessionId: string;
   taskId: string;
   callerAgentId?: string;
+  source?: 'sdk';
 }): Promise<StopTaskResult> {
   const task = findTask(options.registry, options.taskId);
   if (
@@ -260,6 +264,12 @@ export async function stopTask(options: {
     await killPromise;
   } else if (task.type === 'local_workflow') {
     await ExecutionLifecycleService.kill(task.executionId, 'task_stop');
+  } else if (
+    options.source === 'sdk' &&
+    task.type === 'local_bash' &&
+    task.kind !== 'monitor'
+  ) {
+    await ExecutionLifecycleService.stopShellForUser(task.executionId);
   } else {
     await ExecutionLifecycleService.kill(task.executionId);
   }

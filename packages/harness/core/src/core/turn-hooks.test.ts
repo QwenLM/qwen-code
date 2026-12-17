@@ -7,7 +7,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelRequestRunnerEvent } from '../model-request/types.js';
-
+import { TaskTelemetryAccumulator } from './task-telemetry-accumulator.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
 import { sessionLogger } from '../utils/sessionLogger.js';
 import {
@@ -18,7 +18,6 @@ import {
   type TurnStepResult,
   type TurnStepStream,
 } from './turn-hooks.js';
-import { TaskRunStatsAccumulator } from './task-run-stats.js';
 
 const signal = new AbortController().signal;
 const input: TurnStepInput = {
@@ -768,11 +767,11 @@ describe('TurnHooks', () => {
               closed();
             }
           });
-          const stats = new TaskRunStatsAccumulator();
+          const telemetry = new TaskTelemetryAccumulator(undefined, 'session');
           let pending: Promise<unknown> | undefined;
           const hooks = new TurnHooks(
             [
-              stats.turnHookModule,
+              telemetry.turnHookModule,
               {
                 id: 'observer',
                 register(on) {
@@ -828,7 +827,7 @@ describe('TurnHooks', () => {
             expect(log).toHaveBeenCalledOnce();
           }
           await pending;
-          expect(stats.statisticsSnapshot().totalCredits).toBe(
+          expect(telemetry.taskFields().total_credits).toBe(
             unstarted || state === 'failed' ? 0 : 3,
           );
         },

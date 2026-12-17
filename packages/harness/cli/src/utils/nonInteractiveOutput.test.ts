@@ -23,6 +23,8 @@ import {
   createNonInteractiveCommandService,
 } from '../nonInteractiveCliCommands.js';
 import { buildResultError } from '../thread-manager/thread-session/query/queryProjection.js';
+import { collectSessionInitSnapshot } from '../thread-manager/thread-session/initialize/sessionInitFrame.js';
+import { buildSessionInitializeSnapshot } from '../thread-manager/thread-session/initialize/sessionInitializeSnapshot.js';
 
 vi.mock('../nonInteractiveCliCommands.js', () => ({
   createBestEffortNonInteractiveCommandService: vi.fn(),
@@ -31,17 +33,25 @@ vi.mock('../nonInteractiveCliCommands.js', () => ({
 
 function createConfig(): Config {
   return {
+    waitForSkillState: async () => {},
+    assertSkillStateCurrent: () => {},
+    getSkillStateRevision: () => 0,
+    isSkillsSupportEnabled: () => true,
     getAgentRegistry: vi.fn(() => ({
       getAllAgentNames: vi.fn(() => []),
     })),
     getEnabledPlugins: vi.fn(() => []),
-    getMcpClientManager: vi.fn(() => undefined),
+    getSessionMcpManager: vi.fn(() => undefined),
     getModel: vi.fn(() => 'qwen-max'),
     getOutputStyle: vi.fn(() => undefined),
     getPermissionMode: vi.fn(() => 'default'),
+    getPermissionModeRestriction: () => undefined,
+    getAvailableOutputStyles: async () => ({ default: null }),
     getSessionId: vi.fn(() => 'session-1'),
     getSkillManager: vi.fn(() => ({
       getSkills: vi.fn(() => []),
+      getDisplayableSkills: vi.fn(() => []),
+      isAdminEnabled: () => true,
     })),
     getTargetDir: vi.fn(() => '/tmp'),
     getToolRegistry: vi.fn(() => ({
@@ -106,6 +116,83 @@ describe('buildStreamJsonInitMessage', () => {
     expect(message).toMatchObject({ capabilities: expect.any(Array) });
     expect((message as { capabilities?: string[] }).capabilities)
       .not.toContain('title_source_message_v1');
+  });
+
+  describe.each([
+    ['stream-json', buildStreamJsonInitMessage],
+    ['session frame', collectSessionInitSnapshot],
+    [
+      'initialize response',
+      (config: Config, signal?: AbortSignal) =>
+        buildSessionInitializeSnapshot(config, {}, signal),
+    ],
+  ] as const)('stable snapshot: %s', (name, build) => {
+    it('retries a revision change and returns the stable command catalog', async () => {
+      const config = createConfig();
+      let revision = 0;
+      config.getSkillStateRevision = () => revision;
+      vi.mocked(createNonInteractiveCommandService).mockImplementation(async () => {
+        revision = 1;
+        return {
+          getCommands: () => [{ name: 'status', description: 'Show status' }],
+        } as unknown as Awaited<ReturnType<typeof createNonInteractiveCommandService>>;
+      });
+
+      const snapshot = await build(config);
+
+      expect(createNonInteractiveCommandService).toHaveBeenCalledTimes(
+        name === 'initialize response' ? 3 : 2,
+      );
+      expect(snapshot).toMatchObject(
+        name === 'initialize response'
+          ? { commands: [{ name: 'status', description: 'Show status', argumentHint: '' }] }
+          : name === 'session frame'
+            ? { slashCommands: ['status'] }
+            : { slash_commands: ['status'] },
+      );
+    });
+
+    it('bounds retries when the revision never settles', async () => {
+      const config = createConfig();
+      let revision = 0;
+      config.getSkillStateRevision = () => revision++;
+      vi.mocked(createNonInteractiveCommandService).mockResolvedValue({
+        getCommands: () => [],
+      } as unknown as Awaited<ReturnType<typeof createNonInteractiveCommandService>>);
+
+      await expect(build(config)).rejects.toMatchObject({ code: 'SKILL_CATALOG_BUSY' });
+
+      expect(createNonInteractiveCommandService).toHaveBeenCalledTimes(4);
+    });
+
+    it('cancels a pending skill-state wait', async () => {
+      const config = createConfig();
+      config.waitForSkillState = vi.fn(() => new Promise<void>(() => {}));
+      const controller = new AbortController();
+      const reason = new Error('cancelled skill catalog');
+      const result = build(config, controller.signal).catch((error: unknown) => error);
+
+      controller.abort(reason);
+
+      expect(await result).toBe(reason);
+      expect(createNonInteractiveCommandService).not.toHaveBeenCalled();
+    });
+
+    it('times out a pending skill-state wait', async () => {
+      vi.useFakeTimers();
+      try {
+        const config = createConfig();
+        config.waitForSkillState = vi.fn(() => new Promise<void>(() => {}));
+        const result = build(config).catch((error: unknown) => error);
+
+        await vi.advanceTimersByTimeAsync(15_000);
+
+        expect(await result).toMatchObject({ code: 'SKILL_CATALOG_BUSY' });
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('preserves caller aborts while building protocol metadata', async () => {

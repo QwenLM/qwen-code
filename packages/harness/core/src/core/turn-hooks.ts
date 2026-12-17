@@ -9,9 +9,8 @@ import type { ModelRequestRunnerEvent } from '../model-request/types.js';
 import type { NonNullableUsage } from '../protocol/schemas/common.js';
 import type { ReasoningEffortLevel } from '../config/model-values.js';
 import type { Terminal } from './query-event.js';
-import type { TaskStatisticsSnapshot } from './task-run-stats.js';
-import type { TaskTrigger } from './task-trigger.js';
-
+import type { TaskTrigger } from '../input/prompt-event.js';
+import type { QueryStatisticsSnapshot } from './query-statistics.js';
 import { emitTurnHookFailed } from '../utils/diagnosticInterceptors.js';
 
 /** Main-agent input after submission was accepted; not a prompt transformation. */
@@ -132,7 +131,7 @@ export interface TurnRunEndInput {
   };
   readonly requestIndex: number;
   readonly model: string;
-  readonly statistics: TaskStatisticsSnapshot;
+  readonly statistics: QueryStatisticsSnapshot;
 }
 
 /**

@@ -55,7 +55,7 @@ describe('evaluatePreToolUseHook', () => {
 
     mockConfig = {
       getHookSystem: vi.fn().mockReturnValue(mockHookSystem),
-      getMcpClientManager: vi.fn().mockReturnValue(undefined),
+      getSessionMcpManager: vi.fn().mockReturnValue(undefined),
       getMcpServers: vi.fn().mockReturnValue({}),
     } as unknown as Config;
 
@@ -71,7 +71,7 @@ describe('evaluatePreToolUseHook', () => {
   it('should return continue when no hook system is configured', async () => {
     const noHookConfig = {
       getHookSystem: vi.fn().mockReturnValue(undefined),
-      getMcpClientManager: vi.fn().mockReturnValue(undefined),
+      getSessionMcpManager: vi.fn().mockReturnValue(undefined),
       getMcpServers: vi.fn().mockReturnValue({}),
     } as unknown as Config;
 

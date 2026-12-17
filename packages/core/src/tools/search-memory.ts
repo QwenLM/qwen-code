@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { logMemorySearch, MemorySearchEvent } from '../telemetry/index.js';
 import {
@@ -64,7 +65,14 @@ class SearchMemoryToolInvocation extends BaseToolInvocation<
         null,
         2,
       );
-      return { llmContent: content, returnDisplay: content };
+      return {
+        llmContent: content,
+        returnDisplay: content,
+        ...codeModeFields(() => ({
+          mode: this.params.mode,
+          duplicateRequest: true,
+        })),
+      };
     }
     const bodyPresentVersions = memoryManager.getBodyPresentVersionsInHistory();
     const bodyCoverage = memoryManager.getBodyCoverageInHistory();
@@ -201,6 +209,7 @@ class SearchMemoryToolInvocation extends BaseToolInvocation<
     const content = JSON.stringify(result, null, 2);
     return {
       llmContent: content,
+      ...codeModeFields(() => result),
       // The model gets the full JSON; the transcript shows a one-line
       // summary — a fetch body can be tens of thousands of characters.
       returnDisplay: summarizeSearchMemoryResult(result),
@@ -385,6 +394,8 @@ export class SearchMemoryTool extends BaseDeclarativeTool<
   SearchMemoryToolParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    "mode?: 'search' | 'fetch' | 'explore'; duplicateRequest?: boolean; sourceStatus?: {complete: boolean; requestedScopes: string[]; searchedScopes: string[]; unavailableScopes: Array<{scope: string; reason: string}>; incompleteScopes: Array<{scope: string; reason: string; discovered?: number; returned: number}>}; warnings?: string[]; results?: Array<{ref: string; version: number; title?: string; matches?: Array<{keyword: string; source: string; kind: string}>; content?: string; readLimitExhausted?: boolean; readLimitMessage?: string; previousCursor?: string; alreadyAvailable?: boolean; truncated?: boolean; range?: {start: number; end: number; total: number}; nextCursor?: string; continuation?: {mode: 'fetch'; refs: string[]; cursor: string}}>; router?: Array<{category: string; total: number; keywords: string[]; hiddenKeywordCount: number}>; branches?: Array<{category: string; total: number; leaves: Array<{memoryRef: string; scope: string; type: string; category: string; title: string; description: string; keywords: string[]; usageScenarios: string[]; mtimeMs: number}>; nextCursor?: string}>; missingRefs?: string[]";
   override get maxOutputChars(): number {
     return Number.POSITIVE_INFINITY;
   }

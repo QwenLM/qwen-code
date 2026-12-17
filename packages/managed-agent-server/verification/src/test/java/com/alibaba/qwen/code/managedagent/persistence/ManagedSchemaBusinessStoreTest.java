@@ -37,13 +37,13 @@ public class ManagedSchemaBusinessStoreTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:business-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
         tenant = UUID.randomUUID().toString();

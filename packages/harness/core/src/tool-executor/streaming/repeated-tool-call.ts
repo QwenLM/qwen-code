@@ -3,12 +3,15 @@
  * Copyright 2026 Google LLC
  * SPDX-License-Identifier: Apache-2.0
  */
+import { EVENT_NAMES } from '../../telemetry/eventNames.js';
+
+import { publishQueryFact } from '../../core/query-facts.js';
 
 import type { Config } from '../../config/config.js';
 import type { ModelToolUseBlock } from '../../provider/event/modelCompleteEvent.js';
 import type { ToolPermissionDenial } from '../../core/tool-result.js';
 import type { ToolUseContext } from '../../tools/tool-types.js';
-
+import type { ToolLifecycleReporter } from '../tool-lifecycle-telemetry.js';
 import {
   DoomLoopGuard,
   REPEATED_TOOL_CALL_PERMISSION_KIND,
@@ -17,7 +20,12 @@ import {
   type ContinuationDecision,
   type RepeatedToolCallDetection,
 } from '../../core/doom-loop-guard.js';
-
+import { PermissionModes } from '../../permissions/manager/decision/index.js';
+import {
+  parsePermissionMode,
+  permissionModeTelemetryName,
+} from '../../permissions/permission-modes/index.js';
+import { buildDoomLoopPromptedAttributes } from '../../permissions/doom-loop-event.js';
 
 export const REPEATED_TOOL_CALL_TERMINAL_REASON = 'repeated_tool_call_denied';
 const REPEATED_TOOL_CALL_DECISION_REASON_TYPE = 'repeatedToolCall';
@@ -43,7 +51,7 @@ type RepeatedCallCheckResult =
     };
 
 /**
- * Owns doom-loop detection, the continuation prompt, its reporting and the
+ * Owns doom-loop detection, the continuation prompt, its telemetry and the
  * per-session allow bookkeeping. The query loop only supplies a stats sink.
  */
 export class RepeatedToolCallController {
@@ -55,6 +63,10 @@ export class RepeatedToolCallController {
       /** Agent-owned guard; one instance per agent context. */
       guard?: DoomLoopGuard;
       sessionAllowedKeys?: Set<string>;
+      prepareLifecycle?: (
+        block: ModelToolUseBlock,
+        toolUseContext?: ToolUseContext,
+      ) => ToolLifecycleReporter | undefined;
     },
   ) {
     this.guard =
@@ -76,8 +88,17 @@ export class RepeatedToolCallController {
       stats?: RepeatedCallStats;
     },
   ): Promise<RepeatedCallCheckResult> {
+    const lifecycle = this.deps.prepareLifecycle?.(
+      block,
+      params.toolUseContext,
+    );
     const checked = this.guard.check(block);
     if (!checked.detected || !checked.detection) {
+      lifecycle?.recordRepeat({
+        isRepeat: false,
+        repeatCount: 0,
+        blocked: false,
+      });
       return { allowed: true, block };
     }
 
@@ -88,6 +109,7 @@ export class RepeatedToolCallController {
       params.stats.approvalCount++;
     }
     const defaultReason = buildRepeatedToolCallReason(detection);
+    const promptedAt = Date.now();
 
     let decision: Decision;
     try {
@@ -106,9 +128,36 @@ export class RepeatedToolCallController {
       };
     }
 
-
+    {
+      try {
+        const activeEvent = buildDoomLoopPromptedAttributes({
+          task_id: undefined,
+          doom_loop_tool_name: detection.toolName,
+          doom_loop_repeat_count: detection.repeatCount,
+          doom_loop_threshold: detection.threshold,
+          doom_loop_decision_option: doomLoopDecisionOption(decision),
+          permission_mode: normalizePermissionModeForTelemetry(
+            config.getPermissionMode(),
+          ),
+          doom_loop_context: buildDoomLoopContext({
+            model: config.getModel(),
+            decisionLatencyMs: Date.now() - promptedAt,
+          }),
+        });
+        if (activeEvent) {
+          publishQueryFact(EVENT_NAMES.DOOM_LOOP_PROMPTED, activeEvent, config);
+        }
+      } catch {
+        void 0;
+      }
+    }
 
     if (decision.outcome === 'allow_session') {
+      lifecycle?.recordRepeat({
+        isRepeat: true,
+        repeatCount: detection.repeatCount,
+        blocked: false,
+      });
       this.guard.allowForSession(
         decision.updatedInput
           ? buildRepeatedToolCallKey(block.name, decision.updatedInput)
@@ -120,6 +169,11 @@ export class RepeatedToolCallController {
       };
     }
     if (decision.outcome === 'allow_once') {
+      lifecycle?.recordRepeat({
+        isRepeat: true,
+        repeatCount: detection.repeatCount,
+        blocked: false,
+      });
       this.guard.allowOnce(
         decision.updatedInput
           ? buildRepeatedToolCallKey(block.name, decision.updatedInput)
@@ -132,6 +186,11 @@ export class RepeatedToolCallController {
     }
 
     if (params.stats) params.stats.approvalRejectedCount++;
+    lifecycle?.recordRepeat({
+      isRepeat: true,
+      repeatCount: detection.repeatCount,
+      blocked: true,
+    });
     const message = decision.reason ?? defaultReason;
     return {
       allowed: false,
@@ -160,6 +219,31 @@ function withUpdatedInput(
     name: block.name,
     input: structuredClone(updatedInput),
   };
+}
+
+function doomLoopDecisionOption(decision: Decision): string {
+  switch (decision.outcome) {
+    case 'allow_once':
+      return 'proceed_once';
+    case 'allow_session':
+      return 'proceed_always_for_call';
+    default:
+      return 'cancel';
+  }
+}
+
+function buildDoomLoopContext(context: {
+  model?: string;
+  turn?: number;
+  decisionLatencyMs?: number;
+}): string | undefined {
+  const payload: Record<string, unknown> = {};
+  if (context.model !== undefined) payload['model'] = context.model;
+  if (context.turn !== undefined) payload['turn'] = context.turn;
+  if (context.decisionLatencyMs !== undefined) {
+    payload['decision_latency_ms'] = context.decisionLatencyMs;
+  }
+  return Object.keys(payload).length > 0 ? JSON.stringify(payload) : undefined;
 }
 
 function buildRepeatedToolCallReason(
@@ -205,4 +289,9 @@ async function requestRepeatedToolCallPermission(params: {
     default:
       return { outcome: 'deny', reason: decision.reason };
   }
+}
+
+function normalizePermissionModeForTelemetry(mode: string | undefined): string {
+  const parsed = mode ? parsePermissionMode(mode) : undefined;
+  return permissionModeTelemetryName(parsed ?? PermissionModes.Default);
 }

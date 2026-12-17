@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.event;
 
 import com.alibaba.qwen.code.managedagent.AutomationHarnessFake;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator.LoadOutcome;
 import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator.Outcome;
@@ -19,6 +20,7 @@ import java.util.concurrent.RejectedExecutionException;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -76,6 +78,12 @@ class TransportWakeActivatorTest {
     void anUnownedWakeIsClaimedOnTheListenerAndLoadedOffIt() {
         fenceIs("ACTIVE", "w1", "SEALED", 5, false);
         when(store.claimWake("t1", "s1", 3)).thenReturn(true);
+        doAnswer(call -> {
+            if (!HarnessClaimWait.isAwaiting()) {
+                throw new HarnessClaimWait(0);
+            }
+            return null;
+        }).when(harness).recoverForWake("t1", "s1");
 
         assertEquals(Outcome.SCHEDULED, activator.onWake(wake(3)));
 

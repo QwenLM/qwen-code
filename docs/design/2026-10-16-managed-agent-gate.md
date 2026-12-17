@@ -47,27 +47,25 @@ machine hours per day.
   workflow over the same paths; this gate supersedes it. The compile coverage
   rides the fast tier's Linux Java 21 leg, which installs the SDK and then
   test-compiles and runs `managed-agent-server`, and that leg also carries the
-  Managed Agent Server checkstyle step. The Java SDK checkstyle step is pinned
-  to the Java 11 leg, so only the full tier runs it.
+  Managed Agent Server and Java SDK Checkstyle steps.
 
 ## Design
 
 ### Tiers
 
-| Trigger                    | Condition                                                                      | Tier | Lanes                                        |
-| -------------------------- | ------------------------------------------------------------------------------ | ---- | -------------------------------------------- |
-| `pull_request` push        | touches Managed Agent paths                                                    | fast | flyway guard, real-daemon E2E, Linux Java 21 |
-| `pull_request_review`      | first maintainer approval of the current head on an open PR, touches the paths | full | all 11 lanes                                 |
-| `push` to main             | touches the paths                                                              | fast | as above                                     |
-| `merge_group`              | touches the paths                                                              | fast | as above                                     |
-| nightly, dispatch, release | unchanged (`sdk-java.yml` called directly)                                     | full | all 11 lanes                                 |
+| Trigger                    | Condition                                | Tier | Lanes                         |
+| -------------------------- | ---------------------------------------- | ---- | ----------------------------- |
+| PR push, main, merge group | Java or shared scope                     | fast | Flyway guard and Linux JDK 21 |
+| PR push, main, merge group | Daemon-only, background, or no scope     | none | Scope and required status     |
+| `pull_request_review`      | First maintainer approval of a scoped PR | full | Full SDK suite                |
+| Nightly, dispatch, release | Direct or release call of `sdk-java.yml` | full | Full SDK suite                |
 
-`managed-agent-gate.yml` selects the tier and calls `sdk-java.yml` through
-`workflow_call` with a new `tier` input. `tier: fast` narrows the `test` matrix
-to the Linux Java 21 leg and skips `mysql-integration`, `hosted-harness-mysql`,
-`event-transport-broker` and `event-transport-multi-node`. Any other value,
-including none, runs every lane, so the release and nightly paths are
-unchanged.
+The gate calls `sdk-java.yml` with the selected commit and tier. The full
+matrix uses JDK 21 on Linux, macOS, and Windows. The fast tier keeps the
+Linux leg and Flyway guard. Java SDK Checkstyle runs on the Linux leg in both
+tiers, and release-artifact packaging stays in the full tier. The
+EventTransport broker lanes launch RocketMQ with the JDK 21 installed by
+the workflow.
 
 Skipping `mysql-integration` would also skip the Managed Agent Server H2 unit
 suite, which only that lane runs in full. In the fast tier, the Java 21 leg
@@ -229,8 +227,9 @@ dropped one costs the regression (#15470).
 
 ## Cost
 
-- A touched push: about 55 machine minutes — Java 21 leg 25 plus the ~16 the
-  full module suite adds above, daemon E2E 13, flyway under 1.
+- The original 55-machine-minute fast-tier measurement included about
+  13 minutes for the retired Java 11 daemon E2E job. Measure the current
+  JDK 21 tier from job start to completion separately from queue time.
 - A touched head that gets a maintainer approval: one full run, about 330
   machine minutes. That figure was measured while `setup-java` still ran its
   post-job Maven cache save on the ECS pool, at 14 to 37 minutes per job;
@@ -242,9 +241,8 @@ dropped one costs the regression (#15470).
   again at `fetch-depth: 2`, so an event costs a cold clone plus seconds of
   work; fork runs stay on hosted runners.
 
-Further levers, not in this change: build the CLI once and share it as an
-artifact, split `hosted-harness-mysql` (97 minutes wall time) into parallel
-jobs, and move Java 17 to nightly only.
+Building the CLI once and sharing it as an artifact could further reduce
+full-tier machine time.
 
 ## Risks
 

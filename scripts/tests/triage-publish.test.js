@@ -1579,3 +1579,86 @@ describe('validateDrafts / executeUnits exports', () => {
     expect(gh.calls.filter(isWriteCall)).toHaveLength(0);
   });
 });
+
+describe('triage-publish --validate-only arm', () => {
+  // The triage job's draft guard delegates to this arm (materialised from the
+  // reviewed commit) so it cannot drift from the publisher's contract. It must
+  // validate with zero GitHub reads and zero writes.
+  function runValidate(dir, kind = 'pr') {
+    const out = collector();
+    const err = collector();
+    const calls = [];
+    const code = run({
+      argv: ['--validate-only', '--drafts', dir, '--target-kind', kind],
+      env: {},
+      exec: (args) => {
+        calls.push([...args]);
+        return { status: 0, stdout: '{}', stderr: '' };
+      },
+      out,
+      err,
+    });
+    return { code, out, err, calls };
+  }
+
+  it('validates a good PR draft with exit 0 and no GitHub calls', () => {
+    const dir = upsertDraft('stage=1');
+    const r = runValidate(dir, 'pr');
+    expect(r.code).toBe(0);
+    expect(r.err.text()).toContain('validate-only: 1 action(s) validated');
+    expect(r.calls).toHaveLength(0);
+    expect(r.out.text()).toBe('');
+  });
+
+  it('rejects an invalid draft with exit 2 and no GitHub calls', () => {
+    const dir = makeDraft([
+      {
+        action: 'upsert-comment',
+        marker: 'stage=1',
+        body: 'bodies/missing.md',
+      },
+    ]);
+    const r = runValidate(dir, 'pr');
+    expect(r.code).toBe(2);
+    expect(r.err.text()).toContain('preflight rejected');
+    expect(r.err.text()).toContain('body file not found');
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('requires --target-kind and rejects an unknown kind', () => {
+    const dir = upsertDraft('stage=1');
+    const out = collector();
+    const err = collector();
+    const missing = run({
+      argv: ['--validate-only', '--drafts', dir],
+      env: {},
+      exec: () => ({ status: 0, stdout: '{}', stderr: '' }),
+      out,
+      err,
+    });
+    expect(missing).toBe(2);
+    expect(err.text()).toContain('--target-kind');
+    const bad = runValidate(dir, 'discussion');
+    expect(bad.code).toBe(2);
+  });
+
+  it('honours target-kind: defer is pr-only, close-issue is issue-only', () => {
+    const deferDir = makeDraft([{ action: 'defer', body: 'bodies/defer.md' }], {
+      'defer.md': stageBody('stage=3'),
+    });
+    expect(runValidate(deferDir, 'pr').code).toBe(0);
+    expect(runValidate(deferDir, 'issue').code).toBe(2);
+    const closeDir = makeDraft([
+      { action: 'close-issue', reason: 'not planned' },
+    ]);
+    expect(runValidate(closeDir, 'issue').code).toBe(0);
+    expect(runValidate(closeDir, 'pr').code).toBe(2);
+  });
+
+  it('rejects a missing drafts directory with exit 2', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'triage-validate-')), 'absent');
+    const r = runValidate(dir, 'pr');
+    expect(r.code).toBe(2);
+    expect(r.err.text()).toContain('preflight rejected');
+  });
+});

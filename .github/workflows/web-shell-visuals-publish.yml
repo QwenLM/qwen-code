@@ -3,9 +3,10 @@ name: 'Web-shell Visuals Publish'
 # Privileged companion to `web-shell-visuals.yml`. It runs AFTER that workflow
 # via workflow_run, so it executes in the base-repo context with a write token
 # but NEVER checks out or runs PR code — it only downloads the image artifact
-# (opaque bytes), hosts it on Aliyun OSS, and posts an inline
-# comment. This is the GitHub-recommended split for commenting on fork PRs with
-# the results of untrusted-code execution.
+# (opaque bytes), hosts it in the external GitHub assets repository via
+# scripts/verify-pr-assets.mjs, and posts an inline comment. This is the
+# GitHub-recommended split for commenting on fork PRs with the results of
+# untrusted-code execution.
 on:
   workflow_run:
     workflows:
@@ -14,7 +15,7 @@ on:
       - 'completed'
 
 # GITHUB_TOKEN only needs to read the triggering run's artifact. The PR comment
-# is posted with CI_BOT_PAT; OSS uses its own repository secrets.
+# and external GitHub assets upload both use CI_BOT_PAT.
 permissions:
   actions: 'read'
 
@@ -59,54 +60,9 @@ jobs:
           sparse-checkout: |-
             /package.json
             .github/scripts/web-shell-visuals-publish.mjs
-            scripts/upload-aliyun-oss-assets.js
-            scripts/release-script-utils.js
+            scripts/verify-pr-assets.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
-
-      - name: 'Install ossutil'
-        id: 'install-ossutil'
-        # Evidence hosting is best-effort: a setup failure must not block the
-        # marker-comment path. When images exist, the publish step records the
-        # hosting failure and refreshes the comment without broken image URLs.
-        continue-on-error: true
-        env:
-          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
-          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
-        run: |-
-          set -euo pipefail
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          # Retry, unlike the release syncs: a red run there is simply rerun,
-          # but a CDN blip here costs this PR its preview comment (the
-          # upload aborts the step) or its evidence images. The worst-case
-          # budget stays inside the 10-minute job cap: 3 attempts x 120s
-          # max-time + 2 x 2s delays ≈ 6.1 minutes (an unreachable mirror
-          # fails the connect-timeout long before that).
-          curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors \
-            --connect-timeout 10 --max-time 120 "$OSSUTIL_URL" -o "$tmp_dir/ossutil.zip"
-          echo "$OSSUTIL_SHA256  $tmp_dir/ossutil.zip" | sha256sum -c -
-          unzip -q "$tmp_dir/ossutil.zip" -d "$tmp_dir"
-          ossutil_path="$(find "$tmp_dir" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
-          [ -n "$ossutil_path" ] || { echo '::error::ossutil binary not found'; exit 1; }
-          chmod +x "$ossutil_path"
-          install -m 0755 "$ossutil_path" "$RUNNER_TEMP/ossutil"
-          "$RUNNER_TEMP/ossutil" >/dev/null
-
-      - name: 'Configure Aliyun OSS credentials'
-        if: "${{ steps.install-ossutil.outcome == 'success' }}"
-        continue-on-error: true
-        env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
-          ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
-        run: |-
-          set -euo pipefail
-          if [ -z "$ALIYUN_OSS_ACCESS_KEY_ID" ] || [ -z "$ALIYUN_OSS_ACCESS_KEY_SECRET" ]; then
-            echo '::error::Missing Aliyun OSS credentials.'
-            exit 1
-          fi
-          "$RUNNER_TEMP/ossutil" config -e "$ALIYUN_OSS_ENDPOINT" -i "$ALIYUN_OSS_ACCESS_KEY_ID" -k "$ALIYUN_OSS_ACCESS_KEY_SECRET" -L EN -c "$RUNNER_TEMP/.ossutilconfig"
 
       - name: 'Download visuals artifact'
         id: 'download'
@@ -135,23 +91,8 @@ jobs:
           # shares the same head commit SHA.
           RUN_HEAD_REPO: '${{ github.event.workflow_run.head_repository.full_name }}'
           RUN_HEAD_BRANCH: '${{ github.event.workflow_run.head_branch }}'
-          # PR evidence is untrusted, PR-derived content, so it gets its own
-          # bucket knob: set ALIYUN_OSS_PR_ASSETS_BUCKET to move it off the
-          # bucket that also serves release, desktop, and live-host downloads.
-          # Unset, it falls back to the shared bucket — today's behaviour.
-          # The default public URL is derived from the resolved bucket so that
-          # overriding only one of the two vars cannot post comment links
-          # that 404 against (or show stale objects from) the other bucket.
-          # A cross-region ALIYUN_OSS_ENDPOINT override must also override
-          # ALIYUN_OSS_PUBLIC_BASE_URL because the default host pins Hangzhou.
-          ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
-          ALIYUN_OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PR_ASSETS_PUBLIC_BASE_URL || (vars.ALIYUN_OSS_PR_ASSETS_BUCKET == '' && vars.ALIYUN_OSS_PUBLIC_BASE_URL) || format('https://{0}.oss-cn-hangzhou.aliyuncs.com', vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets') }}"
-          # A stalled upload must not burn this job's 10-minute cap: bound
-          # every ossutil attempt so the uploader exhausts its retries (and
-          # aborts this publish, which stays re-triggerable) instead of
-          # hanging one black-hole socket until the job dies mid-upload.
-          # Worst case is one image's 3 attempts x 120s + backoffs ≈ 6.1 min.
-          OSS_UPLOAD_ATTEMPT_TIMEOUT_MS: '120000'
+          QWEN_VERIFY_ASSETS_REPO: "${{ vars.QWEN_VERIFY_ASSETS_REPO || 'qwen-code-review-bot/qwen-code' }}"
+          QWEN_VERIFY_ASSETS_BRANCH: "${{ vars.QWEN_VERIFY_ASSETS_BRANCH || 'pr-assets' }}"
         run: |-
           set -euo pipefail
 
@@ -255,49 +196,35 @@ jobs:
           # download+staging must not publish a stale snapshot.
           gate
 
-          # --- Host on Aliyun OSS -------------------------------------------
+          # --- Host on external GitHub assets repository ---------------------
           # Head SHA, run id *and* run attempt, so every publish writes a
-          # prefix nothing has ever served before. The run id is not
-          # decoration: GitHub renders comment images through its camo proxy,
-          # which caches by URL, so re-running a preview for the SAME head
-          # onto the same object keys would leave reviewers looking at the
-          # previous run's screenshots. The run id alone is not enough either:
-          # it is stable across re-run attempts (only run_attempt increments),
-          # so the attempt segment keeps a maintainer re-run off the exact
-          # keys the previous attempt's comment already references. The old
-          # design got this free from the per-run commit SHA in the raw URL;
-          # the verify lane keeps it via <run-id>-<attempt>.
+          # prefix nothing has ever served before. GitHub renders comment
+          # images through its camo proxy, which caches by URL, so re-running
+          # a preview for the same head or same run id must land on a fresh
+          # prefix.
           # Host the images ONLY when there are changed views. A no-change run
-          # skips the upload entirely; RAW_BASE stays empty and the
-          # comment below is image-less ("no screenshot changes").
+          # skips the upload entirely; RAW_BASE stays empty and the comment
+          # below is image-less ("no screenshot changes").
           RAW_BASE=''
           HOSTING_STATUS_FILE="${RUNNER_TEMP}/visuals-hosting-status.txt"
           echo 'success' > "${HOSTING_STATUS_FILE}"
           if [ "${HAS_IMAGES}" = "1" ]; then
             ASSET_PREFIX="pr-assets/web-shell-visuals/${PR}/${RUN_HEAD_SHA}/${RUN_ID}/${RUN_ATTEMPT}"
-            # Same PATH discipline as qwen-triage.yml's publish-verify: never
-            # resolve node or ossutil through the shared $RUNNER_TEMP. node
-            # is resolved under the inherited PATH and ossutil runs from a
-            # fresh job-private copy of the sha256-verified binary installed
-            # above. Not exploitable on today's ephemeral runners, but the
-            # shape must not regress if this job ever moves to a persistent
-            # pool.
             node_bin="$(command -v node)"
-            trusted_bin="$(mktemp -d)"
-            if install -m 0755 "${RUNNER_TEMP}/ossutil" "$trusted_bin/ossutil" &&
-              PATH="$trusted_bin" "$node_bin" scripts/upload-aliyun-oss-assets.js \
-                --bucket "${ALIYUN_OSS_BUCKET}" \
-                --config "${RUNNER_TEMP}/.ossutilconfig" \
-                --prefix "${ASSET_PREFIX}" \
-                "${STAGE}"/*
+            if RAW_BASE="$("$node_bin" scripts/verify-pr-assets.mjs \
+              --reviewed-repo "${GITHUB_REPOSITORY}" \
+              --prefix "${ASSET_PREFIX}" \
+              --allow-gif \
+              --max-files 26 \
+              --max-bytes 3145728 \
+              "${STAGE}"/*)"
             then
-              RAW_BASE="${ALIYUN_OSS_PUBLIC_BASE_URL%/}/${ASSET_PREFIX}"
               echo "Web-shell visuals hosted at ${RAW_BASE}."
             else
+              RAW_BASE=''
               echo "::warning::Failed to host web-shell visuals; updating the PR comment with a hosting-failure note."
               echo 'failure' > "${HOSTING_STATUS_FILE}"
             fi
-            rm -rf "$trusted_bin"
           fi
 
           # --- Changed paths, for triaging an EMPTY preview ------------------
@@ -368,7 +295,3 @@ jobs:
             gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" -F body=@"${BODY_FILE}" >/dev/null
             echo "Posted web-shell visuals comment on PR #${PR}."
           fi
-
-      - name: 'Cleanup Aliyun OSS credentials'
-        if: '${{ always() }}'
-        run: 'rm -f "$RUNNER_TEMP/.ossutilconfig"'

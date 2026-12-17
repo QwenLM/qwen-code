@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.channel.ManagedChannelService;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -47,10 +48,9 @@ public final class HostedChannelCrashFixtureMain {
                         "FG7C_MYSQL_PASSWORD", ""),
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + internalPort,
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=workspace-0",
                 "--qwen.managed-agent.harness.enabled=true",
-                "--qwen.managed-agent.harness.base-url=" + System.getenv(
-                        "FG7C_HARNESS_URL"),
                 "--qwen.managed-agent.harness.token=fg7-harness-token",
                 "--qwen.managed-agent.harness.capability-digest=sha256:"
                         + "a".repeat(64),
@@ -115,6 +115,11 @@ public final class HostedChannelCrashFixtureMain {
             } catch (RuntimeException failure) {
                 respondFailure(exchange, failure);
             }
+            exchange.close();
+        });
+        control.createContext("/control/harness-ready", exchange -> {
+            int status = spring.getBean(HarnessConnector.class).awaitsContract() ? 503 : 204;
+            exchange.sendResponseHeaders(status, -1);
             exchange.close();
         });
         control.start();

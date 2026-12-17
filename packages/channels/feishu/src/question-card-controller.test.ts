@@ -163,6 +163,37 @@ describe('FeishuQuestionCardController presentation', () => {
     ).resolves.toEqual({ kind: 'presented' });
   });
 
+  it('decorates recommended options in the plain-text fallback', async () => {
+    const { controller, sendCard, sendFallback } = createHarness();
+    sendCard.mockRejectedValue(new Error('delivery failed'));
+    const { context } = createContext('request-fallback-recommended', {
+      questions: [
+        {
+          answerKey: '0',
+          header: 'Region',
+          question: 'Which region?',
+          options: [
+            {
+              label: 'Beijing',
+              description: 'Use Beijing.',
+              recommended: true,
+            },
+            { label: 'Shanghai', description: 'Use Shanghai.' },
+          ],
+          multiSelect: false,
+        },
+      ],
+    });
+
+    await expect(controller.present(context)).resolves.toEqual({
+      kind: 'handled',
+    });
+    expect(sendFallback).toHaveBeenCalledWith(
+      'oc_1',
+      expect.stringContaining('- Which region?: Beijing（推荐）, Shanghai'),
+    );
+  });
+
   it('falls back and cancels when delivery resolves without a message id', async () => {
     const { controller, sendCard, sendFallback } = createHarness();
     sendCard.mockResolvedValue('');

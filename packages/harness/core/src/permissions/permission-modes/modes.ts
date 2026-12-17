@@ -48,6 +48,25 @@ export function isYoloMode(mode: PermissionMode | undefined): boolean {
   return mode === PermissionModes.Yolo;
 }
 
+/**
+ * A mode's name in telemetry: snake_case, so counters read consistently with the
+ * other event fields.
+ *
+ * For anyone comparing historical data: Yolo used to be called
+ * `bypassPermissions` and was reported as `bypass`. The mode was renamed, so
+ * this name follows it — the series changes value at that release.
+ */
+export function permissionModeTelemetryName(mode: PermissionMode): string {
+  switch (mode) {
+    case PermissionModes.AcceptEdits:
+      return 'accept_edits';
+    case PermissionModes.DontAsk:
+      return 'dont_ask';
+    default:
+      return mode;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Parsing loose input
 // ---------------------------------------------------------------------------
@@ -199,7 +218,7 @@ export const AUTO_MODE_UNSUPPORTED_MESSAGE =
  * What switching to a mode does to permission requests already waiting.
  *
  * One rule that two places have to agree on: the TUI acts on it, and the
- * mode-change notification reports it. The notification fires inside setPermissionMode,
+ * mode-change telemetry reports it. The telemetry fires inside setPermissionMode,
  * before the queue is touched, so it can only report this by asking the same
  * question the UI will — a second copy of the predicate at the reporting site
  * would drift, and the data would then describe behaviour the code no longer has.

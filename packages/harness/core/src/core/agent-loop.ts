@@ -20,7 +20,7 @@ import type { QueryParams } from './query-params.js';
 import { createQueryStream } from '../event-bus/query/query-stream.js';
 
 export { DEFAULT_MAX_TURNS, type QueryParams } from './query-params.js';
-export type { TaskTrigger } from './task-trigger.js';
+export type { TaskTrigger } from '../input/prompt-event.js';
 export {
   classifyTaskTerminal,
   PostCompactContextLimitError,

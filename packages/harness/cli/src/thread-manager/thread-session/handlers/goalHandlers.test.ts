@@ -165,11 +165,14 @@ describe('setGoal 入参契约', () => {
 
     const result = await setGoal(session, ctx, { status: 'paused' });
 
-    expect(goalManager.setGoal).toHaveBeenCalledWith({
-      objective: undefined,
-      status: GoalStatus.Paused,
-      creditsBudget: undefined,
-    });
+    expect(goalManager.setGoal).toHaveBeenCalledWith(
+      {
+        objective: undefined,
+        status: GoalStatus.Paused,
+        creditsBudget: undefined,
+      },
+      { triggerSource: 'sdk_set', reason: 'agent' },
+    );
     expect(result.goal).toMatchObject({ objective: 'o', status: 'paused' });
     // 暂停也走会话的 idle 入口：会话会看到非 Active goal，清掉可能残留的 pending。
     expect(continueGoalIfIdle).toHaveBeenCalledTimes(1);
@@ -184,6 +187,7 @@ describe('setGoal 入参契约', () => {
 
     expect(goalManager.setGoal).toHaveBeenCalledWith(
       expect.objectContaining({ creditsBudget: null }),
+      expect.anything(),
     );
   });
 
@@ -195,6 +199,7 @@ describe('setGoal 入参契约', () => {
 
     expect(goalManager.setGoal).toHaveBeenCalledWith(
       expect.objectContaining({ customContext }),
+      expect.anything(),
     );
   });
 
@@ -207,6 +212,7 @@ describe('setGoal 入参契约', () => {
 
     expect(goalManager.setGoal).toHaveBeenCalledWith(
       expect.objectContaining({ objective: 'new' }),
+      expect.anything(),
     );
   });
 
@@ -267,17 +273,19 @@ function createResumeHarness(options: {
 }
 
 describe('resumeGoal', () => {
-  it('activateAfterResume 只传入 grantFreshBudget 以重授预算', async () => {
+  it('activateAfterResume 的三个参数与 worker 逐字一致：重授预算 + sdk_resume + user', async () => {
     const { session, ctx, activateAfterResume } = createResumeHarness({
       goal: { id: 'g-1', status: GoalStatus.Paused, objective: 'o' },
     });
 
     await resumeGoal(session, ctx);
 
-    // grantFreshBudget 是 resume 与「模型自己把 goal 设回 active」的区别：
-    // 为 false 就会让硬上限熔断被绕过（见 GoalManager 的头注）。
+    // 这三个参数是 resume 与「模型自己把 goal 设回 active」的唯一区别：
+    // grantFreshBudget 为 false 就会让硬上限熔断被绕过（见 GoalManager 的头注）。
     expect(activateAfterResume).toHaveBeenCalledWith({
       grantFreshBudget: true,
+      triggerSource: 'sdk_resume',
+      reason: 'user',
     });
   });
 

@@ -92,14 +92,14 @@ describe('managed Skill discovery', () => {
     await manager.discoverSkills({
       managedSkills: [{ ...resource, userCanDisable: false, disabled: true }],
     });
-    manager.setDisabledSkills(['review']);
+    manager.setSkillOverrideLayers({ local: { review: 'off' } });
     expect(manager.getSkill('review')?.disabled).toBe(false);
     expect(manager.getSkills().map((skill) => skill.name)).toContain('review');
   });
 
   it('uses the enterprise disable preference rather than ordinary name settings', async () => {
     await manager.discoverSkills({ managedSkills: [resource] });
-    manager.setDisabledSkills(['review']);
+    manager.setSkillOverrideLayers({ legacyDisabled: { user: { review: true } } });
     expect(manager.getSkill('review')?.disabled).toBe(false);
     await manager.discoverSkills({
       managedSkills: [{ ...resource, disabled: true }],

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -67,6 +68,12 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public void reserveResource(RuntimeBindingRecord binding) {
         delegate.reserveResource(binding);
+    }
+
+    @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        // The Broker already holds the drain fence and uses the saved boot identity.
+        return delegate.drainProvisioner(binding);
     }
 
     @Override
@@ -169,8 +176,18 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        delegate.forgetPlacement(binding);
+    }
+
+    @Override
     public boolean isUsable(RuntimeLease lease) {
         return delegate.isUsable(lease);
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer tracer) {
+        delegate.configureTracer(tracer);
     }
 
     @Override

@@ -24,10 +24,25 @@ const discoverProviderModelsMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue(null),
 );
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  discoverProviderModels: discoverProviderModelsMock,
-}));
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { AuthEvent } = await import(
+    '@qwen-code/qwen-code-core/telemetry/types.js'
+  );
+  const { getErrorMessage } = await import(
+    '@qwen-code/qwen-code-core/utils/errors.js'
+  );
+  const { logAuth } = await import(
+    '@qwen-code/qwen-code-core/telemetry/loggers.js'
+  );
+  return {
+    ...(await import('@qwen-code/qwen-code-core/providers/index.js')),
+    AuthEvent,
+    ...(await import('@qwen-code/qwen-code-core/utils/auth-type.js')),
+    getErrorMessage,
+    logAuth,
+    discoverProviderModels: discoverProviderModelsMock,
+  };
+});
 
 vi.mock('./SubscriptionDialog.js', async () => {
   const { Text } = await import('ink');

@@ -362,6 +362,7 @@ async function handleResponse(
     state.runtime.malformedToolUseRetryCount === 1;
   if (wasMalformedToolUseRetry) {
     // Clear retry state after the retried response recovers.
+
     if (!malformedToolUse) {
       state.runtime = { ...state.runtime, malformedToolUseRetryCount: 0 };
     }
@@ -376,6 +377,7 @@ async function handleResponse(
       nextMaxOutputTokens: result.nextMaxOutputTokens!,
     });
     state.cumulativeResponseText = '';
+    ctx.reportLoopIteration(toolUseBlocks.length);
     await ctx.request('escalation');
     return;
   }
@@ -517,7 +519,9 @@ async function handleResponse(
       });
       ctx.emit(recovery.correctiveMessage);
       state.runtime = recovery.state;
+      input.taskTelemetry.retryCount++;
       state.cumulativeResponseText = '';
+      ctx.reportLoopIteration(0);
       await ctx.request('malformed');
       return;
     }
@@ -553,6 +557,7 @@ async function handleResponse(
         retry_exhausted: wasMalformedToolUseRetry,
       },
     });
+    ctx.reportLoopIteration(0);
     await ctx.finish({
       reason: 'error',
       modelStopReason: 'tool_use',
@@ -602,6 +607,7 @@ async function handleResponse(
         if (recoveryMessage) ctx.emit(recoveryMessage);
         state.runtime = recoveryState;
         state.cumulativeResponseText = '';
+        ctx.reportLoopIteration(toolUseBlocks.length);
         await ctx.request('truncation');
         return;
       }
@@ -637,6 +643,7 @@ async function handleResponse(
           recovery_count: stateAfterAssistantBase.maxOutputTokensRecoveryCount,
         },
       });
+      ctx.reportLoopIteration(toolUseBlocks.length);
       await ctx.finish({
         reason: 'error',
         modelStopReason: 'max_tokens',
@@ -700,6 +707,7 @@ async function handleResponse(
       reason: 'continue_after_interruption',
       data: { stop_reason: modelMessage.stopReason },
     });
+    ctx.reportLoopIteration(0);
     if (await waitBeforeContinuation(ctx, interrupted.failure.error)) return;
     state.cumulativeResponseText = '';
     state.runtime = createContinuationState(
@@ -721,6 +729,7 @@ async function handleResponse(
 
   // If there is no tool executor, tool_use is unexpected
   if (!options.toolExecutor) {
+    ctx.reportLoopIteration(toolUseBlocks.length);
     await ctx.finish({
       reason: 'error',
       error: new Error(
@@ -776,6 +785,7 @@ export async function finishRefusal(ctx: ConversationContext): Promise<void> {
     reason: 'model_refusal',
     data: { stop_reason: settled.modelMessage?.stopReason },
   });
+  ctx.reportLoopIteration(settled.toolUseBlocks.length);
   await ctx.finish({
     reason: 'error',
     modelStopReason: 'refusal',
@@ -804,6 +814,7 @@ export async function finishAbortedAfterAssistant(
     reason: 'aborted_after_assistant',
     data: { stop_reason: settled.modelMessage?.stopReason },
   });
+  ctx.reportLoopIteration(settled.toolUseBlocks.length);
   await ctx.finish({
     reason: 'abort',
     abortKind: 'aborted_streaming',
@@ -900,6 +911,7 @@ async function runStopHook(
   const settled = ctx.state.flow.settled!;
   const lifecycle = state.lifecycle!;
   const { promptId, permissionMode } = options;
+  options.requestPreparationTiming?.turn.phase('finalization');
   const finishData = (reason: string) =>
     logLoopFinished({
       sessionId: input.sessionId,
@@ -939,6 +951,7 @@ async function runStopHook(
     });
     if (continuation.terminalReason === 'stopped') {
       finishData('stopped_by_after_hook');
+      ctx.reportLoopIteration(0);
       await ctx.finish({
         reason: 'end_turn',
         terminalDetail: 'hook_stopped',
@@ -953,11 +966,13 @@ async function runStopHook(
       ctx.emit(continuation.continuationMessage);
       state.runtime = continuation.nextState;
       state.cumulativeResponseText = '';
+      ctx.reportLoopIteration(0);
       await ctx.request('stop_hook');
       return;
     }
   }
   finishData('end_turn');
+  ctx.reportLoopIteration(0);
   await ctx.finish({
     reason: 'end_turn',
     ...ctx.terminalBase(settled.nextTurnCount),

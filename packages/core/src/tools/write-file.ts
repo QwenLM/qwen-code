@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
@@ -21,7 +22,9 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
-  projectMemoryIndexWriteError,
+  isManagedMemoryTopicPath,
+  managedMemoryIndexWriteError,
+  managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
@@ -71,7 +74,6 @@ import {
   fileExists as isFilefileExists,
 } from '../utils/fileUtils.js';
 import { getLanguageFromFilePath } from '../utils/language-detection.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   buildWorkspaceArtifactCandidate,
@@ -404,6 +406,26 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       };
     }
 
+    const topicMemoryError = managedMemoryTopicWriteError(
+      file_path,
+      content,
+      this.config.getProjectRoot(),
+      {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      },
+    );
+    if (topicMemoryError) {
+      return {
+        llmContent: `[ERROR: ${topicMemoryError}]`,
+        returnDisplay: topicMemoryError,
+        error: {
+          message: topicMemoryError,
+          type: ToolErrorType.INVALID_TOOL_PARAMS,
+        },
+      };
+    }
+
     // Prior-read enforcement runs BEFORE we read the existing file:
     //  - rejecting a write should not first slurp the entire file
     //    into memory (wasted I/O on every reject), and
@@ -518,6 +540,19 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       }
       // else: user explicitly set 'utf-8' (no BOM) — respect it
       detectedEncoding = undefined;
+    }
+
+    // A managed topic must be stored without a BOM: the scanner reads raw
+    // bytes and rejects a BOM-prefixed frontmatter, so persisting a BOM would
+    // make a write this guard accepted permanently unindexable.
+    if (
+      useBOM &&
+      isManagedMemoryTopicPath(file_path, this.config.getProjectRoot(), {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      })
+    ) {
+      useBOM = false;
     }
 
     // Backup the pre-edit content BEFORE the final freshness check.
@@ -643,11 +678,9 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       // Pass null only when the file truly did not exist before this write;
       // an empty string means the file existed but was empty.
       if (!mutation && !modified_by_user) {
-        CommitAttributionService.getInstance().recordEdit(
-          file_path,
-          fileExists ? originalContent : null,
-          content,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(file_path, fileExists ? originalContent : null, content);
       }
 
       // Mark the cache entry written, capturing the post-write stats
@@ -745,6 +778,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       };
 
       return {
+        ...codeModeFields(() => ({ created: !fileExists })),
         llmContent: llmSuccessMessageParts.join(' '),
         returnDisplay: displayResult,
         ...(artifact ? { artifacts: [artifact] } : {}),
@@ -807,12 +841,13 @@ export class WriteFileTool
   implements ModifiableDeclarativeTool<WriteFileToolParams>
 {
   static readonly Name: string = ToolNames.WRITE_FILE;
+  override readonly codeModeResultSignature = 'created?: boolean';
 
   constructor(private readonly config: Config) {
     super(
       WriteFileTool.Name,
       ToolDisplayNames.WRITE_FILE,
-      `Writes content to a specified file in the local filesystem. A request to create or generate a file does not establish that the target path is new. Unless the target's absence or current text contents have already been established in this session, you MUST use the ${ToolNames.READ_FILE} tool first; if the file does not exist, then create it. With prior-read enforcement enabled, blind overwrites are rejected. The file_path argument MUST be an absolute path. Always construct it by combining the project root with the file's relative path (e.g. project root '/path/to/project/' + relative 'foo/bar.txt' = '/path/to/project/foo/bar.txt'). If the user provides a relative path, resolve it against the project root first.
+      `Writes content to a specified file in the local filesystem. A request to create or generate a file does not establish that the target path is new. Unless the target's absence or current text contents have already been established in this session, you MUST use the ${ToolNames.READ_FILE} tool first; if the file does not exist, then create it. With prior-read enforcement enabled, blind overwrites are rejected. The file_path argument MUST be an absolute path. Resolve relative user paths against the applicable project root first.
 
 ${WRITE_FILE_ARTIFACT_DESCRIPTION}
 
@@ -856,13 +891,12 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     if (!path.isAbsolute(filePath)) {
       return `File path must be absolute: ${filePath}`;
     }
-    const indexError = projectMemoryIndexWriteError(
-      getAutoMemoryRoot(
-        this.config.getProjectRoot(),
-        this.config.getProjectMemoryOwner?.(),
-      ),
+    const owner = this.config.getProjectMemoryOwner?.();
+    const followAliases = !this.config.getFileSystemService().textFileIo;
+    const indexError = managedMemoryIndexWriteError(
       filePath,
-      !this.config.getFileSystemService().textFileIo,
+      this.config.getProjectRoot(),
+      { owner, followAliases },
     );
     if (indexError) return indexError;
 
@@ -889,6 +923,16 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     )(filePath, params.content ?? '', this.config.getProjectRoot());
     if (teamMemoryError) {
       return teamMemoryError;
+    }
+
+    const topicMemoryError = managedMemoryTopicWriteError(
+      filePath,
+      params.content ?? '',
+      this.config.getProjectRoot(),
+      { owner, followAliases },
+    );
+    if (topicMemoryError) {
+      return topicMemoryError;
     }
 
     return null;

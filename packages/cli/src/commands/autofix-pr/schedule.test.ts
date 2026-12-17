@@ -16,7 +16,13 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { runSchedule } from './schedule.js';
+import {
+  autofixPrWatchGateSession,
+  autofixPrWatchGate,
+  watchStateConfirmsTask,
+} from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
+import { runSchedule, scheduledTask } from './schedule.js';
+import { expectedAutofixTask } from '../../serve/routes/pr-link-lifecycle.js';
 import {
   autofixPrPaths,
   readState,
@@ -110,17 +116,23 @@ describe('runSchedule', () => {
       sessionMode: 'current',
       every: 5,
       reply: false,
+      resolve: true,
       instructions: 'keep exports stable',
       task: expect.stringMatching(TASK),
     });
     expect(state().watch).toEqual({
       every: 5,
       reply: false,
+      resolve: true,
       instructions: 'keep exports stable',
       task: task.task,
     });
     // --again preserves --in-place and options under a new task id.
     const again = runSchedule({ pr: 7, again: true });
+    expect(state().activity?.events).toMatchObject([
+      { kind: 'scheduled' },
+      { kind: 'resumed' },
+    ]);
     expect(again.task).not.toBe(task.task);
     expect(again).toMatchObject({
       cron: '*/5 * * * *',
@@ -173,7 +185,7 @@ describe('runSchedule', () => {
       authorCanPush: false,
     });
     expect(() => runSchedule({ pr: 7 })).toThrow(
-      /only --once \(or a one-shot --in-place/,
+      /only --once, --audit, or a one-shot --in-place/,
     );
     expect(state().watch).toBeUndefined();
   });
@@ -187,12 +199,14 @@ describe('runSchedule', () => {
       prompt: `Run /autofix-pr tick o/r#7 --task ${task.task}`,
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: expect.stringMatching(TASK),
     });
     expect(state().watch).toEqual({
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: task.task,
     });
@@ -210,6 +224,7 @@ describe('runSchedule', () => {
       sessionMode: 'current',
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: expect.stringMatching(TASK),
     });
@@ -219,7 +234,7 @@ describe('runSchedule', () => {
     expect(again).toMatchObject({ durable: true, sessionMode: 'current' });
   });
 
-  it("puts --no-reply and the user's instructions, on one line, into the prompt", () => {
+  it("puts --no-reply, --no-resolve and the user's instructions, on one line, into the prompt", () => {
     writeFileSync(
       paths.instructionsPath,
       'do not touch\n  the public\u0085API\u2028\u202e\n',
@@ -229,34 +244,42 @@ describe('runSchedule', () => {
       pr: 7,
       every: 60,
       noReply: true,
+      noResolve: true,
       instructions: true,
     });
     expect(task).toMatchObject({
       cron: '0 * * * *',
-      prompt: `Run /autofix-pr tick o/r#7 --task ${task.task} --no-reply -- do not touch the public API`,
+      prompt: `Run /autofix-pr tick o/r#7 --task ${task.task} --no-reply --no-resolve -- do not touch the public API`,
     });
     expect(state().watch).toMatchObject({
       every: 60,
       reply: false,
+      resolve: false,
       instructions: 'do not touch the public API',
     });
   });
 
   it('schedules the recorded task again, under a new id, for the session that took the watch over', () => {
-    const first = runSchedule({ pr: 7, every: 5, noReply: true });
+    const first = runSchedule({
+      pr: 7,
+      every: 5,
+      noReply: true,
+      noResolve: true,
+    });
     write({ sessionId: 'session-b', watch: state().watch });
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     const again = runSchedule({ pr: 7, again: true });
     expect(again).toMatchObject({
       cron: '*/5 * * * *',
       gate: `${GATE.replace('session-a', 'session-b')}${again.task}`,
-      prompt: `Run /autofix-pr tick o/r#7 --task ${again.task} --no-reply`,
+      prompt: `Run /autofix-pr tick o/r#7 --task ${again.task} --no-reply --no-resolve`,
     });
     // The task made from the first output answers stop from now on.
     expect(again.task).not.toBe(first.task);
     expect(state().watch).toEqual({
       every: 5,
       reply: false,
+      resolve: false,
       instructions: '',
       task: again.task,
     });
@@ -270,6 +293,9 @@ describe('runSchedule', () => {
       /no scheduled task recorded/,
     );
     expect(() => runSchedule({ pr: 7, again: true, every: 5 })).toThrow(
+      /--again schedules the task recorded already/,
+    );
+    expect(() => runSchedule({ pr: 7, again: true, noResolve: true })).toThrow(
       /--again schedules the task recorded already/,
     );
     expect(() => runSchedule({ pr: 7, instructions: true })).toThrow(
@@ -323,12 +349,14 @@ describe('runSchedule', () => {
       prompt: `Run /autofix-pr tick o/r#7 --task ${again.task}`,
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: expect.stringMatching(TASK),
     });
     expect(state().watch).toEqual({
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: again.task,
     });
@@ -341,18 +369,125 @@ describe('runSchedule', () => {
     );
   });
 
-  it('refuses a watch of a PR whose author cannot push, which is --once only', () => {
+  it('refuses a watch of a PR whose author cannot push, which is --once or --audit only', () => {
     write({ authorCanPush: false });
-    expect(() => runSchedule({ pr: 7 })).toThrow(/only --once/);
+    expect(() => runSchedule({ pr: 7 })).toThrow(/only --once or --audit/);
     // A state that does not say the author can push gives no permission.
     write({ authorCanPush: undefined });
-    expect(() => runSchedule({ pr: 7 })).toThrow(/only --once/);
+    expect(() => runSchedule({ pr: 7 })).toThrow(/only --once or --audit/);
     expect(state().watch).toBeUndefined();
+  });
+
+  it('clears saved lastWatch settings once a new watch is scheduled', () => {
+    write({
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'old',
+      },
+    });
+    runSchedule({ pr: 7, every: 5, noReply: true, noResolve: true });
+    expect(state().watch).toEqual({
+      every: 5,
+      reply: false,
+      resolve: false,
+      instructions: '',
+      task: expect.stringMatching(TASK),
+    });
+    expect(state().lastWatch).toBeUndefined();
+    expect(state().activity?.events).toMatchObject([{ kind: 'resumed' }]);
   });
 
   it("refuses another session's watch", () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     expect(() => runSchedule({ pr: 7 })).toThrow(/watched by another session/);
     expect(state().watch).toBeUndefined();
+  });
+
+  it('prints a gate that core recognizes as an autofix-pr watch gate', () => {
+    const scheduled = runSchedule({ pr: 7 });
+    expect(autofixPrWatchGate(scheduled.gate) !== undefined).toBe(true);
+  });
+
+  it('prints gates core recognizes for every shape the producer emits', () => {
+    runSchedule({ pr: 7 });
+    const base = state();
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'feedc0ffee12',
+    };
+    // A port-bearing enterprise host and a watch saved before tasks had ids
+    // are real producer outputs, not hand-written literals.
+    const shapes = [
+      ['default', base, watch],
+      ['host with port', { ...base, host: 'ghe.example.com:8443' }, watch],
+      ['watch without task', base, { ...watch, task: undefined }],
+    ] as const;
+
+    expect(
+      shapes.map(([name, st, w]) => {
+        const printed = scheduledTask(st, w);
+        // The file the producer leaves is what a restarted session reads, so
+        // core's check is fed that file rather than a hand-written one.
+        write({ ...st, watch: w });
+        const written = state();
+        return [
+          name,
+          autofixPrWatchGate(printed.gate) !== undefined,
+          autofixPrWatchGateSession(printed.gate),
+          watchStateConfirmsTask(
+            repo,
+            7,
+            written.sessionId,
+            written.watch?.task,
+          ),
+          watchStateConfirmsTask(repo, 7, written.sessionId, 'deadbeefdead'),
+          watchStateConfirmsTask(repo, 7, 'session-other', written.watch?.task),
+        ];
+      }),
+    ).toEqual([
+      ['default', true, base.sessionId, true, false, false],
+      ['host with port', true, base.sessionId, true, false, false],
+      ['watch without task', true, base.sessionId, true, false, false],
+    ]);
+  });
+
+  it('keeps serve-side expectedAutofixTask in sync with scheduledTask()', () => {
+    runSchedule({ pr: 7 });
+    const base = state();
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'feedc0ffee12',
+    };
+    const cases = [
+      [base, watch],
+      [{ ...base, host: 'ghe.example.com:8443', inPlace: true }, watch],
+      [{ ...base, inPlace: true, autonomous: true }, watch],
+      [
+        base,
+        {
+          ...watch,
+          reply: false,
+          resolve: false,
+          instructions: 'focus on CI',
+        },
+      ],
+      [base, { ...watch, task: undefined, resolve: true }],
+    ] as const;
+    for (const [st, w] of cases) {
+      const produced = scheduledTask(st, w, true);
+      expect(expectedAutofixTask(st, w)).toEqual({
+        gate: produced.gate,
+        prompt: produced.prompt,
+      });
+    }
+    expect(expectedAutofixTask({ ...base, sessionId: '--bad' }, watch)).toBe(
+      undefined,
+    );
   });
 });
