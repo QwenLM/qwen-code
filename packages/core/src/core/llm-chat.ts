@@ -46,6 +46,7 @@ import {
   type HeartbeatInfo,
 } from '../utils/retry.js';
 import { beginRetryWait } from '../utils/retry-wait.js';
+import { getActiveTurnTiming } from './turn-timing-tracker.js';
 import {
   buildRequestOverrides,
   snapshotBoundRoute,
@@ -4134,25 +4135,32 @@ export class LlmChat {
             compressionStatus: CompressionStatus.NOOP,
           };
         } else {
-          compressionInfo = await this.tryCompress(
-            prompt_id,
-            shouldForceFromHard,
-            params.config?.abortSignal,
-            {
-              pendingUserMessage: userContent,
-              precomputedEffectiveTokens: effectiveTokens,
-              requestGenerationConfig: params.config,
-              requestRouteKey,
-              deferChatCompressionRecord:
-                shouldForceFromHard || canDeferAttachments,
-              // Hard-rescue is force=true to bypass the cheap-gate breaker
-              // but it remains a semantically AUTOMATIC trigger. Tag the
-              // compactTrigger explicitly as 'auto' so PostCompact hooks are
-              // classified correctly while the pending user message preserves
-              // any active tool-call / response pairing.
-              trigger: shouldForceFromHard ? 'auto' : undefined,
-            },
-          );
+          const turnTiming = this.isForkedChat
+            ? undefined
+            : getActiveTurnTiming(prompt_id);
+          const runPreRequestCompress = () =>
+            this.tryCompress(
+              prompt_id,
+              shouldForceFromHard,
+              params.config?.abortSignal,
+              {
+                pendingUserMessage: userContent,
+                precomputedEffectiveTokens: effectiveTokens,
+                requestGenerationConfig: params.config,
+                requestRouteKey,
+                deferChatCompressionRecord:
+                  shouldForceFromHard || canDeferAttachments,
+                // Hard-rescue is force=true to bypass the cheap-gate breaker
+                // but it remains a semantically AUTOMATIC trigger. Tag the
+                // compactTrigger explicitly as 'auto' so PostCompact hooks are
+                // classified correctly while the pending user message preserves
+                // any active tool-call / response pairing.
+                trigger: shouldForceFromHard ? 'auto' : undefined,
+              },
+            );
+          compressionInfo = await (turnTiming
+            ? turnTiming.withCompaction(runPreRequestCompress)
+            : runPreRequestCompress());
         }
         if (
           options?.suppressedHookContext &&
@@ -5269,35 +5277,43 @@ export class LlmChat {
                   pendingTransportPrefix = transportContinuationParts;
                 }
                 try {
-                  reactiveInfo = await self.tryCompress(
-                    prompt_id,
-                    true,
-                    params.config?.abortSignal,
-                    {
-                      originalTokenCountOverride: {
-                        count: reactiveOriginalTokenCount,
-                        isEstimated: reactiveOriginalTokenCountIsEstimated,
+                  const turnTiming = self.isForkedChat
+                    ? undefined
+                    : getActiveTurnTiming(prompt_id);
+                  const runReactiveCompress = () =>
+                    self.tryCompress(
+                      prompt_id,
+                      true,
+                      params.config?.abortSignal,
+                      {
+                        originalTokenCountOverride: {
+                          count: reactiveOriginalTokenCount,
+                          isEstimated: reactiveOriginalTokenCountIsEstimated,
+                        },
+                        precomputedEffectiveTokens: reactiveOriginalTokenCount,
+                        // The ceiling this very error reported. Sizing the
+                        // retry against the inferred window instead re-posts the
+                        // oversize history to the server that just rejected it
+                        // (#13432). `limitKind` says whether that number bounds
+                        // the window or only the prompt: an input bound cannot
+                        // size the output budget (#13876).
+                        observedServerCeiling: contextOverflow.limitTokens,
+                        observedServerCeilingKind: contextOverflow.limitKind,
+                        requestGenerationConfig: params.config,
+                        requestRouteKey,
+                        trigger: 'auto',
+                        requestPayloadTooLarge:
+                          requestPayloadOverflow.isTooLarge,
+                        ...rr.buildRepetitiveCompactionOptions(
+                          repetitiveToolCalls.isRepetitiveToolCalls,
+                          currentUserContent,
+                          self.history,
+                        ),
                       },
-                      precomputedEffectiveTokens: reactiveOriginalTokenCount,
-                      // The ceiling this very error reported. Sizing the
-                      // retry against the inferred window instead re-posts the
-                      // oversize history to the server that just rejected it
-                      // (#13432). `limitKind` says whether that number bounds
-                      // the window or only the prompt: an input bound cannot
-                      // size the output budget (#13876).
-                      observedServerCeiling: contextOverflow.limitTokens,
-                      observedServerCeilingKind: contextOverflow.limitKind,
-                      requestGenerationConfig: params.config,
-                      requestRouteKey,
-                      trigger: 'auto',
-                      requestPayloadTooLarge: requestPayloadOverflow.isTooLarge,
-                      ...rr.buildRepetitiveCompactionOptions(
-                        repetitiveToolCalls.isRepetitiveToolCalls,
-                        currentUserContent,
-                        self.history,
-                      ),
-                    },
-                  );
+                    );
+                  reactiveInfo = await (turnTiming
+                    ? turnTiming.withCompaction(runReactiveCompress)
+                    : runReactiveCompress());
 
                   if (
                     reactiveInfo.compressionStatus ===
@@ -6448,6 +6464,10 @@ export class LlmChat {
     // is the caller's explicit opt-in for the primary model only.
     const persistentMode =
       (overrides?.allowPersistentRetry ?? !overrides) && isUnattendedMode();
+    const turnTiming = this.isForkedChat
+      ? undefined
+      : getActiveTurnTiming(prompt_id);
+    const endSampling = turnTiming?.beginSampling();
     const pendingStream = retryWithBackoff(apiCall, {
       shouldRetryOnError: (error: unknown) => {
         if (error instanceof ResponsesHttpError) {
@@ -6508,11 +6528,17 @@ export class LlmChat {
       },
     });
 
-    const streamResponse = await abortableProviderStream(
-      pendingStream,
-      params.config?.abortSignal,
-    );
-    return this.processStreamResponse(
+    let streamResponse: AsyncGenerator<GenerateContentResponse>;
+    try {
+      streamResponse = await abortableProviderStream(
+        pendingStream,
+        params.config?.abortSignal,
+      );
+    } catch (error) {
+      endSampling?.();
+      throw error;
+    }
+    const processedStream = this.processStreamResponse(
       model,
       rejectDegradedPlaceholderResponse(streamResponse),
       routeKey,
@@ -6523,6 +6549,16 @@ export class LlmChat {
       params.config?.abortSignal,
       { authType, extraRetryErrorCodes },
     );
+    if (!endSampling) {
+      return processedStream;
+    }
+    return (async function* () {
+      try {
+        yield* processedStream;
+      } finally {
+        endSampling();
+      }
+    })();
   }
 
   private async *makeFallbackStream(

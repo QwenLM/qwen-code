@@ -43,6 +43,8 @@ import {
   type LlmPreparedRequest,
   type LlmPreparedRequestCallback,
 } from './llm-chat.js';
+import { getActiveTurnTiming } from './turn-timing-tracker.js';
+import { bindRetryWaitObserver } from '../utils/retry-wait.js';
 import type { RetryInfo } from '../utils/rateLimit.js';
 import type { RetryDiagnostics } from '../utils/retryErrorClassification.js';
 import {
@@ -914,7 +916,14 @@ export class Turn {
           );
 
       runOptions?.onStreamReady?.();
-      for await (const streamEvent of responseStream) {
+      const turnTiming = getActiveTurnTiming(this.prompt_id);
+      const observedStream = turnTiming
+        ? bindRetryWaitObserver(
+            (event) => turnTiming.onRetryWait(event),
+            responseStream,
+          )
+        : responseStream;
+      for await (const streamEvent of observedStream) {
         if (signal?.aborted) {
           yield { type: LlmEventType.UserCancelled };
           return;
@@ -991,6 +1000,7 @@ export class Turn {
           usageMetadata: resp.usageMetadata,
         });
         if (thoughtSummary) {
+          turnTiming?.markMilestone('ttft');
           yield {
             type: LlmEventType.Thought,
             value: thoughtSummary,
@@ -1001,6 +1011,10 @@ export class Turn {
         const displayParts = getDisplayContentParts(resp);
         const hasImage = displayParts.some((part) => 'inlineData' in part);
         if (text || hasImage) {
+          turnTiming?.markMilestone('ttft');
+          if (text.length > 0) {
+            turnTiming?.markMilestone('firstVisibleText');
+          }
           yield {
             type: LlmEventType.Content,
             value: text,
@@ -1010,6 +1024,7 @@ export class Turn {
 
         if (this.yieldsToolCallPreparations) {
           for (const preparation of getToolCallPreparations(resp)) {
+            turnTiming?.markMilestone('ttft');
             yield {
               type: LlmEventType.ToolCallPreparation,
               value: preparation,
@@ -1022,6 +1037,7 @@ export class Turn {
         for (const fnCall of functionCalls) {
           const event = this.handlePendingFunctionCall(fnCall);
           if (event) {
+            turnTiming?.markMilestone('ttft');
             yield event;
           }
         }

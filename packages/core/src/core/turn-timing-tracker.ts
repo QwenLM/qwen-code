@@ -5,6 +5,7 @@
  */
 
 import { isInternalPromptId } from '../utils/internalPromptIds.js';
+import type { RetryWaitEvent } from '../utils/retry-wait.js';
 import {
   subagentIdentityContext,
   subagentNameContext,
@@ -12,9 +13,11 @@ import {
 import {
   computeCriticalPathDurations,
   MAX_CRITICAL_PATH_DEPTH,
+  recordWork,
   type CriticalPath,
   type IncompleteReason,
   type TurnCriticalPathReport,
+  type WorkKind,
 } from './turn-critical-path.js';
 
 export const TURN_TIMING_TTL_MS = 30 * 60 * 1000;
@@ -78,7 +81,11 @@ export class TurnTimingTracker {
 
   private readonly now: () => number;
   private path: CriticalPath = null;
+  private segmentStart: number;
   private lastActivityAt: number;
+  private activeCompactions = 0;
+  private activeSamplings = 0;
+  private readonly activeRetryWaits = new Set<string>();
   private readonly incompleteReasons = new Set<IncompleteReason>();
   private readonly milestones: {
     ttftMs?: number;
@@ -94,6 +101,7 @@ export class TurnTimingTracker {
     const epochNow = options.epochNow ?? defaultEpochNow;
     this.startedAt = normalizeTimestamp(this.now(), 0);
     this.startedAtEpochMs = normalizeTimestamp(epochNow(), 0);
+    this.segmentStart = this.startedAt;
     this.lastActivityAt = this.startedAt;
     this.maxDepth =
       options.maxDepth !== undefined &&
@@ -101,6 +109,30 @@ export class TurnTimingTracker {
       options.maxDepth >= 1
         ? options.maxDepth
         : MAX_CRITICAL_PATH_DEPTH;
+  }
+
+  private currentPhaseKind(): WorkKind | null {
+    if (this.activeCompactions > 0) return 'compaction';
+    if (this.activeRetryWaits.size > 0) return 'retryBackoff';
+    if (this.activeSamplings > 0) return 'sampling';
+    return null;
+  }
+
+  private recordUntil(at: number): void {
+    if (this.finalized !== undefined || !Number.isFinite(at)) return;
+    if (at <= this.segmentStart) return;
+    const kind = this.currentPhaseKind();
+    if (kind !== null) {
+      this.path = recordWork(
+        this.path,
+        this.segmentStart,
+        at,
+        kind,
+        this.maxDepth,
+      );
+    }
+    this.segmentStart = at;
+    this.touch(at);
   }
 
   isFinalized(): boolean {
@@ -115,11 +147,81 @@ export class TurnTimingTracker {
     return this.lastActivityAt;
   }
 
+  /**
+   * Flushes any open phase up to `at` and returns the current critical-path
+   * prefix for downstream fork/join operations.
+   */
+  snapshotPath(at: number = this.now()): CriticalPath {
+    this.recordUntil(at);
+    return this.path;
+  }
+
   touch(at: number = this.now()): void {
     if (this.finalized !== undefined || !Number.isFinite(at)) return;
     if (at > this.lastActivityAt) {
       this.lastActivityAt = at;
     }
+  }
+
+  /**
+   * Brackets context compaction. Absorbs any nested sampling or retry backoff
+   * executed on behalf of compaction so it never double-counts into `sampling`.
+   */
+  beginCompaction(at: number = this.now()): (endAt?: number) => void {
+    if (this.finalized !== undefined) return () => {};
+    this.recordUntil(at);
+    this.activeCompactions += 1;
+    let closed = false;
+    return (endAt?: number) => {
+      if (closed || this.finalized !== undefined) return;
+      closed = true;
+      this.recordUntil(endAt ?? this.now());
+      this.activeCompactions = Math.max(0, this.activeCompactions - 1);
+    };
+  }
+
+  async withCompaction<T>(fn: () => Promise<T>): Promise<T> {
+    const end = this.beginCompaction();
+    try {
+      return await fn();
+    } finally {
+      end();
+    }
+  }
+
+  /**
+   * Brackets a model sampling attempt (stream establishment + iteration).
+   * Returns an idempotent closer.
+   */
+  beginSampling(at: number = this.now()): (endAt?: number) => void {
+    if (this.finalized !== undefined) return () => {};
+    this.recordUntil(at);
+    this.activeSamplings += 1;
+    let closed = false;
+    return (endAt?: number) => {
+      if (closed || this.finalized !== undefined) return;
+      closed = true;
+      this.recordUntil(endAt ?? this.now());
+      this.activeSamplings = Math.max(0, this.activeSamplings - 1);
+    };
+  }
+
+  /**
+   * Handles a retry-wait lifecycle event from `retry-wait.ts`. Carves
+   * `retryBackoff` out of active `sampling` (or standalone stream-retry delays),
+   * while remaining absorbed inside `compaction`.
+   */
+  onRetryWait(event: RetryWaitEvent, at: number = this.now()): void {
+    if (this.finalized !== undefined) return;
+    if (event.phase === 'start') {
+      if (this.activeRetryWaits.has(event.waitId)) return;
+      this.recordUntil(at);
+      this.activeRetryWaits.add(event.waitId);
+      return;
+    }
+    if (!this.activeRetryWaits.has(event.waitId)) return;
+    this.recordUntil(at);
+    this.activeRetryWaits.delete(event.waitId);
   }
 
   markIncomplete(reason: IncompleteReason): void {
@@ -129,6 +231,7 @@ export class TurnTimingTracker {
 
   markMilestone(name: TurnMilestoneName, at: number = this.now()): void {
     if (this.finalized !== undefined || !Number.isFinite(at)) return;
+    if (this.activeCompactions > 0) return;
     const key =
       name === 'ttft'
         ? 'ttftMs'
@@ -150,10 +253,15 @@ export class TurnTimingTracker {
     }
     const floorAt = Math.max(
       this.startedAt,
+      this.segmentStart,
       this.lastActivityAt,
       this.path?.end ?? this.startedAt,
     );
     const endedAt = Number.isFinite(at) ? Math.max(floorAt, at) : floorAt;
+    this.recordUntil(endedAt);
+    this.activeCompactions = 0;
+    this.activeSamplings = 0;
+    this.activeRetryWaits.clear();
     const durationMs = Math.trunc(Math.max(0, endedAt - this.startedAt));
 
     const report: TurnCriticalPathReport =
