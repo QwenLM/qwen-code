@@ -1022,6 +1022,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_file_write',
   // Binary file upload (never overwrites; auto-numbers occupied names).
   'workspace_file_upload',
+  'session_transcript_compact',
   'workspace_file_delete',
   'workspace_directory_create',
   'workspace_directory_delete',
@@ -1098,6 +1099,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
   'restart_recovery',
+  'restart_recovery_dismiss',
   'workspace_session_metadata',
   'session_pr_actions',
   'session_pr_merge',
@@ -1245,6 +1247,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_session_live_state' &&
       f !== 'workspace_session_live_state_batch' &&
       f !== 'restart_recovery' &&
+      f !== 'restart_recovery_dismiss' &&
       f !== 'workspace_session_metadata' &&
       f !== 'session_worktree_persistence_v1' &&
       f !== 'session_worktree_reset_v1' &&
@@ -1349,6 +1352,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
   'restart_recovery',
+  'restart_recovery_dismiss',
   'workspace_session_metadata',
   'session_pr_refresh',
   'session_pr_actions',
