@@ -60,6 +60,17 @@ const RETRY_DELAY_MS = 2_000;
 // may ask for minutes, which would park the gate screen far past operator
 // patience; re-probing at the ceiling is cheap and self-correcting.
 const MAX_RETRY_DELAY_MS = 30_000;
+// Config-class remote failures (origin/CORS policy) cannot heal from rapid
+// re-probing, so they keep a slow fixed cadence that still reconnects once the
+// target is fixed. Network/cert failures back off exponentially to the ceiling.
+const REMOTE_CONFIG_RETRY_DELAY_MS = 15_000;
+const REMOTE_BACKOFF_DELAYS_MS = [
+  RETRY_DELAY_MS,
+  4_000,
+  8_000,
+  15_000,
+  MAX_RETRY_DELAY_MS,
+] as const;
 
 interface AuthCopy {
   heading: string;
@@ -204,6 +215,25 @@ function remoteFailureMessage(
   }
 }
 
+function nextRemoteFailureRetry(
+  failure: RemoteConnectionFailure,
+  step: number,
+): { delayMs: number; step: number } {
+  switch (failure) {
+    case 'origin-denied':
+    case 'cross-origin-blocked':
+      return { delayMs: REMOTE_CONFIG_RETRY_DELAY_MS, step };
+    case 'network-or-cert':
+    case 'allowed-probe-failed': {
+      const index = Math.min(step, REMOTE_BACKOFF_DELAYS_MS.length - 1);
+      return {
+        delayMs: REMOTE_BACKOFF_DELAYS_MS[index],
+        step: Math.min(index + 1, REMOTE_BACKOFF_DELAYS_MS.length - 1),
+      };
+    }
+  }
+}
+
 type HelpContext =
   | { kind: 'remote-failure'; failure: RemoteConnectionFailure }
   | { kind: 'policy-blocked' }
@@ -305,6 +335,11 @@ export function StandaloneAuth({
   const controllerRef = useRef<AbortController | null>(null);
   const diagnosisControllerRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const remoteFailureStepRef = useRef(0);
+  const remoteFailureCacheRef = useRef<{
+    failure: RemoteConnectionFailure;
+  } | null>(null);
+  const retryBaseUrlRef = useRef(baseUrl);
   // Read through a ref so a language change re-labels the gate without
   // re-probing the daemon.
   const copyRef = useRef(copy);
@@ -325,6 +360,11 @@ export function StandaloneAuth({
 
   const connect = useCallback(
     async (candidate: string) => {
+      if (retryBaseUrlRef.current !== baseUrl) {
+        retryBaseUrlRef.current = baseUrl;
+        remoteFailureStepRef.current = 0;
+        remoteFailureCacheRef.current = null;
+      }
       if (isDaemonMixedContent(baseUrl)) {
         setBusy(false);
         setNeedsToken(false);
@@ -332,10 +372,12 @@ export function StandaloneAuth({
         setStatus(copyRef.current.mixedContent);
         return;
       }
+      const operatorProbe = operatorProbeRef.current;
       const controller = new AbortController();
       controllerRef.current = controller;
-      if (operatorProbeRef.current) {
+      if (operatorProbe) {
         operatorProbeRef.current = false;
+        remoteFailureStepRef.current = 0;
         setBusy(true);
         // Reset the live region too: keeping the previous outcome (e.g.
         // "Invalid or expired token…") on screen for the whole in-flight
@@ -450,25 +492,37 @@ export function StandaloneAuth({
           retryIn(RETRY_DELAY_MS, copyRef.current.unreachable);
           return;
         }
-        const diagnosisController = new AbortController();
-        diagnosisControllerRef.current = diagnosisController;
         let failure: RemoteConnectionFailure;
-        try {
-          failure = await diagnoseRemoteConnection(
-            baseUrl,
-            diagnosisController.signal,
-          );
-        } catch {
-          return;
-        } finally {
-          if (diagnosisControllerRef.current === diagnosisController) {
-            diagnosisControllerRef.current = null;
+        const cachedFailure = remoteFailureCacheRef.current?.failure;
+        if (!operatorProbe && cachedFailure) {
+          failure = cachedFailure;
+        } else {
+          const diagnosisController = new AbortController();
+          diagnosisControllerRef.current = diagnosisController;
+          try {
+            failure = await diagnoseRemoteConnection(
+              baseUrl,
+              diagnosisController.signal,
+            );
+          } catch {
+            return;
+          } finally {
+            if (diagnosisControllerRef.current === diagnosisController) {
+              diagnosisControllerRef.current = null;
+            }
           }
+          if (controllerRef.current !== controller) return;
+          remoteFailureCacheRef.current = { failure };
         }
         if (controllerRef.current !== controller) return;
+        const retry = nextRemoteFailureRetry(
+          failure,
+          remoteFailureStepRef.current,
+        );
+        remoteFailureStepRef.current = retry.step;
         setHelpContext({ kind: 'remote-failure', failure });
         retryIn(
-          RETRY_DELAY_MS,
+          retry.delayMs,
           remoteFailureMessage(
             copyRef.current,
             failure,

@@ -208,6 +208,23 @@ function isProbeInit(init?: RequestInit): boolean {
 function probeCallCount(fetchMock: ReturnType<typeof vi.fn>): number {
   return fetchMock.mock.calls.filter((call) => isProbeInit(call[1])).length;
 }
+function diagnosisCallCount(fetchMock: ReturnType<typeof vi.fn>): number {
+  return fetchMock.mock.calls.filter((call) => !isProbeInit(call[1])).length;
+}
+async function expectNextProbeAfter(
+  fetchMock: ReturnType<typeof vi.fn>,
+  currentProbes: number,
+  delayMs: number,
+) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(delayMs - 1);
+  });
+  expect(probeCallCount(fetchMock)).toBe(currentProbes);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(probeCallCount(fetchMock)).toBe(currentProbes + 1);
+}
 function rejectedDiagnosisFetch(probe: (attempt: number) => Promise<Response>) {
   let attempt = 0;
   return vi.fn((_url: string, init?: RequestInit) => {
@@ -946,6 +963,16 @@ it('keeps a manually typed token after a rejected submit', async () => {
   expect(tokenInput().value).toBe('typo-token');
 });
 
+it('keeps the 2 s retry cadence for repeated cold-start 503s', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn().mockResolvedValue(stubResponse({ status: 503 }));
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(container.textContent).toContain('Daemon is starting…');
+  await expectNextProbeAfter(fetch, 1, 2_000);
+  await expectNextProbeAfter(fetch, 2, 2_000);
+});
+
 it('treats a bare 503 without the failure code as transient', async () => {
   vi.useFakeTimers();
   const fetch = vi
@@ -1251,6 +1278,7 @@ it('offers cross-origin diagnostics without treating network failures as permane
   expect(fetch).toHaveBeenCalledTimes(3);
   await act(async () => vi.advanceTimersByTimeAsync(2_000));
   expect(probeCallCount(fetch)).toBe(2);
+  expect(fetch).toHaveBeenCalledTimes(4);
 });
 
 it.each(
@@ -1307,6 +1335,144 @@ it.each(
     expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
   },
 );
+
+it('re-probes an origin-denied remote failure after 15 s', async () => {
+  vi.useFakeTimers();
+  const fetch = diagnosisFetch({
+    simple: () =>
+      Promise.resolve(
+        stubResponse({
+          status: 403,
+          body: { code: 'cors_origin_denied' },
+        }),
+      ),
+  });
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(diagnosisCallCount(fetch)).toBe(1);
+  await expectNextProbeAfter(fetch, 1, 15_000);
+  expect(diagnosisCallCount(fetch)).toBe(1);
+  await expectNextProbeAfter(fetch, 2, 15_000);
+  expect(diagnosisCallCount(fetch)).toBe(1);
+});
+
+it('re-probes a cross-origin-blocked remote failure after 15 s', async () => {
+  vi.useFakeTimers();
+  const fetch = diagnosisFetch({
+    simple: () => Promise.reject(new TypeError('Failed to fetch')),
+    noCors: () => Promise.resolve({ type: 'opaque' }),
+  });
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(diagnosisCallCount(fetch)).toBe(2);
+  await expectNextProbeAfter(fetch, 1, 15_000);
+  expect(diagnosisCallCount(fetch)).toBe(2);
+});
+
+it('reuses the cached config-class failure without re-diagnosing on auto retry', async () => {
+  vi.useFakeTimers();
+  const simple = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+  const noCors = vi.fn(() => Promise.resolve({ type: 'opaque' }));
+  const fetch = diagnosisFetch({ simple, noCors });
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(simple).toHaveBeenCalledTimes(1);
+  expect(noCors).toHaveBeenCalledTimes(1);
+  await expectNextProbeAfter(fetch, 1, 15_000);
+  expect(probeCallCount(fetch)).toBe(2);
+  expect(simple).toHaveBeenCalledTimes(1);
+  expect(noCors).toHaveBeenCalledTimes(1);
+  await expectNextProbeAfter(fetch, 2, 15_000);
+  expect(probeCallCount(fetch)).toBe(3);
+  expect(simple).toHaveBeenCalledTimes(1);
+  expect(noCors).toHaveBeenCalledTimes(1);
+});
+
+it('backs off network-or-cert remote failures to 30 s', async () => {
+  vi.useFakeTimers();
+  const fetch = rejectedDiagnosisFetch(() =>
+    Promise.reject(new TypeError('Failed to fetch')),
+  );
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(diagnosisCallCount(fetch)).toBe(2);
+  const delays = [2_000, 4_000, 8_000, 15_000, 30_000, 30_000];
+  let probes = 1;
+  for (const delay of delays) {
+    await expectNextProbeAfter(fetch, probes, delay);
+    probes += 1;
+    expect(diagnosisCallCount(fetch)).toBe(2);
+  }
+  expect(probes).toBe(7);
+});
+
+it('backs off an allowed-probe-failed remote failure', async () => {
+  vi.useFakeTimers();
+  const fetch = diagnosisFetch({
+    simple: () => Promise.resolve(stubResponse({ status: 401 })),
+  });
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(diagnosisCallCount(fetch)).toBe(1);
+  await expectNextProbeAfter(fetch, 1, 2_000);
+  expect(diagnosisCallCount(fetch)).toBe(1);
+  await expectNextProbeAfter(fetch, 2, 4_000);
+  expect(diagnosisCallCount(fetch)).toBe(1);
+});
+
+it('resets the remote backoff and re-diagnoses when the operator retries manually', async () => {
+  vi.useFakeTimers();
+  const fetch = rejectedDiagnosisFetch(() =>
+    Promise.reject(new TypeError('Failed to fetch')),
+  );
+  vi.stubGlobal('fetch', fetch);
+  await mount();
+  expect(probeCallCount(fetch)).toBe(1);
+  expect(diagnosisCallCount(fetch)).toBe(2);
+  await expectNextProbeAfter(fetch, 1, 2_000);
+  expect(probeCallCount(fetch)).toBe(2);
+  expect(diagnosisCallCount(fetch)).toBe(2);
+  // The next auto-retry is armed for 4 s; a manual retry probes immediately,
+  // re-runs diagnosis, and restarts the sequence at its 2 s first step.
+  await act(submitForm);
+  expect(probeCallCount(fetch)).toBe(3);
+  expect(diagnosisCallCount(fetch)).toBe(4);
+  await expectNextProbeAfter(fetch, 3, 2_000);
+  expect(probeCallCount(fetch)).toBe(4);
+  expect(diagnosisCallCount(fetch)).toBe(4);
+});
+
+it('resets the remote backoff and re-diagnoses when the target address changes', async () => {
+  vi.useFakeTimers();
+  const fetch = rejectedDiagnosisFetch(() =>
+    Promise.reject(new TypeError('Failed to fetch')),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const renderGate = (baseUrl: string) =>
+    act(async () =>
+      root.render(
+        <StandaloneAuth baseUrl={baseUrl}>
+          {(token) => <p>Connected {token}</p>}
+        </StandaloneAuth>,
+      ),
+    );
+  await renderGate('http://daemon.test');
+  expect(diagnosisCallCount(fetch)).toBe(2);
+  await expectNextProbeAfter(fetch, 1, 2_000);
+  expect(diagnosisCallCount(fetch)).toBe(2);
+  // The second failure armed a 4 s step. Switching the target launches a
+  // fresh probe, re-runs diagnosis, and restarts the backoff at the 2 s step.
+  await renderGate('http://other-daemon.test');
+  expect(probeCallCount(fetch)).toBe(3);
+  expect(diagnosisCallCount(fetch)).toBe(4);
+  const probeCalls = fetch.mock.calls.filter((call) => isProbeInit(call[1]));
+  expect(probeCalls[2]?.[0]).toBe('http://other-daemon.test/capabilities');
+  await expectNextProbeAfter(fetch, 3, 2_000);
+  expect(diagnosisCallCount(fetch)).toBe(4);
+});
 
 it('copies the page origin and shows brief copy feedback', async () => {
   vi.stubGlobal(
@@ -1388,6 +1554,10 @@ it('keeps the same-origin unreachable copy without remote diagnosis', async () =
     await vi.advanceTimersByTimeAsync(2_000);
   });
   expect(fetch).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 it('aborts an in-flight diagnosis when the target is retired', async () => {
