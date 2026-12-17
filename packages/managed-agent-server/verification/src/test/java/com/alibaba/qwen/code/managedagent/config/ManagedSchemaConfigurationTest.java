@@ -41,7 +41,7 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         ManagedSchema.initialize(source);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(4);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(1);
         assertThat(sessionListColumns(source)).containsExactly("tenant_id", "gmt_create", "session_id");
         assertThat(jdbc.queryForMap("SELECT " + ManagedSchemaProjection.SESSION.columns() + " FROM ma_session"))
                 .isEqualTo(session)
@@ -56,11 +56,11 @@ class ManagedSchemaConfigurationTest {
         assertThat(jdbc.queryForList("SELECT * FROM \"flyway_schema_history\" ORDER BY \"installed_rank\""))
                 .isEqualTo(history);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4");
+                + " WHERE \"version\" IS NOT NULL", String.class)).containsExactly("1");
     }
 
     @Test
-    void baselinesTheBrokerInitializedCatalogAtTheLatestVersion() throws Exception {
+    void baselinesTheBrokerInitializedCatalogAtVersionOne() throws Exception {
         var source = source();
         ManagedSchema.initialize(source);
         var jdbc = new ManagedSchemaJdbcTemplate(source);
@@ -72,25 +72,10 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         strategy.migrate(flyway);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("4");
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(4);
+                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("1");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(1);
         assertThat(sessionListColumns(source)).containsExactly("tenant_id", "gmt_create", "session_id");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session", Integer.class)).isEqualTo(1);
-    }
-
-    @Test
-    void refusesToBaselineAHistoryFreeBrokerCatalogWithoutV4Defaults() {
-        var source = source();
-        var v3 = ManagedSchema.migrations().stream()
-                .filter(script -> ManagedSchema.compareVersionStrings(script.normalizedVersion(), "3") <= 0)
-                .toList();
-        ManagedSchema.initialize(source, v3, ManagedSchema.canonicalTargetTables(v3));
-        var flyway = mock(Flyway.class);
-
-        assertThatThrownBy(() -> new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Apply V4 to ma_output_capture");
-        verifyNoInteractions(flyway);
     }
 
     @Test
@@ -170,36 +155,5 @@ class ManagedSchemaConfigurationTest {
                 verifyNoInteractions(flyway);
             }
         }
-    }
-
-    @Test
-    void upgradingFromV2BackfillsExistingExternalAliasPathHashes() throws Exception {
-        var source = source();
-        var v1v2 = ManagedSchema.migrations().stream()
-                .filter(script -> ManagedSchema.compareVersionStrings(script.normalizedVersion(), "2") <= 0)
-                .toList();
-        var flywayV2 = Flyway.configure().dataSource(source)
-                .locations(ManagedSchema.FLYWAY_LOCATION).target("2").load();
-        new ManagedSchemaConfiguration().freshManagedSchema(source, v1v2).migrate(flywayV2);
-        var jdbc = new ManagedSchemaJdbcTemplate(source);
-        String registrationJson = "{\"identity\":{\"providerId\":\"provider\",\"physicalKey\":\"vol-1\","
-                + "\"registrationRevision\":1},\"alias\":{\"tenantWorkspaceId\":\"ws-1\","
-                + "\"aliasPath\":\"/aliases/legacy-v2\",\"mountRoot\":\"/worker/workspace\"}}";
-        jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id, storage_kind,"
-                + " registration_state, registration_revision, registration_json, gmt_create, gmt_modified)"
-                + " VALUES ('tenant', 'ws-1', ?, 'EXTERNAL', 'REGISTERED', 1, ?, 1, 1)",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity("provider:vol-1"),
-                registrationJson);
-
-        var flywayLatest = Flyway.configure().dataSource(source)
-                .locations(ManagedSchema.FLYWAY_LOCATION).load();
-        new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flywayLatest);
-
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(4);
-        String expected = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
-                "external-storage-alias-path/1", "/aliases/legacy-v2");
-        assertThat(jdbc.queryForObject(
-                "SELECT alias_path_hash FROM ma_storage WHERE tenant_id = 'tenant' AND storage_id = 'ws-1'",
-                String.class)).isEqualTo(expected);
     }
 }
