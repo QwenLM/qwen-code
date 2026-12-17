@@ -20,6 +20,7 @@ import {
   TOOL_FAILURE_KIND_CANCELLED,
   TOOL_FAILURE_KIND_PERMISSION_DENIED,
   TOOL_FAILURE_KIND_PLAN_MODE_BLOCKED,
+  TOOL_FAILURE_KIND_TIMEOUT,
   TOOL_FAILURE_KIND_TOOL_EXCEPTION,
   type ToolFailureKind,
 } from '../telemetry/constants.js';
@@ -234,4 +235,33 @@ export function applyApprovalErrorToolSpanStatus(
     TOOL_FAILURE_KIND_TOOL_EXCEPTION,
     message,
   );
+}
+
+/**
+ * Finalizes status for a call whose execution threw, keeping the approval it
+ * already recorded: a structured denial or timeout keeps its own failure kind.
+ */
+export function applyExecutionErrorToolSpanStatus(
+  span: Span,
+  errorType: ToolErrorType,
+): void {
+  if (errorType === ToolErrorType.EXECUTION_DENIED) {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_PERMISSION_DENIED,
+      TOOL_SPAN_STATUS_PERMISSION_DENIED,
+    );
+  } else if (errorType === ToolErrorType.EXECUTION_TIMEOUT) {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_TIMEOUT,
+      TOOL_SPAN_STATUS_TOOL_TIMEOUT,
+    );
+  } else {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+      TOOL_SPAN_STATUS_TOOL_EXCEPTION,
+    );
+  }
 }

@@ -509,6 +509,9 @@ type MockComposerHandle = {
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
   setText: (text: string) => void;
+  isShellMode: () => boolean;
+  editShellCommand: (command: string) => void;
+  saveCurrentDraftToHistory: () => void;
   restoreImages: (
     images: readonly { data: string; media_type: string }[],
   ) => void;
@@ -600,6 +603,7 @@ const {
   editorClear,
   editorCommit,
   editorFocus,
+  editorSaveDraftHistory,
   editorInsertText,
   editorRestoreImages,
   editorRestoreFiles,
@@ -876,6 +880,7 @@ const {
     }),
     forkSession: vi.fn().mockResolvedValue({ launched: false }),
     sendShellCommand: vi.fn().mockResolvedValue(undefined),
+    cancelShellCommand: vi.fn(),
     cancel: vi.fn().mockResolvedValue(undefined),
     cancelTask: vi.fn(
       (...args: Parameters<typeof mockWorkspace.client.sessionTaskCancel>) =>
@@ -1055,6 +1060,10 @@ const {
       workspaceRuntime: undefined as typeof mockWorkspace | undefined,
       recoveryVersion: 0,
       prompt: 'hello',
+      chatEditorShellMode: false,
+      chatEditorTags: [] as unknown[],
+      promptDraftHistory: [] as string[],
+      shellDraftHistory: [] as string[],
       inputAnnotations: undefined as DaemonInputAnnotation[] | undefined,
       promptImages: undefined as
         | { data: string; media_type: string }[]
@@ -1481,6 +1490,7 @@ const {
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
     editorFocus: vi.fn(),
+    editorSaveDraftHistory: vi.fn(),
     editorInsertText: vi.fn(),
     editorRestoreImages: vi.fn(),
     editorRestoreFiles: vi.fn(),
@@ -1986,6 +1996,24 @@ vi.mock('../components/ChatEditor', async () => {
             setText: (text) => {
               testState.prompt = text;
             },
+            isShellMode: () => testState.chatEditorShellMode,
+            editShellCommand: (command) => {
+              editorSaveDraftHistory();
+              const draft = testState.prompt.trim();
+              if (draft) {
+                const bucket = testState.chatEditorShellMode
+                  ? testState.shellDraftHistory
+                  : testState.promptDraftHistory;
+                bucket.push(draft);
+              }
+              testState.chatEditorTags = [];
+              testState.promptImages = undefined;
+              testState.inputAnnotations = undefined;
+              testState.chatEditorShellMode = true;
+              testState.prompt = command;
+              latestPropsRef.current.onInputTextChange?.(command);
+            },
+            saveCurrentDraftToHistory: editorSaveDraftHistory,
             restoreImages: editorRestoreImages,
             restoreFiles: editorRestoreFiles,
             restoreInputAnnotations: editorRestoreInputAnnotations,
@@ -2042,9 +2070,12 @@ vi.mock('../components/ChatEditor', async () => {
               'data-testid': 'submit',
               'data-preparing': props.isPreparing ? 'true' : 'false',
               onClick: () => {
+                const submitted = testState.chatEditorShellMode
+                  ? `!${testState.prompt}`
+                  : testState.prompt;
                 if (testState.inputAnnotations) {
                   props.onSubmit(
-                    testState.prompt,
+                    submitted,
                     undefined,
                     undefined,
                     editorCommit,
@@ -2054,12 +2085,7 @@ vi.mock('../components/ChatEditor', async () => {
                   );
                   return;
                 }
-                props.onSubmit(
-                  testState.prompt,
-                  undefined,
-                  undefined,
-                  editorCommit,
-                );
+                props.onSubmit(submitted, undefined, undefined, editorCommit);
               },
               type: 'button',
             },
@@ -4684,6 +4710,10 @@ beforeEach(() => {
     new Error('Subagent details unavailable'),
   );
   testState.prompt = 'hello';
+  testState.chatEditorShellMode = false;
+  testState.chatEditorTags = [];
+  testState.promptDraftHistory = [];
+  testState.shellDraftHistory = [];
   testState.inputAnnotations = undefined;
   testState.promptImages = undefined;
   testState.streamingState = 'idle';
@@ -4799,6 +4829,7 @@ beforeEach(() => {
   editorClear.mockClear();
   editorCommit.mockClear();
   editorFocus.mockClear();
+  editorSaveDraftHistory.mockClear();
   editorRestoreImages.mockClear();
   editorRestoreFiles.mockClear();
   editorRestoreInputAnnotations.mockClear();
@@ -5171,6 +5202,7 @@ export {
   editorClear,
   editorCommit,
   editorFocus,
+  editorSaveDraftHistory,
   editorInsertText,
   editorRestoreImages,
   editorRestoreFiles,
