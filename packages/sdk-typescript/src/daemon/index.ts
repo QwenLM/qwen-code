@@ -6,8 +6,15 @@
 
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
 export type {
+  DaemonCleanupCategory,
+  DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
+  DaemonCleanupReason,
+  DaemonCleanupReport,
+  DaemonCleanupRunRequest,
+  DaemonCleanupRunResponse,
   DaemonCleanupSnapshot,
+  DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
 export type {
   ManagedPackageManifest,
