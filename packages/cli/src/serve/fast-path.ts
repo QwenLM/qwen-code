@@ -64,6 +64,7 @@ const NUMBER_OPTIONS = new Map<
   ['promptDeadlineMs', 'prompt-deadline-ms'],
   ['writerIdleTimeoutMs', 'writer-idle-timeout-ms'],
   ['channelIdleTimeoutMs', 'channel-idle-timeout-ms'],
+  ['idleAcpReclaimAfterMs', 'idle-acp-reclaim-after-ms'],
   ['initializeTimeoutMs', 'initialize-timeout-ms'],
   ['sessionRestoreTimeoutMs', 'session-restore-timeout-ms'],
   ['sessionReapIntervalMs', 'session-reap-interval-ms'],

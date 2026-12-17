@@ -39,7 +39,9 @@ import type {
 } from '@qwen-code/acp-bridge/childHeapPolicy';
 import {
   computeDaemonMemoryPressure,
+  computeDaemonTreeMemoryPressure,
   type DaemonMemoryPressure,
+  type DaemonTreeMemoryPressure,
 } from './daemon-memory-pressure.js';
 import type { DaemonCleanupSnapshot } from './daemon-cleanup.js';
 import { isLoopbackBind } from './loopback-binds.js';
@@ -732,6 +734,9 @@ interface DaemonStatusRuntimeMemory {
    * `limits.memory.availableMemoryMb`, repeated here in bytes so the ratio can
    * be checked without cross-referencing.
    *
+   * `treePressure` below is the additive process-tree reading (root plus
+   * sampled ACP children); this field remains root-only.
+   *
    * Nested here rather than at `runtime`, so it is absent whenever no budget
    * resolved — even though the heap half of the signal needs no budget. That
    * reaches direct-embed callers, and also the bootstrap `/daemon/status`
@@ -745,6 +750,13 @@ interface DaemonStatusRuntimeMemory {
    * the reading.
    */
   pressure: DaemonMemoryPressure & { mode: 'off' | 'observe' };
+  /**
+   * Daemon root plus sampled ACP children RSS, classified against the same
+   * denominator as `pressure`. Present only when at least one child
+   * contributed a reading; see `coverageComplete` for whether the sum is a
+   * floor. `pressure` remains root-only.
+   */
+  treePressure?: DaemonTreeMemoryPressure;
 }
 
 export interface DaemonPipeStatsSnapshot {
@@ -1143,6 +1155,19 @@ export async function buildDaemonStatusResponse(
         // shape ever grows a field of this name.
         mode: pressureMode,
       },
+      ...(childRssSampled > 0
+        ? {
+            treePressure: computeDaemonTreeMemoryPressure({
+              rootRssBytes: pressureMemory.rss,
+              childrenRssBytes: childRssBytesTotal,
+              childrenSampled: childRssSampled,
+              activeAcpChildren: activeAcpChildCount,
+              heapUsedBytes: pressureMemory.heapUsed,
+              availableBytes: memoryBudget.availableMemoryMb * 1024 * 1024,
+              availableMemorySource: memoryBudget.availableMemorySource,
+            }),
+          }
+        : {}),
     };
   }
   const aggregatedLastActivity = workspaceSnapshots.reduce<number | null>(
