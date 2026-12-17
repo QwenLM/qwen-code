@@ -94,6 +94,26 @@ per-registration `token`.
 In `App.tsx`'s global `window` bubble `keydown` listener:
 
 ```ts
+// Disarm an armed cancel when a Radix/vaul overlay already consumed Escape
+// in document capture (defaultPrevented) or any overlay remains open.
+if (
+  e.key === 'Escape' &&
+  !e.isComposing &&
+  e.keyCode !== 229 &&
+  !isWebTerminalTarget(e) &&
+  (e.defaultPrevented || hasOpenOverlay()) &&
+  escArmedActionRef.current !== null
+) {
+  resetEscapeState();
+}
+
+if (
+  e.defaultPrevented ||
+  e.isComposing ||
+  e.keyCode === 229 ||
+  isWebTerminalTarget(e)
+)
+  return;
 if (e.key === 'Escape' && (dispatchOverlayEscape(e) || hasOpenOverlay())) {
   if (escArmedActionRef.current !== null) resetEscapeState();
   return;
@@ -199,7 +219,9 @@ cancel:
   - Full-view `activePanel` registered in `'page'` band (Shadow DOM and
     `window`/`document` target safe `canHandleEscape`).
   - Global `window` Escape handler simplified to
-    `dispatchOverlayEscape(e) || hasOpenOverlay()` with half-armed cancel reset.
+    `dispatchOverlayEscape(e) || hasOpenOverlay()`, with a disarm guard for
+    half-armed two-press cancel when Escape was already consumed
+    (`defaultPrevented || hasOpenOverlay()`).
 
 ### Deferred to Follow-up Slices
 
@@ -207,6 +229,9 @@ cancel:
 - Radix popovers/menus currently using `usePreserveImeEscape` or standalone
   `onEscapeKeyDown` (`BranchPickerPopover`, `WorkspaceSelector`,
   `ContextUsagePopover`, `GitModePopover`, `OutputLanguageCombobox`)
+- Legacy standalone IME Escape masks in `SearchDialogShell`, `ChatEditor`, and
+  `ManagedSurfaceDecisionsDialog` (not yet delegated to
+  `acquireImeEscapeMask()`)
 - `OverviewSideSessionPane` (`document` bubble listener)
 - `waitingMinigameOpen` overlay & `[data-keyboard-scope]` fallback surfaces
 - Managed-host `useManagedEscapeCancel` integration

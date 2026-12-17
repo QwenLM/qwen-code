@@ -81,6 +81,26 @@ Web Shell 的 Escape 关闭协调与 IME 组合态保护过去分散在各组件
 在 `App.tsx` 的全局 `window` 冒泡 `keydown` 监听中：
 
 ```ts
+// 当 Radix/vaul 覆盖层已在 document 捕获阶段消费 Escape（defaultPrevented），
+// 或仍有覆盖层打开时，解除已武装的双按取消态。
+if (
+  e.key === 'Escape' &&
+  !e.isComposing &&
+  e.keyCode !== 229 &&
+  !isWebTerminalTarget(e) &&
+  (e.defaultPrevented || hasOpenOverlay()) &&
+  escArmedActionRef.current !== null
+) {
+  resetEscapeState();
+}
+
+if (
+  e.defaultPrevented ||
+  e.isComposing ||
+  e.keyCode === 229 ||
+  isWebTerminalTarget(e)
+)
+  return;
 if (e.key === 'Escape' && (dispatchOverlayEscape(e) || hasOpenOverlay())) {
   if (escArmedActionRef.current !== null) resetEscapeState();
   return;
@@ -172,8 +192,8 @@ Radix 与 vaul 在 `document` 捕获阶段仅判断 `event.key === 'Escape'`，�
     加 `isTopOverlay` 防低层抢占）。
   - 全屏 `activePanel` 接入 `'page'` 分层（`canHandleEscape` 安全处理
     `window`/`document` 事件目标与 Shadow DOM）。
-  - 全局 `window` Escape 处理收敛为 `dispatchOverlayEscape(e) || hasOpenOverlay()`
-    并在命中时清理半武装取消态。
+  - 全局 `window` Escape 处理收敛为 `dispatchOverlayEscape(e) || hasOpenOverlay()`，
+    并在 Escape 已被消费（`defaultPrevented || hasOpenOverlay()`）时先解除半武装取消态。
 
 ### 后续切片待迁移范围
 
@@ -181,6 +201,8 @@ Radix 与 vaul 在 `document` 捕获阶段仅判断 `event.key === 'Escape'`，�
 - 当前使用 `usePreserveImeEscape` 或独立 `onEscapeKeyDown` 的 Radix 浮层/菜单
   （`BranchPickerPopover`、`WorkspaceSelector`、`ContextUsagePopover`、
   `GitModePopover`、`OutputLanguageCombobox`）
+- `SearchDialogShell`、`ChatEditor`、`ManagedSurfaceDecisionsDialog` 中遗留的独立
+  IME Escape 掩码（尚未委托给 `acquireImeEscapeMask()`）
 - `OverviewSideSessionPane`（`document` 冒泡监听）
 - `waitingMinigameOpen` 覆盖层与 `[data-keyboard-scope]` 兜底表面
 - 托管宿主 `useManagedEscapeCancel` 接入
