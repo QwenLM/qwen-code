@@ -2,8 +2,9 @@
 
 [English](2026-12-09-posted-comment-rust-fast-track.md) | [简体中文](2026-12-09-posted-comment-rust-fast-track.zh-CN.md)
 
-- **状态：** 提案 —— 尚未实现。排在 PR #19611（crate 模块化）合入之后。
+- **状态：** 已在 S2 实现 —— 本地提交于分支 `perf/issue-19401-posted-comment-rust`；待建 PR 并由 CI 重编两枚 arm64 预编译二进制。
 - **日期：** 2026-12-09
+- **更新：** 2026-12-17（S2 实现与实测）
 - **跟踪：** Issue #19401 方向②（可选的 Rust 加速器）。方向①已交付。
 - **相关既有工作：** `docs/design/2026-12-03-rust-session-scanner.md`、`docs/design/2026-11-08-bound-pr-comment-watch.md`、PR #19411（`scan-pr-commands`）
 
@@ -177,6 +178,41 @@ PR #19611 删除 `packages/core/vendor/session-scan/src/qwen-session-scan.rs`（
 4. 回退被证明：强制 helper 失败（二进制缺失、非零退出、协议中止、超时），观察到 JS 结果不变。
 5. 四枚 vendored 二进制都内嵌新源码摘要；Windows metadata 检查通过；helper 车道绿。
 6. 既有归因测试套件无回归。
+
+## 实现与实测（2026-12-17，S2）
+
+`scan-posted-comments` 实现在 `packages/core/vendor/session-scan/src/posted_comments.rs`，同时接入一次性 CLI 与常驻 Worker（`worker.rs` 新增 `scan-posted-comments` 能力与 op）。子命令按 256 KiB 固定分块读取 `[offset, size)`，用 x86_64 SSE2 单遍预筛原始字节（其他目标回退标量扫描），跨分块半行先拼接再做 marker 判定，严格执行 `--max-line-bytes`，输出 `header` / `line` / `done` 分帧并只统计完整行。helper 保持流式低内存：301 MiB 夹具下最大 RSS 2.8 MB。
+
+`postedCommentIdsForTranscript` 的缓存、offset 与配对逻辑保持不变；`scanTranscriptLines` 改为先试 helper（启用常驻 Worker 时走 Worker，否则一次性 spawn），把候选行按序交给同一个 `onLine` 回调，校验分帧形状与 `consumed` 是否落在区间内，任何失败都回退既有 JS 扫描。原生路径中途失败时通过快照恢复回滚已应用行，避免重复处理。复用按二进制退休（`retireSessionScannerBinary`）、兄弟扫描结果共享（`recordSessionScannerOutcome`）与既有空转看门狗。
+
+### S2 测试结果
+
+- Rust：`cargo test --release --frozen` —— **167 passed**（含 8 条新增 `posted_comments` 单测与 1 条 Worker op 对拍）。
+- TypeScript CLI：`posted-comment-attribution.test.ts` + `posted-comment-attribution-rust.test.ts` —— **198 passed**（既有 185 条 + 新增 13 条双轨用例，覆盖 parity 矩阵、失败回退、Worker 路径与原生 spawn 证据）。
+- 提交件对重编件的 helper 对拍脚本在本机重编的 `x64-linux` 二进制上通过（`verify-session-scan-helper-parity.cjs`，含新增 `scan-posted-comments` 用例组）。
+- Windows `not(unix)` 编译检查通过（`cargo check --target x86_64-pc-windows-msvc`）。
+
+### S2 实测数据
+
+夹具形状与基线一致（74 MiB = 322,790 行 / 807 对；301 MiB = 1,311,586 行 / 3,279 对），每次全新进程、构建臂、清空环境 `QWEN*` 与 `NODE_OPTIONS`。共享宿主当时负载约 20–40，偶发调度抖动较大；表内取每格连续两次有代表性的运行。
+
+| 臂                                           | 夹具    | 冷扫（第 1 / 第 2 次） | RSS 增长       | 追加扫描     | id 数（冷扫 → 追加后） |
+| -------------------------------------------- | ------- | ---------------------- | -------------- | ------------ | ---------------------- |
+| 构建（原生快路径）                           | 74 MiB  | 55.3 / 58.9 ms         | 8.8 / 8.2 MB   | 3.6 / 3.8 ms | 807 → 808              |
+| 构建（原生快路径）                           | 301 MiB | 164.7 / 167.5 ms       | 31.9 / 36.1 MB | 4.3 / 4.4 ms | 3,279 → 3,280          |
+| 构建（`QWEN_SESSION_SCAN_DISABLE=1`，JS 臂） | 74 MiB  | 337.6 / 347.2 ms       | 56.6 / 56.3 MB | 0.8 / 0.8 ms | 807 → 808              |
+| 构建（`QWEN_SESSION_SCAN_DISABLE=1`，JS 臂） | 301 MiB | 1241.1 / 1313.8 ms     | 57.6 / 57.7 MB | 1.3 / 1.2 ms | 3,279 → 3,280          |
+
+同一宿主上 helper 单独耗时：301 MiB 140–150 ms，74 MiB 约 30 ms。每格均非空见证：`idCount` 精确等于夹具创建对数，追加后恰好 +1。
+
+对照验收标准的状态：
+
+1. **301 MiB 冷扫 < 150 ms / RSS 增长 < 10 MB —— 在本机未达成。** 原生冷扫 164.7–167.5 ms（比 JS 臂快约 7.5x），其中 helper 单独已占 140–150 ms；剩余差距来自 JS 权威实现解析/提取 6,558 条候选行。调用进程 RSS 增长 31.9–36.1 MB，来自解析这些候选行时 V8 堆扩张（helper 自身最大 RSS 仅 2.8 MB）；要压下去必须改 JS 权威或跳过候选行，均超出范围。
+2. parity 行：由 Rust 单测、TS 双轨套件与 helper 对拍脚本覆盖，含 `consumed`。
+3. 变异见证：S2 未单独运行变异驱动；每个边界都有直接用例，但未执行 kill/restore 变异扫掠。
+4. 回退：缺失 helper、非零退出、协议中止、非法 `consumed`、超时均有证明。
+5. 二进制：`x64-linux` 与 `riscv64-linux` 已在本机用源码摘要 `a1c0529adb0c11326d582dac3535e9024a143226f21f6ec8753dc8f8f0574b1f` 重编；`arm64-linux` 与 `arm64-darwin` 仍为旧摘要，待 CI artifact 同步（本机无 aarch64 交叉链接器 / `xcrun`）。仓库无 `win32` session-scan 预编译目标，Windows 仅做编译检查。
+6. 既有归因套件：无回归；两条 spy `fs.createReadStream` 的既有用例显式用 `QWEN_SESSION_SCAN_DISABLE=1` 强制走 JS 臂。
 
 ## 待决问题
 
