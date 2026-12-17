@@ -6689,6 +6689,26 @@ export function WebShellSidebar({
             },
           ];
         }
+        const fleet = autofixPrCtx.fleet;
+        if (fleet?.preferences.strict) {
+          return [
+            {
+              key: `${index}:strict:${pr.url}`,
+              prNumber: pr.number,
+              label: `${t('autofixPr.menu.start', { number: pr.number })} · ${t('watchFleet.option.strict')}`,
+              kind: 'start' as const,
+              run: () => {
+                void fleet.startWatchNonPreemptive({
+                  prUrl: pr.url,
+                  prNumber: pr.number,
+                  sessionId: targetSessionId,
+                  workspaceCwd: sessionTargetCwd,
+                  fallbackPrompt: decision.prompt,
+                });
+              },
+            },
+          ];
+        }
         if (decision.kind === 'resume') {
           return [
             {
