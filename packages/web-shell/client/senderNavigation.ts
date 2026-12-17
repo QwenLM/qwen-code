@@ -25,6 +25,9 @@ interface SenderNavigationHost {
     workspaceCwd?: string;
     parentSessionId?: string;
   };
+  /** Host-resolved parent lineage with a catalog fallback, so the
+   * daemon-link guard still applies before the live summary loads. */
+  currentParentSessionId?: string;
   currentWorkspaceCwd?: string;
   workspaces?: readonly DaemonWorkspaceCapability[];
   workspace?: ParentNavigationContext;
@@ -38,14 +41,18 @@ export function createSenderNavigationGate(
   workspace: SenderNavigationHost['workspace'],
   connection: SenderNavigationHost['connection'],
   lockedWorkspaceCwd: SenderNavigationHost['lockedWorkspaceCwd'],
-): (request: { workspaceCwd?: string; sessionId?: string }) => boolean {
-  return (request) =>
+): (
+  request: { workspaceCwd?: string; sessionId?: string },
+  currentParentSessionId?: string,
+) => boolean {
+  return (request, currentParentSessionId) =>
     canOpenSenderSession({
       currentSessionSummary,
       workspaces,
       workspace,
       connection,
       lockedWorkspaceCwd,
+      currentParentSessionId,
       targetWorkspaceCwd: request.workspaceCwd,
       targetSessionId: request.sessionId,
     });
@@ -71,7 +78,8 @@ export function canOpenSenderSession(
     options.currentSessionSummary?.sessionId === currentSessionId
       ? options.currentSessionSummary
       : undefined;
-  const parentSessionId = matchingSummary?.parentSessionId;
+  const parentSessionId =
+    options.currentParentSessionId ?? matchingSummary?.parentSessionId;
   if (
     parentSessionId?.startsWith('daemon-link:') &&
     options.targetSessionId !== undefined &&

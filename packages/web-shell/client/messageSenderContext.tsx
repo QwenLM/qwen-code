@@ -75,18 +75,31 @@ export function useMessageSenderContextValue({
     label: string;
   }) => void;
   onOpenSession?: SenderSessionOpener;
-  canOpenSender?: (request: OpenSessionRequest) => boolean;
+  canOpenSender?: (
+    request: OpenSessionRequest,
+    currentParentSessionId?: string,
+  ) => boolean;
   catalogRevision?: number;
 }): MessageSenderContextValue {
   const canOpenSenderRef = useRef(canOpenSender);
   canOpenSenderRef.current = canOpenSender;
   const hasCanOpenSender = canOpenSender !== undefined;
+  const cachedCurrent =
+    client && peekSenderTitle && sessionId && workspaceCwd
+      ? peekSenderTitle(client, sessionId, workspaceCwd)
+      : undefined;
+  const parentSessionId =
+    (currentSessionSummary && currentSessionSummary.sessionId === sessionId
+      ? currentSessionSummary.parentSessionId
+      : undefined) ?? cachedCurrent?.parentSessionId;
+  const parentSessionIdRef = useRef(parentSessionId);
+  parentSessionIdRef.current = parentSessionId;
   const onOpenSession = useMemo<SenderSessionOpener | undefined>(() => {
     if (hostOnOpenSession) return hostOnOpenSession;
     if (!openSessionPanel) return undefined;
     const open = ((request: OpenSessionRequest) => {
       const gate = canOpenSenderRef.current;
-      if (gate && !gate(request)) return;
+      if (gate && !gate(request, parentSessionIdRef.current)) return;
       const cwd = request.workspaceCwd ?? workspaceCwd;
       if (!cwd) return;
       openSessionPanel({
@@ -96,7 +109,8 @@ export function useMessageSenderContextValue({
       });
     }) as SenderSessionOpener;
     if (hasCanOpenSender) {
-      open.canOpen = (request) => canOpenSenderRef.current?.(request) ?? true;
+      open.canOpen = (request) =>
+        canOpenSenderRef.current?.(request, parentSessionIdRef.current) ?? true;
     }
     return open;
   }, [hasCanOpenSender, hostOnOpenSession, openSessionPanel, workspaceCwd]);
@@ -111,14 +125,6 @@ export function useMessageSenderContextValue({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [client, peekSenderTitle, catalogRevision],
   );
-  const cachedCurrent =
-    client && peekSenderTitle && sessionId && workspaceCwd
-      ? peekSenderTitle(client, sessionId, workspaceCwd)
-      : undefined;
-  const parentSessionId =
-    (currentSessionSummary && currentSessionSummary.sessionId === sessionId
-      ? currentSessionSummary.parentSessionId
-      : undefined) ?? cachedCurrent?.parentSessionId;
   return useMemo(
     () => ({
       parentSessionId,

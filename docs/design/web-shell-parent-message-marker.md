@@ -124,7 +124,10 @@ unusable in practice:
   `resolveSessionPrWorkspaceScope` / `canOpenParentWorkspace` predicate as the
   header parent link (no `repliedHere` bypass), so an untrusted workspace, a
   locked-away workspace, or a daemon-link remote path absent from the catalog
-  stays a static label instead of opening a dead local session.
+  stays a static label instead of opening a dead local session. The gate also
+  receives the host-resolved parent lineage (live summary falling back to the
+  catalog peek), so the daemon-link caller collision guard still holds while
+  the live summary is loading or stale.
 - A bubble with `sentFrom` gets a bordered, lightly tinted treatment
   (`forwardedBubble`), distinct from locally typed messages and from the
   scheduled-task card.

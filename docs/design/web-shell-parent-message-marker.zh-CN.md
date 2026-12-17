@@ -104,7 +104,9 @@ wire 上其实已经带了发送者：prompt `_meta` 的 `inputAnnotations` 里�
   父会话链接相同的 `resolveSessionPrWorkspaceScope` /
   `canOpenParentWorkspace` 判定（不走 `repliedHere` 旁路），因此不受信任的
   工作区、被锁定挡住的工作区，以及目录里不存在的 daemon-link 远端路径都会
-  保持静态标签，而不是打开一个错误的本地会话。
+  保持静态标签，而不是打开一个错误的本地会话。门禁还会收到宿主解析好的父
+  会话血缘（实时摘要缺失时回退到目录快照），因此在实时摘要尚未加载或已过期
+  期间，daemon-link 调用者路径碰撞守卫依然生效。
 - 带 `sentFrom` 的气泡获得描边 + 浅底色处理（`forwardedBubble`），与本地输入
   消息和定时任务卡片都区分开。
 - `origin === 'user'` 时在 pill 上追加「真人转发」徽章。

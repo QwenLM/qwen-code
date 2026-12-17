@@ -67,7 +67,10 @@ function Host({
   }) => void;
   onValue: (value: SenderValue) => void;
   currentSessionSummary?: { sessionId?: string; parentSessionId?: string };
-  canOpenSender?: (request: OpenSessionRequest) => boolean;
+  canOpenSender?: (
+    request: OpenSessionRequest,
+    currentParentSessionId?: string,
+  ) => boolean;
   catalogRevision?: number;
   onOpenSession?: SenderSessionOpener;
   children?: ReactNode;
@@ -221,6 +224,51 @@ describe('useMessageSenderContextValue', () => {
       />,
     );
     expect(captured[captured.length - 1]?.parentSessionId).toBe('parent-1');
+  });
+
+  it('hands the resolved catalog-fallback parent to the gate when the live summary is stale', () => {
+    const captured: SenderValue[] = [];
+    const openSessionPanel = vi.fn();
+    const canOpenSender = vi.fn(() => true);
+    const peekSenderTitle = vi.fn((_client: never, sid: string) =>
+      sid === 'self'
+        ? {
+            displayName: 'Current',
+            parentSessionId: 'daemon-link:grant-1:caller-1',
+          }
+        : undefined,
+    );
+    render(
+      <Host
+        peekSenderTitle={peekSenderTitle as never}
+        openSessionPanel={openSessionPanel}
+        currentSessionSummary={{
+          sessionId: 'other',
+          parentSessionId: 'stale-parent',
+        }}
+        canOpenSender={canOpenSender}
+        onValue={(value) => captured.push(value)}
+      />,
+    );
+    const value = captured[captured.length - 1];
+    const request: OpenSessionRequest = {
+      sessionId: 'caller-1',
+      workspaceCwd: '/work/primary',
+      title: 'Caller',
+    };
+    expect(value?.onOpenSession?.canOpen?.(request)).toBe(true);
+    value?.onOpenSession?.(request);
+    expect(canOpenSender).toHaveBeenNthCalledWith(
+      1,
+      request,
+      'daemon-link:grant-1:caller-1',
+    );
+    expect(canOpenSender).toHaveBeenNthCalledWith(
+      2,
+      request,
+      'daemon-link:grant-1:caller-1',
+    );
+    expect(openSessionPanel).toHaveBeenCalledOnce();
   });
 
   it('re-resolves sender titles when the exposed catalog revision advances', () => {

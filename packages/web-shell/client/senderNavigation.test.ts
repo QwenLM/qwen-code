@@ -95,4 +95,29 @@ describe('canOpenSenderSession', () => {
       }),
     ).toBe(true);
   });
+
+  it('keeps the daemon-link collision guard when the live summary is missing or stale', () => {
+    expect(
+      canOpenSenderSession({
+        ...host,
+        currentSessionSummary: undefined,
+        currentParentSessionId: 'daemon-link:grant-1:caller-1',
+        targetWorkspaceCwd: '/work/primary',
+        targetSessionId: 'caller-1',
+      }),
+    ).toBe(false);
+    expect(
+      canOpenSenderSession({
+        ...host,
+        currentSessionSummary: {
+          sessionId: 'other',
+          workspaceCwd: '/work/primary',
+          parentSessionId: 'stale-parent',
+        },
+        currentParentSessionId: 'daemon-link:grant-1:caller-1',
+        targetWorkspaceCwd: '/work/primary',
+        targetSessionId: 'caller-1',
+      }),
+    ).toBe(false);
+  });
 });
