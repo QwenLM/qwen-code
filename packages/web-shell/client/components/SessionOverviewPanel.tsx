@@ -159,7 +159,10 @@ import {
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
 import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
-import { OverviewWithSideSession } from './overview/OverviewSplitShell';
+import {
+  overviewViewport,
+  OverviewWithSideSession,
+} from './overview/OverviewSplitShell';
 import {
   OVERVIEW_COMPACT_COLUMN_VISIBILITY,
   OVERVIEW_FULL_COLUMN_VISIBILITY,
@@ -182,7 +185,10 @@ import {
   SubSessionsOverview,
   type SubSessionOpenTarget,
 } from './overview/SubSessionsOverview';
+import { SessionSupervisor } from './overview/SessionSupervisor';
 import styles from './SessionOverviewPanel.module.css';
+
+const overviewViews = ['sessions', 'subSessions', 'supervisor'] as const;
 
 export { deriveSessionCards, type SessionCard, type SessionCardStatus };
 
@@ -699,9 +705,8 @@ function SessionOverviewPanelInner({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] =
     useState<SessionOverviewFilter>('all');
-  const [overviewViewState, setOverviewViewState] = useState<
-    'sessions' | 'subSessions'
-  >('sessions');
+  const [overviewViewState, setOverviewViewState] =
+    useState<(typeof overviewViews)[number]>('sessions');
   const [overviewRefreshVersion, setOverviewRefreshVersion] = useState(0);
   const [groupByParent, setGroupByParent] = useState<boolean>(() =>
     readGroupByParentPreference(),
@@ -1443,7 +1448,8 @@ function SessionOverviewPanelInner({
   const openSession = useCallback(
     (card: SessionCard) => {
       if (card.worktree?.worktreeRemoved === undefined) {
-        const hostScrollTop = panelRef.current?.parentElement?.scrollTop ?? 0;
+        const hostScrollTop =
+          overviewViewport(panelRef.current)?.scrollTop ?? 0;
         if (tryOpenInSidePane(card, hostScrollTop)) {
           return;
         }
@@ -2908,14 +2914,16 @@ function SessionOverviewPanelInner({
       return;
     }
     event.preventDefault();
+    const count = overviewViews.length;
+    const delta = event.key === 'ArrowLeft' ? -1 : 1;
     const next =
-      event.key === 'Home'
-        ? 'sessions'
-        : event.key === 'End'
-          ? 'subSessions'
-          : overviewView === 'sessions'
-            ? 'subSessions'
-            : 'sessions';
+      overviewViews[
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? count - 1
+            : (overviewViews.indexOf(overviewView) + delta + count) % count
+      ]!;
     setOverviewViewState(next);
     event.currentTarget.parentElement
       ?.querySelector<HTMLButtonElement>(
@@ -2972,36 +2980,24 @@ function SessionOverviewPanelInner({
             aria-label={t('sessionsOverview.view.switchLabel')}
             data-web-shell-overview-view-switch
           >
-            <Button
-              id="sessions-overview-tab-sessions"
-              type="button"
-              role="tab"
-              size="sm"
-              variant={overviewView === 'sessions' ? 'secondary' : 'ghost'}
-              aria-selected={overviewView === 'sessions'}
-              aria-controls="sessions-overview-panel"
-              tabIndex={overviewView === 'sessions' ? 0 : -1}
-              data-web-shell-overview-view="sessions"
-              onKeyDown={handleOverviewTabKeyDown}
-              onClick={() => setOverviewViewState('sessions')}
-            >
-              {t('sessionsOverview.view.sessions')}
-            </Button>
-            <Button
-              id="sessions-overview-tab-subSessions"
-              type="button"
-              role="tab"
-              size="sm"
-              variant={overviewView === 'subSessions' ? 'secondary' : 'ghost'}
-              aria-selected={overviewView === 'subSessions'}
-              aria-controls="sessions-overview-panel"
-              tabIndex={overviewView === 'subSessions' ? 0 : -1}
-              data-web-shell-overview-view="subSessions"
-              onKeyDown={handleOverviewTabKeyDown}
-              onClick={() => setOverviewViewState('subSessions')}
-            >
-              {t('sessionsOverview.view.subSessions')}
-            </Button>
+            {overviewViews.map((view) => (
+              <Button
+                key={view}
+                id={`sessions-overview-tab-${view}`}
+                type="button"
+                role="tab"
+                size="sm"
+                variant={overviewView === view ? 'secondary' : 'ghost'}
+                aria-selected={overviewView === view}
+                aria-controls="sessions-overview-panel"
+                tabIndex={overviewView === view ? 0 : -1}
+                data-web-shell-overview-view={view}
+                onKeyDown={handleOverviewTabKeyDown}
+                onClick={() => setOverviewViewState(view)}
+              >
+                {t(`sessionsOverview.view.${view}`)}
+              </Button>
+            ))}
           </div>
           {sideSession.supported && (
             <OverviewSidePanelToggle
@@ -3079,13 +3075,26 @@ function SessionOverviewPanelInner({
         role="tabpanel"
         aria-labelledby={
           managed.providerFilter !== 'managed'
-            ? overviewView === 'subSessions'
-              ? 'sessions-overview-tab-subSessions'
-              : 'sessions-overview-tab-sessions'
+            ? `sessions-overview-tab-${overviewView}`
             : undefined
         }
         className={styles.viewPanel}
       >
+        {overviewView === 'supervisor' && (
+          <SessionSupervisor
+            key={JSON.stringify([
+              workspaceCwd,
+              searchQuery,
+              model,
+              channel,
+              ...excludedWorkspaceCwds,
+            ])}
+            workspaces={visibleWorkspaces ?? []}
+            cards={searchedCards}
+            unavailable={!available || !!error}
+            onOpen={openSession}
+          />
+        )}
         {overviewView === 'subSessions' && (
           <SubSessionsOverview
             cards={cards}
@@ -3513,9 +3522,10 @@ function SessionOverviewPanelInner({
 
   return (
     <OverviewWithSideSession
+      preserveList={overviewView === 'supervisor'}
       sideSession={sideSession}
       host={sideSessionHost}
-      displayRows={displayRows}
+      displayRows={overviewView === 'supervisor' ? [] : displayRows}
       sessionByIdentity={sessionByIdentity}
       registeredWorkspaces={registeredWorkspaces}
       scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}

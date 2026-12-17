@@ -39,7 +39,15 @@ import styles from './OverviewSideSessionPane.module.css';
 
 const SPLIT_STEP = 0.03;
 
+export function overviewViewport(panel: HTMLDivElement | null) {
+  const parent = panel?.parentElement;
+  return parent?.hasAttribute('data-overview-resting-list')
+    ? parent.parentElement?.parentElement
+    : parent;
+}
+
 export interface OverviewSplitShellProps {
+  preserveList?: boolean;
   /** Whether a side session is currently open. */
   sideOpen: boolean;
   /** Scroll top captured from the resting host scroll container right before opening. */
@@ -63,6 +71,7 @@ export interface OverviewSplitShellProps {
  */
 export function OverviewSplitShell({
   sideOpen,
+  preserveList,
   capturedScrollTop,
   onRestoreScrollTop,
   onSideBySideChange,
@@ -233,7 +242,21 @@ export function OverviewSplitShell({
   // so existing full-width resting density, sticky footer observation, and
   // narrow horizontal table scrolling remain pixel-identical.
   if (!sideOpen || !renderSidePane) {
-    return <>{renderList({ isSideBySide: false })}</>;
+    const list = renderList({ isSideBySide: false });
+    // Keep the same React parents for manual results without adding scroll boxes.
+    return preserveList ? (
+      <div className="contents">
+        <div
+          ref={listColumnRef}
+          className="contents"
+          data-overview-resting-list
+        >
+          {list}
+        </div>
+      </div>
+    ) : (
+      <>{list}</>
+    );
   }
 
   return (
@@ -291,6 +314,7 @@ export function OverviewSplitShell({
 }
 
 export interface OverviewWithSideSessionProps {
+  preserveList?: boolean;
   sideSession: OverviewSideSessionController;
   host?: OverviewSideSessionHost;
   displayRows: readonly OverviewDisplayRow[];
@@ -304,6 +328,7 @@ export interface OverviewWithSideSessionProps {
 }
 
 export function OverviewWithSideSession({
+  preserveList,
   sideSession,
   host,
   displayRows,
@@ -321,7 +346,7 @@ export function OverviewWithSideSession({
   );
   const handleRestoreScrollTop = useCallback(
     (scrollTop: number) => {
-      const hostViewport = panelRef.current?.parentElement;
+      const hostViewport = overviewViewport(panelRef.current);
       if (hostViewport && scrollTop > 0) {
         hostViewport.scrollTop = scrollTop;
       }
@@ -331,6 +356,7 @@ export function OverviewWithSideSession({
 
   return (
     <OverviewSplitShell
+      preserveList={preserveList}
       sideOpen={sideSession.sideOpen}
       capturedScrollTop={sideSession.capturedScrollTop}
       onRestoreScrollTop={handleRestoreScrollTop}
