@@ -280,17 +280,13 @@ function commitAndPush(cwd: string, file: string, content: string): void {
   git(cwd, 'push', '-q', 'origin', 'HEAD');
 }
 
-function appWithWorkspace(
-  cwd: string,
-  env?: Readonly<Record<string, string | undefined>>,
-) {
+function appWithWorkspace(cwd: string) {
   const app = express();
   app.use(express.json());
   registerWorkspaceGitBranchRoutes(app, {
     boundWorkspace: cwd,
     sendBridgeError,
     mutate: passthroughMutate,
-    ...(env !== undefined ? { env } : {}),
   });
   return app;
 }
@@ -1440,43 +1436,59 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
   });
 
   it('preserves trailing fatal diagnostics on typed stash pull failure and ignores newline URL injection', async () => {
-    const dir = makeRepo();
-    const clone = makeUpstream(dir);
-    git(dir, 'config', '--unset', 'pull.rebase');
-    commitAndPush(clone, 'remote-only.txt', 'remote\n');
-    fs.writeFileSync(path.join(dir, 'local-only.txt'), 'local\n');
-    git(dir, 'add', '.');
-    git(dir, 'commit', '-q', '-m', 'local');
-    fs.writeFileSync(path.join(dir, 'b.txt'), 'untracked\n');
-
-    const cleanEnv = {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_CONFIG_NOSYSTEM: '1',
-    };
-    const stashResp = await request(appWithWorkspace(dir, cleanEnv))
-      .post('/workspace/git/pull')
-      .send({ stash: true });
-    expect(stashResp.status).toBe(409);
-    expect(stashResp.body.error).toBe('pull_failed');
-    expect(stashResp.body.message).toContain('restored');
-    expect(stashResp.body.message).toContain(
-      'fatal: Need to specify how to reconcile divergent branches.',
+    // gitEnv() scrubs every GIT_* variable (including GIT_CONFIG_GLOBAL /
+    // GIT_CONFIG_NOSYSTEM) before spawning git, so a throwaway HOME — which
+    // survives the scrub — is the seam that isolates the global pull policy.
+    const tmpHome = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-gitbranch-home-')),
     );
-    expect(String(stashResp.body.message).length).toBeLessThanOrEqual(512);
+    tmpRoots.push(tmpHome);
+    const prevHome = process.env['HOME'];
+    const prevXdgConfigHome = process.env['XDG_CONFIG_HOME'];
+    process.env['HOME'] = tmpHome;
+    delete process.env['XDG_CONFIG_HOME'];
+    try {
+      const dir = makeRepo();
+      const clone = makeUpstream(dir);
+      git(dir, 'config', '--unset', 'pull.rebase');
+      commitAndPush(clone, 'remote-only.txt', 'remote\n');
+      fs.writeFileSync(path.join(dir, 'local-only.txt'), 'local\n');
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-q', '-m', 'local');
+      fs.writeFileSync(path.join(dir, 'b.txt'), 'untracked\n');
 
-    git(
-      dir,
-      'remote',
-      'set-url',
-      'origin',
-      'https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git',
-    );
-    const urlResp = await request(appWithWorkspace(dir, cleanEnv))
-      .post('/workspace/git/pull')
-      .send({});
-    expect(urlResp.status).toBe(500);
-    expect(urlResp.body.error).not.toBe('diverged');
+      const stashResp = await request(appWithWorkspace(dir))
+        .post('/workspace/git/pull')
+        .send({ stash: true });
+      expect(stashResp.status).toBe(409);
+      expect(stashResp.body.error).toBe('pull_failed');
+      expect(stashResp.body.message).toContain('restored');
+      expect(stashResp.body.message).toContain(
+        'fatal: Need to specify how to reconcile divergent branches.',
+      );
+      expect(String(stashResp.body.message)).toContain('\n...\n');
+      expect(String(stashResp.body.message).length).toBeLessThanOrEqual(512);
+
+      git(
+        dir,
+        'remote',
+        'set-url',
+        'origin',
+        'https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git',
+      );
+      const urlResp = await request(appWithWorkspace(dir))
+        .post('/workspace/git/pull')
+        .send({});
+      expect(urlResp.status).toBe(500);
+      expect(urlResp.body.error).not.toBe('diverged');
+      expect(String(urlResp.body.error)).toMatch(/newline|credential url/i);
+    } finally {
+      if (prevHome === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = prevHome;
+      if (prevXdgConfigHome === undefined)
+        delete process.env['XDG_CONFIG_HOME'];
+      else process.env['XDG_CONFIG_HOME'] = prevXdgConfigHome;
+    }
   });
 
   it('discards the local changes and updates with force', async () => {
