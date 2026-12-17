@@ -903,7 +903,9 @@ export function GitWorktreesContent({
     }
 
     const missingPaths = orderedPaths.filter(
-      (path) => statusesRef.current[path] === undefined,
+      (path) =>
+        statusesRef.current[path] === undefined ||
+        statusesRef.current[path] === null,
     );
     const runBatches = async () => {
       for (

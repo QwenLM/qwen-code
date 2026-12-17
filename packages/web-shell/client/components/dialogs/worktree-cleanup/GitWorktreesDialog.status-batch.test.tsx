@@ -455,6 +455,42 @@ describe('GitWorktreesDialog batched status probing', () => {
     expect(workspaceGitWorktreeStatus).not.toHaveBeenCalled();
   });
 
+  it('retries paths whose batch status probe failed transiently on refresh', async () => {
+    workspaceGitWorktrees
+      .mockResolvedValueOnce(listPayload([MAIN, FEATURE]))
+      .mockResolvedValueOnce(listPayload([MAIN, FEATURE]));
+    listWorkspaceSessions.mockResolvedValue([]);
+    workspaceGitRemoveWorktree.mockRejectedValue(
+      rejection({ code: 'worktree_dirty', error: 'dirty', changes: 4 }),
+    );
+    workspaceGitWorktreeStatuses
+      .mockRejectedValueOnce(
+        rejection({ code: 'internal', error: 'boom' }, 500),
+      )
+      .mockImplementation(async (paths: string[]) => ({
+        v: 1 as const,
+        items: paths.map((path) => batchItem(path)),
+      }));
+
+    mount();
+    await flush();
+    await flush();
+    expect(workspaceGitWorktreeStatuses).toHaveBeenCalledTimes(1);
+    expect(rowFor('swift-fox').textContent).toContain('status unavailable');
+
+    await act(async () => {
+      button('Remove worktree swift-fox').click();
+    });
+    await act(async () => {
+      button('Remove').click();
+    });
+    await flush();
+    await flush();
+
+    expect(workspaceGitWorktreeStatuses).toHaveBeenCalledTimes(2);
+    expect(rowFor('swift-fox').textContent).toContain('clean');
+  });
+
   it('resets statuses and probes again when the workspace changes', async () => {
     const OTHER_MAIN = {
       ...MAIN,
