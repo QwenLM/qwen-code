@@ -265,6 +265,52 @@ describe('recordListedPrStates terminal write skipping', () => {
     );
   });
 
+  it('re-seeds the reopened watch clock when the listing sees a closed PR reopen before a full view', async () => {
+    const { runtime, watchDir } = await createFixture([
+      { number: 42, state: 'closed' },
+    ]);
+    const headSha = 'a'.repeat(40);
+    const endedWatch = {
+      startedAt: T0,
+      headSha,
+      failedChecks: [],
+      passed: true,
+      passedChecks: ['checks'],
+      checksPending: false,
+      checksAwaitedSince: null,
+      conflicting: false,
+    };
+    await writePrWatchState(watchDir, prIdentity(42), {
+      pr: prIdentity(42),
+      state: 'closed',
+      observedAt: T0,
+      headSha,
+      checks: 'none',
+      evalState: endedWatch,
+      endedWatch,
+    });
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'open')],
+    });
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      prWatch: {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: ALLOWED_HOSTS,
+      },
+      now: () => Date.parse(T1),
+    });
+    const reopened = await readPrWatchState(watchDir, prIdentity(42));
+    expect(reopened.kind).toBe('state');
+    if (reopened.kind === 'state') {
+      expect(reopened.state.state).toBe('open');
+      expect(reopened.state.evalState?.checksAwaitedSince).toBe(T1);
+      expect(reopened.state.evalState?.headSha).toBe(headSha);
+      expect(reopened.state.evalState?.passed).toBe(true);
+    }
+  });
+
   it('writes once to backfill missing observedAt on a terminal file, then skips subsequent ticks', async () => {
     const { runtime, watchDir } = await createFixture([
       { number: 42, state: 'open' },

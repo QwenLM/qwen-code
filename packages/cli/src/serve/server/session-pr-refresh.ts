@@ -447,6 +447,9 @@ async function recordListedPrStates(
             ...base,
             state,
             observedAt,
+            ...(detection?.state.evalState !== undefined
+              ? { evalState: detection.state.evalState }
+              : {}),
             ...(detection?.state.pending !== undefined
               ? { pending: detection.state.pending }
               : {}),

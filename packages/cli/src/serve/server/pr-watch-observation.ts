@@ -651,6 +651,7 @@ export function detectPrTransitions(
   // A partial listing carries only the check aggregate (no per-check detail),
   // so it must not drive the evaluator or emit its transitions.
   let evalReport: ReturnType<typeof evaluatePrWatch> | undefined;
+  let reopenedEvalState: PrWatchEvalState | undefined;
   if (observation.partial !== true) {
     const prevEval = seedEvalStateFromPrevious(
       previous,
@@ -673,6 +674,18 @@ export function detectPrTransitions(
           identity.host.toLowerCase() === 'github.com',
       },
       Number.isFinite(detectedAtMs) ? detectedAtMs : 0,
+    );
+  } else if (
+    previous !== undefined &&
+    (previous.state === 'closed' || previous.state === 'merged') &&
+    observation.state === 'open'
+  ) {
+    // The slim listing can be the first observer of a reopen; seed the
+    // reopened state now because the later full view already sees state open.
+    reopenedEvalState = seedEvalStateFromPrevious(
+      previous,
+      detectedAt,
+      observation.state,
     );
   }
   if (baselined && evalReport) {
@@ -1007,9 +1020,11 @@ export function detectPrTransitions(
       : {}),
     ...(evalReport !== undefined
       ? { evalState: evalReport.next }
-      : previous?.evalState !== undefined
-        ? { evalState: previous.evalState }
-        : {}),
+      : reopenedEvalState !== undefined
+        ? { evalState: reopenedEvalState }
+        : previous?.evalState !== undefined
+          ? { evalState: previous.evalState }
+          : {}),
     ...(observation.state === 'merged' || observation.state === 'closed'
       ? evalReport !== undefined
         ? { endedWatch: evalReport.next }
