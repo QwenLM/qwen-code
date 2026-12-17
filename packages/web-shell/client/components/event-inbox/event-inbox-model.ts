@@ -5,6 +5,7 @@
  */
 
 import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
+import { normalizePrUrlKey } from '../../utils/autofixPrWatches';
 import {
   getSessionIdentity,
   isLiveVoiceCard,
@@ -453,6 +454,10 @@ export function reconcileEventInbox(
     }
 
     // 5. P1 / P2: Bound PR signals (needs action, merged cleanup, merge ready).
+    const prKey =
+      card.prSummary &&
+      (normalizePrUrlKey(card.prSummary.prUrl ?? '') ??
+        card.prSummary.prNumber);
     const prSignalChanged =
       prev.cardsInitialized &&
       prevSnap !== undefined &&
@@ -465,7 +470,7 @@ export function reconcileEventInbox(
         severity: 'p1',
         inInbox: true,
         ackable: true,
-        fingerprint: `pr:${card.prSummary.prNumber}:${card.prSummary.kind}:${card.prSummary.count ?? 0}`,
+        fingerprint: `pr:${prKey}:${card.prSummary.kind}:${card.prSummary.count ?? 0}`,
         occurredAt: prSignalChanged ? now : cardTimestamp,
         isLiveEdge: prSignalChanged,
         occurrences: 1,
@@ -481,7 +486,7 @@ export function reconcileEventInbox(
         severity: 'p1',
         inInbox: true,
         ackable: true,
-        fingerprint: `pr-merged:${card.prSummary.prNumber}`,
+        fingerprint: `pr-merged:${prKey}`,
         occurredAt: prSignalChanged ? now : cardTimestamp,
         isLiveEdge: prSignalChanged,
         occurrences: 1,
@@ -497,7 +502,7 @@ export function reconcileEventInbox(
         severity: 'p2',
         inInbox: true,
         ackable: true,
-        fingerprint: `pr-ready:${card.prSummary.prNumber}`,
+        fingerprint: `pr-ready:${prKey}`,
         occurredAt: prSignalChanged ? now : cardTimestamp,
         isLiveEdge: prSignalChanged,
         occurrences: 1,

@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -36,7 +37,7 @@ import {
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { ChatPane } from '../ChatPane';
 import { ErrorBoundary } from '../ErrorBoundary';
-import { SessionPrBadge } from '../SessionPrBadge';
+import { EventInboxPrActions, type InboxPrProps } from './EventInboxPrActions';
 import { openSessionContext } from '../overview/overview-model';
 import { Badge } from '../ui/badge';
 import { InboxDeleteMenu } from './InboxBatch';
@@ -106,7 +107,7 @@ function TerminalArchivedReporter({
   return null;
 }
 
-export interface EventInboxSidePaneProps {
+export interface EventInboxSidePaneProps extends InboxPrProps {
   item: EventInboxItem;
   isResolved: boolean;
   resolvedReason?: 'auto_resolved' | 'acked';
@@ -136,6 +137,8 @@ export interface EventInboxSidePaneProps {
 
 export function EventInboxSidePane({
   item,
+  prOwner,
+  onPrChange,
   isResolved,
   resolvedReason,
   narrow,
@@ -156,6 +159,7 @@ export function EventInboxSidePane({
 }: EventInboxSidePaneProps) {
   const { t } = useI18n();
   const instanceId = useId();
+  const [prSlot, setPrSlot] = useState<HTMLSpanElement | null>(null);
   const outerConnection = useConnection();
   const workspace = useWorkspace();
   const card = item.card;
@@ -366,6 +370,19 @@ export function EventInboxSidePane({
               onAssistantTurnSettled={sideSessionHost.onAssistantTurnSettled}
             />
           ) : null}
+          {prSlot && card.prs?.length
+            ? createPortal(
+                <EventInboxPrActions
+                  key={`${item.id}:${item.fingerprint}`}
+                  item={item}
+                  card={card}
+                  prOwner={actionBusy || isResolved ? undefined : prOwner}
+                  onPrChange={onPrChange}
+                  narrow={narrow}
+                />,
+                prSlot,
+              )
+            : null}
           <ChatPane
             sessionId={card.sessionId}
             title={card.label}
@@ -478,12 +495,8 @@ export function EventInboxSidePane({
                     <span>{card.gitBranch}</span>
                   </span>
                 ) : null}
-                {card.prs && card.prs.length > 0 ? (
-                  <SessionPrBadge
-                    prs={card.prs}
-                    sessionId={card.sessionId}
-                    compact
-                  />
+                {card.prs?.length ? (
+                  <span className="contents" ref={setPrSlot} />
                 ) : null}
               </div>
             ) : null}

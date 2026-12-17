@@ -10,6 +10,9 @@ type MessageEntry =
 
 export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.navTitle': 'Event Inbox',
+  'eventInbox.fix': 'Fix PR…',
+  'eventInbox.fixPrompt': (v) =>
+    `Check the current head of ${v?.['pr']}. Address this signal: ${v?.['name']}. Verify the changes and report results. Do not merge or dismiss reviews.`,
   'eventInbox.title': 'Event Inbox',
   'eventInbox.subtitle':
     'State-transition triage queue with in-place session handling',
@@ -99,6 +102,9 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
 
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.navTitle': '事件收件箱',
+  'eventInbox.fix': '修复 PR…',
+  'eventInbox.fixPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交，处理以下问题：${v?.['name']}。验证改动并报告结果。不要合并或撤销评审。`,
   'eventInbox.title': '事件收件箱',
   'eventInbox.subtitle': '按状态跃迁聚合的待办队列，右侧直接处理会话',
   'eventInbox.tab.inbox': '待处理',
@@ -187,6 +193,9 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
 
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.navTitle': '事件收件匣',
+  'eventInbox.fix': '修復 PR…',
+  'eventInbox.fixPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交，處理以下問題：${v?.['name']}。驗證變更並報告結果。不要合併或撤銷審查。`,
   'eventInbox.title': '事件收件匣',
   'eventInbox.subtitle': '依狀態變化彙整的待辦佇列，右側直接處理工作階段',
   'eventInbox.tab.inbox': '待處理',
@@ -275,6 +284,9 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.navTitle': 'Входящие события',
+  'eventInbox.fix': 'Исправить PR…',
+  'eventInbox.fixPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']}. Устрани проблему: ${v?.['name']}. Проверь изменения и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
   'eventInbox.title': 'Входящие события',
   'eventInbox.subtitle':
     'Очередь переходов состояний с обработкой сессии справа',
@@ -369,6 +381,9 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
 
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.navTitle': 'صندوق الأحداث',
+  'eventInbox.fix': 'إصلاح طلب السحب…',
+  'eventInbox.fixPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']} وعالج المشكلة: ${v?.['name']}. اختبر التغييرات وأبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
   'eventInbox.title': 'صندوق الأحداث',
   'eventInbox.subtitle':
     'قائمة فرز لتغيّرات الحالة مع معالجة الجلسة مباشرة في اللوحة الجانبية',
