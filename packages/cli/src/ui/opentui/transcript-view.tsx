@@ -26,7 +26,11 @@ import {
   type ErrorInfo,
 } from 'react';
 import { useRenderer } from '@opentui/react';
-import type { Renderable, ScrollBoxRenderable } from '@opentui/core';
+import {
+  MouseButton,
+  type Renderable,
+  type ScrollBoxRenderable,
+} from '@opentui/core';
 import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { C, SYNTAX, SYNTAX_DIM, type Palette } from './theme.js';
@@ -64,11 +68,13 @@ import {
   type LiveArenaSessionItem,
 } from './live-session-model.js';
 import { renderDiffBody } from './diff-render.js';
+import { findPinnedSelectionIndex } from './selection-anchor.js';
 import {
   ESTIMATED_FIRST_ITEM_ROWS,
   ESTIMATED_ITEM_ROWS,
   computeTranscriptWindow,
   itemOffsets,
+  windowContains,
   type TranscriptWindow,
 } from './transcript-window.js';
 import { assistantMarkdownForRender } from './markdown-heal.js';
@@ -363,6 +369,20 @@ function useTranscriptWindow(
     },
     [renderer],
   );
+  /**
+   * Item index holding the active drag's selection anchor. The window must keep
+   * that item mounted: unmounting its renderable re-targets the selection onto
+   * rows the drag never covered, and copy-on-selection would then copy them.
+   */
+  const selectionPinnedIndex = useCallback(
+    (): number | undefined =>
+      findPinnedSelectionIndex(
+        renderer?.getSelection?.(),
+        itemsRef.current.length,
+        (index) => nodesRef.current.get(itemKey(itemsRef.current[index]))?.node,
+      ),
+    [renderer],
+  );
 
   const offsets = useMemo(() => {
     const measured = heightsRef.current;
@@ -382,13 +402,23 @@ function useTranscriptWindow(
   offsetsRef.current = offsets;
   trailingRowsRef.current = trailingRows;
 
+  const pinnedIndex = selectionPinnedIndex();
   const win = computeTranscriptWindow({
     itemCount: items.length,
     offsets,
     scrollTop: scrollRef.current.top,
     viewportRows: scrollRef.current.rows || availableTerminalHeight,
     trailingRows,
+    pinnedIndex,
   });
+  // A drag farther than the mount cap can follow cannot retain the anchor;
+  // clear the selection so the viewport follows the scroll instead of copying
+  // a partial mounted prefix.
+  const selectionPinLost =
+    pinnedIndex !== undefined && !windowContains(win, pinnedIndex);
+  useLayoutEffect(() => {
+    if (selectionPinLost) renderer?.clearSelection?.();
+  }, [renderer, selectionPinLost]);
   // Recorded here rather than in the frame handler: the render body is what
   // mounts a window, so it is also what can say which items the move pulled in
   // above the viewport.
@@ -437,13 +467,20 @@ function useTranscriptWindow(
       // Compared against the painted window rather than adopted here: the
       // render body is what mounts a window, so it is also what records which
       // items the move pulled in.
+      const pinnedIndex = selectionPinnedIndex();
       const next = computeTranscriptWindow({
         itemCount: itemsRef.current.length,
         offsets: offsetsRef.current,
         scrollTop: top,
         viewportRows: rows,
         trailingRows: trailingRowsRef.current,
+        pinnedIndex,
       });
+      if (pinnedIndex !== undefined && !windowContains(next, pinnedIndex)) {
+        // Clearing here is pre-commit: the next render follows the viewport
+        // instead of freezing on a stale range or copying a partial prefix.
+        renderer?.clearSelection?.();
+      }
       return !sameWindow(next, mountedRef.current, screenReader);
     };
 
@@ -565,7 +602,7 @@ function useTranscriptWindow(
       renderer.off('frame', onFrame);
       bar?.off('change', onScroll);
     };
-  }, [renderer, trackThinkingVisibility, screenReader]);
+  }, [renderer, trackThinkingVisibility, screenReader, selectionPinnedIndex]);
 
   const thoughtVisibility: ThoughtVisibility = {
     visible: visibleThoughts,
@@ -1090,7 +1127,8 @@ function ThinkingRow({
   return (
     <box
       flexDirection="column"
-      onMouseUp={() => {
+      onMouseUp={(event) => {
+        if (event.button !== MouseButton.LEFT) return;
         if (item.done) setClickedOpen((v) => !v);
       }}
     >
@@ -1212,7 +1250,8 @@ function ToolCard({
     <box flexDirection="column">
       <box
         flexDirection="row"
-        onMouseUp={() => {
+        onMouseUp={(event) => {
+          if (event.button !== MouseButton.LEFT) return;
           if (collapsed) setClickedOpen(true);
         }}
       >

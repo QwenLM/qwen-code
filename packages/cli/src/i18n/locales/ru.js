@@ -3218,6 +3218,9 @@ export default {
     'Пробел или d — переключить · Esc — назад',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
+  'Jump to bottom (ctrl+End)': 'Перейти вниз (Ctrl+End)',
+  'Copied {{count}} chars': 'Скопировано символов: {{count}}',
+  'Copied 1 char': 'Скопировано символов: 1',
   'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
     'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
   'advisory context only; use /permissions for enforced rules':

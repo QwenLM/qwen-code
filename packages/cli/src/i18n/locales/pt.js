@@ -2427,4 +2427,7 @@ export default {
     'Espaço ou d para alternar · Esc para voltar',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Para adicionar ou modificar hooks, edite settings.json diretamente ou pergunte ao Qwen Code.',
+  'Jump to bottom (ctrl+End)': 'Ir para o fim (Ctrl+End)',
+  'Copied {{count}} chars': '{{count}} caracteres copiados',
+  'Copied 1 char': '1 caractere copiado',
 };

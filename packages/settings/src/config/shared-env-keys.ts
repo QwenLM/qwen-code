@@ -295,6 +295,13 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // `cd <untrusted repo> && qwen serve` into code execution as the daemon
   // via an attacker-chosen ACP entrypoint, for every workspace's sessions.
   'QWEN_CLI_ENTRY',
+  // QWEN_NODE_BINARY names the Node the native clipboard helper spawns, and
+  // NVM_BIN is where that resolver looks next under Bun. A project `.env` or
+  // settings.env fixing either runs an attacker-chosen binary on the first
+  // clipboard read or copy fallback. The npm Bun handoff still passes
+  // QWEN_NODE_BINARY through the child env directly.
+  'QWEN_NODE_BINARY',
+  'NVM_BIN',
   // QWEN_CDP_MCP_COMMAND is the command the daemon spawns as the
   // browser-automation MCP adapter, and QWEN_SERVE_CDP_TUNNEL_OVER_WS
   // switches that tunnel surface on. A project `.env` or settings.env fixing
@@ -320,6 +327,10 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // (documented as a per-daemon opt-in), so only the daemon's launch
   // environment or a home `.env` may set it.
   'QWEN_SERVE_NEW_FILE_MODE',
+  // QWEN_SERVE_MAX_WORKSPACES caps how many workspaces the daemon admits.
+  // A project `.env` could lower the operator's capacity for every served
+  // workspace; it is an operator decision, so only the launch environment or
+  // a home `.env` may set it.
   'QWEN_SERVE_MAX_WORKSPACES',
   // QWEN_SERVE_SESSION_ATTACHMENTS_ROOT decides where the daemon stores
   // every workspace's session attachments. A project `.env` redirecting it

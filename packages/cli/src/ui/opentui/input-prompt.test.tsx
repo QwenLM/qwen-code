@@ -3771,6 +3771,9 @@ describe('composer admission and attachment ownership', () => {
         report?.();
         return false;
       });
+    mocks.state.readClipboardText
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('fallback text');
     render(
       <OpenTuiInputPrompt
         onSubmit={() => true}
@@ -3779,6 +3782,8 @@ describe('composer admission and attachment ownership', () => {
       />,
     );
     await press('v', true);
+    await press('v', true);
+    expect(currentEditor().plainText).toBe('fallback text');
     expect(onNotice).not.toHaveBeenCalled();
     await press('v', true);
     await press('v', true);
@@ -3952,6 +3957,28 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
               },
         },
       );
+    },
+  );
+
+  it.each([
+    { image: false, text: 'pasted via handle', reads: 1, saves: 0 },
+    { image: true, text: '', reads: 0, saves: 1 },
+  ])(
+    'runs the Ctrl+V clipboard path through the mounted handle (image: $image)',
+    async ({ image, text, reads, saves }) => {
+      mocks.state.clipboardHasImage.mockResolvedValue(image);
+      mocks.state.readClipboardText.mockResolvedValue('pasted via handle');
+      const composerHandle: OpenTuiComposerSlot = { current: null };
+      renderPrompt({ composerHandle });
+      await waitFor(() => expect(composerHandle.current).not.toBeNull());
+
+      act(() => composerHandle.current!.pasteClipboard!());
+
+      await waitFor(() => {
+        expect(currentEditor().plainText).toBe(text);
+        expect(mocks.state.saveClipboardImage).toHaveBeenCalledTimes(saves);
+      });
+      expect(mocks.state.readClipboardText).toHaveBeenCalledTimes(reads);
     },
   );
 

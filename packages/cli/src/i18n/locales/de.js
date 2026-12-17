@@ -2448,4 +2448,7 @@ export default {
     'Leertaste oder d zum Umschalten · Esc zum Zurückgehen',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Um Hooks hinzuzufügen oder zu ändern, bearbeiten Sie settings.json direkt oder fragen Sie Qwen Code.',
+  'Jump to bottom (ctrl+End)': 'Nach unten springen (Strg+Ende)',
+  'Copied {{count}} chars': '{{count}} Zeichen kopiert',
+  'Copied 1 char': '1 Zeichen kopiert',
 };

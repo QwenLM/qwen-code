@@ -6,7 +6,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
 import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
@@ -43,9 +49,14 @@ const mocks = vi.hoisted(() => {
             ),
           ),
         );
+        const onMouseUp = (config as { onMouseUp?: unknown } | null)?.onMouseUp;
         return React.createElement(
           type === 'box' ? 'div' : 'span',
-          { ...(key === undefined ? {} : { key }), 'data-p': captured },
+          {
+            ...(key === undefined ? {} : { key }),
+            'data-p': captured,
+            onMouseUp,
+          },
           children,
         );
       }
@@ -1774,7 +1785,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     mocks.state.width = 100;
   });
 
-  it('windows the settings list to the region the mount hands it', () => {
+  it('windows the settings list to the region the mount hands it and selects rows on left-click only', () => {
     // The mount forwards the popup region's row budget, but the dialog read
     // no height and always asked for eight rows: inside the fixed-height
     // region the unsized frame is squeezed, and on a 24-row terminal three
@@ -1805,6 +1816,17 @@ describe('OpenTuiSettingsDialog region budget', () => {
     expect(screen.getByText(items[1]!.label)).not.toBeNull();
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
     expect(screen.queryByText(items[3]!.label)).toBeNull();
+
+    const isActive = (i: number) =>
+      screen
+        .getByText(items[i]!.label)
+        .parentElement!.parentElement!.parentElement!.textContent!.trim()
+        .startsWith('●');
+    fireEvent.mouseUp(screen.getByText(items[1]!.label), { button: 2 });
+    expect(isActive(0)).toBe(true);
+    expect(isActive(1)).toBe(false);
+    fireEvent.mouseUp(screen.getByText(items[1]!.label), { button: 0 });
+    expect(isActive(1)).toBe(true);
   });
 
   it('re-clamps the window when the region shrinks under the highlight', () => {

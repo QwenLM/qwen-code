@@ -3180,6 +3180,9 @@ export default {
     'Space or d to toggle · Esc to go back',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'To add or modify hooks, edit settings.json directly or ask Qwen Code.',
+  'Jump to bottom (ctrl+End)': 'Jump to bottom (ctrl+End)',
+  'Copied {{count}} chars': 'Copied {{count}} chars',
+  'Copied 1 char': 'Copied 1 char',
   'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
     'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
   'advisory context only; use /permissions for enforced rules':

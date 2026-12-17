@@ -2302,4 +2302,7 @@ export default {
     'Space または d で切り替え · Esc で戻る',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
+  'Jump to bottom (ctrl+End)': '一番下へ移動（Ctrl+End）',
+  'Copied {{count}} chars': '{{count}} 文字をコピーしました',
+  'Copied 1 char': '1 文字をコピーしました',
 };

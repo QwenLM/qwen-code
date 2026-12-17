@@ -23,9 +23,16 @@ import {
 } from './commandUtils.js';
 import type { RecentSlashCommands } from '../hooks/useSlashCompletion.js';
 import { CommandKind, type SlashCommand } from '../commands/types.js';
+import { copyTextViaNativeClipboard } from './native-clipboard.js';
 
 // Mock child_process
 vi.mock('child_process');
+
+// Keep the pre-existing platform matrix deterministic: the native fallback is
+// covered by its own suite, not by these OSC/xclip expectation tests.
+vi.mock('./native-clipboard.js', () => ({
+  copyTextViaNativeClipboard: vi.fn().mockResolvedValue(false),
+}));
 
 // Mock process.platform for platform-specific tests
 const mockProcess = vi.hoisted(() => ({
@@ -410,7 +417,7 @@ describe('commandUtils', () => {
 
         try {
           await expect(copyToClipboard('failure')).rejects.toThrow(
-            /wl-copy failed \("wl-copy not found"\); xclip\/xsel not found/,
+            /wl-copy failed \("wl-copy not found"\); xclip\/xsel and the native clipboard addon were unavailable or the copy did not persist/,
           );
           expect(mockSpawn).toHaveBeenCalledTimes(3);
         } finally {
@@ -423,6 +430,32 @@ describe('commandUtils', () => {
             configurable: true,
           });
         }
+      });
+
+      it('should succeed through the native addon when xclip/xsel are missing', async () => {
+        vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+        let callCount = 0;
+        mockSpawn.mockImplementation(() => {
+          const child = createMockChild();
+          setTimeout(() => {
+            const currentCall = callCount++;
+            const name =
+              currentCall === 0
+                ? 'wl-copy'
+                : currentCall === 1
+                  ? 'xclip'
+                  : 'xsel';
+            const error = new Error(`spawn ${name} ENOENT`);
+            (error as NodeJS.ErrnoException).code = 'ENOENT';
+            child.emit('error', error);
+          }, 0);
+          return child as unknown as ReturnType<typeof spawn>;
+        });
+        vi.mocked(copyTextViaNativeClipboard).mockResolvedValueOnce(true);
+
+        await expect(copyToClipboard('native')).resolves.toBeUndefined();
+        expect(mockSpawn).toHaveBeenCalledTimes(3);
+        expect(copyTextViaNativeClipboard).toHaveBeenCalledWith('native');
       });
 
       it('should preserve wl-copy diagnostics when X11 fallbacks also fail', async () => {
@@ -683,7 +716,7 @@ describe('commandUtils', () => {
         const xselErrorMsg = `'xsel' exited with code ${exitCode}${errorMsg ? `: ${errorMsg}` : ''}`;
 
         await expect(copyToClipboard(testText)).rejects.toThrow(
-          `Clipboard unavailable: xclip/xsel failed ("${xclipErrorMsg}", "${xselErrorMsg}") and OSC 52 requires a TTY. Try running inside a terminal emulator.`,
+          `Clipboard unavailable: xclip/xsel failed ("${xclipErrorMsg}", "${xselErrorMsg}"), the native clipboard addon was unavailable or the copy did not persist, and OSC 52 requires a TTY. Try running inside a terminal emulator.`,
         );
 
         expect(mockSpawn).toHaveBeenCalledTimes(2);

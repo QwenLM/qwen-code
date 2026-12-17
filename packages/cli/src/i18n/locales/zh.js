@@ -3038,6 +3038,9 @@ export default {
   'Space or d to toggle · Esc to go back': '空格或 d 切换 · Esc 返回',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     '要添加或修改 Hook，请直接编辑 settings.json 或询问 Qwen Code。',
+  'Jump to bottom (ctrl+End)': '跳到底部（Ctrl+End）',
+  'Copied {{count}} chars': '已复制 {{count}} 个字符',
+  'Copied 1 char': '已复制 1 个字符',
   'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
     '记忆仅为建议性上下文，并非强制规则。必须强制执行的规则请使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
