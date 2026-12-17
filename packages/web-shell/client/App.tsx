@@ -384,9 +384,10 @@ import {
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
 import {
-  SessionPrHeaderStatus,
+  renderSessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
+import { PrDiscussionProvider } from './components/pr/PrDiscussionContext';
 import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
@@ -27481,6 +27482,14 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <PrDiscussionProvider
+            workspaces={ordinaryWorkspaces}
+            lockedWorkspaceCwd={lockedWorkspaceCwd}
+            activeSessionId={connection.sessionId}
+            activeSession={currentSessionSummary}
+            canPrefillActiveSession={Boolean(mainView === 'chat' && !isDisabled && activeWorkspaceTrusted)}
+            onPrefillPrompt={handleReturnToEditor}
+          >
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -28650,21 +28659,26 @@ export function App({
                         ) : null
                       }
                       secondaryContent={
-                        !compactShell && activeHeaderPrSession ? (
-                          <SessionPrHeaderStatus
-                            key={activeHeaderPrSession.sessionId}
-                            session={activeHeaderPrSession}
-                            label={headerPrLabel}
-                            compact={false}
-                            standalone={connection.sessionContext?.kind === 'standalone'}
-                            capabilityFeatures={connection.capabilities?.features}
-                            hidePrSummary={!headerPrSession}
-                            onOpen={refreshCurrentSessionStatus}
-                            onRefreshPr={headerPrRefreshAction}
-                            prDetails={prDetails}
-                            onSendSyncFollowUp={sendStackSyncFollowUp}
-                          />
-                        ) : undefined
+                        compactShell
+                          ? undefined
+                          : renderSessionPrHeaderStatus(
+                              activeHeaderPrSession,
+                              headerPrLabel,
+                              false,
+                              refreshCurrentSessionStatus,
+                              undefined,
+                              {
+                                hidePrSummary: !headerPrSession,
+                                standalone:
+                                  connection.sessionContext?.kind ===
+                                  'standalone',
+                                capabilityFeatures:
+                                  connection.capabilities?.features,
+                                onRefreshPr: headerPrRefreshAction,
+                                prDetails,
+                                onSendSyncFollowUp: sendStackSyncFollowUp,
+                              },
+                            )
                       }
                       parentSession={headerParentSession}
                       stackEntry={renderSessionStackHeaderEntry(
@@ -28773,19 +28787,23 @@ export function App({
                       renderLeadingAction={
                         compactShell && headerPrSession
                           ? (actionClassName) => (
-                                  <SessionPrHeaderStatus
-                                    key={headerPrSession.sessionId}
-                                    session={headerPrSession}
-                                    label={headerPrLabel}
-                                    compact
-                                    standalone={connection.sessionContext?.kind === 'standalone'}
-                                    capabilityFeatures={connection.capabilities?.features}
-                                    actionClassName={actionClassName}
-                                    onOpen={refreshCurrentSessionStatus}
-                                    onRefreshPr={headerPrRefreshAction}
-                                    prDetails={prDetails}
-                                    onSendSyncFollowUp={sendStackSyncFollowUp}
-                                  />
+                              renderSessionPrHeaderStatus(
+                                headerPrSession,
+                                headerPrLabel,
+                                true,
+                                refreshCurrentSessionStatus,
+                                actionClassName,
+                                {
+                                  standalone:
+                                    connection.sessionContext?.kind ===
+                                    'standalone',
+                                  capabilityFeatures:
+                                    connection.capabilities?.features,
+                                  onRefreshPr: headerPrRefreshAction,
+                                  prDetails,
+                                  onSendSyncFollowUp: sendStackSyncFollowUp,
+                                },
+                              )
                             )
                           : undefined
                       }
@@ -31704,6 +31722,7 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
+        </PrDiscussionProvider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>

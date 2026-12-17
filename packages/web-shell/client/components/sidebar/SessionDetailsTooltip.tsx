@@ -28,6 +28,7 @@ import {
   FolderClosedIcon,
   GitBranchIcon,
   ListTreeIcon,
+  MessageSquareTextIcon,
   RadioTowerIcon,
   RefreshCwIcon,
 } from 'lucide-react';
@@ -66,6 +67,8 @@ import {
 } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
+import { usePrDiscussionOptional } from '../pr/PrDiscussionContext';
+import { parseInspectableGitHubPr } from '../pr/pr-discussion-utils';
 import { Button } from '../ui/button';
 import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
@@ -221,6 +224,7 @@ function SessionPrDetailGroup({
 }) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
+  const prDiscussion = usePrDiscussionOptional();
   const attention = derivePrAttention(session.sessionId, pr);
   const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
   const described = describePrAttention(attention, t);
@@ -251,6 +255,14 @@ function SessionPrDetailGroup({
   const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
     .filter(Boolean)
     .join(' · ');
+  const inspectable =
+    !readOnly &&
+    parseInspectableGitHubPr(pr) !== null &&
+    Boolean(prDiscussion?.canInspectPr(session, pr));
+  const handleInspectPr = () => {
+    onActionTriggered?.();
+    prDiscussion?.openPrDiscussion(session, pr);
+  };
   const rowActions = useSessionPrRowActions({
     sessionId: session.sessionId,
     catalogPr,
@@ -276,7 +288,7 @@ function SessionPrDetailGroup({
       >
         <SessionPrStateIcon state={pr.state} isDraft={attention.isDraft} />
         <a
-          className="inline-flex items-center gap-1"
+          className="inline-flex shrink-0 items-center gap-1"
           href={pr.url}
           target="_blank"
           rel="noreferrer"
@@ -301,6 +313,24 @@ function SessionPrDetailGroup({
             <span className="sr-only">{` · ${srSuffix}`}</span>
           ) : null}
         </a>
+        {inspectable && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            tabIndex={actionTabIndex}
+            aria-label={t('prDiscussion.inspectAriaLabel', {
+              number: pr.number,
+            })}
+            title={t('prDiscussion.inspectHint', { number: pr.number })}
+            className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+            data-web-shell-session-pr-discussion={pr.url}
+            onClick={handleInspectPr}
+          >
+            <MessageSquareTextIcon aria-hidden="true" />
+            {t('prDiscussion.inspect')}
+          </Button>
+        )}
         {refreshable && (
           <Button
             type="button"

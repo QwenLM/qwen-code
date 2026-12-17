@@ -315,6 +315,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 1f0463a81ffe measures 2,148,042 injected JS bytes on Node
+// 22.23.4 x64 (component CSS 1,953,922, separate; transcript lib rebuilt on
+// this tree). Main alone was not re-measured. This re-track is required, not
+// fidelity: the 2,145,223 pin put the hard ceiling at 2,146,936 and the merged
+// build FAILED with exit 1 ("expected <= 2146936"); main's interval added
+// transcript-loaded en/zh-CN catalog strings after that row, and this branch's
+// discussion strings already count (earlier merges here measured 2,143,071 at
+// e3f492dc and 2,146,204 at 31ecc11a under the same ceiling). Both sides'
+// ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713
+// margins.
 // Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
 // JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
 // 2,145,223 row above, all main's own. This branch touches no
@@ -324,6 +334,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
 // with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
 // it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 3f173df1b251 (after both rows above) measures 2,148,102
+// injected JS bytes on Node 22.23.4 x64 (component CSS 1,967,521, separate;
+// transcript lib rebuilt on this merged tree). Main alone was not re-measured.
+// Both rows above are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713
+// margins.
 // Merging main 24aab3c1e4 (#20575 and the web-shell/table-controls drift since
 // d6c3fd66f0) plus this contrast/typography slice measures 2,147,506 injected
 // JS bytes on Node 22.23.4 x64 (component CSS 1,954,642, separate; +15,699 CSS
@@ -343,6 +358,21 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
 // unchanged. Re-track the merged measurement and retain the derived 713 /
 // 1,713 byte warning and ceiling margins.
+// Merging main 96f6b408b4e0 (after both rows above) measures 2,149,697
+// injected JS bytes on Node 22.23.4 x64 (component CSS 1,968,756, separate;
+// transcript lib rebuilt on this merged tree). Main alone was not re-measured.
+// Both rows above are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713
+// margins.
+// Merging main 3ebf4c61851e (#20524 session previews, #20560 visuals installs,
+// #20598 core barrel imports, #20638 ACP settle, #20607 managed-local launcher,
+// #20620 #20327 follow-ups, #20605 V1–V4 parity, #20597 Goal verifier, #20639
+// async question blocks, #20516, #20586 ETag, #20626, #20616, #20539, #20602,
+// #20603, #20403 spreadsheet preview) on top of both rows above measures
+// 2,150,762 injected JS bytes on Node 22.23.4 x64 (component CSS 1,971,368,
+// separate; transcript lib rebuilt on this merged tree): +1,065 JS over the
+// 2,149,697 row above, all main's own. Main alone was not re-measured. Both
+// sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
 // Merging main 96f6b408b4e0 on top of the 8cd4d89b76e3 row measures
 // 2,149,421 injected JS bytes on Node 22.23.4 x64 (component CSS 1,964,180),
 // including this Care Mode branch's 264 JS bytes of stable attribute hooks
@@ -351,6 +381,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
+// Merging main 2cd8f866042b (#20376 read-aloud TTS, #20455 care mode, #20657
+// arrow-key scrolling, #20544 managed OTel tracing, #20632 web-shell smoke
+// downloads, #20629 managed fleet follow-ups) on top of both rows above
+// measures 2,151,560 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 1,972,775, separate; transcript lib rebuilt on this merged tree): +798 JS
+// over the 2,150,762 row above, all main's own. Main alone was not
+// re-measured. Both sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS
+// passes. Same 713 / 1,713 margins.
 // Merging main c1712087323fe measures 2,153,108 injected JS bytes (component
 // CSS 1,968,792). This is main's own growth, not this branch's: main's own push
 // run 49473119511 (head c1712087323fe) fails the same gate with the identical
@@ -376,6 +414,32 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // table-value-format module) measures 2,153,787 injected JS bytes on Node
 // 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
 // with the same 713 / 1,713 margins so the hard ceiling clears.
+// Merging main 5091f3fd2d7c (#20781 model/reasoning composer, #20576 overview
+// side session, #20399 table readability, #20588 output speed, #20512
+// non-default model, #20694 compression headroom, #20622 PR menu filtering and
+// the remaining commits up to #20823) on top of both rows above measures
+// 2,154,179 injected JS bytes on Node 22.23.4 x64 (component CSS 1,986,086,
+// separate; transcript lib rebuilt on this merged tree): +392 JS over the
+// 2,153,787 row above, with this PR's discussion feature included; main alone
+// was not re-measured. Re-track to the merged measurement with the same 713 /
+// 1,713 margins.
+// Merging main d52313f6cbe1 (#19964 hooks management API, hot-reload broadcast
+// and Web Shell management UI, #20811 quiet Managed recaps and dated session
+// progress, #20812 recap meaningful progress on return, #20257 startup workspace
+// removal) on top of the 5091f3fd2d7c row measures 2,154,189 injected JS bytes
+// on Node 22.23.4 x64 (component CSS 1,986,165, separate; transcript lib
+// rebuilt on this merged tree): +10 JS over the 2,154,179 row above, with this
+// PR's discussion feature included; main alone was not re-measured. Both
+// sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
+// Merging main db93ab93a7a0 (#20625 in-app PR detail view, draft PR creation,
+// and repo PR template discovery; #20417 MCP pagination; #20716 proactive Plan
+// mode entry) on top of the d52313f6cbe1 row measures 2,154,249 injected JS
+// bytes on Node 22.23.4 x64 (component CSS 1,986,165, separate; transcript lib
+// rebuilt on this merged tree): +60 JS over the 2,154,189 row above, with this
+// PR's discussion feature included; main alone was not re-measured. Both
+// sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
 // Merging main db93ab93a7a0 on top of the cancel-reason branch: the pinned
 // merge tree over base 5091f3fd2d measures 2,155,837 injected JS bytes on CI
 // Node 22.23.4 x64 (component CSS 1,981,697, unchanged from that base row),
@@ -389,12 +453,71 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
 // validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
 // the same 713 / 1,713 margins.
+// Merging main 304ac586d181 (#20623 workspace PR entries, refresh/error
+// recovery and mobile layout, #20886 serve user guide split, #20809
+// external-records persistence, #20907 web fetch system prompt, #20896 daemon
+// response/SSE unsubscribe) on top of both rows above measures 2,159,119
+// injected JS bytes on Node 22.23.4 x64 (component CSS 1,992,742, separate;
+// transcript lib rebuilt on this merged tree): +1,532 JS over the 2,157,587
+// row above, with this PR's discussion feature and CommonMark parser fixes
+// included; main alone was not re-measured. Both sides' ledger rows are kept.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 23a95c196bad (#20608 managed-local assets bridge, #20612
+// Local-to-Managed session fork, #20752 live command summaries, #20819 manual
+// recap sources, #20820 daemon resource headroom, #20862 PR fix suggestions
+// and prDetails, #20875 desktop hover pickers, #20876 client version reload,
+// #20883 light-mode contrast, #20887 mobile PR watch header, #20909 sub-session
+// model inheritance, #20913 sub-session nesting depth, #20917 serve settings
+// leaves, #20925 review severity pins, and the remaining commits up to
+// 23a95c196bad) on top of the 304ac586d181 row measures
+// 2,159,699 injected JS bytes on Node 22.23.4 x64 (component CSS 1,995,829,
+// separate; transcript lib rebuilt on this merged tree): +580 JS over the
+// 2,159,119 row above, with this PR's discussion feature and CommonMark parser
+// fixes included; main alone was not re-measured. Both sides' ledger rows are
+// kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 5352cf29c1a9 (#20944 SessionStart hooks, #20940 suggestion
+// forks reuse the main prompt cache, #20932 integration ENOENT tolerance) on
+// top of the 23a95c196bad row measures the same 2,159,699 injected JS bytes on
+// Node 22.23.4 x64 (component CSS 1,995,829, separate; transcript lib rebuilt
+// on this merged tree): +0 JS. Both sides' ledger rows are kept.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 19c3827bdf12 (#20930 ACP plan exit approval recheck, #20928
+// prefers-reduced-motion and /bug desktop opener, #20924 OpenTUI
+// submitted_prompt omission, #20911 light-mode expanded tool cards) on top of
+// the 5352cf29c1a9 row measures 2,159,827 injected JS bytes on Node 22.23.4
+// x64 (component CSS 1,996,005, separate; transcript lib rebuilt on this
+// merged tree): +128 JS over the 2,159,699 row above. Both sides' ledger rows
+// are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
 // Merging the model-hover-effort branch on top of that baseline measures
 // 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
 // keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
 // inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_505;
+// Merging main ad44566a9327 (#20916 model-hover reasoning effort, #20914 mobile
+// Live Voice and + menu layout, #20922 serve divergent pull 409, and the
+// remaining commits up to ad44566a9327) with this PR's rows above measures
+// 2,160,173 injected JS bytes on Node 22.23.4 x64 (component CSS 1,996,349,
+// separate; transcript lib rebuilt on this merged tree): +346 JS over the
+// 2,159,827 row above and +668 over main's 2,159,505 row. Both sides' ledger
+// rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 93a7bbdb7732 (#20818 task-notification XML filter, #20463
+// lossless transcript compaction, #20953 managed-agent lock reduction, #20938
+// archive ledger hardening and Arabic i18n, #20815 recap reuse by dialog
+// version, #19781 defaultMobileComposerCollapsed, and the remaining commits up
+// to 93a7bbdb7732) with this PR's R9 parser fixes measures 2,160,187 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,997,944, separate; transcript
+// lib rebuilt on this merged tree): +14 JS over the 2,160,173 row above. Both
+// sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
+// Merging main a74776e471e9 (#20968/#20959/#20973/#20965 daemon cleanup
+// controls and log health freshness, #19665 shared pre-rmdir symlink guard,
+// #20976 publish artifact verifier tokenization, plus the remaining commits up
+// to a74776e471e9) on top of the 2,160,187 row measures 2,160,247 injected JS
+// bytes on Node 22.23.4 x64 (component CSS 1,997,944, separate; transcript lib
+// rebuilt on this merged tree): +60 JS over the 2,160,187 row above. Both
+// sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_247;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

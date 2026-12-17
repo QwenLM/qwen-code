@@ -1181,6 +1181,32 @@ export type {
   ServeProtocolVersions,
 } from './capabilities.js';
 
+export {
+  DAEMON_GITHUB_PR_DISCUSSION_REVIEW_DECISIONS,
+  DAEMON_GITHUB_PR_DISCUSSION_STATES,
+  DAEMON_GITHUB_PR_RECENT_COMMENT_KINDS,
+  DAEMON_GITHUB_PR_THREAD_SEVERITIES,
+  DAEMON_GITHUB_PR_VERIFICATION_REASONS,
+  DAEMON_GITHUB_PR_VERIFICATION_STATUSES,
+  isDaemonGitHubPullRequestDiscussion,
+  parseGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion.js';
+export type {
+  DaemonGitHubPrDiscussionReviewDecision,
+  DaemonGitHubPrDiscussionState,
+  DaemonGitHubPrRecentComment,
+  DaemonGitHubPrRecentCommentKind,
+  DaemonGitHubPrThreadComment,
+  DaemonGitHubPrThreadSeverity,
+  DaemonGitHubPrUnresolvedThread,
+  DaemonGitHubPrVerificationReason,
+  DaemonGitHubPrVerificationReport,
+  DaemonGitHubPrVerificationStatus,
+  DaemonGitHubPullRequestDiscussion,
+  DaemonGitHubPullRequestDiscussionOptions,
+  DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion.js';
+
 export type {
   DaemonDiskHeadroomSummary,
   DaemonDiskSpaceLevel,
