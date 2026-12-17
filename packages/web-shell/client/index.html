@@ -80,19 +80,7 @@
       })();
     </script>
 
-    <!--
-      Apply the stored theme class + theme-color before first paint so the
-      <html> background matches the app theme on mobile. Without this, the
-      iOS Safari rubber-band overscroll and the status-bar / home-indicator
-      safe areas briefly show the default white canvas. Storage key mirrors
-      THEME_STORAGE_KEY in main.tsx. Kept on one line behind the guard below:
-      this comment ships verbatim in the built index.html, so the rationale
-      stays short.
-    -->
-    <!-- prettier-ignore -->
-    <script>
-      !function(){try{var k='qwen-code-web-shell-theme',p=new URLSearchParams(location.search),t=p.get('theme');if(t!=='dark'&&t!=='light'){try{t=localStorage.getItem(k)}catch(_){t=null}}if(t!=='dark'&&t!=='light')t='dark';document.documentElement.classList.add('theme-'+t);var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='light'?'#f8f9fb':'#0d0d0d')}catch(e){console.warn('theme-init:',e)}}();
-    </script>
+    <!-- web-shell-theme-boot -->
     <!--
       Favicon is inlined as a data: URI rather than a /favicon.svg file because
       the daemon's public static routes explicitly allow shell/PWA paths (see
@@ -245,13 +233,14 @@
           );
           if (unsupported) reason = unsupported;
           var dark = document.documentElement.classList.contains('theme-dark');
+          var palette = document.documentElement.style;
           var box = document.createElement('div');
           box.setAttribute('data-boot-fallback', '');
           box.style.cssText =
             'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;box-sizing:border-box;font-family:system-ui,sans-serif;text-align:center;background:' +
-            (dark ? '#0d0d0d' : '#f8f9fb') +
+            (palette.getPropertyValue('--web-shell-canvas') || (dark ? '#0d0d0d' : '#f8f9fb')) +
             ';color:' +
-            (dark ? '#e5e5e5' : '#24272e');
+            (palette.getPropertyValue('--web-shell-text') || (dark ? '#e5e5e5' : '#24272e'));
           var h = document.createElement('h1');
           h.style.cssText = 'font-size:18px;margin:0';
           h.textContent = document.documentElement.hasAttribute(

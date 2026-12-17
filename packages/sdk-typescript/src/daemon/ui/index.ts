@@ -83,6 +83,7 @@ export type {
   DaemonLoopStop,
   DaemonShellTranscriptBlock,
   DaemonTranscriptTimingMeta,
+  DaemonUserShellStatus,
   DaemonUserShellTranscriptBlock,
   DaemonPermissionTranscriptBlock,
   DaemonStatusTranscriptBlock,
@@ -127,6 +128,7 @@ export type {
   DaemonUiStatusEvent,
   DaemonUiTextEvent,
   DaemonUiUserResourceLinkEvent,
+  DaemonUiUserShellResultEvent,
   DaemonUiToolUpdateEvent,
   DaemonUiToolProvenance,
   // Session-meta events

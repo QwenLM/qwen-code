@@ -215,6 +215,31 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]!.headers['x-qwen-client-id']).toBe('workflow-client');
   });
 
+  it('forwards shell control identity and signal through the session client', async () => {
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 'shell-session',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'shell-client',
+      },
+    });
+    const abort = new AbortController();
+    await session.shellCommand('pwd', abort.signal, 'shell-exec-1');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      url: 'http://daemon/session/shell-session/shell',
+      headers: { 'x-qwen-client-id': 'shell-client' },
+      signal: abort.signal,
+    });
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      command: 'pwd',
+      executionId: 'shell-exec-1',
+    });
+  });
+
   it('binds continuation admission to the session without waiting for SSE', async () => {
     const body = {
       accepted: true,
