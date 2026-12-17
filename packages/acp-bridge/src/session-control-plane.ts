@@ -223,6 +223,7 @@ import {
   SESSION_SOURCE_META_KEY,
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
+import { publishReasoningSelectionPersisted } from './reasoning-selection-event.js';
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -5178,17 +5179,14 @@ export function createSessionControlPlane(
         }
       },
       opts.onQuerySubSessions,
-      (sessionId, scope, settingsKey, originatorClientId) => {
-        const entry = byId.get(sessionId);
-        if (entry && isReservedStandaloneSessionSourceType(entry.sourceType)) {
-          return;
-        }
-        broadcastWorkspaceEvent({
-          type: 'settings_changed',
-          data: { key: settingsKey, value: undefined, scope },
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
-      },
+      (sessionId, scope, settingsKey, originatorClientId) =>
+        publishReasoningSelectionPersisted(
+          byId.get(sessionId),
+          scope,
+          settingsKey,
+          originatorClientId,
+          broadcastWorkspaceEvent,
+        ),
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
