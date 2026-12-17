@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstat } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
+import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
@@ -19,6 +20,8 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { readGhConfiguredUsers } from './pr-watch-gh-hosts.js';
+import { normalizeWatchHost } from './pr-watch-observation.js';
 import type {
   PrTransitionType,
   PrWatchIdentity,
@@ -83,45 +86,114 @@ async function isGateStoppedForCurrentWatch(
   }
 }
 
-async function isCronScheduleExplicitlyDisabled(
+async function collectWorkspaceAutofixRoots(
   runtime: WorkspaceRuntime,
+): Promise<string[]> {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: string | undefined): void => {
+    if (!candidate) return;
+    const normalized = path.resolve(candidate);
+    if (seen.has(normalized)) return;
+    seen.add(normalized);
+    roots.push(candidate);
+  };
+
+  add(runtime.workspaceCwd);
+
+  try {
+    const sessions = runtime.bridge?.listWorkspaceSessions?.(
+      runtime.workspaceCwd,
+    );
+    if (Array.isArray(sessions)) {
+      for (const session of sessions) {
+        add(session?.worktree?.path);
+      }
+    }
+  } catch {
+    // Bridge unavailable or threw; continue with workspace root and local worktrees.
+  }
+
+  try {
+    const worktreesDir = path.join(runtime.workspaceCwd, '.qwen', 'worktrees');
+    const entries = await readdir(worktreesDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        add(path.join(worktreesDir, entry.name));
+      }
+    }
+  } catch {
+    // Absent or unreadable .qwen/worktrees directory is non-fatal.
+  }
+
+  return roots;
+}
+
+function gateHasTaskToken(gate: string | undefined, taskId: string): boolean {
+  if (typeof gate !== 'string') return false;
+  const marker = `--task ${taskId}`;
+  let index = gate.indexOf(marker);
+  while (index !== -1) {
+    const before = index === 0 ? undefined : gate[index - 1];
+    const after = gate[index + marker.length];
+    const beforeBoundary = before === undefined || /\s/.test(before);
+    const afterBoundary = after === undefined || /\s/.test(after);
+    if (beforeBoundary && afterBoundary) return true;
+    index = gate.indexOf(marker, index + 1);
+  }
+  return false;
+}
+
+async function hasActiveCronSchedule(
+  runtime: WorkspaceRuntime,
+  root: string,
   state: AutofixPrState,
 ): Promise<boolean> {
   const watch = state.watch;
-  if (!watch?.task) return false;
+  const taskId = watch?.task;
+  if (!watch || !taskId) return false;
   const expected = expectedAutofixTask(state, watch);
-  const taskToken = `--task ${watch.task}`;
-  try {
-    const tasks = await Storage.runWithResolvedRuntimeBaseDir(
-      runtime.sessionRuntimeBaseDir,
-      () => readCronTasks(runtime.workspaceCwd),
-    );
-    const matching = tasks.filter(
-      (task) =>
-        (expected !== undefined &&
-          task.gate === expected.gate &&
-          task.prompt === expected.prompt) ||
-        (typeof task.gate === 'string' && task.gate.includes(taskToken)),
-    );
-    if (matching.length === 0) return false;
-    return matching.every(
-      (task) =>
-        task.enabled === false ||
-        task.disabledByArchive === true ||
-        (task.prLink !== undefined && task.prLink.state !== 'active'),
-    );
-  } catch {
-    return false;
+  const taskScopes =
+    path.resolve(root) === path.resolve(runtime.workspaceCwd)
+      ? [runtime.workspaceCwd]
+      : [runtime.workspaceCwd, root];
+  for (const scopeCwd of taskScopes) {
+    try {
+      const tasks = await Storage.runWithResolvedRuntimeBaseDir(
+        runtime.sessionRuntimeBaseDir,
+        () => readCronTasks(scopeCwd),
+      );
+      const matching = tasks.filter(
+        (task) =>
+          (expected !== undefined &&
+            task.gate === expected.gate &&
+            task.prompt === expected.prompt) ||
+          gateHasTaskToken(task.gate, taskId),
+      );
+      if (
+        matching.some(
+          (task) =>
+            task.enabled !== false &&
+            task.disabledByArchive !== true &&
+            (task.prLink === undefined || task.prLink.state === 'active'),
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      // Fail open on unreadable cron task storage for this scope.
+    }
   }
+  return false;
 }
 
-async function isWorkspaceAutofixWatchActive(
+async function isAutofixWatchRootActive(
   runtime: WorkspaceRuntime,
+  root: string,
   pr: PrWatchIdentity,
   repoParts: { owner: string; repo: string },
 ): Promise<boolean> {
-  if (!runtime.trusted) return false;
-  const paths = autofixPrPaths(runtime.workspaceCwd, pr.number);
+  const paths = autofixPrPaths(root, pr.number);
   let state: AutofixPrState | null;
   try {
     state = await readStateAsync(paths.statePath);
@@ -144,17 +216,111 @@ async function isWorkspaceAutofixWatchActive(
   if (await isGateStoppedForCurrentWatch(paths.gatePath, state)) {
     return false;
   }
-  if (await isCronScheduleExplicitlyDisabled(runtime, state)) {
-    return false;
+  return hasActiveCronSchedule(runtime, root, state);
+}
+
+async function isWorkspaceAutofixWatchActive(
+  runtime: WorkspaceRuntime,
+  pr: PrWatchIdentity,
+  repoParts: { owner: string; repo: string },
+): Promise<boolean> {
+  if (!runtime.trusted) return false;
+  const roots = await collectWorkspaceAutofixRoots(runtime);
+  for (const root of roots) {
+    if (await isAutofixWatchRootActive(runtime, root, pr, repoParts)) {
+      return true;
+    }
   }
-  return true;
+  return false;
+}
+
+export interface PrWatchSelfCommentContext {
+  logins: readonly string[];
+  commentIds: ReadonlySet<string>;
+}
+
+/**
+ * Local file-only resolver collecting the daemon's own GitHub identity
+ * (`gh` `hosts.yml` `user` per host, plus `viewer` and `postedCommentIds`
+ * recorded in local `/autofix-pr` state files across trusted workspaces and
+ * their linked worktrees) so self-authored comments do not trigger `new_comment`.
+ */
+export function createSelfCommentContextResolver(deps: {
+  workspaceRegistry: Pick<WorkspaceRegistry, 'listAll'>;
+  env?: Readonly<Record<string, string | undefined>>;
+  log?: (message: string) => void;
+}): (pr: PrWatchIdentity) => Promise<PrWatchSelfCommentContext> {
+  return async (pr) => {
+    const logins = new Set<string>();
+    const commentIds = new Set<string>();
+
+    try {
+      const configuredUsers = readGhConfiguredUsers(deps.env ?? {}, deps.log);
+      const hostKey = normalizeWatchHost(pr.host.trim().replace(/:\d+$/, ''));
+      const ghUser = configuredUsers.get(hostKey);
+      if (ghUser) logins.add(ghUser);
+    } catch {
+      // Fail open: keep checking local autofix state files.
+    }
+
+    const repoParts = splitOwnerRepo(pr.repo);
+    if (repoParts) {
+      try {
+        const trustedRuntimes = deps.workspaceRegistry
+          .listAll()
+          .filter((runtime) => runtime.trusted);
+        for (const runtime of trustedRuntimes) {
+          const roots = await collectWorkspaceAutofixRoots(runtime);
+          for (const root of roots) {
+            let state: AutofixPrState | null;
+            try {
+              state = await readStateAsync(
+                autofixPrPaths(root, pr.number).statePath,
+              );
+            } catch {
+              continue;
+            }
+            if (
+              !state ||
+              state.prNumber !== pr.number ||
+              !sameRepository(state, {
+                host: pr.host,
+                owner: repoParts.owner,
+                repo: repoParts.repo,
+              })
+            ) {
+              continue;
+            }
+            if (typeof state.viewer === 'string' && state.viewer.trim()) {
+              logins.add(state.viewer.trim().toLowerCase());
+            }
+            if (Array.isArray(state.postedCommentIds)) {
+              for (const id of state.postedCommentIds) {
+                if (typeof id === 'string' && id.trim()) {
+                  commentIds.add(id.trim());
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Fail open on workspace/fs errors.
+      }
+    }
+
+    return {
+      logins: [...logins],
+      commentIds,
+    };
+  };
 }
 
 /**
  * Local file-only check (no git subprocesses, no network calls) determining
  * whether any trusted workspace currently holds an active `/autofix-pr` watch
- * for `pr`. Fails open (`false`) on read errors so PR watch delivery never
- * crashes or stalls.
+ * for `pr` (checking both workspace root and linked session worktrees, and
+ * requiring a live enabled cron schedule). Fails open (`false`) on read errors
+ * so PR watch delivery never crashes or stalls.
  */
 export function createActiveAutofixWatchChecker(deps: {
   workspaceRegistry: Pick<WorkspaceRegistry, 'listAll'>;

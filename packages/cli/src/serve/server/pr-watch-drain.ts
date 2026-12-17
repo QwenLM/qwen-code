@@ -27,7 +27,10 @@ import {
   prWatchIdentityFromUrl,
   targetEndpointHost,
 } from './pr-watch-observation.js';
-import { shouldSuppressForActiveAutofixWatch } from './pr-watch-autofix-mutex.js';
+import {
+  AUTOFIX_MUTEX_TRANSITION_TYPES,
+  shouldSuppressForActiveAutofixWatch,
+} from './pr-watch-autofix-mutex.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
   claimPrWatchOwnership,
@@ -890,6 +893,25 @@ async function drainOnePr(
       freshPending.push(entry);
     }
 
+    let autofixActiveResult: boolean | undefined;
+    const checkAutofixActive = async (
+      candidateWorkspaceCwds: readonly string[],
+    ): Promise<boolean> => {
+      if (!deps.isAutofixWatchActive) return false;
+      if (autofixActiveResult !== undefined) return autofixActiveResult;
+      try {
+        autofixActiveResult = Boolean(
+          await deps.isAutofixWatchActive(identity, candidateWorkspaceCwds),
+        );
+      } catch (error) {
+        log(
+          `PR watch drain: autofix-pr mutex check failed for ${identity.repo}#${identity.number}; proceeding with delivery: ${String(error)}`,
+        );
+        autofixActiveResult = false;
+      }
+      return autofixActiveResult;
+    };
+
     const handledByCentralDriver = new Set<string>();
     const deferredByCentralDriver = new Set<string>();
     const suppressedByCentralDriver = new Set<string>();
@@ -929,86 +951,87 @@ async function drainOnePr(
       if (primaryBinder) {
         centralDriverRan = true;
         const chosen = toRecipient(primaryBinder);
-        let driverPending = freshPending;
-        if (
+        const suppressedByLocalAutofix =
           deps.autofixCentralDriver.isEnabled() &&
-          freshPending.some((entry) => entry.type === 'head_change')
-        ) {
-          const pushed = await deps.readPushedHeads(chosen);
-          if (pushed && pushed.size > 0) {
-            driverPending = [];
-            for (const entry of freshPending) {
-              const head = entry.headSha ?? current.headSha;
-              if (entry.type === 'head_change' && head && pushed.has(head)) {
-                log(
-                  `PR watch drain: self-pushed head suppressed for ${chosen.sessionId}`,
-                );
-                recordKey(current, entry.key);
-                handledByCentralDriver.add(entry.key);
-                continue;
+          current.state === 'open' &&
+          !strictPath &&
+          (await checkAutofixActive(
+            centralBinders.map((b) => b.summary.workspaceCwd),
+          ));
+        if (suppressedByLocalAutofix) {
+          for (const entry of freshPending) {
+            if (AUTOFIX_MUTEX_TRANSITION_TYPES.has(entry.type)) {
+              log(
+                `PR watch drain: suppressed ${entry.type} (${entry.key}) for ${identity.repo}#${identity.number} in central-driver mode because an active /autofix-pr watch owns this PR`,
+              );
+              recordKey(current, entry.key);
+            }
+            suppressedByCentralDriver.add(entry.key);
+            dropped += 1;
+          }
+        } else {
+          let driverPending = freshPending;
+          if (
+            deps.autofixCentralDriver.isEnabled() &&
+            freshPending.some((entry) => entry.type === 'head_change')
+          ) {
+            const pushed = await deps.readPushedHeads(chosen);
+            if (pushed && pushed.size > 0) {
+              driverPending = [];
+              for (const entry of freshPending) {
+                const head = entry.headSha ?? current.headSha;
+                if (entry.type === 'head_change' && head && pushed.has(head)) {
+                  log(
+                    `PR watch drain: self-pushed head suppressed for ${chosen.sessionId}`,
+                  );
+                  recordKey(current, entry.key);
+                  handledByCentralDriver.add(entry.key);
+                  continue;
+                }
+                driverPending.push(entry);
               }
-              driverPending.push(entry);
             }
           }
-        }
-        const needsWorktreePath =
-          current.state === 'merged' ||
-          driverPending.some(
-            (entry) =>
-              entry.type === 'state_change' &&
-              /\bmerged\b/i.test(entry.summary),
-          );
-        const worktreePath =
-          strictPath ??
-          (needsWorktreePath
-            ? await deps.resolveSessionWorktreePath?.(chosen)
-            : undefined);
-        const centralOutcome =
-          await deps.autofixCentralDriver.handlePrWatchState({
-            ...(strictPath ? { strict: true } : {}),
-            state: current,
-            recipient: {
-              sessionId: chosen.sessionId,
-              workspaceCwd: chosen.workspaceCwd,
-              url: chosen.url,
-              ...(worktreePath ? { worktreePath } : {}),
-            },
-            pending: driverPending,
-          });
-        for (const handledKey of centralOutcome.handledPendingKeys) {
-          recordKey(current, handledKey);
-          handledByCentralDriver.add(handledKey);
-          delivered += 1;
-        }
-        for (const deferredKey of centralOutcome.deferredPendingKeys ?? []) {
-          deferredByCentralDriver.add(deferredKey);
-        }
-        for (const suppressedKey of centralOutcome.suppressedPendingKeys ??
-          []) {
-          suppressedByCentralDriver.add(suppressedKey);
-          dropped += 1;
+          const needsWorktreePath =
+            current.state === 'merged' ||
+            driverPending.some(
+              (entry) =>
+                entry.type === 'state_change' &&
+                /\bmerged\b/i.test(entry.summary),
+            );
+          const worktreePath =
+            strictPath ??
+            (needsWorktreePath
+              ? await deps.resolveSessionWorktreePath?.(chosen)
+              : undefined);
+          const centralOutcome =
+            await deps.autofixCentralDriver.handlePrWatchState({
+              ...(strictPath ? { strict: true } : {}),
+              state: current,
+              recipient: {
+                sessionId: chosen.sessionId,
+                workspaceCwd: chosen.workspaceCwd,
+                url: chosen.url,
+                ...(worktreePath ? { worktreePath } : {}),
+              },
+              pending: driverPending,
+            });
+          for (const handledKey of centralOutcome.handledPendingKeys) {
+            recordKey(current, handledKey);
+            handledByCentralDriver.add(handledKey);
+            delivered += 1;
+          }
+          for (const deferredKey of centralOutcome.deferredPendingKeys ?? []) {
+            deferredByCentralDriver.add(deferredKey);
+          }
+          for (const suppressedKey of centralOutcome.suppressedPendingKeys ??
+            []) {
+            suppressedByCentralDriver.add(suppressedKey);
+            dropped += 1;
+          }
         }
       }
     }
-
-    let autofixActiveResult: boolean | undefined;
-    const checkAutofixActive = async (
-      candidateWorkspaceCwds: readonly string[],
-    ): Promise<boolean> => {
-      if (!deps.isAutofixWatchActive) return false;
-      if (autofixActiveResult !== undefined) return autofixActiveResult;
-      try {
-        autofixActiveResult = Boolean(
-          await deps.isAutofixWatchActive(identity, candidateWorkspaceCwds),
-        );
-      } catch (error) {
-        log(
-          `PR watch drain: autofix-pr mutex check failed for ${identity.repo}#${identity.number}; proceeding with delivery: ${String(error)}`,
-        );
-        autofixActiveResult = false;
-      }
-      return autofixActiveResult;
-    };
 
     for (const entry of freshPending) {
       if (
@@ -1191,6 +1214,7 @@ async function drainEntry(
         : recipients.filter((r) => roleGroupOf(r.role) === group)
     ).filter((r) => !isGone(r.sessionId));
     let handled = false;
+    let suppressedByAutofix = false;
     // Candidates left after the self-push exclusion (Gone is already filtered
     // out of `candidates`). Self-push is permanent for this head, so an entry
     // whose only binder pushed it reaches the no-candidate drop instead of
@@ -1226,9 +1250,9 @@ async function drainEntry(
         log(
           `PR watch drain: suppressed ${entry.type} (${key}) for ${identity.repo}#${identity.number} (session=${recipient.sessionId}, role=${roleGroupOf(recipient.role)}) because an active /autofix-pr watch owns this PR`,
         );
-        recordKey(current, key);
-        handled = true;
-        break;
+        suppressedByAutofix = true;
+        eligible -= 1;
+        continue;
       }
       const runtime = deps.resolveRuntime(recipient.workspaceCwd);
       if (!runtime) {
@@ -1327,10 +1351,14 @@ async function drainEntry(
         // Matched group with no eligible binder on a complete scan: skip it.
         served.add(group);
       } else {
-        // No candidate at all on a complete scan: drop the transition.
-        log(
-          `PR watch drain: no candidate for ${entry.key}; dropping on complete scan`,
-        );
+        if (suppressedByAutofix) {
+          recordKey(current, key);
+        } else {
+          // No candidate at all on a complete scan: drop the transition.
+          log(
+            `PR watch drain: no candidate for ${entry.key}; dropping on complete scan`,
+          );
+        }
         return { delivered, done: true, entry };
       }
     }

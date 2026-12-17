@@ -410,7 +410,7 @@ export class AutofixCentralDriver {
   private readonly deps: AutofixCentralDriverDeps;
   private readonly now: () => number;
   private readonly log: (message: string) => void;
-  private readonly wakeDormant: boolean;
+  private wakeDormant: boolean;
 
   private readonly deliveredFingerprints = new Map<string, number>();
   private readonly reviewCursors = new Map<string, ReviewCursorSnapshot>();
@@ -516,6 +516,11 @@ export class AutofixCentralDriver {
 
   isEnabled(): boolean {
     return this.config.centralDriver;
+  }
+
+  /** Updates dormant-session wake behavior when `serve.sessionPrWatch.wakeDormant` hot-reloads. */
+  setWakeDormant(wakeDormant: boolean): void {
+    this.wakeDormant = wakeDormant !== false;
   }
 
   /** Read-only audit state for a single canonical `prKey` (for Fleet views). */
@@ -1081,24 +1086,28 @@ export class AutofixCentralDriver {
       };
     }
 
+    let reviewPendingSubmitted = false;
     for (const entry of pending) {
       // Informational check states do not start automated repair rounds:
       // approval-gated workflows wait on a human maintainer rather than code
       // fixes, and green/no-checks transitions have nothing to repair.
-      // Review-decision and unresolved-thread deltas are handled below by
-      // `computeReviewCursor`, so suppress duplicate pending entries here.
       if (
         entry.type === 'checks_awaiting_approval' ||
         entry.type === 'checks_passed' ||
-        entry.type === 'no_checks' ||
-        entry.type === 'review_changes_requested' ||
-        entry.type === 'unresolved_review_threads'
+        entry.type === 'no_checks'
       ) {
         suppressedPendingKeys.add(entry.key);
         continue;
       }
+      const isReviewStatePending =
+        entry.type === 'review_changes_requested' ||
+        entry.type === 'unresolved_review_threads';
       const reason: AutofixCentralEventReason =
-        entry.type === 'new_comment' ? 'review_change' : entry.type;
+        entry.type === 'review_changes_requested' ||
+        entry.type === 'unresolved_review_threads' ||
+        entry.type === 'new_comment'
+          ? 'review_change'
+          : entry.type;
       const result = this.submitEvent({
         prKey,
         prNumber: state.pr.number,
@@ -1117,6 +1126,12 @@ export class AutofixCentralDriver {
         prState: state.state,
         detectedAt: entry.detectedAt,
       });
+      if (isReviewStatePending) {
+        reviewPendingSubmitted = true;
+        if (result.status === 'started' || result.status === 'queued') {
+          reviewTriggered = true;
+        }
+      }
       if (result.status === 'already_delivered') {
         handledPendingKeys.add(entry.key);
       } else if (
@@ -1145,11 +1160,17 @@ export class AutofixCentralDriver {
     // Detect substantive review / unresolved-thread changes for open PRs
     // without modifying the persisted PrWatchState schema. The first
     // observation seeds the cursor silently so daemon cold starts do not wake
-    // quiet PRs.
+    // quiet PRs. When a proven pending review/thread transition was already
+    // handled above this tick, advance the cursor without submitting a second
+    // duplicate round.
     const nextCursor = computeReviewCursor(state);
     const prevCursor = this.reviewCursors.get(prKey);
     let rememberReviewCursor = true;
-    if (prevCursor && hasActionableReviewDelta(prevCursor, nextCursor)) {
+    if (
+      !reviewPendingSubmitted &&
+      prevCursor &&
+      hasActionableReviewDelta(prevCursor, nextCursor)
+    ) {
       const reviewSummaryParts: string[] = [];
       if (nextCursor.reviewDecision === 'changes_requested') {
         reviewSummaryParts.push('reviewDecision=changes_requested');

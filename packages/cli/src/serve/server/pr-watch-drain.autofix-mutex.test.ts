@@ -7,11 +7,22 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { autofixPrPaths } from '../../commands/autofix-pr/state.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  writeCronTasks,
+  type DurableCronTask,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  autofixPrPaths,
+  type AutofixPrState,
+} from '../../commands/autofix-pr/state.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { expectedAutofixTask } from '../routes/pr-link-lifecycle.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import { AutofixCentralDriver } from './autofix-central-driver.js';
+import { resolveAutofixPrConfig } from './pr-watch-config.js';
 import { createActiveAutofixWatchChecker } from './pr-watch-autofix-mutex.js';
 import {
   buildDrainPrompt,
@@ -35,12 +46,19 @@ const PR: PrWatchIdentity = {
 const PR_URL = 'https://github.com/acme/app/pull/77';
 const T1 = '2026-12-17T12:00:00.000Z';
 
-function makeRuntime(workspaceCwd: string, trusted = true): WorkspaceRuntime {
+function makeRuntime(
+  workspaceCwd: string,
+  trusted = true,
+  liveSessions: Array<{ sessionId: string; worktree?: { path: string } }> = [],
+): WorkspaceRuntime {
   return {
     workspaceCwd,
     trusted,
     primary: true,
     sessionRuntimeBaseDir: path.join(workspaceCwd, '.qwen-runtime'),
+    bridge: {
+      listWorkspaceSessions: () => liveSessions,
+    },
   } as unknown as WorkspaceRuntime;
 }
 
@@ -262,9 +280,12 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     expect(logs.some((line) => line.includes('mutex check failed'))).toBe(true);
   });
 
-  it('createActiveAutofixWatchChecker detects active watches from local state files without git/network and ignores ended/stopped/untrusted watches', async () => {
+  it('createActiveAutofixWatchChecker detects active watches from local state files (workspace root & linked worktrees) without git/network and requires a live enabled cron schedule', async () => {
     const trustedWs = mkTempDir('autofix-trusted-');
     const untrustedWs = mkTempDir('autofix-untrusted-');
+    const externalWorktree = mkTempDir('autofix-linked-wt-');
+    const nestedWorktree = path.join(trustedWs, '.qwen', 'worktrees', 'wt-77');
+    mkdirSync(nestedWorktree, { recursive: true });
 
     const writeAutofixState = (
       root: string,
@@ -272,57 +293,100 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     ) => {
       const paths = autofixPrPaths(root, PR.number);
       mkdirSync(path.dirname(paths.statePath), { recursive: true });
-      writeFileSync(
-        paths.statePath,
-        JSON.stringify({
-          version: 1,
-          sessionId: 'sess-owner',
-          host: 'github.com',
-          owner: 'acme',
-          repo: 'app',
-          prNumber: PR.number,
-          remote: 'origin',
-          pushTarget: 'origin',
-          headRefName: 'feat/test',
-          baseRefName: 'main',
-          branch: 'feat/test',
-          worktreePath: paths.worktreePath,
-          viewer: 'me',
-          prAuthor: 'me',
-          lastKnownHeadSha: 'a'.repeat(40),
-          pushedShas: [],
-          handledCommentIds: [],
-          postedCommentIds: [],
-          preparedAt: T1,
-          watch: {
-            every: 10,
-            reply: true,
-            instructions: '',
-            task: 'a1b2c3d4e5f6',
-          },
-          ...overrides,
-        }),
-      );
-      return paths;
+      const state: AutofixPrState = {
+        version: 1,
+        sessionId: 'sess-owner',
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'app',
+        prNumber: PR.number,
+        remote: 'origin',
+        pushTarget: 'origin',
+        headRefName: 'feat/test',
+        baseRefName: 'main',
+        branch: 'feat/test',
+        worktreePath: paths.worktreePath,
+        viewer: 'me',
+        prAuthor: 'me',
+        lastKnownHeadSha: 'a'.repeat(40),
+        pushedShas: [],
+        handledCommentIds: [],
+        postedCommentIds: [],
+        preparedAt: T1,
+        watch: {
+          every: 10,
+          reply: true,
+          instructions: '',
+          task: 'a1b2c3d4e5f6',
+        },
+        ...overrides,
+      } as AutofixPrState;
+      writeFileSync(paths.statePath, JSON.stringify(state));
+      return { paths, state };
     };
 
-    // Untrusted workspace watch is ignored.
-    writeAutofixState(untrustedWs);
+    const writeMatchingCronTask = async (
+      runtime: WorkspaceRuntime,
+      state: AutofixPrState,
+      overrides: Partial<DurableCronTask> = {},
+    ) => {
+      const expected = expectedAutofixTask(state, state.watch!)!;
+      const task: DurableCronTask = {
+        id: 'cron-autofix-77',
+        cron: '*/10 * * * *',
+        prompt: expected.prompt,
+        gate: expected.gate,
+        recurring: true,
+        enabled: true,
+        sessionId: state.sessionId,
+        createdAt: Date.parse(T1),
+        lastFiredAt: null,
+        ...overrides,
+      };
+      await Storage.runWithResolvedRuntimeBaseDir(
+        runtime.sessionRuntimeBaseDir,
+        () => writeCronTasks(runtime.workspaceCwd, [task]),
+      );
+    };
+
+    const trustedRuntime = makeRuntime(trustedWs, true, [
+      { sessionId: 'sess-owner', worktree: { path: externalWorktree } },
+    ]);
+    const untrustedRuntime = makeRuntime(untrustedWs, false);
+
+    // Untrusted workspace watch is ignored even with cron task.
+    const untrustedWritten = writeAutofixState(untrustedWs);
+    await writeMatchingCronTask(untrustedRuntime, untrustedWritten.state);
     const checker = createActiveAutofixWatchChecker({
       workspaceRegistry: {
-        listAll: () => [
-          makeRuntime(trustedWs, true),
-          makeRuntime(untrustedWs, false),
-        ],
+        listAll: () => [trustedRuntime, untrustedRuntime],
       },
     });
     expect(await checker(PR, [untrustedWs])).toBe(false);
 
-    // Active watch in trusted workspace returns true.
-    const trustedPaths = writeAutofixState(trustedWs);
+    // Active state file WITHOUT a matching cron task fails open (false).
+    const trustedWritten = writeAutofixState(trustedWs);
+    expect(await checker(PR, [trustedWs])).toBe(false);
+
+    // A cron task whose --task token merely has watch.task as a prefix does not match.
+    await writeMatchingCronTask(trustedRuntime, trustedWritten.state, {
+      gate: `qwen autofix-pr snapshot 77 --gate --task ${trustedWritten.state.watch!.task}999`,
+      prompt: 'unrelated',
+    });
+    expect(await checker(PR, [trustedWs])).toBe(false);
+
+    // Adding an enabled matching cron task activates the watch (true).
+    await writeMatchingCronTask(trustedRuntime, trustedWritten.state);
     expect(await checker(PR, [trustedWs])).toBe(true);
 
-    // Ended watch returns false.
+    // Disabling the cron task fails open (false).
+    await writeMatchingCronTask(trustedRuntime, trustedWritten.state, {
+      enabled: false,
+    });
+    expect(await checker(PR, [trustedWs])).toBe(false);
+
+    // Re-enabling cron task, ended watch returns false.
+    await writeMatchingCronTask(trustedRuntime, trustedWritten.state);
     writeAutofixState(trustedWs, {
       ended: { at: T1, reason: 'stopped by user' },
     });
@@ -335,7 +399,7 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     // Gate cursor marked stopped returns false.
     writeAutofixState(trustedWs);
     writeFileSync(
-      trustedPaths.gatePath,
+      trustedWritten.paths.gatePath,
       JSON.stringify({
         version: 1,
         host: 'github.com',
@@ -353,6 +417,339 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
       }),
     );
     expect(await checker(PR, [trustedWs])).toBe(false);
+
+    // Watch rooted in a linked session worktree (reported by bridge) is detected.
+    rmSync(trustedWritten.paths.statePath, { force: true });
+    rmSync(trustedWritten.paths.gatePath, { force: true });
+    const linkedWritten = writeAutofixState(externalWorktree);
+    await writeMatchingCronTask(trustedRuntime, linkedWritten.state);
+    expect(await checker(PR, [trustedWs])).toBe(true);
+
+    // Watch rooted in <workspace>/.qwen/worktrees/<name> is detected even when
+    // the session is dormant (not returned by bridge.listWorkspaceSessions).
+    rmSync(linkedWritten.paths.statePath, { force: true });
+    const dormantRuntime = makeRuntime(trustedWs, true, []);
+    const dormantChecker = createActiveAutofixWatchChecker({
+      workspaceRegistry: { listAll: () => [dormantRuntime] },
+    });
+    const nestedWritten = writeAutofixState(nestedWorktree);
+    await writeMatchingCronTask(dormantRuntime, nestedWritten.state);
+    expect(await dormantChecker(PR, [trustedWs])).toBe(true);
+  });
+
+  it('falls through suppressed fix/untyped binders to review/verify binders in template-less generic mode', async () => {
+    const watchDir = mkTempDir('pr-watch-generic-fallthrough-');
+    const workspaceCwd = mkTempDir('pr-watch-ws-generic-');
+    const runtime = makeRuntime(workspaceCwd);
+
+    const entry: PrWatchPendingEntry = {
+      type: 'review_changes_requested',
+      key: 'pr-state:acme/app#77:review_changes_requested:abc123',
+      summary: 'Changes requested on pull request',
+      detectedAt: T1,
+    };
+    await writePrWatchState(watchDir, PR, makeWatchState([entry]));
+
+    const admitted: string[] = [];
+    await runPrWatchDrainTick(
+      [runtime],
+      {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({
+          bindings: [
+            makeBinding(
+              'sess-fix',
+              workspaceCwd,
+              'fix',
+              '2026-12-17T12:05:00.000Z',
+            ),
+            makeBinding(
+              'sess-review',
+              workspaceCwd,
+              'review',
+              '2026-12-17T12:00:00.000Z',
+            ),
+          ],
+          partial: false,
+        }),
+        resolveRuntime: () => runtime,
+        isSessionLive: () => true,
+        wakeSession: async () => ({ kind: 'unavailable' }),
+        admitPrompt: async (_rt, sessionId) => {
+          admitted.push(sessionId);
+          return { deduplicated: false };
+        },
+        readPushedHeads: async () => undefined,
+        isAutofixWatchActive: async () => true,
+        now: () => Date.parse(T1),
+      },
+      createPrWatchDrainState(),
+      false,
+    );
+
+    expect(admitted).toEqual(['sess-review']);
+    const after = await readPrWatchState(watchDir, PR);
+    expect(after.kind).toBe('state');
+    if (after.kind === 'state') {
+      expect(after.state.pending).toBeUndefined();
+      expect(after.state.delivered).toContain(entry.key);
+    }
+  });
+
+  it('consults isAutofixWatchActive in central-driver mode and suppresses open-PR repair deliveries while keeping merged closeout', async () => {
+    const watchDir = mkTempDir('pr-watch-cd-mutex-');
+    const workspaceCwd = mkTempDir('pr-watch-ws-cd-');
+    const runtime = makeRuntime(workspaceCwd);
+
+    const entry: PrWatchPendingEntry = {
+      type: 'ci_failure',
+      key: 'pr-state:acme/app#77:ci_failure:abc123',
+      summary: 'CI failed',
+      detectedAt: T1,
+    };
+    await writePrWatchState(watchDir, PR, makeWatchState([entry]));
+
+    const handlePrWatchState = vi.fn(async () => ({
+      handledPendingKeys: new Set<string>(),
+      deferredPendingKeys: new Set<string>(),
+      suppressedPendingKeys: new Set<string>(),
+    }));
+    const isAutofixWatchActive = vi.fn(async () => true);
+
+    await runPrWatchDrainTick(
+      [runtime],
+      {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({
+          bindings: [makeBinding('sess-fix', workspaceCwd, 'fix')],
+          partial: false,
+        }),
+        resolveRuntime: () => runtime,
+        isSessionLive: () => true,
+        wakeSession: async () => ({ kind: 'unavailable' }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+        isAutofixWatchActive,
+        autofixCentralDriver: {
+          isEnabled: () => true,
+          handlePrWatchState,
+        },
+        now: () => Date.parse(T1),
+      },
+      createPrWatchDrainState(),
+      false,
+    );
+
+    expect(isAutofixWatchActive).toHaveBeenCalledTimes(1);
+    expect(handlePrWatchState).not.toHaveBeenCalled();
+    const afterOpen = await readPrWatchState(watchDir, PR);
+    expect(afterOpen.kind).toBe('state');
+    if (afterOpen.kind === 'state') {
+      expect(afterOpen.state.pending).toBeUndefined();
+      expect(afterOpen.state.delivered).toContain(entry.key);
+    }
+
+    // Merged state_change still reaches central driver for post-merge closeout.
+    const mergedEntry: PrWatchPendingEntry = {
+      type: 'state_change',
+      key: 'pr-state:acme/app#77:state_change:merged',
+      summary: 'PR merged',
+      detectedAt: T1,
+    };
+    await writePrWatchState(watchDir, PR, {
+      ...makeWatchState([mergedEntry]),
+      state: 'merged',
+    });
+    await runPrWatchDrainTick(
+      [runtime],
+      {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({
+          bindings: [makeBinding('sess-fix', workspaceCwd, 'fix')],
+          partial: false,
+        }),
+        resolveRuntime: () => runtime,
+        isSessionLive: () => true,
+        wakeSession: async () => ({ kind: 'unavailable' }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+        isAutofixWatchActive,
+        autofixCentralDriver: {
+          isEnabled: () => true,
+          handlePrWatchState,
+        },
+        now: () => Date.parse(T1),
+      },
+      createPrWatchDrainState(),
+      false,
+    );
+    expect(handlePrWatchState).toHaveBeenCalledTimes(1);
+  });
+
+  it('AutofixCentralDriver delivers pending review/thread/comment transitions on cold start and 0->N without double-firing the review cursor, and honors setWakeDormant', async () => {
+    const workspaceCwd = mkTempDir('pr-watch-cd-review-');
+    const runtime = makeRuntime(workspaceCwd);
+    const deliveries: Array<{ promptText: string; idempotencyKey: string }> =
+      [];
+    let isLive = true;
+
+    const driver = new AutofixCentralDriver({
+      config: resolveAutofixPrConfig({ centralDriver: true }),
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      isSessionLive: () => isLive,
+      wakeDormant: true,
+      wakeSession: async () => ({ kind: 'restored', release: async () => {} }),
+      deliverPrompt: async ({ promptText, idempotencyKey }) => {
+        deliveries.push({ promptText, idempotencyKey });
+        return { deduplicated: false };
+      },
+    });
+
+    const waitDriverIdle = async (): Promise<void> => {
+      for (let i = 0; i < 50; i += 1) {
+        const snap = driver.gate.getSnapshot();
+        if (snap.running.length === 0 && snap.queued.length === 0) break;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    };
+
+    const recipient = {
+      sessionId: 'sess-fix',
+      workspaceCwd,
+      url: PR_URL,
+    };
+
+    // 1. Cold-start pending review_changes_requested delivers 1 round (not dropped).
+    const coldOutcome = await driver.handlePrWatchState({
+      state: {
+        ...makeWatchState([]),
+        reviewDecision: 'changes_requested',
+      },
+      recipient,
+      pending: [
+        {
+          type: 'review_changes_requested',
+          key: 'pr-state:acme/app#77:review_changes_requested:abc123',
+          summary: 'Changes requested on pull request',
+          detectedAt: T1,
+        },
+      ],
+    });
+    await waitDriverIdle();
+    expect(coldOutcome.reviewTriggered).toBe(true);
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]!.promptText).toContain('Reason: review_change');
+
+    // 2. Seeded 0 -> 2 unresolved_review_threads pending entry delivers 1 round
+    // without being dropped by computeReviewCursor's 0 -> undefined mapping.
+    const threadOutcome = await driver.handlePrWatchState({
+      state: {
+        ...makeWatchState([]),
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 2,
+      },
+      recipient,
+      pending: [
+        {
+          type: 'unresolved_review_threads',
+          key: 'pr-state:acme/app#77:unresolved_review_threads:abc123:2',
+          summary: '2 unresolved review threads (+2)',
+          detectedAt: T1,
+        },
+      ],
+    });
+    await waitDriverIdle();
+    expect(threadOutcome.reviewTriggered).toBe(true);
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries[1]!.promptText).toContain('Reason: review_change');
+
+    // 3. Pending new_comment maps to reason review_change.
+    await driver.handlePrWatchState({
+      state: {
+        ...makeWatchState([]),
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 2,
+      },
+      recipient,
+      pending: [
+        {
+          type: 'new_comment',
+          key: 'pr-state:acme/app#77:new_comment:IC_99',
+          summary: 'New pull request comment from reviewer-dan',
+          detectedAt: T1,
+        },
+      ],
+    });
+    await waitDriverIdle();
+    expect(deliveries).toHaveLength(3);
+    expect(deliveries[2]!.promptText).toContain('Reason: review_change');
+
+    // 4. Seeded review_required -> changes_requested with pending
+    // review_changes_requested delivers exactly once (cursor does not double-fire).
+    const pr2: PrWatchIdentity = {
+      host: 'github.com',
+      repo: 'acme/app',
+      number: 78,
+    };
+    await driver.handlePrWatchState({
+      state: {
+        ...makeWatchState([]),
+        pr: pr2,
+        reviewDecision: 'review_required',
+      },
+      recipient: { ...recipient, url: 'https://github.com/acme/app/pull/78' },
+      pending: [],
+    });
+    await driver.handlePrWatchState({
+      state: {
+        ...makeWatchState([]),
+        pr: pr2,
+        reviewDecision: 'changes_requested',
+      },
+      recipient: { ...recipient, url: 'https://github.com/acme/app/pull/78' },
+      pending: [
+        {
+          type: 'review_changes_requested',
+          key: 'pr-state:acme/app#78:review_changes_requested:abc123',
+          summary: 'Changes requested on pull request',
+          detectedAt: T1,
+        },
+      ],
+    });
+    await waitDriverIdle();
+    expect(deliveries).toHaveLength(4);
+
+    // 5. setWakeDormant(false) blocks dormant delivery on the same preserved instance.
+    isLive = false;
+    driver.setWakeDormant(false);
+    const dormantOutcome = await driver.handlePrWatchState({
+      state: {
+        ...makeWatchState([]),
+        pr: pr2,
+        reviewDecision: 'changes_requested',
+      },
+      recipient: { ...recipient, url: 'https://github.com/acme/app/pull/78' },
+      pending: [
+        {
+          type: 'ci_failure',
+          key: 'pr-state:acme/app#78:ci_failure:def456',
+          summary: 'CI failing',
+          detectedAt: T1,
+        },
+      ],
+    });
+    await waitDriverIdle();
+    expect(
+      dormantOutcome.deferredPendingKeys?.has(
+        'pr-state:acme/app#78:ci_failure:def456',
+      ),
+    ).toBe(true);
+    expect(deliveries).toHaveLength(4);
+    driver.dispose();
   });
 
   it('renders %sender% and safe comment metadata in buildDrainPrompt without leaking untrusted text into trusted directives', () => {

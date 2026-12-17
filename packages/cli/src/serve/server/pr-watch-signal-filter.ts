@@ -318,6 +318,8 @@ const NOISE_BOT_BASE_LOGINS: ReadonlySet<string> = new Set([
   'qwen-triage',
   'qwen-autofix',
   'qwen-code-bot',
+  'qwen-code-review-bot',
+  'qwen-code-dev-bot',
   'visuals-bot',
 ]);
 

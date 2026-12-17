@@ -18,7 +18,10 @@ import {
   linkedTasks,
 } from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
-import { createActiveAutofixWatchChecker } from './pr-watch-autofix-mutex.js';
+import {
+  createActiveAutofixWatchChecker,
+  createSelfCommentContextResolver,
+} from './pr-watch-autofix-mutex.js';
 import { strictWatchCheckout } from './strict-watch-owner.js';
 import { runStrictVerifier } from './strict-verification-runner.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
@@ -286,8 +289,9 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     ? defaultPrWatchDir()
     : defaultPrWatchUiDir(primaryWorkspaceKey);
   const locks = sources.locks ?? new PathMutexRegistry();
+  const daemonGhEnv = process.env;
   const allowedHosts = new Set<string>(['github.com']);
-  for (const host of readGhConfiguredHosts(process.env, log)) {
+  for (const host of readGhConfiguredHosts(daemonGhEnv, log)) {
     allowedHosts.add(host);
   }
   for (const channel of sources.hostedGithubChannels()) {
@@ -461,6 +465,11 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     viewCommentActivity: fetchGitHubPullRequestCommentActivity,
     viewWatchFingerprintsBatch: fetchGitHubPullRequestWatchFingerprintsBatch,
     viewWorkflowRunSupplements: fetchGitHubWorkflowRunSupplements,
+    resolveSelfComments: createSelfCommentContextResolver({
+      workspaceRegistry: sources.workspaceRegistry,
+      env: daemonGhEnv,
+      log,
+    }),
     ...(sources.language ? { language: sources.language } : {}),
     log,
   };
@@ -549,6 +558,9 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     );
   };
 
+  if (sources.autofixCentralDriver) {
+    sources.autofixCentralDriver.setWakeDormant?.(sources.wakeDormant);
+  }
   const centralDriver =
     sources.autofixCentralDriver ??
     (autofixPr

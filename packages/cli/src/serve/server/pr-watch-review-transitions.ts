@@ -37,6 +37,10 @@ export interface ReviewCommentTransitionInput {
   latestComment: SessionPrCommentActivity | null | undefined;
   detectedAt: string;
   language?: BoundPromptLanguage;
+  /** Optional self-authored GitHub logins (e.g. daemon viewer) to suppress `new_comment`. */
+  selfLogins?: readonly string[];
+  /** Optional comment node IDs posted by local automation to suppress `new_comment`. */
+  selfCommentIds?: ReadonlySet<string>;
 }
 
 function stableTransitionKey(
@@ -121,6 +125,8 @@ export function detectReviewAndCommentTransitions(
     latestComment,
     detectedAt,
     language,
+    selfLogins,
+    selfCommentIds,
   } = input;
 
   if (state !== 'open' || !previous || previous.headSha === undefined) {
@@ -211,7 +217,20 @@ export function detectReviewAndCommentTransitions(
     const isNoise = isNoisePrWatchComment({
       author: latestComment.author,
     });
-    if (!regressed && !isNoise) {
+    const normalizedAuthor =
+      typeof latestComment.author === 'string'
+        ? latestComment.author.trim().toLowerCase()
+        : '';
+    const isSelfAuthor =
+      normalizedAuthor.length > 0 &&
+      selfLogins !== undefined &&
+      selfLogins.some(
+        (login) => login.trim().toLowerCase() === normalizedAuthor,
+      );
+    const isSelfCommentId =
+      selfCommentIds !== undefined &&
+      selfCommentIds.has(latestComment.id.trim());
+    if (!regressed && !isNoise && !isSelfAuthor && !isSelfCommentId) {
       const commentId = sanitizeOptionalMetadata(
         latestComment.id,
         MAX_COMMENT_ID_LENGTH,

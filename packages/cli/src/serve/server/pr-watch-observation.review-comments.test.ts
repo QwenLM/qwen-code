@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { autofixPrPaths } from '../../commands/autofix-pr/state.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+import { createSelfCommentContextResolver } from './pr-watch-autofix-mutex.js';
 import {
   detectPrTransitions,
   observeWorkspacePrBindings,
@@ -502,5 +505,220 @@ describe('review and comment PR watch transitions', () => {
       ],
     });
     expect(invalidSender).toBeNull();
+  });
+
+  it('filters qwen-code-review-bot, qwen-code-dev-bot, and self-authored/self-posted comments from new_comment', async () => {
+    expect(isNoisePrWatchComment({ author: 'qwen-code-review-bot' })).toBe(
+      true,
+    );
+    expect(isNoisePrWatchComment({ author: 'qwen-code-dev-bot' })).toBe(true);
+    expect(isNoisePrWatchComment({ author: 'human-reviewer' })).toBe(false);
+
+    const baseline = detectPrTransitions(
+      PR,
+      undefined,
+      baseObservation({
+        unresolvedReviewThreads: 0,
+        latestComment: {
+          id: 'IC_1',
+          createdAt: '2026-12-17T09:50:00.000Z',
+          author: 'alice',
+        },
+      }),
+      T1,
+    ).state;
+
+    // Repo review bot comment without [bot] suffix is filtered out.
+    const reviewBotTick = detectPrTransitions(
+      PR,
+      baseline,
+      baseObservation({
+        unresolvedReviewThreads: 0,
+        latestComment: {
+          id: 'IC_2',
+          createdAt: '2026-12-17T10:02:00.000Z',
+          author: 'qwen-code-review-bot',
+        },
+      }),
+      T2,
+    );
+    expect(
+      reviewBotTick.transitions.filter((t) => t.type === 'new_comment'),
+    ).toEqual([]);
+
+    // Self-authored comment matching viewer login (case-insensitive) is filtered out.
+    const selfAuthorTick = detectPrTransitions(
+      PR,
+      baseline,
+      baseObservation({
+        unresolvedReviewThreads: 0,
+        latestComment: {
+          id: 'IC_3',
+          createdAt: '2026-12-17T10:03:00.000Z',
+          author: 'OperatorMe',
+        },
+        selfLogins: ['operatorme'],
+      }),
+      T2,
+    );
+    expect(
+      selfAuthorTick.transitions.filter((t) => t.type === 'new_comment'),
+    ).toEqual([]);
+
+    // Self-posted comment ID is filtered out even when author login differs.
+    const selfIdTick = detectPrTransitions(
+      PR,
+      baseline,
+      baseObservation({
+        unresolvedReviewThreads: 0,
+        latestComment: {
+          id: 'IC_posted_by_us',
+          createdAt: '2026-12-17T10:04:00.000Z',
+          author: 'shared-account',
+        },
+        selfCommentIds: new Set(['IC_posted_by_us']),
+      }),
+      T2,
+    );
+    expect(
+      selfIdTick.transitions.filter((t) => t.type === 'new_comment'),
+    ).toEqual([]);
+
+    // End-to-end comment-only observation with createSelfCommentContextResolver
+    // reading gh hosts.yml user and local autofix-pr state viewer/postedCommentIds.
+    const watchDir = mkdtempSync(path.join(tmpdir(), 'pr-watch-self-obs-'));
+    const ghConfigDir = mkdtempSync(path.join(tmpdir(), 'pr-watch-gh-self-'));
+    const wsDir = mkdtempSync(path.join(tmpdir(), 'pr-watch-ws-self-'));
+    tempDirs.push(watchDir, ghConfigDir, wsDir);
+
+    writeFileSync(
+      path.join(ghConfigDir, 'hosts.yml'),
+      'github.com:\n  user: gh-viewer\n  oauth_token: gho_secret\n',
+      'utf-8',
+    );
+    const autofixPaths = autofixPrPaths(wsDir, PR.number);
+    mkdirSync(path.dirname(autofixPaths.statePath), { recursive: true });
+    writeFileSync(
+      autofixPaths.statePath,
+      JSON.stringify({
+        version: 1,
+        sessionId: 'sess-1',
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'app',
+        prNumber: PR.number,
+        remote: 'origin',
+        pushTarget: 'origin',
+        headRefName: 'feat',
+        baseRefName: 'main',
+        branch: 'feat',
+        worktreePath: autofixPaths.worktreePath,
+        viewer: 'state-viewer',
+        prAuthor: 'state-viewer',
+        lastKnownHeadSha: 'a'.repeat(40),
+        pushedShas: [],
+        handledCommentIds: [],
+        postedCommentIds: ['IC_local_posted'],
+      }),
+      'utf-8',
+    );
+
+    const resolveSelfComments = createSelfCommentContextResolver({
+      workspaceRegistry: {
+        listAll: () => [
+          {
+            workspaceCwd: wsDir,
+            trusted: true,
+            primary: true,
+            bridge: { listWorkspaceSessions: () => [] },
+          } as unknown as WorkspaceRuntime,
+        ],
+      },
+      env: { GH_CONFIG_DIR: ghConfigDir },
+    });
+
+    const ctx = await resolveSelfComments(PR);
+    expect(ctx.logins).toContain('gh-viewer');
+    expect(ctx.logins).toContain('state-viewer');
+    expect(ctx.commentIds.has('IC_local_posted')).toBe(true);
+
+    const initial: PrWatchState = {
+      pr: PR,
+      observedAt: T1,
+      commentsObservedAt: T1,
+      state: 'open',
+      title: 'Self comment test',
+      headSha: 'aaa111',
+      checks: 'passing',
+      latestComment: {
+        id: 'IC_1',
+        createdAt: '2026-12-17T09:50:00.000Z',
+        author: 'alice',
+      },
+      watchFingerprint: {
+        status: 'status-v1',
+        remarks: 'remarks-v1',
+        observedAt: T1,
+        inFlight: false,
+        remarksComplete: true,
+      },
+    };
+    await writePrWatchState(watchDir, PR, initial);
+
+    const bindings: SessionPrBindingSummary[] = [
+      {
+        sessionId: 'sess-1',
+        workspaceCwd: wsDir,
+        updatedAt: T1,
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/acme/app/pull/42',
+            state: 'open',
+          },
+        ],
+      },
+    ];
+
+    await observeWorkspacePrBindings(bindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      events: new Set<PrTransitionType>(['new_comment']),
+      resolveSelfComments,
+      viewPullRequest: vi.fn(),
+      viewWatchFingerprintsBatch: async (urls) =>
+        new Map(
+          urls.map((url) => [
+            url,
+            {
+              kind: 'ok' as const,
+              fingerprint: {
+                state: 'open' as const,
+                headSha: 'aaa111',
+                status: 'status-v1',
+                remarks: 'remarks-v2',
+                inFlight: false,
+              },
+            },
+          ]),
+        ),
+      viewCommentActivity: async () => ({
+        kind: 'ok' as const,
+        unresolvedReviewThreads: 0,
+        latestComment: {
+          id: 'IC_self_new',
+          createdAt: '2026-12-17T10:04:00.000Z',
+          author: 'gh-viewer',
+        },
+      }),
+      now: () => Date.parse(T2),
+    });
+
+    const reread = await readPrWatchState(watchDir, PR);
+    expect(reread.kind).toBe('state');
+    if (reread.kind === 'state') {
+      expect(reread.state.pending).toBeUndefined();
+    }
   });
 });

@@ -79,6 +79,7 @@ import {
   type ObservedUnresolvedThreads,
   type ThreadFreshnessOptions,
 } from './pr-watch-signal-filter.js';
+import type { PrWatchSelfCommentContext } from './pr-watch-autofix-mutex.js';
 import {
   appendDeduplicatedPendingEntries,
   applyReviewAndCommentTransitions,
@@ -173,6 +174,8 @@ export interface PrWatchObservation {
   approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
+  selfLogins?: readonly string[];
+  selfCommentIds?: ReadonlySet<string>;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
@@ -758,6 +761,8 @@ export function detectPrTransitions(
         latestComment: observation.latestComment,
         detectedAt,
         language,
+        selfLogins: observation.selfLogins,
+        selfCommentIds: observation.selfCommentIds,
       }),
     );
   }
@@ -1192,6 +1197,12 @@ export interface PrWatchObservationDeps {
   viewWorkflowRunSupplements?: typeof fetchGitHubWorkflowRunSupplements;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
+  resolveSelfComments?: (
+    identity: PrWatchIdentity,
+  ) =>
+    | Promise<PrWatchSelfCommentContext | undefined>
+    | PrWatchSelfCommentContext
+    | undefined;
   /**
    * Asserts the swept workspace's generation is still open before each view,
    * so a retired generation never runs `gh` with its stale env (the refresh
@@ -1867,10 +1878,32 @@ export async function observeWorkspacePrBindings(
           options.suppressTransitionFiles,
           stem,
         );
+        const needsSelfCommentCheck =
+          Boolean(commentActivity?.latestComment) &&
+          previous?.headSha !== undefined &&
+          previous.commentsObservedAt !== undefined &&
+          commentActivity?.latestComment?.id !== previous.latestComment?.id;
+        const selfComments =
+          needsSelfCommentCheck && deps.resolveSelfComments
+            ? await Promise.resolve()
+                .then(() => deps.resolveSelfComments!(target.identity))
+                .catch(() => undefined)
+            : undefined;
+        const obs = observationFromView(
+          viewData,
+          commentActivity,
+          verifiedCiFailure,
+        );
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observationFromView(viewData, commentActivity, verifiedCiFailure),
+          selfComments
+            ? {
+                ...obs,
+                selfLogins: selfComments.logins,
+                selfCommentIds: selfComments.commentIds,
+              }
+            : obs,
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
@@ -2059,6 +2092,17 @@ export async function observeWorkspacePrBindings(
           options.suppressTransitionFiles,
           prWatchStateFileStem(target.identity),
         );
+        const needsSelfCommentCheck =
+          Boolean(commentActivity.latestComment) &&
+          previous.headSha !== undefined &&
+          previous.commentsObservedAt !== undefined &&
+          commentActivity.latestComment?.id !== previous.latestComment?.id;
+        const selfComments =
+          needsSelfCommentCheck && deps.resolveSelfComments
+            ? await Promise.resolve()
+                .then(() => deps.resolveSelfComments!(target.identity))
+                .catch(() => undefined)
+            : undefined;
         const commentUpdate = applyReviewAndCommentTransitions(
           {
             identity: target.identity,
@@ -2071,6 +2115,12 @@ export async function observeWorkspacePrBindings(
             latestComment: commentActivity.latestComment,
             detectedAt,
             language: deps.language,
+            ...(selfComments
+              ? {
+                  selfLogins: selfComments.logins,
+                  selfCommentIds: selfComments.commentIds,
+                }
+              : {}),
           },
           suppressed ? new Set() : target.events,
           PR_TRANSITION_TYPES,
@@ -2618,6 +2668,7 @@ export interface PrWatchObservationTickDeps {
   viewWorkflowRunSupplements?: typeof fetchGitHubWorkflowRunSupplements;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
+  resolveSelfComments?: PrWatchObservationDeps['resolveSelfComments'];
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -2767,6 +2818,9 @@ export async function runPrWatchObservationTick(
           ? { viewWorkflowRunSupplements: deps.viewWorkflowRunSupplements }
           : {}),
         ...(deps.language ? { language: deps.language } : {}),
+        ...(deps.resolveSelfComments
+          ? { resolveSelfComments: deps.resolveSelfComments }
+          : {}),
         assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
         now,
         log,

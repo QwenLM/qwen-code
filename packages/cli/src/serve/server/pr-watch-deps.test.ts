@@ -35,6 +35,7 @@ const changeLinkMock = vi.hoisted(() =>
 
 vi.mock('./pr-watch-gh-hosts.js', () => ({
   readGhConfiguredHosts: readGhConfiguredHostsMock,
+  readGhConfiguredUsers: () => new Map(),
 }));
 vi.mock('../routes/session-pr-bindings.js', () => ({
   scanWorkspaceBindings: scanWorkspaceBindingsMock,

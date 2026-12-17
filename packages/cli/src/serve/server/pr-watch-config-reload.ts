@@ -15,6 +15,10 @@ import {
 } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
+  getHomeEnvFallbackVarsFastPath,
+  mergeSessionPrWatchSetting,
+} from '../fast-path-settings.js';
+import {
   InvalidSessionPrWatchConfigError,
   resolveSessionPrWatchConfig,
   type SessionPrWatchConfig,
@@ -224,15 +228,10 @@ export function createSessionPrWatchConfigReloader(
               changed: false,
             };
           }
-          const prevActions: unknown = mergedRaw?.['actions'];
-          const nextActions: unknown = read.value['actions'];
-          mergedRaw = {
-            ...(mergedRaw ?? {}),
-            ...read.value,
-            ...(isPlainObject(prevActions) && isPlainObject(nextActions)
-              ? { actions: { ...prevActions, ...nextActions } }
-              : {}),
-          };
+          mergedRaw = mergeSessionPrWatchSetting(
+            mergedRaw,
+            read.value,
+          ) as Record<string, unknown>;
         }
       }
 
@@ -252,7 +251,10 @@ export function createSessionPrWatchConfigReloader(
           };
         }
         try {
-          resolvedRaw = resolveEnvVarsInObject(resolvedRaw);
+          resolvedRaw = resolveEnvVarsInObject(
+            resolvedRaw,
+            getHomeEnvFallbackVarsFastPath(),
+          );
         } catch (error) {
           log(
             `PR watch config hot reload: failed to resolve environment variables (${error instanceof Error ? error.message : String(error)}); keeping previous valid configuration`,
