@@ -597,9 +597,12 @@ export async function runCliEntry(
       (rawArgv.length === 2 &&
         ['--help', '--workspace-file-upload'].includes(rawArgv[1]!)))
   ) {
-    const { runManagedRuntimeBootstrap } = await import(
-      './serve/managed-runtime-bootstrap.js'
-    );
+    const [{ installCliServeHost }, { runManagedRuntimeBootstrap }] =
+      await Promise.all([
+        import('./serve-host.js'),
+        import('./serve/managed-runtime-bootstrap.js'),
+      ]);
+    installCliServeHost();
     await runManagedRuntimeBootstrap(
       rawArgv[1] === '--help',
       rawArgv[1] === '--workspace-file-upload',
@@ -610,9 +613,12 @@ export async function runCliEntry(
     rawArgv.length === 2 &&
     rawArgv[0] === 'managed-runtime-bootstrap-worker'
   ) {
-    const { runManagedRuntimeBootstrapWorker } = await import(
-      './serve/managed-runtime-ssh-worker.js'
-    );
+    const [{ installCliServeHost }, { runManagedRuntimeBootstrapWorker }] =
+      await Promise.all([
+        import('./serve-host.js'),
+        import('./serve/managed-runtime-ssh-worker.js'),
+      ]);
+    installCliServeHost();
     await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
     return;
   }
@@ -700,7 +706,12 @@ export async function runCliEntry(
 
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
-    const { tryRunServeFastPath } = await import('./serve/fast-path.js');
+    const [{ installCliServeHost }, { tryRunServeFastPath }] =
+      await Promise.all([
+        import('./serve-host.js'),
+        import('./serve/fast-path.js'),
+      ]);
+    installCliServeHost();
     if (await tryRunServeFastPath(argv)) {
       return;
     }

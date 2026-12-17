@@ -166,7 +166,7 @@ export interface WebShellWithProvidersProps extends WebShellProps {
    * prompt admission, regardless of this flag.
    */
   restartSseOnPrompt?: boolean;
-  /** Target records per chat history page. Defaults to 40 (range 1–500). */
+  /** Target records per chat history page. Defaults to 100 (range 1–500). */
   historyPageSize?: number;
 }
 
@@ -330,6 +330,7 @@ export type {
 } from './components/sidebar/WebShellSidebar';
 export type { WebShellLanguage } from './i18n';
 export type { WebShellTheme } from './themeContext';
+export type { WebShellPresetId, WebShellThemePresets } from './themes/presets';
 export type { WebShellBrand, WebShellResolvedBrand } from './brandContext';
 export type {
   CommandDisplayCategory,
