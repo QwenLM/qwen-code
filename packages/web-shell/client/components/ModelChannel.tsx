@@ -68,10 +68,16 @@ export function ChannelAlias({
   const [draft, setDraft] = useState<string>();
   const draftRef = useRef<string | undefined>(undefined);
   const skipSaveRef = useRef(true);
+  const containerRef = useRef<HTMLDivElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const wasEditingRef = useRef(false);
   const restoreFocusRef = useRef(false);
+  const pointerGestureRef = useRef(false);
+  const pendingCommitRef = useRef(false);
+  const flushCommitRef = useRef<() => void>(() => {});
+  const scheduleSafetyRef = useRef<() => void>(() => {});
   const key = validChannelKey(channelKey);
+  const editing = draft !== undefined;
   useEffect(() => {
     if (draft === undefined && wasEditingRef.current) {
       wasEditingRef.current = false;
@@ -80,6 +86,54 @@ export function ChannelAlias({
       if (restore) editButtonRef.current?.focus();
     }
   }, [draft]);
+  useEffect(() => {
+    if (!editing) return;
+    pointerGestureRef.current = false;
+    pendingCommitRef.current = false;
+    let timer: number | undefined;
+    const clearTimer = () => {
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      timer = undefined;
+    };
+    const scheduleFallback = (delay: number) => {
+      clearTimer();
+      timer = window.setTimeout(() => {
+        pointerGestureRef.current = false;
+        timer = undefined;
+        flushCommitRef.current();
+      }, delay);
+    };
+    const onPointerDown = () => {
+      clearTimer();
+      pointerGestureRef.current = true;
+      if (pendingCommitRef.current) scheduleFallback(3000);
+    };
+    const onPointerUp = () => {
+      pointerGestureRef.current = true;
+      scheduleFallback(1000);
+    };
+    const onPointerCancel = () => scheduleFallback(0);
+    const onClick = () => {
+      pointerGestureRef.current = false;
+      scheduleFallback(0);
+    };
+    scheduleSafetyRef.current = () => {
+      if (timer === undefined) scheduleFallback(3000);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerup', onPointerUp, true);
+    document.addEventListener('pointercancel', onPointerCancel, true);
+    document.addEventListener('click', onClick, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerCancel, true);
+      document.removeEventListener('click', onClick, true);
+      clearTimer();
+      scheduleSafetyRef.current = () => {};
+    };
+  }, [editing]);
   useEffect(
     () => () => {
       if (skipSaveRef.current || draftRef.current === undefined || !key) {
@@ -100,16 +154,24 @@ export function ChannelAlias({
     draftRef.current = alias;
     setDraft(alias);
   }
-  function save() {
-    if (skipSaveRef.current) return;
-    const value = (draftRef.current ?? draft ?? '').trim();
-    if (!writeChannelAlias(validKey, value || undefined)) return;
+  function persist(): boolean {
+    if (skipSaveRef.current) return false;
+    const value = (draftRef.current ?? '').trim();
+    if (!writeChannelAlias(validKey, value || undefined)) return false;
     skipSaveRef.current = true;
     draftRef.current = undefined;
-    setDraft(undefined);
+    return true;
   }
+  function save() {
+    if (persist()) setDraft(undefined);
+  }
+  flushCommitRef.current = () => {
+    if (!pendingCommitRef.current) return;
+    pendingCommitRef.current = false;
+    if (persist()) setDraft(undefined);
+  };
   return (
-    <div className="flex min-w-0 shrink-0 items-center">
+    <div ref={containerRef} className="flex min-w-0 shrink-0 items-center">
       {draft === undefined ? (
         <>
           <div className="min-w-0 flex-1">{children}</div>
@@ -141,13 +203,23 @@ export function ChannelAlias({
               draftRef.current = event.target.value;
               setDraft(event.target.value);
             }}
+            onFocus={() => {
+              pendingCommitRef.current = false;
+            }}
             onBlur={(event) => {
               if (skipSaveRef.current) return;
               const target = event.relatedTarget;
-              restoreFocusRef.current =
+              const toSaveButton =
                 target instanceof Element &&
+                containerRef.current?.contains(target) === true &&
                 target.closest('[data-channel-alias-save]') !== null;
-              save();
+              restoreFocusRef.current = toSaveButton;
+              if (toSaveButton || !pointerGestureRef.current) {
+                save();
+                return;
+              }
+              pendingCommitRef.current = true;
+              scheduleSafetyRef.current();
             }}
             onKeyDown={(event) => {
               event.stopPropagation();

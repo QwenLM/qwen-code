@@ -126,6 +126,41 @@ describe('ModelDialog current marker', () => {
     ).toEqual(['#aaaaaaaa', '#bbbbbbbb']);
   });
 
+  it('keys rows that differ only by channelKey separately', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mount(
+        <ModelDialog
+          onSelect={vi.fn()}
+          models={[
+            {
+              id: 'studio',
+              label: 'Studio',
+              authType: 'openai',
+              baseUrl: 'https://same.example/v1',
+              envKey: 'STUDIO_KEY',
+              channelKey: 'a'.repeat(64),
+            },
+            {
+              id: 'studio',
+              label: 'Studio',
+              authType: 'openai',
+              baseUrl: 'https://same.example/v1',
+              envKey: 'STUDIO_KEY',
+              channelKey: 'b'.repeat(64),
+            },
+          ]}
+        />,
+      );
+      expect(container!.querySelectorAll('[role="option"]')).toHaveLength(2);
+      expect(
+        error.mock.calls.some((args) => String(args[0]).includes('same key')),
+      ).toBe(false);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it('binds aria-selected to the current model, not the roving highlight', () => {
     const models = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
     mount(

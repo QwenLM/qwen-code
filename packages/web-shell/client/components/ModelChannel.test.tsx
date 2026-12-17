@@ -245,6 +245,628 @@ it('does not steal focus when an alias blur saves into another field', async () 
   }
 });
 
+it('returns focus to the edit button after Enter saves an alias', async () => {
+  await loadLanguage('en');
+  const key = '2'.repeat(64);
+  localStorage.clear();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Blue'));
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Blue');
+    expect(document.activeElement).toBe(
+      host.querySelector('[data-channel-alias]'),
+    );
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
+it('saves and returns focus when the input blurs to the save button', async () => {
+  await loadLanguage('en');
+  const key = '3'.repeat(64);
+  localStorage.clear();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Saved'));
+    const saveButton = host.querySelector<HTMLButtonElement>(
+      '[data-channel-alias-save]',
+    )!;
+    const focusSpy = vi.spyOn(HTMLButtonElement.prototype, 'focus');
+    act(() => {
+      const event = new FocusEvent('focusout', { bubbles: true });
+      Object.defineProperty(event, 'relatedTarget', {
+        value: saveButton,
+      });
+      input.dispatchEvent(event);
+    });
+    const restoredFocus = focusSpy.mock.calls.length > 0;
+    focusSpy.mockRestore();
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Saved');
+    expect(restoredFocus).toBe(true);
+    expect(document.activeElement).toBe(
+      host.querySelector('[data-channel-alias]'),
+    );
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
+it('defers a pointer blur save until the click completes', async () => {
+  await loadLanguage('en');
+  const key = '4'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const wrapper = document.createElement('div');
+  wrapper.addEventListener('click', (event) => event.stopPropagation());
+  const host = document.createElement('div');
+  wrapper.append(host);
+  document.body.append(other, wrapper);
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Blue'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', {
+          bubbles: true,
+          relatedTarget: other,
+        }),
+      );
+    });
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    act(() => {
+      host.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      host.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Blue');
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    wrapper.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
+it('defers a touch blur save when pointerup precedes blur', async () => {
+  await loadLanguage('en');
+  const key = '5'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const host = document.createElement('div');
+  document.body.append(other, host);
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Touch'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      host.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', {
+          bubbles: true,
+          relatedTarget: other,
+        }),
+      );
+    });
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    act(() => {
+      host.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Touch');
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    host.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
+it('flushes a deferred blur save on the pointerup fallback without a click', async () => {
+  await loadLanguage('en');
+  const key = '6'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const host = document.createElement('div');
+  document.body.append(other, host);
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Fallback'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: other }),
+      );
+      host.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Fallback');
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    host.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
+it('flushes a deferred blur save when pointerup is lost', async () => {
+  await loadLanguage('en');
+  const key = '7'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const host = document.createElement('div');
+  document.body.append(other, host);
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Lost'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: other }),
+      );
+    });
+    act(() => {
+      vi.advanceTimersByTime(2999);
+    });
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Lost');
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    host.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
+it('flushes a deferred blur save on pointercancel', async () => {
+  await loadLanguage('en');
+  const key = '8'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const host = document.createElement('div');
+  document.body.append(other, host);
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Cancelled'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: other }),
+      );
+      host.dispatchEvent(new Event('pointercancel', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Cancelled');
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    host.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
+it('keeps editing when the input regains focus before the deferred flush', async () => {
+  await loadLanguage('en');
+  const key = '9'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const host = document.createElement('div');
+  document.body.append(other, host);
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Again'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: other }),
+      );
+      host.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      input.focus();
+      input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      host.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    host.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
+it('keeps the pointerup fallback deadline when blur follows pointerup', async () => {
+  await loadLanguage('en');
+  const key = 'b'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const host = document.createElement('div');
+  document.body.append(other, host);
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'AfterUp'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      host.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: other }),
+      );
+    });
+    act(() => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('AfterUp');
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    host.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
+it('restarts the safety deadline when a pending save sees another pointerdown', async () => {
+  await loadLanguage('en');
+  const key = 'c'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const host = document.createElement('div');
+  document.body.append(other, host);
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Again'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: other }),
+      );
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      vi.advanceTimersByTime(2999);
+    });
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Again');
+    expect(host.querySelector('[data-channel-input]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    host.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
+it('does not treat another row save button as this row save button', async () => {
+  await loadLanguage('en');
+  const firstKey = 'd'.repeat(64);
+  const secondKey = 'e'.repeat(64);
+  localStorage.clear();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const originalSetItem = Storage.prototype.setItem;
+  const setItem = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === `qwen.modelAlias.v1.${firstKey}`) {
+        throw new Error('quota');
+      }
+      originalSetItem.call(this, key, value);
+    });
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={firstKey}>
+            <ModelChannel channelKey={firstKey} label="First" />
+          </ChannelAlias>
+          <ChannelAlias channelKey={secondKey}>
+            <ModelChannel channelKey={secondKey} label="Second" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host
+        .querySelectorAll<HTMLButtonElement>('[data-channel-alias]')[0]!
+        .click(),
+    );
+    act(() =>
+      typeValue(
+        host.querySelector<HTMLInputElement>('[data-channel-input]')!,
+        'FirstBlue',
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const inputs = host.querySelectorAll<HTMLInputElement>(
+      '[data-channel-input]',
+    );
+    expect(inputs).toHaveLength(2);
+    const firstSave = host.querySelectorAll<HTMLButtonElement>(
+      '[data-channel-alias-save]',
+    )[0]!;
+    act(() => inputs[1]!.focus());
+    act(() => typeValue(inputs[1]!, 'SecondBlue'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      inputs[1]!.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: firstSave }),
+      );
+    });
+    expect(host.querySelectorAll('[data-channel-input]')).toHaveLength(2);
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${secondKey}`)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    setItem.mockRestore();
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
+it('keeps the draft open when a deferred storage write fails', async () => {
+  await loadLanguage('en');
+  const key = 'a'.repeat(64);
+  localStorage.clear();
+  const other = document.createElement('button');
+  const host = document.createElement('div');
+  document.body.append(other, host);
+  const root = createRoot(host);
+  const setItem = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(() => {
+      throw new Error('quota');
+    });
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    act(() => typeValue(input, 'Quota'));
+    act(() => {
+      host.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      input.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: other }),
+      );
+      host.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      host.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(host.querySelector('[data-channel-input]')).toBe(input);
+    expect(input.value).toBe('Quota');
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    setItem.mockRestore();
+    act(() => root.unmount());
+    host.remove();
+    other.remove();
+    localStorage.clear();
+  }
+});
+
 it('keeps the draft open when storage rejects an alias write', async () => {
   await loadLanguage('en');
   const key = 'f'.repeat(64);
