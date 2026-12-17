@@ -285,12 +285,9 @@ export const ZH: Messages = {
   'daemon.connection.paused': '无法连接服务，自动刷新已暂停，正在尝试恢复。',
   'daemon.connection.authRequired':
     '服务认证失败，请检查凭证；自动刷新已暂停。',
-  'daemon.connection.oauthSessionExpired':
-    '登录会话已过期或已被吊销，请重新登录以继续。',
   'daemon.connection.unavailable': '无法连接服务。',
   'localControl.connectionRetry': '连接已中断，请点击重试刷新二维码。',
   'daemon.connection.retry': '重试连接',
-  'daemon.connection.relogin': '重新登录',
   'hooksApproval.title': '此项目想要运行 hooks',
   'hooksApproval.description':
     '此项目 .qwen/settings.json 中的 hooks 会在你的机器上执行命令。只有你批准这份确切配置后它们才会启用；hooks 或项目 .env 发生变化时会重新询问。',

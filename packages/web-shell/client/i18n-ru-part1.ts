@@ -210,13 +210,10 @@ export const RU_PART1: Record<
     'Сервис недоступен. Автообновление приостановлено на время переподключения.',
   'daemon.connection.authRequired':
     'Ошибка аутентификации сервиса. Проверьте учётные данные; автообновление приостановлено.',
-  'daemon.connection.oauthSessionExpired':
-    'Сессия входа истекла или была отозвана. Войдите снова, чтобы продолжить.',
   'daemon.connection.unavailable': 'Сервис недоступен.',
   'localControl.connectionRetry':
     'Соединение прервано. Повторите, чтобы обновить QR-код.',
   'daemon.connection.retry': 'Повторить подключение',
-  'daemon.connection.relogin': 'Войти снова',
   'hooksApproval.title': 'Этот проект хочет запускать hooks',
   'hooksApproval.description':
     'Hooks в .qwen/settings.json этого проекта выполняют команды на вашем компьютере. Они остаются отключёнными, пока вы не одобрите именно эту конфигурацию. Любое изменение hooks или проектного .env запросит подтверждение снова.',

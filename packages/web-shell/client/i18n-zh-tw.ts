@@ -225,12 +225,9 @@ export const ZH_TW: Record<string, MessageValue> = {
     '無法連線服務，自動重新整理已暫停，正在嘗試恢復。',
   'daemon.connection.authRequired':
     '服務認證失敗，請檢查憑證；自動重新整理已暫停。',
-  'daemon.connection.oauthSessionExpired':
-    '登入工作階段已過期或已被撤銷，請重新登入以繼續。',
   'daemon.connection.unavailable': '無法連線服務。',
   'localControl.connectionRetry': '連線已中斷，請點選重試重新整理二維碼。',
   'daemon.connection.retry': '重試連線',
-  'daemon.connection.relogin': '重新登入',
   'hooksApproval.title': '此專案想要執行 hooks',
   'hooksApproval.description':
     '此專案 .qwen/settings.json 中的 hooks 會在你的機器上執行命令。只有你批准這份確切配置後它們才會啟用；hooks 或專案 .env 發生變化時會重新詢問。',

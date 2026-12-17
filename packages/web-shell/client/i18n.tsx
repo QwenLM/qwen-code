@@ -288,13 +288,10 @@ const EN: Messages = {
     'Cannot reach the service. Automatic refresh is paused while reconnecting.',
   'daemon.connection.authRequired':
     'Service authentication failed. Check your credentials; automatic refresh is paused.',
-  'daemon.connection.oauthSessionExpired':
-    'Your sign-in session expired or was revoked. Sign in again to continue.',
   'daemon.connection.unavailable': 'Cannot reach the service.',
   'localControl.connectionRetry':
     'Connection interrupted. Retry to refresh the QR code.',
   'daemon.connection.retry': 'Retry connection',
-  'daemon.connection.relogin': 'Sign in again',
   'hooksApproval.title': 'This project wants to run hooks',
   'hooksApproval.description':
     'Hooks in this project\u2019s .qwen/settings.json run commands on your machine. They stay disabled until you approve this exact configuration. Any change to the hooks or the project .env asks again.',

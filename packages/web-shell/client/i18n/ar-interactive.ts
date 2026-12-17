@@ -207,12 +207,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تعذر الوصول إلى الخدمة. تم إيقاف التحديث التلقائي مؤقتًا أثناء إعادة الاتصال.',
   'daemon.connection.authRequired':
     'فشلت مصادقة الخدمة. تحقق من بيانات اعتمادك؛ التحديث التلقائي متوقف مؤقتًا.',
-  'daemon.connection.oauthSessionExpired':
-    'انتهت صلاحية جلسة تسجيل الدخول أو تم إبطالها. سجّل الدخول مجددًا للمتابعة.',
   'daemon.connection.unavailable': 'تعذر الوصول إلى الخدمة.',
   'localControl.connectionRetry': 'انقطع الاتصال. أعد المحاولة لتحديث رمز QR.',
   'daemon.connection.retry': 'إعادة محاولة الاتصال',
-  'daemon.connection.relogin': 'تسجيل الدخول مجددًا',
   ...WORKSPACE_HOOKS_MESSAGES_AR,
   'sidebar.overview.hooksBroken': (v) =>
     `عدد الخطافات: ${v?.count ?? 0}، المعطوبة منها: ${v?.broken ?? 0}. افتح إدارة الخطافات لتعطيلها أو إصلاحها.`,
