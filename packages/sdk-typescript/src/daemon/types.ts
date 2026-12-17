@@ -1811,6 +1811,8 @@ export interface DaemonSessionSummary {
   lastUserPromptAt?: string;
   /** Persisted start time of the latest logical turn, independent of maintenance writes. */
   recencyAt?: string;
+  /** Derived ISO sort time for parents promoted by descendant activity. */
+  groupSortAt?: string;
   displayName?: string;
   titleSource?: 'manual' | 'auto';
   /** Id of the session that spawned this one (via `create_sub_session`), or
@@ -2056,6 +2058,8 @@ export type DaemonSessionGroupFilter =
   | (string & {});
 
 export interface DaemonSessionListPageOptions {
+  /** Rank active parents by descendant activity before paging. Requires session_parent_activity_sort. */
+  groupByParent?: boolean;
   /**
    * Ordering key. Archive time (`archivedAt`) and alphabetical (`alphabetical`)
    * require `session_archived_at_sort`, creation time requires
