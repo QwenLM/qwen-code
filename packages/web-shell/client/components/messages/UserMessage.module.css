@@ -107,7 +107,7 @@
   border-radius: 999px;
   background: var(--accent);
   color: var(--foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .author {
