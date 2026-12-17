@@ -722,7 +722,7 @@ With `"ask"`, the hook runs once. Its `additionalContext` is delivered with the 
 
 `additionalContext` goes into the tool result. It does not change the tool input, the approval prompt, the error shown while the tool runs, or the user's prompt. Because it becomes part of the tool result, it is saved in the session transcript with it and can appear wherever the full tool output is shown, such as the Ctrl+O detail view or a resumed session; it is not marked apart from the tool's own output.
 
-The text a call's PreToolUse hooks add is cut to `tools.truncateToolOutputThreshold` characters; in ACP sessions the same limit covers PreToolUse and PostToolUseFailure context together. The batch output limits still apply to the result as a whole.
+The text a call's PreToolUse hooks add is cut to `tools.truncateToolOutputThreshold` characters. The batch output limits still apply to the result as a whole.
 
 The context is not delivered when the call is cancelled, or when the turn is cancelled before the tool results go back to the model, even if the tool itself completed.
 
@@ -753,7 +753,7 @@ In Code Mode (`tools.mode` set to `code_mode` or `repl`), a call made from an `e
 - In ACP sessions, `"ask"` is still treated as `"deny"` even with a replacement.
 - Tool calls run through a managed tool runtime, and fixed-policy calls made by an orchestrator, do not support `updatedInput` yet. A replacement stops the call with an error instead of running either input.
 
-A PermissionRequest hook's `decision.updatedInput` is checked the same way: one that is not a JSON object stops the call, and a replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` counts only as the approval of that replacement. A replacement that needs a decision the hook cannot make, such as an answer from the user, goes to the approval prompt instead; in ACP sessions it is not run. In AUTO mode, a replacement is reviewed again before it runs.
+A PermissionRequest hook's `decision.updatedInput` is checked the same way: one that is not a JSON object stops the call, and a replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` counts only as the approval of that replacement. A replacement that needs a decision the hook cannot make, such as an answer from the user, goes to the approval prompt instead. In AUTO mode, a replacement is reviewed again before it runs.
 
 `continue: false` without a deny stops the call before it runs; its result is the error `stopReason`. The other calls of the batch still run, and then the turn ends.
 
@@ -783,7 +783,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
   "permission_mode": "default | plan | auto_edit | auto | yolo",
   "tool_name": "name of the tool that was executed",
   "tool_input": "object containing the tool's input parameters",
-  "tool_response": "object containing the tool's response",
+  "tool_response": "object with llmContent (output for the model) and returnDisplay (separate display data, which can be empty)",
   "tool_use_id": "unique identifier for this tool use instance (internal format, e.g., toolu_xxx)",
   "tool_call_id": "original API call ID from the LLM provider (e.g., call_xxx for OpenAI/Qwen) (optional)",
   "duration_ms": "tool execution time in milliseconds, excluding approval (optional)"
@@ -795,6 +795,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
 - `decision`: "allow", "deny", "block" (defaults to "allow" if not specified)
 - `reason`: reason for the decision
 - `hookSpecificOutput.additionalContext`: additional information to be included
+- `hookSpecificOutput.updatedToolOutput`: replaces the output the model receives, for example to redact or shorten it (see [Replacing the tool output](#replacing-the-tool-output))
 - `continue: false`: the tool's result is kept, and the turn ends after the batch. Together with `decision: "block"` or `"deny"`, the result is instead replaced by an error carrying `stopReason`, and the turn goes on.
 
 A failed hook with `"onFailure": "block"` supplies a deny decision and a reason. The setting on its own leaves the successful tool result in place. Replacing the result requires both a blocking decision and `continue: false`.
@@ -810,6 +811,30 @@ A failed hook with `"onFailure": "block"` supplies a deny decision and a reason.
   }
 }
 ```
+
+##### Replacing the tool output
+
+`updatedToolOutput` replaces the output the model receives from the tool. It holds an `llmContent` shaped like `tool_response.llmContent`: a string, or a list whose items are strings, `{"text": "..."}` parts or `{"inlineData": {"mimeType": "...", "data": "<base64>"}}` parts.
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PostToolUse",
+    "updatedToolOutput": { "llmContent": "DATABASE_URL=[redacted]" }
+  }
+}
+```
+
+- The tool has already run. Its effects and `returnDisplay` stay unchanged. The terminal, ACP `rawOutput` and the session record can still contain sensitive data from that field.
+- Some views use the tool response sent to the model. For example, when `read_file` reads a short text file, the terminal's Ctrl+O details and ACP `content` show the replacement or the withheld message.
+- Keep replacements small. The scheduler ignores the tool's `outputBudgetApplied` flag for a replacement, but still skips the large-output check for tools exempt by name. For example, `read_file` pages text before the hook runs. Its replacement can exceed the page size, though the batch limit still applies.
+- The hook's `additionalContext` follows the replacement.
+- When the tool saved its full output to a file, that file is not attached to the replacement. The model learns of the file only if the replacement mentions it, so a hook that redacts the output should also leave out the file's path.
+- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel, they all receive the same `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks that run sequentially each receive the previous replacement as `tool_response.llmContent`.
+- `updatedToolOutput` is ignored when it comes from an async hook, or from a command hook that exits with a code other than 0 or 2. A hook that fails or times out replaces nothing, so the model receives the tool's own output.
+- When a hook also stops the call (`continue: false` with a blocking decision), the model receives the stop error instead, and no output is used.
+- In Code Mode, the replacement also reaches an `exec` script that calls the tool. Unless it begins with the tool's own output, the structured fields taken from that output, such as a search's matches, are left out and the result is marked `truncated`.
+- The Hosted Harness does not apply `updatedToolOutput` yet; the model receives the tool's own output there.
 
 #### PostToolUseFailure
 
@@ -1050,16 +1075,22 @@ A command hook that exits 0 with plain-text `stdout` has that text treated as `a
 ```json
 {
   "permission_mode": "default | plan | auto_edit | auto | yolo",
-  "source": "startup | resume | clear | compact",
+  "source": "startup | resume | clear | compact | branch",
   "model": "the model being used",
-  "agent_type": "the type of agent if applicable (optional)"
+  "agent_type": "the type of agent if applicable (optional)",
+  "session_title": "the session's custom title, present when one is set (optional)"
 }
 ```
+
+`session_title` holds a name the session was given, for example with `/rename`, `/branch <name>` or a hook's `sessionTitle`. A generated title, such as one summarizing the conversation or the default name `/branch` picks, does not appear in it.
 
 **Output Options**:
 
 - `hookSpecificOutput.additionalContext`: context to be available in the session
 - `hookSpecificOutput.watchPaths`: absolute files or recursive directories to watch for `FileChanged`, from synchronous output with `hookEventName: "SessionStart"`. See [FileChanged path registration](file-changed-hooks.md#watch-directories-and-paths-outside-cwd) for replacement, clearing, and validation rules.
+- `hookSpecificOutput.sessionTitle`: names the session, with the same effect as `/rename`. It applies when `source` is `startup`, `resume` or `branch` and replaces any existing title, so check `session_title` first to keep a name the user chose. When several hooks return one, the last in hook order wins. A title longer than 200 characters is ignored.
+- `hookSpecificOutput.reloadSkills`: `true` scans the skill directories again after the SessionStart hooks finish. Skills are discovered before the hooks run, so without it a skill a hook installs is not available until the skill watcher or a restart picks it up.
+- A hook that fails sets neither `sessionTitle` nor `reloadSkills`.
 - Standard hook output fields
 
 **Example Output**:
@@ -1244,7 +1275,7 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 
 **Output Options**:
 
-- `hookSpecificOutput.additionalContext`: initial context for the subagent
+- `hookSpecificOutput.additionalContext`: context for the subagent, added after its task in the first message it receives. A custom agent whose system prompt contains `${hook_context}` receives it there instead, without a second copy. The hook runs again when a background agent that has finished or been paused is continued with a new message, and that turn receives the new context.
 - Standard hook output fields
 
 **Example Output**:

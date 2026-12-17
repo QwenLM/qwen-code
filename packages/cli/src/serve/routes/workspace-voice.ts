@@ -21,8 +21,8 @@ import {
   loadSettings,
   SettingScope,
   type LoadedSettings,
-} from '../../config/settings.js';
-import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/settings.js';
+import { getWorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   buildWorkspaceVoiceSettingsWrites,
   buildWorkspaceVoiceStatus,
@@ -42,12 +42,12 @@ import {
   isVoiceEnabled,
   isVoiceMode,
   readVoiceModel,
-} from '../../services/voice-settings.js';
+} from '@qwen-code/serve/support/services/voice-settings.js';
 import {
   MAX_VOICE_LANGUAGE_LENGTH,
   MAX_VOICE_MODEL_LENGTH,
 } from '../validation-limits.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrites,

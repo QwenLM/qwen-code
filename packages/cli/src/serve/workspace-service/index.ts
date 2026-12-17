@@ -63,7 +63,7 @@ import {
   loadSettings,
   readSettingsSnapshot,
   type LoadedSettings,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   getProjectHooksApprovalState,
   getProjectHooksForApprovalFromRawWorkspace,
@@ -74,13 +74,13 @@ import {
 import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
-} from '../../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   getWorkspaceTrustStatus,
   loadTrustedFolders,
   TrustLevel,
-} from '../../config/trustedFolders.js';
-import { buildPermissionSettings } from '../../config/permission-settings.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
+import { buildPermissionSettings } from '@qwen-code/serve/support/config/permission-settings.js';
 import {
   buildWorkspaceVoiceSettingsWrites,
   buildWorkspaceVoiceStatus,
@@ -93,7 +93,7 @@ import { WorkspaceVoiceStatusCache } from '../voice/voice-status-cache.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   enrichWorkspaceHooksStatus,
   sanitizeChildHooksStatus,

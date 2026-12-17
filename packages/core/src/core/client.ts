@@ -55,10 +55,7 @@ import {
   type ModelPruneOutcome,
 } from './microcompaction-apply.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
-import {
-  EXTRACT_TAIL_ENTRIES,
-  getExtractNoopSkipTurns,
-} from '../memory/extract-cadence.js';
+import { getExtractNoopSkipTurns } from '../memory/extract-cadence.js';
 import { isBelowCompactionWarn } from '../services/chatCompressionService.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import {
@@ -1284,18 +1281,6 @@ export class LlmClient {
     return this.trustedUserAnswers.snapshot();
   }
 
-  private getHistoryTailShallow(
-    count: number,
-    curated: boolean = false,
-  ): Content[] {
-    const chat = this.getChat();
-    return (
-      chat.getHistoryTailShallow?.(count, curated) ??
-      chat.getHistoryTail?.(count, curated) ??
-      chat.getHistory(curated).slice(-count)
-    );
-  }
-
   private peekLastHistoryEntry(): Content | undefined {
     const chat = this.getChat();
     return chat.peekLastHistoryEntry?.() ?? chat.getHistory().at(-1);
@@ -1879,12 +1864,8 @@ export class LlmClient {
   captureCacheSafeParams(): void {
     try {
       const chat = this.getChat();
-      const historyForCache = this.getHistoryTailShallow(
-        EXTRACT_TAIL_ENTRIES,
-        true,
-      );
       const cachedHistory = slimCompactionInput(
-        historyForCache,
+        this.getHistoryShallow(true),
         this.config.getEffectiveInputModalities(),
       ).slimmedHistory;
       saveCacheSafeParams(

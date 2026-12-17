@@ -26,6 +26,7 @@ import {
   type ProjectMemoryOwner,
 } from './paths.js';
 import { AUTO_MEMORY_TYPES, type AutoMemoryType } from './types.js';
+import { EXTRACT_TAIL_ENTRIES } from './extract-cadence.js';
 import {
   scanAutoMemoryTopicDocuments,
   scanUserAutoMemoryTopicDocuments,
@@ -430,29 +431,40 @@ export async function runAutoMemoryExtractionByAgent(
         'extraction must run after a completed main turn.',
     );
   }
-  // With a coverage cursor the window seed is never later than the last
-  // covered curated index, so a parked #13004 slice normally sits inside it.
-  // A first or rebased epoch has no coverage yet and seeds at the last-40
-  // tail, which can sit after the parked turns — so prove coverage with the
-  // existing content proof instead of trusting the window. Only the unproven
-  // residue is appended, after the window entries, so the pinned prefix bytes
-  // stay unchanged.
-  const slimmed = (entries: Content[]) =>
-    slimCompactionInput(entries, config.getEffectiveInputModalities())
-      .slimmedHistory;
-  const windowEntries = historyWindow
-    ? slimmed(historyWindow.curatedHistory.slice(historyWindow.windowStart))
-    : undefined;
-  const parked = skippedHistory.length === 0 ? [] : slimmed(skippedHistory);
-  const extraHistory = windowEntries
-    ? buildAgentHistory([
-        ...windowEntries,
-        ...uncoveredParkedPrefix(parked, windowEntries),
-      ])
-    : buildAgentHistory([
-        ...uncoveredParkedPrefix(parked, cacheSafe.history),
-        ...cacheSafe.history,
-      ]);
+  // Render the parked slice as the capture rendered the tail: the same
+  // placeholders keep stripped media from shipping again, and let media
+  // entries prove coverage.
+  const parked =
+    skippedHistory.length === 0
+      ? []
+      : slimCompactionInput(
+          skippedHistory,
+          config.getEffectiveInputModalities(),
+        ).slimmedHistory;
+  let extraHistory: Content[];
+  if (historyWindow) {
+    // With a coverage cursor the window seed is never later than the last
+    // covered curated index, so a parked #13004 slice normally sits inside it.
+    // A first or rebased epoch has no coverage yet and seeds at the last-40
+    // tail, which can sit after the parked turns — so prove coverage with the
+    // existing content proof instead of trusting the window. Only the unproven
+    // residue is appended, after the window entries, so the pinned prefix bytes
+    // stay unchanged.
+    const windowEntries = slimCompactionInput(
+      historyWindow.curatedHistory.slice(historyWindow.windowStart),
+      config.getEffectiveInputModalities(),
+    ).slimmedHistory;
+    extraHistory = buildAgentHistory([
+      ...windowEntries,
+      ...uncoveredParkedPrefix(parked, windowEntries),
+    ]);
+  } else {
+    const tail = cacheSafe.history.slice(-EXTRACT_TAIL_ENTRIES);
+    extraHistory = buildAgentHistory([
+      ...uncoveredParkedPrefix(parked, tail),
+      ...tail,
+    ]);
+  }
 
   const { topicSummaries, keywordVocabularySnapshot } =
     await buildExistingMemoryContext(projectRoot, owner);

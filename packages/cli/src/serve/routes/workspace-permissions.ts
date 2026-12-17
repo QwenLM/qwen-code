@@ -13,9 +13,9 @@ import {
   readPermissionRuleSet,
   type PermissionSettingsScope,
   type QwenPermissionSettings,
-} from '../../config/permission-settings.js';
-import { loadSettings } from '../../config/settings.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 import { WorkspacePermissionRulesSessionRequiredError } from '../workspace-service/types.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';

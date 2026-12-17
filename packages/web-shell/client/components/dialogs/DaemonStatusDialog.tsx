@@ -89,6 +89,10 @@ import {
 } from './daemon-overload-copy';
 import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
 import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
+import {
+  DaemonCleanupSection,
+  type DaemonCleanupClient,
+} from './DaemonCleanupSection';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   DAEMON_HEALTH_POLL_INTERVAL_MS,
@@ -154,6 +158,8 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'channel_restore_failed',
   'daemon_log_degraded',
   'daemon_memory_pressure',
+  'daemon_host_memory_high',
+  'daemon_host_memory_critical',
   'daemon_disk_low',
   'daemon_disk_critical',
   'native_scanner_unavailable',
@@ -933,6 +939,7 @@ function DaemonStatusDialogInner({
   onPollingActiveChange,
   onOpenDaemonSettings,
   onOpenSession,
+  onOpenWorktrees,
   currentSessionId,
   managedLocalOpsEnabled = hasManagedAppMarker(),
 }: {
@@ -947,6 +954,7 @@ function DaemonStatusDialogInner({
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onOpenWorktrees?: () => void;
   currentSessionId?: string;
   managedLocalOpsEnabled?: boolean;
 }) {
@@ -1117,6 +1125,7 @@ function DaemonStatusDialogInner({
   }, [summaryReload, fullReload]);
 
   const opsClient = (workspace as { client?: DaemonOpsClient }).client;
+  const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
   const mountedRef = useRef(true);
   useEffect(() => {
     // Reset on mount: StrictMode replays mount→unmount→mount and the ref
@@ -1703,6 +1712,14 @@ function DaemonStatusDialogInner({
   const { daemon, runtime, security, limits, capabilities } = report;
   const resolvedOverloadReport = overloadReport ?? report;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
+  const liveCleanup = resolvedOverloadReport.runtime.cleanup;
+  const freshDaemon = resolvedOverloadReport.daemon;
+  const logsDaemon =
+    freshDaemon.logHealth !== undefined ||
+    freshDaemon.logMode !== undefined ||
+    freshDaemon.startup !== undefined
+      ? freshDaemon
+      : (fullReport?.daemon ?? freshDaemon);
   const diskCopy = getDaemonDiskCopy(language);
   const showOverloadCard =
     liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
@@ -1804,6 +1821,32 @@ function DaemonStatusDialogInner({
     }
     return true;
   });
+  const isHostMemoryIssueCode = (code: string) =>
+    code === 'daemon_host_memory_high' ||
+    code === 'daemon_host_memory_critical';
+  const summaryIssueKeys = new Set(
+    resolvedOverloadReport.issues.map(
+      (issue) => `${issue.code}\0${issue.section ?? ''}`,
+    ),
+  );
+  const liveHostMemory = resolvedOverloadReport.runtime.hostMemory;
+  // A host-memory snapshot re-verifies an alert only when the monitor sampled
+  // host/cgroup memory: bootstrap restarts publish enabled-but-unsampled
+  // snapshots (`sampledAtMs: 0`), and transient Linux read failures fall back
+  // to `daemon_tree` (which never raises host alerts). Neither proves recovery,
+  // so a cached full-report host-memory row must stay visible until a real
+  // host/cgroup sample says healthy.
+  const hostMemoryRevalidated =
+    liveHostMemory?.enabled === true &&
+    liveHostMemory.sampledAtMs > 0 &&
+    liveHostMemory.scope !== 'daemon_tree';
+  const retainsCachedHostMemoryIssue = (issue: {
+    code: string;
+    section?: string;
+  }) =>
+    isHostMemoryIssueCode(issue.code) &&
+    !hostMemoryRevalidated &&
+    !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`);
   const displayedIssues = (() => {
     // An empty fresher summary means every runtime issue resolved, so the
     // replacement still has to run — returning the rollup rows here would
@@ -1817,7 +1860,8 @@ function DaemonStatusDialogInner({
         // A fresh summary before the first disk sample is not evidence that
         // recovery happened, so unlike other runtime rows these disk rows
         // must stay visible alongside the stale full report.
-        return liveDiskUnsampled && isDiskIssueCode(issue.code);
+        if (liveDiskUnsampled && isDiskIssueCode(issue.code)) return true;
+        return retainsCachedHostMemoryIssue(issue);
       }),
       ...resolvedOverloadReport.issues.filter(
         (issue) =>
@@ -1839,11 +1883,6 @@ function DaemonStatusDialogInner({
     if (resolvedOverloadReport === rollupReport) {
       return rollupReport.issues;
     }
-    const summaryIssueKeys = new Set(
-      resolvedOverloadReport.issues.map(
-        (issue) => `${issue.code}\0${issue.section ?? ''}`,
-      ),
-    );
     // One predicate for both halves below, so the retained row and the dropped
     // duplicate can never drift apart.
     const retainsCachedDiskIssue = (issue: {
@@ -1871,7 +1910,9 @@ function DaemonStatusDialogInner({
           return liveLoadUnsampled;
         }
         if (SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) {
-          return retainsCachedDiskIssue(issue);
+          return (
+            retainsCachedDiskIssue(issue) || retainsCachedHostMemoryIssue(issue)
+          );
         }
         return true;
       }),
@@ -2019,6 +2060,8 @@ function DaemonStatusDialogInner({
           diskSpace={liveDiskSpace}
           language={language}
           copy={diskCopy}
+          cleanup={liveCleanup ?? runtime.cleanup}
+          onOpenWorktrees={onOpenWorktrees}
         />
       )}
 
@@ -2233,9 +2276,16 @@ function DaemonStatusDialogInner({
               )}
             </Card>
 
+            <DaemonCleanupSection
+              cleanup={liveCleanup ?? runtime.cleanup}
+              client={cleanupClient}
+              onCleanupComplete={refreshAll}
+            />
+
             <MemoryPressureCard
               processMemory={runtime.process}
               runtimeMemory={runtime.memory}
+              hostMemory={runtime.hostMemory}
               memoryLimits={limits.memory}
             />
 
@@ -2433,7 +2483,10 @@ function DaemonStatusDialogInner({
                   the operator at "Failed to load diagnostics" after the summary
                   issue told them to inspect full status. Full-only rows keep
                   their own undefined guards. */}
-              <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
+              <LogsAndStartupCard
+                daemon={logsDaemon}
+                detailDaemon={fullReport?.daemon}
+              />
               {fullReport?.full ? (
                 <DaemonStatusDiagnosticsDetail
                   report={fullReport}
@@ -2479,6 +2532,7 @@ export function DaemonStatusDialog({
   onPollingActiveChange,
   onOpenDaemonSettings,
   onOpenSession,
+  onOpenWorktrees,
   currentSessionId,
   managedLocalOpsEnabled,
 }: {
@@ -2491,6 +2545,7 @@ export function DaemonStatusDialog({
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onOpenWorktrees?: () => void;
   currentSessionId?: string;
   managedLocalOpsEnabled?: boolean;
 } = {}) {
@@ -2516,6 +2571,7 @@ export function DaemonStatusDialog({
         onPollingActiveChange={onPollingActiveChange}
         onOpenDaemonSettings={onOpenDaemonSettings}
         onOpenSession={onOpenSession}
+        onOpenWorktrees={onOpenWorktrees}
         currentSessionId={currentSessionId}
         managedLocalOpsEnabled={managedLocalOpsEnabled}
       />

@@ -29,7 +29,7 @@ import {
   parseWorktreeRoot,
   type ParsedWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { readSettingsSnapshot } from '../../config/settings.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import type {
   WorkspaceRegistry,
@@ -82,7 +82,7 @@ import {
   withWorkspaceSnapshotConsumers,
   type SnapshotConsumerOperation,
 } from '../workspace-runtime-storage.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 
 const DEFAULT_RETENTION_COUNT = 15;

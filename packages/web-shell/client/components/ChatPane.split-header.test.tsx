@@ -19,11 +19,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 // and the connection-loss Reconnect control, split out of the oversized
 // ChatPane suite with the same mock seams that suite uses.
 let connectionState: any;
+let latestChatEditorProps: any;
 let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
 let messagesState: any[];
 let sessionHasActivePromptValue: boolean;
+let paneWorkspaceContext: any;
 
 const loadSession = vi.fn(async () => {});
 const catalogController = {
@@ -249,7 +251,8 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
 });
 
 vi.mock('./ChatEditor', () => ({
-  ChatEditor: forwardRef(function MockChatEditor(_props: any, ref: any) {
+  ChatEditor: forwardRef(function MockChatEditor(props: any, ref: any) {
+    latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText: vi.fn(),
       focus: vi.fn(),
@@ -284,6 +287,16 @@ vi.mock('./messages/AskUserQuestion', () => ({
   ),
 }));
 
+vi.mock(
+  '../daemon/workspace/DaemonWorkspaceProvider',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../daemon/workspace/DaemonWorkspaceProvider')
+    >()),
+    useOptionalDaemonWorkspace: () => paneWorkspaceContext,
+  }),
+);
+
 const { ChatPane } = await import('./ChatPane');
 
 let root: Root | null = null;
@@ -304,6 +317,7 @@ beforeEach(() => {
   blocksState = [];
   messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
   sessionHasActivePromptValue = false;
+  paneWorkspaceContext = undefined;
   loadSession.mockReset();
   loadSession.mockResolvedValue(undefined);
   transcriptScrollToBottom.mockClear();
@@ -340,6 +354,21 @@ function rerender(props: Record<string, unknown> = {}): void {
 }
 
 describe('ChatPane split header and reconnect', () => {
+  it('shows the /compress argument hint on the daemon path', () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    render();
+    expect(
+      latestChatEditorProps.commands.find(
+        (c: { name: string }) => c.name === 'compress',
+      ),
+    ).toMatchObject({
+      argumentHint: '[focus instructions]',
+      autoSubmit: false,
+    });
+  });
+
   it('surfaces a connection-loss banner with a working Reconnect button that guards double-clicks and reports failures', async () => {
     let settleFirst!: () => void;
     let rejectFirst!: (err: Error) => void;
@@ -385,9 +414,9 @@ describe('ChatPane split header and reconnect', () => {
     expect(reconnect().textContent).toContain('Reconnecting…');
     // Disabling the focused button (and later unmounting the banner) must not
     // drop focus to <body>: it is parked on the pane instead.
-    expect(document.activeElement).toBe(
-      container!.querySelector('[data-testid="chat-pane"]'),
-    );
+    const pane = container!.querySelector('[data-testid="chat-pane"]');
+    expect(pane?.hasAttribute('data-web-shell-chat-pane')).toBe(true);
+    expect(document.activeElement).toBe(pane);
 
     // A second click while in-flight (even dispatched directly bypassing native
     // disabled filtering) must not race a duplicate loadSession call.
@@ -716,5 +745,37 @@ describe('ChatPane split header and reconnect', () => {
         container!.querySelector('[data-slot="popover-anchor"]'),
       ).not.toBeNull();
     });
+  });
+
+  it('hides the transcript compact action in a read-only pane', () => {
+    paneWorkspaceContext = {
+      baseUrl: 'https://pane.example/daemon/proxy',
+      token: 'tok',
+      workspaceCwd: '/primary',
+      client: paneWorkspaceClient,
+    };
+    connectionState = {
+      ...connectionState,
+      capabilities: { features: ['session_transcript_compact'] },
+      transcriptTooLarge: { sessionId: 'sess-1', message: 'too large' },
+    };
+
+    render();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-compact"]'),
+    ).not.toBeNull();
+
+    // A read-only pane must not offer an action that rewrites the persisted
+    // transcript; the card and its non-mutating escape actions stay.
+    rerender({ readOnly: true });
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-notice"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-compact"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-reopen"]'),
+    ).not.toBeNull();
   });
 });

@@ -48,12 +48,12 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { loadSettings } from '../../config/settings.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   lookupSkillDisablement,
   resolveSkillSettings,
-} from '../../config/skill-settings.js';
+} from '@qwen-code/serve/support/config/skill-settings.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { createFifoTaskQueue } from '../extension-operation-scheduler.js';
 import { isBlockedAuthProviderHost } from '../server/auth-provider-helpers.js';

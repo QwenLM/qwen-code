@@ -7,7 +7,7 @@
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import type { Application, RequestHandler } from 'express';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { access, readFile, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -102,7 +102,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
   let autoUpdateCheckedAt = 0;
   let settingsEpoch = 0;
   let loadSettingsFn:
-    | typeof import('../../config/settings.js').loadSettings
+    | typeof import('@qwen-code/settings/config/settings.js').loadSettings
     | undefined;
   let closed = false;
   let restartStarted = false;
@@ -121,8 +121,9 @@ function createUpdateController(deps: UpdateRouteDeps) {
     try {
       const loadSettings =
         loadSettingsFn ??
-        (loadSettingsFn = (await import('../../config/settings.js'))
-          .loadSettings);
+        (loadSettingsFn = (
+          await import('@qwen-code/settings/config/settings.js')
+        ).loadSettings);
       if (closed) return false;
       const allowed =
         loadSettings(startupDirectory, {
