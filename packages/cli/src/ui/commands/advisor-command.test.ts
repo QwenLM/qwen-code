@@ -21,7 +21,7 @@ vi.mock('@qwen-code/serve/support/config/advisor-model.js', () => ({
   isAdvisorModelEligible: (model: { imageOnly?: boolean }) => !model.imageOnly,
 }));
 
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (key: string, params?: Record<string, string>) => {
     if (params) {
       return Object.entries(params).reduce(

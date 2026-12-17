@@ -107,6 +107,7 @@ export interface PrWatchDrainDeps {
     promptText: string,
     idempotencyKey: string,
   ) => Promise<{ deduplicated: boolean }>;
+  strictCheckout?: (recipient: PrWatchRecipient) => Promise<string | undefined>;
   readPushedHeads: (
     recipient: PrWatchRecipient,
   ) => Promise<ReadonlySet<string> | undefined>;
@@ -139,6 +140,7 @@ export interface PrWatchDrainDeps {
       collisionGroups: readonly AutofixFleetCollisionGroupSummary[],
     ): void;
     handlePrWatchState(observation: {
+      strict?: boolean;
       state: PrWatchState;
       recipient: {
         sessionId: string;
@@ -890,9 +892,24 @@ async function drainOnePr(
           goneAt === undefined || now() - goneAt >= PR_WATCH_GONE_REJOIN_MS
         );
       });
-      const primaryBinder =
-        centralBinders.find((b) => b.role === 'fix' || b.role === undefined) ??
-        centralBinders[0];
+      const fixBinders = centralBinders.filter(
+        (b) => b.role === 'fix' || b.role === undefined,
+      );
+      let primaryBinder = fixBinders[0] ?? centralBinders[0];
+      let strictPath: string | undefined;
+      if (
+        deps.strictCheckout &&
+        current.state === 'open' &&
+        deps.autofixCentralDriver.isEnabled()
+      ) {
+        for (const binder of fixBinders) {
+          strictPath = await deps.strictCheckout(toRecipient(binder));
+          if (strictPath) {
+            primaryBinder = binder;
+            break;
+          }
+        }
+      }
       if (primaryBinder) {
         centralDriverRan = true;
         const chosen = toRecipient(primaryBinder);
@@ -925,11 +942,14 @@ async function drainOnePr(
               entry.type === 'state_change' &&
               /\bmerged\b/i.test(entry.summary),
           );
-        const worktreePath = needsWorktreePath
-          ? await deps.resolveSessionWorktreePath?.(chosen)
-          : undefined;
+        const worktreePath =
+          strictPath ??
+          (needsWorktreePath
+            ? await deps.resolveSessionWorktreePath?.(chosen)
+            : undefined);
         const centralOutcome =
           await deps.autofixCentralDriver.handlePrWatchState({
+            ...(strictPath ? { strict: true } : {}),
             state: current,
             recipient: {
               sessionId: chosen.sessionId,

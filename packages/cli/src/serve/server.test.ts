@@ -3894,6 +3894,7 @@ describe('createServeApp', () => {
         memoryTasks: mode === 'memoryTasks' ? 1 : 0,
       });
       try {
+        expect(app.locals['sweepIdleAcp']).toBeTypeOf('function');
         await (app.locals['reclaimIdleAcp'] as IdleAcpReclaimer)(
           'another-workspace',
         );
@@ -5294,6 +5295,7 @@ describe('createServeApp', () => {
       '/plugins',
       '/channels',
       '/channel-events',
+      '/event-inbox',
       '/live',
       '/scheduled-tasks',
       '/pr-watches',

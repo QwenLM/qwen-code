@@ -3047,7 +3047,7 @@ function ManagedSessionsContent({
                   <span className="flex min-w-0 items-center gap-2">
                     {showManagedSessionHeader && (
                       <span
-                        className="truncate"
+                        className="min-w-0 truncate"
                         onDoubleClick={() => rename.open()}
                       >
                         {summary.title === summary.sessionId
@@ -3066,14 +3066,25 @@ function ManagedSessionsContent({
                 hideWorkspaceIcon={!showManagedSessionHeader}
                 workspaceName={summary.workspace?.workspaceId}
                 location={
-                  showManagedSessionHeader ? (
-                    <Badge variant="secondary">
-                      {t(`managed.phase.${summary.phase}`)}
-                      {summary.lifecycleStatus &&
-                        summary.lifecycleStatus !== 'active' &&
-                        ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`}
-                    </Badge>
-                  ) : undefined
+                  showManagedSessionHeader
+                    ? (() => {
+                        const phaseLabel = `${t(`managed.phase.${summary.phase}`)}${
+                          summary.lifecycleStatus &&
+                          summary.lifecycleStatus !== 'active'
+                            ? ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`
+                            : ''
+                        }`;
+                        return (
+                          <Badge
+                            variant="secondary"
+                            className="min-w-0 max-w-full shrink"
+                            title={phaseLabel}
+                          >
+                            <span className="truncate">{phaseLabel}</span>
+                          </Badge>
+                        );
+                      })()
+                    : undefined
                 }
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={Boolean(
