@@ -79,7 +79,7 @@ export interface HostResourceInotifySnapshot {
 export interface HostResourceProcessTreeSnapshot {
   readonly processCount: number | null;
   readonly totalRssBytes: number | null;
-  readonly availableBytes: number | null;
+  readonly totalBytes: number | null;
   readonly ratio: number | null;
   readonly level: HostResourceLevel;
 }
@@ -116,7 +116,7 @@ export const DISABLED_HOST_RESOURCE_LIMITS_SNAPSHOT: HostResourceLimitsSnapshot 
     processTree: {
       processCount: null,
       totalRssBytes: null,
-      availableBytes: null,
+      totalBytes: null,
       ratio: null,
       level: 'ok',
     },
@@ -149,10 +149,7 @@ export interface HostResourceLimitsMonitorOptions {
     | HostResourceProcessTreeReading
     | null
     | Promise<HostResourceProcessTreeReading | null>;
-  readonly getAvailableMemoryBytes?: () =>
-    | number
-    | null
-    | Promise<number | null>;
+  readonly getTotalMemoryBytes?: () => number | null | Promise<number | null>;
   readonly scanBudgetMs?: number;
   readonly rpcWindowMs?: number;
   readonly minRpcSamples?: number;
@@ -284,7 +281,7 @@ async function defaultReadProcessTree(params: {
   return { processCount, totalRssBytes };
 }
 
-async function defaultReadAvailableMemoryBytes(
+async function defaultReadTotalMemoryBytes(
   readFile: (filePath: string) => Promise<string>,
   platform: NodeJS.Platform,
 ): Promise<number | null> {
@@ -483,7 +480,7 @@ export function createHostResourceLimitsMonitor(
         processTree: {
           processCount: null,
           totalRssBytes: null,
-          availableBytes: null,
+          totalBytes: null,
           ratio: null,
           level: 'ok',
         },
@@ -491,7 +488,7 @@ export function createHostResourceLimitsMonitor(
       return snapshot();
     }
 
-    const fdDeadlineMs = now() + scanBudgetMs;
+    const scanDeadlineMs = now() + scanBudgetMs;
     let fdEntries: string[] | null = null;
     try {
       fdEntries = await readDir('/proc/self/fd');
@@ -541,7 +538,7 @@ export function createHostResourceLimitsMonitor(
       let complete = true;
       for (const entry of fdEntries) {
         if (!/^\d+$/.test(entry)) continue;
-        if (now() > fdDeadlineMs) {
+        if (now() > scanDeadlineMs) {
           complete = false;
           break;
         }
@@ -574,7 +571,7 @@ export function createHostResourceLimitsMonitor(
             readLink,
             uid: getUid(),
             now,
-            deadlineMs: now() + scanBudgetMs,
+            deadlineMs: scanDeadlineMs,
           });
     } catch {
       scannedUserWatches = null;
@@ -583,7 +580,7 @@ export function createHostResourceLimitsMonitor(
     let nextInotify = latestBase.inotify;
     if (maxUserWatchesReadable) {
       if (maxUserWatches !== null && maxUserWatches > 0) {
-        const used = userWatches ?? daemonWatches;
+        const used = Math.max(userWatches ?? 0, daemonWatches);
         const ratio = clampRatio(used / maxUserWatches);
         const level = evaluateResourceLevel(latestBase.inotify.level, ratio);
         nextInotify = {
@@ -613,7 +610,7 @@ export function createHostResourceLimitsMonitor(
             readDir,
             rootPid: getPid(),
             now,
-            deadlineMs: now() + scanBudgetMs,
+            deadlineMs: scanDeadlineMs,
           });
       if (
         tree &&
@@ -622,23 +619,19 @@ export function createHostResourceLimitsMonitor(
         Number.isFinite(tree.totalRssBytes) &&
         tree.totalRssBytes >= 0
       ) {
-        let availableBytes: number | null = null;
+        let totalBytes: number | null = null;
         try {
-          const rawAvailable = options.getAvailableMemoryBytes
-            ? await options.getAvailableMemoryBytes()
-            : await defaultReadAvailableMemoryBytes(readFile, platform);
-          if (
-            rawAvailable !== null &&
-            Number.isFinite(rawAvailable) &&
-            rawAvailable > 0
-          ) {
-            availableBytes = rawAvailable;
+          const rawTotal = options.getTotalMemoryBytes
+            ? await options.getTotalMemoryBytes()
+            : await defaultReadTotalMemoryBytes(readFile, platform);
+          if (rawTotal !== null && Number.isFinite(rawTotal) && rawTotal > 0) {
+            totalBytes = rawTotal;
           }
         } catch {
-          availableBytes = null;
+          totalBytes = null;
         }
-        if (availableBytes !== null) {
-          const ratio = clampRatio(tree.totalRssBytes / availableBytes);
+        if (totalBytes !== null) {
+          const ratio = clampRatio(tree.totalRssBytes / totalBytes);
           const level = evaluateResourceLevel(
             latestBase.processTree.level,
             ratio,
@@ -647,7 +640,7 @@ export function createHostResourceLimitsMonitor(
           nextProcessTree = {
             processCount: tree.processCount,
             totalRssBytes: tree.totalRssBytes,
-            availableBytes,
+            totalBytes,
             ratio,
             level,
           };
@@ -746,7 +739,7 @@ export function buildHostResourceIssues(
     inotify.maxUserWatches !== null
   ) {
     const critical = inotify.level === 'critical';
-    const used = inotify.userWatches ?? inotify.daemonWatches;
+    const used = Math.max(inotify.userWatches ?? 0, inotify.daemonWatches);
     issues.push({
       code: critical ? 'daemon_inotify_critical' : 'daemon_inotify_high',
       severity: critical ? 'error' : 'warning',
@@ -761,7 +754,7 @@ export function buildHostResourceIssues(
     processTree.level !== 'ok' &&
     processTree.ratio !== null &&
     processTree.totalRssBytes !== null &&
-    processTree.availableBytes !== null
+    processTree.totalBytes !== null
   ) {
     const critical = processTree.level === 'critical';
     issues.push({
@@ -770,8 +763,8 @@ export function buildHostResourceIssues(
         : 'daemon_process_tree_memory_high',
       severity: critical ? 'error' : 'warning',
       message: critical
-        ? `Daemon process tree RSS is critically high (${formatBytes(processTree.totalRssBytes)} of ${formatBytes(processTree.availableBytes)} available, ${formatPct(processTree.ratio)}).`
-        : `Daemon process tree RSS is high (${formatBytes(processTree.totalRssBytes)} of ${formatBytes(processTree.availableBytes)} available, ${formatPct(processTree.ratio)}).`,
+        ? `Daemon process tree RSS is critically high (${formatBytes(processTree.totalRssBytes)} of ${formatBytes(processTree.totalBytes)} total, ${formatPct(processTree.ratio)}).`
+        : `Daemon process tree RSS is high (${formatBytes(processTree.totalRssBytes)} of ${formatBytes(processTree.totalBytes)} total, ${formatPct(processTree.ratio)}).`,
     });
   }
 

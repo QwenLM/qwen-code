@@ -103,7 +103,7 @@ describe('createServeHealthMonitors default host memory wiring', () => {
       processTree: {
         processCount: 2,
         totalRssBytes: 1024,
-        availableBytes: 1024 * 1024,
+        totalBytes: 1024 * 1024,
         ratio: 0.001,
         level: 'ok' as const,
       },

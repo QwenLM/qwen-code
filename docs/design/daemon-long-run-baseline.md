@@ -134,8 +134,8 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
   - `fd`: open FDs vs. soft limit (warn 75%/65%, critical 90%/80%).
   - `inotify`: daemon and same-UID watches vs. `max_user_watches` (warn
     75%/65%, critical 90%/80%).
-  - `processTree`: daemon process-tree RSS vs. available memory (warn 70%/65%,
-    critical 85%/80%).
+  - `processTree`: daemon process-tree RSS vs. total memory capacity (host
+    `MemTotal` capped by cgroup `memory.max`) (warn 70%/65%, critical 85%/80%).
   - `acpControlRpc`: 60s sliding-window timeout rate over ACP control-plane
     RPCs (`minSamples >= 5`; warn 20%/15%, critical 40%/30%), fed from
     `requestSessionStatus` in `packages/acp-bridge/src/session-status-read-cache.ts`.

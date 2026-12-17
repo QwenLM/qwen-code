@@ -31,7 +31,7 @@ function makeSnapshot(
     processTree: {
       processCount: 5,
       totalRssBytes: 100,
-      availableBytes: 1_000,
+      totalBytes: 1_000,
       ratio: 0.1,
       level: 'ok',
     },
@@ -124,7 +124,7 @@ describe('createHostResourceLimitsMonitor', () => {
       },
       getUserInotifyWatches: () => userWatches,
       readProcessTree: () => ({ processCount: 452, totalRssBytes: rssBytes }),
-      getAvailableMemoryBytes: () => 1_000,
+      getTotalMemoryBytes: () => 1_000,
     });
 
     const snapshot = await monitor.refresh();
@@ -146,7 +146,7 @@ describe('createHostResourceLimitsMonitor', () => {
     expect(snapshot.processTree).toEqual({
       processCount: 452,
       totalRssBytes: 720,
-      availableBytes: 1_000,
+      totalBytes: 1_000,
       ratio: 0.72,
       level: 'warning',
     });
@@ -166,6 +166,45 @@ describe('createHostResourceLimitsMonitor', () => {
     expect(critical.fd.level).toBe('critical');
     expect(critical.inotify.level).toBe('critical');
     expect(critical.processTree.level).toBe('critical');
+  });
+
+  it('uses at least daemon watches for the inotify ratio when the user-wide scan reports fewer', async () => {
+    const fdinfo = Array.from(
+      { length: 80 },
+      (_, index) => `inotify wd:${index + 1} ino:${index + 1}`,
+    ).join('\n');
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      now: () => 1_000,
+      readDir: async (dir) => (dir === '/proc/self/fd' ? ['0', '1'] : []),
+      readFile: async (file) => {
+        if (file === '/proc/self/limits') {
+          return 'Max open files            1024              1024               files\n';
+        }
+        if (file === '/proc/sys/fs/inotify/max_user_watches') return '100\n';
+        if (file === '/proc/self/fdinfo/1') return fdinfo;
+        throw new Error('ENOENT');
+      },
+      getUserInotifyWatches: () => 10,
+      readProcessTree: () => ({ processCount: 1, totalRssBytes: 1 }),
+      getTotalMemoryBytes: () => 1_000,
+    });
+
+    const snapshot = await monitor.refresh();
+    expect(snapshot.inotify).toMatchObject({
+      daemonWatches: 80,
+      userWatches: 10,
+      maxUserWatches: 100,
+      ratio: 0.8,
+      level: 'warning',
+    });
+    expect(buildHostResourceIssues(snapshot)).toContainEqual(
+      expect.objectContaining({
+        code: 'daemon_inotify_high',
+        message: expect.stringContaining('(80/100, 80.0%'),
+      }),
+    );
   });
 
   it('degrades to ok/null on non-Linux platforms without touching procfs', async () => {
@@ -200,7 +239,7 @@ describe('createHostResourceLimitsMonitor', () => {
       processTree: {
         processCount: null,
         totalRssBytes: null,
-        availableBytes: null,
+        totalBytes: null,
         ratio: null,
         level: 'ok',
       },
@@ -224,7 +263,7 @@ describe('createHostResourceLimitsMonitor', () => {
       },
       getUserInotifyWatches: () => 80,
       readProcessTree: () => ({ processCount: 10, totalRssBytes: 720 }),
-      getAvailableMemoryBytes: () => (failReads ? null : 1_000),
+      getTotalMemoryBytes: () => (failReads ? null : 1_000),
     });
 
     const initial = await monitor.refresh();
@@ -324,7 +363,7 @@ describe('createHostResourceLimitsMonitor', () => {
     });
 
     const hostSnap = await monitor.refresh();
-    expect(hostSnap.processTree.availableBytes).toBe(104_857_600 * 1024);
+    expect(hostSnap.processTree.totalBytes).toBe(104_857_600 * 1024);
     expect(hostSnap.processTree.ratio).toBeCloseTo(0.45, 2);
     expect(hostSnap.processTree.level).toBe('ok');
 
@@ -332,7 +371,7 @@ describe('createHostResourceLimitsMonitor', () => {
     // (45 GiB / 50 GiB = 90% -> critical) regardless of memory.current.
     files.set('/sys/fs/cgroup/memory.max', String(50 * 1024 ** 3));
     const cgroupSnap = await monitor.refresh();
-    expect(cgroupSnap.processTree.availableBytes).toBe(50 * 1024 ** 3);
+    expect(cgroupSnap.processTree.totalBytes).toBe(50 * 1024 ** 3);
     expect(cgroupSnap.processTree.ratio).toBeCloseTo(0.9, 2);
     expect(cgroupSnap.processTree.level).toBe('critical');
   });
@@ -384,7 +423,7 @@ describe('createHostResourceLimitsMonitor', () => {
         return value;
       },
       readProcessTree: () => ({ processCount: 1, totalRssBytes: 1024 }),
-      getAvailableMemoryBytes: () => 1024 * 1024,
+      getTotalMemoryBytes: () => 1024 * 1024,
     });
 
     const snap = await monitor.refresh();
@@ -435,7 +474,7 @@ describe('buildHostResourceIssues', () => {
       processTree: {
         processCount: 452,
         totalRssBytes: 720,
-        availableBytes: 1_000,
+        totalBytes: 1_000,
         ratio: 0.72,
         level: 'warning',
       },
@@ -471,7 +510,7 @@ describe('buildHostResourceIssues', () => {
       processTree: {
         processCount: 452,
         totalRssBytes: 900,
-        availableBytes: 1_000,
+        totalBytes: 1_000,
         ratio: 0.9,
         level: 'critical',
       },

@@ -24,7 +24,7 @@ export interface DaemonHostResourceInotifySnapshot {
 export interface DaemonHostResourceProcessTreeSnapshot {
   processCount: number | null;
   totalRssBytes: number | null;
-  availableBytes: number | null;
+  totalBytes: number | null;
   ratio: number | null;
   level: DaemonHostResourceLevel;
 }

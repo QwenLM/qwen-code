@@ -64,7 +64,7 @@
 - `packages/cli/src/serve/host-resource-limits.ts` 采用默认 30 秒异步后台采样（`/proc` 扫描限时 1 秒；非 Linux 平台优雅降级为 `null`；瞬时 procfs 读失败保留上次读数，不清空已建立告警）：
   - `fd`：进程打开 FD 数占软限比例（warning 75%/65%，critical 90%/80%）。
   - `inotify`：daemon 自身与同 UID watch 数占 `max_user_watches` 比例（warning 75%/65%，critical 90%/80%）。
-  - `processTree`：daemon 进程树总 RSS 占可用内存比例（warning 70%/65%，critical 85%/80%）。
+  - `processTree`：daemon 进程树总 RSS 占宿主总内存容量（`MemTotal`，受 cgroup `memory.max` 封顶）比例（warning 70%/65%，critical 85%/80%）。
   - `acpControlRpc`：60 秒滑窗内 ACP 控制面 RPC 超时率（样本 >= 5；warning 20%/15%，critical 40%/30%），由 `packages/acp-bridge/src/session-status-read-cache.ts` 的 `requestSessionStatus` 单点上报。
 - 全链路接入 `health-monitors.ts`、`server.ts`、`run-qwen-serve.ts`、`routes/daemon-status.ts`、`daemon-status.ts`、`daemon-status-health.ts`、`packages/sdk-typescript` 与 Web Shell `DaemonStatusDialog.tsx` 的 `SUMMARY_REDERIVED_ISSUE_CODES`。
 - 告警码：`daemon_fd_high`、`daemon_fd_critical`、`daemon_inotify_high`、`daemon_inotify_critical`、`daemon_process_tree_memory_high`、`daemon_process_tree_memory_critical`、`daemon_acp_rpc_timeouts_high`。

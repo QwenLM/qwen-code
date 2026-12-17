@@ -24,7 +24,7 @@ function healthySnapshot(): HostResourceLimitsSnapshot {
     processTree: {
       processCount: 12,
       totalRssBytes: 512 * 1024 ** 2,
-      availableBytes: 64 * 1024 ** 3,
+      totalBytes: 64 * 1024 ** 3,
       ratio: 0.0078,
       level: 'ok',
     },
@@ -128,7 +128,7 @@ describe('daemon status host resource limits projection', () => {
         processTree: {
           processCount: 452,
           totalRssBytes: 50 * 1024 ** 3,
-          availableBytes: 64 * 1024 ** 3,
+          totalBytes: 64 * 1024 ** 3,
           ratio: 0.7813,
           level: 'warning',
         },
@@ -195,7 +195,7 @@ describe('daemon status host resource limits projection', () => {
         processTree: {
           processCount: 452,
           totalRssBytes: 58 * 1024 ** 3,
-          availableBytes: 64 * 1024 ** 3,
+          totalBytes: 64 * 1024 ** 3,
           ratio: 0.9063,
           level: 'critical',
         },
