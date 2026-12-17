@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { formatMegaTokens } from '../../utils/formatTokenCount';
+import { HourlyUsage } from './HourlyUsage';
 import { TokenHeatmap } from './TokenHeatmap';
 import { SvgLineChart } from './SvgLineChart';
 import { usageDashboardMessages } from './usage-dashboard-messages';
@@ -475,6 +476,10 @@ export function UsageDashboardTab() {
           />
         </div>
       </section>
+
+      {dashboard.range === 'today' && dashboard.hourly && (
+        <HourlyUsage key={dashboard.hourly.date} hourly={dashboard.hourly} />
+      )}
 
       {!dashboard.date && timeline}
 

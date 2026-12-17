@@ -18,7 +18,12 @@ import {
 } from './consent.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { loadSettings } from '../../config/settings.js';
-import { t, getCurrentLanguage } from '../../i18n/index.js';
+import {
+  t,
+  getCurrentLanguage,
+  initializeI18n,
+  resolveLanguageSetting,
+} from '../../i18n/index.js';
 
 interface UninstallArgs {
   name: string; // can be extension name or source URL.
@@ -29,6 +34,9 @@ export async function handleUninstall(args: UninstallArgs) {
   try {
     const workspaceDir = process.cwd();
     const settings = loadSettings(workspaceDir).merged;
+    await initializeI18n(
+      resolveLanguageSetting(settings.general?.language as string),
+    );
     const extensionManager = new ExtensionManager({
       workspaceDir,
       locale: getCurrentLanguage(),
@@ -59,12 +67,21 @@ export async function handleUninstall(args: UninstallArgs) {
       );
       if (matches.length === 0) {
         throw new Error(
-          `Extension "${args.name}" matching slot "${args.slot}" not found.`,
+          t('Extension "{{name}}" matching slot "{{slot}}" not found.', {
+            name: args.name,
+            slot: args.slot,
+          }),
         );
       }
       if (matches.length > 1) {
         throw new Error(
-          `Multiple extensions match "${args.name}" and slot "${args.slot}". Use the extension name.`,
+          t(
+            'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.',
+            {
+              name: args.name,
+              slot: args.slot,
+            },
+          ),
         );
       }
       result = await extensionManager.uninstallExtensionById(

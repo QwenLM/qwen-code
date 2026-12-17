@@ -40,6 +40,7 @@ import {
   AgentTerminateMode,
   AgentStatus,
   isTerminalStatus,
+  type AgentExternalInput,
   type AgentInteractiveConfig,
   type AgentMessage,
 } from './agent-types.js';
@@ -64,6 +65,7 @@ export class AgentInteractive {
     message: string;
     source?: 'user';
   }>();
+  private readonly midRoundQueue: AgentExternalInput[] = [];
 
   /**
    * This agent's nesting depth, captured from the spawner's ambient frame at
@@ -257,6 +259,7 @@ export class AgentInteractive {
         {
           maxTurns: this.config.maxTurnsPerMessage,
           maxTimeMinutes: this.config.maxTimeMinutesPerMessage,
+          getExternalMessages: () => this.midRoundQueue.splice(0),
         },
       );
 
@@ -295,6 +298,22 @@ export class AgentInteractive {
       // or not the round was already cancelled.
       this.roundAbortController?.abort();
       this.roundAbortController = undefined;
+      // Preserve any mid-round inputs that arrived after the loop's final
+      // drain check so they run as follow-up messages instead of stranding,
+      // unless the agent is aborting or settling into a failed round.
+      if (this.midRoundQueue.length > 0) {
+        const leftover = this.midRoundQueue.splice(0);
+        if (
+          !this.masterAbortController.signal.aborted &&
+          !this.lastRoundError
+        ) {
+          for (const input of leftover) {
+            this.queue.enqueue({
+              message: typeof input === 'string' ? input : input.text,
+            });
+          }
+        }
+      }
     }
   }
 
@@ -318,6 +337,7 @@ export class AgentInteractive {
    * processing to finish.
    */
   async shutdown(): Promise<void> {
+    this.midRoundQueue.length = 0;
     this.queue.drain();
     if (this.executionPromise) {
       await this.executionPromise;
@@ -334,6 +354,7 @@ export class AgentInteractive {
    */
   abort(): void {
     this.masterAbortController.abort();
+    this.midRoundQueue.length = 0;
     this.queue.drain();
     this.core.clearPendingApprovals();
     // When no run loop is in flight (idle/initializing agent), nothing
@@ -356,6 +377,19 @@ export class AgentInteractive {
     if (!this.processing) {
       this.executionPromise = this.startRunLoop();
     }
+  }
+
+  /**
+   * Inject a high-priority external input into the currently executing
+   * reasoning loop so it is delivered at the next tool-round boundary.
+   * Returns false if no round is actively running.
+   */
+  injectExternalMessage(input: AgentExternalInput): boolean {
+    if (this.status !== AgentStatus.RUNNING || !this.roundAbortController) {
+      return false;
+    }
+    this.midRoundQueue.push(input);
+    return true;
   }
 
   // ─── State Accessors (delegates to AgentCore) ──────────────
