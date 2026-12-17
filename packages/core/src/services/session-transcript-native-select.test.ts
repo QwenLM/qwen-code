@@ -394,25 +394,25 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
           deletedTelemetryAgentLaunchIds: ['launch-1'],
         }),
         line({
-          uuid: 'src1',
+          uuid: 'sm2',
           parentUuid: 'del1',
           sessionId: sid,
           timestamp: ts(24),
-          type: 'system',
-          subtype: 'session_sources_snapshot',
-          systemPayload: { version: 1, sources: [] },
-        }),
-        line({
-          uuid: 'sm2',
-          parentUuid: 'src1',
-          sessionId: sid,
-          timestamp: ts(25),
           type: 'system',
           subtype: 'session_model',
           systemPayload: {
             modelId: 'qwen3-coder-plus-next',
             authType: 'qwen-oauth',
           },
+        }),
+        line({
+          uuid: 'src1',
+          parentUuid: 'sm2',
+          sessionId: sid,
+          timestamp: ts(25),
+          type: 'system',
+          subtype: 'session_sources_snapshot',
+          systemPayload: { version: 1, sources: [] },
         }),
       ]);
 
