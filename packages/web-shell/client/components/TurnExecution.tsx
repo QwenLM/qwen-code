@@ -14,7 +14,7 @@ import {
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 
 type Translate = ReturnType<typeof useI18n>['t'];
-type TurnStatIconKind = ToolSummaryKind | 'failed' | 'total';
+type TurnStatIconKind = ToolSummaryKind | 'total';
 
 export interface TurnHeaderMetrics {
   inputTokens?: number;
@@ -93,8 +93,6 @@ const WRENCH_ICON_PATH =
   'M11.8 2.6a3.3 3.3 0 0 0-4.1 4.1L3 11.4a1.2 1.2 0 1 0 1.7 1.7l4.7-4.7a3.3 3.3 0 0 0 4.1-4.1l-1.9 1.9-1.7-1.7 1.9-1.9Z';
 
 const STAT_ICON_PATHS: Record<TurnStatIconKind, string> = {
-  failed:
-    'M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5',
   editedFiles:
     'M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 2.5 13.5l1.1-3.3 7.7-7.5Z',
   ranCommands: 'M2.5 4.5 6 8l-3.5 3.5M7.5 11.5h6',
@@ -126,13 +124,7 @@ function TurnStatIcon({ kind }: { kind: TurnStatIconKind }) {
   );
 }
 
-export function TurnSummaryItems({
-  items,
-  firstItemClassName,
-}: {
-  items: readonly string[];
-  firstItemClassName?: string;
-}) {
+export function TurnSummaryItems({ items }: { items: readonly string[] }) {
   return (
     <>
       {items.map((text, idx) => (
@@ -142,15 +134,7 @@ export function TurnSummaryItems({
               {' · '}
             </span>
           )}
-          <span
-            className={
-              idx === 0 && firstItemClassName
-                ? `${turnCollapseStyles.summaryItem} ${firstItemClassName}`
-                : turnCollapseStyles.summaryItem
-            }
-          >
-            {text}
-          </span>
+          <span className={turnCollapseStyles.summaryItem}>{text}</span>
         </Fragment>
       ))}
     </>
@@ -200,13 +184,17 @@ export const TurnExecution = memo(function TurnExecution({
 }) {
   const { t } = useI18n();
   const completed: ACPToolCall[] = [];
-  let failed = 0;
+  const settled: ACPToolCall[] = [];
   for (const tool of tools) {
     if (tool.wasCancelled) continue;
-    if (tool.status === 'failed') failed++;
-    if (tool.status === 'completed') completed.push(tool);
+    if (tool.status === 'completed') {
+      completed.push(tool);
+      settled.push(tool);
+    } else if (tool.status === 'failed') {
+      settled.push(tool);
+    }
   }
-  const actions = collectCompletedToolSummaryEntries(completed, t, false, true);
+  const actions = collectCompletedToolSummaryEntries(settled, t, false, true);
   if (
     typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
     completed.length === tools.length &&
@@ -241,23 +229,11 @@ export const TurnExecution = memo(function TurnExecution({
     kind: TurnStatIconKind;
     count: number;
     label: string;
-    failed?: boolean;
-  }> = [];
-  if (failed > 0) {
-    stats.push({
-      kind: 'failed',
-      count: failed,
-      label: t('turn.failedCalls', { count: failed }),
-      failed: true,
-    });
-  }
-  for (const action of actions) {
-    stats.push({
-      kind: action.kind,
-      count: action.count,
-      label: action.text,
-    });
-  }
+  }> = actions.map((action) => ({
+    kind: action.kind,
+    count: action.count,
+    label: action.text,
+  }));
   if (stats.length === 0) {
     stats.push({
       kind: 'total',
@@ -277,11 +253,7 @@ export const TurnExecution = memo(function TurnExecution({
           <span
             key={stat.kind}
             data-turn-stat={stat.kind}
-            className={
-              stat.failed
-                ? `${turnCollapseStyles.iconStat} ${turnCollapseStyles.iconStatFailed}`
-                : turnCollapseStyles.iconStat
-            }
+            className={turnCollapseStyles.iconStat}
             title={stat.label}
             aria-label={stat.label}
           >
@@ -297,12 +269,7 @@ export const TurnExecution = memo(function TurnExecution({
 
   return (
     <span data-turn-execution className={turnCollapseStyles.executionGroup}>
-      <TurnSummaryItems
-        items={stats.map((stat) => stat.label)}
-        firstItemClassName={
-          failed > 0 ? 'font-medium text-destructive' : undefined
-        }
-      />
+      <TurnSummaryItems items={stats.map((stat) => stat.label)} />
     </span>
   );
 });

@@ -1814,21 +1814,29 @@ export async function main() {
       process.exit(process.exitCode ?? 0);
     }
 
-    if (!input) {
+    const sessionStartMessage = nonInteractiveConfig
+      .getHookSystem?.()
+      ?.takeInitialUserMessage();
+    if (!input && !sessionStartMessage) {
       writeStderrLine(
         `No input provided via stdin. Input can be provided by piping data into gemini or using the --prompt option.`,
       );
       process.exit(1);
     }
 
-    logUserPrompt(config, {
-      'event.name': 'user_prompt',
-      'event.timestamp': new Date().toISOString(),
-      prompt: input,
-      prompt_id,
-      auth_type: config.getContentGeneratorConfig()?.authType,
-      prompt_length: input.length,
-    });
+    const { nextPromptId, runWithSessionStartMessage } = await import(
+      './nonInteractive/session-start-message.js'
+    );
+    if (input) {
+      logUserPrompt(config, {
+        'event.name': 'user_prompt',
+        'event.timestamp': new Date().toISOString(),
+        prompt: input,
+        prompt_id: sessionStartMessage ? nextPromptId(prompt_id) : prompt_id,
+        auth_type: config.getContentGeneratorConfig()?.authType,
+        prompt_length: input.length,
+      });
+    }
 
     debugLogger.debug(`Session ID: ${config.getSessionId()}`);
 
@@ -1839,12 +1847,21 @@ export async function main() {
     );
     let exitCode: number;
     try {
-      exitCode = await runNonInteractive(
-        nonInteractiveConfig,
-        settings,
-        input,
-        prompt_id,
-      );
+      exitCode = sessionStartMessage
+        ? await runWithSessionStartMessage(
+            runNonInteractive,
+            nonInteractiveConfig,
+            settings,
+            sessionStartMessage,
+            input ?? '',
+            prompt_id,
+          )
+        : await runNonInteractive(
+            nonInteractiveConfig,
+            settings,
+            input ?? '',
+            prompt_id,
+          );
     } finally {
       // Call cleanup before process.exit, which causes cleanup to not run.
       await runExitCleanup();
