@@ -81,6 +81,7 @@
   padding-bottom: max(8px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--border);
   background: var(--background);
+  box-shadow: 0 24px 0 var(--background);
 }
 
 .actionButton {
