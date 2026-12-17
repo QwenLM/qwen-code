@@ -2044,7 +2044,8 @@ button.livePendingSession:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .sessionRow .sessionStatusDot,
-  .sessionLoading {
+  .sessionLoading,
+  .collapsedSessionStatusDot {
     animation: none;
   }
 }

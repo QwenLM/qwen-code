@@ -69,8 +69,9 @@ export function ManagedSessionNavigationRow({
             <span
               className={`${styles.sessionStatusDot} ${styles.sessionStatusDotRunning}`}
               data-web-shell-session-running
-              role="status"
+              role="img"
               aria-label={t('sidebar.running')}
+              title={t('sidebar.running')}
             />
           )
         }

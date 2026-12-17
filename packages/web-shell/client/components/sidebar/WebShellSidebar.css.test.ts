@@ -339,7 +339,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s*\{[^}]*animation:\s*none;/,
     );
     expect(reduceMedia).toMatch(
-      /\.sessionRow\s+\.sessionStatusDot,\s*\.sessionLoading\s*\{[^}]*animation:\s*none;/,
+      /\.sessionRow\s+\.sessionStatusDot,\s*\.sessionLoading,\s*\.collapsedSessionStatusDot\s*\{[^}]*animation:\s*none;/,
     );
   });
 
