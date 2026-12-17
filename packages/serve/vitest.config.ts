@@ -108,6 +108,22 @@ export default defineConfig({
     outputFile: {
       junit: 'junit.xml',
     },
+    coverage: {
+      enabled: !process.env['CI'] || process.env['QWEN_CI_COVERAGE'] === '1',
+      provider: 'v8',
+      include: [
+        'src/support/external-agents/acp-subagent-executor.ts',
+        'src/support/external-agents/codex-subagent-executor.ts',
+      ],
+      reporter: [
+        ['text', { file: 'full-text-summary.txt' }],
+        'html',
+        'json',
+        'lcov',
+        'cobertura',
+        ['json-summary', { outputFile: 'coverage-summary.json' }],
+      ],
+    },
     // RPC-timeout exemption; see scripts/tests/unit-vitest-configs.test.ts.
     dangerouslyIgnoreUnhandledErrors: process.platform !== 'linux',
     testTimeout: process.env['RUNNER_NAME']?.startsWith('ecs-qwen-')
