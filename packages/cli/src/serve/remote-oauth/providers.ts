@@ -12,7 +12,7 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import { normalizeProxyUrl } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
-import { loadUndici } from '../../utils/load-undici.js';
+import { loadUndici } from '@qwen-code/serve/support/utils/load-undici.js';
 import { isLoopbackHostname } from './config.js';
 import type {
   RemoteOAuthErrorCode,
