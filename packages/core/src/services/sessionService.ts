@@ -232,6 +232,7 @@ import {
 import {
   copySessionCwdSidecar,
   moveSessionCwdSidecar,
+  readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
 } from './session-cwd-sidecar.js';
@@ -1566,6 +1567,26 @@ export class SessionService {
     return this.readCreationMetadataInternal(sessionId, [state], true);
   }
 
+  /** Reads a session's durable cwd from its cwd sidecar or transcript head. */
+  async readSessionRecordedCwdIfReadable(
+    sessionId: string,
+    state: SessionArchiveState,
+  ): Promise<string | undefined> {
+    const cwdSidecar = readSessionCwdSidecar(
+      sessionCwdSidecarPath(this.getChatsDirForState(state), sessionId),
+    );
+    if (cwdSidecar) return cwdSidecar.cwd;
+    try {
+      const head = await this.readProjectSessionHead(
+        sessionId,
+        this.getSessionFilePath(sessionId, state),
+      );
+      return typeof head?.cwd === 'string' ? head.cwd : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async readSessionReferenceSource(sessionId: string, signal: AbortSignal) {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const filePath = this.getSessionFilePath(sessionId, 'active');
@@ -2764,12 +2785,32 @@ export class SessionService {
    * preferring user messages. Returns an empty string if none found.
    */
   private extractFirstPromptFromRecords(records: ChatRecord[]): string {
+    let mentionFallback = '';
     for (const record of records) {
-      if (record.type !== 'user' || record.subtype !== undefined) continue;
-      const prompt = firstPromptLabelText(record);
-      if (prompt) return this.truncatePromptForDisplay(prompt);
+      if (record.type !== 'user') continue;
+      if (record.subtype === undefined) {
+        const prompt = firstPromptLabelText(record);
+        if (prompt) return this.truncatePromptForDisplay(prompt);
+        continue;
+      }
+      if (
+        !mentionFallback &&
+        record.subtype === 'agent_mention' &&
+        record.provenance !== 'external_agent'
+      ) {
+        const payload = record.systemPayload as
+          | { displayText?: unknown; author?: unknown }
+          | undefined;
+        if (
+          payload?.author === undefined &&
+          typeof payload?.displayText === 'string' &&
+          payload.displayText.trim().length > 0
+        ) {
+          mentionFallback = this.truncatePromptForDisplay(payload.displayText);
+        }
+      }
     }
-    return '';
+    return mentionFallback;
   }
 
   private extractGoalObjectiveFromRecords(

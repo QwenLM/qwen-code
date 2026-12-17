@@ -243,7 +243,7 @@ export interface CreateChannelWorkerSupervisorOptions {
    * so rotating this file in place invalidates the merged bundle and rebuilds
    * it from the NEW contents — the same restart loop. Either way, rotating
    * `--tls-cert` requires a daemon restart; see the HTTPS / TLS notes in
-   * docs/users/qwen-serve.md.
+   * docs/users/qwen-serve-security.md.
    */
   tlsCaCertPath?: string;
   startupTimeoutMs?: number;

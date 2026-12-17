@@ -6,7 +6,7 @@
 
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Application } from 'express';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   HOSTED_HARNESS_BOOT_ID_HEADER,
   HOSTED_HARNESS_PROTOCOL_HEADER,

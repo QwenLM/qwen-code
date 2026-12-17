@@ -509,6 +509,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_file_read_cursor',
       'workspace_file_write',
       'workspace_file_upload',
+      'session_transcript_compact',
       'workspace_file_delete',
       'workspace_directory_create',
       'workspace_directory_delete',
@@ -534,6 +535,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_init',
       'workspace_github_setup',
       'workspace_github_prs',
+      'workspace_github_prs_refresh',
       'workspace_github_pr_files',
       'workspace_github_pr_resolve',
       'workspace_git_log_exclude_refs',
@@ -543,6 +545,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_input_history_metadata',
       'workspace_mcp_restart',
       'session_recap',
+      'session_recap_cached',
       'session_title_suggestion',
       'session_mod_rows',
       'session_generation',
@@ -598,6 +601,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_session_live_state',
       'workspace_session_live_state_batch',
       'restart_recovery',
+      'restart_recovery_dismiss',
       'workspace_session_metadata',
       'session_pr_refresh',
       'session_pr_actions',
@@ -612,6 +616,7 @@ describe('qwen serve — capabilities envelope', () => {
       'web_terminal',
       'session_search_stream',
       'session_automatic_memory_opt_out',
+      'session_external_records',
     ]);
   });
 

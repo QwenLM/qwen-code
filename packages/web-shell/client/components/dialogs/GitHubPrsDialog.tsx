@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   CheckIcon,
   ClockIcon,
@@ -24,7 +31,6 @@ import type {
   DaemonGitHubPullRequestsQuery,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { getDaemonErrorCode } from '../../daemon/session/session-context';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
@@ -48,6 +54,12 @@ import {
 import { GitHubPrDetailView } from './GitHubPrDetailView';
 import { GitHubPrRowActions } from './GitHubPrRowActions';
 import { GitHubPrsFilterBar } from './GitHubPrsFilterBar';
+import {
+  GitHubPrsErrorState,
+  GitHubPrsToolbar,
+  parsePrsLoadError,
+  type PrsLoadError,
+} from './GitHubPrsToolbar';
 import styles from './GitHubPrsDialog.module.css';
 
 const SEARCH_DEBOUNCE_MS = 400;
@@ -204,6 +216,14 @@ function PullRequestRow({
       </span>
     ) : null;
   const needsAutofixAttention = isPrNeedsAttention(pr);
+  const hasReviewBadge =
+    pr.reviewDecision === 'approved' ||
+    pr.reviewDecision === 'changes_requested' ||
+    pr.reviewDecision === 'review_required';
+  const hasChecks =
+    pr.checks === 'passing' ||
+    pr.checks === 'failing' ||
+    pr.checks === 'pending';
   const branchDisplay = formatPrBranchDisplay(pr);
   const openLabel = t('githubPrs.open', { number: pr.number });
 
@@ -218,9 +238,13 @@ function PullRequestRow({
         <span className={styles.prLine}>
           <PullRequestStateIcon state={pr.state} />
           <span className={styles.prTitle}>{pr.title}</span>
-          {stateBadge}
-          <ReviewBadge decision={pr.reviewDecision} />
-          <ChecksIcon checks={pr.checks} />
+          {(stateBadge || hasReviewBadge || hasChecks) && (
+            <span className={styles.prStatus}>
+              {stateBadge}
+              <ReviewBadge decision={pr.reviewDecision} />
+              {hasChecks && <ChecksIcon checks={pr.checks} />}
+            </span>
+          )}
         </span>
         <span className={styles.prMeta}>
           #{pr.number}
@@ -311,7 +335,9 @@ export function GitHubPrsContent({
   /** Opens the Create PR workflow directly from the Pull Requests tab. */
   onCreatePr?: () => void;
 }) {
-  const { client } = useWorkspace();
+  const { client, capabilities } = useWorkspace();
+  const supportsRefresh =
+    capabilities?.features?.includes('workspace_github_prs_refresh') === true;
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const restoreRowNumberRef = useRef<number | null>(null);
@@ -322,7 +348,9 @@ export function GitHubPrsContent({
 
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
   const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<PrsLoadError | null>(null);
+  const [refreshError, setRefreshError] = useState<PrsLoadError | null>(null);
   const [selectedPr, setSelectedPr] = useState<DaemonGitHubPullRequest | null>(
     null,
   );
@@ -338,6 +366,10 @@ export function GitHubPrsContent({
   const committedSearchRef = useRef<string | undefined>(undefined);
   const [limit, setLimit] = useState(PR_LIST_DEFAULT_LIMIT);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listRef = useRef<DaemonGitHubPullRequestList | null>(null);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const lastWorkspaceRef = useRef<string | null>(null);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 60_000);
@@ -417,44 +449,103 @@ export function GitHubPrsContent({
     setLimit(PR_LIST_DEFAULT_LIMIT);
   };
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setFailure(null);
-    const hasExplicitQuery =
-      stateFilter !== 'open' ||
-      serverAuthor !== undefined ||
-      committedSearch !== undefined ||
-      limit !== PR_LIST_DEFAULT_LIMIT;
-    const query: DaemonGitHubPullRequestsQuery | undefined = hasExplicitQuery
-      ? {
-          state: stateFilter,
-          ...(serverAuthor ? { author: serverAuthor } : {}),
-          ...(committedSearch ? { search: committedSearch } : {}),
-          limit,
+  const loadPullRequests = useCallback(
+    (mode: 'query' | 'refresh') => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++requestSeqRef.current;
+
+      if (lastWorkspaceRef.current !== workspaceCwd) {
+        lastWorkspaceRef.current = workspaceCwd;
+        listRef.current = null;
+        setList(null);
+      }
+      if (mode === 'refresh') {
+        if (listRef.current === null) {
+          setLoading(true);
+          setRefreshing(false);
+          setError(null);
+          setRefreshError(null);
+        } else {
+          setRefreshing(true);
+          setRefreshError(null);
         }
-      : undefined;
-    const ws = client.workspaceByCwd(workspaceCwd);
-    const request = query
-      ? ws.workspaceGitHubPullRequests(query)
-      : ws.workspaceGitHubPullRequests();
-    request
-      .then((result) => {
-        if (!cancelled) {
+      } else {
+        setLoading(true);
+        setRefreshing(false);
+        setError(null);
+        setRefreshError(null);
+      }
+
+      const hasExplicitQuery =
+        stateFilter !== 'open' ||
+        serverAuthor !== undefined ||
+        committedSearch !== undefined ||
+        limit !== PR_LIST_DEFAULT_LIMIT;
+      const query: DaemonGitHubPullRequestsQuery = {
+        ...(hasExplicitQuery
+          ? {
+              state: stateFilter,
+              ...(serverAuthor !== undefined ? { author: serverAuthor } : {}),
+              ...(committedSearch !== undefined
+                ? { search: committedSearch }
+                : {}),
+              limit,
+            }
+          : {}),
+        ...(mode === 'refresh' && supportsRefresh ? { refresh: true } : {}),
+        signal: controller.signal,
+      };
+
+      void client
+        .workspaceByCwd(workspaceCwd)
+        .workspaceGitHubPullRequests(query)
+        .then((result) => {
+          if (requestSeqRef.current !== seq || controller.signal.aborted) {
+            return;
+          }
+          listRef.current = result;
           setList(result);
           setNow(Date.now() / 1000);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setFailure(getDaemonErrorCode(error) ?? 'unknown');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+          setError(null);
+          setRefreshError(null);
+          setLoading(false);
+          setRefreshing(false);
+        })
+        .catch((err: unknown) => {
+          if (requestSeqRef.current !== seq || controller.signal.aborted) {
+            return;
+          }
+          const parsed = parsePrsLoadError(err);
+          if (listRef.current !== null) {
+            setRefreshError(parsed);
+          } else {
+            setError(parsed);
+          }
+          setLoading(false);
+          setRefreshing(false);
+        });
+    },
+    [
+      client,
+      committedSearch,
+      limit,
+      serverAuthor,
+      stateFilter,
+      supportsRefresh,
+      workspaceCwd,
+    ],
+  );
+
+  useEffect(() => {
+    loadPullRequests('query');
     return () => {
-      cancelled = true;
+      requestSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
-  }, [client, workspaceCwd, stateFilter, serverAuthor, committedSearch, limit]);
+  }, [loadPullRequests]);
 
   useEffect(() => {
     if (selectedPr) return;
@@ -524,6 +615,10 @@ export function GitHubPrsContent({
     onSubtitleChange?.(subtitle);
   }, [selectedPr, subtitle, onSubtitleChange]);
 
+  const handleRefresh = useCallback(() => {
+    loadPullRequests('refresh');
+  }, [loadPullRequests]);
+
   if (selectedPr) {
     return (
       <div className={styles.content} ref={contentRef}>
@@ -544,22 +639,17 @@ export function GitHubPrsContent({
   }
 
   const showNewPrButton =
-    Boolean(onCreatePr) && failure === null && list?.available === true;
-
+    Boolean(onCreatePr) && error === null && list?.available === true;
   const showFilterBar =
-    failure !== 'github_cli_unavailable' &&
+    error?.kind !== 'cli_unavailable' &&
     !(list !== null && !list.available) &&
     (list !== null || !isDefaultView);
 
   let body: ReactNode;
   if (loading && list === null) {
     body = <div className={styles.placeholder}>{t('githubPrs.loading')}</div>;
-  } else if (failure === 'github_cli_unavailable') {
-    body = (
-      <div className={styles.placeholder}>{t('githubPrs.cliUnavailable')}</div>
-    );
-  } else if (failure !== null) {
-    body = <div className={styles.placeholder}>{t('githubPrs.error')}</div>;
+  } else if (error && list === null) {
+    body = <GitHubPrsErrorState error={error} onRetry={handleRefresh} />;
   } else if (!list || !list.available) {
     body = (
       <div className={styles.placeholder}>{t('githubPrs.unavailable')}</div>
@@ -628,19 +718,6 @@ export function GitHubPrsContent({
 
   return (
     <div className={styles.content} ref={contentRef}>
-      {showNewPrButton && (
-        <div className={styles.toolbar}>
-          <button
-            type="button"
-            className={styles.newPrBtn}
-            onClick={onCreatePr}
-            data-testid="prs-new-pr-button"
-          >
-            <PlusIcon size={14} aria-hidden="true" />
-            <span>{t('gitPrCreate.newPrButton')}</span>
-          </button>
-        </div>
-      )}
       {showFilterBar && (
         <GitHubPrsFilterBar
           searchInput={searchInput}
@@ -660,6 +737,28 @@ export function GitHubPrsContent({
           onLoadMore={setLimit}
         />
       )}
+      {list?.available ? (
+        <GitHubPrsToolbar
+          fetchedAt={list.fetchedAt}
+          refreshing={refreshing}
+          refreshError={refreshError}
+          canRefresh={supportsRefresh}
+          onRefresh={handleRefresh}
+          leadingAction={
+            showNewPrButton ? (
+              <button
+                type="button"
+                className={styles.newPrBtn}
+                onClick={onCreatePr}
+                data-testid="prs-new-pr-button"
+              >
+                <PlusIcon size={14} aria-hidden="true" />
+                <span>{t('gitPrCreate.newPrButton')}</span>
+              </button>
+            ) : undefined
+          }
+        />
+      ) : null}
       {body}
     </div>
   );

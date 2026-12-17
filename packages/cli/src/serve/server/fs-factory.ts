@@ -7,7 +7,7 @@
 import * as path from 'node:path';
 import { readSshWorkspace } from '../ssh-workspace-store.js';
 import { createSshWorkspaceFileSystemFactory } from '../fs/ssh-workspace-file-system.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import {
   canonicalizeWorkspace,

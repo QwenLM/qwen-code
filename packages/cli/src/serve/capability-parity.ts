@@ -131,6 +131,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
     'source-native retirement is available only on trusted local daemon sessions',
   ),
+  session_transcript_compact: LEGACY_ONLY(
+    'Managed journals are authority-owned; only legacy transcripts are compacted',
+  ),
   turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
     'Checks the captured native skill files before prompt enqueue',
   ),
@@ -455,6 +458,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed GitHub setup route',
   ),
   workspace_github_prs: NO_MANAGED_EQUIVALENT('no Managed GitHub PRs route'),
+  workspace_github_prs_refresh: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PRs route',
+  ),
   workspace_github_pr_files: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR files route',
   ),
@@ -484,6 +490,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
   },
+  session_recap_cached: NO_MANAGED_EQUIVALENT(
+    'Managed does not advertise content-versioned automatic recap reuse',
+  ),
   session_title_suggestion: NO_MANAGED_EQUIVALENT(
     'no Managed session title suggestion route',
   ),
@@ -662,6 +671,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   restart_recovery: NO_MANAGED_EQUIVALENT(
     'no Managed restart recovery surface',
   ),
+  restart_recovery_dismiss: NO_MANAGED_EQUIVALENT(
+    'no Managed restart recovery surface',
+  ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
   ),
@@ -714,6 +726,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_automatic_memory_opt_out: NO_MANAGED_EQUIVALENT(
     'no Managed per-session automatic memory opt-out policy',
+  ),
+  session_external_records: NO_MANAGED_EQUIVALENT(
+    'Managed sessions currently refuse external agent records (managed_session_unsupported)',
   ),
 };
 

@@ -174,7 +174,6 @@
   "core/src/tools/agent/agent.test.ts": 14,
   "core/src/tools/autofix-pr.test.ts": 26,
   "core/src/tools/exec-context-tools.test.ts": 16,
-  "core/src/tools/shell.session-commit-tracking.test.ts": 17,
   "core/src/tools/shell.test.ts": 23,
   "core/src/utils/bun-pty.test.ts": 11,
   "core/src/utils/git-branches.test.ts": 98,

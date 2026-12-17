@@ -54,6 +54,7 @@
   border: 1.5px solid var(--agent-gray-200);
   border-radius: inherit;
   background: var(--chat-editor-bg-primary);
+  box-shadow: var(--chat-editor-shadow, none);
   opacity: 1;
   padding: 12px;
 }
@@ -499,6 +500,27 @@
   gap: 0;
 }
 
+/* The anchored picker sits in a desktop window with room to spare, so size it
+   to the widest row instead of the floor: a dated suffix then stays on the same
+   line as the model it distinguishes. max-content counts the list's scrollbar
+   and each row's inline reasoning label, which the floor width did not. Names
+   past the cap still wrap below. Fallback values keep the cap active on the
+   first mount frame before Radix writes its available-space custom
+   properties. */
+:global(
+  [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+      [data-web-shell-compact-overlay]
+    )
+) {
+  width: max-content;
+  min-width: 280px;
+  max-width: min(
+    500px,
+    var(--radix-popover-content-available-width, 500px),
+    calc(100vw - 16px)
+  );
+}
+
 /* Dated snapshots can share a prefix longer than the picker width. */
 .dropdownCheck .dropdownItemLabel {
   overflow-wrap: anywhere;
@@ -575,23 +597,6 @@
 :global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemLabel,
 :global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemDesc {
   color: var(--destructive);
-}
-
-.splitModel {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-}
-
-.splitModel .toolBtn:first-child {
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
-}
-
-.splitModel .toolBtn:last-child {
-  border-inline-start: 1px solid var(--border);
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
 }
 
 :global([data-web-shell-mode-sheet]) .dropdownItemLabel,
@@ -2064,6 +2069,20 @@
   max-height: 232px;
 }
 
+/* Same reasoning as the width above: the anchored list can show more of the
+   catalogue than the floor height fits, and Radix still caps it at the space
+   above the trigger. The fallback keeps the list constrained on the mount
+   frame when revealDesktopModel measures it before Radix sets the custom
+   property. */
+:global(
+    [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+        [data-web-shell-compact-overlay]
+      )
+  )
+  .dropdownCheck {
+  max-height: min(420px, var(--radix-popover-content-available-height, 420px));
+}
+
 .dropdownEmpty {
   padding: 8px 9px;
   color: var(--muted-foreground);
@@ -2262,6 +2281,26 @@
   text-align: end;
 }
 
+.dropdownItemNameRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  min-width: 0;
+}
+
+.dropdownItemNameRow > .dropdownItemLabel {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dropdownItemEffort {
+  flex: none;
+  color: var(--muted-foreground);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
 .dropdownItemLabel {
   overflow: hidden;
   color: var(--foreground);
@@ -2281,16 +2320,9 @@
   text-overflow: ellipsis;
 }
 
-.effortSegments {
-  display: flex;
-  gap: 3px;
-  flex-wrap: wrap;
-}
-
-:global([data-web-shell-model-picker]) .effortSection,
 :global([data-web-shell-model-sheet]) .sheetSectionRow {
   flex: none;
-  padding-top: 4px;
+  padding-top: 6px;
   margin-top: 4px;
   border-top: 1px solid var(--border);
 }
@@ -2307,65 +2339,224 @@
   line-height: 1.66667;
 }
 
-.reasoningThinkingRow,
-:global([data-web-shell-model-reasoning]) .reasoningEffortRow {
+.hoverCardReasoning {
   display: flex;
-  min-height: 34px;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hoverCardReasoningHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 16px;
+}
+
+.hoverCardHint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  line-height: 1;
+  cursor: help;
+}
+
+.hoverCardEffortRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.hoverCardEffortOption {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--web-shell-text-sm, 13px);
+  font-weight: 400;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.hoverCardEffortOption:hover:not(:disabled, [aria-disabled='true']) {
+  color: var(--foreground);
+}
+
+.hoverCardEffortOptionActive {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.hoverCardEffortOption:is(:disabled, [aria-disabled='true']) {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.hoverCardEffortDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: currentColor;
+  opacity: 0;
+}
+
+.hoverCardEffortOptionActive .hoverCardEffortDot {
+  opacity: 1;
+}
+
+.sliderSection {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.reasoningThinkingRow {
+  display: flex;
+  min-height: 28px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 8px;
-  line-height: 22px;
+  padding: 2px 4px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+  color: var(--muted-foreground);
 }
 
-.reasoningThinkingRow :global([data-web-shell-thinking-toggle]) {
-  width: 36px;
-  height: 20px;
-  padding-inline: 1px;
-  border-radius: 3px;
+.sliderStatusActive {
+  color: var(--foreground);
+  font-weight: 500;
 }
 
-.reasoningThinkingRow
-  :global([data-web-shell-thinking-toggle][data-state='checked']) {
-  background: var(--chat-editor-accent-color, #536eef);
+.sliderStatusMuted {
+  color: var(--muted-foreground);
 }
 
-.reasoningThinkingRow :global([data-slot='switch-thumb']) {
-  border-radius: inherit;
-  box-shadow:
-    0 4px 6px -4px rgb(0 0 0 / 10%),
-    0 10px 15px -3px rgb(0 0 0 / 10%);
+.effortSliderWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding-inline: 10px;
 }
 
-.reasoningThinkingRow
-  :global([data-slot='switch-thumb'][data-state='checked']) {
-  translate: 100%;
+.effortSliderTrack {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--secondary);
 }
 
-.reasoningThinkingRow
-  :global([data-slot='switch-thumb'][data-state='checked']:dir(rtl)) {
-  translate: -100%;
+.effortSliderFill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: var(--effort-fill, 0%);
+  border-radius: 9999px;
+  background: var(--primary);
+  transition: width 150ms ease;
 }
 
-.effortSegments .reasoningEffortRow {
-  flex: 1 1 auto;
-  justify-content: center;
+.effortSliderDot {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--border);
+  transform: translate(-50%, -50%);
+}
+
+:dir(rtl) .effortSliderDot {
+  transform: translate(50%, -50%);
+}
+
+.effortSliderDotFilled {
+  background: var(--primary);
+}
+
+.effortSliderThumb {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: var(--effort-thumb, 0%);
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--muted-foreground);
+  border-radius: 9999px;
+  background: var(--background);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 16%);
+  transform: translate(-50%, -50%);
+  transition: inset-inline-start 150ms ease;
+}
+
+:dir(rtl) .effortSliderThumb {
+  transform: translate(50%, -50%);
+}
+
+.effortSliderThumbActive {
+  border-color: var(--primary);
+}
+
+.effortSliderInput {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.effortSliderInput:is(:disabled, [aria-disabled='true']) {
+  cursor: default;
+}
+
+.effortStops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.effortStopBtn {
   border: 0;
   border-radius: 6px;
-  background: var(--muted);
-  color: var(--foreground);
+  background: transparent;
+  padding: 4px 6px;
+  color: var(--muted-foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 16px;
   cursor: pointer;
   overflow-wrap: anywhere;
 }
 
-.reasoningEffortRow:hover:not(
-    :disabled,
-    [aria-disabled='true'],
-    .reasoningEffortRowActive
-  ) {
-  background: var(--accent);
+.effortStopBtn:hover:not(:disabled, [aria-disabled='true']) {
+  color: var(--foreground);
+}
+
+.effortStopBtnActive {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.effortStopBtn:is(:disabled, [aria-disabled='true']) {
+  cursor: default;
+  opacity: 0.45;
 }
 
 .dropdownRich .dropdownItemActive,
@@ -2378,16 +2569,6 @@
   font-weight: 500;
 }
 
-.effortSegments .reasoningEffortRowActive {
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.reasoningEffortRow:is(:disabled, [aria-disabled='true']) {
-  cursor: default;
-  opacity: 0.45;
-}
-
 .dropdownItemActive .dropdownItemIcon,
 .dropdownItemActive .dropdownItemCheck {
   color: var(--secondary-foreground);
@@ -2398,19 +2579,13 @@
    same sheet, so only enforce the touch floor for coarse pointers. */
 @media (hover: none) and (pointer: coarse) {
   :global([data-web-shell-model-sheet]) .dropdownItem,
-  :global([data-web-shell-model-sheet]) .reasoningThinkingRow,
-  :global([data-web-shell-model-sheet]) .reasoningEffortRow,
+  :global([data-web-shell-model-sheet]) .effortSliderWrap,
+  :global([data-web-shell-model-sheet]) [data-web-shell-effort-range],
+  :global([data-web-shell-model-sheet]) .effortStopBtn,
   :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-retry],
   :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done] {
     min-width: 44px;
     min-height: 44px;
-  }
-
-  /* The Thinking row is not itself a control: its switch is. Growing the row
-     alone would add dead space, so the switch's own hit rect grows with it. */
-  :global([data-web-shell-model-sheet])
-    [data-web-shell-thinking-toggle]::after {
-    inset-block: -13px;
   }
 }
 
@@ -3700,7 +3875,9 @@
 
 .welcome
   .content:not(:focus-within)
-  .mobileEditingActions[data-mobile-layout='narrow'] {
+  .mobileEditingActions[data-mobile-layout='narrow']:not(
+    :has([data-web-shell-mobile-collapse-composer])
+  ) {
   display: none;
 }
 

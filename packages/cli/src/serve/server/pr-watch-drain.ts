@@ -19,6 +19,11 @@ import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
+  detectAutofixHotspotCollisions,
+  type AutofixFleetCollisionGroupSummary,
+  type AutofixHotspotPrTarget,
+} from './autofix-hotspot-conflict.js';
+import {
   prWatchIdentityFromUrl,
   targetEndpointHost,
 } from './pr-watch-observation.js';
@@ -129,6 +134,10 @@ export interface PrWatchDrainDeps {
   autofixCentralDriver?: {
     isEnabled(): boolean;
     isSessionGone?(sessionId: string): boolean;
+    updateHotspotCollisions?(
+      groupKeyByPrKey: ReadonlyMap<string, string>,
+      collisionGroups: readonly AutofixFleetCollisionGroupSummary[],
+    ): void;
     handlePrWatchState(observation: {
       state: PrWatchState;
       recipient: {
@@ -668,10 +677,26 @@ async function drainTick(
   }
   const rows = mergeBindingRows(scanned, partial, state, log);
 
+  const watchedFiles = await listWatchedFiles(deps.watchDir, log);
+  if (
+    deps.autofixCentralDriver?.isEnabled() &&
+    deps.autofixCentralDriver.updateHotspotCollisions &&
+    deps.resolveSessionWorktreePath
+  ) {
+    await refreshHotspotCollisionsForTick(
+      watchedFiles,
+      rows,
+      deps,
+      state,
+      now,
+      log,
+    );
+  }
+
   let delivered = 0;
   let dropped = 0;
   let deleted = 0;
-  for (const file of await listWatchedFiles(deps.watchDir, log)) {
+  for (const file of watchedFiles) {
     try {
       const outcome = await drainOnePr(
         file.identity,
@@ -706,6 +731,60 @@ function shouldRefreshLastBoundAt(
   const parsed = Date.parse(lastBoundAt);
   if (!Number.isFinite(parsed)) return true;
   return Math.abs(nowMs - parsed) >= PR_WATCH_LAST_BOUND_REFRESH_MS;
+}
+
+async function refreshHotspotCollisionsForTick(
+  watchedFiles: ReadonlyArray<{ identity: PrWatchIdentity }>,
+  rows: ReadonlyMap<string, SessionPrBindingSummary>,
+  deps: PrWatchDrainDeps,
+  state: PrWatchDrainState,
+  now: () => number,
+  log: (message: string) => void,
+): Promise<void> {
+  const driver = deps.autofixCentralDriver;
+  const resolveWorktree = deps.resolveSessionWorktreePath;
+  if (!driver?.updateHotspotCollisions || !resolveWorktree) {
+    return;
+  }
+  const targets: AutofixHotspotPrTarget[] = [];
+  for (const file of watchedFiles) {
+    const binders = bindersOf(rows, file.identity).filter((b) => {
+      if (b.summary.sourceType === 'channel') return false;
+      if (driver.isSessionGone?.(b.summary.sessionId) === true) return false;
+      const goneAt = state.gone.get(b.summary.sessionId);
+      return goneAt === undefined || now() - goneAt >= PR_WATCH_GONE_REJOIN_MS;
+    });
+    const primary =
+      binders.find((b) => b.role === 'fix' || b.role === undefined) ??
+      binders[0];
+    if (!primary) continue;
+    const chosen = toRecipient(primary);
+    const worktreePath = await Promise.resolve()
+      .then(() => resolveWorktree(chosen))
+      .catch(() => undefined);
+    if (!worktreePath) continue;
+    const prKey = `${file.identity.host.toLowerCase()}/${file.identity.repo.toLowerCase()}#${file.identity.number}`;
+    targets.push({
+      prKey,
+      worktreePath,
+      repoKey: `${file.identity.host.toLowerCase()}/${file.identity.repo.toLowerCase()}`,
+    });
+  }
+  if (targets.length < 2) {
+    driver.updateHotspotCollisions(new Map(), []);
+    return;
+  }
+  try {
+    const detected = await detectAutofixHotspotCollisions(targets);
+    driver.updateHotspotCollisions(
+      detected.groupKeyByPrKey,
+      detected.collisionGroups,
+    );
+  } catch (error) {
+    log(
+      `PR watch drain: hotspot collision scan failed; keeping previous clusters: ${String(error)}`,
+    );
+  }
 }
 
 function sameServedGroups(
