@@ -45,21 +45,28 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => ({ continueSession: state.resume }),
   useStreamingState: () => 'idle',
 }));
-vi.mock('./ui/select', () => ({
-  Select: ({
-    onValueChange,
+vi.mock('./ui/dropdown-menu', () => ({
+  DropdownMenu: ({ children }: { children: ReactNode }) => (
+    <div data-dropdown-menu>{children}</div>
+  ),
+  DropdownMenuTrigger: ({ children }: { children: ReactNode }) => children,
+  DropdownMenuContent: ({ children }: { children: ReactNode }) => (
+    <div data-dropdown-content>{children}</div>
+  ),
+  DropdownMenuLabel: ({ children }: { children: ReactNode }) => (
+    <div data-dropdown-label>{children}</div>
+  ),
+  DropdownMenuItem: ({
+    onSelect,
     children,
   }: {
-    onValueChange: (value: string) => void;
+    onSelect?: () => void;
     children: ReactNode;
   }) => (
-    <button data-select onClick={() => onValueChange('beta(openai)')}>
+    <button type="button" data-select-item onClick={onSelect}>
       {children}
     </button>
   ),
-  SelectTrigger: ({ children }: { children: ReactNode }) => children,
-  SelectItem: () => null,
-  SelectContent: () => null,
 }));
 
 const error = {
@@ -277,7 +284,7 @@ describe('session-only recovery', () => {
         </I18nProvider>,
       ),
     );
-    return document.querySelector<HTMLButtonElement>('[data-select]')!;
+    return document.querySelector<HTMLButtonElement>('[data-select-item]')!;
   }
   beforeEach(() => {
     state.current = true;
@@ -305,11 +312,14 @@ describe('session-only recovery', () => {
     vi.clearAllMocks();
   });
   it('confirms the risk and retries once after the exact selector is active', async () => {
-    const trigger = render();
+    const item = render();
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="turn-model-switch-trigger"]',
+    )!;
     expect(trigger.textContent).toBe('换模型重试');
     await act(async () => {
-      trigger.click();
-      trigger.click();
+      item.click();
+      item.click();
     });
     expect(window.confirm).toHaveBeenCalledWith(
       expect.stringContaining('Beta · beta(openai)'),
@@ -407,15 +417,25 @@ describe('session-only recovery', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
   it('continues only with the original cancellation identity and confirmation', async () => {
-    const trigger = render(true);
-    expect(trigger.textContent).toBe('换模型继续');
+    const item = render(true);
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="turn-model-switch-trigger"]',
+    )!;
+    expect(trigger.getAttribute('aria-label')).toBe('换模型继续');
+    expect(trigger.textContent).toBe('');
+    expect(document.querySelector('[data-dropdown-label]')?.textContent).toBe(
+      '换模型继续',
+    );
     client.sessionContext.mockResolvedValueOnce({
       ...freshContext(),
       recovery: { ...state.recovery, cancellationConfirmationId: 'other' },
     });
-    await act(async () => trigger.click());
+    await act(async () => item.click());
     expect(state.resume).not.toHaveBeenCalled();
-    await act(async () => trigger.click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      '当前会话暂时无法切换模型，请稍后重试。',
+    );
+    await act(async () => item.click());
     expect(window.confirm).toHaveBeenCalledTimes(4);
     expect(state.resume).toHaveBeenCalledExactlyOnceWith({
       confirmCancellation: 'cancel-a',
@@ -602,7 +622,7 @@ describe('session-only recovery', () => {
         </I18nProvider>,
       ),
     );
-    expect(document.querySelector('[data-select]')).toBeNull();
+    expect(document.querySelector('[data-select-item]')).toBeNull();
     expect(document.querySelector('[role="status"]')?.textContent).toContain(
       '会话历史不完整',
     );
@@ -620,6 +640,38 @@ describe('session-only recovery', () => {
         </I18nProvider>,
       ),
     );
-    expect(document.querySelector('[data-select]')).toBeNull();
+    expect(document.querySelector('[data-select-item]')).toBeNull();
+  });
+  it('joins Continue and the model switch into one split button only when alternate models exist', () => {
+    render(true);
+    const group = document.querySelector(
+      '[data-testid="session-recovery-actions"]',
+    );
+    expect(group).not.toBeNull();
+    const continueButton = group!.querySelector('button')!;
+    const splitTrigger = group!.querySelector(
+      '[data-testid="turn-model-switch-trigger"]',
+    )!;
+    expect(continueButton.className).toContain('rounded-e-none');
+    expect(splitTrigger.className).toContain('rounded-s-none');
+
+    state.currentModel = 'beta(openai)';
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <SessionRecoveryBanner
+            recoveryModels={recoveryModels}
+            recoveryLock={lock}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const soloButton = document.querySelector(
+      '[data-testid="session-recovery-actions"] button',
+    )!;
+    expect(soloButton.className).not.toContain('rounded-e-none');
+    expect(
+      document.querySelector('[data-testid="turn-model-switch-trigger"]'),
+    ).toBeNull();
   });
 });
