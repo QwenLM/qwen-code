@@ -538,14 +538,14 @@ export type FetchGitHubPullRequestsResult =
       binary?: string;
     };
 
-// Timed-out, action-required and startup-failed runs count as failing.
-// Cancelled and stale runs are non-decisive: concurrency-group cancellations
+// Timed-out and startup-failed runs count as failing.
+// Action-required runs wait on maintainer approval rather than failing code;
+// cancelled and stale runs are non-decisive: concurrency-group cancellations
 // and superseded attempts are not CI failures of the head (`gh pr checks`
 // reports cancelled runs outside the failing bucket).
 const FAILING_CHECK_RUN_CONCLUSIONS = new Set([
   'FAILURE',
   'TIMED_OUT',
-  'ACTION_REQUIRED',
   'STARTUP_FAILURE',
 ]);
 // Conclusions that count as neither failing nor passing/pending (so a head
@@ -576,6 +576,7 @@ interface GhCheckRun {
   startedAt?: string | null;
   completedAt?: string | null;
   detailsUrl?: string | null;
+  isRequired?: boolean | null;
 }
 
 interface GhStatusContext {
@@ -584,10 +585,35 @@ interface GhStatusContext {
   state?: string;
   startedAt?: string | null;
   createdAt?: string | null;
+  targetUrl?: string | null;
+  isRequired?: boolean | null;
 }
 
 /** One `statusCheckRollup` entry as `gh … --json` prints it. */
 export type GitHubCheckRollupEntry = GhCheckRun | GhStatusContext;
+
+export type GitHubPullRequestCheckStatus =
+  | 'success'
+  | 'failure'
+  | 'pending'
+  | 'action-required'
+  | 'cancelled'
+  | 'skipped'
+  | 'neutral';
+
+export interface GitHubPullRequestCheckEntry {
+  name: string;
+  status: GitHubPullRequestCheckStatus;
+  required?: boolean;
+  url?: string;
+  placeholder?: boolean;
+}
+
+export interface GitHubPullRequestMergeQueueRemoval {
+  id: string;
+  removedAt: string;
+  reason?: string | null;
+}
 
 function checkRunConclusion(entry: GitHubCheckRollupEntry): string | undefined {
   if (entry.__typename === 'StatusContext') return undefined;
@@ -610,6 +636,50 @@ function isFailingRollupEntry(entry: GitHubCheckRollupEntry): boolean {
   return (
     conclusion !== undefined && FAILING_CHECK_RUN_CONCLUSIONS.has(conclusion)
   );
+}
+
+function isApprovalRequiredRollupEntry(entry: GitHubCheckRollupEntry): boolean {
+  if (entry.__typename === 'StatusContext') return false;
+  return checkRunConclusion(entry) === 'ACTION_REQUIRED';
+}
+
+function rollupEntryCheckStatus(
+  entry: GitHubCheckRollupEntry,
+): GitHubPullRequestCheckStatus {
+  if (entry.__typename === 'StatusContext') {
+    switch (statusContextState(entry)) {
+      case 'SUCCESS':
+        return 'success';
+      case 'FAILURE':
+      case 'ERROR':
+        return 'failure';
+      default:
+        return 'pending';
+    }
+  }
+  const status = (entry as GhCheckRun).status?.trim().toUpperCase();
+  if (status !== undefined && status !== 'COMPLETED' && status !== '') {
+    return 'pending';
+  }
+  switch (checkRunConclusion(entry)) {
+    case 'SUCCESS':
+      return 'success';
+    case 'ACTION_REQUIRED':
+      return 'action-required';
+    case 'FAILURE':
+    case 'TIMED_OUT':
+    case 'STARTUP_FAILURE':
+      return 'failure';
+    case 'CANCELLED':
+    case 'STALE':
+      return 'cancelled';
+    case 'SKIPPED':
+      return 'skipped';
+    case 'NEUTRAL':
+      return 'neutral';
+    default:
+      return 'pending';
+  }
 }
 
 function isNonDecisiveRollupEntry(entry: GitHubCheckRollupEntry): boolean {
@@ -920,6 +990,10 @@ function aggregateLatestChecks(
   let sawPending = false;
   for (const entry of entries) {
     if (isFailingRollupEntry(entry)) return 'failing';
+    if (isApprovalRequiredRollupEntry(entry)) {
+      sawPending = true;
+      continue;
+    }
     if (entry.__typename === 'StatusContext') {
       if (statusContextState(entry) === 'SUCCESS') {
         sawPassing = true;
@@ -942,10 +1016,11 @@ function aggregateLatestChecks(
 /**
  * Reduce a `statusCheckRollup` to one state using the latest decisive or active
  * run per check: any failing entry (a check run concluded as `FAILURE`,
- * `TIMED_OUT`, `ACTION_REQUIRED`, or `STARTUP_FAILURE`; a status context in
- * `ERROR` or `FAILURE`) → `failing`; else any entry still pending → `pending`;
- * else `passing`, or `none` when no decisive or passing check exists. One
- * definition for the PR panel and the daemon's PR-state watch.
+ * `TIMED_OUT`, or `STARTUP_FAILURE`; a status context in `ERROR` or `FAILURE`)
+ * → `failing`; else any entry still pending or awaiting maintainer approval
+ * (`ACTION_REQUIRED`) → `pending`; else `passing`, or `none` when no decisive
+ * or passing check exists. One definition for the PR panel and the daemon's
+ * PR-state watch.
  *
  * Multiple runs of the same check (`workflowName` + `name` for Actions check
  * runs, `detailsUrl` host + `name` or `name` alone for non-Actions check runs,
@@ -1495,6 +1570,18 @@ export interface GitHubPullRequestView {
   pendingChecks?: string[];
   /** Total distinct pending rollup entries when greater than `pendingChecks.length`. */
   pendingChecksTotal?: number;
+  /** Rollup names concluded as `ACTION_REQUIRED` (waiting on maintainer approval, not failing). */
+  awaitingApprovalChecks?: string[];
+  /** Total distinct `ACTION_REQUIRED` rollup entries when greater than `awaitingApprovalChecks.length`. */
+  awaitingApprovalChecksTotal?: number;
+  /** Normalized per-check entries (populated by GraphQL batch reads and rich parsers). */
+  checkEntries?: GitHubPullRequestCheckEntry[];
+  /** True when the PR head branch comes from a fork repository. */
+  isCrossRepository?: boolean;
+  /** Login of the head repository owner when reported by GitHub. */
+  headRepositoryOwner?: string;
+  /** Latest merge-queue removal event (`null` when queried and none exists). */
+  mergeQueueRemoval?: GitHubPullRequestMergeQueueRemoval | null;
   /**
    * Present only when `statusCheckRollup` has exactly one failing latest entry,
    * no malformed entries were dropped, and that entry is a completed same-repo
@@ -1539,6 +1626,9 @@ interface GhPrViewEntry {
   headRefName?: unknown;
   baseRefName?: unknown;
   isDraft?: unknown;
+  isCrossRepository?: unknown;
+  headRepositoryOwner?: { login?: unknown } | null;
+  mergeQueueRemoval?: GitHubPullRequestMergeQueueRemoval | null;
   mergeable?: unknown;
   mergeStateStatus?: unknown;
   reviewDecision?: unknown;
@@ -1777,10 +1867,49 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   const pendingChecks: string[] = [];
   const seenPending = new Set<string>();
   let pendingChecksTotal = 0;
+  const awaitingApprovalChecks: string[] = [];
+  const seenAwaitingApproval = new Set<string>();
+  let awaitingApprovalChecksTotal = 0;
+  const checkEntries: GitHubPullRequestCheckEntry[] = [];
   for (const item of latestRollup) {
+    const name = rollupEntryLabel(item);
+    const status = rollupEntryCheckStatus(item);
+    if (name !== undefined) {
+      const urlRaw =
+        item.__typename === 'StatusContext'
+          ? (item as GhStatusContext).targetUrl
+          : (item as GhCheckRun).detailsUrl;
+      const requiredRaw =
+        item.__typename === 'StatusContext'
+          ? (item as GhStatusContext).isRequired
+          : (item as GhCheckRun).isRequired;
+      checkEntries.push({
+        name,
+        status,
+        ...(typeof requiredRaw === 'boolean' ? { required: requiredRaw } : {}),
+        ...(typeof urlRaw === 'string' && urlRaw.length > 0
+          ? { url: urlRaw }
+          : {}),
+      });
+    }
+    if (isApprovalRequiredRollupEntry(item)) {
+      if (name !== undefined) {
+        if (!seenAwaitingApproval.has(name)) {
+          seenAwaitingApproval.add(name);
+          awaitingApprovalChecksTotal += 1;
+          if (
+            awaitingApprovalChecks.length < GITHUB_PR_VIEW_PENDING_CHECKS_MAX
+          ) {
+            awaitingApprovalChecks.push(name);
+          }
+        }
+      } else {
+        awaitingApprovalChecksTotal += 1;
+      }
+      continue;
+    }
     const pending = isPendingRollupEntry(item);
     if (!isFailingRollupEntry(item) && !pending) continue;
-    const name = rollupEntryLabel(item);
     if (pending) {
       if (name !== undefined) {
         if (!seenPending.has(name)) {
@@ -1826,6 +1955,11 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
     ...(pendingChecksTotal > pendingChecks.length
       ? { pendingChecksTotal }
       : {}),
+    ...(awaitingApprovalChecks.length > 0 ? { awaitingApprovalChecks } : {}),
+    ...(awaitingApprovalChecksTotal > awaitingApprovalChecks.length
+      ? { awaitingApprovalChecksTotal }
+      : {}),
+    ...(checkEntries.length > 0 ? { checkEntries } : {}),
     ...(singleActionsFailure ? { singleActionsFailure } : {}),
   };
   // UNKNOWN (still computing) and anything unrecognised map to absent, so a
@@ -1835,6 +1969,14 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   if (mergeable === 'MERGEABLE') view.mergeable = 'mergeable';
   else if (mergeable === 'CONFLICTING') view.mergeable = 'conflicting';
   if (typeof entry.isDraft === 'boolean') view.isDraft = entry.isDraft;
+  if (typeof entry.isCrossRepository === 'boolean') {
+    view.isCrossRepository = entry.isCrossRepository;
+  }
+  const headRepoOwner = ghRefName(entry.headRepositoryOwner?.login);
+  if (headRepoOwner !== undefined) view.headRepositoryOwner = headRepoOwner;
+  if (entry.mergeQueueRemoval !== undefined) {
+    view.mergeQueueRemoval = entry.mergeQueueRemoval;
+  }
   const headRefName = ghRefName(entry.headRefName);
   if (headRefName !== undefined) view.headRefName = headRefName;
   const baseRefName = ghRefName(entry.baseRefName);
@@ -2318,15 +2460,33 @@ export const GITHUB_PR_VIEW_BATCH_SIZE = 20;
  */
 export const GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE = 15;
 
+/**
+ * Maximum number of PRs combined into one lightweight `gh api graphql` watch
+ * fingerprint query (matches T3 Code's 25-alias batching; pulls counts and
+ * edit timestamps only, no rollup node arrays).
+ */
+export const GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE = 25;
+
 const GITHUB_PR_VIEW_MAX_CONTEXT_PAGES = 10;
 const GH_BATCH_TIMEOUT_MS = 20_000;
 
-const GH_PR_VIEW_BATCH_ROLLUP_FIELDS = `nodes {
+function isGithubComHost(host: string): boolean {
+  return canonicalGhRepoHost(host).toLowerCase() === 'github.com';
+}
+
+function rollupFields(pullRequestNumber?: number): string {
+  const requiredField =
+    pullRequestNumber !== undefined
+      ? `\n    isRequired(pullRequestNumber: ${pullRequestNumber})`
+      : '';
+  const targetUrlField =
+    pullRequestNumber !== undefined ? '\n    targetUrl' : '';
+  return `nodes {
   __typename
   ... on StatusContext {
     context
     state
-    createdAt
+    createdAt${targetUrlField}${requiredField}
   }
   ... on CheckRun {
     name
@@ -2341,16 +2501,18 @@ const GH_PR_VIEW_BATCH_ROLLUP_FIELDS = `nodes {
     conclusion
     startedAt
     completedAt
-    detailsUrl
+    detailsUrl${requiredField}
   }
 }
 pageInfo {
   hasNextPage
   endCursor
 }`;
+}
 
-const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
-  url
+const GH_PR_VIEW_BATCH_ROLLUP_FIELDS = rollupFields();
+
+const GH_PR_VIEW_BATCH_SCALAR_FIELDS = `  url
   title
   headRefOid
   headRefName
@@ -2359,7 +2521,10 @@ const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
   mergeStateStatus
   isDraft
   reviewDecision
-  state
+  state`;
+
+const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
+${GH_PR_VIEW_BATCH_SCALAR_FIELDS}
   commits(last: 1) {
     nodes {
       commit {
@@ -2369,6 +2534,23 @@ const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
             ${GH_PR_VIEW_BATCH_ROLLUP_FIELDS}
           }
         }
+      }
+    }
+  }
+}`;
+
+const GH_PR_VIEW_BATCH_GITHUB_COM_FRAGMENT = `fragment PrViewFields on PullRequest {
+${GH_PR_VIEW_BATCH_SCALAR_FIELDS}
+  isCrossRepository
+  headRepositoryOwner {
+    login
+  }
+  mergeQueueRemovals: timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+    nodes {
+      ... on RemovedFromMergeQueueEvent {
+        id
+        createdAt
+        reason
       }
     }
   }
@@ -2399,6 +2581,13 @@ interface BatchItem {
 }
 
 interface PageNode extends GhPrViewEntry {
+  mergeQueueRemovals?: {
+    nodes?: Array<{
+      id?: unknown;
+      createdAt?: unknown;
+      reason?: unknown;
+    } | null>;
+  } | null;
   commits?: {
     nodes?: Array<{
       commit?: {
@@ -2414,11 +2603,43 @@ interface PageNode extends GhPrViewEntry {
   };
 }
 
+function parseMergeQueueRemoval(
+  node: PageNode,
+): GitHubPullRequestMergeQueueRemoval | null | undefined {
+  if (node.mergeQueueRemovals === undefined) return undefined;
+  const nodes = node.mergeQueueRemovals?.nodes;
+  if (!Array.isArray(nodes) || nodes.length === 0) return null;
+  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+    const raw = nodes[i];
+    if (
+      raw &&
+      typeof raw.id === 'string' &&
+      raw.id.length > 0 &&
+      raw.id.length <= 256 &&
+      typeof raw.createdAt === 'string' &&
+      Number.isFinite(Date.parse(raw.createdAt))
+    ) {
+      return {
+        id: raw.id,
+        removedAt: raw.createdAt,
+        reason: typeof raw.reason === 'string' ? raw.reason : null,
+      };
+    }
+  }
+  return null;
+}
+
 function consumeViewPage(
   item: BatchItem,
   node: PageNode,
 ): ViewResult | undefined {
-  item.first ??= node;
+  if (!item.first) {
+    const mergeQueueRemoval = parseMergeQueueRemoval(node);
+    item.first = {
+      ...node,
+      ...(mergeQueueRemoval !== undefined ? { mergeQueueRemoval } : {}),
+    };
+  }
   const commit = node.commits?.nodes?.[0]?.commit;
   if (!commit?.oid || commit.oid !== item.first.headRefOid)
     throw new Error('inconsistent PR head');
@@ -2468,26 +2689,36 @@ function consumeViewPage(
   };
 }
 
-function batchQuery(items: BatchItem[], comments: boolean) {
+function batchQuery(items: BatchItem[], comments: boolean, githubCom: boolean) {
   const variables = ['$owner: String!', '$repo: String!'];
   const args: string[] = [];
+  const isContinuation = !comments && Boolean(items[0]?.cursor);
+  const richView = !comments && githubCom;
   const aliases = items.map(({ number, cursor }, i) => {
     let fields = comments ? '...PrCommentActivityFields' : '...PrViewFields';
     if (cursor) {
       variables.push(`$c${i}: String!`);
       args.push('-f', `c${i}=${cursor}`);
-      fields = `commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $c${i}) { ...PrRollupContextPage } } } } }`;
+      fields = richView
+        ? `commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $c${i}) { ${rollupFields(number)} } } } } }`
+        : `commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $c${i}) { ...PrRollupContextPage } } } } }`;
+    } else if (richView) {
+      fields = `...PrViewFields commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${rollupFields(number)} } } } } }`;
     }
     return `pr${i}: pullRequest(number: ${number}) { ${fields} }`;
   });
   const fragment = comments
     ? GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT
-    : items[0].cursor
-      ? GH_PR_VIEW_PAGE_FRAGMENT
-      : GH_PR_VIEW_BATCH_FRAGMENT;
+    : isContinuation
+      ? richView
+        ? ''
+        : GH_PR_VIEW_PAGE_FRAGMENT
+      : richView
+        ? GH_PR_VIEW_BATCH_GITHUB_COM_FRAGMENT
+        : GH_PR_VIEW_BATCH_FRAGMENT;
   return [
     '-f',
-    `query=query(${variables.join(', ')}) { repository(owner: $owner, name: $repo) { ${aliases.join('\n')} } }\n${fragment}`,
+    `query=query(${variables.join(', ')}) { repository(owner: $owner, name: $repo) { ${aliases.join('\n')} } }${fragment ? `\n${fragment}` : ''}`,
     ...args,
   ];
 }
@@ -2501,7 +2732,9 @@ interface BatchError {
 function batchEnvelope(stdout: string) {
   try {
     return JSON.parse(stdout) as {
-      data?: { repository?: Record<string, PageNode> };
+      data?: {
+        repository?: Record<string, PageNode>;
+      };
       errors?: BatchError[];
       message?: string;
     };
@@ -2584,11 +2817,18 @@ async function runGroupedBatch<T extends ViewResult | CommentResult>(
       ? { ...(env ?? process.env), GH_HOST: host }
       : env;
     const hostArgs = parsed.port ? [] : ['--hostname', host];
+    // Rich github.com views need the GraphQL fragment even for a one-PR
+    // chunk; `gh pr view --json` lacks isRequired, cross-repo metadata and
+    // merge-queue removals.
+    const richGithubView = !comments && isGithubComHost(host);
     for (let offset = 0; offset < items.length; offset += size) {
       let pending = items.slice(offset, offset + size);
       const retry: BatchItem[] = [];
       let timedOut = false;
-      if (pending.length === 1 || parsed.protocol === 'http:') {
+      if (
+        (pending.length === 1 && !richGithubView) ||
+        parsed.protocol === 'http:'
+      ) {
         retry.push(...pending);
         pending = [];
       }
@@ -2603,7 +2843,7 @@ async function runGroupedBatch<T extends ViewResult | CommentResult>(
             `owner=${owner}`,
             '-f',
             `repo=${repo}`,
-            ...batchQuery(pending, comments),
+            ...batchQuery(pending, comments, isGithubComHost(host)),
           ],
           cwd,
           childEnv,
@@ -2769,6 +3009,741 @@ export function fetchGitHubPullRequestViewsBatch(
     consumeViewPage,
     (error) => error,
   );
+}
+
+// ── Supplemental workflow run lookups (approvals & queued runs) ──
+
+const UNFINISHED_WORKFLOW_RUN_STATUSES = new Set([
+  'requested',
+  'queued',
+  'pending',
+  'waiting',
+  'in_progress',
+]);
+
+const ACTIONS_RUN_PREFIX_PATTERN =
+  /^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)(?:[/?#]|$)/i;
+
+export interface GitHubWorkflowRunSupplementsInput {
+  url: string;
+  headSha: string;
+  headRefName?: string;
+  headRepositoryOwner?: string;
+  isCrossRepository?: boolean;
+  checkApprovals: boolean;
+  checkUnfinished: boolean;
+}
+
+export interface GitHubWorkflowRunSupplements {
+  approvalChecks: GitHubPullRequestCheckEntry[];
+  unfinishedChecks: GitHubPullRequestCheckEntry[];
+  approvalLookupFailed: boolean;
+}
+
+export type FetchGitHubWorkflowRunSupplementsResult =
+  | { kind: 'ok'; supplements: GitHubWorkflowRunSupplements }
+  | { kind: 'rate_limited'; message: string }
+  | { kind: 'cli_unavailable'; binary?: string };
+
+interface RawWorkflowRunRow {
+  id?: unknown;
+  name?: unknown;
+  html_url?: unknown;
+  status?: unknown;
+  head_sha?: unknown;
+  head_branch?: unknown;
+  head_repository?: { owner?: { login?: unknown } | null } | null;
+}
+
+function parseWorkflowRunRows(stdout: string): RawWorkflowRunRow[] | undefined {
+  try {
+    const parsed = JSON.parse(stdout) as { workflow_runs?: unknown };
+    return Array.isArray(parsed?.workflow_runs)
+      ? (parsed.workflow_runs as RawWorkflowRunRow[])
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function workflowRunIdentityKey(url: string | undefined, name: string): string {
+  if (url) {
+    const match = ACTIONS_RUN_PREFIX_PATTERN.exec(url);
+    if (match) return match[1]!.toLowerCase();
+  }
+  return `name:${name.toLowerCase()}`;
+}
+
+/**
+ * Merges REST workflow-run supplements (maintainer-gated approval runs and
+ * queued/unfinished runs whose jobs have not yet produced check runs) onto a
+ * PR view's normalized `checkEntries`.
+ */
+export function mergeWorkflowRunSupplements(
+  baseEntries: readonly GitHubPullRequestCheckEntry[],
+  supplements: GitHubWorkflowRunSupplements,
+): GitHubPullRequestCheckEntry[] {
+  const out = baseEntries.map((entry) => ({ ...entry }));
+  const pendingRunKeys = new Set<string>();
+  const pendingNames = new Set<string>();
+  for (const entry of out) {
+    if (entry.status === 'pending' || entry.status === 'action-required') {
+      pendingRunKeys.add(workflowRunIdentityKey(entry.url, entry.name));
+      pendingNames.add(entry.name.toLowerCase());
+    }
+  }
+
+  for (const run of supplements.unfinishedChecks) {
+    const key = workflowRunIdentityKey(run.url, run.name);
+    if (
+      pendingRunKeys.has(key) ||
+      (!run.url && pendingNames.has(run.name.toLowerCase()))
+    ) {
+      continue;
+    }
+    pendingRunKeys.add(key);
+    pendingNames.add(run.name.toLowerCase());
+    out.push({ ...run });
+  }
+
+  for (const approval of supplements.approvalChecks) {
+    if (approval.placeholder === true) {
+      out.push({ ...approval });
+      continue;
+    }
+    const key = workflowRunIdentityKey(approval.url, approval.name);
+    if (
+      pendingRunKeys.has(key) ||
+      (!approval.url && pendingNames.has(approval.name.toLowerCase()))
+    ) {
+      continue;
+    }
+    pendingRunKeys.add(key);
+    pendingNames.add(approval.name.toLowerCase());
+    out.push({ ...approval });
+  }
+
+  return out;
+}
+
+/**
+ * Fetches supplemental GitHub Actions workflow runs for an open PR head:
+ * - cross-repo `action_required` runs (often omitted from GraphQL rollups),
+ *   inserting a `placeholder: true` entry when lookup fails so the watch
+ *   evaluator does not prematurely declare `checks-passed` or `no-checks`;
+ * - unfinished workflow runs (`queued` / `waiting` / `in_progress`) whose
+ *   jobs have not yet registered check runs in `statusCheckRollup`.
+ */
+export async function fetchGitHubWorkflowRunSupplements(
+  input: GitHubWorkflowRunSupplementsInput,
+  cwd: string,
+  env?: BatchEnv,
+  options?: { signal?: AbortSignal },
+): Promise<FetchGitHubWorkflowRunSupplementsResult> {
+  const empty: GitHubWorkflowRunSupplements = {
+    approvalChecks: [],
+    unfinishedChecks: [],
+    approvalLookupFailed: false,
+  };
+  if (
+    (!input.checkApprovals || input.isCrossRepository !== true) &&
+    !input.checkUnfinished
+  ) {
+    return { kind: 'ok', supplements: empty };
+  }
+  const parsedUrl = parsePullRequestViewUrlParts(input.url);
+  if (!parsedUrl || !HEAD_SHA_PATTERN.test(input.headSha)) {
+    return { kind: 'ok', supplements: empty };
+  }
+  if (viewWorkingDirectoryProblem(cwd) !== undefined) {
+    return { kind: 'ok', supplements: empty };
+  }
+  const host = canonicalGhRepoHost(parsedUrl.host);
+  const childEnv = parsedUrl.hasPort
+    ? { ...(env ?? process.env), GH_HOST: host }
+    : env;
+  const hostArgs = parsedUrl.hasPort ? [] : ['--hostname', host];
+  const baseEndpoint = `repos/${parsedUrl.owner}/${parsedUrl.repo}/actions/runs`;
+  const expectedSha = input.headSha.toLowerCase();
+
+  const approvalChecks: GitHubPullRequestCheckEntry[] = [];
+  const unfinishedChecks: GitHubPullRequestCheckEntry[] = [];
+  let approvalLookupFailed = false;
+
+  if (input.checkApprovals && input.isCrossRepository === true) {
+    const endpoint = `${baseEndpoint}?head_sha=${encodeURIComponent(input.headSha)}&event=pull_request&status=action_required&per_page=100`;
+    const raw = await runGhRaw(
+      ['api', ...hostArgs, endpoint],
+      cwd,
+      childEnv,
+      GH_TIMEOUT_MS,
+      options?.signal,
+    );
+    if (raw.aborted || options?.signal?.aborted) {
+      return { kind: 'ok', supplements: empty };
+    }
+    if (raw.error?.code === 'ENOENT') {
+      return {
+        kind: 'cli_unavailable',
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
+      };
+    }
+    const errText = raw.stderr || raw.error?.message || '';
+    if (isGitHubRateLimitMessage(errText)) {
+      return { kind: 'rate_limited', message: 'API rate limit exceeded' };
+    }
+    const rows = !raw.error ? parseWorkflowRunRows(raw.stdout) : undefined;
+    if (rows === undefined) {
+      approvalLookupFailed = true;
+      approvalChecks.push({
+        name: 'Workflow approval status',
+        status: 'action-required',
+        placeholder: true,
+      });
+    } else {
+      const wantOwner = input.headRepositoryOwner?.toLowerCase();
+      for (const row of rows) {
+        if (
+          typeof row.head_sha === 'string' &&
+          row.head_sha.toLowerCase() !== expectedSha
+        ) {
+          continue;
+        }
+        if (
+          input.headRefName !== undefined &&
+          typeof row.head_branch === 'string' &&
+          row.head_branch !== input.headRefName
+        ) {
+          continue;
+        }
+        const rowOwner =
+          typeof row.head_repository?.owner?.login === 'string'
+            ? row.head_repository.owner.login.toLowerCase()
+            : undefined;
+        if (
+          wantOwner !== undefined &&
+          rowOwner !== undefined &&
+          rowOwner !== wantOwner
+        ) {
+          continue;
+        }
+        const name =
+          typeof row.name === 'string' && row.name.trim().length > 0
+            ? row.name.trim()
+            : typeof row.id === 'number'
+              ? `Workflow run ${row.id}`
+              : 'Workflow approval';
+        const url =
+          typeof row.html_url === 'string' && row.html_url.length > 0
+            ? row.html_url
+            : undefined;
+        approvalChecks.push({
+          name,
+          status: 'action-required',
+          ...(url ? { url } : {}),
+        });
+      }
+    }
+  }
+
+  if (input.checkUnfinished) {
+    const endpoint = `${baseEndpoint}?head_sha=${encodeURIComponent(input.headSha)}&per_page=100`;
+    const raw = await runGhRaw(
+      ['api', ...hostArgs, endpoint],
+      cwd,
+      childEnv,
+      GH_TIMEOUT_MS,
+      options?.signal,
+    );
+    if (raw.aborted || options?.signal?.aborted) {
+      return {
+        kind: 'ok',
+        supplements: { approvalChecks, unfinishedChecks, approvalLookupFailed },
+      };
+    }
+    if (raw.error?.code === 'ENOENT') {
+      return {
+        kind: 'cli_unavailable',
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
+      };
+    }
+    const errText = raw.stderr || raw.error?.message || '';
+    if (isGitHubRateLimitMessage(errText)) {
+      return { kind: 'rate_limited', message: 'API rate limit exceeded' };
+    }
+    const rows = !raw.error ? parseWorkflowRunRows(raw.stdout) : undefined;
+    if (rows !== undefined) {
+      for (const row of rows) {
+        if (
+          typeof row.head_sha === 'string' &&
+          row.head_sha.toLowerCase() !== expectedSha
+        ) {
+          continue;
+        }
+        const status =
+          typeof row.status === 'string' ? row.status.toLowerCase() : '';
+        if (!UNFINISHED_WORKFLOW_RUN_STATUSES.has(status)) continue;
+        const name =
+          typeof row.name === 'string' && row.name.trim().length > 0
+            ? row.name.trim()
+            : typeof row.id === 'number'
+              ? `Workflow run ${row.id}`
+              : 'Workflow run';
+        const url =
+          typeof row.html_url === 'string' && row.html_url.length > 0
+            ? row.html_url
+            : undefined;
+        unfinishedChecks.push({
+          name,
+          status: 'pending',
+          ...(url ? { url } : {}),
+        });
+      }
+    }
+  }
+
+  return {
+    kind: 'ok',
+    supplements: { approvalChecks, unfinishedChecks, approvalLookupFailed },
+  };
+}
+
+// ── Batched GraphQL PR watch fingerprints ──────────────────
+
+export interface GitHubPullRequestWatchFingerprint {
+  status: string;
+  remarks: string;
+  state: SessionPrState;
+  headSha: string;
+  inFlight: boolean;
+}
+
+export type FetchGitHubPullRequestWatchFingerprintResult =
+  | { kind: 'ok'; fingerprint: GitHubPullRequestWatchFingerprint }
+  | { kind: 'unsupported'; message: string }
+  | { kind: 'cli_unavailable'; binary?: string }
+  | {
+      kind: 'failed';
+      reason: GitHubPullRequestViewFailure;
+      message: string;
+      binary?: string;
+    };
+
+const FINGERPRINT_IN_FLIGHT_STATES = new Set([
+  'PENDING',
+  'QUEUED',
+  'IN_PROGRESS',
+  'WAITING',
+  'REQUESTED',
+  'EXPECTED',
+  'ACTION_REQUIRED',
+]);
+
+const FINGERPRINT_UNSUPPORTED_PATTERN =
+  /Field '(?:checkRunCountsByState|statusContextCountsByState|lastEditedAt|filteredCount|mergeQueueRemovals)' doesn't exist|Argument 'orderBy' on Field 'comments' doesn't exist|Unknown argument "orderBy"|IssueCommentOrder/i;
+
+function canonicalStateCounts(raw: unknown): {
+  encoded: string;
+  inFlight: boolean;
+} {
+  if (!Array.isArray(raw)) return { encoded: '', inFlight: false };
+  const pairs: Array<[string, number]> = [];
+  let inFlight = false;
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as { state?: unknown; count?: unknown };
+    if (typeof row.state !== 'string' || typeof row.count !== 'number')
+      continue;
+    const state = row.state.toUpperCase();
+    pairs.push([state, row.count]);
+    if (row.count > 0 && FINGERPRINT_IN_FLIGHT_STATES.has(state)) {
+      inFlight = true;
+    }
+  }
+  pairs.sort((a, b) => a[0].localeCompare(b[0]));
+  return {
+    encoded: pairs.map(([state, count]) => `${state}:${count}`).join(','),
+    inFlight,
+  };
+}
+
+function newestEditedTimestamp(connection: unknown): string {
+  if (!connection || typeof connection !== 'object') return '';
+  const nodes = (connection as { nodes?: unknown }).nodes;
+  if (!Array.isArray(nodes)) return '';
+  let best = '';
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    const edited = (node as { lastEditedAt?: unknown }).lastEditedAt;
+    if (typeof edited === 'string' && edited > best) best = edited;
+  }
+  return best;
+}
+
+function connectionTotalCount(connection: unknown): number {
+  if (!connection || typeof connection !== 'object') return 0;
+  const total = (connection as { totalCount?: unknown }).totalCount;
+  return typeof total === 'number' && Number.isFinite(total) ? total : 0;
+}
+
+/**
+ * Builds a compact status+remarks watch fingerprint from one GraphQL
+ * `PullRequestWatchFingerprint` node. Pure and exported for tests.
+ */
+export function buildGitHubPullRequestWatchFingerprint(
+  raw: unknown,
+): GitHubPullRequestWatchFingerprint | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const pr = raw as {
+    state?: unknown;
+    mergeable?: unknown;
+    headRefOid?: unknown;
+    comments?: unknown;
+    reviews?: unknown;
+    reviewThreads?: unknown;
+    mergeQueueRemovals?: { filteredCount?: unknown } | null;
+    commits?: {
+      nodes?: Array<{
+        commit?: {
+          statusCheckRollup?: {
+            contexts?: {
+              checkRunCountsByState?: unknown;
+              statusContextCountsByState?: unknown;
+            } | null;
+          } | null;
+        };
+      }>;
+    };
+  };
+  if (typeof pr.headRefOid !== 'string' || pr.headRefOid.length === 0) {
+    return undefined;
+  }
+  let state: SessionPrState;
+  switch (typeof pr.state === 'string' ? pr.state.toUpperCase() : '') {
+    case 'OPEN':
+      state = 'open';
+      break;
+    case 'MERGED':
+      state = 'merged';
+      break;
+    case 'CLOSED':
+      state = 'closed';
+      break;
+    default:
+      return undefined;
+  }
+  const mergeable =
+    typeof pr.mergeable === 'string' ? pr.mergeable.toUpperCase() : 'UNKNOWN';
+  const contexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+  const checkRuns = canonicalStateCounts(contexts?.checkRunCountsByState);
+  const statusContexts = canonicalStateCounts(
+    contexts?.statusContextCountsByState,
+  );
+  const removalCount =
+    typeof pr.mergeQueueRemovals?.filteredCount === 'number' &&
+    Number.isFinite(pr.mergeQueueRemovals.filteredCount)
+      ? pr.mergeQueueRemovals.filteredCount
+      : 0;
+  const status = [
+    state.toUpperCase(),
+    mergeable,
+    pr.headRefOid,
+    checkRuns.encoded,
+    statusContexts.encoded,
+    removalCount,
+  ].join(' ');
+  const remarks = [
+    connectionTotalCount(pr.comments),
+    newestEditedTimestamp(pr.comments),
+    connectionTotalCount(pr.reviews),
+    newestEditedTimestamp(pr.reviews),
+    connectionTotalCount(pr.reviewThreads),
+  ].join(' ');
+  const inFlight =
+    state === 'open' &&
+    (mergeable === 'UNKNOWN' || checkRuns.inFlight || statusContexts.inFlight);
+  return {
+    status,
+    remarks,
+    state,
+    headSha: pr.headRefOid,
+    inFlight,
+  };
+}
+
+function fingerprintBatchQuery(
+  items: ReadonlyArray<{ number: number }>,
+  githubCom: boolean,
+): string[] {
+  const mergeQueueField = githubCom
+    ? `\n  mergeQueueRemovals: timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {\n    filteredCount\n  }`
+    : '';
+  const fragment = `fragment PrWatchFingerprintFields on PullRequest {
+  state
+  mergeable
+  headRefOid
+  comments(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    totalCount
+    nodes {
+      lastEditedAt
+    }
+  }
+  reviews(last: 100) {
+    totalCount
+    nodes {
+      lastEditedAt
+    }
+  }
+  reviewThreads {
+    totalCount
+  }${mergeQueueField}
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          contexts {
+            checkRunCountsByState {
+              state
+              count
+            }
+            statusContextCountsByState {
+              state
+              count
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+  const aliases = items.map(
+    ({ number }, i) =>
+      `pr${i}: pullRequest(number: ${number}) { ...PrWatchFingerprintFields }`,
+  );
+  return [
+    '-f',
+    `query=query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { ${aliases.join('\n')} } }\n${fragment}`,
+  ];
+}
+
+/**
+ * Fetches lightweight watch fingerprints for up to
+ * {@link GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE} PRs per repo in a single
+ * GraphQL query. Returns `{ kind: 'unsupported' }` on older GHES instances
+ * lacking count/edit fields so callers fall back cleanly to full views.
+ */
+export async function fetchGitHubPullRequestWatchFingerprintsBatch(
+  urls: readonly string[],
+  cwd: string,
+  env?: BatchEnv,
+  options?: BatchOptions,
+): Promise<Map<string, FetchGitHubPullRequestWatchFingerprintResult>> {
+  const results = new Map<
+    string,
+    FetchGitHubPullRequestWatchFingerprintResult
+  >();
+  const groups = new Map<
+    string,
+    Map<number, { url: string; urls: string[]; number: number }>
+  >();
+  const problem = viewWorkingDirectoryProblem(cwd);
+  for (const raw of urls) {
+    const url = pullRequestViewUrl(raw);
+    if (!url || problem) {
+      results.set(
+        raw,
+        !url
+          ? {
+              kind: 'failed',
+              reason: 'not_a_pr_url',
+              message: 'not a pull request URL',
+            }
+          : { kind: 'failed', ...problem! },
+      );
+      continue;
+    }
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:') {
+      results.set(raw, {
+        kind: 'unsupported',
+        message: 'fingerprint batch requires https',
+      });
+      continue;
+    }
+    const [, owner, repo, n] = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+    const key =
+      `${parsed.protocol}//${canonicalGhRepoHost(parsed.host)}/${owner}/${repo}`.toLowerCase();
+    let group = groups.get(key);
+    if (!group) {
+      group = new Map();
+      groups.set(key, group);
+    }
+    const number = Number(n);
+    const entry = group.get(number) ?? { url, urls: [], number };
+    entry.urls.push(raw);
+    group.set(number, entry);
+  }
+
+  const put = (
+    item: { urls: string[] },
+    value: FetchGitHubPullRequestWatchFingerprintResult,
+  ) => {
+    for (const u of item.urls) results.set(u, value);
+  };
+
+  const limited = new Map<
+    string,
+    FetchGitHubPullRequestWatchFingerprintResult
+  >();
+  let unavailable: FetchGitHubPullRequestWatchFingerprintResult | undefined;
+  const canStart = () =>
+    !options?.signal?.aborted && (options?.canStart?.() ?? true);
+
+  for (const group of groups.values()) {
+    const items = [...group.values()];
+    const parsed = new URL(items[0]!.url);
+    const host = canonicalGhRepoHost(parsed.host);
+    const [, owner, repo] = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+    const childEnv = parsed.port
+      ? { ...(env ?? process.env), GH_HOST: host }
+      : env;
+    const hostArgs = parsed.port ? [] : ['--hostname', host];
+    const githubCom = isGithubComHost(host);
+
+    for (
+      let offset = 0;
+      offset < items.length;
+      offset += GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE
+    ) {
+      const chunk = items.slice(
+        offset,
+        offset + GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE,
+      );
+      const blocked = unavailable ?? limited.get(host);
+      if (blocked) {
+        for (const item of chunk) put(item, blocked);
+        continue;
+      }
+      if (!canStart()) return results;
+      const raw = await runGhRaw(
+        [
+          'api',
+          'graphql',
+          ...hostArgs,
+          '-f',
+          `owner=${owner}`,
+          '-f',
+          `repo=${repo}`,
+          ...fingerprintBatchQuery(chunk, githubCom),
+        ],
+        cwd,
+        childEnv,
+        GH_BATCH_TIMEOUT_MS,
+        options?.signal,
+      );
+      if (raw.aborted || options?.signal?.aborted) return results;
+      if (raw.error?.code === 'ENOENT') {
+        unavailable = {
+          kind: 'cli_unavailable',
+          ...fallbackBinaryField(ghEnv(childEnv), cwd),
+        };
+        for (const item of chunk) put(item, unavailable);
+        continue;
+      }
+      const envelope = batchEnvelope(raw.stdout);
+      const errors = Array.isArray(envelope?.errors)
+        ? envelope.errors.filter((e) => e && typeof e === 'object')
+        : [];
+      const rate = (e: BatchError) =>
+        e.type === 'RATE_LIMITED' ||
+        isGitHubRateLimitMessage(String(e.message ?? ''));
+      const throttled =
+        errors.some(rate) ||
+        isGitHubRateLimitMessage(raw.stderr) ||
+        isGitHubRateLimitMessage(String(envelope?.message ?? ''));
+      if (throttled) {
+        const rateResult: FetchGitHubPullRequestWatchFingerprintResult = {
+          kind: 'failed',
+          reason: 'gh_failed',
+          message: 'API rate limit exceeded',
+          ...fallbackBinaryField(ghEnv(childEnv), cwd),
+        };
+        limited.set(host, rateResult);
+        if (!errors.some(rate) || !envelope?.data?.repository) {
+          for (const item of chunk) put(item, rateResult);
+          continue;
+        }
+      }
+
+      const unsupportedErr = errors.find((e) =>
+        FINGERPRINT_UNSUPPORTED_PATTERN.test(String(e.message ?? '')),
+      );
+      if (unsupportedErr || FINGERPRINT_UNSUPPORTED_PATTERN.test(raw.stderr)) {
+        const message =
+          typeof unsupportedErr?.message === 'string'
+            ? unsupportedErr.message.slice(0, GH_ERROR_RAW_MAX)
+            : 'watch fingerprint fields unsupported by host';
+        for (const item of chunk) put(item, { kind: 'unsupported', message });
+        continue;
+      }
+
+      const repository = envelope?.data?.repository;
+      const globalError = errors.find(
+        (e) =>
+          e.path?.[0] !== 'repository' ||
+          !chunk.some((_, i) => e.path?.[1] === `pr${i}`),
+      );
+      if (!repository || globalError || (raw.error && !errors.length)) {
+        const reason: GitHubPullRequestViewFailure =
+          raw.error?.killed === true ? 'timed_out' : 'gh_failed';
+        const message =
+          typeof globalError?.message === 'string'
+            ? globalError.message.slice(0, GH_ERROR_RAW_MAX)
+            : ghErrorMessage(raw.error ?? new Error(raw.stderr), 'gh api');
+        const result: FetchGitHubPullRequestWatchFingerprintResult = {
+          kind: 'failed',
+          reason,
+          message,
+          ...fallbackBinaryField(ghEnv(childEnv), cwd),
+        };
+        for (const item of chunk) put(item, result);
+        continue;
+      }
+
+      for (const [i, item] of chunk.entries()) {
+        const alias = `pr${i}`;
+        const local = errors.filter((e) => e.path?.[1] === alias);
+        if (local.some(rate)) {
+          put(item, limited.get(host)!);
+          continue;
+        }
+        const node = repository[alias];
+        if (local.length > 0 || !node) {
+          const msg =
+            typeof local[0]?.message === 'string'
+              ? local[0].message.slice(0, GH_ERROR_RAW_MAX)
+              : 'Could not resolve to a PullRequest';
+          put(item, {
+            kind: 'failed',
+            reason: 'gh_failed',
+            message: msg,
+            ...fallbackBinaryField(ghEnv(childEnv), cwd),
+          });
+          continue;
+        }
+        const fingerprint = buildGitHubPullRequestWatchFingerprint(node);
+        if (!fingerprint) {
+          put(item, {
+            kind: 'unsupported',
+            message: 'incomplete watch fingerprint payload',
+          });
+        } else {
+          put(item, { kind: 'ok', fingerprint });
+        }
+      }
+    }
+  }
+  return results;
 }
 
 // ── PR changed files ───────────────────────────────────────
@@ -2957,7 +3932,8 @@ export async function fetchGitHubPullRequestFiles(
 // `latestOpinionatedReviews(last: 20)` reads active approver logins (~441 max
 // GraphQL nodes instead of 10,100). `body` is checked for emptiness in memory
 // only and is never returned or persisted.
-const GH_PR_COMMENT_ACTIVITY_FIELDS = `      comments(last: 1) {
+const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
+      comments(last: 1) {
         nodes { id createdAt author { login } }
       }
       reviews(last: 20) {
@@ -2998,6 +3974,8 @@ ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
 export interface GitHubPullRequestCommentActivity {
+  /** GitHub's review decision for the PR; `null` when reported as no decision. */
+  reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
@@ -3232,7 +4210,16 @@ function parseGhPrCommentActivityRecord(
     }
   }
 
+  const hasReviewDecision = Object.prototype.hasOwnProperty.call(
+    record,
+    'reviewDecision',
+  );
+  const reviewDecision = hasReviewDecision
+    ? mapReviewDecision(record['reviewDecision'])
+    : undefined;
+
   return {
+    ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
     ...(unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads }

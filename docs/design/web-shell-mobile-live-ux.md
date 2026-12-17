@@ -27,7 +27,7 @@ When Live Voice (`realtime_voice_web` / `realtime_voice`) is enabled on a daemon
   - Always show when `showMobileControlsRow` is true (welcome/new-session dedicated controls row), where the bottom row holds only `+`, voice controls, and Send (`>= 129px` spare at 375px).
   - On compact single-row active sessions (`!showMobileControlsRow`), compute `mobileLiveTriggerFits` inside the existing toolbar `ResizeObserver` `useLayoutEffect` (re-running whenever `core.hasContent`, `voiceActive`, `mobileVoiceActive`, `voiceBridge.liveVoiceSupported`, or `voiceBridge.liveVoiceActive` changes):
     - Subtract the inline Live trigger width (`[data-web-shell-live-inline-trigger]`, `liveInlineSpace`) in both idle and active call states, and use the unwrapped sum of other visible right-hand children as a floor when `isMobile && liveVoiceSupported` so transient flex-wrap frames cannot under-report `toolbarRight` width or oscillate, and ending an active call at 390px+ cannot unmount the inline trigger for a frame.
-    - Reserve the inline Live action slot (`Math.ceil(46 + rightGap)`) before expanding optional chip text labels whenever Live Voice is enabled and `availableWidth` fits it, so switching between short and long model names never evicts the Live button; when `mobileLiveTriggerFits` is false on narrow screens (e.g. 375px) while an active call force-mounts the trigger, deduct its live width from `labelBudget` so chip labels cannot expand into the active button. When Live Voice is disabled, `0px` is reserved and label expansion is unchanged. When a narrow 375px active toolbar or a running-with-draft `Stop` button drops `availableWidth` below the slot threshold, the inactive inline trigger retreats cleanly back into the `+` menu top.
+    - Reserve the inline Live action slot (`Math.ceil(46 + rightGap)`) before expanding optional chip text labels whenever Live Voice is enabled and `availableWidth` fits it, so switching between short and long model names never evicts the Live button; when `mobileLiveTriggerFits` is false on narrow screens (e.g. 360px) while an active call force-mounts the trigger, deduct its live width from `labelBudget` so chip labels cannot expand into the active button. When Live Voice is disabled, `0px` is reserved and label expansion is unchanged. When a narrow 360px active toolbar or a running-with-draft `Stop` button drops `availableWidth` below the slot threshold, the inactive inline trigger retreats cleanly back into the `+` menu top.
 - Desktop layout (`!isMobile`) is untouched.
 
 ### S3 — Compact 2-Column Media/File Quick Grid (`AddMenu`)
@@ -43,7 +43,7 @@ When Live Voice (`realtime_voice_web` / `realtime_voice`) is enabled on a daemon
 
 ## Non-Goals / Constraints
 
-- Do not force a permanent 7th `44px` button onto 375px active-session toolbars or 390px running-with-draft toolbars (which would wrap or violate the 44px touch target floor).
+- Do not force a permanent 7th `44px` button onto 360px active-session toolbars or 390px running-with-draft toolbars (which would wrap or violate the 44px touch target floor).
 - Do not place Live triggers into the session header or the mobile editing strip (`mobileEditingKeys`).
 - Do not modify desktop toolbar, desktop `+` dropdown, or desktop sidebar rail order.
 
@@ -52,5 +52,5 @@ When Live Voice (`realtime_voice_web` / `realtime_voice`) is enabled on a daemon
 1. At 375×667, 390×844, and 430×932, `Open Live Voice` is the first button in the mobile `+` drawer and is fully visible inside the scroll viewport with 0px scroll.
 2. Media/upload actions in the mobile `+` drawer render in a 2-column grid with every tile height `>= 44px` (43.5px WebKit tolerance).
 3. The bottom scroll-overflow fade renders when drawer content overflows and clears once scrolled to the bottom.
-4. Mobile welcome composer exposes the inline Live trigger (`>= 44×44px`) at 375px without wrapping; active sessions expose it when toolbar width fits (e.g. 390px idle) and hide it cleanly when space is tight (e.g. 375px idle or running with draft + Stop button), with zero oscillation and zero horizontal overflow.
+4. Mobile welcome composer exposes the inline Live trigger (`>= 44×44px`) at 375px without wrapping; active sessions expose it when toolbar width fits (e.g. 375px and 390px idle with 12px gutters) and hide it cleanly when space is tight (e.g. 360px idle or running with draft + Stop button), with zero oscillation and zero horizontal overflow.
 5. In the phone navigation sheet, `Live` appears before `Live monitor` and `Channels` when Live is enabled in capabilities, and stays in its default `tools` position when disabled.
