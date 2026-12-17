@@ -65,4 +65,16 @@ describe('SkillManager.parseSkillContent: the mcp field through the real YAML pa
       'confluence',
     ]);
   });
+
+  it('strips the quotes of a scalar the simple parser hands over verbatim', () => {
+    const tabIndented = 'x:\n\ty: 1';
+    expect(mcpServers("mcp: 'jira'\n" + tabIndented)).toEqual(['jira']);
+    expect(mcpServers('mcp: "jira"\n' + tabIndented)).toEqual(['jira']);
+    // The comma shorthand keeps working under the fallback too: the quotes
+    // go before the comma split, not into the names.
+    expect(mcpServers('mcp: "jira, confluence"\n' + tabIndented)).toEqual([
+      'jira',
+      'confluence',
+    ]);
+  });
 });

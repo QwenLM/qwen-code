@@ -307,7 +307,12 @@ describe('SkillTool', () => {
       config as unknown as {
         getMcpServerUnavailableReason: ReturnType<typeof vi.fn>;
       }
-    ).getMcpServerUnavailableReason = vi.fn((name: string) => reasons[name]);
+    ).getMcpServerUnavailableReason = vi.fn(
+      // Own-property lookup: `reasons[name]` inherits Object.prototype, so a
+      // probe for "constructor" returned the Object function.
+      (name: string) =>
+        Object.hasOwn(reasons, name) ? reasons[name] : undefined,
+    );
   };
 
   it('distinguishes unusable from unconfigured MCP dependencies (#17323 R3-1)', async () => {
@@ -333,6 +338,24 @@ describe('SkillTool', () => {
     expect(text).toContain('remove them from mcp.excluded');
     // The excluded server is NOT told to "add to settings.json"
     expect(text).not.toContain('not configured: excluded-srv');
+  });
+
+  it('states a repeated unusable reason guidance once (#17323 S2)', async () => {
+    const skill = mcpSkill('mcp-twice-excluded', ['excluded-a', 'excluded-b']);
+    setSkills([skill]);
+    loads(skill);
+    // Real-Config shape: excluded servers stay in getMcpServers().
+    setMcpServers('excluded-a', 'excluded-b');
+    setUnavailableReasons({
+      'excluded-a': 'excluded',
+      'excluded-b': 'excluded',
+    });
+
+    const text = await execText('mcp-twice-excluded');
+    expect(text).toContain('configured but currently unusable');
+    // Both names listed, the shared guidance sentence only once.
+    expect(text).toContain('excluded-a, excluded-b');
+    expect(text.match(/remove them from mcp\.excluded/g)).toHaveLength(1);
   });
 
   it('reports an allow-list-blocked dependency as unusable, not unconfigured (#17323 F2)', async () => {
@@ -369,6 +392,21 @@ describe('SkillTool', () => {
     // "Add it to settings.json" is advice for missing-server alone.
     expect(text).toContain('not configured: missing-server');
     expect(text).not.toContain('not configured: github');
+  });
+
+  it('reports an Object.prototype-key dependency as not configured (#17323 R15)', async () => {
+    const skill = mcpSkill('mcp-proto', ['constructor']);
+    setSkills([skill]);
+    loads(skill);
+    setMcpServers();
+    setUnavailableReasons({});
+
+    const text = await execText('mcp-proto');
+    expect(text).toContain('not configured: constructor');
+    // A name configured nowhere must not inherit the unusable text. The
+    // classifier-side leak that let it is pinned against a real Config in
+    // config.test.ts ("does not admit Object.prototype key names").
+    expect(text).not.toContain('configured but currently unusable');
   });
 
   it('adds no MCP warning when all declared servers are registered (#17317)', async () => {

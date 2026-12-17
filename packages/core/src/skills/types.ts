@@ -6,6 +6,7 @@
 
 import { parse as parseYaml } from 'yaml';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
+import { stripMatchingQuotes } from '../tools/select-query.js';
 
 /**
  * Represents the storage level for a skill configuration.
@@ -347,11 +348,13 @@ export function parseMcpServersField(
 
 /**
  * A string `mcp:` value as a list: a flow-style list is parsed as YAML, any
- * other string is the comma-separated shorthand.
+ * other string is the comma-separated shorthand. Under the simple parser
+ * fallback a scalar arrives with its quotes, so one matching pair is
+ * stripped before the split (#17323 R15).
  */
 function parseMcpList(value: string): unknown[] {
   if (!value.trimStart().startsWith('[')) {
-    return value.split(',');
+    return stripMatchingQuotes(value).split(',');
   }
   try {
     const list: unknown = parseYaml(value, { schema: 'core' });
