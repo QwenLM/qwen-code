@@ -90,6 +90,11 @@ import {
   mergeSubSessionDependencies,
   DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
+import {
+  readsInheritedSubSessionPolicy,
+  resolveConfirmedModelChannel,
+  resolveSessionModelPolicy,
+} from './session-model-policy.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
@@ -402,7 +407,8 @@ export class SubSessionLaunchRefusal extends Error {
       | 'session_not_found'
       | 'parent_not_persisted'
       | 'unauthorized'
-      | 'approval_mode_incompatible',
+      | 'approval_mode_incompatible'
+      | 'model_policy_rejected',
     message: string,
   ) {
     super(message);
@@ -411,6 +417,8 @@ export class SubSessionLaunchRefusal extends Error {
 
 /** What a target launcher needs to know about a caller in another workspace. */
 export interface RemoteSubSessionCaller {
+  /** Resolve the caller's confirmed channel only when the target inherits. */
+  resolveParentModelChannel?: () => Promise<string | undefined>;
   /** The caller's live approval mode at admission. */
   approvalMode: ApprovalMode;
   /** Inherited automatic-memory opt-out when the parent session opted out. */
@@ -497,6 +505,7 @@ export interface SubSessionTargetWorkspace {
 }
 
 export interface CreateSubSessionLauncherOptions {
+  modelPolicyEnv?: Readonly<NodeJS.ProcessEnv>;
   getArchiveCoordinator?: () => SessionArchiveCoordinator | undefined;
   getBridge: () => AcpSessionBridge | undefined;
   getStandaloneSessionService?: () => StandaloneSubSessionService | undefined;
@@ -710,8 +719,16 @@ async function readCallerSelection(
       ? option.currentValue
       : undefined;
   };
+  const modelServiceId = selected('model');
+  if (
+    modelServiceId === undefined ||
+    modelServiceId === null ||
+    (typeof modelServiceId === 'string' && !modelServiceId.trim())
+  ) {
+    return undefined;
+  }
   return parseSessionStartupConfig({
-    modelServiceId: selected('model'),
+    modelServiceId,
     reasoningEffort: selected('reasoning_effort'),
   });
 }
@@ -2490,19 +2507,14 @@ export function createSubSessionLauncher(
     let turn!: ReturnType<AcpSessionBridge['sendPrompt']>;
     let promptAdmission: Promise<void> | undefined;
     const prepareAndQueue = async (): Promise<BridgeSession> => {
-      const startupConfig =
+      const readLocalCallerSelection = () =>
         !remote &&
         !byPerson &&
         !reusing &&
         !info.model &&
         !isScheduledTaskRunSource(info)
-          ? await readCallerSelection(bridge, info.callerSessionId)
-          : undefined;
-      const selection = info.model
-        ? { modelServiceId: info.model }
-        : startupConfig
-          ? { startupConfig }
-          : {};
+          ? readCallerSelection(bridge, info.callerSessionId)
+          : Promise.resolve(undefined);
       let sub: BridgeSession;
       let assertTargetReady: (() => void) | undefined;
       if (followUpSessionId !== undefined) {
@@ -2521,6 +2533,12 @@ export function createSubSessionLauncher(
           reusedClient = { sessionId: sub.sessionId, clientId: sub.clientId };
         }
       } else if (standalone) {
+        const callerStartupConfig = await readLocalCallerSelection();
+        const selection = info.model
+          ? { modelServiceId: info.model }
+          : callerStartupConfig
+            ? { startupConfig: callerStartupConfig }
+            : {};
         const created = await standaloneService!.createChildWithInitialPrompt(
           {
             sessionId: randomUUID(),
@@ -2695,8 +2713,70 @@ export function createSubSessionLauncher(
           };
           assertCurrent();
         }
+        if (
+          remote &&
+          !remote.resolveParentModelChannel &&
+          !isScheduledTaskRunSource(info) &&
+          !info.model?.trim() &&
+          !opts.modelPolicyEnv &&
+          readsInheritedSubSessionPolicy(boundWorkspace)
+        ) {
+          throw new SubSessionLaunchRefusal(
+            'model_policy_rejected',
+            'Cannot confirm the parent model. Specify a model explicitly.',
+          );
+        }
+        let policyStartupConfig:
+          | Awaited<ReturnType<typeof resolveSessionModelPolicy>>
+          | undefined;
+        if (
+          !isScheduledTaskRunSource(info) &&
+          !info.model?.trim() &&
+          opts.modelPolicyEnv &&
+          isTrusted?.(bridge)
+        ) {
+          try {
+            policyStartupConfig = await resolveSessionModelPolicy(
+              boundWorkspace,
+              opts.modelPolicyEnv,
+              async () => {
+                if (remote) {
+                  return remote.resolveParentModelChannel?.();
+                }
+                if (!opts.modelPolicyEnv) return undefined;
+                const status = bridge.getConfirmedSessionContextStatus
+                  ? await bridge.getConfirmedSessionContextStatus(
+                      info.callerSessionId,
+                    )
+                  : await bridge.getSessionContextStatus(info.callerSessionId);
+                return resolveConfirmedModelChannel(status.state.models);
+              },
+            );
+          } catch (error) {
+            throw error instanceof SubSessionLaunchRefusal
+              ? error
+              : new SubSessionLaunchRefusal(
+                  'model_policy_rejected',
+                  error instanceof Error ? error.message : String(error),
+                );
+          }
+          remote?.assertCurrent();
+          assertLocalCurrent?.();
+          if (stopAc.signal.aborted || !isTrusted?.(bridge))
+            throw new Error('Target workspace is no longer available.');
+        }
+        const callerStartupConfig = await readLocalCallerSelection();
+        const startupConfig =
+          policyStartupConfig &&
+          callerStartupConfig?.reasoningEffort !== undefined
+            ? {
+                ...policyStartupConfig,
+                reasoningEffort: callerStartupConfig.reasoningEffort,
+              }
+            : (policyStartupConfig ?? callerStartupConfig);
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
+          ...(startupConfig ? { startupConfig } : {}),
           ...(worktree ? { worktree } : {}),
           sessionScope: 'thread', // force a fresh top-level session, never attach
           // Record the caller as the sub-session's parent so the UI can link it
@@ -2706,7 +2786,9 @@ export function createSubSessionLauncher(
             info.sourceType ||
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
-          ...selection,
+          ...(info.model && !startupConfig
+            ? { modelServiceId: info.model }
+            : {}),
           ...(inheritedAutomaticMemory
             ? { automaticMemory: inheritedAutomaticMemory }
             : {}),
@@ -4289,6 +4371,21 @@ export function createSubSessionLauncher(
       return await trackLaunch(
         target.launcher.launchForRemoteCaller(local, {
           approvalMode: callerApproval.mode,
+          ...(!local.model?.trim() && !local.sessionId
+            ? {
+                resolveParentModelChannel: async () => {
+                  if (!opts.modelPolicyEnv) return undefined;
+                  const status = bridge.getConfirmedSessionContextStatus
+                    ? await bridge.getConfirmedSessionContextStatus(
+                        info.callerSessionId,
+                      )
+                    : await bridge.getSessionContextStatus(
+                        info.callerSessionId,
+                      );
+                  return resolveConfirmedModelChannel(status.state.models);
+                },
+              }
+            : {}),
           ...(callerAutomaticMemory
             ? { automaticMemory: callerAutomaticMemory }
             : {}),

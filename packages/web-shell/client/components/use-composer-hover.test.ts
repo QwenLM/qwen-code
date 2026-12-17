@@ -65,3 +65,47 @@ it('cancels queued previews on scope change, disable, removal and unmount', () =
   unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('ignores pointer entry without hover capability or while a button is held', () => {
+  vi.useFakeTimers();
+  let matches = false;
+  const matchMedia = vi.fn(() => ({ matches }));
+  vi.stubGlobal('matchMedia', matchMedia);
+  const button = document.createElement('button');
+  document.body.append(button);
+  vi.spyOn(button, 'getClientRects').mockReturnValue([
+    new DOMRect(),
+  ] as unknown as DOMRectList);
+  const { result } = renderHook(() =>
+    useComposerHover(false, {
+      sessionId: 'a',
+      composerId: 'one',
+      language: 'en',
+      theme: 'dark',
+    }),
+  );
+  const enter = (buttons = 0) =>
+    result.current.hover.model.trigger.onPointerEnter({
+      pointerType: 'mouse',
+      buttons,
+      currentTarget: button,
+    } as PointerEvent<HTMLButtonElement>);
+  const advance = () =>
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+  enter();
+  advance();
+  expect(result.current.modelDropdownOpen).toBe(false);
+  expect(matchMedia).toHaveBeenCalledWith('(hover: hover) and (pointer: fine)');
+
+  matches = true;
+  enter(1);
+  advance();
+  expect(result.current.modelDropdownOpen).toBe(false);
+
+  enter();
+  advance();
+  expect(result.current.modelDropdownOpen).toBe(true);
+});
