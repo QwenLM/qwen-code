@@ -7,7 +7,7 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { reconnectCommand } from './reconnect.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import { assembleMcpServers } from '../../config/mcpServers.js';
+import { assembleMcpServers } from '@qwen-code/serve/support/config/mcpServers.js';
 import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
 import { Config, ExtensionManager } from '@qwen-code/qwen-code-core';
 
@@ -27,7 +27,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(),
 }));
 
-vi.mock('../../config/mcpServers.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpServers.js', () => ({
   assembleMcpServers: mockAssembleMcpServers,
 }));
 
@@ -35,7 +35,7 @@ vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: mockIsWorkspaceTrusted,
 }));
 
-vi.mock('../../config/mcpApprovals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
   getPendingGatedMcpServers: mockGetPendingGatedMcpServers,
 }));
 

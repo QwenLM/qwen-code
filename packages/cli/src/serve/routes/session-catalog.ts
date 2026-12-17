@@ -84,6 +84,7 @@ const catalogRequestSchema = z
     options: z
       .object({
         sortBy: z.enum(SESSION_CATALOG_SORT_KEYS).optional(),
+        groupByParent: z.boolean().optional(),
         size: z.number().int().min(1).max(100).optional(),
         archiveState: z.enum(['active', 'archived']).optional(),
         view: z.literal('organized').optional(),
