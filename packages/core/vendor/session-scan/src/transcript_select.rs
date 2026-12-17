@@ -64,6 +64,8 @@ enum Subtype {
     Microcompaction,
     MemoryCatalogSnapshot,
     PermissionContextSnapshot,
+    StartupContext,
+    ContextReminder,
     SlashCommand,
     SessionClear,
     UiTelemetry,
@@ -113,6 +115,8 @@ impl Subtype {
             "microcompaction" => Some(Self::Microcompaction),
             "memory_catalog_snapshot" => Some(Self::MemoryCatalogSnapshot),
             "permission_context_snapshot" => Some(Self::PermissionContextSnapshot),
+            "startup_context" => Some(Self::StartupContext),
+            "context_reminder" => Some(Self::ContextReminder),
             "slash_command" => Some(Self::SlashCommand),
             "session_clear" => Some(Self::SessionClear),
             "ui_telemetry" => Some(Self::UiTelemetry),
@@ -2073,6 +2077,8 @@ fn select_api_history(idx: &BuiltIndex) -> (Vec<bool>, isize) {
                 | Subtype::MemoryCatalogSnapshot
                 | Subtype::PermissionContextSnapshot
                 | Subtype::GoalTurnEnd
+                | Subtype::StartupContext
+                | Subtype::ContextReminder
                 | Subtype::BackgroundNotificationDelivery
                 | Subtype::SlashCommand
         );
@@ -3799,6 +3805,39 @@ mod tests {
         // u1 is before compression, so not ROLE_MODEL (only ROLE_REPLAY = 64)
         assert!(json.contains(r#"["u1",64,"#), "got: {}", json);
         assert!(json.contains(r#""initialTurn":2"#), "got: {}", json);
+        cleanup_temp(&path);
+    }
+
+    #[test]
+    fn select_restore_sends_startup_context_and_reminders_after_compression() {
+        let sid = "s-prelude";
+        let (path, size) = write_temp_jsonl(
+            sid,
+            &[
+                r#"{"uuid":"p1","parentUuid":null,"sessionId":"s-prelude","timestamp":"2026-01-01T00:00:00.000Z","type":"system","subtype":"startup_context","message":{"role":"user","parts":[{"text":"old prelude"}]}}"#,
+                r#"{"uuid":"u1","parentUuid":"p1","sessionId":"s-prelude","timestamp":"2026-01-01T00:00:01.000Z","type":"user","promptId":"s-prelude########1","message":{"role":"user","parts":[{"text":"hi"}]}}"#,
+                r#"{"uuid":"c1","parentUuid":"u1","sessionId":"s-prelude","timestamp":"2026-01-01T00:00:02.000Z","type":"system","subtype":"chat_compression","systemPayload":{"compressedHistory":[{"role":"user","parts":[{"text":"summary"}]}],"info":{"newTokenCount":40}}}"#,
+                r#"{"uuid":"p2","parentUuid":"c1","sessionId":"s-prelude","timestamp":"2026-01-01T00:00:03.000Z","type":"system","subtype":"startup_context","message":{"role":"user","parts":[{"text":"new prelude"}]}}"#,
+                r#"{"uuid":"r1","parentUuid":"p2","sessionId":"s-prelude","timestamp":"2026-01-01T00:00:04.000Z","type":"system","subtype":"context_reminder","message":{"role":"user","parts":[{"text":"reminder"}]}}"#,
+                r#"{"uuid":"u2","parentUuid":"r1","sessionId":"s-prelude","timestamp":"2026-01-01T00:00:05.000Z","type":"user","promptId":"s-prelude########2","message":{"role":"user","parts":[{"text":"next"}]}}"#,
+            ],
+        );
+        let mut out = Vec::new();
+        cmd_select_restore_to_writer(&path, &default_restore_opts(sid, size), &mut out).unwrap();
+        let json = String::from_utf8(out).unwrap();
+        assert!(json.contains(r#""status":"ok""#), "got: {}", json);
+        let selected = &json[json.find(r#""runtimeSelected""#).unwrap()..];
+        let role = |uuid: &str| -> u32 {
+            let key = format!(r#"["{}","#, uuid);
+            let at = selected.find(&key).unwrap_or_else(|| panic!("{} missing: {}", uuid, json));
+            let rest = &selected[at + key.len()..];
+            rest[..rest.find(',').unwrap()].parse().unwrap()
+        };
+        // Mirrors selectApiHistoryRecordUuids: only records after the
+        // compression point reach the model (ROLE_MODEL = 1).
+        assert_eq!(role("p1") & 1, 0, "got: {}", json);
+        assert_eq!(role("p2") & 1, 1, "got: {}", json);
+        assert_eq!(role("r1") & 1, 1, "got: {}", json);
         cleanup_temp(&path);
     }
 
