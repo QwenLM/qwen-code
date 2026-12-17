@@ -26,6 +26,11 @@ import type {
   RuleType,
 } from '@qwen-code/qwen-code-core/permissions/types.js';
 import { parseRule } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
+import {
+  SCOPE_LABEL_GAP,
+  permissionScopeItems,
+  scopeRowWidth,
+} from '../utils/permission-scope-row.js';
 import { isPathWithinRoot } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
 
 // ---------------------------------------------------------------------------
@@ -49,34 +54,6 @@ type DialogView =
   | 'ws-dir-list' // workspace directory list
   | 'ws-add-dir-input' // text input for adding a directory
   | 'ws-remove-confirm'; // confirm directory removal
-
-// ---------------------------------------------------------------------------
-// Scope items (matches Claude Code screenshot layout)
-// ---------------------------------------------------------------------------
-
-interface PermScopeItem {
-  label: string;
-  description: string;
-  value: SettingScope;
-  key: string;
-}
-
-function getPermScopeItems(): PermScopeItem[] {
-  return [
-    {
-      label: t('Project settings'),
-      description: t('Checked in at .qwen/settings.json'),
-      value: SettingScope.Workspace,
-      key: 'project',
-    },
-    {
-      label: t('User settings'),
-      description: t('Saved in at ~/.qwen/settings.json'),
-      value: SettingScope.User,
-      key: 'user',
-    },
-  ];
-}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -853,7 +830,9 @@ export function PermissionsDialog({
   }
 
   if (view === 'add-rule-scope') {
-    const scopeItems = getPermScopeItems();
+    // DialogManager already caps columns at the app's content width.
+    // Reserve a border and a padding cell on either side of the list.
+    const scopeItems = permissionScopeItems(scopeRowWidth(columns - 4, 2));
     return (
       <Box flexDirection="column">
         <Box
@@ -876,7 +855,7 @@ export function PermissionsDialog({
           <Text>{t('Where should this rule be saved?')}</Text>
           <RadioButtonSelect
             items={scopeItems.map((s) => ({
-              label: `${s.label}    ${s.description}`,
+              label: `${s.label}${' '.repeat(SCOPE_LABEL_GAP)}${s.description}`,
               value: s.value,
               key: s.key,
             }))}
