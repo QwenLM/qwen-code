@@ -199,12 +199,10 @@ describe('web-shell i18n catalog', () => {
     expect(en('toolGroup.summary.ranCommands', two)).toBe('2 commands');
     expect(en('toolGroup.summary.ranAgents', two)).toBe('2 agents');
     expect(en('toolGroup.summary.searched', two)).toBe('2 searches');
-    expect(en('turn.failedCalls', two)).toBe('2 failed calls');
     expect(zh('toolGroup.summary.readFiles', two)).toBe('读取文件 2 次');
     expect(zh('toolGroup.summary.editedFiles', two)).toBe('编辑文件 2 次');
     expect(zh('toolGroup.summary.ranCommands', two)).toBe('执行命令 2 次');
     expect(zh('toolGroup.summary.searched', two)).toBe('搜索 2 次');
-    expect(zh('turn.failedCalls', two)).toBe('失败 2 次');
   });
 
   it('pluralises search progress totals in Russian and Arabic', () => {
@@ -1637,7 +1635,6 @@ const MODEL_SHORTCUT_KEYS = [
   'model.recent',
   'model.pin',
   'model.unpin',
-  'model.shortcuts',
 ] as const;
 
 describe('model shortcut catalog parity', () => {

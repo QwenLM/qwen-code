@@ -1,4 +1,5 @@
 import { pierreResources } from './pierre-build';
+import { webShellThemes } from './theme-build';
 import { exceljsBrowser } from './exceljs-build';
 import { createConnection } from 'node:net';
 import { resolve } from 'node:path';
@@ -241,6 +242,7 @@ export default defineConfig(({ command }) => ({
     ],
   },
   plugins: [
+    webShellThemes(),
     pierreResources(),
     exceljsBrowser(),
     react(),

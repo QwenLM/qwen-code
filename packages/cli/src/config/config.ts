@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { isInteractiveInvocation } from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
@@ -1323,6 +1323,8 @@ export async function loadCliConfig(
   enabledSkillNamesProvider?: () => ReadonlySet<string>,
   /** The path already loaded by the caller, before startup may change cwd. */
   userSettingsPath?: string,
+  /** Supplied by the terminal UI, which this module does not import. */
+  terminalImageRenderSupportProvider?: ConfigParameters['terminalImageRenderSupportProvider'],
 ): Promise<Config> {
   const modelConfiguration = hostPolicy?.modelConfiguration;
   if (modelConfiguration) {
@@ -2311,12 +2313,7 @@ export async function loadCliConfig(
         ? undefined
         : buildSkillSettingsListsProvider(settings),
     terminalImageRenderSupportProvider: interactive
-      ? async () => {
-          const { getTerminalImageRenderSupport } = await import(
-            '../ui/utils/terminal-image-renderer.js'
-          );
-          return getTerminalImageRenderSupport();
-        }
+      ? terminalImageRenderSupportProvider
       : undefined,
     disabledSkillLevels:
       bareMode || safeMode || !Array.isArray(settings.skills?.disabledLevels)
