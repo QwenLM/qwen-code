@@ -213,7 +213,6 @@ export const RU_PART5: Record<
   'model.recent': 'Недавние',
   'model.pin': 'Добавить в избранное',
   'model.unpin': 'Удалить из избранного',
-  'model.shortcuts': 'Быстрый выбор модели',
   'model.section': 'Модель',
   'model.search': 'Поиск моделей',
   'reasoning.options': 'Параметры',
@@ -227,8 +226,6 @@ export const RU_PART5: Record<
   'reasoning.effort.high': 'Высокое',
   'reasoning.effort.xhigh': 'Очень высокое',
   'reasoning.effort.max': 'Максимум',
-  'reasoning.effort.hint':
-    'Включите глубокое размышление перед ответом. Выберите «Выкл.» для более быстрых ответов.',
   'reasoning.updateFailed': 'Не удалось обновить параметры размышления',
   'model.setFast': 'Задать быструю модель',
   'model.setVoice': 'Задать голосовую модель',

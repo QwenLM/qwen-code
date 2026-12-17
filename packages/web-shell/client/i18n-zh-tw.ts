@@ -1359,6 +1359,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'restartRecovery.hide': '收起',
   'restartRecovery.continue': '繼續',
   'restartRecovery.continueAll': '全部繼續',
+  'restartRecovery.dismiss': '忽略',
+  'restartRecovery.dismissAll': '全部忽略',
   'restartRecovery.confirmToolTurn': '確認並繼續',
   'restartRecovery.toolTurnHint':
     '任務在工具呼叫時中斷；繼續前會先將未完成的呼叫標記為失敗，再由模型接續。',
@@ -1368,8 +1370,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'restartRecovery.cancellationNeedsConversation': '請開啟會話確認這次取消。',
   'restartRecovery.notContinuable': '此任務已不再等待恢復。',
   'restartRecovery.failed': '無法繼續',
+  'restartRecovery.dismissFailed': '無法忽略',
   'restartRecovery.batchStopped':
     'Daemon 未回覆；先前的會話可能正在執行，請先確認會話狀態再重試。',
+  'restartRecovery.dismissBatchStopped':
+    'Daemon 未回覆；先前的忽略操作可能已生效，請重新整理後再重試。',
   'restartRecovery.loadFailed': '無法讀取中斷的任務',
   'restartRecovery.retry': '重試',
   'restartRecovery.truncated':
@@ -4105,7 +4110,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
-  'model.shortcuts': '快速切換模型',
   'model.section': '模型',
   'model.search': '搜尋模型',
   'reasoning.options': '選項',
@@ -4119,8 +4123,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'reasoning.effort.high': '高',
   'reasoning.effort.xhigh': '極高',
   'reasoning.effort.max': '最高',
-  'reasoning.effort.hint':
-    '開啟後模型會先進行深度思考再作答；選擇「關閉」可加快回應。',
   'reasoning.updateFailed': '更新思考選項失敗',
   'model.setFast': '設定 Fast Model',
   'model.setCompaction': '設定壓縮模型',

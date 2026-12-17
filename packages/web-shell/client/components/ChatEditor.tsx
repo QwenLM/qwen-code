@@ -81,7 +81,6 @@ import {
   getComposerTagDisplay,
   getComposerTagLabel,
   getComposerTagValue,
-  getFollowupCompletion,
 } from '../hooks/useComposerCore';
 import type { PreparePastedImage } from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
@@ -122,11 +121,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { useModelShortcuts } from './model-shortcuts';
-import {
-  ModelShortcutRow,
-  ModelShortcutRows,
-  ModelShortcuts,
-} from './ModelShortcuts';
+import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -3014,7 +3009,7 @@ export const ChatEditor = memo(
     }, [showWorkflowChip, handOffChipFocus]);
     const showModelAction = showToolbarAction('model');
     const showCommandAction = showToolbarAction('commands');
-    const { items: modelItems, shortcuts } = useModelShortcuts(
+    const modelItems = useModelShortcuts(
       onSelectModel ? modelShortcutsKey : undefined,
       availableModels,
       unavailableModels,
@@ -3040,10 +3035,7 @@ export const ChatEditor = memo(
       core.focus();
     }, [onTogglePlan, core, planControlsDisabled]);
 
-    const handleModelSelect = (
-      modelId: string,
-      source?: 'sheet' | 'shortcut',
-    ) => {
+    const handleModelSelect = (modelId: string, source?: 'sheet') => {
       if (
         modelControlsDisabled ||
         choices.busy ||
@@ -3075,19 +3067,24 @@ export const ChatEditor = memo(
             key={JSON.stringify([id, effort])}
             className={styles.dropdownItem}
             data-web-shell-recent-model={id}
+            aria-label={
+              effort === 'none'
+                ? `${label} · ${t('reasoning.thinkingOff')}`
+                : undefined
+            }
             disabled={choices.busy || modelControlsDisabled}
             onClick={() => void choices.selectModel(id, effort)}
           >
             <span className={styles.dropdownItemContent}>
               <span className={styles.dropdownItemLabel}>{label}</span>
             </span>
-            <span className="text-muted-foreground">
-              {effort === 'none'
-                ? t('reasoning.thinkingOff')
-                : effort === 'default'
+            {effort !== 'none' && (
+              <span className="text-muted-foreground">
+                {effort === 'default'
                   ? t('reasoning.thinking')
                   : t(`reasoning.effort.${effort}`)}
-            </span>
+              </span>
+            )}
           </button>,
         ];
       })
@@ -4508,23 +4505,15 @@ export const ChatEditor = memo(
       core.followupState.suggestion
         ? core.followupState.suggestion
         : null;
-    // The right key accepts on a typed prefix too, so its label follows the
-    // same completion the key performs, not the empty-draft chip rule.
-    const touchFollowupCompletionRaw =
-      core.mobileComposer && core.followupState?.isVisible
-        ? getFollowupCompletion(
-            core.mobileComposer.value,
-            core.followupState.suggestion,
-          )
-        : null;
-    // Label only announces an accept when there is an actual remainder; an
-    // exact-match draft falls through to the caret move, same as the key.
-    const touchFollowupCompletion =
-      touchFollowupCompletionRaw &&
-      core.mobileComposer &&
-      touchFollowupCompletionRaw.length > core.mobileComposer.value.length
-        ? touchFollowupCompletionRaw
-        : null;
+    const rightKeyLabel =
+      mobileFollowupSuggestion &&
+      !core.atMenu &&
+      !core.slashMenu &&
+      !searchMode &&
+      !dialogOpen &&
+      pendingDropFiles === null
+        ? t('composerMobile.acceptFollowup')
+        : t('composerMobile.caretRight');
 
     const controlsRow = showMobileControlsRow && (
       <div
@@ -4771,14 +4760,6 @@ export const ChatEditor = memo(
             </span>
           </div>
         </div>
-        {showModelAction && !mobileModelSheet && !isSimple && (
-          <ModelShortcuts
-            items={shortcuts}
-            activeId={currentModel}
-            disabled={modelControlsDisabled || choices.busy}
-            onSelect={(modelId) => handleModelSelect(modelId, 'shortcut')}
-          />
-        )}
       </>
     );
 
@@ -5329,16 +5310,8 @@ export const ChatEditor = memo(
                     type="button"
                     className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
                     disabled={disabled}
-                    aria-label={
-                      touchFollowupCompletion
-                        ? t('composerMobile.acceptFollowup')
-                        : t('composerMobile.caretRight')
-                    }
-                    title={
-                      touchFollowupCompletion
-                        ? t('composerMobile.acceptFollowup')
-                        : t('composerMobile.caretRight')
-                    }
+                    aria-label={rightKeyLabel}
+                    title={rightKeyLabel}
                     data-web-shell-mobile-caret-right
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => core.pressEditingKey('right')}

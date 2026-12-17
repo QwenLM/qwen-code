@@ -25,20 +25,20 @@
 - 调整移动端带 `+` 菜单时的 `hideInactiveLiveTrigger` 逻辑：
   - 语音听写录音中（`mobileVoiceActive`）始终隐藏，不挤占录音控制条。
   - 欢迎页/独立控制行（`showMobileControlsRow`）始终显示，底栏仅含 `+`、语音与发送（375px 仍富余 `>= 129px`）。
-  - 已有会话紧凑单行工具栏（`!showMobileControlsRow`）复用既有工具栏 `ResizeObserver` `useLayoutEffect` 计算 `mobileLiveTriggerFits`：
-    - 扣除未激活内联 Live 按钮自身宽度（`liveInlineSpace`），并以右侧其他可见子元素未换行宽度之和作下界，防止瞬时换行导致误判或双周期抖动；
-    - 当 Live 已启用且 `availableWidth >= Math.ceil(46 + rightGap)` 时，优先预留内联 Live 按钮槽位再将余量交给芯片文字标签展开，避免切换短模型名时把 Live 按钮挤掉；Live 未启用时预留为 `0px`，标签展开行为完全不变。在 375px 窄屏或运行带草稿出现停止按钮使 `availableWidth` 不足时，内联按钮自动退回 `+` 菜单顶部。
+  - 已有会话紧凑单行工具栏（`!showMobileControlsRow`）复用既有工具栏 `ResizeObserver` `useLayoutEffect` 计算 `mobileLiveTriggerFits`（依赖纳入 `core.hasContent`、`voiceActive`、`mobileVoiceActive`、`voiceBridge.liveVoiceSupported` 与 `voiceBridge.liveVoiceActive`）：
+    - 在空闲态和通话态均排除并扣除内联 Live 触发按钮宽度（`[data-web-shell-live-inline-trigger]`，`liveInlineSpace`），并在 `isMobile && liveVoiceSupported` 时以右侧其他可见子元素未换行宽度之和作下界，既防止瞬时换行导致误判或双周期抖动，也避免 390px+ 通话挂断瞬间误卸载按钮引起闪烁或失焦；
+    - 当 Live 已启用且 `availableWidth >= Math.ceil(46 + rightGap)` 时，优先预留内联 Live 按钮槽位再将余量交给芯片文字标签展开，避免切换短模型名时把 Live 按钮挤掉；若窄屏（如 375px）未满足常驻槽位但通话中强制挂载触发按钮，则从 `labelBudget` 扣除其激活宽度，防止芯片标签展开撞进通话按钮；Live 未启用时预留为 `0px`，标签展开行为完全不变。在 375px 窄屏或运行带草稿出现停止按钮使 `availableWidth` 不足时，未激活内联按钮自动退回 `+` 菜单顶部。
 - 桌面端（`!isMobile`）布局完全不变。
 
 ### S3：`+` 菜单媒体/文件操作压缩为双列网格（`AddMenu`）
 
-- 将照片、拍照、添加文件附件、上传到工作区 4 项合并为双列紧凑网格（`mobileQuickGrid`，`gap: 6px`），每格 `min-height: 52px`（与移动端抽屉统一 52px 触控行高契约一致），并通过 `:last-child:nth-child(odd) { grid-column: 1 / -1; }` 使 1 项、3 项与 4 项均对称排布，兼顾俄语/阿拉伯语/英语等长文案不拥挤。
+- 将照片、拍照、添加文件附件、上传到工作区 4 项合并为双列紧凑网格（`mobileQuickGrid`，`gap: 6px`），每格 `min-height: 52px`（与移动端抽屉统一 52px 触控行高契约一致），为 `.mobileQuickTile .actionLabel` 启用 `overflow-wrap: anywhere` 防止 150% 大字号（Care Mode）下俄语等长词在双列格中横向溢出，并通过 `:last-child:nth-child(odd) { grid-column: 1 / -1; }` 使 1 项、3 项与 4 项均对称排布，兼顾俄语/阿拉伯语/英语等长文案不拥挤。
 - 根页总高度减少约 `100px`–`110px`，保留所有按钮原有可访问文本与点击行为。
 
 ### S4：启用 Live 时在手机端主导航前移 `Live`（`SidebarRail` + `WebShellSidebar`）
 
-- `WebShellSidebar` 根据 `capabilities.features` 是否包含 `realtime_voice` 或 `realtime_voice_web` 计算 `liveVoiceEnabled`，作为 `promoteLive` 传给 `<Navigation />`。
-- 仅手机端 `SidebarNavigationSheet`（`<= 480px`）消费 `promoteLive`：当 `promoteLive && remaining.has('live')` 为真时，将 `Live` 提至第一组（`work`）第二行首列（紧随 `Home` / `Session Overview`、位于 `Live monitor` 之前），同时 `Plugins` 与 `Agents` 在 `tools` 组配对成行，整体总行数不变。
+- `WebShellSidebar` 同时检查当前 `workspace.capabilities.features` 与守护进程连接级 `connection.capabilities?.features` 是否包含 `realtime_voice` 或 `realtime_voice_web`，计算 `liveVoiceEnabled` 并作为 `promoteLive` 传给 `<Navigation />`，确保多工作区仅在 daemon 全局能力声明 Live 时也能正常前移。
+- 仅手机端 `SidebarNavigationSheet`（`<= 480px`）消费 `promoteLive`：当 `promoteLive && remaining.has('live')` 为真时，将 `Live` 提至第一组（`work`）第二行首列（紧随 `Home` / `Session Overview`，位于 `Live monitor` 以及存在时的 `Event Inbox` 之前），同时 `Plugins` 与 `Agents` 在 `tools` 组配对成行，整体总行数不变。
 - 桌面端 `SidebarRail` 与未开启 Live 时的默认排序保持不变。
 
 ## 非目标与约束

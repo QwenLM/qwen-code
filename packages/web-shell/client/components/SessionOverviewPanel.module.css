@@ -15,6 +15,13 @@
   cursor: not-allowed;
 }
 
+.viewPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
 .tableViewport {
   overflow: hidden;
 }

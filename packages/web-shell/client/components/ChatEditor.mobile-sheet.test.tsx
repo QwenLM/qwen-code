@@ -976,7 +976,7 @@ describe('ChatEditor mobile sheet and context placement', () => {
     }
   });
 
-  it('closes slash and at menus when a model shortcut selects', () => {
+  it('keeps pinned models in the picker without a composer strip', () => {
     const key = 'qwen:model-shortcuts:test';
     const onSelectModel = vi.fn();
     const container = renderChatEditor({
@@ -997,15 +997,13 @@ describe('ChatEditor mobile sheet and context placement', () => {
         '[data-model-favorite]',
       )!;
     act(() => star.click());
-    composerCoreState.closeSlashMenu.mockClear();
-    composerCoreState.closeAtMenu.mockClear();
+    expect(star.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-model-shortcuts]')).toBeNull();
     act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-model-shortcuts] button')!
+      document
+        .querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!
         .click(),
     );
-    expect(onSelectModel).toHaveBeenCalledWith('model-b');
-    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
-    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+    expect(onSelectModel).toHaveBeenCalledExactlyOnceWith('model-b');
   });
 });
