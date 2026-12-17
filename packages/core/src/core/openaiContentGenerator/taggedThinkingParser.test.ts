@@ -82,6 +82,9 @@ describe('TaggedThinkingParser', () => {
       { text: ' cevap' },
     ];
     expect(parseTaggedThinkingText(input)).toEqual(expected);
+    expect(
+      parseTaggedThinkingText('İstanbul <THINK>düşün</THINK> cevap'),
+    ).toEqual(expected);
 
     const streamed = new TaggedThinkingParser();
     expect([

@@ -102,9 +102,14 @@ export class StreamingToolCallParser {
     }
     if (!id && !validName && !chunk.trim() && thoughtSignature === undefined) {
       const targetIndex = this.pendingIndexRemaps.get(index) ?? index;
+      const existingBuffer = this.buffers.get(targetIndex);
       const depth = this.depths.get(targetIndex) ?? 0;
       const inString = this.inStrings.get(targetIndex) ?? false;
-      if (!this.buffers.has(targetIndex) || (depth === 0 && !inString)) {
+      if (
+        existingBuffer === undefined ||
+        chunk.length === 0 ||
+        (depth === 0 && !inString && existingBuffer.trim().length > 0)
+      ) {
         return { complete: false };
       }
     }
@@ -232,8 +237,9 @@ export class StreamingToolCallParser {
       meta.thoughtSignature = thoughtSignature;
     }
     if (chunk.length === 0 && (id || validName)) {
+      const identityChanged = Boolean(id && meta.id && meta.id !== id);
       if (id) meta.id = id;
-      if (validName && !meta.name) meta.name = validName;
+      if (validName && (identityChanged || !meta.name)) meta.name = validName;
       if (!meta.name && meta.id) {
         this.namelessToolCallIndices.add(actualIndex);
       } else {

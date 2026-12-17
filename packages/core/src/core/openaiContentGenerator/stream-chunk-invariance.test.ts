@@ -257,6 +257,9 @@ const TAGGED_THINKING_FRAGMENTS = [
   '<',
   '</',
   'a < b && c > d',
+  'İstanbul',
+  'İ',
+  '<thin\u212a>',
 ] as const;
 
 const TAGGED_THINKING_CORPUS: readonly string[] = [
@@ -275,6 +278,8 @@ const TAGGED_THINKING_CORPUS: readonly string[] = [
   'surrogate pair 😀 inside <think>🧠💡</think> end 🏁',
   '<think>malformed <think><thi</think>ok',
   'İstanbul <think>düşün</think> cevap',
+  'İstanbul <THINK>düşün</THINK> cevap',
+  'İstanbul <thin\u212a>x</thin\u212a> <think>ok</think>',
 ];
 
 function genTaggedThinkingInput(rng: Rng): string {
@@ -374,6 +379,10 @@ const TRAILING_FILTER_CORPUS: readonly string[] = [
   '<div>\n</thinking>',
   '😀🎉\r\n</think>\r\n',
   'İstanbul cevap\r\n</thinking>',
+  'İstanbul\n</THINK>',
+  'Answer.\n</thİnk>',
+  'Answer.\n</thin\u212a>',
+  'Answer.\n</thin\u212a>\n</thinking>',
 ];
 
 function genTrailingFilterInput(rng: Rng): string {
@@ -404,6 +413,9 @@ interface StreamingToolCallSnapshot {
   completed: ReturnType<StreamingToolCallParser['getCompletedToolCalls']>;
   hasIncomplete: boolean;
   hasInvalidArgs: boolean;
+  hasNameless: boolean;
+  hasConflict: boolean;
+  hasInvalidIndex: boolean;
   states: Array<{
     index: number;
     depth: number;
@@ -424,6 +436,9 @@ function snapshotToolCalls(
     completed,
     hasIncomplete: parser.hasIncompleteToolCalls(),
     hasInvalidArgs: parser.hasInvalidToolCallArguments(),
+    hasNameless: parser.hasNamelessToolCall(),
+    hasConflict: parser.hasConflictingToolCallIdentity(),
+    hasInvalidIndex: parser.hasInvalidToolCallIndex(),
     states: uniqueIndices.map((index) => ({
       index,
       ...parser.getState(index),
@@ -460,6 +475,8 @@ function runSingleToolCall(
 
 const TOOL_CALL_JSON_CORPUS: readonly string[] = [
   '',
+  '   ',
+  '\t\n ',
   '{}',
   '{"key":"value"}',
   '{"path":"C:\\\\Users\\\\dev\\\\file.ts","quote":"say \\"hi\\"\\\\"}',
@@ -855,7 +872,7 @@ describe('Stream chunk-boundary invariance (PBT)', () => {
           trial < corpus.length ? corpus[trial]! : genToolArgsJson(rng);
         const cuts =
           trial < corpus.length
-            ? singleUnitCuts(secondArgs)
+            ? [0, ...singleUnitCuts(secondArgs)]
             : randomCuts(rng, secondArgs.length);
         assertCutInvariance({
           parser: 'StreamingToolCallParser(collision-remap)',
@@ -866,6 +883,79 @@ describe('Stream chunk-boundary invariance (PBT)', () => {
           baseline: runColliding(secondArgs, []),
           runWithCuts: (c) => runColliding(secondArgs, c),
         });
+      }
+    });
+
+    it('preserves chained 3+ collisions on index 0 and full state parity after reset()', () => {
+      const rng = new Rng(seed ^ 0x6666_6666);
+
+      for (let trial = 0; trial < 60; trial++) {
+        const chainLen = trial === 0 ? 4 : rng.int(3, 5);
+        const deterministicChainArgs = [
+          '{"first":true}',
+          '',
+          '   ',
+          '{"tail":"a   b"}',
+        ];
+        const chain = Array.from({ length: chainLen }, (_, i) => ({
+          id: `chain_${trial}_${i}`,
+          name: `fn_${i}`,
+          args: trial === 0 ? deterministicChainArgs[i]! : genToolArgsJson(rng),
+        }));
+        const indices = chain.map((_, i) => i);
+
+        const runChain = (
+          parser: StreamingToolCallParser,
+          cutLists: ReadonlyArray<readonly number[]>,
+        ): StreamingToolCallSnapshot => {
+          for (let i = 0; i < chain.length; i++) {
+            const item = chain[i]!;
+            const chunks = splitAtCuts(item.args, cutLists[i]!);
+            for (let j = 0; j < chunks.length; j++) {
+              if (j === 0) {
+                parser.addChunk(0, chunks[j]!, item.id, item.name);
+              } else {
+                parser.addChunk(0, chunks[j]!);
+              }
+            }
+          }
+          return snapshotToolCalls(parser, indices);
+        };
+
+        const baseline = runChain(
+          new StreamingToolCallParser(),
+          chain.map(() => []),
+        );
+        const cutLists = chain.map((item) =>
+          trial === 0
+            ? [0, ...singleUnitCuts(item.args)]
+            : [
+                ...(rng.bool(0.5) ? [0] : []),
+                ...randomCuts(rng, item.args.length, 12),
+              ],
+        );
+
+        // Pollute every internal field before reset() to verify complete cleanup.
+        const recycled = new StreamingToolCallParser();
+        recycled.addChunk(-1, '{}', 'bad', 'bad');
+        recycled.addChunk(0, '{"a":1}', 'dirty_1', 'dirty_fn', 'sig');
+        recycled.addChunk(0, '{"b":"unclosed\\', 'dirty_2');
+        recycled.reset();
+
+        const actual = runChain(recycled, cutLists);
+        if (JSON.stringify(actual) !== JSON.stringify(baseline)) {
+          expect.fail(
+            formatFailure({
+              parser: 'StreamingToolCallParser(chained-collision+reset)',
+              seed,
+              trial: `chain#${trial}`,
+              input: chain,
+              cuts: cutLists.flat(),
+              expected: baseline,
+              actual,
+            }),
+          );
+        }
       }
     });
   });

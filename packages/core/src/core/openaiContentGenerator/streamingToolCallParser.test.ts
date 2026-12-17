@@ -607,6 +607,14 @@ describe('StreamingToolCallParser', () => {
       expect(result.complete).toBe(true);
       expectMeta(0, 'call_2', 'function2');
     });
+
+    it('updates metadata consistently when a new ID reuses an incomplete index via an empty opener', () => {
+      parser.addChunk(0, '{"incomplete":', 'call_1', 'function1');
+      parser.addChunk(0, '', 'call_2', 'function2');
+      const result = parser.addChunk(0, ' "completed"}');
+      expect(result.complete).toBe(true);
+      expectMeta(0, 'call_2', 'function2');
+    });
   });
 
   describe('Repair functionality and flags', () => {
@@ -792,6 +800,31 @@ describe('StreamingToolCallParser', () => {
         toolCall('call_second', 'second_fn', { text: 'hello world' }, 1),
       );
     });
+
+    it('preserves whitespace-only chunks across 3+ chained collisions with empty openers', () => {
+      parser.addChunk(0, '{"first":true}', 'call_1', 'fn_1');
+      parser.addChunk(0, '', 'call_2', 'fn_2');
+      parser.addChunk(0, '  ');
+      parser.addChunk(0, '{"a":"x');
+      parser.addChunk(0, ' ');
+      parser.addChunk(0, 'y"}');
+      parser.addChunk(0, '', 'call_3', 'fn_3');
+      parser.addChunk(0, '{"b":');
+      parser.addChunk(0, '\t  ');
+      parser.addChunk(0, '"p');
+      parser.addChunk(0, '   ');
+      parser.addChunk(0, 'q"}');
+      parser.addChunk(0, '', 'call_4', 'fn_4');
+      parser.addChunk(0, '{"c":4}');
+
+      expectCalls(
+        toolCall('call_1', 'fn_1', { first: true }, 0),
+        toolCall('call_2', 'fn_2', { a: 'x y' }, 1),
+        toolCall('call_3', 'fn_3', { b: 'p   q' }, 2),
+        toolCall('call_4', 'fn_4', { c: 4 }, 3),
+      );
+      expect(parser.hasInvalidToolCallArguments()).toBe(false);
+    });
   });
 
   describe('thought signatures', () => {
@@ -918,6 +951,18 @@ describe('StreamingToolCallParser', () => {
     ])('validates %s', (toolArguments, invalid) => {
       parser.addChunk(0, toolArguments, 'call_1', 'read_file');
       expect(parser.hasInvalidToolCallArguments()).toBe(invalid);
+    });
+
+    it('matches single-chunk validation when an empty opener is followed by a whitespace-only chunk', () => {
+      parser.addChunk(0, '', 'call_1', 'read_file');
+      parser.addChunk(0, '   ');
+      expect(parser.hasInvalidToolCallArguments()).toBe(true);
+
+      parser.reset();
+      parser.addChunk(0, '{"ok":true}', 'call_1', 'fn_1');
+      parser.addChunk(0, '', 'call_2', 'fn_2');
+      parser.addChunk(0, '   ');
+      expect(parser.hasInvalidToolCallArguments()).toBe(true);
     });
   });
 });
