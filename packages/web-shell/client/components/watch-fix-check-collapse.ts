@@ -520,7 +520,12 @@ function isCompletedStandaloneTool(
   if (tool.executionMode === 'background') return false;
   if (tool.parentToolCallId) return false;
   if (tool.agentPath) return false;
-  if (tool.generatedUiToolCallId) return false;
+  if (
+    tool.generatedUiToolCallId &&
+    tool.generatedUiToolCallId !== tool.callId &&
+    tool.generatedUiToolCallId !== tool.toolCallId
+  )
+    return false;
   if (tool.subTools?.length) return false;
   if (tool.subContent) return false;
   if (
@@ -609,7 +614,12 @@ export function inspectWatchFixNoChangeTurn(
     }
 
     if (msg.role === 'assistant') {
+      // A quiet tool result cannot vouch for arbitrary follow-up instructions.
       if (
+        (msg.content.trim() &&
+          !/^(?:(?:check #\d+: )?(?:CI pending(?:, no new events)?|no (?:new events|changes))|CI 运行中，无新事件|无新变化|无变化)[.。]?$/i.test(
+            msg.content.trim(),
+          )) ||
         msg.isStreaming === true ||
         msg.parentToolCallId ||
         msg.reportedArtifacts?.length ||

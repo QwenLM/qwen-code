@@ -860,6 +860,12 @@ describe('applyWatchFixCheckCollapse — strict fail-closed negative invariants'
       ),
     ).toBeNull();
 
+    expect(
+      inspectWatchFixNoChangeTurn(
+        makeWatchCheckTurn(1, { assistantText: '看守异常，请人工介入。' }),
+      ),
+    ).toBeNull();
+
     // user_shell turn cleanly breaks adjacent watch-fix check runs
     const shellSplit = [
       ...makeWatchCheckTurn(1),

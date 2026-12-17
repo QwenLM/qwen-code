@@ -110,20 +110,18 @@ export function useWatchFixCheckCollapse<
     <T extends WatchFixCollapseCompatibleItem>(
       params: WatchFixApplyParams<T>,
     ): T[] =>
-      import.meta.env.MODE === 'transcript'
-        ? params.items
-        : applyWatchFixCheckCollapse(params.items, {
-            sourceItems: params.sourceItems,
-            enabled: params.enabled,
-            isResponding: params.isResponding,
-            pendingApprovalCallId: params.pendingApprovalCallId,
-            overrides,
-            excludedTurnIds: buildWatchFixExcludedTurnIds(
-              params.historicalEdgeTurns,
-              params.paginatedExpandedTurns,
-              params.firstUserId,
-            ),
-          }),
+      applyWatchFixCheckCollapse(params.items, {
+        sourceItems: params.sourceItems,
+        enabled: params.enabled,
+        isResponding: params.isResponding,
+        pendingApprovalCallId: params.pendingApprovalCallId,
+        overrides,
+        excludedTurnIds: buildWatchFixExcludedTurnIds(
+          params.historicalEdgeTurns,
+          params.paginatedExpandedTurns,
+          params.firstUserId,
+        ),
+      }),
     [overrides],
   );
 

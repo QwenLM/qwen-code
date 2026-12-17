@@ -2,7 +2,8 @@
 
 [English](web-shell-watch-fix-check-collapse.md) | [简体中文](web-shell-watch-fix-check-collapse.zh-CN.md)
 
-状态：已实现（切片 S3）  
+状态：已实现（切片 S3）。静态导出保留 S1–S3 对应的原始记录。
+
 日期：2026-12-17
 
 ## 问题陈述
@@ -65,7 +66,7 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
    - 轮次体内所有条目必须是角色为 `thinking`、`tool_group` 或 `assistant` 的 `message`。
    - 只要出现任意 `parallel_agents`、`turn_outputs`、`background_round_collapse`、`system`（报错、通知、取消、轮中注入、压缩提示、后台通知等）、`plan`、`user_shell`、`btw` 或 `insight_*`，立即判定不合格。
    - 任何 `thinking`、`assistant`（以及紧凑模式 `tool_group.thoughts`）不得处于流式状态（`isStreaming === true`），不得归属子代理（`parentToolCallId`），不得携带 `reportedArtifacts`、`agentMessage`、`branchRecordId` 或 `source === 'slash_command'`。
-   - 绝不通过解析或猜测助手回复文本来推断“无变化”。
+   - 只有结构化结果能证明无变化。助手正文只能否决折叠：除已识别的简短 CI 等待或无变化回执外，其他回复均保留展示。
 4. **严格的工具白名单与终态校验：**
    - 轮次内所有工具调用必须满足：`status === 'completed'`、`wasCancelled !== true`、非待审批调用（`pendingApprovalCallId`）、`backgroundResultPending !== true`、`executionMode !== 'background'`、无 `parentToolCallId`、无 `subTools`、无 `subContent`。
    - 对延迟调用包装 `tool_call`（目标为 `autofix_pr`）按与 `transcriptToMessages.ts` 一致的 `{ name, arguments }` 契约解包。

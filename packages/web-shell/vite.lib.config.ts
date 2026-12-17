@@ -296,6 +296,14 @@ function injectCssModules(): Plugin {
 export const TRANSCRIPT_STUBS = new Map(
   [
     [
+      './client/components/WatchFixCheckCollapseRow.tsx',
+      './client/components/WatchFixCheckCollapseRow.transcript-stub.ts',
+    ],
+    [
+      './client/components/watch-fix-check-messages.ts',
+      './client/components/watch-fix-check-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/AssistantMessageRow.tsx',
       './client/components/messages/AssistantMessageRow.transcript-stub.tsx',
     ],

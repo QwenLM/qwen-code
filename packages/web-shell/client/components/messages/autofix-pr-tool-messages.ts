@@ -177,8 +177,7 @@ const en: AutofixPrToolCopy = {
       count === 1 ? 'left open 1 thread' : `left open ${count} threads`,
   },
   ciLog: {
-    captured: (count) =>
-      count === 1 ? 'captured 1 job log' : `captured ${count} job logs`,
+    captured: (count) => (count === 1 ? '1 job' : `${count} jobs`),
   },
   rerun: {
     requested: (count) => `rerun requested${count ? ` (${count} checks)` : ''}`,
@@ -288,7 +287,7 @@ const zhCN: AutofixPrToolCopy = {
     leftOpen: (count) => `保留 ${count} 个线程`,
   },
   ciLog: {
-    captured: (count) => `已抓取 ${count} 个任务日志`,
+    captured: (count) => `${count} 个任务`,
   },
   rerun: {
     requested: (count) => `已请求重跑${count ? `（${count} 项检查）` : ''}`,
@@ -398,7 +397,7 @@ const zhTW: AutofixPrToolCopy = {
     leftOpen: (count) => `保留 ${count} 個討論串`,
   },
   ciLog: {
-    captured: (count) => `已抓取 ${count} 個任務日誌`,
+    captured: (count) => `${count} 個任務`,
   },
   rerun: {
     requested: (count) => `已請求重跑${count ? `（${count} 項檢查）` : ''}`,
@@ -508,7 +507,7 @@ const ru: AutofixPrToolCopy = {
     leftOpen: (count) => `Оставлено открытыми: ${count}`,
   },
   ciLog: {
-    captured: (count) => `Получено журналов задач: ${count}`,
+    captured: (count) => `Задач: ${count}`,
   },
   rerun: {
     requested: (count) =>
@@ -619,7 +618,7 @@ const ar: AutofixPrToolCopy = {
     leftOpen: (count) => `تُركت مفتوحة: ${count}`,
   },
   ciLog: {
-    captured: (count) => `تم جلب سجلات ${count} مهمة`,
+    captured: (count) => `عدد المهام: ${count}`,
   },
   rerun: {
     requested: (count) =>

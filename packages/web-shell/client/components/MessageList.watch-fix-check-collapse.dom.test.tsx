@@ -373,7 +373,7 @@ describe('MessageList — Watch and Fix consecutive no-change check collapse', (
         {
           id: `replay-a-${idx}`,
           role: 'assistant',
-          content: `Replayed check #${idx}: CI pending.`,
+          content: `Check #${idx}: CI pending.`,
           timestamp: ts + 2000,
           sourceBlockIds: [`blk-asst-${idx}`],
         },
@@ -393,13 +393,13 @@ describe('MessageList — Watch and Fix consecutive no-change check collapse', (
     expect(row).not.toBeNull();
     expect(row?.getAttribute('data-watch-fix-pr')).toBe('20820');
     expect(row?.getAttribute('data-watch-fix-count')).toBe('2');
-    expect(container.textContent).not.toContain('Replayed check #1');
+    expect(container.textContent).not.toContain('Check #1');
 
     act(() => {
       row?.click();
     });
-    expect(container.textContent).toContain('Replayed check #1: CI pending.');
-    expect(container.textContent).toContain('Replayed check #2: CI pending.');
+    expect(container.textContent).toContain('Check #1: CI pending.');
+    expect(container.textContent).toContain('Check #2: CI pending.');
   });
 
   it.each([

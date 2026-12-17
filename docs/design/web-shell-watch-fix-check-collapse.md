@@ -2,7 +2,8 @@
 
 [English](web-shell-watch-fix-check-collapse.md) | [简体中文](web-shell-watch-fix-check-collapse.zh-CN.md)
 
-Status: Implemented (slice S3)  
+Status: Implemented (slice S3). Static transcript exports keep the original records for S1–S3.
+
 Date: 2026-12-17
 
 ## Problem Statement
@@ -65,7 +66,7 @@ A turn `[turnStartIdx, turnEndIdx)` in pre-collapse `displayItems` qualifies as 
    - Every item in the turn body must be a `message` with role `thinking`, `tool_group`, or `assistant`.
    - Any `parallel_agents`, `turn_outputs`, `background_round_collapse`, `system` (errors, notices, cancellations, mid-turn injections, compression notices, background notifications), `plan`, `user_shell`, `btw`, or `insight_*` item disqualifies the turn.
    - No `thinking` or `assistant` item (or compact `tool_group.thoughts` entry) may be streaming (`isStreaming === true`), scoped to a subagent (`parentToolCallId`), carry `reportedArtifacts`, `agentMessage`, `branchRecordId`, or `source === 'slash_command'`.
-   - Assistant prose is never parsed or trusted to infer "unchanged".
+   - Only structured results prove inactivity. Assistant text can veto folding: keep any reply other than a short, recognized CI-pending or no-change acknowledgement visible.
 4. **Strict tool allowlist and completion checks:**
    - Every tool call in the turn must have `status === 'completed'`, `wasCancelled !== true`, no pending approval (`pendingApprovalCallId`), no `backgroundResultPending`, `executionMode !== 'background'`, no `parentToolCallId`, no `subTools`, and no `subContent`.
    - Deferred `tool_call` wrappers targeting `autofix_pr` are unwrapped using the same `{ name, arguments }` contract as `transcriptToMessages.ts`.
