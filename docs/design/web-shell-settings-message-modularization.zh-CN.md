@@ -32,13 +32,13 @@
 - `SettingsFilterToolbar.tsx`：作用域标签页、工作区选择器、重启提示、搜索框、「仅看已修改」开关与 Care Mode 快捷开关。
 - `SettingsPageRowItem.tsx`：单行分发器（`SettingsPageRowItem`、`settingsPageItemKey`），覆盖本地行、卡片、设置行、设置控件分发与重置按钮。
 
-`SettingsMessage.tsx` 只保留 props、状态/副作用、作用域切换与整体布局，重新导出 `formatSettingLabel`，行数从 2,470 降至 998。所有既有 `SettingsMessage*.test.tsx` 套件使用同一公开入口与未变导出；上游 `context.autoCompactThreshold` 百分比控件及其默认值格式化也完整保留在拆出的模块中。
+`SettingsMessage.tsx` 只保留 props、状态/副作用、作用域切换与整体布局，重新导出 `formatSettingLabel`，行数从 2,651 降至 1,015。所有既有 `SettingsMessage*.test.tsx` 套件使用同一公开入口与未变导出；合并 main 带入的上游改动也完整保留在拆出的模块中：`context.autoCompactThreshold` 百分比控件及其默认值格式化（#18904），以及浏览器外观/主题预设、外观感知标签与搜索和 `localAppearance` 守卫（#21049）。
 
 上面记录的死设置文案核查（P2-2b）结论是 4 个 key 均有效，因此不删除任何 alias 或翻译。
 
 ## 约束与验证
 
-- `SettingsMessage.tsx` 低于 1,000 行，且 `App.tsx` 不增长。
+- `SettingsMessage.tsx` 保持在 1,000 行左右（合并上游 #21049 后为 1,015 行），且 `App.tsx` 不增长。
 - 通过既有 `SettingsMessage*.test.tsx` 套件、设置页 DOM、作用域策略、搜索/重置、移动端导航与 i18n 校验覆盖行为等价。
 - CLI 中扫描 `SettingsMessage.tsx` 里 `HIDDEN_SETTING_KEYS` 的守卫测试改为指向 `settings-formatting.ts`（这些 key 集合的新归属模块）。
 - 验证执行：web-shell typecheck、聚焦 vitest 套件、Prettier、Oxlint、TS 文件体积棘轮与 diff 范围测试体积检查。
