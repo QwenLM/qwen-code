@@ -679,9 +679,12 @@ function assertFixtureIntervalsReleased() {
     const leaked = [...observer.scheduled.keys()].filter(
       (handle) => !observer.cleared.has(handle),
     );
+    const leakedSummary = leaked
+      .map((handle) => `${observer.scheduled.get(handle)}ms`)
+      .join(', ');
     expect(
-      leaked.map((handle) => `${observer.scheduled.get(handle)}ms`).join(', '),
-      'intervals surviving app teardown',
+      leakedSummary,
+      `intervals surviving app teardown: ${leakedSummary}`,
     ).toBe('');
   } finally {
     observer.restore();

@@ -350,27 +350,28 @@ export function createSessionStatusReadCoordinator<
         // Diagnostic hook failures must never disrupt control-plane RPCs.
       }
     };
-    const call = async () => {
-      try {
-        const result = (await raceLongLived(
-          withTimeout(
-            entry.connection.extMethod(method, { ...params, sessionId }),
-            timeoutMs,
-            method,
-          ),
-          deps.getTransportClosedReject(entry),
-        )) as T;
-        reportOutcome(false);
-        return result;
-      } catch (error) {
-        if (error instanceof BridgeTimeoutError) {
-          reportOutcome(true);
-        }
-        throw error;
-      }
-    };
+    const call = () =>
+      raceLongLived(
+        withTimeout(
+          entry.connection.extMethod(method, { ...params, sessionId }),
+          timeoutMs,
+          method,
+        ),
+        deps.getTransportClosedReject(entry),
+      ) as Promise<T>;
     const kinds = sessionStatusMutationKindsForControlMethod(method);
-    return kinds ? cache.withInvalidation(entry.events, kinds, call) : call();
+    try {
+      const result = await (kinds
+        ? cache.withInvalidation(entry.events, kinds, call)
+        : call());
+      reportOutcome(false);
+      return result;
+    } catch (error) {
+      if (error instanceof BridgeTimeoutError) {
+        reportOutcome(true);
+      }
+      throw error;
+    }
   }
   async function requestSessionSources<T>(
     sessionId: string,
