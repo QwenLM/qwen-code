@@ -17,6 +17,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import {
+  WEB_SHELL_HISTORY_PAGE_SIZE,
+  WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+} from '../../constants/sessions';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import {
   OVERVIEW_SIDE_PANEL_STORAGE_KEY,
@@ -79,6 +83,12 @@ interface ProviderMountRecord {
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
   clientId?: string;
+  historyPageSize?: number;
+  subagentTranscriptMode?: 'full' | 'summary';
+  maxBlocks?: number;
+  suppressOwnUserEcho?: boolean;
+  autoConnect?: boolean;
+  restartEventStreamOnPrompt?: boolean;
 }
 
 const activeProviders = new Map<string, ProviderMountRecord>();
@@ -137,12 +147,24 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     workspaceCwd,
     sessionContext,
     clientId,
+    historyPageSize,
+    subagentTranscriptMode,
+    maxBlocks,
+    suppressOwnUserEcho,
+    autoConnect,
+    restartEventStreamOnPrompt,
     children,
   }: {
     sessionId?: string;
     workspaceCwd?: string;
     sessionContext?: DaemonProductSessionContext;
     clientId?: string;
+    historyPageSize?: number;
+    subagentTranscriptMode?: 'full' | 'summary';
+    maxBlocks?: number;
+    suppressOwnUserEcho?: boolean;
+    autoConnect?: boolean;
+    restartEventStreamOnPrompt?: boolean;
     children?: React.ReactNode;
   }) => {
     React.useEffect(() => {
@@ -151,6 +173,12 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
         workspaceCwd,
         sessionContext,
         clientId,
+        historyPageSize,
+        subagentTranscriptMode,
+        maxBlocks,
+        suppressOwnUserEcho,
+        autoConnect,
+        restartEventStreamOnPrompt,
       };
       mountedProviderHistory.push(record);
       const key = `${clientId ?? ''}:${sessionId ?? ''}`;
@@ -159,7 +187,18 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
         activeProviders.delete(key);
         if (sessionId) unmountedSessionIds.push(sessionId);
       };
-    }, [clientId, sessionContext, sessionId, workspaceCwd]);
+    }, [
+      autoConnect,
+      clientId,
+      historyPageSize,
+      maxBlocks,
+      restartEventStreamOnPrompt,
+      sessionContext,
+      sessionId,
+      subagentTranscriptMode,
+      suppressOwnUserEcho,
+      workspaceCwd,
+    ]);
 
     return React.createElement(
       NestedSessionCtx.Provider,
@@ -1442,6 +1481,30 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     } finally {
       window.removeEventListener('keydown', onWindowEscape);
     }
+  });
+
+  it('applies embedded provider defaults and resolves the host history page size on open', async () => {
+    await renderPanel();
+    act(() => click(titleButton('Approve work')));
+    expect(mountedProviderHistory.at(-1)).toMatchObject({
+      historyPageSize: WEB_SHELL_HISTORY_PAGE_SIZE,
+      subagentTranscriptMode: 'summary',
+      maxBlocks: WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+      suppressOwnUserEcho: true,
+      autoConnect: true,
+    });
+
+    await renderPanel({
+      host: { ...defaultHost, historyPageSize: 120, restartSseOnPrompt: true },
+    });
+    expect(mountedProviderHistory.at(-1)).toMatchObject({
+      historyPageSize: 120,
+      restartEventStreamOnPrompt: true,
+      subagentTranscriptMode: 'summary',
+      maxBlocks: WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+      suppressOwnUserEcho: true,
+      autoConnect: true,
+    });
   });
 
   it('scopes the side provider to a locked secondary workspace and clears it when the locked workspace changes', async () => {

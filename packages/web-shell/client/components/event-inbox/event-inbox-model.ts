@@ -189,11 +189,6 @@ export function writeInboxAckMap(ackMap: EventInboxAckMap): void {
   }
 }
 
-export {
-  canEmbedCardInSidePane,
-  type SidePaneEmbedCheck,
-} from '../side-session/side-pane-shared';
-
 export function makeEventInboxId(
   entityKey: string,
   kind: EventInboxKind,
