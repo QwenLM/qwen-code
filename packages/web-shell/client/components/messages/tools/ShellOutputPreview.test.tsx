@@ -482,6 +482,13 @@ it.each([
   ['OSC with BEL', '\x1b]0;', '\x07'],
   ['DCS with ST', '\x1bP', '\x1b\\'],
   ['C1 OSC with BEL', '\x9d', '\x07'],
+  ['SOS with ST', '\x1bX', '\x1b\\'],
+  ['PM with ST', '\x1b^', '\x1b\\'],
+  ['APC with ST', '\x1b_', '\x1b\\'],
+  ['C1 DCS with ST', '\x90', '\x9c'],
+  ['C1 SOS with ST', '\x98', '\x9c'],
+  ['C1 PM with ST', '\x9e', '\x9c'],
+  ['C1 APC with ST', '\x9f', '\x9c'],
 ])(
   'drops an over-cap %s payload whose opener is beyond the lookback window',
   (_, opener, terminator) => {
@@ -646,4 +653,115 @@ it('shows the first error line instead of the tail', () => {
   render({ ...result, error: '\nfirst error line\nsecond error line' });
   expect(container.textContent).toContain('first error line');
   expect(container.textContent).not.toContain('second error line');
+});
+it('resolves a spanning string control after an earlier complete one', () => {
+  render(
+    '\x1b]0;first\x07' +
+      'P'.repeat(100) +
+      '\x1b]0;' +
+      'A'.repeat(20000) +
+      '\x07' +
+      '\n' +
+      'C'.repeat(4000),
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…' + 'C'.repeat(159)]);
+});
+it('skips unrelated CSI escapes while resolving a distant string control', () => {
+  const text = '\x1b]0;title\x07' + '\x1b[m'.repeat(50_000) + 'TAIL';
+  const spy = vi.spyOn(String.prototype, 'charCodeAt');
+  let calls = 0;
+  try {
+    render(text);
+  } finally {
+    calls = spy.mock.calls.length;
+    spy.mockRestore();
+  }
+  expect(calls).toBeLessThan(60_000);
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…TAIL']);
+});
+it('drops over-cap OSC and DCS payloads in live frames', () => {
+  render(
+    {
+      ansiOutput: [
+        [
+          {
+            text:
+              'P'.repeat(100) +
+              '\x1b]0;' +
+              'A'.repeat(20000) +
+              '\x07' +
+              '\n' +
+              'C'.repeat(4000),
+          },
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…' + 'C'.repeat(159)]);
+  render(
+    {
+      ansiOutput: [
+        [
+          {
+            text:
+              'P'.repeat(100) +
+              '\x1b]0;' +
+              'A'.repeat(5000) +
+              '\x07' +
+              '\n' +
+              'C'.repeat(100),
+          },
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['C'.repeat(100)]);
+  render(
+    {
+      ansiOutput: [
+        [
+          {
+            text:
+              'P'.repeat(100) +
+              '\x1bP' +
+              'A'.repeat(5000) +
+              '\x1b\\' +
+              '\n' +
+              'C'.repeat(100),
+          },
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['C'.repeat(100)]);
+});
+it('recovers a live CSI cut at the token boundary', () => {
+  render(
+    {
+      ansiOutput: [
+        [
+          {
+            text: 'A'.repeat(100) + '\x1b[31m' + 'ok\n' + 'b'.repeat(4090),
+          },
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…ok', '…' + 'b'.repeat(159)]);
 });

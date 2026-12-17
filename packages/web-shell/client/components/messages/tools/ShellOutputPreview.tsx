@@ -28,6 +28,8 @@ const escapeLookbackLimit = 8192;
 /* eslint-disable no-control-regex */
 const STRING_CONTROL_OPENER_RE =
   /\x1b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f]/;
+const STRING_CONTROL_OPENER_RE_G =
+  /\x1b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f]/g;
 const ESCAPE_START_RE = /[\x1b\u0090\u0098\u009b\u009d\u009e\u009f]/g;
 /* eslint-enable no-control-regex */
 
@@ -146,9 +148,22 @@ function forwardEscapeSpanEnd(text: string, start: number) {
   return -1;
 }
 
+function forwardStringSpanEnd(text: string, start: number) {
+  let i = 0;
+  while (i < start) {
+    STRING_CONTROL_OPENER_RE_G.lastIndex = i;
+    const match = STRING_CONTROL_OPENER_RE_G.exec(text);
+    if (!match || match.index >= start) return -1;
+    const end = escapeEnd(text, match.index);
+    if (end > start) return end;
+    i = end > match.index ? end : match.index + 1;
+  }
+  return -1;
+}
+
 function partialEscapeStart(text: string, start: number) {
   if (STRING_CONTROL_OPENER_RE.test(text)) {
-    const forwardEnd = forwardEscapeSpanEnd(text, start);
+    const forwardEnd = forwardStringSpanEnd(text, start);
     if (forwardEnd > start) return forwardEnd;
   }
   const before = text.charCodeAt(start - 1);
