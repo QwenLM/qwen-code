@@ -6,6 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { checkMenuEscape } from './useComposerCore.followup-escape.test-utils';
 import type React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -2005,36 +2006,7 @@ describe('touch editing-row keys', () => {
 
   it('closes the slash menu before dismissing the follow-up group on Escape', async () => {
     mockTouchDevice();
-    const onDismissFollowup = vi.fn();
-    await mount({
-      commands: [{ name: 'review', description: 'Review', source: 'skill' }],
-      followupState: {
-        isVisible: true,
-        shownAt: 0,
-        suggestion: 'continue',
-      },
-      onDismissFollowup,
-    });
-    typeText('/rev');
-    expect(latest!.slashMenu).not.toBeNull();
-    const pressEscape = () =>
-      act(() => {
-        textarea().dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Escape',
-            code: 'Escape',
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      });
-    pressEscape();
-    expect(latest!.slashMenu).toBeNull();
-    expect(onDismissFollowup).not.toHaveBeenCalled();
-    expect(latest!.mobileComposer!.value).toBe('/rev');
-    pressEscape();
-    expect(onDismissFollowup).toHaveBeenCalledOnce();
-    expect(latest!.mobileComposer!.value).toBe('/rev');
+    await checkMenuEscape(mount, () => latest!, { textarea, typeText });
   });
 
   it('cycles prompt history and restores the unsent draft via touch up/down keys', async () => {

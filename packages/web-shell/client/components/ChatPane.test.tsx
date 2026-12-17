@@ -3732,25 +3732,22 @@ describe('ChatPane', () => {
     expect(testid('pane-followup')?.textContent).toBe('next idea');
   });
 
+  const chips = () =>
+    Array.from(
+      container!.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-followup-chip]',
+      ),
+    );
+  const chipTexts = () => chips().map((chip) => chip.textContent);
+
   it('renders live daemon followup suggestions and sends only the chosen text once', async () => {
     renderRealFollowup = true;
     renderRealChatEditor = true;
     const sessionId: string = connectionState.sessionId;
     const promptId = 'admitted-turn';
     messagesState = [
-      {
-        id: 'answer',
-        role: 'assistant',
-        content: 'Ready',
-        promptId,
-      },
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
     ];
-    const chips = () =>
-      Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      );
     const settlement: DaemonPromptSettledEvent = {
       sessionId,
       promptId,
@@ -3778,10 +3775,7 @@ describe('ChatPane', () => {
         ],
       });
     act(pushRanked);
-    expect(chips().map((chip) => chip.textContent)).toEqual([
-      'Cafe\u0301   details',
-      'Compare costs',
-    ]);
+    expect(chipTexts()).toEqual(['Cafe\u0301   details', 'Compare costs']);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 320));
     });
@@ -3810,14 +3804,17 @@ describe('ChatPane', () => {
     expect(chips()).toHaveLength(0);
   });
 
-  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+  function renderFollowups(
+    promptId: string,
+    suggestions = ['Show totals', 'Compare costs'],
+    options?: { readOnly: boolean },
+  ) {
     renderRealFollowup = true;
     const sessionId: string = connectionState.sessionId;
-    const promptId = 'blocked-turn';
     messagesState = [
       { id: 'answer', role: 'assistant', content: 'Ready', promptId },
     ];
-    render();
+    render(options);
     act(() =>
       settleFollowup?.({
         sessionId,
@@ -3830,15 +3827,13 @@ describe('ChatPane', () => {
       publishSidechannelFollowupSuggestion({
         sessionId,
         daemonPromptId: promptId,
-        suggestions: ['Show totals', 'Compare costs'],
+        suggestions,
       }),
     );
-    const chips = () =>
-      Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      );
+  }
+
+  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+    renderFollowups('blocked-turn');
     expect(chips()).toHaveLength(1);
     expect(chips()[0]?.textContent).toBe('Compare costs');
     expect(chips().every((chip) => !chip.disabled)).toBe(true);
@@ -3859,73 +3854,23 @@ describe('ChatPane', () => {
   });
 
   it('keeps the first follow-up in the list when the draft does not match it', () => {
-    renderRealFollowup = true;
-    const sessionId: string = connectionState.sessionId;
-    const promptId = 'mismatch-turn';
-    messagesState = [
-      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
-    ];
-    render();
-    act(() =>
-      settleFollowup?.({
-        sessionId,
-        promptId,
-        outcome: 'completed',
-        stopReason: 'end_turn',
-      }),
-    );
-    act(() =>
-      publishSidechannelFollowupSuggestion({
-        sessionId,
-        daemonPromptId: promptId,
-        suggestions: ['Show totals', 'Compare costs', 'Open diff'],
-      }),
-    );
-    const chips = () =>
-      Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      ).map((chip) => chip.textContent);
-    expect(chips()).toEqual(['Compare costs', 'Open diff']);
+    renderFollowups('mismatch-turn', [
+      'Show totals',
+      'Compare costs',
+      'Open diff',
+    ]);
+    expect(chipTexts()).toEqual(['Compare costs', 'Open diff']);
     act(() => latestChatEditorProps.onInputTextChange('zzz'));
-    expect(chips()).toEqual(['Show totals', 'Compare costs', 'Open diff']);
+    expect(chipTexts()).toEqual(['Show totals', 'Compare costs', 'Open diff']);
     act(() => latestChatEditorProps.onInputTextChange('Show'));
-    expect(chips()).toEqual(['Compare costs', 'Open diff']);
+    expect(chipTexts()).toEqual(['Compare costs', 'Open diff']);
   });
 
   it('passes the full multi-option array on touch without a multi ghost', () => {
     mockComposerPointerDevice(true);
     try {
-      renderRealFollowup = true;
-      const sessionId: string = connectionState.sessionId;
-      const promptId = 'touch-turn';
-      messagesState = [
-        { id: 'answer', role: 'assistant', content: 'Ready', promptId },
-      ];
-      render();
-      act(() =>
-        settleFollowup?.({
-          sessionId,
-          promptId,
-          outcome: 'completed',
-          stopReason: 'end_turn',
-        }),
-      );
-      act(() =>
-        publishSidechannelFollowupSuggestion({
-          sessionId,
-          daemonPromptId: promptId,
-          suggestions: ['Show totals', 'Compare costs'],
-        }),
-      );
-      const chips = () =>
-        Array.from(
-          container!.querySelectorAll<HTMLButtonElement>(
-            '[data-web-shell-followup-chip]',
-          ),
-        ).map((chip) => chip.textContent);
-      expect(chips()).toEqual(['Show totals', 'Compare costs']);
+      renderFollowups('touch-turn');
+      expect(chipTexts()).toEqual(['Show totals', 'Compare costs']);
       expect(latestChatEditorProps.followupState?.isVisible).toBe(false);
       expect(latestChatEditorProps.followupState?.suggestion).toBe(null);
     } finally {
@@ -3934,28 +3879,7 @@ describe('ChatPane', () => {
   });
 
   it('hides follow-up suggestions in readOnly panes', () => {
-    renderRealFollowup = true;
-    const sessionId: string = connectionState.sessionId;
-    const promptId = 'ro-turn';
-    messagesState = [
-      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
-    ];
-    render({ readOnly: true });
-    act(() =>
-      settleFollowup?.({
-        sessionId,
-        promptId,
-        outcome: 'completed',
-        stopReason: 'end_turn',
-      }),
-    );
-    act(() =>
-      publishSidechannelFollowupSuggestion({
-        sessionId,
-        daemonPromptId: promptId,
-        suggestions: ['Show totals', 'Compare costs'],
-      }),
-    );
+    renderFollowups('ro-turn', undefined, { readOnly: true });
     expect(
       container!.querySelector('[data-web-shell-followup-chips]'),
     ).toBeNull();

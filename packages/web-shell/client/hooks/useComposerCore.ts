@@ -1852,8 +1852,6 @@ export function useComposerCore(
   onAcceptFollowupRef.current = onAcceptFollowup;
   const onDismissFollowupRef = useRef(onDismissFollowup);
   onDismissFollowupRef.current = onDismissFollowup;
-  const hasFollowupGroupRef = useRef(hasFollowupGroup);
-  hasFollowupGroupRef.current = hasFollowupGroup;
   const onImageIngestionNoticeRef = useRef(onImageIngestionNotice);
   onImageIngestionNoticeRef.current = onImageIngestionNotice;
   const onFocusFooterRef = useRef(onFocusFooter);
@@ -2088,8 +2086,11 @@ export function useComposerCore(
   const refreshAtMenuForTextarea = atMenu.refreshForTextarea;
   const moveAtSelection = atMenu.moveSelection;
   const acceptAtSelection = atMenu.accept;
-  const atMenuOpenRef = useRef(false);
-  atMenuOpenRef.current = atMenu.state !== null;
+  const dismissibleFollowup = useRef(onDismissFollowup);
+  dismissibleFollowup.current =
+    !atMenu.state && (followupState?.isVisible || hasFollowupGroup)
+      ? onDismissFollowup
+      : undefined;
 
   useEffect(() => {
     const view = viewRef.current;
@@ -3362,16 +3363,6 @@ export function useComposerCore(
     return true;
   }, [clearAutoAtTriggerIfIntact, closeAtMenuIfOpenFn]);
 
-  const dismissFollowup = useCallback(() => {
-    if (atMenuOpenRef.current || slashMenuRef.current) return false;
-    const dismiss = onDismissFollowupRef.current;
-    if (!dismiss) return false;
-    if (!followupStateRef.current?.isVisible && !hasFollowupGroupRef.current)
-      return false;
-    dismiss();
-    return true;
-  }, []);
-
   const refreshSlashMenuForView = useCallback(
     (view: EditorView | null, preferredIndex?: number) => {
       if (!view) {
@@ -3939,18 +3930,14 @@ export function useComposerCore(
         event.preventDefault();
         return;
       }
-      if (event.key === 'Escape') {
-        if (slashMenuRef.current) {
-          event.preventDefault();
-          closeSlashMenu();
-          return;
-        }
-        if (dismissFollowup()) {
-          event.preventDefault();
-          return;
-        }
-      }
       const current = slashMenuRef.current;
+      if (event.key === 'Escape') {
+        const dismiss = current ? closeSlashMenu : dismissibleFollowup.current;
+        if (!dismiss) return;
+        event.preventDefault();
+        dismiss();
+        return;
+      }
       if (!current) return;
       if (event.key === 'ArrowUp') {
         event.preventDefault();
@@ -3987,7 +3974,6 @@ export function useComposerCore(
       acceptSlashCompletion,
       closeAtMenuIfOpen,
       closeSlashMenu,
-      dismissFollowup,
       moveAtSelection,
       moveSlashCompletionSelection,
     ],
@@ -4718,12 +4704,8 @@ export function useComposerCore(
             setShellMode(false);
             return true;
           }
-          const dismiss = onDismissFollowupRef.current;
-          if (
-            dismiss &&
-            (followupStateRef.current?.isVisible || hasFollowupGroupRef.current)
-          ) {
-            dismiss();
+          if (dismissibleFollowup.current) {
+            dismissibleFollowup.current();
             return true;
           }
           // Don't clear the queue on Escape — let it fall through to the
@@ -5776,8 +5758,10 @@ export function useComposerCore(
         !event.isComposing &&
         event.keyCode !== 229 &&
         !isEditableTarget(event.target) &&
-        dismissFollowup()
+        !slashMenuRef.current &&
+        dismissibleFollowup.current
       ) {
+        dismissibleFollowup.current();
         event.preventDefault();
         return;
       }
@@ -5841,7 +5825,6 @@ export function useComposerCore(
     acceptFollowupIntoEditor,
     refreshAtMenuForView,
     closeSlashMenu,
-    dismissFollowup,
     searchMode,
     dialogOpen,
     refreshSlashMenuForView,

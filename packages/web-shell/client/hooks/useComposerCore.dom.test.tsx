@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  checkDraftEscape,
+  checkMenuEscape,
+} from './useComposerCore.followup-escape.test-utils';
 import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { act, useLayoutEffect, type ReactNode } from 'react';
@@ -5762,44 +5766,14 @@ describe('useComposerCore follow-up submission', () => {
 });
 
 describe('useComposerCore follow-up group escape', () => {
-  const visible = {
-    isVisible: true,
-    shownAt: 0,
-    suggestion: 'Run tests',
-  };
+  const pressEscape = () => act(() => pressEditorKey('Escape'));
 
   it('ignores the group on Escape while preserving the draft and attachments', async () => {
-    const onDismissFollowup = vi.fn();
-    await mount({
-      followupState: visible,
-      onDismissFollowup,
-      attachmentsEnabled: true,
-    });
-    act(() => latest!.setText('my draft'));
-    act(() => latest!.addTags([{ id: 'orders', value: 'orders' }]));
-    expect(latest!.hasAttachments).toBe(true);
-    act(() => pressEditorKey('Escape'));
-    expect(onDismissFollowup).toHaveBeenCalledOnce();
-    expect(latest!.getText()).toBe('my draft');
-    expect(latest!.composerTags.map((tag) => tag.id)).toEqual(['orders']);
-    expect(latest!.hasAttachments).toBe(true);
+    await checkDraftEscape(mount, () => latest!, pressEscape);
   });
 
   it('lets an open menu take Escape before ignoring the list-only group', async () => {
-    const onDismissFollowup = vi.fn();
-    await mount({
-      followupState: { ...visible, isVisible: false, suggestion: null },
-      onDismissFollowup,
-      hasFollowupGroup: true,
-      commands: [{ name: 'review', description: 'Review', source: 'skill' }],
-    });
-    act(() => latest!.insertText('/rev'));
-    expect(latest!.slashMenu).not.toBeNull();
-    act(() => pressEditorKey('Escape'));
-    expect(latest!.slashMenu).toBeNull();
-    expect(onDismissFollowup).not.toHaveBeenCalled();
-    act(() => pressEditorKey('Escape'));
-    expect(onDismissFollowup).toHaveBeenCalledOnce();
+    await checkMenuEscape(mount, () => latest!, { pressEscape });
   });
 });
 
