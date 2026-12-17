@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 export const ESCAPE_BANDS = [
   'popup',
@@ -46,10 +46,41 @@ export function isImeComposingEscape(
   return event.key === 'Escape' && (event.isComposing || event.keyCode === 229);
 }
 
+interface PendingImeRestore {
+  event: KeyboardEvent;
+  restore: () => void;
+}
+
 let activeImeMaskCount = 0;
+const pendingImeRestores = new Set<PendingImeRestore>();
+
+function flushFinishedImeRestores(): void {
+  for (const entry of Array.from(pendingImeRestores)) {
+    if (entry.event.eventPhase === 0) {
+      entry.restore();
+    }
+  }
+}
 
 function maskImeEscapeForRadix(event: KeyboardEvent): void {
+  flushFinishedImeRestores();
   if (!isImeComposingEscape(event)) return;
+  // Events dispatched directly on `window` never pass through `document`,
+  // where Radix/vaul listen in capture phase, so masking would leave
+  // `event.key` mutated with no document-capture phase to restore it.
+  // Compare against `event.currentTarget` as well because Proxy-wrapped
+  // globals (e.g. jsdom realms) may not satisfy `event.target === window`.
+  if (event.target === event.currentTarget || event.target === window) return;
+
+  const previousDescriptor = Object.getOwnPropertyDescriptor(event, 'key');
+  if (previousDescriptor && !previousDescriptor.configurable) return;
+
+  const targetDocument =
+    event.target instanceof Document
+      ? event.target
+      : ((event.target instanceof Node ? event.target.ownerDocument : null) ??
+        document);
+
   // Radix/vaul dismiss layers listen on document capture and check only
   // `event.key === 'Escape'`. Mask the key until after document capture so
   // cancelling an IME candidate list does not close the overlay or swallow
@@ -58,13 +89,34 @@ function maskImeEscapeForRadix(event: KeyboardEvent): void {
     configurable: true,
     value: 'Process',
   });
-  document.addEventListener(
-    'keydown',
-    (currentEvent) => {
-      if (currentEvent === event) Reflect.deleteProperty(event, 'key');
-    },
-    { capture: true, once: true },
-  );
+
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    targetDocument.removeEventListener('keydown', onDocumentCapture, {
+      capture: true,
+    });
+    pendingImeRestores.delete(pendingEntry);
+    if (previousDescriptor) {
+      Object.defineProperty(event, 'key', previousDescriptor);
+    } else {
+      Reflect.deleteProperty(event, 'key');
+    }
+  };
+  const onDocumentCapture = (currentEvent: KeyboardEvent) => {
+    if (currentEvent === event) {
+      restore();
+    }
+  };
+  const pendingEntry: PendingImeRestore = { event, restore };
+  pendingImeRestores.add(pendingEntry);
+  targetDocument.addEventListener('keydown', onDocumentCapture, {
+    capture: true,
+  });
+  // Guarantee restoration and listener cleanup even if an earlier capture
+  // listener aborts propagation with stopPropagation / stopImmediatePropagation.
+  queueMicrotask(restore);
 }
 
 export function acquireImeEscapeMask(): () => void {
@@ -86,6 +138,7 @@ export function acquireImeEscapeMask(): () => void {
       window.removeEventListener('keydown', maskImeEscapeForRadix, {
         capture: true,
       });
+      flushFinishedImeRestores();
     }
   };
 }
@@ -113,16 +166,23 @@ export class OverlayStack {
   register(options: OverlayLayerOptions): () => void {
     this.removeById(options.id, false);
     const token = {};
+    const normalized: OverlayLayerOptions = {
+      ...options,
+      dismissOnEscape: options.dismissOnEscape ?? true,
+      preserveImeEscape: Boolean(options.preserveImeEscape),
+    };
     const record: InternalOverlayRecord = {
       token,
-      options: { ...options },
-      releaseImeMask: options.preserveImeEscape ? acquireImeEscapeMask() : null,
+      options: normalized,
+      releaseImeMask: normalized.preserveImeEscape
+        ? acquireImeEscapeMask()
+        : null,
     };
-    this.bands[options.band].push(record);
+    this.bands[normalized.band].push(record);
     this.commit();
 
     return () => {
-      const list = this.bands[options.band];
+      const list = this.bands[normalized.band];
       const index = list.findIndex((item) => item.token === token);
       if (index < 0) return;
       const [removed] = list.splice(index, 1);
@@ -139,18 +199,35 @@ export class OverlayStack {
     const record = this.findById(id);
     if (!record) return;
     const prev = record.options;
-    const next: OverlayLayerOptions = { ...prev, ...patch };
+    const prevDismiss = prev.dismissOnEscape !== false;
+    const nextDismiss =
+      'dismissOnEscape' in patch
+        ? patch.dismissOnEscape !== false
+        : prevDismiss;
     const prevMask = Boolean(prev.preserveImeEscape);
-    const nextMask = Boolean(next.preserveImeEscape);
+    const nextMask =
+      'preserveImeEscape' in patch
+        ? Boolean(patch.preserveImeEscape)
+        : prevMask;
+    const nextCanHandle =
+      'canHandleEscape' in patch ? patch.canHandleEscape : prev.canHandleEscape;
+    const nextOnEscape = 'onEscape' in patch ? patch.onEscape : prev.onEscape;
     if (
-      prev.dismissOnEscape === next.dismissOnEscape &&
+      prevDismiss === nextDismiss &&
       prevMask === nextMask &&
-      prev.canHandleEscape === next.canHandleEscape &&
-      prev.onEscape === next.onEscape
+      prev.canHandleEscape === nextCanHandle &&
+      prev.onEscape === nextOnEscape
     ) {
       return;
     }
-    record.options = next;
+    record.options = {
+      id: prev.id,
+      band: prev.band,
+      dismissOnEscape: nextDismiss,
+      preserveImeEscape: nextMask,
+      canHandleEscape: nextCanHandle,
+      onEscape: nextOnEscape,
+    };
     if (prevMask !== nextMask) {
       if (nextMask) {
         record.releaseImeMask = acquireImeEscapeMask();
@@ -199,8 +276,8 @@ export class OverlayStack {
     const top = this.getTopEntry();
     if (!top) return false;
     if (top.dismissOnEscape === false) return false;
-    if (top.canHandleEscape && !top.canHandleEscape(event)) return false;
     if (!top.onEscape) return false;
+    if (top.canHandleEscape && !top.canHandleEscape(event)) return false;
     event.preventDefault();
     top.onEscape(event);
     return true;
@@ -275,7 +352,9 @@ export class OverlayStack {
       topId: entries.length > 0 ? entries[0].id : null,
     };
     for (const listener of Array.from(this.listeners)) {
-      listener();
+      if (this.listeners.has(listener)) {
+        listener();
+      }
     }
   }
 }
@@ -346,41 +425,38 @@ export function useOverlayLayer({
     hasOnEscape,
   };
 
-  const justRegisteredRef = useRef(false);
+  const canHandleEscapeWrapperRef = useRef(
+    (event: KeyboardEvent) =>
+      latestRef.current.canHandleEscape?.(event) ?? true,
+  );
+  const onEscapeWrapperRef = useRef((event: KeyboardEvent) => {
+    latestRef.current.onEscape?.(event);
+  });
 
   useEffect(() => {
     if (!active) return;
     const current = latestRef.current;
-    justRegisteredRef.current = true;
     return stack.register({
       id: resolvedId,
       band,
       dismissOnEscape: current.dismissOnEscape,
       preserveImeEscape: current.preserveImeEscape,
       canHandleEscape: current.hasCanHandleEscape
-        ? (event) => latestRef.current.canHandleEscape?.(event) ?? true
+        ? canHandleEscapeWrapperRef.current
         : undefined,
-      onEscape: current.hasOnEscape
-        ? (event) => latestRef.current.onEscape?.(event)
-        : undefined,
+      onEscape: current.hasOnEscape ? onEscapeWrapperRef.current : undefined,
     });
   }, [active, band, resolvedId, stack]);
 
   useEffect(() => {
     if (!active) return;
-    if (justRegisteredRef.current) {
-      justRegisteredRef.current = false;
-      return;
-    }
     stack.update(resolvedId, {
       dismissOnEscape,
       preserveImeEscape,
       canHandleEscape: hasCanHandleEscape
-        ? (event) => latestRef.current.canHandleEscape?.(event) ?? true
+        ? canHandleEscapeWrapperRef.current
         : undefined,
-      onEscape: hasOnEscape
-        ? (event) => latestRef.current.onEscape?.(event)
-        : undefined,
+      onEscape: hasOnEscape ? onEscapeWrapperRef.current : undefined,
     });
   }, [
     active,
@@ -399,12 +475,13 @@ export function useOverlayBandOpen(
   band?: EscapeBand,
   stack: OverlayStack = overlayStack,
 ): boolean {
-  const snapshot = useSyncExternalStore(
-    stack.subscribe,
-    stack.getSnapshot,
-    stack.getSnapshot,
+  const getBandSnapshot = useCallback(
+    () => stack.hasOpenOverlay(band),
+    [band, stack],
   );
-  return band !== undefined
-    ? snapshot.counts[band] > 0
-    : snapshot.entries.length > 0;
+  return useSyncExternalStore(
+    stack.subscribe,
+    getBandSnapshot,
+    getBandSnapshot,
+  );
 }

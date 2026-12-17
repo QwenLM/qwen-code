@@ -417,6 +417,7 @@ import {
   dispatchOverlayEscape,
   hasOpenOverlay,
   isImeComposingEscape,
+  isTopOverlay,
   useOverlayLayer,
 } from './components/overlays/overlay-stack';
 import {
@@ -11472,15 +11473,23 @@ export function App({
     },
     [artifactPanelFullscreen, useFloatingArtifactPanel],
   );
-  useOverlayLayer({
+  const floatingArtifactLayerActive =
+    !managedMode && floatingArtifactPanelVisible;
+  const artifactFullscreenLayerActive =
+    !managedMode && artifactPanelOpen && artifactPanelFullscreen;
+  const artifactDrawerLayerId = useOverlayLayer({
     band: 'drawer',
-    active: floatingArtifactPanelVisible || artifactPanelFullscreen,
-    preserveImeEscape: floatingArtifactPanelVisible,
-    canHandleEscape: artifactPanelFullscreen
-      ? (event) =>
-          !(event.target as HTMLElement | null)?.closest('[data-sidebar-shell]')
+    active: floatingArtifactLayerActive || artifactFullscreenLayerActive,
+    preserveImeEscape: floatingArtifactLayerActive,
+    canHandleEscape: artifactFullscreenLayerActive
+      ? (event) => {
+          const target = event.composedPath()[0] ?? event.target;
+          return !(
+            target instanceof Element && target.closest('[data-sidebar-shell]')
+          );
+        }
       : undefined,
-    onEscape: artifactPanelFullscreen
+    onEscape: artifactFullscreenLayerActive
       ? () => setArtifactPanelFullscreen(false)
       : undefined,
   });
@@ -24987,9 +24996,11 @@ export function App({
     band: 'page',
     active: activePanel !== null,
     canHandleEscape: (event) => {
-      const target = event.target as HTMLElement | null;
+      const target = event.composedPath()[0] ?? event.target;
       return (
-        !target?.closest('[data-sidebar-shell]') && !isEditableTarget(target)
+        !(
+          target instanceof Element && target.closest('[data-sidebar-shell]')
+        ) && !isEditableTarget(target)
       );
     },
     onEscape: returnToChat,
@@ -25055,6 +25066,7 @@ export function App({
         e.key === 'Escape' &&
         (dispatchOverlayEscape(e) || hasOpenOverlay())
       ) {
+        if (escArmedActionRef.current !== null) resetEscapeState();
         return;
       }
       const live = escLiveRef.current;
@@ -31650,6 +31662,7 @@ export function App({
                     trigger.focus();
                   }}
                   onEscapeKeyDown={(event) => {
+                    if (event.defaultPrevented) return;
                     if (isWebTerminalTarget(event)) {
                       event.preventDefault();
                       return;
@@ -31658,6 +31671,11 @@ export function App({
                       // IME owns Escape; keep the dismiss layer from acting
                       // on it. The overlay stack's IME mask normally hides
                       // composition Escapes from this handler entirely.
+                      event.preventDefault();
+                      return;
+                    }
+                    if (!isTopOverlay(artifactDrawerLayerId)) {
+                      dispatchOverlayEscape(event);
                       event.preventDefault();
                       return;
                     }

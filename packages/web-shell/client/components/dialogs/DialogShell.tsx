@@ -22,9 +22,10 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import {
+  dispatchOverlayEscape,
   hasOpenOverlay,
   isImeComposingEscape,
-  isTopInBand,
+  isTopOverlay,
   overlayStack,
   registerOverlay,
 } from '../overlays/overlay-stack';
@@ -84,7 +85,7 @@ export const DialogShellIdContext = createContext<object | null>(null);
 
 export function isTopDialogShellId(shellId: object | null): boolean {
   if (shellId === null) return true;
-  return isTopInBand('modal', shellId);
+  return isTopOverlay(shellId);
 }
 
 export function DialogShell({
@@ -134,10 +135,6 @@ export function DialogShell({
   if (shellIdRef.current === null) shellIdRef.current = {};
 
   useEffect(() => {
-    overlayStack.update(shellIdRef.current!, { dismissOnEscape: dismissible });
-  }, [dismissible]);
-
-  useEffect(() => {
     const shellId = shellIdRef.current!;
     const unregisterOverlay = registerOverlay({
       id: shellId,
@@ -172,6 +169,10 @@ export function DialogShell({
       (preferred ?? topPanel)?.focus();
     };
   }, [modalRestoreFocusRef, previouslyFocused]);
+
+  useEffect(() => {
+    overlayStack.update(shellIdRef.current!, { dismissOnEscape: dismissible });
+  }, [dismissible]);
 
   const handleBackdropMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     backdropPressStartedRef.current = event.target === event.currentTarget;
@@ -229,9 +230,12 @@ export function DialogShell({
           onEscapeKeyDown={(event) => {
             if (event.defaultPrevented) return;
             if (isImeComposingEscape(event)) {
+              event.preventDefault();
               return;
             }
             if (!isTopDialogShellId(shellIdRef.current)) {
+              dispatchOverlayEscape(event);
+              event.preventDefault();
               return;
             }
             event.preventDefault();

@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import {
+  Component,
+  StrictMode,
+  act,
+  createElement,
+  type ReactNode,
+} from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ESCAPE_BANDS,
+  acquireImeEscapeMask,
   createOverlayStack,
   dispatchOverlayEscape,
   getSnapshot,
@@ -488,5 +495,362 @@ describe('overlay-stack', () => {
     expect(dismissed).not.toHaveBeenCalled();
 
     unsub();
+  });
+
+  it('survives React StrictMode double-mount, active toggling, and error-boundary unmount without leaks', () => {
+    const stack = createOverlayStack();
+    const observedAtDocCapture: string[] = [];
+    const docCapture = (event: KeyboardEvent) => {
+      observedAtDocCapture.push(event.key);
+    };
+    document.addEventListener('keydown', docCapture, { capture: true });
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+
+    class Boundary extends Component<
+      { children: ReactNode },
+      { crashed: boolean }
+    > {
+      override state = { crashed: false };
+      static getDerivedStateFromError() {
+        return { crashed: true };
+      }
+      override render() {
+        return this.state.crashed ? null : this.props.children;
+      }
+    }
+
+    function Layer({
+      active,
+      crash = false,
+    }: {
+      active: boolean;
+      crash?: boolean;
+    }) {
+      useOverlayLayer({
+        id: 'strict-layer',
+        band: 'modal',
+        active,
+        preserveImeEscape: true,
+        stack,
+      });
+      if (crash) throw new Error('boom');
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+
+    try {
+      act(() => {
+        root!.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(
+              Boundary,
+              null,
+              createElement(Layer, { active: true }),
+            ),
+          ),
+        );
+      });
+      expect(stack.getSnapshot().counts.modal).toBe(1);
+      input.dispatchEvent(createEscapeEvent({ isComposing: true }));
+      expect(observedAtDocCapture).toEqual(['Process']);
+
+      // Toggling active false -> true -> false releases and re-acquires cleanly.
+      act(() => {
+        root!.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(
+              Boundary,
+              null,
+              createElement(Layer, { active: false }),
+            ),
+          ),
+        );
+      });
+      expect(stack.hasOpenOverlay()).toBe(false);
+      input.dispatchEvent(createEscapeEvent({ isComposing: true }));
+      expect(observedAtDocCapture).toEqual(['Process', 'Escape']);
+
+      act(() => {
+        root!.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(
+              Boundary,
+              null,
+              createElement(Layer, { active: true }),
+            ),
+          ),
+        );
+      });
+      expect(stack.hasOpenOverlay('modal')).toBe(true);
+      input.dispatchEvent(createEscapeEvent({ isComposing: true }));
+      expect(observedAtDocCapture).toEqual(['Process', 'Escape', 'Process']);
+
+      // Abnormal unmount via error boundary still releases stack & IME mask.
+      act(() => {
+        root!.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(
+              Boundary,
+              null,
+              createElement(Layer, { active: true, crash: true }),
+            ),
+          ),
+        );
+      });
+      expect(stack.hasOpenOverlay()).toBe(false);
+      input.dispatchEvent(createEscapeEvent({ isComposing: true }));
+      expect(observedAtDocCapture).toEqual([
+        'Process',
+        'Escape',
+        'Process',
+        'Escape',
+      ]);
+    } finally {
+      consoleErrorSpy.mockRestore();
+      document.removeEventListener('keydown', docCapture, { capture: true });
+      input.remove();
+    }
+  });
+
+  it('applies option updates after a band change in useOverlayLayer and isolates useOverlayBandOpen rerenders', () => {
+    const stack = createOverlayStack();
+    const onEscape = vi.fn();
+    let modalWatcherRenders = 0;
+
+    function Harness({
+      band,
+      dismissOnEscape,
+    }: {
+      band: EscapeBand;
+      dismissOnEscape: boolean;
+    }) {
+      useOverlayLayer({
+        id: 'movable',
+        band,
+        active: true,
+        dismissOnEscape,
+        onEscape,
+        stack,
+      });
+      return null;
+    }
+
+    function ModalWatcher() {
+      modalWatcherRenders += 1;
+      const open = useOverlayBandOpen('modal', stack);
+      return createElement('span', { 'data-modal-open': String(open) });
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        createElement(
+          'div',
+          null,
+          createElement(Harness, { band: 'drawer', dismissOnEscape: true }),
+          createElement(ModalWatcher),
+        ),
+      );
+    });
+    expect(modalWatcherRenders).toBe(1);
+    expect(stack.isTopInBand('drawer', 'movable')).toBe(true);
+
+    // Changing only `band` moves the layer without poisoning subsequent updates.
+    act(() => {
+      root!.render(
+        createElement(
+          'div',
+          null,
+          createElement(Harness, { band: 'modal', dismissOnEscape: true }),
+          createElement(ModalWatcher),
+        ),
+      );
+    });
+    expect(stack.isTopInBand('modal', 'movable')).toBe(true);
+
+    // Next render toggles dismissOnEscape to false — must not be skipped.
+    act(() => {
+      root!.render(
+        createElement(
+          'div',
+          null,
+          createElement(Harness, { band: 'modal', dismissOnEscape: false }),
+          createElement(ModalWatcher),
+        ),
+      );
+    });
+    expect(dispatchOverlayEscape(createEscapeEvent(), stack)).toBe(false);
+    expect(onEscape).not.toHaveBeenCalled();
+
+    // Unrelated band changes must not re-render a watcher for 'modal'.
+    const rendersBeforeUnrelatedBand = modalWatcherRenders;
+    const unregPage = stack.register({ id: 'bg-page', band: 'page' });
+    unregPage();
+    expect(modalWatcherRenders).toBe(rendersBeforeUnrelatedBand);
+  });
+
+  it('safely restores IME Escape events under window dispatch, stopped propagation, reentrant keydowns, and custom key descriptors', async () => {
+    const release = acquireImeEscapeMask();
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+
+    const stopAtWindow = (event: KeyboardEvent) => {
+      event.stopPropagation();
+    };
+    const stopImmediateAtDocument = (event: KeyboardEvent) => {
+      event.stopImmediatePropagation();
+    };
+
+    try {
+      // 1. Direct dispatch on window never visits document: key must stay 'Escape'.
+      const windowEvent = createEscapeEvent({ isComposing: true });
+      window.dispatchEvent(windowEvent);
+      expect(windowEvent.key).toBe('Escape');
+
+      // 2. Another window capture listener calls stopPropagation(): microtask restores key.
+      window.addEventListener('keydown', stopAtWindow, { capture: true });
+      const stoppedWindowEvent = createEscapeEvent({ isComposing: true });
+      input.dispatchEvent(stoppedWindowEvent);
+      window.removeEventListener('keydown', stopAtWindow, { capture: true });
+      await Promise.resolve();
+      expect(stoppedWindowEvent.key).toBe('Escape');
+
+      // 3. A document capture listener calls stopImmediatePropagation(): microtask restores key.
+      document.addEventListener('keydown', stopImmediateAtDocument, {
+        capture: true,
+      });
+      const stoppedDocEvent = createEscapeEvent({ isComposing: true });
+      input.dispatchEvent(stoppedDocEvent);
+      document.removeEventListener('keydown', stopImmediateAtDocument, {
+        capture: true,
+      });
+      await Promise.resolve();
+      expect(stoppedDocEvent.key).toBe('Escape');
+
+      // 4. Reentrant keydown fired during document capture does not eat outer restore.
+      const observedAtInput: string[] = [];
+      const onInput = (event: KeyboardEvent) => {
+        observedAtInput.push(event.key);
+      };
+      input.addEventListener('keydown', onInput);
+
+      let dispatchedNested = false;
+      const reentrantDocCapture = (event: KeyboardEvent) => {
+        if (!dispatchedNested && event.isComposing) {
+          dispatchedNested = true;
+          input.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'a', bubbles: true }),
+          );
+        }
+      };
+      document.addEventListener('keydown', reentrantDocCapture, {
+        capture: true,
+      });
+      const outerImeEvent = createEscapeEvent({ isComposing: true });
+      input.dispatchEvent(outerImeEvent);
+      document.removeEventListener('keydown', reentrantDocCapture, {
+        capture: true,
+      });
+      input.removeEventListener('keydown', onInput);
+      expect(observedAtInput).toEqual(['a', 'Escape']);
+      expect(outerImeEvent.key).toBe('Escape');
+
+      // 5. Configurable own `key` descriptor is restored; non-configurable does not throw.
+      const ownConfigurable = new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      });
+      Object.defineProperty(ownConfigurable, 'key', {
+        configurable: true,
+        writable: true,
+        value: 'Escape',
+      });
+      input.dispatchEvent(ownConfigurable);
+      expect(ownConfigurable.key).toBe('Escape');
+      expect(
+        Object.getOwnPropertyDescriptor(ownConfigurable, 'key')?.writable,
+      ).toBe(true);
+
+      const nonConfigurable = new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      });
+      Object.defineProperty(nonConfigurable, 'key', {
+        configurable: false,
+        value: 'Escape',
+      });
+      expect(() => input.dispatchEvent(nonConfigurable)).not.toThrow();
+      expect(nonConfigurable.key).toBe('Escape');
+
+      // 6. Direct document dispatch masks for document-capture listeners and restores cleanly.
+      const seenAtDocCapture: string[] = [];
+      const docObserver = (event: KeyboardEvent) => {
+        seenAtDocCapture.push(event.key);
+      };
+      document.addEventListener('keydown', docObserver, { capture: true });
+      const docEvent = createEscapeEvent({ isComposing: true });
+      document.dispatchEvent(docEvent);
+      document.removeEventListener('keydown', docObserver, { capture: true });
+      expect(seenAtDocCapture).toEqual(['Process']);
+      expect(docEvent.key).toBe('Escape');
+
+      // 7. Rapid consecutive IME Escapes all mask cleanly without leaking listeners.
+      for (let i = 0; i < 5; i += 1) {
+        const rapid = createEscapeEvent({ isComposing: true });
+        input.dispatchEvent(rapid);
+        expect(rapid.key).toBe('Escape');
+      }
+    } finally {
+      release();
+      release();
+      input.remove();
+    }
+  });
+
+  it('resets dismissOnEscape and preserveImeEscape to defaults when explicitly patched with undefined', () => {
+    const stack = createOverlayStack();
+    const onEscape = vi.fn();
+    const unreg = stack.register({
+      id: 'patchable',
+      band: 'modal',
+      dismissOnEscape: false,
+      preserveImeEscape: true,
+      onEscape,
+    });
+
+    try {
+      expect(dispatchOverlayEscape(createEscapeEvent(), stack)).toBe(false);
+      stack.update('patchable', {
+        dismissOnEscape: undefined,
+        preserveImeEscape: undefined,
+      });
+      expect(stack.getTopEntry()?.dismissOnEscape).toBe(true);
+      expect(stack.getTopEntry()?.preserveImeEscape).toBe(false);
+      expect(dispatchOverlayEscape(createEscapeEvent(), stack)).toBe(true);
+      expect(onEscape).toHaveBeenCalledTimes(1);
+    } finally {
+      unreg();
+    }
   });
 });
