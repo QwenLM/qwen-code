@@ -5,7 +5,7 @@
  */
 
 import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
-import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
+import { findWorkspaceConflict } from './serve-option-validation.js';
 
 export const MAX_REGISTERED_WORKSPACES = 256;
 export const MAX_CONFIGURED_REGISTERED_WORKSPACES = 256;
@@ -90,10 +90,6 @@ function normalizeWorkspaceInputs(workspace: unknown): string[] {
   return [String(workspace)];
 }
 
-function isNestedWorkspace(parent: string, child: string): boolean {
-  return parent !== child && isWithinRoot(child, parent);
-}
-
 function rejectDuplicateOrNestedWorkspaceInputs(
   workspaces: readonly string[],
 ): void {
@@ -107,25 +103,12 @@ function rejectDuplicateOrNestedWorkspaceInputs(
   } catch {
     return;
   }
-  const seen = new Set<string>();
-  for (const workspace of canonicalWorkspaces) {
-    if (seen.has(workspace)) {
-      throw new DuplicateWorkspaceInputError(workspace);
-    }
-    seen.add(workspace);
+  const conflict = findWorkspaceConflict(canonicalWorkspaces);
+  if (conflict?.kind === 'duplicate') {
+    throw new DuplicateWorkspaceInputError(conflict.workspace);
   }
-
-  for (let i = 0; i < canonicalWorkspaces.length; i++) {
-    for (let j = i + 1; j < canonicalWorkspaces.length; j++) {
-      const first = canonicalWorkspaces[i]!;
-      const second = canonicalWorkspaces[j]!;
-      if (isNestedWorkspace(first, second)) {
-        throw new NestedWorkspaceInputError(first, second);
-      }
-      if (isNestedWorkspace(second, first)) {
-        throw new NestedWorkspaceInputError(second, first);
-      }
-    }
+  if (conflict?.kind === 'nested') {
+    throw new NestedWorkspaceInputError(conflict.parent, conflict.child);
   }
 }
 

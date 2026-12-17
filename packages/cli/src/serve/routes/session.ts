@@ -192,6 +192,7 @@ import {
   HiddenRestartRecoverySessionError,
   mapRestartRecoveryContinueError,
 } from './session-restart-recovery-continue-error.js';
+import { registerRestartRecoveryDismissRoute } from './session-restart-recovery-dismiss.js';
 import {
   RecoveryContinuePermanentFailureCache,
   RESTART_RECOVERY_CONTINUE_CONCURRENCY,
@@ -9747,6 +9748,16 @@ export function registerSessionRoutes(
       }
     },
   );
+
+  registerRestartRecoveryDismissRoute(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    daemonLog,
+    isSessionNotFoundError,
+    logSessionRoutingFailure,
+    inspectRestartRecoverySession,
+  });
 
   const workspaceSessionInfoHandler =
     (paramName: 'id' | 'workspace'): RequestHandler =>
