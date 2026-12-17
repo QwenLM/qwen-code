@@ -667,6 +667,9 @@ test('a "?" on a task choice asks a side question for an explanation', async ({
   );
   await expect(panel).not.toContainText('Task facts:');
   await expect(list).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toHaveCSS('padding-left', '12px');
+  await expect(panel).toHaveCSS('padding-right', '12px');
 });
 
 test('Escape on a "?" closes the list without dismissing the explanation', async ({

@@ -8,16 +8,25 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-for (const theme of ['light', 'dark']) {
-  test(`assistant code header and copy target in ${theme} mode @smoke`, async ({
+for (const mode of ['light', 'dark', 'care']) {
+  test(`assistant code header and copy target in ${mode} mode @smoke`, async ({
     page,
     baseURL,
   }) => {
+    const theme = mode === 'care' ? 'light' : mode;
+    if (mode === 'care') {
+      await page.addInitScript(() => {
+        localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
+      });
+    }
     await page.setViewportSize({ width: 390, height: 844 });
     const scenario = createWebShellDaemonScenario({
       events: [
         userTextEvent('Example', { id: 1 }),
-        assistantTextEvent('~~~ts\nconst n = 1;\n~~~', { id: 2 }),
+        assistantTextEvent(
+          '~~~ts\nconst n = 1;\n~~~\n\n~~~mermaid\ngraph TD\nA-->B\n~~~',
+          { id: 2 },
+        ),
         turnCompleteEvent('code-example', { id: 3 }),
       ],
     });
@@ -33,22 +42,51 @@ for (const theme of ['light', 'dark']) {
     const block = page.locator('[data-selection-code-language="typescript"]');
     const header = block.locator(':scope > [data-selection-copy-ignore]');
     await expect(header).toContainText(/ts/i);
-    await expect(block).toHaveCSS(
-      'border-top-color',
-      theme === 'light' ? /\/ 0\.4\)$/ : 'oklch(1 0 0 / 0.1)',
-    );
-    const padding = theme === 'light' ? '2px' : '4px';
+    if (mode === 'care') {
+      await expect(page.locator('[data-web-shell-root]')).toHaveAttribute(
+        'data-web-shell-care-mode',
+        'true',
+      );
+      await expect(block).not.toHaveCSS('border-top-color', /\/ 0\.4\)$/);
+    } else {
+      await expect(block).toHaveCSS(
+        'border-top-color',
+        mode === 'light' ? /\/ 0\.4\)$/ : 'oklch(1 0 0 / 0.1)',
+      );
+    }
+    const padding = mode === 'light' ? '2px' : '4px';
     await expect(header).toHaveCSS('padding-top', padding);
     await expect(header).toHaveCSS('padding-bottom', padding);
     await expect(header).toHaveCSS(
       'min-height',
-      theme === 'light' ? '24px' : '32px',
+      mode === 'light' ? '24px' : '32px',
     );
+    const height = await header.evaluate(
+      (el) => el.getBoundingClientRect().height,
+    );
+    if (mode === 'light') {
+      expect(height).toBeLessThan(32);
+    } else {
+      expect(height).toBeGreaterThanOrEqual(32);
+    }
     const copy = header.getByRole('button', { name: /copy/i });
     await expect(copy).toBeVisible();
     const box = await copy.boundingBox();
     expect(box!.width).toBeGreaterThanOrEqual(20);
     expect(box!.height).toBeGreaterThanOrEqual(20);
+    await expect(
+      page
+        .locator(
+          '[data-selection-code-language="mermaid"] > [data-selection-copy-ignore]',
+        )
+        .first(),
+    ).toHaveCSS('min-height', '32px');
+    await page.setViewportSize({ width: 320, height: 844 });
+    await expect(block).toHaveCSS('width', '296px');
+    const list = page.locator('[data-web-shell-message-list]');
+    await expect
+      .poll(() => list.evaluate((el) => el.scrollWidth - el.clientWidth))
+      .toBeLessThanOrEqual(1);
   });
 }
 

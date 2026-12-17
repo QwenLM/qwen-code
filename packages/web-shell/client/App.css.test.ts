@@ -147,6 +147,7 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     expect(wrapRules).toHaveLength(2);
     expect([...wrapRules[1]!.keys()].sort()).toEqual([
       '--chat-gutter',
+      '--chat-regular-shell-width',
       '--chat-shell-width',
     ]);
     expect(wrapRules[0]?.get('position')).toBe('absolute');

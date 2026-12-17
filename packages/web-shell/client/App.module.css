@@ -886,11 +886,12 @@
     --chat-shell-width: calc(
       var(--chat-responsive-content-width) + 2 * var(--chat-gutter)
     );
+    --chat-regular-shell-width: var(--chat-shell-width);
   }
 }
 
-.themeLight:not([data-web-shell-care-mode])
-  .chatViewWrap
+.themeLight
+  .compactCodeHeaders
   [data-assistant-body]
   [data-selection-code-language]:not([data-selection-code-language='mermaid']) {
   border-color: color-mix(in srgb, var(--border) 40%, transparent);
@@ -1182,7 +1183,8 @@
   flex-shrink: 0;
   margin: 0 auto;
   width: min(100%, var(--chat-regular-shell-width, 1040px));
-  padding: 4px 20px calc(4px + var(--web-shell-collapsed-composer-inset, 0px));
+  padding: 4px var(--chat-gutter, 20px)
+    calc(4px + var(--web-shell-collapsed-composer-inset, 0px));
 }
 
 @media (max-width: 280px) {
