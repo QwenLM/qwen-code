@@ -78,9 +78,9 @@
 守卫递归解析 `packages/web-shell/client/` 下全部 `*.css` 文件（跳过 `node_modules` 与隐藏目录），并检查所有 `font-size` 与 `font` 声明（属性名大小写不敏感）：
 
 1. 允许 CSS 全局关键字（`inherit`、`initial`、`unset`、`revert`、`revert-layer`）与非 `px` 相对单位（如 `em`）。
-2. `font-size` / `font` 引用的**同规则内**自定义属性（如 `--probe-size: 12px; font-size: var(--probe-size)`）会先展开再检查（CSS 函数名按 ASCII 大小写不敏感匹配，`VAR()` 与 `var()` 等价展开）；跨规则或继承的自定义属性属于已知的静态分析边界。
+2. `font-size` / `font` 引用的**同规则内**自定义属性（如 `--probe-size: 12px; font-size: var(--probe-size)`）会先展开再检查，包括未定义 `var()` 的 fallback 内部（`var(--missing-size, var(--probe-size))`）；CSS 函数名按 ASCII 大小写不敏感匹配（`VAR()` 与 `var()` 等价展开），而有效的缩放 token 引用会原样保留以免丢失缩放标记。跨规则或继承的自定义属性属于已知的静态分析边界。
 3. 任何包含 `px` 字面量（`/\b\d+(?:\.\d+)?px\b/i`）的声明，只有显式引用有效缩放 token 才算合规：
-   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` 或 `--web-shell-font-scale`，并在 `*` 两侧拦截零等价乘数绕过（`0`、`0px`、`0%`、`0e0`、`-0.0` 等），包括带括号的零因子（`(0px) *`）以及同一乘积中不相邻的零因子（`var(...) * 1px * 0`）。
+   - `--web-shell-text-(3xs|2xs|xs|sm|base|md|lg|code)` 或 `--web-shell-font-scale`，并在 `*` 两侧拦截零等价乘数绕过（`0`、`0px`、`0%`、`0e0`、`0e1`、`-0.0` 等），包括带括号的零因子（`(0px) *`）、同一乘积中不相邻的零因子（`var(...) * 1px * 0`），以及算术或数学函数产生的常量零结果（`(1 - 1)`、`min(0px, 1px)`、`max(0px, 0px)`、`clamp(0px, 0px, 0px)`）。
    - `--web-shell-care-font-scale` **仅**在 `care-mode/care-mode.css` 内被视为有效缩放 token，禁止在普通组件中借用。
 4. 其余所有含 `px` 的 `font-size` / `font` 声明均计为硬编码 `px` 违规。
 
