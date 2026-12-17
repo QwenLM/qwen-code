@@ -114,18 +114,20 @@ function ordinaryAssistantRecord(
 ): string | undefined {
   if (block.kind !== 'assistant') return undefined;
   const ids = block.sourceRecordIds;
+  const meta = block.meta;
+  const backgroundTurn =
+    block.backgroundTurn ?? parseDaemonBackgroundTurn(meta?.['backgroundTurn']);
   // Replay can expose the away reply with `streaming` still set until
   // replay_complete; the recap panel itself only quotes settled replies.
   if (
     block.parentToolCallId ||
-    block.backgroundTurn ||
+    backgroundTurn ||
     (block.promptId !== undefined && backgroundPrompts.has(block.promptId)) ||
     ids?.length !== 1 ||
     assistantBlockRendersAsSystemNotice(block) ||
     !block.text.trim()
   )
     return undefined;
-  const meta = block.meta;
   const source = meta?.['source'];
   if (
     typeof source === 'string' &&

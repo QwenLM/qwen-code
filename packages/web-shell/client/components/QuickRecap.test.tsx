@@ -357,6 +357,26 @@ it('requires a unique durable boundary and ordinary assistant evidence beyond it
   const main = { ...block, id: 'main', sourceRecordIds: ['answer'] };
   const extra = (overrides: Record<string, unknown>) =>
     ({ ...block, ...overrides }) as DaemonTranscriptBlock;
+  expect(
+    returnedReplyRecord(
+      [
+        tail,
+        extra({
+          id: 'background-meta',
+          sourceRecordIds: ['bg-meta'],
+          meta: {
+            backgroundTurn: {
+              turnId: 'auto-meta',
+              taskId: 'task-meta',
+              kind: 'agent',
+              startedAt: 1,
+            },
+          },
+        }),
+      ],
+      'tail',
+    ),
+  ).toBeUndefined();
   const sharedThought = extra({
     id: 'shared-thought',
     kind: 'thought',
