@@ -1647,17 +1647,25 @@ export async function observeWorkspacePrBindings(
     }
     const checkApprovals = viewData.isCrossRepository === true;
     let headMoved = false;
-    if (viewData.checks === 'passing') {
+    let crossRepoSafetyReread = false;
+    if (viewData.checks === 'passing' || checkApprovals) {
       const preRead = await readPrWatchState(deps.watchDir, target.identity);
-      const prevHead =
-        preRead.kind === 'state' ? preRead.state.headSha : undefined;
+      const prevState = preRead.kind === 'state' ? preRead.state : undefined;
+      const prevHead = prevState?.headSha;
       headMoved = prevHead !== undefined && prevHead !== viewData.headSha;
+      if (checkApprovals) {
+        const storedAt = prevState?.watchFingerprint?.observedAt;
+        const storedAtMs = storedAt ? Date.parse(storedAt) : Number.NaN;
+        crossRepoSafetyReread =
+          Number.isFinite(storedAtMs) &&
+          now() - storedAtMs >= PR_WATCH_FINGERPRINT_REREAD_MS;
+      }
     }
     const checkUnfinished =
-      viewData.isCrossRepository === true ||
       viewData.checks === 'none' ||
       viewData.checks === 'pending' ||
-      headMoved;
+      headMoved ||
+      crossRepoSafetyReread;
     if (!checkApprovals && !checkUnfinished) {
       return viewData;
     }

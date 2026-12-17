@@ -85,7 +85,7 @@
 
 ## 4. 约束与风险
 
-- **共享 `gh` 身份配额**：REST 补全（`actions/runs`）按需触发——审批查询仅针对开放跨仓 PR；未完成 workflow run 查询针对 `checks === 'none'` / `checksPending !== false`、刚移动 head 或开放跨仓 PR 的完整读取（指纹跳过的安静 PR 零 REST 调用）。30 分钟安全重读会刷新跨仓详情以发现新增审批/排队 run，同时稳定全绿的同仓 PR 保持零额外 REST 调用。
+- **共享 `gh` 身份配额**：REST 补全（`actions/runs`）按需触发——审批查询仅针对开放跨仓 PR；未完成 workflow run 查询针对 `checks === 'none'` / `checksPending !== false`、刚移动 head 或跨仓 PR 的 30 分钟安全重读（指纹跳过的安静 PR 零 REST 调用）。30 分钟安全重读会刷新跨仓详情以发现新增审批/排队 run，同时稳定全绿的同仓 PR 保持零额外 REST 调用。
 - **既有单测 mock 兼容性**：`observeWorkspacePrBindings` 仅在 `deps` 显式提供 `viewWatchFingerprintsBatch` / `viewWorkflowRunSupplements` 时启用（生产由 `pr-watch-deps.ts` 注入），因此只 stub 了 `viewPullRequest` / `viewPullRequestsBatch` 的既有单测行为不受破坏。
 - **`ACTION_REQUIRED` UI 行为变化**：将 `ACTION_REQUIRED` 从 `failing` 改为 `pending`（并暴露 `awaitingApprovalChecks`）后，仅含审批挂起检查的 PR 其 `aggregateChecks` 由 `'failing'` 变为 `'pending'`，这正是消除假红标与假 `ci_failure` 唤醒的预期改动。
 

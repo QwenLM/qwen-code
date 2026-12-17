@@ -327,7 +327,9 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         ]),
     );
     const supplements = vi.fn(
-      async (): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
+      async (
+        _input: unknown,
+      ): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
         kind: 'ok',
         supplements: {
           approvalChecks: [],
@@ -351,6 +353,10 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
 
     await observeWorkspacePrBindings([binding(21)], deps);
     expect(supplements).toHaveBeenCalledTimes(1);
+    expect(supplements.mock.calls[0]?.[0]).toMatchObject({
+      checkApprovals: true,
+      checkUnfinished: false,
+    });
     viewBatch.mockClear();
     commentBatch.mockClear();
     fpBatch.mockClear();
@@ -381,6 +387,10 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
     await observeWorkspacePrBindings([binding(21)], deps);
     expect(viewBatch).toHaveBeenCalledTimes(1);
     expect(supplements).toHaveBeenCalledTimes(1);
+    expect(supplements.mock.calls[0]?.[0]).toMatchObject({
+      checkApprovals: true,
+      checkUnfinished: true,
+    });
     const stored = await readPrWatchState(
       watchDir,
       prWatchIdentityFromUrl(url)!,

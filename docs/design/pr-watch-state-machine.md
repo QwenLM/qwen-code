@@ -85,7 +85,7 @@ The daemon's PR observation pipeline (`pr-watch-observation.ts`, `pr-watch-store
 
 ## 4. Constraints and Risks
 
-- **Shared `gh` identity quota**: Supplemental REST calls (`actions/runs`) must only fire when needed: approval lookup only on open cross-repo PRs; unfinished workflow run lookup on open PRs where `checks === 'none'` or `checksPending !== false`, on moved heads, or on cross-repo full reads (never on fingerprint-skipped quiet PRs). The 30-minute safety reread refreshes cross-repo detail so new approval/queued runs are discovered while steady green same-repo PRs keep zero supplemental REST calls.
+- **Shared `gh` identity quota**: Supplemental REST calls (`actions/runs`) must only fire when needed: approval lookup only on open cross-repo PRs; unfinished workflow run lookup on open PRs where `checks === 'none'` or `checksPending !== false`, on moved heads, or on a cross-repo 30-minute safety reread (never on fingerprint-skipped quiet PRs). The 30-minute safety reread refreshes cross-repo detail so new approval/queued runs are discovered while steady green same-repo PRs keep zero supplemental REST calls.
 - **Existing tests injecting custom mocks**: `observeWorkspacePrBindings` only uses `viewWatchFingerprintsBatch` and `viewWorkflowRunSupplements` when explicitly supplied in `deps` (wired by `pr-watch-deps.ts` in production), so unit tests that stub only `viewPullRequest` or `viewPullRequestsBatch` keep full control of I/O.
 - **`ACTION_REQUIRED` UI behavior**: Moving `ACTION_REQUIRED` from `failing` to `pending` (with `awaitingApprovalChecks`) changes `aggregateChecks` for `ACTION_REQUIRED`-only rollups from `'failing'` to `'pending'`, matching the intended fix for false-red PR badges and false `ci_failure` wakeups.
 
