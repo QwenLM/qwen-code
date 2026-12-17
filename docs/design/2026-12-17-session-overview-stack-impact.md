@@ -139,4 +139,5 @@ row is the source to fix first or how far its blast radius reaches.
 
 ## Follow-ups
 
-- S5: show stack context and navigation in the right-hand side session pane.
+- S5: implemented in
+  [2026-12-17-session-overview-side-stack-navigation.md](2026-12-17-session-overview-side-stack-navigation.md).

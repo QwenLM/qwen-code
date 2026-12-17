@@ -626,6 +626,110 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBe('Approve');
   });
 
+  it('shows stack context and navigates between stack members in the side pane', async () => {
+    sessionsState.sessions = [
+      makeSession('stack-base', {
+        displayName: 'Stack Base',
+        updatedAt: '2026-12-14T10:03:00.000Z',
+        prs: [
+          {
+            number: 701,
+            url: 'https://github.com/QwenLM/qwen-code/pull/701',
+            state: 'open',
+            headRefName: 'feat/stack-base',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00.000Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+      makeSession('stack-mid', {
+        displayName: 'Stack Mid',
+        updatedAt: '2026-12-14T10:02:00.000Z',
+        prs: [
+          {
+            number: 702,
+            url: 'https://github.com/QwenLM/qwen-code/pull/702',
+            state: 'open',
+            headRefName: 'feat/stack-mid',
+            baseRefName: 'feat/stack-base',
+          },
+        ],
+      }),
+      makeSession('stack-top', {
+        displayName: 'Stack Top',
+        updatedAt: '2026-12-14T10:01:00.000Z',
+        prs: [
+          {
+            number: 703,
+            url: 'https://github.com/QwenLM/qwen-code/pull/703',
+            state: 'open',
+            headRefName: 'feat/stack-top',
+            baseRefName: 'feat/stack-mid',
+          },
+        ],
+      }),
+    ];
+
+    await renderPanel();
+    act(() => click(titleButton('Stack Mid')));
+    const sidePane = () =>
+      container!.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-pane]',
+      );
+    const stackBar = () =>
+      sidePane()!.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-stack]',
+      );
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-mid');
+    expect(
+      stackBar()?.getAttribute('data-web-shell-overview-side-stack-position'),
+    ).toBe('2/3');
+    expect(
+      stackBar()?.querySelector('[data-web-shell-overview-side-stack-current]')
+        ?.textContent,
+    ).toBe('#702 (current)');
+    expect(
+      stackBar()?.querySelector(
+        '[data-web-shell-overview-side-waiting-upstream="1"]',
+      )?.textContent,
+    ).toContain('Waiting upstream');
+
+    const baseButton = stackBar()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-stack-member="1"]',
+    )!;
+    expect(baseButton.tagName).toBe('BUTTON');
+    act(() => click(baseButton));
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-base');
+    expect(
+      stackBar()?.getAttribute('data-web-shell-overview-side-stack-position'),
+    ).toBe('1/3');
+    expect(
+      stackBar()?.querySelector('[data-web-shell-overview-side-stack-current]')
+        ?.textContent,
+    ).toBe('#701 (current)');
+    expect(
+      stackBar()?.querySelector(
+        '[data-web-shell-overview-side-downstream-impact="2"]',
+      )?.textContent,
+    ).toContain('2 downstream');
+
+    const topButton = stackBar()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-stack-member="3"]',
+    )!;
+    act(() => click(topButton));
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-top');
+  });
+
   it('hands focus from the autofocusing composer to the pane so Escape and Alt+Arrow work immediately', async () => {
     await renderPanel();
     const sidePane = () =>

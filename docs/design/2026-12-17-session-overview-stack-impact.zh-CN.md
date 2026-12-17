@@ -113,4 +113,6 @@ Session Overview 已显示 Stack 位置与分组级阻塞计数，但没有把�
 
 ## 后续工作
 
-- S5：在右侧会话面板中展示 Stack 上下文与导航。
+- S5：已在
+  [2026-12-17-session-overview-side-stack-navigation.zh-CN.md](2026-12-17-session-overview-side-stack-navigation.zh-CN.md)
+  实现。

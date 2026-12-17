@@ -164,6 +164,103 @@
   flex-shrink: 0;
 }
 
+.stackBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--foreground) 3%, var(--background));
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+
+.stackBarTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stackBarChain {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.stackBarChain::-webkit-scrollbar {
+  display: none;
+}
+
+.stackBarMember {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 160px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stackBarButton {
+  cursor: pointer;
+}
+
+.stackBarButton:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.stackBarCurrent {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.stackBarSep {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  color: var(--muted-foreground);
+  opacity: 0.55;
+}
+
+.stackBarImpact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+.stackBarBadge {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
+  color: var(--warning-color);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
 .paneBody {
   display: flex;
   flex-direction: column;
@@ -201,6 +298,11 @@
   .paneHeader :global(button) {
     min-height: 44px;
     min-width: 44px;
+  }
+
+  .stackBarMember {
+    min-height: 44px;
+    padding-block: 8px;
   }
 
   .splitter {

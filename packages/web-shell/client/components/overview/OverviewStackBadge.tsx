@@ -9,27 +9,12 @@ import { ListTreeIcon } from 'lucide-react';
 import type { SessionStackInfo } from '../sidebar/session-stack';
 import styles from '../SessionOverviewPanel.module.css';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
-import type { SessionCard } from './overview-model';
+import { getStackMemberLabel, type SessionCard } from './overview-model';
 
 type Translate = (
   key: string,
   vars?: Record<string, string | number>,
 ) => string;
-
-function stackMemberLabel(
-  card: SessionCard | undefined,
-  sessionId: string,
-): string {
-  const prs = card?.prs;
-  if (prs) {
-    for (let i = prs.length - 1; i >= 0; i -= 1) {
-      const pr = prs[i]!;
-      if (pr.source === 'review') continue;
-      return `#${pr.number}`;
-    }
-  }
-  return card?.label || sessionId.slice(0, 8);
-}
 
 export function OverviewStackBadge({
   stack,
@@ -89,7 +74,7 @@ export function OverviewStackBadge({
           {stack.stackChain.map((sessionId, index) => {
             const member = cardsById.get(sessionId);
             const current = sessionId === currentSessionId;
-            const name = stackMemberLabel(member, sessionId);
+            const name = getStackMemberLabel(member, sessionId);
             return (
               <div
                 key={sessionId}

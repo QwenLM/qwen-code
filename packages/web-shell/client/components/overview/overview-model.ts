@@ -108,6 +108,21 @@ export function getSessionIdentity(session: SessionIdentity): string {
   return `${session.workspaceCwd}\0${session.sessionId}`;
 }
 
+export function getStackMemberLabel(
+  card: SessionCard | undefined,
+  sessionId: string,
+): string {
+  const prs = card?.prs;
+  if (prs) {
+    for (let i = prs.length - 1; i >= 0; i -= 1) {
+      const pr = prs[i]!;
+      if (pr.source === 'review') continue;
+      return `#${pr.number}`;
+    }
+  }
+  return card?.label || sessionId.slice(0, 8);
+}
+
 export function getWorkspaceScopeKey(
   card: Pick<SessionCard, 'workspaceCwd' | 'sourceType'>,
 ): string {

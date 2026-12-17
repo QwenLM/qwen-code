@@ -3483,6 +3483,7 @@ function SessionOverviewPanelInner({
       sideSession={sideSession}
       host={sideSessionHost}
       displayRows={displayRows}
+      cardsById={cardsById}
       sessionByIdentity={sessionByIdentity}
       registeredWorkspaces={registeredWorkspaces}
       scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
