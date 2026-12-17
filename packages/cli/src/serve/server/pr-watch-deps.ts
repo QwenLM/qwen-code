@@ -5,7 +5,11 @@
  */
 
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
-import { fetchGitHubPullRequestCommentActivity } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  fetchGitHubPullRequestCommentActivity,
+  fetchGitHubPullRequestWatchFingerprintsBatch,
+  fetchGitHubWorkflowRunSupplements,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
@@ -15,7 +19,12 @@ import {
 } from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
-import { defaultPrWatchDir, defaultPrWatchUiDir } from './pr-watch-store.js';
+import {
+  defaultPrWatchDir,
+  defaultPrWatchUiDir,
+  prWatchFilePath,
+  updatePrWatchAuditState,
+} from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
 import {
   normalizeWatchHost,
@@ -27,11 +36,10 @@ import type {
   PrWatchRecipient,
   PrWatchWakeOutcome,
 } from './pr-watch-drain.js';
-import {
-  PR_TRANSITION_TYPES,
-  type AutofixPrConfig,
-  type HostedGithubChannel,
-  type PrWatchSubscription,
+import type {
+  AutofixPrConfig,
+  HostedGithubChannel,
+  PrWatchSubscription,
 } from './pr-watch-config.js';
 import type { PrTransitionType } from './pr-watch-store.js';
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
@@ -43,6 +51,12 @@ import {
   formatPostMergeCloseoutDetails,
   resolvePersistedSessionWorktreePath,
 } from './autofix-post-merge-closeout.js';
+import {
+  listRuntimeAuditModels,
+  runBridgeReadOnlyAuditSession,
+  type AuditSessionRunner,
+  type AutofixAuditEvent,
+} from './autofix-post-fix-audit.js';
 import {
   scanWorkspaceBindings,
   type SessionPrBindingSummary,
@@ -148,6 +162,10 @@ export interface PrWatchDepsSources {
   autofixGate?: AutofixConcurrencyGate;
   /** Optional prebuilt central driver instance preserved across channel rebuilds. */
   autofixCentralDriver?: AutofixCentralDriver;
+  /** Optional custom read-only audit session runner (defaults to bridge Plan-mode session). */
+  runReadOnlyAuditSession?: AuditSessionRunner;
+  /** Optional audit telemetry hook. */
+  onAuditEvent?: (event: AutofixAuditEvent) => void;
 }
 
 export interface PrWatchDeps {
@@ -234,6 +252,14 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     sources.subscription.anyEvents ||
     autofixCentralEnabled ||
     autofixSafeCloseoutEnabled;
+  const autofixCentralRequiredEvents: readonly PrTransitionType[] = [
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+    'merge_queue_removed',
+  ];
+
   const effectiveEventsForHost = (
     host: string,
   ): ReadonlySet<PrTransitionType> => {
@@ -243,7 +269,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     }
     const merged = new Set<PrTransitionType>(base);
     if (autofixCentralEnabled) {
-      for (const type of PR_TRANSITION_TYPES) {
+      for (const type of autofixCentralRequiredEvents) {
         merged.add(type);
       }
     } else if (autofixSafeCloseoutEnabled) {
@@ -428,6 +454,8 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     },
     eventsForHost: effectiveEventsForHost,
     viewCommentActivity: fetchGitHubPullRequestCommentActivity,
+    viewWatchFingerprintsBatch: fetchGitHubPullRequestWatchFingerprintsBatch,
+    viewWorkflowRunSupplements: fetchGitHubWorkflowRunSupplements,
     ...(sources.language ? { language: sources.language } : {}),
     log,
   };
@@ -548,6 +576,29 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
             log(
               `PR watch drain: session ${sessionId} reported gone for ${prKey}; next tick will re-resolve binder`,
             );
+          },
+          runReadOnlyAuditSession:
+            sources.runReadOnlyAuditSession ?? runBridgeReadOnlyAuditSession,
+          listAuditAvailableModels: (runtime) =>
+            listRuntimeAuditModels(runtime),
+          persistAuditState: (identity, audit) =>
+            locks.runExclusive(
+              prWatchFilePath(watchDir, identity),
+              async () => {
+                await updatePrWatchAuditState(watchDir, identity, audit);
+              },
+            ),
+          onAuditEvent: (event) => {
+            sources.onAuditEvent?.(event);
+            if (event.type === 'audit_clean') {
+              log(
+                `Autofix post-fix audit: CLEAN ${event.prKey}@${event.headSha.slice(0, 12)} after ${event.totalRounds} round(s)`,
+              );
+            } else if (event.type === 'audit_needs_human') {
+              log(
+                `Autofix post-fix audit: escalated ${event.prKey}@${event.headSha.slice(0, 12)} to needs_human (${event.reason})`,
+              );
+            }
           },
           log,
         })

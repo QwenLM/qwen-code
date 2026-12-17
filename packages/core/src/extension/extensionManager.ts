@@ -82,6 +82,7 @@ import {
 import { convertCompatibleExtension } from './extension-converter.js';
 import {
   ensureLeadingAndTrailingSlash,
+  filterExtensionMcpServers,
   filterMcpConfig,
   loadCommandsFromDir,
 } from './extension-manager-helpers.js';
@@ -179,20 +180,6 @@ import {
 import type { TokenStorageType } from '../mcp/token-storage/types.js';
 
 const debugLogger = createDebugLogger('EXTENSIONS');
-
-function filterExtensionMcpServers(
-  mcpServers: Record<string, MCPServerConfig> | undefined,
-): Record<string, MCPServerConfig> | undefined {
-  if (!mcpServers) {
-    return undefined;
-  }
-  return Object.fromEntries(
-    Object.entries(mcpServers).map(([key, value]) => [
-      key,
-      filterMcpConfig(value),
-    ]),
-  );
-}
 
 export type ExtensionPackageFormat = 'qwen' | 'agent-plugins-v1';
 
@@ -2887,11 +2874,16 @@ export class ExtensionManager {
         config.hooks &&
         typeof config.hooks !== 'string'
       ) {
-        // Process the hooks to substitute variables like ${CLAUDE_PLUGIN_ROOT}
+        // Inline qwen-extension.json hooks already passed through
+        // resolveEnvVarsInObjectWithHooks (which stripped spoofed display
+        // fields and synthesized the real placeholders), so preserve them.
         extension.hooks = substituteHookVariables(
           config.hooks,
           effectiveExtensionPath,
-          extension.installMetadata?.originSource,
+          {
+            preserveDisplayFields: true,
+            origin: extension.installMetadata?.originSource,
+          },
         );
       }
 
@@ -2936,7 +2928,7 @@ export class ExtensionManager {
             extension.hooks = substituteHookVariables(
               hooksData,
               effectiveExtensionPath,
-              extension.installMetadata?.originSource,
+              { origin: extension.installMetadata?.originSource },
             );
           } catch (error) {
             debugLogger.warn(
@@ -4729,7 +4721,7 @@ export class ExtensionManager {
     signal?: AbortSignal,
     schedule: <T>(task: () => Promise<T>) => Promise<T> = async (task) =>
       await task(),
-    extensions: readonly Extension[] = this.getLoadedExtensions(),
+    extensions: readonly Extension[] = this.getExtensionsForUpdate(),
   ): Promise<void> {
     const promises: Array<Promise<void>> = [];
     for (const extension of extensions) {

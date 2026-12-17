@@ -114,7 +114,7 @@ import {
   SessionArtifactAuthorizationError,
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { MAX_WORKSPACE_PATH_LENGTH } from '../fs/paths.js';
 import {
   parseOptionalPositiveInteger,
@@ -131,8 +131,8 @@ import {
   normalizePermissionRules,
   PermissionRulesValidationError,
   readPermissionRuleSet,
-} from '../../config/permission-settings.js';
-import { loadSettings } from '../../config/settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   isValidSessionId,
   normalizeSessionIdForLookup,
@@ -2849,6 +2849,9 @@ export class AcpDispatcher {
               hasRunningBackgroundTasks: s.hasRunningBackgroundTasks,
               ...(s.backgroundTurn ? { backgroundTurn: s.backgroundTurn } : {}),
               isArchived: s.isArchived === true,
+              ...(s.archivedAt !== undefined
+                ? { archivedAt: s.archivedAt }
+                : {}),
               ...(s.isPinned !== undefined ? { isPinned: s.isPinned } : {}),
               ...(s.pinnedAt !== undefined ? { pinnedAt: s.pinnedAt } : {}),
               ...(s.groupId !== undefined ? { groupId: s.groupId } : {}),
@@ -4126,7 +4129,7 @@ export class AcpDispatcher {
             return;
           }
           const [githubSvc, githubRoute] = await Promise.all([
-            import('../../services/setup-github.js'),
+            import('@qwen-code/serve/support/services/setup-github.js'),
             import('../routes/workspace-setup-github.js'),
           ]);
           try {
@@ -4259,10 +4262,12 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}session/recap`: {
           const sessionId = String(params['sessionId'] ?? '');
           await this.withMutableOwned(conn, sessionId, id, async () => {
-            const result = await this.bridge.generateSessionRecap(
-              sessionId,
-              this.sessionCtx(conn, sessionId, loopback),
-            );
+            const result = await this.bridge.generateSessionRecap(sessionId, {
+              ...this.sessionCtx(conn, sessionId, loopback),
+              ...(params['trigger'] === 'automatic' && {
+                trigger: 'automatic',
+              }),
+            });
             this.replyConn(conn, id, result as unknown);
           });
           return;

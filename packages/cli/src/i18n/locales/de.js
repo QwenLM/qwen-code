@@ -678,6 +678,35 @@ export default {
   'Release tag:': 'Release-Tag:',
   'Enabled (User):': 'Aktiviert (Benutzer):',
   'Enabled (Workspace):': 'Aktiviert (Arbeitsbereich):',
+  'Workspaces:': 'Arbeitsbereiche:',
+  'Include versioned extensions bound only to other workspaces.':
+    'Versionierte Erweiterungen einbeziehen, die nur an andere Arbeitsbereiche gebunden sind.',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    'In diesem Arbeitsbereich sind keine Erweiterungen aktiv. Verwenden Sie --all, um alle installierten Versionen anzuzeigen.',
+  'Removes unreferenced versioned extensions.':
+    'Entfernt nicht referenzierte versionierte Erweiterungen.',
+  'Show what would be pruned without modifying disk or store state.':
+    'Zeigt an, was bereinigt würde, ohne Datenträger oder Store-Zustand zu ändern.',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    'Entfernt vor dem Bereinigen Versionsbindungen, deren Arbeitsbereichsverzeichnis nicht mehr existiert.',
+  'No unused extension versions to prune.':
+    'Keine ungenutzten Erweiterungsversionen zum Bereinigen vorhanden.',
+  'Would prune {{count}} stale workspace reference(s).':
+    'Würde {{count}} veraltete Arbeitsbereichsreferenz(en) bereinigen.',
+  'Pruned {{count}} stale workspace reference(s).':
+    '{{count}} veraltete Arbeitsbereichsreferenz(en) bereinigt.',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    'Würde {{name}} ({{slot}}) unter {{directory}} bereinigen',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    '{{name}} ({{slot}}) unter {{directory}} bereinigt',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'Versions-Slot aus extensions list --all oder "primary" für die globale Installation.',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    'Erweiterung "{{name}}" mit Slot "{{slot}}" nicht gefunden.',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    'Mehrere Erweiterungen passen zu "{{name}}" und Slot "{{slot}}". Verwenden Sie den Erweiterungsnamen.',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    'Installieren Sie eine neue Version von "{{name}}" mit --scope workspace, um diesen Arbeitsbereich darauf umzustellen.',
   'Context files:': 'Kontextdateien:',
   'MCP servers:': 'MCP servers:',
   'Link extension failed to install.':
@@ -1149,6 +1178,8 @@ export default {
     'Chatverlauf konnte nicht komprimiert werden, da die Komprimierungszusammenfassung abgeschnitten wurde.',
   'Could not compress chat history due to an API error.':
     'Chatverlauf konnte aufgrund eines API-Fehlers nicht komprimiert werden.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'Chatverlauf konnte aufgrund eines API-Fehlers nicht komprimiert werden: {{detail}}.',
   'Could not compress chat history because it is too large for the context window.':
     'Chatverlauf konnte nicht komprimiert werden, da er für das Kontextfenster zu groß ist.',
   // ============================================================================

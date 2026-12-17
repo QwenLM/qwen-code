@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Settings } from '../../config/settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { deriveWebSocketBase } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 
 export const DEFAULT_LIVE_VOICE_MODEL = 'qwen3.5-omni-plus-realtime';

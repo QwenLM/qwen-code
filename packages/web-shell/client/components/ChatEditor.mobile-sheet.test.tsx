@@ -517,6 +517,7 @@ interface ChatEditorRenderProps
     | 'workflowModePending'
     | 'onWorkflowModeChange'
     | 'modelPickerScope'
+    | 'modelShortcutsKey'
     | 'onCollapseComposer'
   > {
   composerTags?: WebShellComposerTag[];
@@ -973,5 +974,40 @@ describe('ChatEditor mobile sheet and context placement', () => {
       });
       restoreMedia();
     }
+  });
+
+  it('keeps pinned models in the picker without a composer strip', () => {
+    const key = 'qwen:model-shortcuts:test';
+    const onSelectModel = vi.fn();
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [{ id: 'model-a' }, { id: 'model-b' }],
+      modelShortcutsKey: key,
+      onSelectModel,
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')!
+        .click(),
+    );
+    const star = document
+      .querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!
+      .parentElement!.querySelector<HTMLButtonElement>(
+        '[data-model-favorite]',
+      )!;
+    act(() => star.click());
+    expect(star.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-model-shortcuts]')).toBeNull();
+    composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!
+        .click(),
+    );
+    expect(onSelectModel).toHaveBeenCalledExactlyOnceWith('model-b');
+    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
   });
 });

@@ -18,6 +18,7 @@ import { CompressionStatus } from './turn.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
 import {
   buildRepetitiveCompactionOptions,
+  createRepetitiveRecoveryError,
   shouldExcludeTrailingUserForCompaction,
 } from './llm-chat-repetitive-recovery.js';
 
@@ -713,5 +714,30 @@ describe('buildRepetitiveCompactionOptions (#20673)', () => {
     );
 
     expect(options.preserveTrailingUserContent).toBeUndefined();
+  });
+});
+
+describe('createRepetitiveRecoveryError', () => {
+  it('includes the allowlisted API error detail in the message', () => {
+    const error = createRepetitiveRecoveryError(
+      {
+        isRepetitiveToolCalls: true,
+        message: '400 Repetitive tool calls detected',
+        status: 400,
+      },
+      new Error('cause'),
+      {
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        originalTokenCount: 500,
+        newTokenCount: 500,
+        apiErrorDetail: 'HTTP 429 (rate-limit)',
+      },
+      true,
+      true,
+    );
+
+    expect(error.message).toContain(
+      'Automatic session compaction did not recover the session. (HTTP 429 (rate-limit))',
+    );
   });
 });

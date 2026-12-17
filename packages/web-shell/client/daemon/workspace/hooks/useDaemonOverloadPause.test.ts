@@ -445,6 +445,65 @@ describe('useDaemonOverloadPause', () => {
     expect(view.result.current.diskSpace).toBeUndefined();
   });
 
+  it('surfaces runtime.hostMemory from the same summary poll and clears it on error, disable, or disabled snapshot', async () => {
+    const hostMemory = {
+      enabled: true,
+      level: 'warning' as const,
+      source: 'meminfo' as const,
+      scope: 'host' as const,
+      usedBytes: 56 * 1024 ** 3,
+      availableBytes: 8 * 1024 ** 3,
+      totalBytes: 64 * 1024 ** 3,
+      usedRatio: 0.875,
+      sampledAtMs: 1_700_000_000_000,
+    };
+    loadDaemonStatus.mockResolvedValue({
+      runtime: {
+        loadAdmission: {
+          enabled: true,
+          overloaded: false,
+          reason: null,
+          loadRatio: 0.2,
+          eventLoopLagP99Ms: 10,
+          sampledAtMs: 1_000,
+        },
+        hostMemory,
+      },
+    } as unknown as DaemonStatusReport);
+
+    let enabled = true;
+    const onRefusalExpired = vi.fn();
+    const view = renderHook(() =>
+      useDaemonOverloadPause({ enabled, refusal: null, onRefusalExpired }),
+    );
+    await flush();
+    expect(view.result.current.paused).toBe(false);
+    expect(view.result.current.hostMemory).toEqual(hostMemory);
+
+    // Disabled hides stale host-memory alerts immediately.
+    enabled = false;
+    view.rerender();
+    expect(view.result.current.hostMemory).toBeUndefined();
+
+    // Poll error clears stale host-memory alerts rather than reviving cached data.
+    enabled = true;
+    loadDaemonStatus.mockRejectedValueOnce(new Error('network down'));
+    view.rerender();
+    await flush();
+    expect(view.result.current.hostMemory).toBeUndefined();
+
+    // Disabled host-memory snapshot from daemon is treated as inactive.
+    loadDaemonStatus.mockResolvedValueOnce({
+      runtime: {
+        hostMemory: { ...hostMemory, enabled: false },
+      },
+    } as unknown as DaemonStatusReport);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OVERLOAD_POLL_INTERVAL_MS);
+    });
+    expect(view.result.current.hostMemory).toBeUndefined();
+  });
+
   it('does not let an in-flight outer poll clear a dialog-synced error after suspension', async () => {
     let resolveOuter!: (report: DaemonStatusReport) => void;
     loadDaemonStatus.mockImplementationOnce(

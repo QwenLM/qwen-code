@@ -31,7 +31,7 @@ import {
   WorkspaceRegistrationStoreTooLargeError,
   type WorkspaceRegistrationStore,
 } from '../workspace-registration-store.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { prepareManagedScratchRoot } from '../managed-scratch-workspace.js';
 import {
   createWorkspaceGitCloner,
@@ -57,7 +57,7 @@ afterEach(async () => {
   }
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));
 vi.mock('../server/worktree-retention-claims.js', () => ({

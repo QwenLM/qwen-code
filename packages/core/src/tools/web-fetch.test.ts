@@ -721,7 +721,11 @@ describe('WebFetchTool', () => {
     /** Fetches example.com under a fresh controller; `answer` plays the side query. */
     async function runAnswering(
       answer: (
-        options: { abortSignal: AbortSignal; model?: string },
+        options: {
+          abortSignal: AbortSignal;
+          model?: string;
+          promptCacheSystemOnly?: boolean;
+        },
         controller: AbortController,
       ) => Promise<unknown>,
     ) {
@@ -767,6 +771,16 @@ describe('WebFetchTool', () => {
       });
 
       expect(receivedModel).toBe('qwen-coder');
+    });
+
+    it('should mark only the system prompt for prompt caching', async () => {
+      let promptCacheSystemOnly: boolean | undefined;
+      await runAnswering((options) => {
+        promptCacheSystemOnly = options.promptCacheSystemOnly;
+        return Promise.resolve({ text: 'Summary' });
+      });
+
+      expect(promptCacheSystemOnly).toBe(true);
     });
 
     it('should keep the persisted PDF and its extracted text when processing fails', async () => {

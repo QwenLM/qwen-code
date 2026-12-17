@@ -28,6 +28,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { isFocusUnclaimed } from '../../utils/dom';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import { formatDuration } from '../messages/StatsMessage';
 import {
   useTrajectoryWindow,
@@ -54,6 +55,7 @@ import {
   summarizeTrajectory,
   type TrajectorySummarySupplement,
 } from '../../trajectory/summarizeTrajectory';
+import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
 import { TrajectoryTrends } from './TrajectoryTrends';
@@ -323,11 +325,14 @@ function otherLabel(
         badge: t('trajectory.badge.shell'),
         text: firstLine(block.text),
       };
-    case 'user_shell':
+    case 'user_shell': {
+      const status = userShellStatusLabel(block.status, block.exitCode, t);
       return {
         badge: t('trajectory.badge.shell'),
-        text: firstLine(block.command || block.text),
+        ...(block.status === 'failed' ? { badgeTone: styles.toneError } : {}),
+        text: `${firstLine(block.command || block.text)}${status ? ` · ${status}` : ''}`,
       };
+    }
     case 'permission':
       return {
         badge: t('trajectory.badge.permission'),
@@ -346,7 +351,7 @@ function otherLabel(
       return {
         badge: t('trajectory.badge.cancelled'),
         badgeTone: styles.toneMuted,
-        text: block.reason ?? t('trajectory.cancelled'),
+        text: formatPromptCancelledText(block.reason, block.elapsedMs, t),
         faint: true,
       };
     default:

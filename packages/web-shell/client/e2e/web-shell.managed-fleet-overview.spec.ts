@@ -643,3 +643,35 @@ test('unifies Local and Managed fleet in Session Overview and routes pending app
   expect(getGithubPrRequests()).toBe(0);
   expect(getUnmatchedManagedPaths()).toEqual([]);
 });
+
+test('keeps the overview side pane on Local rows and out of the Managed-only tab', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await installFusionFleetScenario(page, testInfo);
+
+  const panel = page.locator('[data-web-shell-session-panel]');
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  const sideToggle = panel.locator('[data-web-shell-overview-side-toggle]');
+
+  await panel
+    .getByRole('button', { name: 'Local PR monitor', exact: true })
+    .click();
+  await expect(sidePane).toBeVisible();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-session-id',
+    'local-idle-1',
+  );
+
+  // The Managed-only tab hides the Local queue, so the side pane and its
+  // toolbar toggle must not linger over rows the user cannot see.
+  await panel
+    .locator('[data-web-shell-fleet-provider-filter="managed"]')
+    .click();
+  await expect(sidePane).toHaveCount(0);
+  await expect(sideToggle).toHaveCount(0);
+
+  await panel.locator('[data-web-shell-fleet-provider-filter="local"]').click();
+  await expect(sideToggle).toBeVisible();
+  await expect(sidePane).toHaveCount(0);
+});
