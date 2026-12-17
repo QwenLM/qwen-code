@@ -1216,6 +1216,13 @@ export function registerWorkspaceSettingsRoutes(
           await syncUserLanguage({
             workspaceRegistry: deps.workspaceRegistry,
             language: effectiveLanguage,
+            resolveRuntimeLanguage: (runtime) =>
+              runtime.workspaceCwd === boundWorkspace
+                ? effectiveLanguage
+                : readEffectiveUiLanguage(
+                    runtime.workspaceCwd,
+                    runtime.trusted,
+                  ),
             syncOutputLanguage: false,
             clientId,
             logLabel: routeLabel,

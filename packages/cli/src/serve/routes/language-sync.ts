@@ -55,6 +55,12 @@ export async function syncUserLanguage(params: {
   outputLanguage?: string | null;
   clientId?: string;
   logLabel: string;
+  /**
+   * Per-runtime effective language after a user-scope reset. Workspace
+   * overrides can differ between runtimes, so a reset must not broadcast the
+   * requesting workspace's fallback to every other workspace.
+   */
+  resolveRuntimeLanguage?: (runtime: WorkspaceRuntime) => string | undefined;
 }): Promise<{ language: string; refresh: LanguageRefreshSummary }> {
   const {
     workspaceRegistry,
@@ -63,6 +69,7 @@ export async function syncUserLanguage(params: {
     outputLanguage = null,
     clientId,
     logLabel,
+    resolveRuntimeLanguage,
   } = params;
 
   // The daemon's own i18n drives server-generated strings; runtimes
@@ -81,18 +88,43 @@ export async function syncUserLanguage(params: {
   // Refresh trusted runtimes. A runtime without a live ACP channel is
   // skipped rather than failed: it has no sessions to refresh and reads
   // the persisted files when its channel next spawns.
-  const runtimes = workspaceRegistry.list().filter((r) => r.trusted);
+  const allRuntimes = workspaceRegistry.list();
+  const runtimeLanguages = resolveRuntimeLanguage
+    ? new Map(
+        allRuntimes.map((runtime) => [
+          runtime,
+          resolveRuntimeLanguage(runtime),
+        ]),
+      )
+    : undefined;
+  const runtimes = allRuntimes.filter((r) => r.trusted);
+  const targets: Array<{ runtime: WorkspaceRuntime; language: string }> = [];
+  let failed = 0;
+  for (const runtime of runtimes) {
+    if (!runtimeLanguages) {
+      targets.push({ runtime, language });
+      continue;
+    }
+    const runtimeLanguage = runtimeLanguages.get(runtime);
+    if (runtimeLanguage === undefined) {
+      failed += 1;
+      writeStderrLine(
+        `qwen serve: ${logLabel} language reload failed for workspace ${runtime.workspaceCwd}; live sync skipped`,
+      );
+      continue;
+    }
+    targets.push({ runtime, language: runtimeLanguage });
+  }
   const results = await Promise.allSettled(
-    runtimes.map((runtime) =>
-      runtime.bridge.setUserLanguage({
-        language,
+    targets.map((target) =>
+      target.runtime.bridge.setUserLanguage({
+        language: target.language,
         syncOutputLanguage,
       }),
     ),
   );
   let refreshedRuntimes = 0;
   let sessions = 0;
-  let failed = 0;
   results.forEach((result, index) => {
     if (result.status === 'fulfilled') {
       refreshedRuntimes += 1;
@@ -103,7 +135,7 @@ export async function syncUserLanguage(params: {
     if (result.reason instanceof SessionNotFoundError) return;
     failed += 1;
     writeStderrLine(
-      `qwen serve: ${logLabel} fan-out failed for workspace ${runtimes[index]?.workspaceCwd}: ${
+      `qwen serve: ${logLabel} fan-out failed for workspace ${targets[index]?.runtime.workspaceCwd}: ${
         result.reason instanceof Error
           ? result.reason.message
           : String(result.reason)
@@ -111,11 +143,12 @@ export async function syncUserLanguage(params: {
     );
   });
 
-  for (const runtime of workspaceRegistry.list()) {
+  for (const runtime of allRuntimes) {
+    const eventLanguage = runtimeLanguages?.get(runtime) ?? resolvedLanguage;
     try {
       runtime.bridge.publishWorkspaceEvent({
         type: 'language_changed',
-        data: { language: resolvedLanguage, outputLanguage, userLevel: true },
+        data: { language: eventLanguage, outputLanguage, userLevel: true },
         ...(clientId ? { originatorClientId: clientId } : {}),
       });
     } catch (err) {

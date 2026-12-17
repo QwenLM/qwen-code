@@ -569,7 +569,7 @@ describe('DELETE /workspace/settings', () => {
     });
     expect(publishWorkspaceEvent).toHaveBeenCalledWith({
       type: 'language_changed',
-      data: { language: 'zh', outputLanguage: null, userLevel: true },
+      data: { language: 'auto', outputLanguage: null, userLevel: true },
       originatorClientId: 'client-1',
     });
     expect(broadcastSettingsChanged).toHaveBeenCalledWith(
@@ -578,6 +578,75 @@ describe('DELETE /workspace/settings', () => {
       'user',
       'client-1',
     );
+  });
+
+  it('syncs each trusted runtime to its own effective language after a user-scope reset', async () => {
+    const primarySetUserLanguage = vi.fn(
+      async (params: { language: string; syncOutputLanguage: boolean }) => ({
+        language: params.language,
+        sessions: 1,
+        failed: 0,
+      }),
+    );
+    const secondarySetUserLanguage = vi.fn(
+      async (params: { language: string; syncOutputLanguage: boolean }) => ({
+        language: params.language,
+        sessions: 2,
+        failed: 0,
+      }),
+    );
+    const primaryPublish = vi.fn();
+    const secondaryPublish = vi.fn();
+    const primaryRuntime = {
+      workspaceCwd: '/workspace',
+      trusted: true,
+      bridge: {
+        setUserLanguage: primarySetUserLanguage,
+        publishWorkspaceEvent: primaryPublish,
+      },
+    };
+    const secondaryRuntime = {
+      workspaceCwd: '/secondary',
+      trusted: true,
+      bridge: {
+        setUserLanguage: secondarySetUserLanguage,
+        publishWorkspaceEvent: secondaryPublish,
+      },
+    };
+    const { app } = makeApp({
+      workspaceRegistry: {
+        primary: primaryRuntime,
+        list: () => [primaryRuntime, secondaryRuntime],
+      },
+    });
+    vi.mocked(loadSettings).mockImplementation(((cwd: string) => ({
+      merged: cwd === '/secondary' ? { general: { language: 'ja' } } : {},
+      user: { settings: {} },
+      workspace: { settings: {} },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+    })) as never);
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=general.language',
+    );
+
+    expect(res.status).toBe(200);
+    expect(primarySetUserLanguage).toHaveBeenCalledWith({
+      language: 'auto',
+      syncOutputLanguage: false,
+    });
+    expect(secondarySetUserLanguage).toHaveBeenCalledWith({
+      language: 'ja',
+      syncOutputLanguage: false,
+    });
+    expect(primaryPublish).toHaveBeenCalledWith({
+      type: 'language_changed',
+      data: { language: 'auto', outputLanguage: null, userLevel: true },
+    });
+    expect(secondaryPublish).toHaveBeenCalledWith({
+      type: 'language_changed',
+      data: { language: 'ja', outputLanguage: null, userLevel: true },
+    });
   });
 
   it('ignores untrusted workspace settings when resolving a user-scope language reset', async () => {
