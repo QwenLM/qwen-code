@@ -1753,6 +1753,18 @@ describe('ChatEditor context usage ring', () => {
     ).toBeNull();
   });
 
+  it('opens a read-only popover for inferred usage without host callbacks', async () => {
+    const container = renderChatEditor({
+      tokenCount: 100,
+      contextWindow: 1000,
+    });
+    expect(ring(container)!.disabled).toBe(false);
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(card.querySelector('dl')?.textContent).toContain('100 tokens');
+  });
+
   it('keeps explicit unknown separate from Local inferred counts and preserves the Local details action', async () => {
     const openDetails = vi.fn();
     const container = renderChatEditor({
@@ -1764,6 +1776,13 @@ describe('ChatEditor context usage ring', () => {
     });
     expect(ring(container)!.textContent).toBe('');
     await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(openDetails).not.toHaveBeenCalled();
+    const detailsButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View details',
+    )!;
+    await act(async () => detailsButton.click());
     expect(openDetails).toHaveBeenCalledOnce();
     expect(
       document.querySelector('[data-web-shell-context-popover]'),
@@ -1888,7 +1907,7 @@ describe('ChatEditor context usage ring', () => {
     expect(getContextUsage).not.toHaveBeenCalled();
   });
 
-  it('opens the details panel when clicked', () => {
+  it('opens the popover on a ring click and reaches the details panel from its button', async () => {
     const onOpenContextUsage = vi.fn();
     const onShowContextUsage = vi.fn();
     const container = renderChatEditor({
@@ -1898,17 +1917,20 @@ describe('ChatEditor context usage ring', () => {
       onShowContextUsage,
     });
 
-    act(() => {
-      ring(container)!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, cancelable: true }),
-      );
-    });
-
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(onOpenContextUsage).not.toHaveBeenCalled();
+    expect(onShowContextUsage).not.toHaveBeenCalled();
+    const detailsButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View details',
+    )!;
+    await act(async () => detailsButton.click());
     expect(onOpenContextUsage).toHaveBeenCalledTimes(1);
     expect(onShowContextUsage).not.toHaveBeenCalled();
   });
 
-  it('falls back to a transcript snapshot when the host has no details panel', () => {
+  it('falls back to a transcript snapshot button when the host has no details panel', async () => {
     const onShowContextUsage = vi.fn();
     const container = renderChatEditor({
       tokenCount: 100,
@@ -1916,20 +1938,26 @@ describe('ChatEditor context usage ring', () => {
       onShowContextUsage,
     });
 
-    act(() => {
-      ring(container)!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, cancelable: true }),
-      );
-    });
-
+    await act(async () => ring(container)!.click());
+    const card = document.querySelector('[data-web-shell-context-popover]')!;
+    expect(card).not.toBeNull();
+    expect(onShowContextUsage).not.toHaveBeenCalled();
+    const snapshotButton = Array.from(card.querySelectorAll('button')).find(
+      (button) => button.textContent === 'View snapshot',
+    )!;
+    await act(async () => snapshotButton.click());
     expect(onShowContextUsage).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector('[data-web-shell-context-popover]'),
+    ).toBeNull();
   });
 
-  it('drops the conversation hint once the click opens the details panel', async () => {
+  it('drops the conversation snapshot button when the host has a details panel', async () => {
     const container = renderChatEditor({
       tokenCount: 100,
       contextWindow: 1000,
       onOpenContextUsage: vi.fn(),
+      onShowContextUsage: vi.fn(),
     });
 
     await act(async () => {
@@ -1941,6 +1969,8 @@ describe('ChatEditor context usage ring', () => {
     expect(tooltip.textContent).not.toContain(
       'Click to view the breakdown in the conversation.',
     );
+    expect(tooltip.textContent).not.toContain('View snapshot');
+    expect(tooltip.textContent).toContain('View details');
   });
 
   it('shows the used/total detail in the hover card on focus', async () => {
@@ -1960,9 +1990,7 @@ describe('ChatEditor context usage ring', () => {
     expect(tooltip.textContent).toContain('53,600 tokens');
     expect(tooltip.textContent).toContain('1,000,000 tokens');
     expect(tooltip.textContent).toContain('Remaining946,400 tokens');
-    expect(tooltip.textContent).toContain(
-      'Click to view the breakdown in the conversation.',
-    );
+    expect(tooltip.textContent).toContain('View snapshot');
     expect(
       tooltip.querySelector<HTMLElement>('[data-level]')?.style.width,
     ).toBe('5.36%');
@@ -8460,7 +8488,7 @@ describe('ChatEditor mobile composer actions', () => {
     expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(5);
   });
 
-  it('announces the accept on the right key exactly when a completion matches', () => {
+  it('announces caret movement for any non-empty draft', () => {
     mobileComposer('run');
     visibleFollowup();
     const container = renderChatEditor({ visibleToolbarActions: [] });
@@ -8468,7 +8496,7 @@ describe('ChatEditor mobile composer actions', () => {
       container
         .querySelector('[data-web-shell-mobile-caret-right]')
         ?.getAttribute('aria-label'),
-    ).toBe('Accept suggestion');
+    ).toBe('Move cursor right');
     mobileComposer('other');
     rerenderChatEditor(container, { visibleToolbarActions: [] });
     expect(

@@ -1541,7 +1541,7 @@ describe('touch editing-row keys', () => {
     expect(onAcceptFollowup).not.toHaveBeenCalled();
   });
 
-  it('still accepts a typed prefix through the right key', async () => {
+  it('leaves a typed prefix intact and accepts only after clearing', async () => {
     mockTouchDevice();
     const onAcceptFollowup = vi.fn();
     await mount({
@@ -1550,6 +1550,10 @@ describe('touch editing-row keys', () => {
     });
     typeText('cont');
     textarea().setSelectionRange(4, 4);
+    act(() => latest!.pressEditingKey('right'));
+    expect(latest!.mobileComposer!.value).toBe('cont');
+    expect(onAcceptFollowup).not.toHaveBeenCalled();
+    typeText('');
     act(() => latest!.pressEditingKey('right'));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
@@ -1904,11 +1908,11 @@ describe('touch editing-row keys', () => {
     await mount({ sessionId: 'chip-admission', onSubmit });
     const commit = vi.fn();
     act(() => {
-      latest!.selectFollowupChip('sync', commit);
+      expect(latest!.selectFollowupChip('sync', commit)).toBe(true);
     });
     expect(commit).toHaveBeenCalledOnce();
     act(() => {
-      latest!.selectFollowupChip('deferred', commit);
+      expect(latest!.selectFollowupChip('deferred', commit)).toBe(false);
     });
     expect(commit).toHaveBeenCalledOnce();
     act(() => {
