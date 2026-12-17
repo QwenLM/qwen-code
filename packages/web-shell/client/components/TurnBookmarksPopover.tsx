@@ -94,6 +94,7 @@ export function TurnBookmarksPopover({
   );
 
   const groups = useMemo<readonly BookmarkGroup[]>(() => {
+    if (!open) return [];
     if (!chapters || chapters.length < 2) {
       return [{ key: 'all', items: bookmarks }];
     }
@@ -133,7 +134,7 @@ export function TurnBookmarksPopover({
       }
     }
     return grouped;
-  }, [bookmarks, chapters, language, store, t]);
+  }, [bookmarks, chapters, language, open, store, t]);
 
   if (bookmarks.length === 0) return null;
 
