@@ -3089,6 +3089,10 @@
                   "alphabetical"
                 ]
               },
+              "groupByParent": {
+                "type": "boolean",
+                "description": "Rank active parents by descendant activity before pagination; requires `session_parent_activity_sort` and only applies to `updatedAt`, `recencyAt`, or `lastUserPromptAt` sorting."
+              },
               "parentSessionId": {
                 "type": "string",
                 "minLength": 1,
@@ -3205,6 +3209,11 @@
             "type": "string",
             "format": "date-time",
             "description": "Latest logical turn start, independent of output and maintenance writes."
+          },
+          "groupSortAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Derived ISO activity time for an ancestor promoted by a descendant when groupByParent is enabled; the session's stored activity fields are unchanged."
           },
           "displayName": {
             "type": "string"

@@ -29021,7 +29021,7 @@ describe('createAcpSessionBridge', () => {
         'daemon-channel',
       );
 
-      expect(calls.slice(-2)).toEqual([
+      expect(calls.slice(-2)).toStrictEqual([
         {
           method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
           params: {
@@ -29039,6 +29039,33 @@ describe('createAcpSessionBridge', () => {
             originatorClientId: 'daemon-channel',
           },
         },
+      ]);
+
+      await bridge.addSessionRuntimeMcpServer(
+        target.sessionId,
+        'channel_loop',
+        { type: 'sdk' },
+        'daemon-channel',
+        { firstParty: true },
+      );
+      await bridge.removeSessionRuntimeMcpServer(
+        target.sessionId,
+        'channel_loop',
+        'daemon-channel',
+        { firstParty: true },
+      );
+      const params = {
+        sessionId: target.sessionId,
+        name: 'channel_loop',
+        originatorClientId: 'daemon-channel',
+        firstParty: true,
+      };
+      expect(calls.slice(-2)).toEqual([
+        {
+          method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
+          params: { ...params, config: { type: 'sdk' } },
+        },
+        { method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove, params },
       ]);
       await bridge.shutdown();
     });

@@ -70,6 +70,7 @@ import {
 } from './session-list-sidecars.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
+import { type CatalogSession, familySortKeys } from './session-family-sort.js';
 import { preclassifyWorktreeCleanup } from './worktree-orphan-cleanup.js';
 import { assertRestoreCoordinates } from './worktree-snapshot-binding.js';
 import { canConvergeInterruptedSnapshotMove } from './worktree-snapshot-pairs.js';
@@ -236,6 +237,7 @@ export type SessionListSortBy =
 
 export interface ListWorkspaceSessionsOptions {
   sortBy?: SessionListSortBy;
+  groupByParent?: boolean;
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -259,7 +261,7 @@ export interface ListWorkspaceSessionsOptions {
 }
 
 export interface ListWorkspaceSessionsResult {
-  sessions: BridgeSessionSummary[];
+  sessions: CatalogSession[];
   groups?: SessionGroupCatalog;
   nextCursor?: string;
   liveMergeFailed?: boolean;
@@ -495,16 +497,12 @@ interface OrganizedCursor {
   emitted?: string[];
 }
 
-interface OrganizedCursorKey {
+interface OrganizedCursorKey extends LiveSessionCursorKey {
   isPinned: boolean;
-  activityTime: number;
-  sessionId: string;
-  hasPrimaryTime?: boolean;
-  hasTitle?: boolean;
-  normalizedTitle?: string;
 }
 
 interface LiveSessionCursorKey {
+  familyHeight?: number;
   activityTime: number;
   sessionId: string;
   hasPrimaryTime?: boolean;
@@ -515,7 +513,12 @@ interface LiveSessionCursorKey {
 function isValidSortCursorKey(
   key: LiveSessionCursorKey | OrganizedCursorKey,
   sortBy: SessionListSortBy | undefined,
+  grouped?: boolean,
 ): boolean {
+  if (grouped) {
+    const height = key.familyHeight ?? -1;
+    if (!Number.isSafeInteger(height) || height < 0) return false;
+  } else if (key.familyHeight !== undefined) return false;
   if (
     typeof key.activityTime !== 'number' ||
     !Number.isFinite(key.activityTime) ||
@@ -566,6 +569,7 @@ function parseOrganizedCursor(
     group: string;
     archiveState: SessionArchiveState;
     paginateMerged: boolean;
+    groupByParent?: boolean;
     sortBy?: SessionListSortBy;
     sourceType?: string;
     sourceId?: string;
@@ -585,7 +589,7 @@ function parseOrganizedCursor(
       last === null ||
       Array.isArray(last) ||
       typeof last.isPinned !== 'boolean' ||
-      !isValidSortCursorKey(last, expected.sortBy) ||
+      !isValidSortCursorKey(last, expected.sortBy, expected.groupByParent) ||
       ((parsed as OrganizedCursor).catalogKind !== undefined &&
         (parsed as OrganizedCursor).catalogKind !== 'organized') ||
       ((parsed as OrganizedCursor).paginateMerged !== undefined &&
@@ -653,6 +657,7 @@ function parseLiveSessionCursor(
       parsed === null ||
       Array.isArray(parsed) ||
       ((parsed as { sortBy?: unknown }).sortBy ?? 'updatedAt') !== sortBy ||
+      (parsed as LiveSessionCursorKey).familyHeight !== undefined ||
       typeof (parsed as LiveSessionCursorKey).activityTime !== 'number' ||
       !Number.isFinite((parsed as LiveSessionCursorKey).activityTime) ||
       typeof (parsed as LiveSessionCursorKey).sessionId !== 'string' ||
@@ -715,6 +720,7 @@ function matchesSessionMetadataSource(
 function parseMetadataSessionCursor(
   cursor: string,
   expected: SessionMetadataFilter & {
+    groupByParent?: boolean;
     archiveState: SessionArchiveState;
     paginateMerged: boolean;
   },
@@ -732,7 +738,7 @@ function parseMetadataSessionCursor(
       typeof last !== 'object' ||
       last === null ||
       Array.isArray(last) ||
-      !isValidSortCursorKey(last, expected.sortBy) ||
+      !isValidSortCursorKey(last, expected.sortBy, expected.groupByParent) ||
       ((parsed as { catalogKind?: unknown }).catalogKind !== undefined &&
         (parsed as { catalogKind?: unknown }).catalogKind !== 'metadata') ||
       ((parsed as { paginateMerged?: unknown }).paginateMerged !== undefined &&
@@ -761,6 +767,7 @@ function parseMetadataSessionCursor(
       last: {
         activityTime: last.activityTime,
         sessionId: last.sessionId,
+        familyHeight: last.familyHeight,
         ...(last.hasPrimaryTime !== undefined
           ? { hasPrimaryTime: last.hasPrimaryTime }
           : {}),
@@ -2571,38 +2578,30 @@ function compareLiveSessionCursorKeys(
   }
   const byTime = b.activityTime - a.activityTime;
   if (byTime !== 0) return byTime;
+  const byHeight = (b.familyHeight ?? 0) - (a.familyHeight ?? 0);
+  if (byHeight !== 0) return byHeight;
   return a.sessionId.localeCompare(b.sessionId);
 }
 
-function compareOrganizedSessions(
-  activityTimeById: ReadonlyMap<string, number>,
-  a: BridgeSessionSummary,
-  b: BridgeSessionSummary,
-  sortBy?: SessionListSortBy,
-): number {
-  return compareOrganizedCursorKeys(
-    getOrganizedCursorKey(activityTimeById, a, sortBy),
-    getOrganizedCursorKey(activityTimeById, b, sortBy),
-    sortBy,
-  );
-}
-
-function getOrganizedCursorKey(
-  activityTimeById: ReadonlyMap<string, number>,
-  session: BridgeSessionSummary,
-  sortBy?: SessionListSortBy,
-): OrganizedCursorKey {
-  if (sortBy === 'archivedAt' || sortBy === 'alphabetical') {
-    return {
-      isPinned: session.isPinned === true,
-      ...getLiveSessionCursorKey(session, sortBy),
-    };
+function catalogCursorKeys(
+  rows: BridgeSessionSummary[],
+  options: ListWorkspaceSessionsOptions,
+): (row: BridgeSessionSummary) => LiveSessionCursorKey {
+  if (options.groupByParent) {
+    return familySortKeys(rows, (row) =>
+      getSummaryActivityTime(row, options.sortBy),
+    );
   }
-  return {
-    isPinned: session.isPinned === true,
-    activityTime: activityTimeById.get(session.sessionId) ?? 0,
-    sessionId: session.sessionId,
-  };
+  if (options.view !== 'organized') {
+    return (row) => getLiveSessionCursorKey(row, options.sortBy);
+  }
+  const keys = new Map(
+    rows.map((row) => [
+      row.sessionId,
+      getLiveSessionCursorKey(row, options.sortBy),
+    ]),
+  );
+  return (row) => keys.get(row.sessionId)!;
 }
 
 function compareOrganizedCursorKeys(
@@ -2636,6 +2635,7 @@ function compareOrganizedCursorKeys(
 function nextEmittedSessionIds(options: {
   carried: ReadonlySet<string>;
   page: readonly BridgeSessionSummary[];
+  key: (row: BridgeSessionSummary) => LiveSessionCursorKey;
   liveSessionIds: ReadonlySet<string>;
   listedById: ReadonlyMap<string, BridgeSessionSummary>;
   persistedTimeById: ReadonlyMap<string, number>;
@@ -2643,7 +2643,11 @@ function nextEmittedSessionIds(options: {
 }): string[] {
   const candidates = new Set(options.carried);
   for (const row of options.page) {
-    if (options.liveSessionIds.has(row.sessionId)) {
+    // An equal-time parent can also regress if its live child disappears.
+    if (
+      options.liveSessionIds.has(row.sessionId) ||
+      options.key(row).familyHeight
+    ) {
       candidates.add(row.sessionId);
     }
   }
@@ -2763,6 +2767,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     options.cursor !== undefined
       ? parseOrganizedCursor(options.cursor, {
           paginateMerged: readOptions.paginateMerged === true,
+          groupByParent: options.groupByParent,
           group,
           sortBy: options.sortBy,
           archiveState,
@@ -2834,6 +2839,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
           // which can place a live-only row on any page.
           (isFirstPage ||
             readOptions.paginateMerged ||
+            options.groupByParent ||
             (options.sortBy ?? 'updatedAt') !== 'updatedAt') &&
           // `listAllPersistedSummaries` already scanned every persisted
           // session when the scan wasn't truncated, so a `sessionId` missing
@@ -2917,14 +2923,17 @@ async function listOrganizedWorkspaceSessionsForResponse(
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
-  const activityTimeById = new Map(
-    filtered.map((session) => [
-      session.sessionId,
-      getSummaryActivityTime(session, options.sortBy),
-    ]),
-  );
+  const key = catalogCursorKeys(filtered, options);
+  const organizedKey = (row: BridgeSessionSummary) => ({
+    isPinned: row.isPinned === true,
+    ...key(row),
+  });
   filtered.sort((a, b) =>
-    compareOrganizedSessions(activityTimeById, a, b, options.sortBy),
+    compareOrganizedCursorKeys(
+      organizedKey(a),
+      organizedKey(b),
+      options.sortBy,
+    ),
   );
   readOptions.signal?.throwIfAborted();
   const afterCursor =
@@ -2938,21 +2947,18 @@ async function listOrganizedWorkspaceSessionsForResponse(
             !emittedBeforePage.has(session.sessionId) &&
             compareOrganizedCursorKeys(
               cursorKey,
-              getOrganizedCursorKey(activityTimeById, session, options.sortBy),
+              organizedKey(session),
               options.sortBy,
             ) < 0,
         );
   const page = afterCursor.slice(0, pageSize);
   let nextCursor: string | undefined;
   if (page.length < afterCursor.length) {
-    const boundary = getOrganizedCursorKey(
-      activityTimeById,
-      page[page.length - 1]!,
-      options.sortBy,
-    );
+    const boundary = organizedKey(page[page.length - 1]!);
     const emitted = nextEmittedSessionIds({
       carried: emittedBeforePage,
       page,
+      key,
       liveSessionIds,
       listedById: new Map(
         filtered.map((session) => [session.sessionId, session]),
@@ -3159,6 +3165,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     options.cursor !== undefined && options.cursor !== ''
       ? parseMetadataSessionCursor(options.cursor, {
           paginateMerged: readOptions.paginateMerged === true,
+          groupByParent: options.groupByParent,
           ...filter,
           archiveState,
         })
@@ -3196,12 +3203,9 @@ async function listWorkspaceSessionsByMetadataForResponse(
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
+  const key = catalogCursorKeys(matches, options);
   matches.sort((a, b) =>
-    compareLiveSessionCursorKeys(
-      getLiveSessionCursorKey(a, options.sortBy),
-      getLiveSessionCursorKey(b, options.sortBy),
-      options.sortBy,
-    ),
+    compareLiveSessionCursorKeys(key(a), key(b), options.sortBy),
   );
   const cursorKey = cursor?.last;
   const emittedBeforePage = new Set(cursor?.emitted ?? []);
@@ -3215,20 +3219,18 @@ async function listWorkspaceSessionsByMetadataForResponse(
             !emittedBeforePage.has(session.sessionId) &&
             compareLiveSessionCursorKeys(
               cursorKey,
-              getLiveSessionCursorKey(session, options.sortBy),
+              key(session),
               options.sortBy,
             ) < 0,
         );
   const page = afterCursor.slice(0, pageSize);
   let nextCursor: string | undefined;
   if (page.length < afterCursor.length) {
-    const boundary = getLiveSessionCursorKey(
-      page[page.length - 1]!,
-      options.sortBy,
-    );
+    const boundary = key(page[page.length - 1]!);
     const emitted = nextEmittedSessionIds({
       carried: emittedBeforePage,
       page,
+      key,
       liveSessionIds,
       listedById: new Map(
         matches.map((session) => [session.sessionId, session]),
@@ -3738,6 +3740,15 @@ async function listWorkspaceSessionsForResponseInRuntime(
       : DEFAULT_SESSION_PAGE_SIZE;
   const pageSize = Math.min(Math.max(requestedSize, 1), MAX_SESSION_PAGE_SIZE);
 
+  if (
+    options?.groupByParent &&
+    (options.archiveState === 'archived' ||
+      options.sortBy === 'createdAt' ||
+      options.sortBy === 'alphabetical' ||
+      options.sortBy === 'archivedAt')
+  ) {
+    options = { ...options, groupByParent: false };
+  }
   if (options?.view === 'organized') {
     return listOrganizedWorkspaceSessionsForResponse(
       bridge,
@@ -3750,6 +3761,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
 
   if (
     readOptions.paginateMerged ||
+    options?.groupByParent ||
     (options?.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options?.parentSessionId !== undefined ||
     options?.sourceType !== undefined ||
