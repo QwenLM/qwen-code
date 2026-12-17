@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -527,4 +531,46 @@ it.each([
         t(`runningCommands.history.${key}`, { count: 2, waits: 9, checks: 4 }),
     ),
   ).toEqual(expected);
+});
+
+it('keeps the failure jump button neutral at rest and underlines only on hover or focus-visible', () => {
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const root = postcss.parse(
+    readFileSync(resolve(dir, 'ShellHistory.module.css'), 'utf8'),
+  );
+  const destructiveDecls: string[] = [];
+  const baseFailureDecls = new Map<string, string>();
+  const interactiveFailureSelectors = new Map<string, Map<string, string>>();
+
+  root.walkRules((rule) => {
+    const selectors = rule.selector.split(',').map((s) => s.trim());
+    rule.walkDecls((decl) => {
+      if (decl.value.includes('--destructive')) {
+        destructiveDecls.push(
+          `${rule.selector} { ${decl.prop}: ${decl.value} }`,
+        );
+      }
+      if (selectors.includes('.failure')) {
+        baseFailureDecls.set(decl.prop, decl.value.trim());
+      }
+      for (const target of ['.failure:hover', '.failure:focus-visible']) {
+        if (selectors.includes(target)) {
+          const map =
+            interactiveFailureSelectors.get(target) ??
+            new Map<string, string>();
+          map.set(decl.prop, decl.value.trim());
+          interactiveFailureSelectors.set(target, map);
+        }
+      }
+    });
+  });
+
+  expect(destructiveDecls).toEqual([]);
+  expect(baseFailureDecls.get('color')).toBe('var(--muted-foreground)');
+  expect(baseFailureDecls.get('text-decoration')).toBe('none');
+  for (const target of ['.failure:hover', '.failure:focus-visible']) {
+    const decls = interactiveFailureSelectors.get(target);
+    expect(decls?.get('color')).toBe('var(--foreground)');
+    expect(decls?.get('text-decoration')).toBe('underline');
+  }
 });

@@ -422,8 +422,10 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
   historyGaps?: HistoryGap[];
   recording: TelemetryDeletionIds & {
     lastCompletedUuid: string;
+    summaryTurns?: number[];
     turnParentUuids: Array<string | null>;
     turnPromptIds?: Array<string | undefined>;
+    rejectedPromptIds?: string[];
     turnDaemonPromptIds?: Array<string | undefined>;
     customTitle?: string;
     titleSource?: TitleSource;
@@ -569,8 +571,12 @@ function buildManagedSessionRestoreProjection(
     recording: {
       lastCompletedUuid:
         records[records.length - 1]?.uuid ?? input.fallbackLastCompletedUuid,
+      ...apiHistory.getSummaryTurnState(),
       turnParentUuids: turnStateValue.turnParentUuids,
       turnPromptIds: turnStateValue.turnPromptIds,
+      ...(apiHistory.rejectedPromptIds.size && {
+        rejectedPromptIds: [...apiHistory.rejectedPromptIds],
+      }),
       turnDaemonPromptIds: turnStateValue.turnDaemonPromptIds,
       ...(input.customTitle !== undefined
         ? { customTitle: input.customTitle }
@@ -6325,8 +6331,12 @@ export class SessionTranscriptReader {
       ...(index.gaps.length > 0 ? { historyGaps: index.gaps } : {}),
       recording: {
         lastCompletedUuid: index.leafUuid,
+        ...apiHistory.getSummaryTurnState(),
         turnParentUuids: turnStateValue.turnParentUuids,
         turnPromptIds: turnStateValue.turnPromptIds,
+        ...(apiHistory.rejectedPromptIds.size && {
+          rejectedPromptIds: [...apiHistory.rejectedPromptIds],
+        }),
         turnDaemonPromptIds: turnStateValue.turnDaemonPromptIds,
         ...deletedTelemetry,
         ...(customTitle !== undefined ? { customTitle } : {}),
