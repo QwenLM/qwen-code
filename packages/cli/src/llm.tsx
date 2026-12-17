@@ -1178,6 +1178,12 @@ export async function main() {
         : undefined,
       buildEnabledSkillNamesProvider(settings),
       settings.user.path,
+      async () => {
+        const { getTerminalImageRenderSupport } = await import(
+          './ui/utils/terminal-image-renderer.js'
+        );
+        return getTerminalImageRenderSupport();
+      },
     );
     markAcpStartup('configConstructionEnd');
     profileCheckpoint('after_load_cli_config');

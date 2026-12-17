@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { isInteractiveInvocation } from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
@@ -1323,6 +1323,8 @@ export async function loadCliConfig(
   enabledSkillNamesProvider?: () => ReadonlySet<string>,
   /** The path already loaded by the caller, before startup may change cwd. */
   userSettingsPath?: string,
+  /** Supplied by the terminal UI, which this module does not import. */
+  terminalImageRenderSupportProvider?: ConfigParameters['terminalImageRenderSupportProvider'],
 ): Promise<Config> {
   const modelConfiguration = hostPolicy?.modelConfiguration;
   if (modelConfiguration) {
@@ -1452,8 +1454,6 @@ export async function loadCliConfig(
       ? createExecutionSandboxPolicy(executionSandboxSettings, cwd)
       : undefined);
   const shellExecutionSandbox = requestedShellExecutionSandbox;
-
-  const ideMode = !sandboxEnabled && (settings.ide?.enabled ?? false);
 
   const isAcpMode = argv.acp || argv.experimentalAcp;
   const folderTrust = settings.security?.folderTrust?.enabled ?? false;
@@ -1595,6 +1595,9 @@ export async function loadCliConfig(
   }
 
   const interactive = isInteractiveInvocation(argv);
+  const ideMode =
+    (!sandboxEnabled || (interactive && !isAcpMode)) &&
+    (settings.ide?.enabled ?? false);
   // ── Unified permissions construction ─────────────────────────────────────
   // All permission sources are merged here, before constructing Config.
   // The resulting three arrays are the single source of truth that Config /
@@ -2199,9 +2202,11 @@ export async function loadCliConfig(
   // said no to this exact block, and trust does not override that decision.
   // Mirror Config.isExplicitlyTrustedFolder(): IDE-reported workspace trust
   // counts even with the feature off, as the docs promise.
-  const ideTrust = isAcpMode
-    ? ideContextStore.getWorkspaceTrust(cwd)
-    : ideContextStore.get()?.workspaceState?.isTrusted;
+  const ideTrust = sandboxEnabled
+    ? undefined
+    : isAcpMode
+      ? ideContextStore.getWorkspaceTrust(cwd)
+      : ideContextStore.get()?.workspaceState?.isTrusted;
   const explicitlyTrusted =
     (folderTrust || ideTrust !== undefined) && trustedFolder;
   const projectHooksPendingApproval = gateHooks
@@ -2311,12 +2316,7 @@ export async function loadCliConfig(
         ? undefined
         : buildSkillSettingsListsProvider(settings),
     terminalImageRenderSupportProvider: interactive
-      ? async () => {
-          const { getTerminalImageRenderSupport } = await import(
-            '../ui/utils/terminal-image-renderer.js'
-          );
-          return getTerminalImageRenderSupport();
-        }
+      ? terminalImageRenderSupportProvider
       : undefined,
     disabledSkillLevels:
       bareMode || safeMode || !Array.isArray(settings.skills?.disabledLevels)
@@ -2796,12 +2796,12 @@ export async function loadCliConfig(
   config.setExternalAgentExecutor({
     create: (params) =>
       params.spec.kind === 'codex'
-        ? import('../external-agents/codex-subagent-executor.js').then(
-            (module) => module.codexExternalAgentExecutor.create(params),
-          )
-        : import('../external-agents/acp-subagent-executor.js').then((module) =>
-            module.acpExternalAgentExecutor.create(params),
-          ),
+        ? import(
+            '@qwen-code/serve/support/external-agents/codex-subagent-executor.js'
+          ).then((module) => module.codexExternalAgentExecutor.create(params))
+        : import(
+            '@qwen-code/serve/support/external-agents/acp-subagent-executor.js'
+          ).then((module) => module.acpExternalAgentExecutor.create(params)),
   });
 
   if (lspEnabled) {
