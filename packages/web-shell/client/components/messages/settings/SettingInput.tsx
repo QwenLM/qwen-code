@@ -128,9 +128,30 @@ export function SettingInput({
       return;
     }
     onClearError();
-    if (draft !== currentValue) {
-      applyCommitResult(onCommit(draft), () => setDraft(currentValue));
+    const nextValue =
+      name === 'ui.brand.name' && draft.length > 0 && !draft.trim()
+        ? ''
+        : draft;
+    if (nextValue === currentValue) {
+      if (draft !== currentValue) setDraft(currentValue);
+      return;
     }
+    // Keep in sync with MAX_BRAND_NAME_LENGTH and EDITABLE_LOGO in
+    // packages/cli/src/services/web-shell-brand.ts; the daemon re-validates.
+    if (name === 'ui.brand.name' && nextValue.length > 80) {
+      onValidationError(t('settings.invalidBrandName'));
+      return;
+    }
+    if (
+      name === 'ui.brand.logoPath' &&
+      nextValue &&
+      !/^brand\/[A-Za-z0-9][A-Za-z0-9_-]*\.svg$/.test(nextValue)
+    ) {
+      onValidationError(t('settings.invalidBrandLogoPath'));
+      return;
+    }
+    if (nextValue !== draft) setDraft(nextValue);
+    applyCommitResult(onCommit(nextValue), () => setDraft(currentValue));
   };
 
   return (

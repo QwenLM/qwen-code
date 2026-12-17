@@ -32,6 +32,7 @@ import {
 import { LocalControlSettingsCard } from '../LocalControlSettingsCard';
 import { isTightenOnlySetting } from '../settings-scope-policy';
 import { OutputLanguageCombobox } from '../OutputLanguageCombobox';
+import { ApprovalModeCheckboxes } from '../ApprovalModeCheckboxes';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import {
@@ -133,12 +134,14 @@ function SettingSelect({
   options,
   ariaLabel,
   disabled = false,
+  placeholder,
 }: {
   value: string;
   onChange: (value: string) => void;
   options: Array<{ value: string; label: string }>;
   ariaLabel: string;
   disabled?: boolean;
+  placeholder?: string;
 }) {
   return (
     <Select value={value} disabled={disabled} onValueChange={onChange}>
@@ -147,7 +150,7 @@ function SettingSelect({
         aria-label={ariaLabel}
         className="w-[min(160px,50vw)] bg-background max-md:w-full"
       >
-        <SelectValue />
+        <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent position="popper" align="end">
         <SelectGroup>
@@ -265,6 +268,17 @@ function SettingControl({
     );
   }
 
+  if (setting.key === 'ui.allowedApprovalModes') {
+    return (
+      <ApprovalModeCheckboxes
+        label={formatSettingLabel(setting, t)}
+        value={value}
+        disabled={disabled || !isSettingWritableInScope(setting, scope)}
+        onChange={(next) => onSetValue(setting.key, next)}
+      />
+    );
+  }
+
   if (SUB_DIALOG_KEYS.has(setting.key)) {
     return (
       <Button
@@ -334,6 +348,13 @@ function SettingControl({
         }))}
         ariaLabel={formatSettingLabel(setting, t)}
         disabled={disabled}
+        placeholder={
+          setting.key === 'model.reasoningEffort'
+            ? value === 'none'
+              ? t('reasoning.effort.none')
+              : String(value ?? t('settings.value.unset'))
+            : undefined
+        }
       />
     );
   }

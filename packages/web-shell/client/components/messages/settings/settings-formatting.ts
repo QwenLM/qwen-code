@@ -36,17 +36,11 @@ export const SUB_DIALOG_KEYS = new Set([
   'modelFallbacks',
 ]);
 export const HIDDEN_SETTING_KEYS = new Set([
-  'ui.allowedApprovalModes',
-  'ui.hideTips',
   'ui.enableUserFeedback',
   // Compact behavior is fixed on in the web shell; the daemon schema still
   // carries the retired setting, so keep it hidden from the panel.
   'ui.compactMode',
   'mcpServers',
-  'model.reasoningEffort',
-  // Read by the composer to default new sessions to worktree mode; the
-  // configuration surface is settings.json, not a panel row.
-  'worktree.defaultForNewSessions',
 ]);
 export const LIVE_SETTING_KEYS = new Set([
   'experimental.liveVoice.enabled',
