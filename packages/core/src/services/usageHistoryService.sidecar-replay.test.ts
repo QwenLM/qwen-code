@@ -138,37 +138,49 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     files: { linesAdded: 0, linesRemoved: 0 },
   });
 
-  const writeSidecar = (filePath: string, sessionId: string) => {
-    fs.writeFileSync(
-      sessionTelemetrySidecarPathForTranscript(filePath),
+  const sidecarLine = (
+    sessionId: string,
+    tokens: number,
+    responseId: string,
+    minute: number,
+  ) => {
+    const timestamp = `2026-06-11T00:0${minute}:00.000Z`;
+    return (
       JSON.stringify({
         sessionId,
         cwd: '/repro/project',
-        uuid: 'sidecar-1',
+        uuid: `sidecar-${responseId}`,
         parentUuid: 'u3',
-        timestamp: '2026-06-11T00:05:00.000Z',
+        timestamp,
         type: 'system',
         subtype: 'ui_telemetry',
         systemPayload: {
           uiEvent: {
             'event.name': 'qwen-code.api_response',
-            'event.timestamp': '2026-06-11T00:05:00.000Z',
-            response_id: 'sidecar-r1',
+            'event.timestamp': timestamp,
+            response_id: responseId,
             model: 'qwen-max',
             duration_ms: 700,
-            input_token_count: 300,
-            output_token_count: 150,
+            input_token_count: (tokens * 6) / 10,
+            output_token_count: (tokens * 3) / 10,
             cached_content_token_count: 0,
-            thoughts_token_count: 50,
-            total_token_count: 500,
+            thoughts_token_count: tokens / 10,
+            total_token_count: tokens,
             prompt_id: 'p2',
           },
         },
-      }) + '\n',
+      }) + '\n'
     );
   };
 
-  const seedCoveredSession = (sessionId: string) => {
+  const writeSidecar = (filePath: string, sessionId: string) => {
+    fs.writeFileSync(
+      sessionTelemetrySidecarPathForTranscript(filePath),
+      sidecarLine(sessionId, 500, 'sidecar-r1', 5),
+    );
+  };
+
+  const plantSession = (sessionId: string) => {
     const filePath = new SessionService('/repro/project', {
       runtimeBaseDir: process.env['QWEN_HOME']!,
     }).getSessionTranscriptPath(sessionId);
@@ -182,6 +194,11 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
         tokens: 110,
       },
     );
+    return filePath;
+  };
+
+  const seedCoveredSession = (sessionId: string) => {
+    const filePath = plantSession(sessionId);
     seedPersisted([persistedRec(sessionId, 110)]);
     return filePath;
   };
@@ -197,11 +214,33 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
 
     const second = await loadUsageHistoryWithLive({ sinceMs: 0 });
     expect(totalTokensOf(aggregateUsage(second, 'all'))).toBe(610);
+
+    fs.appendFileSync(
+      sessionTelemetrySidecarPathForTranscript(filePath),
+      sidecarLine(sessionId, 250, 'sidecar-r2', 6),
+    );
+
+    const third = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(third, 'all'))).toBe(860);
   });
 
   it('does not reuse a sidecar-derived summary after the telemetry sidecar is removed', async () => {
     const sessionId = 'covered-sidecar-removed';
     const filePath = seedCoveredSession(sessionId);
+    writeSidecar(filePath, sessionId);
+
+    const withSidecar = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(withSidecar, 'all'))).toBe(610);
+
+    fs.rmSync(sessionTelemetrySidecarPathForTranscript(filePath));
+
+    const afterRemoval = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(110);
+  });
+
+  it('does not cache a non-covered session replay summary while its telemetry sidecar exists', async () => {
+    const sessionId = 'uncovered-sidecar-removed';
+    const filePath = plantSession(sessionId);
     writeSidecar(filePath, sessionId);
 
     const withSidecar = await loadUsageHistoryWithLive({ sinceMs: 0 });
