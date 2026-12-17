@@ -60,7 +60,7 @@ Watch and Fix 循环期间，每一轮在 Web Shell 中表现为一串 `autofix_
 - 不修改 `UserMessage`、`MessageList`、后端路由/工具或共享 i18n 目录文件（`i18n*.ts`）。
 - 不新增常驻看守卡片、跨轮合并（S3）、事件摘要（S4）或需介入突出（S5）；这些属于独立切片。
 - 不按当前 PR 状态反向改写历史工具调用，不隐藏真实写操作、失败、审批请求，不改变模型上下文或存储。
-- 本切片不推送分支、不建 PR、不重启常驻 daemon。父会话负责全仓验证与联合 E2E。
+- 由集成的 PR #21015 运行全仓构建、类型检查、lint、打包与联合 E2E；运行中的常驻 daemon 不重启。
 
 ## 4. 方案
 
@@ -76,22 +76,23 @@ Watch and Fix 循环期间，每一轮在 Web Shell 中表现为一串 `autofix_
 
 ### 4.2 结果映射（只用有依据字段）
 
-| 命令                        | 使用的有依据字段                                                                                                                                             | 紧凑结果示例                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `prepare`                   | `resumed`、`tookOver`、`resolvedWorkspaceMode`（`worktree` / `in_place`）、`autonomous`                                                                      | `resumed · worktree · autonomous`                                             |
-| `schedule`                  | `every`、`reply === false`                                                                                                                                   | `every 2 min`、`every 2 min · replies off`                                    |
-| `round-begin`、`snapshot`   | `action`（`fix` / `wait` / `stop` / `resync` / `blocked` / `budget`）、`eventCount` 或 `events.length`                                                       | `needs fix · 13 events`、`waiting · 1 event`                                  |
-| `round-finish`              | `phase`（`done` / `sync` / `push` / `discard` / `reply_failed` / `budget`）、`pushed`、`adopted`、`sha`、`replied`、`reason`、`replyError.{refused,message}` | `pushed 685bd95 · replied`、`stopped at push: …`、`reply refused (failed): …` |
-| `push`                      | `pushed`、`action`（`resync` / `stop` / `budget`）、`sha`                                                                                                    | `pushed 685bd95`、`needs resync`、`nothing to push`                           |
-| `sync`                      | `synced`、`moved`、`unpushed`、`dropped`、`action`（`merge`）、`reason`                                                                                      | `synced · head moved · 47 unpushed`、`needs merge: …`                         |
-| `reply`                     | `posted.length`、`skipped`、`resolvedThreads.length`、`resolveSkipped.length`                                                                                | `posted 1 reply · resolved 2 threads`                                         |
-| `ci-log`                    | `jobs.length`                                                                                                                                                | `2 jobs`                                                                      |
-| `rerun`                     | `rerun`、`deferred`、`checks.length`、`action`（`resync`）                                                                                                   | `rerun requested (2 checks)`、`rerun deferred`                                |
-| `cleanup`                   | `removed`                                                                                                                                                    | `removed`、`kept`                                                             |
-| `fix-end`                   | `agent.status`（`completed` / `failed` / `cancelled`）                                                                                                       | `fix claimed · completed`                                                     |
-| `status`                    | `watches.length`、匹配 PR 的看守状态（`needsHuman`、`ended`、`stopped: merged/closed`、`fix.fresh`、`watch`、`unreadable`）                                  | `needs human: 2`、`watching`、`PR merged`、`no watch`                         |
-| `unattended` / `attended`   | core 原生成功消息的精确前缀                                                                                                                                  | `unattended fixes allowed`、`already allowed`、`fixes require approval`       |
-| 失败（`status === failed`） | 编码拒绝行 `{refused, message}` 或首条非空错误行                                                                                                             | `refused (failed): Command failed: gh pr view …`                              |
+| 命令                        | 使用的有依据字段                                                                                                                                                                           | 紧凑结果示例                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `prepare`                   | `resumed`、`tookOver`、`resolvedWorkspaceMode`（`worktree` / `in_place`）、`autonomous`                                                                                                    | `resumed · worktree · autonomous`                                                               |
+| `schedule`                  | `every`、`reply === false`                                                                                                                                                                 | `every 2 min`、`every 2 min · replies off`                                                      |
+| `round-begin`、`snapshot`   | `action`（`fix` / `wait` / `stop` / `resync` / `blocked` / `budget`）、`eventCount`、数值型 `events` 或 `events.length`                                                                    | `needs fix · 13 events`、`waiting · 1 event`                                                    |
+| `round-finish`              | `phase`（`done` / `sync` / `push` / `discard` / `reply_failed` / `budget`）、`pushed`、`adopted`、`sha`、`replied`、`reason`、`replyError.{refused,message}`、嵌套 `sync.discardedChanges` | `pushed 685bd95 · replied`、`stopped at push: …`、`reply refused (failed): …`                   |
+| `push`                      | `pushed`、`action`（`resync` / `stop` / `budget`）、`sha`                                                                                                                                  | `pushed 685bd95`、`needs resync`、`nothing to push`                                             |
+| `sync`                      | `synced`、`moved`、`unpushed`、`dropped`、`action`（`merge`）、`reason`、`discardedChanges`                                                                                                | `synced · head moved · 47 unpushed`、`needs merge: …`、`synced · discarded uncommitted changes` |
+| `reply`                     | `posted.length`、`skipped`、`resolvedThreads.length`、`resolveSkipped.length`                                                                                                              | `posted 1 reply · resolved 2 threads`                                                           |
+| `ci-log`                    | `jobs.length`                                                                                                                                                                              | `2 jobs`                                                                                        |
+| `rerun`                     | `rerun`、`deferred`、`checks.length`、`action`（`resync`）、`reason`                                                                                                                       | `rerun requested (2 checks)`、`rerun deferred`、`not rerun: …`                                  |
+| `cleanup`                   | `removed`                                                                                                                                                                                  | `removed`、`kept`                                                                               |
+| `fix-end`                   | `agent.status`（`completed` / `failed` / `cancelled`）、`lostSnapshot`                                                                                                                     | `fix claimed · completed`、`snapshot lost`                                                      |
+| `status`                    | `watches.length`、匹配 PR 的看守状态（`needsHuman`、`ended`、`stopped: merged/closed`、`fix.fresh`、`watch`、`unreadable`）                                                                | `needs human: 2`、`watching`、`PR merged`、`no watch`                                           |
+| `unattended` / `attended`   | core 原生成功消息的精确前缀                                                                                                                                                                | `unattended fixes allowed`、`already allowed`、`fixes require approval`                         |
+| 已取消（`wasCancelled`）    | transcript 取消标记；即使规范化工具状态为 `completed` 也显示取消                                                                                                                           | `cancelled`                                                                                     |
+| 失败（`status === failed`） | 编码拒绝行 `{refused, message}` 或首条非空错误行                                                                                                                                           | `refused (failed): Command failed: gh pr view …`                                                |
 
 摘要中 SHA 缩短为前 7 位；较长细节/消息压成单行并裁剪到 120 字符。结构化规则：`status.failed` 结果始终渲染为错误摘要；`pending` 或 `in_progress` 调用返回 `result: null`，不编造动作结果。
 
@@ -107,7 +108,7 @@ Watch and Fix 循环期间，每一轮在 Web Shell 中表现为一串 `autofix_
 唯一修改的既有文件是 `packages/web-shell/client/components/messages/ToolGroup.tsx`：
 
 - `ToolLine` 按当前语言调用 `getAutofixPrToolView` 与 `formatAutofixPrToolView`。对已识别调用，把通用标题描述替换为 `action PR #n · result`，用有依据结果作为折叠输出行，并用紧凑摘要作为展开卡片详情。
-- `getSingleToolSummaryInfo` / `formatSingleToolSummary` / `formatToolGroupSummary` 使用同一紧凑摘要（并接受可选 `WebShellLanguage`，非 UI 调用默认 `en`）。独立调用折叠后的组摘要按钮显示的正是这里的内容。
+- `getSingleToolSummaryInfo` 与 `formatSingleToolSummary` 使用同一紧凑摘要（并接受可选 `WebShellLanguage`，非 UI 调用默认 `en`），用于独立调用的标题。已完成的多工具组标题保持聚合计数，展开后在每一行显示紧凑摘要。
 - 原始参数和原始输出仍由现有展开卡片内的 `GenericToolDetails` 载荷区承载；默认不展开。多工具组中，行摘要保持紧凑，展开行后才渲染原始细节。
 - 错误在紧凑摘要中保持可见（`refused (failed): …` 或原始首行回退），完整拒绝/堆栈仍可展开。
 - 审批路径未改动：`ToolGroup` 继续走 `hasApprovalTool` 直接渲染行的路径，由 `MessageList` 负责审批弹窗。等待期间紧凑标题只显示动作 + PR，不显示伪造的完成结果。
@@ -133,9 +134,9 @@ Watch and Fix 循环期间，每一轮在 Web Shell 中表现为一串 `autofix_
 - Web Shell 客户端不能为工具命令表导入 `@qwen-code/qwen-code-core` 运行时；单测通过读取 core 源码守住命令表漂移。
 - `zh-TW` 文案必须避免简体专用字形；文案测试使用仓库的
   `SIMPLIFIED_ONLY_GLYPHS` 字表。
-- 新模块只是很小的静态数据/函数，包含在常规 transcript 包中；无需 transcript stub 或改 Vite 配置。
+- 独立静态 transcript 导出通过 `ToolGroup.tsx` 的 transcript 模式门控跳过 S2 摘要，以守住导出包体积预算；S2 本身无需 transcript stub 或改 Vite 入口。
 - 由于紧凑标题现在包含裁剪后的结果，很长的失败消息在标题中有意截断；完整内容仍保留在展开的原始载荷区。
-- `formatToolGroupSummary` 新增了末尾可选的 `language` 参数并默认 `en`，既有调用方/测试保持编译；UI 传入当前语言。
+- `formatToolGroupSummary` 与 `formatSingleToolSummary` 接受末尾可选 `language` 参数（默认 `en`），使独立行与活动子代理组摘要使用本地化的 autofix 文案而不破坏既有调用；已完成的多工具组仍只聚合计数。
 
 ## 7. 验证计划
 

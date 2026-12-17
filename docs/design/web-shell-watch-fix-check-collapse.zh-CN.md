@@ -38,16 +38,16 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
 - 支持通过点击或键盘（`Enter`/`Space`）原地展开查看全部原始轮次，并可再次折叠收起。
 - 当定位/滚动到被折叠轮次内的消息、工具调用或持久化记录，或加载更早历史可能吞掉视口锚点时，自动展开对应分组（以及内部被折起的轮次）。
 - 完整支持五种 Web Shell 语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），包含正确的复数形态且 `zh-TW` 不含简体专用字。
-- 严格限定在展示层：不修改持久化记录、模型上下文、`UserMessage` 与 `ToolGroup` 等工具渲染组件。
+- 严格限定在展示层：不修改持久化记录、模型上下文或工具渲染器；集成改动中 `UserMessage` / `ToolGroup` 的 transcript 导出模式门控属于兄弟 S1/S2 摘要，不属于 S3 折叠逻辑。
 
 ## 范围边界与明确不做
 
-- **范围内：** `MessageList.tsx` 最小化接入、专属 Watch and Fix 巡检折叠判定模块、专属单行折叠组件、专属五语 i18n 模块及目录接线、双语设计文档、定向单测/DOM/五语测试。
+- **范围内：** `MessageList.tsx` 最小化接入、专属 Watch and Fix 巡检折叠判定模块、专属单行折叠组件、专属五语 i18n 模块及目录接线、双语设计文档、定向单测/DOM/五语测试；集成 S1/S2/S3 所需的 transcript 导出模式门控与 stub。
 - **明确不做：**
-  - 不修改 `UserMessage.tsx`、`ToolGroup.tsx` 或其他工具渲染器（属兄弟切片 S1/S2 范围）。
+  - 不向 `UserMessage.tsx`、`ToolGroup.tsx` 或其他工具渲染器加入 S3 折叠逻辑（S1/S2 摘要及各自的 transcript 门控属兄弟切片）。
   - 不新增常驻看守卡片或多行统计块。
   - 不修改后端路由、工具 schema、JSONL 持久化或模型上下文。
-  - 本切片不操作本机常驻 daemon，不推送分支也不创建 PR。
+  - 不操作本机常驻 daemon；集成 PR #21015 的全仓验证与联合 E2E 不在本切片逻辑内。
 
 ## 方案设计
 
@@ -66,14 +66,14 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
    - 轮次体内所有条目必须是角色为 `thinking`、`tool_group` 或 `assistant` 的 `message`。
    - 只要出现任意 `parallel_agents`、`turn_outputs`、`background_round_collapse`、`system`（报错、通知、取消、轮中注入、压缩提示、后台通知等）、`plan`、`user_shell`、`btw` 或 `insight_*`，立即判定不合格。
    - 任何 `thinking`、`assistant`（以及紧凑模式 `tool_group.thoughts`）不得处于流式状态（`isStreaming === true`），不得归属子代理（`parentToolCallId`），不得携带 `reportedArtifacts`、`agentMessage`、`branchRecordId` 或 `source === 'slash_command'`。
-   - 只有结构化结果能证明无变化。助手正文只能否决折叠：除已识别的简短 CI 等待或无变化回执外，其他回复均保留展示。
+   - 只有结构化结果能证明无变化。最后一次已校验检查之前的助手过程说明随轮次折叠；该检查之后的非空助手回复是面向用户的结论，必须是已识别的简短 CI 等待或无变化回执，否则整轮保留展示。
 4. **严格的工具白名单与终态校验：**
-   - 轮次内所有工具调用必须满足：`status === 'completed'`、`wasCancelled !== true`、非待审批调用（`pendingApprovalCallId`）、`backgroundResultPending !== true`、`executionMode !== 'background'`、无 `parentToolCallId`、无 `subTools`、无 `subContent`。
+   - 轮次内所有工具调用必须满足：`status === 'completed'`、`wasCancelled !== true`、非待审批调用（`pendingApprovalCallId`）、`backgroundResultPending !== true`、`executionMode !== 'background'`、无 `parentToolCallId`、无 `subTools`、无 `subContent`。受管 `tool.toolResult` 只有在 `execution_status === 'success'`、捕获状态不为 `partial`/`unavailable` 且配送状态为 `committed` 时才能折叠；任何原本会在行内显示的告警徽标都会使轮次不合格。
    - 对延迟调用包装 `tool_call`（目标为 `autofix_pr`）按与 `transcriptToMessages.ts` 一致的 `{ name, arguments }` 契约解包。
    - 仅允许以下工具调用：
      - `autofix_pr` 且 `command: 'round-begin'`（且 `discard !== true`）
      - `autofix_pr` 且 `command: 'snapshot'`
-     - `autofix_pr` 且 `command: 'sync'`（且 `discard !== true`，仅允许与经核实的 `snapshot` 同轮出现）
+     - `autofix_pr` 且 `command: 'sync'`（且 `discard !== true`，仅允许与经核实的 `round-begin` 或 `snapshot` 同轮出现）
      - 严格检索 `autofix_pr` 的 `tool_search`（单独出现绝不足以判定无变化）
    - 出现任何其他工具或 `autofix_pr` 命令（`prepare`、`schedule`、`push`、`reply`、`rerun`、`round-finish`、`fix-start`、`ci-log`、`stop`、`status`、`run_shell_command`、`read_file`、`write_file`、`edit`、`agent`、`cron_*` 等），立即判定不合格。
 5. **经核实的结构化无变化载荷：**
@@ -113,14 +113,14 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
 ## 验证计划
 
 1. 单元测试（`watch-fix-check-collapse.test.ts`）：
-   - 正向场景：真实 `round-begin` `action: 'wait'` 连续轮次（空事件、`ci_pending`、静默无回复、带助手短回复、延迟 `tool_call` 包装、`tool_search` + `round-begin`、独立 `sync` + `snapshot`）。
+   - 正向场景：真实 `round-begin` `action: 'wait'` 连续轮次（空事件、`ci_pending`、静默无回复、工具前过程叙述加简短最终回执、延迟 `tool_call` 包装、`tool_search` + `round-begin`、独立 `sync` + `snapshot`）。
    - 严格反向场景：用户主动发言、非看守定时任务、gate 失败提示、`--audit` 触发、缺失/截断/非法 `rawOutput`、`action: 'fix' | 'stop' | 'resync' | 'budget' | 'blocked' | 'skip'`、`moved: true`、`autoDiscarded: true`、`dropped > 0`、`unpushed > 0`、`abandonedFix`、`proactiveAuditDue`、`lagging`、`baseBehind`、`preparedHere: false`、`autoCompressRecommended.recommended: true`、`truncated`、`eventsOmitted`、`ciLogs`、`untrusted_comment`/`head_moved_externally`、不同 PR 编号/仓库/主机/`headSha`、中间夹杂用户/系统/报错/plan/btw/`turn_outputs`/`parallel_agents`、出现额外工具（`run_shell_command`、`edit`、`autofix_pr push`）、待审批工具、失败/取消/进行中工具、流式/响应中尾轮、分页排除轮次、单次巡检（`count = 1`）以及删除模式关闭折叠。
 2. 组件与 `MessageList` DOM 测试（`MessageList.watch-fix-check-collapse.dom.test.tsx`）：
    - 连续已完成无变化巡检合并为一行（同时覆盖内层 `applyTurnCollapse` 已折叠 `tool_group` 与静默轮次未折叠两种形态）。
    - 点击与键盘展开全部原始轮次，以及再次折叠。
    - 保留用户消息、异常、写入轮次与进行中轮次不被吞并。
    - `scrollToMessage` 自动同时展开外层巡检折叠组与内层 `turn_collapse`。
-   - 删除模式禁用折叠与切换会话重置展开状态。
+   - 删除模式禁用折叠、切换会话重置展开状态，以及从会话阅读 folds 恢复已展开分组。
 3. 五语目录一致性测试（`watch-fix-check-messages.test.ts`）：
    - `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 键集合完全一致、复数规则正确（英/俄/阿）、全部非英文目录均已完成本地化，且 `zh-TW` 不含 `SIMPLIFIED_ONLY_GLYPHS`。
 4. 仓库静态检查：
@@ -132,5 +132,5 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
 - 同一 PR 连续（≥ 2 次）已完成且经结构化结果确认为无变化的自动巡检合并为一行计数，按需可展开查看全部原始轮次。
 - 绝不吞并用户消息、非看守消息、写入或非白名单工具、异常/系统提示、待审批请求或未完成/流式轮次。
 - 五种语言渲染准确，且 `zh-TW` 无简体专用字。
-- 未改动 `UserMessage`、`ToolGroup` 及其他工具渲染组件。
+- S3 折叠逻辑不改变 `UserMessage`、`ToolGroup` 及其他工具渲染器；集成改动中这些文件只承载 S1/S2 的 transcript 导出门控。
 - 定向单测/DOM/五语测试、`ts-file-size-ratchet`、类型检查与 lint 全部通过。

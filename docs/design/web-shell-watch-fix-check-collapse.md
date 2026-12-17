@@ -38,16 +38,16 @@ Before designing display collapsing, the real trigger, tool result, persistence,
 - Allow expanding the summary row (via click or keyboard `Enter`/`Space`) to inspect all original turns verbatim in place, and collapsing it back again.
 - Automatically expand a collapsed group when locating or scrolling to a message, tool call, or persisted record inside it, or when older-history pagination would swallow the viewport's scroll anchor.
 - Support all five Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with proper pluralization and zero simplified-only glyphs in `zh-TW`.
-- Keep the implementation strictly in the presentation layer: do not alter transcripts, model context, `UserMessage`, or `ToolGroup` / tool renderers.
+- Keep the collapse implementation strictly in the presentation layer: do not alter stored transcripts, model context, or tool renderers. Integrated transcript-export gating in `UserMessage` / `ToolGroup` belongs to sibling S1/S2 summaries, not to S3 collapse logic.
 
 ## Scope Boundaries and Non-Goals
 
-- **In scope:** `MessageList.tsx` minimal integration, dedicated Watch and Fix check collapse logic module, dedicated single-line row component, dedicated five-language i18n module + catalog wiring, bilingual design documentation, and targeted unit/DOM/i18n tests.
+- **In scope:** `MessageList.tsx` minimal integration, dedicated Watch and Fix check collapse logic module, dedicated single-line row component, dedicated five-language i18n module + catalog wiring, bilingual design documentation, and targeted unit/DOM/i18n tests. Transcript-export stubs and gating needed by the integrated S1/S2/S3 bundles are also in scope.
 - **Out of scope:**
-  - Do not modify `UserMessage.tsx`, `ToolGroup.tsx`, or other tool renderers (covered by sibling slices S1/S2).
+  - Do not add S3 collapse logic to `UserMessage.tsx`, `ToolGroup.tsx`, or other tool renderers (S1/S2 own their own summaries and transcript gating there).
   - Do not add a persistent Watch status card or multi-line stats summary.
   - Do not alter backend routes, tool schemas, JSONL persistence, or model context.
-  - Do not touch the running local daemon or create/push PRs in this slice.
+  - Do not touch the running local daemon; repository-wide verification and joint E2E belong to the integrated PR #21015, not to the S3 collapse logic.
 
 ## Proposed Solution
 
@@ -66,14 +66,14 @@ A turn `[turnStartIdx, turnEndIdx)` in pre-collapse `displayItems` qualifies as 
    - Every item in the turn body must be a `message` with role `thinking`, `tool_group`, or `assistant`.
    - Any `parallel_agents`, `turn_outputs`, `background_round_collapse`, `system` (errors, notices, cancellations, mid-turn injections, compression notices, background notifications), `plan`, `user_shell`, `btw`, or `insight_*` item disqualifies the turn.
    - No `thinking` or `assistant` item (or compact `tool_group.thoughts` entry) may be streaming (`isStreaming === true`), scoped to a subagent (`parentToolCallId`), carry `reportedArtifacts`, `agentMessage`, `branchRecordId`, or `source === 'slash_command'`.
-   - Only structured results prove inactivity. Assistant text can veto folding: keep any reply other than a short, recognized CI-pending or no-change acknowledgement visible.
+   - Only structured results prove inactivity. Assistant narration before the last verified check is hidden with the verified turn. Any non-empty assistant reply after that check is a user-facing conclusion and must be a recognized short CI-pending or no-change acknowledgement; otherwise keep the whole turn visible.
 4. **Strict tool allowlist and completion checks:**
-   - Every tool call in the turn must have `status === 'completed'`, `wasCancelled !== true`, no pending approval (`pendingApprovalCallId`), no `backgroundResultPending`, `executionMode !== 'background'`, no `parentToolCallId`, no `subTools`, and no `subContent`.
+   - Every tool call in the turn must have `status === 'completed'`, `wasCancelled !== true`, no pending approval (`pendingApprovalCallId`), no `backgroundResultPending`, `executionMode !== 'background'`, no `parentToolCallId`, no `subTools`, and no `subContent`. A managed `tool.toolResult` may fold only when it is successful, fully captured (not `partial`/`unavailable`), and `committed`; any warning badge the collapsed row would otherwise show disqualifies the turn.
    - Deferred `tool_call` wrappers targeting `autofix_pr` are unwrapped using the same `{ name, arguments }` contract as `transcriptToMessages.ts`.
    - Only these tool invocations are permitted:
      - `autofix_pr` with `command: 'round-begin'` (and `discard !== true`)
      - `autofix_pr` with `command: 'snapshot'`
-     - `autofix_pr` with `command: 'sync'` (and `discard !== true`, only alongside a verified `snapshot` check)
+     - `autofix_pr` with `command: 'sync'` (and `discard !== true`, only alongside a verified `round-begin` or `snapshot` check)
      - `tool_search` strictly querying `autofix_pr` (never sufficient by itself)
    - Any other tool or `autofix_pr` command (`prepare`, `schedule`, `push`, `reply`, `rerun`, `round-finish`, `fix-start`, `ci-log`, `stop`, `status`, `run_shell_command`, `read_file`, `write_file`, `edit`, `agent`, `cron_*`, etc.) disqualifies the turn.
 5. **Verified structured no-change payload:**
@@ -113,14 +113,14 @@ A turn `[turnStartIdx, turnEndIdx)` in pre-collapse `displayItems` qualifies as 
 ## Validation Plan
 
 1. Unit tests (`watch-fix-check-collapse.test.ts`):
-   - Real-world `round-begin` `action: 'wait'` streaks (empty events, `ci_pending`, silent turns, turns with assistant text, deferred `tool_call` wrapper, `tool_search` + `round-begin`, standalone `sync` + `snapshot`).
+   - Real-world `round-begin` `action: 'wait'` streaks (empty events, `ci_pending`, silent turns, pre-tool narration plus a short final acknowledgement, deferred `tool_call` wrapper, `tool_search` + `round-begin`, standalone `sync` + `snapshot`).
    - Strict negative tests ensuring fail-closed behavior for: user-authored messages, non-watch cron prompts, gate-failure notices, `--audit` ticks, missing/truncated/invalid `rawOutput`, `action: 'fix' | 'stop' | 'resync' | 'budget' | 'blocked' | 'skip'`, `moved: true`, `autoDiscarded: true`, `dropped > 0`, `unpushed > 0`, `abandonedFix`, `proactiveAuditDue`, `lagging`, `baseBehind`, `preparedHere: false`, `autoCompressRecommended.recommended: true`, `truncated`, `eventsOmitted`, `ciLogs`, `untrusted_comment` / `head_moved_externally`, different PR numbers / repos / hosts / `headSha`, intervening user/system/error/plan/btw/turn_outputs/parallel_agents messages, extra tools (`run_shell_command`, `edit`, `autofix_pr push`), pending approval, failed/cancelled/in-progress tools, streaming/responding tail turn, pagination-excluded turns, single check (`count = 1`), and deletion mode disabled.
 2. Component & `MessageList` DOM tests (`MessageList.watch-fix-check-collapse.dom.test.tsx`):
    - Collapsing consecutive completed checks into one row (both with and without `applyTurnCollapse` hiding the inner `tool_group`).
    - Expanding via click and keyboard to restore all original turns, then collapsing again.
    - Preserving user messages, errors, mutations, and active streaming turns.
    - `scrollToMessage` auto-expanding both outer watch-fix collapse and inner turn collapse.
-   - Disabling collapse in deletion mode and resetting overrides on session switch.
+   - Disabling collapse in deletion mode, resetting overrides on session switch, and restoring an expanded group from session-reading folds.
 3. Five-locale parity tests (`watch-fix-check-messages.test.ts`):
    - Exact key parity across `en`, `zh-CN`, `zh-TW`, `ru`, `ar`, plural forms (EN, RU, AR), non-English translations, and zero `SIMPLIFIED_ONLY_GLYPHS` in `zh-TW`.
 4. Repository static checks:
@@ -132,5 +132,5 @@ A turn `[turnStartIdx, turnEndIdx)` in pre-collapse `displayItems` qualifies as 
 - Consecutive (`>= 2`) completed, verified unchanged automatic Watch and Fix check turns for the same PR collapse into a single row with PR number and count, and expand on demand to show all original turns unchanged.
 - No user message, non-watch message, mutating/non-whitelisted tool call, error/system notice, pending approval, or incomplete/streaming turn is ever collapsed or hidden.
 - All five locales render accurate translations with no `zh-TW` simplified-only glyphs.
-- `UserMessage`, `ToolGroup`, and other tool renderers remain unmodified.
+- S3 collapse logic does not change `UserMessage`, `ToolGroup`, or other tool renderers; those files only carry S1/S2 transcript-export gating in the integrated change.
 - Targeted unit/DOM/i18n tests, `ts-file-size-ratchet`, typecheck, and lint pass cleanly.

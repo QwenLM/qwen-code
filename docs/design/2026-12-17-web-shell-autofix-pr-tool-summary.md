@@ -83,9 +83,11 @@ checked in the code and against real local session transcripts.
    from recorded arguments and payload fields.
 2. Keep parameters and raw output collapsed by default and expandable through
    the existing row/group expansion and `GenericToolDetails` payload card.
-3. Keep failures, cancellations/failed output, and pending approvals visible:
-   never claim a completed action before the tool completes, and never change
-   the approval UI path.
+3. Keep failures, cancellations/failed output, destructive discards, and
+   pending approvals visible: a transcript `wasCancelled` flag always renders
+   as cancelled even when the normalized status is `completed`; never claim a
+   completed action before the tool completes, and never change the approval
+   UI path.
 4. Fall back conservatively to the existing generic tool presentation for
    unknown commands, missing arguments, malformed JSON, unknown enum values, or
    non-string output objects.
@@ -100,9 +102,8 @@ checked in the code and against real local session transcripts.
   (S4), or intervention highlighting (S5); those are separate slices.
 - Do not rewrite historical tool calls from current PR state, hide real write
   actions, suppress failures/approval requests, or change model context/storage.
-- Do not push the branch, open a PR, or restart the resident daemon in this
-  slice. Repository-wide verification and joint E2E are handled by the parent
-  integration session.
+- The integrated PR #21015 carries repository-wide verification and joint
+  E2E; the resident daemon is not restarted.
 
 ## 4. Proposed Solution
 
@@ -123,22 +124,23 @@ existing generic summary).
 
 ### 4.2 Result mapping (grounded fields only)
 
-| Command                       | Grounded fields used                                                                                                                                        | Compact result examples                                                       |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `prepare`                     | `resumed`, `tookOver`, `resolvedWorkspaceMode` (`worktree` / `in_place`), `autonomous`                                                                      | `resumed · worktree · autonomous`                                             |
-| `schedule`                    | `every`, `reply === false`                                                                                                                                  | `every 2 min`, `every 2 min · replies off`                                    |
-| `round-begin`, `snapshot`     | `action` (`fix` / `wait` / `stop` / `resync` / `blocked` / `budget`), `eventCount` or `events.length`                                                       | `needs fix · 13 events`, `waiting · 1 event`                                  |
-| `round-finish`                | `phase` (`done` / `sync` / `push` / `discard` / `reply_failed` / `budget`), `pushed`, `adopted`, `sha`, `replied`, `reason`, `replyError.{refused,message}` | `pushed 685bd95 · replied`, `stopped at push: …`, `reply refused (failed): …` |
-| `push`                        | `pushed`, `action` (`resync` / `stop` / `budget`), `sha`                                                                                                    | `pushed 685bd95`, `needs resync`, `nothing to push`                           |
-| `sync`                        | `synced`, `moved`, `unpushed`, `dropped`, `action` (`merge`), `reason`                                                                                      | `synced · head moved · 47 unpushed`, `needs merge: …`                         |
-| `reply`                       | `posted.length`, `skipped`, `resolvedThreads.length`, `resolveSkipped.length`                                                                               | `posted 1 reply · resolved 2 threads`                                         |
-| `ci-log`                      | `jobs.length`                                                                                                                                               | `2 jobs`                                                                      |
-| `rerun`                       | `rerun`, `deferred`, `checks.length`, `action` (`resync`)                                                                                                   | `rerun requested (2 checks)`, `rerun deferred`                                |
-| `cleanup`                     | `removed`                                                                                                                                                   | `removed`, `kept`                                                             |
-| `fix-end`                     | `agent.status` (`completed` / `failed` / `cancelled`)                                                                                                       | `fix claimed · completed`                                                     |
-| `status`                      | `watches.length`, matched PR watch state (`needsHuman`, `ended`, `stopped: merged/closed`, `fix.fresh`, `watch`, `unreadable`)                              | `needs human: 2`, `watching`, `PR merged`, `no watch`                         |
-| `unattended` / `attended`     | Exact native success message prefixes from core                                                                                                             | `unattended fixes allowed`, `already allowed`, `fixes require approval`       |
-| failure (`status === failed`) | Coded refusal line `{refused, message}` or first non-empty error line                                                                                       | `refused (failed): Command failed: gh pr view …`                              |
+| Command                       | Grounded fields used                                                                                                                                                                        | Compact result examples                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `prepare`                     | `resumed`, `tookOver`, `resolvedWorkspaceMode` (`worktree` / `in_place`), `autonomous`                                                                                                      | `resumed · worktree · autonomous`                                                               |
+| `schedule`                    | `every`, `reply === false`                                                                                                                                                                  | `every 2 min`, `every 2 min · replies off`                                                      |
+| `round-begin`, `snapshot`     | `action` (`fix` / `wait` / `stop` / `resync` / `blocked` / `budget`), `eventCount`, numeric `events` or `events.length`                                                                     | `needs fix · 13 events`, `waiting · 1 event`                                                    |
+| `round-finish`                | `phase` (`done` / `sync` / `push` / `discard` / `reply_failed` / `budget`), `pushed`, `adopted`, `sha`, `replied`, `reason`, `replyError.{refused,message}`, nested `sync.discardedChanges` | `pushed 685bd95 · replied`, `stopped at push: …`, `reply refused (failed): …`                   |
+| `push`                        | `pushed`, `action` (`resync` / `stop` / `budget`), `sha`                                                                                                                                    | `pushed 685bd95`, `needs resync`, `nothing to push`                                             |
+| `sync`                        | `synced`, `moved`, `unpushed`, `dropped`, `action` (`merge`), `reason`, `discardedChanges`                                                                                                  | `synced · head moved · 47 unpushed`, `needs merge: …`, `synced · discarded uncommitted changes` |
+| `reply`                       | `posted.length`, `skipped`, `resolvedThreads.length`, `resolveSkipped.length`                                                                                                               | `posted 1 reply · resolved 2 threads`                                                           |
+| `ci-log`                      | `jobs.length`                                                                                                                                                                               | `2 jobs`                                                                                        |
+| `rerun`                       | `rerun`, `deferred`, `checks.length`, `action` (`resync`), `reason`                                                                                                                         | `rerun requested (2 checks)`, `rerun deferred`, `not rerun: …`                                  |
+| `cleanup`                     | `removed`                                                                                                                                                                                   | `removed`, `kept`                                                                               |
+| `fix-end`                     | `agent.status` (`completed` / `failed` / `cancelled`), `lostSnapshot`                                                                                                                       | `fix claimed · completed`, `snapshot lost`                                                      |
+| `status`                      | `watches.length`, matched PR watch state (`needsHuman`, `ended`, `stopped: merged/closed`, `fix.fresh`, `watch`, `unreadable`)                                                              | `needs human: 2`, `watching`, `PR merged`, `no watch`                                           |
+| `unattended` / `attended`     | Exact native success message prefixes from core                                                                                                                                             | `unattended fixes allowed`, `already allowed`, `fixes require approval`                         |
+| cancelled (`wasCancelled`)    | Transcript cancellation flag, even when normalized tool status is `completed`                                                                                                               | `cancelled`                                                                                     |
+| failure (`status === failed`) | Coded refusal line `{refused, message}` or first non-empty error line                                                                                                                       | `refused (failed): Command failed: gh pr view …`                                                |
 
 SHAs are shortened to seven characters in summaries; long detail/message text
 is flattened to one line and clipped to 120 characters. Structured rules:
@@ -165,10 +167,11 @@ existing file changed:
   description with `action PR #n · result`, uses the grounded result for the
   collapsed output line, and uses the compact summary as the expanded card
   detail.
-- `getSingleToolSummaryInfo` / `formatSingleToolSummary` /
-  `formatToolGroupSummary` use the same compact summary (and accept an
-  optional `WebShellLanguage`, defaulting to `en` for non-UI callers). This is
-  what a standalone call's collapsed group button displays in Web Shell.
+- `getSingleToolSummaryInfo` and `formatSingleToolSummary` use the same
+  compact summary (and accept an optional `WebShellLanguage`, defaulting to
+  `en` for non-UI callers). This drives the standalone call header. Completed
+  multi-tool groups keep their aggregate counts in the group header and show
+  the compact summary on each row after expansion.
 - Raw arguments and raw output remain in the existing `GenericToolDetails`
   payload sections inside the existing expansion card; nothing is expanded by
   default. For multi-tool groups, row summaries are compact and raw details
@@ -222,14 +225,16 @@ existing file changed:
   command list from drift.
 - `zh-TW` copy must avoid Simplified-only glyphs; the message test uses the
   repository's `SIMPLIFIED_ONLY_GLYPHS` corpus.
-- The new module is small static data/functions and is included in the normal
-  transcript bundle; no transcript stub or Vite config edit is required.
+- Standalone static transcript exports skip the S2 compact summary through
+  transcript-mode gating in `ToolGroup.tsx` to preserve the export bundle
+  budget; no transcript stub or Vite entry change is required for S2 itself.
 - Because the compact header now includes a clipped result, very long failure
   messages are intentionally truncated in the header; the complete text stays
   in the expanded raw payload sections.
-- `formatToolGroupSummary` gained an optional trailing `language` argument with
-  an `en` default so existing callers/tests keep compiling; the UI passes the
-  active language.
+- `formatToolGroupSummary` and `formatSingleToolSummary` accept an optional
+  trailing `language` argument (default `en`) so standalone rows and
+  active-agent group summaries use localized autofix labels without breaking
+  existing callers; completed multi-tool groups still aggregate counts.
 
 ## 7. Validation Plan
 

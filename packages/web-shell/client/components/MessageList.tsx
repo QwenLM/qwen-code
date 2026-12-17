@@ -4476,6 +4476,7 @@ export const MessageList = memo(
       ReadonlyMap<string, boolean>
     >(() => new Map());
     const {
+      overrides: watchOverrides,
       reset: resetWatch,
       apply: foldWatch,
       expandForAnchor,
@@ -4484,6 +4485,11 @@ export const MessageList = memo(
     } = watchFixUi.useWatchFixCheckCollapse(
       findDisplayItemIndex,
       findTurnIdForIndex,
+      collapseOverrides,
+    );
+    const readingOverrides = watchFixUi.mergeWatchFixReadingOverrides(
+      watchOverrides,
+      collapseOverrides,
     );
     // Turns kept expanded despite being complete. Two sources: pagination
     // split-turn detection (tail was on screen before the user prompt
@@ -5422,7 +5428,7 @@ export const MessageList = memo(
       sessionReading,
       containerRef,
       messages,
-      collapseOverrides,
+      readingOverrides,
       userScrollGeneration,
       pauseForReading,
       (id) => {
@@ -6814,7 +6820,6 @@ export const MessageList = memo(
           if (displayItem.type === 'watch_fix_check_collapse') {
             return renderWatch(displayItem);
           }
-
           const finalAssistantTurnId =
             displayItem.message.role === 'assistant'
               ? finalAssistantTurnIdByAssistantId.get(displayItem.message.id)

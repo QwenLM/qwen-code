@@ -56,6 +56,7 @@ export interface AutofixPrToolCopy {
     dropped: (count: number) => string;
     needsMerge: string;
     blocked: string;
+    discardedChanges: string;
   };
   reply: {
     posted: (count: number) => string;
@@ -81,6 +82,7 @@ export interface AutofixPrToolCopy {
     completed: string;
     failed: string;
     cancelled: string;
+    lostSnapshot: string;
   };
   status: {
     needsHuman: (count: number) => string;
@@ -99,6 +101,7 @@ export interface AutofixPrToolCopy {
     already: string;
   };
   attended: string;
+  cancelled: string;
   error: (code: string | null, message: string | null) => string;
   withDetail: (label: string, detail: string) => string;
 }
@@ -165,6 +168,7 @@ const en: AutofixPrToolCopy = {
     dropped: (count) => `${count} dropped`,
     needsMerge: 'needs merge',
     blocked: 'sync blocked',
+    discardedChanges: 'discarded uncommitted changes',
   },
   reply: {
     posted: (count) =>
@@ -193,6 +197,7 @@ const en: AutofixPrToolCopy = {
     completed: 'completed',
     failed: 'failed',
     cancelled: 'cancelled',
+    lostSnapshot: 'snapshot lost',
   },
   status: {
     needsHuman: (count) => `needs human: ${count}`,
@@ -211,6 +216,7 @@ const en: AutofixPrToolCopy = {
     already: 'already allowed',
   },
   attended: 'fixes require approval',
+  cancelled: 'cancelled',
   error: (code, message) =>
     `${code ? `refused (${code})` : 'failed'}${message ? `: ${message}` : ''}`,
   withDetail: (label, detail) => `${label}: ${detail}`,
@@ -278,6 +284,7 @@ const zhCN: AutofixPrToolCopy = {
     dropped: (count) => `丢弃 ${count} 个`,
     needsMerge: '需要合并',
     blocked: '同步受阻',
+    discardedChanges: '已丢弃未提交改动',
   },
   reply: {
     posted: (count) => `已发布 ${count} 条回复`,
@@ -303,6 +310,7 @@ const zhCN: AutofixPrToolCopy = {
     completed: '已完成',
     failed: '失败',
     cancelled: '已取消',
+    lostSnapshot: '快照已丢失',
   },
   status: {
     needsHuman: (count) => `需人工处理：${count}`,
@@ -321,6 +329,7 @@ const zhCN: AutofixPrToolCopy = {
     already: '本就无需确认',
   },
   attended: '修复命令需逐次确认',
+  cancelled: '已取消',
   error: (code, message) =>
     `${code ? `已拒绝（${code}）` : '失败'}${message ? `：${message}` : ''}`,
   withDetail: (label, detail) => `${label}：${detail}`,
@@ -388,6 +397,7 @@ const zhTW: AutofixPrToolCopy = {
     dropped: (count) => `丟棄 ${count} 個`,
     needsMerge: '需要合併',
     blocked: '同步受阻',
+    discardedChanges: '已捨棄未提交改動',
   },
   reply: {
     posted: (count) => `已發佈 ${count} 則回覆`,
@@ -413,6 +423,7 @@ const zhTW: AutofixPrToolCopy = {
     completed: '已完成',
     failed: '失敗',
     cancelled: '已取消',
+    lostSnapshot: '快照已遺失',
   },
   status: {
     needsHuman: (count) => `需人工處理：${count}`,
@@ -431,6 +442,7 @@ const zhTW: AutofixPrToolCopy = {
     already: '原本即無需確認',
   },
   attended: '修復命令需逐次確認',
+  cancelled: '已取消',
   error: (code, message) =>
     `${code ? `已拒絕（${code}）` : '失敗'}${message ? `：${message}` : ''}`,
   withDetail: (label, detail) => `${label}：${detail}`,
@@ -498,6 +510,7 @@ const ru: AutofixPrToolCopy = {
     dropped: (count) => `Отброшено: ${count}`,
     needsMerge: 'нужно слить',
     blocked: 'синхронизация заблокирована',
+    discardedChanges: 'несохранённые изменения отброшены',
   },
   reply: {
     posted: (count) => `Опубликовано ответов: ${count}`,
@@ -524,6 +537,7 @@ const ru: AutofixPrToolCopy = {
     completed: 'завершено',
     failed: 'ошибка',
     cancelled: 'отменено',
+    lostSnapshot: 'снимок потерян',
   },
   status: {
     needsHuman: (count) => `Требуется человек: ${count}`,
@@ -542,6 +556,7 @@ const ru: AutofixPrToolCopy = {
     already: 'уже разрешено',
   },
   attended: 'исправления требуют подтверждения',
+  cancelled: 'отменено',
   error: (code, message) =>
     `${code ? `отклонено (${code})` : 'ошибка'}${message ? `: ${message}` : ''}`,
   withDetail: (label, detail) => `${label}: ${detail}`,
@@ -609,6 +624,7 @@ const ar: AutofixPrToolCopy = {
     dropped: (count) => `تم إسقاط: ${count}`,
     needsMerge: 'يحتاج إلى دمج',
     blocked: 'المزامنة محظورة',
+    discardedChanges: 'تم تجاهل التغييرات غير الملتزمة',
   },
   reply: {
     posted: (count) => `تم نشر ${count} ردود`,
@@ -635,6 +651,7 @@ const ar: AutofixPrToolCopy = {
     completed: 'اكتمل',
     failed: 'فشل',
     cancelled: 'أُلغي',
+    lostSnapshot: 'فُقدت اللقطة',
   },
   status: {
     needsHuman: (count) => `يحتاج إلى تدخل بشري: ${count}`,
@@ -653,6 +670,7 @@ const ar: AutofixPrToolCopy = {
     already: 'مسموح مسبقًا',
   },
   attended: 'الإصلاحات تتطلب موافقة',
+  cancelled: 'ملغى',
   error: (code, message) =>
     `${code ? `مرفوض (${code})` : 'فشل'}${message ? `: ${message}` : ''}`,
   withDetail: (label, detail) => `${label}: ${detail}`,
@@ -672,10 +690,21 @@ export const AUTOFIX_PR_TOOL_MESSAGES: Record<
 const MAX_DETAIL_LENGTH = 120;
 const SHORT_SHA_LENGTH = 7;
 
+function isBidiControl(code: number): boolean {
+  return (
+    code === 0x061c ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069)
+  );
+}
+
 function singleLine(value: string): string {
   let out = '';
   for (const ch of value) {
     const code = ch.codePointAt(0) ?? 0;
+    if (isBidiControl(code)) continue;
     out += code < 0x20 || code === 0x7f ? ' ' : ch;
   }
   return out.replace(/\s+/g, ' ').trim();
@@ -735,9 +764,13 @@ function formatResult(
         : result.adopted
           ? copy.roundFinish.adopted
           : copy.roundFinish.notPushed;
+      const discarded = result.discardedChanges
+        ? copy.sync.discardedChanges
+        : null;
       if (result.phase === 'done') {
         return join([
           pushedPart,
+          discarded,
           result.replied
             ? copy.roundFinish.replied
             : copy.roundFinish.notReplied,
@@ -746,6 +779,7 @@ function formatResult(
       if (result.phase === 'reply_failed') {
         return join([
           result.pushed || result.adopted ? pushedPart : null,
+          discarded,
           copy.roundFinish.replyFailed(
             result.replyErrorCode,
             clipDetail(result.replyErrorMessage),
@@ -763,6 +797,7 @@ function formatResult(
       const reason = clipDetail(result.reason);
       return join([
         result.pushed || result.adopted ? pushedPart : null,
+        discarded,
         reason ? copy.withDetail(phaseLabel, reason) : phaseLabel,
       ]);
     }
@@ -785,6 +820,7 @@ function formatResult(
           result.dropped !== null && result.dropped > 0
             ? copy.sync.dropped(result.dropped)
             : null,
+          result.discardedChanges ? copy.sync.discardedChanges : null,
         ]);
       }
       const label =
@@ -808,18 +844,25 @@ function formatResult(
       ]);
     case 'ci-log':
       return copy.ciLog.captured(result.jobCount);
-    case 'rerun':
+    case 'rerun': {
       if (result.deferred) return copy.rerun.deferred;
       if (result.rerun) return copy.rerun.requested(result.checksCount);
       if (result.action === 'resync') return copy.roundAction.resync;
-      return copy.rerun.notRequested;
+      const reason = clipDetail(result.reason);
+      return reason
+        ? copy.withDetail(copy.rerun.notRequested, reason)
+        : copy.rerun.notRequested;
+    }
     case 'cleanup':
       return result.removed ? copy.cleanup.removed : copy.cleanup.kept;
     case 'fix-end':
+      if (result.lostSnapshot) return copy.fixEnd.lostSnapshot;
       return join([
         copy.fixEnd.claimed,
         result.agentStatus ? copy.fixEnd[result.agentStatus] : null,
       ]);
+    case 'cancelled':
+      return copy.cancelled;
     case 'status': {
       if (result.selected === 'needsHuman') {
         return copy.status.needsHuman(result.needsHumanCount);

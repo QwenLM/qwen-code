@@ -859,12 +859,57 @@ describe('applyWatchFixCheckCollapse — strict fail-closed negative invariants'
         }),
       ),
     ).toBeNull();
+    expect(
+      inspectWatchFixNoChangeTurn(
+        makeWatchCheckTurn(1, {
+          toolOverrides: {
+            toolResult: {
+              id: 'result-1',
+              session_id: 'session-1',
+              turn_id: 'turn-1',
+              item_id: 'item-1',
+              projection_revision: 1,
+              execution_status: 'success',
+              capture_status: 'partial',
+              delivery_status: 'blocked',
+              capture_scope: null,
+              upstream_truncated: null,
+              artifacts: [],
+            },
+          },
+        }),
+      ),
+    ).toBeNull();
+
+    const undefinedAssistant = makeWatchCheckTurn(1);
+    const finalAssistant = undefinedAssistant[undefinedAssistant.length - 1];
+    if (
+      finalAssistant?.type === 'message' &&
+      'message' in finalAssistant &&
+      finalAssistant.message.role === 'assistant'
+    ) {
+      (finalAssistant.message as { content?: string }).content = undefined;
+    }
+    expect(inspectWatchFixNoChangeTurn(undefinedAssistant)).not.toBeNull();
 
     expect(
       inspectWatchFixNoChangeTurn(
         makeWatchCheckTurn(1, { assistantText: '看守异常，请人工介入。' }),
       ),
     ).toBeNull();
+
+    const narrated = makeWatchCheckTurn(1);
+    const withPreToolNarration = [
+      narrated[0]!,
+      msgItem({
+        id: 'pre-1',
+        role: 'assistant',
+        content: '收到第三次 tick，我先执行 round-begin 获取最新状态。',
+        timestamp: 1_700_000_000_500,
+      }),
+      ...narrated.slice(1),
+    ];
+    expect(inspectWatchFixNoChangeTurn(withPreToolNarration)).not.toBeNull();
 
     // user_shell turn cleanly breaks adjacent watch-fix check runs
     const shellSplit = [

@@ -109,6 +109,7 @@ export type AutofixPrResult =
       reason: string | null;
       replyErrorCode: string | null;
       replyErrorMessage: string | null;
+      discardedChanges: boolean;
     }
   | {
       kind: 'push';
@@ -124,6 +125,7 @@ export type AutofixPrResult =
       dropped: number | null;
       action: 'merge' | null;
       reason: string | null;
+      discardedChanges: boolean;
     }
   | {
       kind: 'reply';
@@ -139,9 +141,15 @@ export type AutofixPrResult =
       deferred: boolean;
       checksCount: number;
       action: 'resync' | null;
+      reason: string | null;
     }
   | { kind: 'cleanup'; removed: boolean }
-  | { kind: 'fix-end'; agentStatus: AutofixPrAgentStatus | null }
+  | {
+      kind: 'fix-end';
+      agentStatus: AutofixPrAgentStatus | null;
+      lostSnapshot: boolean;
+    }
+  | { kind: 'cancelled' }
   | {
       kind: 'status';
       watchCount: number;
@@ -259,7 +267,9 @@ function parseRoundAction(
   if (!action || !ROUND_ACTIONS.has(action)) return null;
   const eventCount =
     getNonNegativeInt(payload['eventCount']) ??
-    (Array.isArray(payload['events']) ? payload['events'].length : null);
+    (Array.isArray(payload['events'])
+      ? payload['events'].length
+      : getNonNegativeInt(payload['events']));
   return {
     kind: 'round-action',
     action: action as AutofixPrRoundAction,
@@ -285,6 +295,7 @@ function parseRoundFinish(
     const rawMessage = getString(replyError?.['message']) ?? '';
     replyErrorMessage = firstNonEmptyLine(rawMessage) || null;
   }
+  const sync = isRecord(payload['sync']) ? payload['sync'] : undefined;
   return {
     kind: 'round-finish',
     phase: phase as AutofixPrRoundFinishPhase,
@@ -295,6 +306,7 @@ function parseRoundFinish(
     reason: getString(payload['reason']) ?? null,
     replyErrorCode,
     replyErrorMessage,
+    discardedChanges: sync?.['discardedChanges'] === true,
   };
 }
 
@@ -324,6 +336,7 @@ function parseSync(payload: Record<string, unknown>): AutofixPrResult | null {
     dropped: getNonNegativeInt(payload['dropped']),
     action: action === 'merge' ? 'merge' : null,
     reason: getString(payload['reason']) ?? null,
+    discardedChanges: payload['discardedChanges'] === true,
   };
 }
 
@@ -360,6 +373,7 @@ function parseRerun(payload: Record<string, unknown>): AutofixPrResult | null {
       ? payload['checks'].length
       : 0,
     action: action === 'resync' ? 'resync' : null,
+    reason: getString(payload['reason']) ?? null,
   };
 }
 
@@ -373,6 +387,11 @@ function parseCleanup(
 
 function parseFixEnd(payload: Record<string, unknown>): AutofixPrResult | null {
   const attempt = getString(payload['attempt']);
+  if (payload['lostSnapshot'] === true) {
+    return attempt
+      ? { kind: 'fix-end', agentStatus: null, lostSnapshot: true }
+      : null;
+  }
   const brief = getString(payload['brief']);
   const agent = isRecord(payload['agent']) ? payload['agent'] : undefined;
   if (!attempt && !brief && !agent) return null;
@@ -383,6 +402,7 @@ function parseFixEnd(payload: Record<string, unknown>): AutofixPrResult | null {
       status && AGENT_STATUSES.has(status)
         ? (status as AutofixPrAgentStatus)
         : null,
+    lostSnapshot: false,
   };
 }
 
@@ -511,6 +531,9 @@ export function getAutofixPrToolView(
   const pr = getPositiveInt(tool.args['pr']);
   const text = getToolText(tool);
 
+  if (tool.wasCancelled === true) {
+    return { command: knownCommand, pr, result: { kind: 'cancelled' } };
+  }
   if (tool.status === 'failed') {
     const refusal = parseRefusal(text);
     return {

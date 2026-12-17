@@ -20,9 +20,9 @@ function check(id: number) {
     host: 'github.com',
     url,
     headSha: 'a'.repeat(40),
-    eventCount: 0,
-    eventTypes: [],
-    events: [],
+    eventCount: 1,
+    eventTypes: ['ci_pending'],
+    events: [{ type: 'ci_pending', checks: ['ci'] }],
     ciLogs: {},
     synced: true,
     moved: false,
@@ -51,6 +51,9 @@ function check(id: number) {
       },
       id,
     ),
+    assistantTextEvent('收到定时 tick，我先执行 round-begin 获取最新状态。', {
+      id: id + 1,
+    }),
     sessionUpdateEvent(
       {
         sessionUpdate: 'tool_call',
@@ -62,10 +65,10 @@ function check(id: number) {
         rawInput: { command: 'round-begin', pr: 77 },
         rawOutput,
       },
-      id + 1,
+      id + 2,
     ),
-    assistantTextEvent('No changes.', { id: id + 2 }),
-    turnCompleteEvent(`turn-${id}`, { id: id + 3 }),
+    assistantTextEvent('CI 运行中，无新事件。', { id: id + 3 }),
+    turnCompleteEvent(`turn-${id}`, { id: id + 4 }),
   ];
 }
 
@@ -78,11 +81,11 @@ for (const width of [390, 1280]) {
         assistantTextEvent('Watching.', { id: 2 }),
         turnCompleteEvent('start', { id: 3 }),
         ...check(4),
-        ...check(8),
-        ...check(12),
-        userTextEvent('Human control', { id: 16 }),
-        assistantTextEvent('OK.', { id: 17 }),
-        turnCompleteEvent('end', { id: 18 }),
+        ...check(9),
+        ...check(14),
+        userTextEvent('Human control', { id: 19 }),
+        assistantTextEvent('OK.', { id: 20 }),
+        turnCompleteEvent('end', { id: 21 }),
       ],
     });
     const daemon = await installMockDaemon(page, scenario, {
@@ -118,7 +121,14 @@ for (const width of [390, 1280]) {
     await expect(checks).toHaveAttribute('aria-expanded', 'false');
     await checks.click();
     await expect(
-      page.getByText('No changes.', { exact: true }).first(),
+      page.getByText('CI 运行中，无新事件。', { exact: true }).first(),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByText('收到定时 tick，我先执行 round-begin 获取最新状态。', {
+          exact: true,
+        })
+        .first(),
     ).toBeVisible();
     await page.getByRole('button', { name: 'Expand steps' }).first().click();
     await expect(page.getByText(/Round check/).first()).toBeVisible();

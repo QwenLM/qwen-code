@@ -142,15 +142,40 @@ describe('getAutofixPrToolView', () => {
       jsonTool(
         { command: 'snapshot', pr: 20820 },
         {
-          action: 'resync',
-          events: [{ type: 'ci_pending' }, { type: 'review' }],
+          action: 'wait',
+          events: 5,
+          eventTypes: ['ci_pending'],
         },
       ),
     );
     expect(snapshot?.result).toEqual({
       kind: 'round-action',
-      action: 'resync',
-      eventCount: 2,
+      action: 'wait',
+      eventCount: 5,
+    });
+  });
+
+  it('shows cancelled calls and lost snapshots as abnormal outcomes', () => {
+    const cancelled = getAutofixPrToolView({
+      ...jsonTool(
+        { command: 'round-begin', pr: 20820 },
+        { action: 'wait', eventCount: 0, events: [] },
+      ),
+      wasCancelled: true,
+    });
+    expect(cancelled?.result).toEqual({ kind: 'cancelled' });
+
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'fix-end', pr: 20820, attempt: 'attempt-1' },
+          { attempt: 'attempt-1', lostSnapshot: true },
+        ),
+      )?.result,
+    ).toEqual({
+      kind: 'fix-end',
+      agentStatus: null,
+      lostSnapshot: true,
     });
   });
 
@@ -241,6 +266,7 @@ describe('getAutofixPrToolView', () => {
       dropped: 0,
       action: null,
       reason: null,
+      discardedChanges: false,
     });
 
     expect(
@@ -264,6 +290,25 @@ describe('getAutofixPrToolView', () => {
       dropped: null,
       action: 'merge',
       reason: 'merge conflict',
+      discardedChanges: false,
+    });
+
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'sync', pr: 20820, discard: true },
+          {
+            synced: true,
+            headSha: '90fbe6e9',
+            moved: false,
+            discardedChanges: true,
+          },
+        ),
+      )?.result,
+    ).toMatchObject({
+      kind: 'sync',
+      synced: true,
+      discardedChanges: true,
     });
 
     expect(
@@ -335,6 +380,25 @@ describe('getAutofixPrToolView', () => {
       reason: null,
       replyErrorCode: null,
       replyErrorMessage: null,
+      discardedChanges: false,
+    });
+
+    expect(
+      getAutofixPrToolView(
+        jsonTool(
+          { command: 'round-finish', pr: 20820, discard: true },
+          {
+            phase: 'done',
+            pushed: false,
+            replied: true,
+            sync: { synced: true, moved: false, discardedChanges: true },
+          },
+        ),
+      )?.result,
+    ).toMatchObject({
+      kind: 'round-finish',
+      phase: 'done',
+      discardedChanges: true,
     });
 
     expect(
@@ -364,6 +428,7 @@ describe('getAutofixPrToolView', () => {
       reason: null,
       replyErrorCode: 'failed',
       replyErrorMessage: 'Command failed: gh pr view 20820',
+      discardedChanges: false,
     });
 
     expect(
@@ -583,6 +648,7 @@ describe('getAutofixPrToolView', () => {
       deferred: false,
       checksCount: 2,
       action: null,
+      reason: null,
     });
 
     expect(
@@ -604,6 +670,7 @@ describe('getAutofixPrToolView', () => {
       deferred: false,
       checksCount: 0,
       action: 'resync',
+      reason: 'head moved',
     });
 
     expect(
@@ -643,7 +710,11 @@ describe('getAutofixPrToolView', () => {
           },
         ),
       )?.result,
-    ).toEqual({ kind: 'fix-end', agentStatus: 'completed' });
+    ).toEqual({
+      kind: 'fix-end',
+      agentStatus: 'completed',
+      lostSnapshot: false,
+    });
   });
 
   it('parses attended and unattended native messages', () => {

@@ -95,6 +95,8 @@ const REPO_PR_RE = /^([^/\s]+\/[^/\s]+)#(\d+)$/;
 const PR_NUM_RE = /^#?(\d+)$/;
 const PR_URL_PATH_RE = /^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/;
 const AUTOFIX_PR_QUERY_RE = /\bautofix_pr\b/i;
+const QUIET_REPLY_RE =
+  /^(?:(?:check #\d+: )?(?:CI pending(?:, no new events)?|no (?:new events|changes))|CI 运行中，无新事件|无新变化|无变化)[.。]?$/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -528,6 +530,16 @@ function isCompletedStandaloneTool(
     return false;
   if (tool.subTools?.length) return false;
   if (tool.subContent) return false;
+  const managedResult = tool.toolResult;
+  if (
+    managedResult &&
+    (managedResult.execution_status !== 'success' ||
+      managedResult.capture_status === 'partial' ||
+      managedResult.capture_status === 'unavailable' ||
+      managedResult.delivery_status !== 'committed')
+  ) {
+    return false;
+  }
   if (
     pendingApprovalCallId &&
     (tool.callId === pendingApprovalCallId ||
@@ -591,6 +603,8 @@ export function inspectWatchFixNoChangeTurn(
   let firstTimestamp = headMsg.timestamp;
   let lastTimestamp = headMsg.timestamp;
   let verifiedCheck: VerifiedNoChangeCheck | null = null;
+  let lastVerifiedCheckIndex = -1;
+  const assistantMessages: Array<{ index: number; content: string }> = [];
   const syncArgsList: Array<Record<string, unknown> | undefined> = [];
 
   for (let i = 1; i < turnItems.length; i += 1) {
@@ -614,12 +628,7 @@ export function inspectWatchFixNoChangeTurn(
     }
 
     if (msg.role === 'assistant') {
-      // A quiet tool result cannot vouch for arbitrary follow-up instructions.
       if (
-        (msg.content.trim() &&
-          !/^(?:(?:check #\d+: )?(?:CI pending(?:, no new events)?|no (?:new events|changes))|CI 运行中，无新事件|无新变化|无变化)[.。]?$/i.test(
-            msg.content.trim(),
-          )) ||
         msg.isStreaming === true ||
         msg.parentToolCallId ||
         msg.reportedArtifacts?.length ||
@@ -629,6 +638,10 @@ export function inspectWatchFixNoChangeTurn(
       ) {
         return null;
       }
+      assistantMessages.push({
+        index: i,
+        content: typeof msg.content === 'string' ? msg.content.trim() : '',
+      });
       continue;
     }
 
@@ -692,10 +705,21 @@ export function inspectWatchFixNoChangeTurn(
         return null;
       }
       verifiedCheck = check;
+      lastVerifiedCheckIndex = i;
     }
   }
 
   if (!verifiedCheck) return null;
+  if (
+    assistantMessages.some(
+      ({ index, content }) =>
+        index > lastVerifiedCheckIndex &&
+        content &&
+        !QUIET_REPLY_RE.test(content),
+    )
+  ) {
+    return null;
+  }
 
   for (const syncArgs of syncArgsList) {
     if (
@@ -1063,6 +1087,16 @@ export function buildWatchFixExcludedTurnIds(
   }
   if (firstUserId) excluded.add(firstUserId);
   return excluded;
+}
+
+export function mergeWatchFixReadingOverrides(
+  watchOverrides: ReadonlyMap<string, boolean>,
+  collapseOverrides: ReadonlyMap<string, boolean>,
+): ReadonlyMap<string, boolean> {
+  if (!watchOverrides.size) return collapseOverrides;
+  const merged = new Map(watchOverrides);
+  for (const [id, expanded] of collapseOverrides) merged.set(id, expanded);
+  return merged;
 }
 
 export function toggleWatchFixCheckOverride(

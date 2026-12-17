@@ -20,6 +20,7 @@ import {
   buildWatchFixExcludedTurnIds,
   expandWatchFixCheckOverride,
   findCollapsedWatchFixCheckGroupId,
+  mergeWatchFixReadingOverrides,
   toggleWatchFixCheckOverride,
   type WatchFixCheckCollapseDisplayItem,
   type WatchFixCheckCollapseSummary,
@@ -27,6 +28,7 @@ import {
 } from './watch-fix-check-collapse';
 
 export type { WatchFixCheckCollapseDisplayItem };
+export { mergeWatchFixReadingOverrides };
 
 export function isStatusCollapseType(type: string): boolean {
   return (
@@ -82,9 +84,10 @@ export function useWatchFixCheckCollapse<
     records?: readonly string[],
   ) => number,
   findTurnId?: (items: readonly TItem[], index: number) => string | null,
+  initialOverrides?: ReadonlyMap<string, boolean>,
 ) {
   const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(
-    () => new Map(),
+    () => (initialOverrides ? new Map(initialOverrides) : new Map()),
   );
   const overridesRef = useRef(overrides);
   overridesRef.current = overrides;

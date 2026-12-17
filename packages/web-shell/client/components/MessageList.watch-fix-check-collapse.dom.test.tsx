@@ -10,7 +10,9 @@ import { createRef } from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
+import { CompactModeContext } from '../WebShellContexts';
 import type { ACPToolCall, Message } from '../adapters/types';
+import { mergeCompactToolGroups } from './messages/compactToolGroups';
 import { MessageList, type MessageListHandle } from './MessageList';
 
 function makeRoundBeginJson(overrides: Record<string, unknown> = {}): string {
@@ -112,21 +114,24 @@ describe('MessageList — Watch and Fix consecutive no-change check collapse', (
     props: Partial<React.ComponentProps<typeof MessageList>> & {
       language?: WebShellLanguage;
       listRef?: React.RefObject<MessageListHandle | null>;
+      compactMode?: boolean;
     } = {},
   ) {
-    const { language = 'en', listRef, ...rest } = props;
+    const { language = 'en', listRef, compactMode = false, ...rest } = props;
     act(() => {
       root.render(
-        <I18nProvider language={language}>
-          <MessageList
-            ref={listRef}
-            messages={messages}
-            pendingApproval={null}
-            isResponding={false}
-            collapseCompletedTurns={true}
-            {...rest}
-          />
-        </I18nProvider>,
+        <CompactModeContext.Provider value={compactMode}>
+          <I18nProvider language={language}>
+            <MessageList
+              ref={listRef}
+              messages={messages}
+              pendingApproval={null}
+              isResponding={false}
+              collapseCompletedTurns={true}
+              {...rest}
+            />
+          </I18nProvider>
+        </CompactModeContext.Provider>,
       );
     });
   }
@@ -249,6 +254,58 @@ describe('MessageList — Watch and Fix consecutive no-change check collapse', (
     ).not.toBeNull();
   });
 
+  it('restores an expanded watch-fix group from the session reading fold', () => {
+    const messages: Message[] = [
+      ...makeWatchMessages(1),
+      ...makeWatchMessages(2),
+    ];
+    renderList(messages, {
+      sessionReading: {
+        initial: {
+          folds: new Map([['u-1', true]]),
+          anchor: { key: 'u-1', offset: 0, height: 400 },
+        },
+      },
+    });
+    expect(
+      container
+        .querySelector('[data-watch-fix-check-collapse="u-1"]')
+        ?.getAttribute('data-collapsed'),
+    ).toBe('false');
+    expect(container.textContent).toContain('Check #1: CI pending');
+  });
+
+  it('collapses checks with a compact thinking and tool group', () => {
+    const withThinking = (idx: number): Message[] => {
+      const turn = makeWatchMessages(idx);
+      turn.splice(1, 0, {
+        id: `th-${idx}`,
+        role: 'thinking',
+        content: `Thinking before tool ${idx}`,
+        timestamp: turn[0]!.timestamp! + 500,
+        sourceBlockIds: [`blk-th-${idx}`],
+      });
+      return turn;
+    };
+    const messages = mergeCompactToolGroups(
+      [...withThinking(1), ...withThinking(2)],
+      null,
+    );
+    renderList(messages, { compactMode: true });
+    const row = container.querySelector<HTMLElement>(
+      '[data-watch-fix-check-collapse="u-1"]',
+    );
+    expect(row?.getAttribute('data-collapsed')).toBe('true');
+    act(() => row?.click());
+    expect(
+      container
+        .querySelector('[data-watch-fix-check-collapse="u-1"]')
+        ?.getAttribute('data-collapsed'),
+    ).toBe('false');
+    expect(container.textContent).toContain('Check #1: CI pending');
+    expect(container.textContent).toContain('Check #2: CI pending');
+  });
+
   it('disables watch-fix collapse in deletion mode and resets expanded overrides on session switch', () => {
     const messages: Message[] = [
       ...makeWatchMessages(1),
@@ -313,9 +370,10 @@ describe('MessageList — Watch and Fix consecutive no-change check collapse', (
 
     renderList(messages, {
       pendingApproval: {
-        requestId: 'req-1',
+        id: 'req-1',
         toolCallId: 'call-2',
         title: 'Approve autofix_pr',
+        content: [],
         options: [],
       },
     });

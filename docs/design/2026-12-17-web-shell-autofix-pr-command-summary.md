@@ -106,8 +106,10 @@ or narration fall back to their existing presentation.
   button exposes `aria-expanded` and toggles the original command below it.
 - The raw section reuses the existing message text renderer, so the slash token
   highlight, links, line breaks, and selection behavior stay unchanged.
-- Document/export mode renders the same summary without controls and follows
+- In-app document mode renders the same summary without controls and follows
   the existing document expansion flag, matching automatic-trigger cards.
+- Standalone static HTML exports built from the transcript bundle keep the
+  original command raw so the export renderer stays within its JS size budget.
 - When content or editing state changes, the existing expansion generation
   resets the summary to collapsed.
 - Overflow measurement and the ResizeObserver are skipped for summarized
@@ -144,14 +146,15 @@ show/hide tooltips for the raw command. `PR #<n>` stays universal.
 - **Neutral action wording instead of status**: the message records what the
   user sent, not whether the daemon succeeded. Any success or failure comes
   from later messages and existing indicators.
-- **Document mode parity**: exported transcripts must not show interactive
-  buttons and should respect the document's expand/collapse preference.
+- **Document mode parity**: in-app document transcripts must not show
+  interactive buttons and should respect the document's expand/collapse
+  preference. Standalone static HTML exports retain the original command.
 
 ## Constraints and Risks
 
 - Commands with free-text instructions, flags outside the whitelist, or a
-  non-GitHub PR reference remain raw. This is intentional to honor the
-  "known exact commands" boundary.
+  target that cannot be parsed as a PR URL/reference remain raw. This is
+  intentional to honor the "known exact commands" boundary.
 - The raw command remains local to the user's own bubble and expansion; the
   summary never leaks additional state from the current watch or PR.
 - Component-local messages are reachable from the transcript renderer and add a

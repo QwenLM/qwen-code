@@ -103,6 +103,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     reason: null,
     replyErrorCode: null,
     replyErrorMessage: null,
+    discardedChanges: false,
   }),
   view('round-finish', 20820, {
     kind: 'round-finish',
@@ -114,6 +115,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     reason: null,
     replyErrorCode: null,
     replyErrorMessage: null,
+    discardedChanges: false,
   }),
   view('round-finish', 20820, {
     kind: 'round-finish',
@@ -125,6 +127,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     reason: 'merge conflict',
     replyErrorCode: null,
     replyErrorMessage: null,
+    discardedChanges: false,
   }),
   view('round-finish', 20820, {
     kind: 'round-finish',
@@ -136,6 +139,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     reason: 'no commits to push',
     replyErrorCode: null,
     replyErrorMessage: null,
+    discardedChanges: false,
   }),
   view('round-finish', 20820, {
     kind: 'round-finish',
@@ -147,6 +151,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     reason: null,
     replyErrorCode: null,
     replyErrorMessage: null,
+    discardedChanges: false,
   }),
   view('round-finish', 20820, {
     kind: 'round-finish',
@@ -158,6 +163,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     reason: 'ran out of time',
     replyErrorCode: null,
     replyErrorMessage: null,
+    discardedChanges: false,
   }),
   view('round-finish', 20820, {
     kind: 'round-finish',
@@ -169,6 +175,19 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     reason: null,
     replyErrorCode: 'failed',
     replyErrorMessage: 'GraphQL: API rate limit already exceeded',
+    discardedChanges: false,
+  }),
+  view('round-finish', 20820, {
+    kind: 'round-finish',
+    phase: 'done',
+    pushed: false,
+    adopted: false,
+    sha: null,
+    replied: true,
+    reason: null,
+    replyErrorCode: null,
+    replyErrorMessage: null,
+    discardedChanges: true,
   }),
   view('push', 20820, {
     kind: 'push',
@@ -208,6 +227,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     dropped: 2,
     action: null,
     reason: null,
+    discardedChanges: false,
   }),
   view('sync', 20820, {
     kind: 'sync',
@@ -217,6 +237,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     dropped: null,
     action: 'merge',
     reason: 'merge conflict',
+    discardedChanges: false,
   }),
   view('sync', 20820, {
     kind: 'sync',
@@ -226,6 +247,17 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     dropped: null,
     action: null,
     reason: null,
+    discardedChanges: false,
+  }),
+  view('sync', 20820, {
+    kind: 'sync',
+    synced: true,
+    moved: false,
+    unpushed: null,
+    dropped: null,
+    action: null,
+    reason: null,
+    discardedChanges: true,
   }),
   view('reply', 20820, {
     kind: 'reply',
@@ -256,6 +288,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     deferred: false,
     checksCount: 2,
     action: null,
+    reason: null,
   }),
   view('rerun', 20820, {
     kind: 'rerun',
@@ -263,6 +296,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     deferred: true,
     checksCount: 0,
     action: null,
+    reason: null,
   }),
   view('rerun', 20820, {
     kind: 'rerun',
@@ -270,6 +304,7 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     deferred: false,
     checksCount: 0,
     action: 'resync',
+    reason: 'head moved',
   }),
   view('rerun', 20820, {
     kind: 'rerun',
@@ -277,13 +312,36 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     deferred: false,
     checksCount: 0,
     action: null,
+    reason: 'already rerun on this head',
   }),
   view('cleanup', 20820, { kind: 'cleanup', removed: true }),
   view('cleanup', 20820, { kind: 'cleanup', removed: false }),
-  view('fix-end', 20820, { kind: 'fix-end', agentStatus: 'completed' }),
-  view('fix-end', 20820, { kind: 'fix-end', agentStatus: 'failed' }),
-  view('fix-end', 20820, { kind: 'fix-end', agentStatus: 'cancelled' }),
-  view('fix-end', 20820, { kind: 'fix-end', agentStatus: null }),
+  view('fix-end', 20820, {
+    kind: 'fix-end',
+    agentStatus: 'completed',
+    lostSnapshot: false,
+  }),
+  view('fix-end', 20820, {
+    kind: 'fix-end',
+    agentStatus: 'failed',
+    lostSnapshot: false,
+  }),
+  view('fix-end', 20820, {
+    kind: 'fix-end',
+    agentStatus: 'cancelled',
+    lostSnapshot: false,
+  }),
+  view('fix-end', 20820, {
+    kind: 'fix-end',
+    agentStatus: null,
+    lostSnapshot: false,
+  }),
+  view('fix-end', 20820, {
+    kind: 'fix-end',
+    agentStatus: null,
+    lostSnapshot: true,
+  }),
+  view('round-begin', 20820, { kind: 'cancelled' }),
   ...(
     [
       'needsHuman',
@@ -439,10 +497,60 @@ describe('autofix_pr tool messages', () => {
           reason: null,
           replyErrorCode: null,
           replyErrorMessage: null,
+          discardedChanges: false,
         }),
         'en',
       ).result,
     ).toBe('pushed 685bd95 · replied');
+
+    expect(
+      formatAutofixPrToolView(
+        view('round-finish', 20820, {
+          kind: 'round-finish',
+          phase: 'done',
+          pushed: false,
+          adopted: false,
+          sha: null,
+          replied: true,
+          reason: null,
+          replyErrorCode: null,
+          replyErrorMessage: null,
+          discardedChanges: true,
+        }),
+        'en',
+      ).result,
+    ).toBe('not pushed · discarded uncommitted changes · replied');
+    expect(
+      formatAutofixPrToolView(
+        view('sync', 20820, {
+          kind: 'sync',
+          synced: true,
+          moved: false,
+          unpushed: null,
+          dropped: null,
+          action: null,
+          reason: null,
+          discardedChanges: true,
+        }),
+        'en',
+      ).result,
+    ).toBe('synced · discarded uncommitted changes');
+    expect(
+      formatAutofixPrToolView(
+        view('fix-end', 20820, {
+          kind: 'fix-end',
+          agentStatus: null,
+          lostSnapshot: true,
+        }),
+        'en',
+      ).result,
+    ).toBe('snapshot lost');
+    expect(
+      formatAutofixPrToolView(
+        view('round-begin', 20820, { kind: 'cancelled' }),
+        'en',
+      ).result,
+    ).toBe('cancelled');
 
     expect(
       formatAutofixPrToolView(
@@ -464,6 +572,16 @@ describe('autofix_pr tool messages', () => {
         'zh-CN',
       ).result,
     ).toMatch(/^已拒绝（failed）：bad /);
+    expect(
+      formatAutofixPrToolView(
+        view('push', 20820, {
+          kind: 'error',
+          code: null,
+          message: 'ok\u202Egnp.exe',
+        }),
+        'en',
+      ).result,
+    ).toBe('failed: okgnp.exe');
   });
 
   it('formats localized action headers and status labels', () => {
