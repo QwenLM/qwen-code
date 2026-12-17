@@ -27,6 +27,7 @@ export function makeApp(
     onArrive?: (method: string, path: string) => void;
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
+    workspaceRegistry?: unknown;
     generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
       bridge: {
         sessionCount: number;
@@ -104,7 +105,7 @@ export function makeApp(
     generationGuard: undefined,
     bridge: { setUserLanguage, publishWorkspaceEvent },
   };
-  const workspaceRegistry = {
+  const workspaceRegistry = overrides.workspaceRegistry ?? {
     primary: primaryRuntime,
     list: () => [primaryRuntime],
   };

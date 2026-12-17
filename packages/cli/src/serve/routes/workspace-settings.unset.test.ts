@@ -637,6 +637,26 @@ describe('DELETE /workspace/settings', () => {
     );
   });
 
+  it('keeps a persisted workspace-scope language reset 200 if primary runtime becomes unavailable', async () => {
+    const primaryGetter = vi.fn(() => {
+      throw new Error('primary runtime unavailable');
+    });
+    const { app, setUserLanguage } = makeApp({
+      workspaceRegistry: {
+        get primary() {
+          return primaryGetter();
+        },
+        list: () => [],
+      },
+    });
+    const res = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=general.language',
+    );
+    expect(primaryGetter).toHaveBeenCalledOnce();
+    expect(setUserLanguage).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+  });
+
   it('returns 503 without broadcasting when generation closes during unset', async () => {
     const { app, broadcastSettingsChanged } = makeApp({
       captureGenerationAssertion: () => () => {

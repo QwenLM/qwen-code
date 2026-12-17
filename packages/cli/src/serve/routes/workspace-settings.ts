@@ -1221,12 +1221,26 @@ export function registerWorkspaceSettingsRoutes(
             logLabel: routeLabel,
           });
         } else {
-          await syncWorkspaceRuntimeLanguage({
-            runtime: deps.workspaceRegistry.primary,
-            language: effectiveLanguage,
-            clientId,
-            logLabel: routeLabel,
-          });
+          let primaryRuntime:
+            | ReturnType<() => WorkspaceRegistry['primary']>
+            | undefined;
+          try {
+            primaryRuntime = deps.workspaceRegistry.primary;
+          } catch (error) {
+            writeStderrLine(
+              `qwen serve: ${routeLabel} skipped primary runtime language sync: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+          if (primaryRuntime) {
+            await syncWorkspaceRuntimeLanguage({
+              runtime: primaryRuntime,
+              language: effectiveLanguage,
+              clientId,
+              logLabel: routeLabel,
+            });
+          }
         }
         try {
           assertGenerationOpen();
