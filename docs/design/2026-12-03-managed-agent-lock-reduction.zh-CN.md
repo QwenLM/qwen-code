@@ -7,6 +7,7 @@
 - **状态**：已实施 —— Batch 1–3 及后续加固已分别合入 `#19102`（`d775674d632`）、`#19103`（`b630844e150`）、`#19104`（`0e76d723e1f`）与 `#19140`（`380535ad424`），追踪 Issue [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075) 已关闭。
 - **日期**：2026-12-03。
 - **后续**：`#20047` 让空的用户消息 claim 不再开启事务，见[最后一节](#后续空的用户消息-claim-不再开启事务20047)。
+- **后续**：`#20962` 第 1 类去掉只会增加语句的事务和重复读，见[后续：单语句写入与队列重复读](#后续单语句写入与队列重复读20962)。
 - **范围**：`packages/managed-agent-server`（`contracts`、`persistence`、`control-plane`、`runtime-broker`、`runtime-local`、`runtime-ssh`、`adapters`、`server`、`verification`），覆盖 MySQL/H2 SQL 行锁、间隙锁、租户守卫锁以及 Java 内存同步/并发锁。
 - **相关设计**：[锁盘点](2026-11-12-managed-agent-lock-inventory.zh-CN.md)、[锁作用域](2026-11-04-managed-lock-scope.zh-CN.md)、[其余锁优化](2026-11-05-managed-remaining-lock-optimization.zh-CN.md)、[binding control 租户守卫](2026-11-06-managed-binding-control-tenant-guards.zh-CN.md)、[publication 租户守卫](2026-11-04-managed-publication-tenant-guards.zh-CN.md)、`#19063`（无监听器的 pull 模式 Hosted Harness）及 `#19074`（并发 Session 写入切 `READ_COMMITTED` 与死锁受害者重试）。
 
@@ -139,3 +140,12 @@
 - **为什么用快照回答空是安全的。** Session 为 `ACTIVE` 且没有 queued 或 claimed 消息时，加锁的 claim 同样返回空，且没有副作用。快照之后才可见的消息，换成在它之前刚执行完的加锁 claim 也同样看不到；它仍然留在 SQL 队列里，之后会被 claim，或者像以前一样作为下一个 Turn 启动。可 claim 的状态集合是同一个共享常量，因此快照和加锁 claim 对哪些消息算数的判断一致。
 - **取舍。** 空 claim 不再为尚未登记的 Session 根做 publication 保留登记，与 `#19926` 的取舍相同。非空 claim 和 journal commit 仍会登记。
 - **由以下测试钉住。** `JournalLockContractTest.emptyClaimCheckReadsOneStatementWithoutATransaction` 以及同一类中的拒绝遍历；`JournalLockContractMySqlIT.readOnlyAuthorizationApprovalAndEmptyClaimCheckDoNotWaitOnLockedSessionHeadOrConfigRows`；直接调用 `claimAuthorized` 的 `ManagedUserMessageMySqlIT.authorizedEmptyClaimKeepsSessionRowLockedAgainstConcurrentSubmit`；以及 `ManagedSessionStoreControllerTest`，它检查落回加锁 claim、原样返回 claim 到的消息，并确认路由没有事务属性。
+
+## 后续：单语句写入与队列重复读（`#20962`）
+
+[`#20962`](https://github.com/QwenLM/qwen-code/issues/20962) 按是否需要压测来论证，把每轮 Turn 剩余的锁优化候选分了类。本节落地其中不需要压测的那一类：每项改动涉及的行、锁和结果都不变，只是少发语句。
+
+- **单语句写入改为自动提交。** `renewTurn`、`releaseTurnLease`、`markSubmissionAttempted`、Harness 请求的 `reply` 以及分发器的 `attempted` 都只执行一条按唯一键命中的 UPDATE。自动提交的单条语句本身就是原子的，事务只会多出 `SET autocommit` 和 `COMMIT` 往返；标了 READ COMMITTED 的，还要多出切换隔离级别和切回来的两条，因为服务端默认是 REPEATABLE READ。每条 UPDATE 都按唯一键等值命中自己的行，行锁只在语句执行期间持有，所以不会出现 `#18793` 那种相邻 Session 的范围锁问题。`claimTurn` 保留事务：它的 UPDATE 带 `NOT EXISTS` 子查询，之后还要读回被 claim 的行。
+- **用户消息查询只为 reconcile 开事务。** 它的免锁快路径原本在 READ COMMITTED 事务里逐条读取最新提交的数据，这与自动提交读取的结果相同，所以现在不再开事务。只有锁 Session 行、reconcile 并生成快照的回退路径才开启 READ COMMITTED 事务。
+- **队列命令只读一次 Session 行。** 命令的加锁读同时取回 `context_revision` 和 `tool_profile`；这两列只有持锁者能改，所以之后再读得到的值相同。队列快照用一条语句读取 `is_paused` 和 `queue_revision`。快照的所有调用方都持有 Session 行锁，而所有队列写入方都先锁这一行。
+- **由以下测试钉住。** `ManagedStoreDecompositionTest`（三个 facade 入口没有事务属性）；`AgentLockContractTest.singleRowCasDoesNotAcquirePublicSessionOrStream`（renew、release、submission 都是一条自动提交的 UPDATE，没有 `BEGIN`）；`ManagedSessionConcurrencyMySqlIT.adjacentSessionsClaimTurnsWithoutRangeLocksOrDeadlocks`（相邻 Session 上并发的 renew 和 release 现在不开事务，不持有范围锁，也没有死锁）；`ManagedUserMessageStoreTest.queueQueriesOpenATransactionOnlyToReconcile` 与 `queueCommandsLockTheirSessionBeforeReconcilingTurns`（只读一次 Session 行，就是加锁的那次）。

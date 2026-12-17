@@ -20,6 +20,7 @@ import {
 } from './daemon-status-format';
 import { Card, Row, levelClass } from './daemon-status-ui';
 import { DiagnosticsSessionControls } from './daemon-ops/DiagnosticsSessionControls';
+import type { DiagnosticsSessionFilter } from './daemon-ops/daemon-ops-model';
 import styles from './DaemonStatusDialog.module.css';
 
 function preheatBadgeClass(status: string): string {
@@ -84,17 +85,26 @@ function WorkspaceSectionRow({
 // degraded daemon is exactly when the full fetch times out.
 export function LogsAndStartupCard({
   daemon,
+  detailDaemon,
 }: {
   daemon: DaemonStatusReport['daemon'];
+  detailDaemon?: DaemonStatusReport['daemon'];
 }) {
   const { t } = useI18n();
+  // Live log health/mode and startup timings come from the freshness-arbitrated
+  // report; full-only log location/drop/issue details come from the detail
+  // report so cached detail can never shadow a newer degraded summary.
+  const logPath = detailDaemon?.logPath;
+  const logIssues = detailDaemon?.logIssues;
+  const logDroppedRecords = detailDaemon?.logDroppedRecords;
+  const logDroppedBytes = detailDaemon?.logDroppedBytes;
   const hasLogs =
     daemon.logHealth !== undefined ||
     daemon.logMode !== undefined ||
-    daemon.logPath !== undefined ||
-    (daemon.logIssues?.length ?? 0) > 0 ||
-    daemon.logDroppedRecords !== undefined ||
-    daemon.logDroppedBytes !== undefined;
+    logPath !== undefined ||
+    (logIssues?.length ?? 0) > 0 ||
+    logDroppedRecords !== undefined ||
+    logDroppedBytes !== undefined;
   const startup = daemon.startup;
   const hasStartup = Boolean(
     startup &&
@@ -112,8 +122,8 @@ export function LogsAndStartupCard({
         ? t('daemon.full.logs.title')
         : t('daemon.full.startup.title');
 
-  const droppedRecords = daemon.logDroppedRecords ?? 0;
-  const droppedBytes = daemon.logDroppedBytes ?? 0;
+  const droppedRecords = logDroppedRecords ?? 0;
+  const droppedBytes = logDroppedBytes ?? 0;
   const hasDropped = droppedRecords > 0 || droppedBytes > 0;
 
   return (
@@ -140,16 +150,15 @@ export function LogsAndStartupCard({
           value={<bdi dir="ltr">{daemon.logMode}</bdi>}
         />
       )}
-      {daemon.logPath !== undefined && (
+      {logPath !== undefined && (
         <div className={styles.pathRow}>
           <span className={styles.rowLabel}>{t('daemon.full.logs.path')}</span>
-          <span className={styles.pathValue} title={daemon.logPath}>
-            <bdi>{daemon.logPath}</bdi>
+          <span className={styles.pathValue} title={logPath}>
+            <bdi>{logPath}</bdi>
           </span>
         </div>
       )}
-      {(daemon.logDroppedRecords !== undefined ||
-        daemon.logDroppedBytes !== undefined) && (
+      {(logDroppedRecords !== undefined || logDroppedBytes !== undefined) && (
         <Row
           label={t('daemon.full.logs.dropped')}
           value={`${formatCount(droppedRecords)} / ${formatBytes(droppedBytes)}`}
@@ -160,12 +169,12 @@ export function LogsAndStartupCard({
           }
         />
       )}
-      {daemon.logIssues && daemon.logIssues.length > 0 && (
+      {logIssues && logIssues.length > 0 && (
         <Row
           label={t('daemon.full.logs.issues')}
           value={
             <span className={styles.chipRowEnd}>
-              {daemon.logIssues.map((issue) => (
+              {logIssues.map((issue) => (
                 <span
                   key={issue}
                   className={`${styles.badge} ${styles.levelWarning}`}
@@ -229,12 +238,17 @@ export function DaemonStatusDiagnosticsDetail({
   onOpenSession,
   onCancelSession,
   onReleaseSession,
+  requestedSessionFilter,
 }: {
   report: DaemonStatusReport;
   currentSessionId?: string;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onCancelSession?: (session: DaemonStatusReportSession) => Promise<void>;
   onReleaseSession?: (session: DaemonStatusReportSession) => Promise<void>;
+  requestedSessionFilter?: {
+    filter: DiagnosticsSessionFilter;
+    key: number;
+  };
 }) {
   const { t } = useI18n();
   const full = report.full;
@@ -283,7 +297,7 @@ export function DaemonStatusDiagnosticsDetail({
   );
   return (
     <>
-      <Card title={t('daemon.full.sessions.title')}>
+      <Card title={t('daemon.full.sessions.title')} dataSection="sessions">
         <DiagnosticsSessionControls
           sessions={full.sessions}
           currentSessionId={currentSessionId}
@@ -292,10 +306,11 @@ export function DaemonStatusDiagnosticsDetail({
           onOpenSession={onOpenSession}
           onCancelSession={onCancelSession}
           onReleaseSession={onReleaseSession}
+          requestedFilter={requestedSessionFilter}
         />
       </Card>
 
-      <Card title={t('daemon.full.workspace.title')}>
+      <Card title={t('daemon.full.workspace.title')} dataSection="workspace">
         {workspaceEntries.length === 0 ? (
           <div className={styles.empty}>{t('daemon.full.workspace.empty')}</div>
         ) : (

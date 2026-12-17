@@ -159,6 +159,7 @@ and the workflow size baseline.
 Runner image updates under unchanged labels do not change the fingerprint.
 N-API stabilises the Node ABI, not glibc or toolchain linkage, so this reuses a
 verified binary rather than guaranteeing that a fresh build would be
-bit-for-bit identical. Linux on hosted and ECS runners uses a versioned Bookworm container tag, not
-an immutable image digest; macOS and Windows hosted images also continue to evolve. Pinning those
-environments completely is outside this change.
+bit-for-bit identical. Linux on hosted and ECS runners pins the versioned
+Bookworm container image by immutable digest and pulls it through ordered public
+mirrors with retry; macOS and Windows hosted images continue to evolve. Pinning
+those host environments completely is outside this change.
