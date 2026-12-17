@@ -1093,6 +1093,97 @@ describe('AutofixPostFixAuditPipeline', () => {
     });
     expect(pipeline.getAuditState(PR_KEY)?.lastReasoningEffort).toBeUndefined();
   });
+
+  it('does not overwrite metadata when manual audit is refused before admission', () => {
+    const runtime = makeRuntime();
+    const runSession = vi.fn();
+    const pipeline = new AutofixPostFixAuditPipeline({
+      config: makeAuditConfig(),
+      resolveWorkspaceRuntime: (cwd) =>
+        cwd === '/workspace/refused'
+          ? {
+              kind: 'refused',
+              code: 'workspace_untrusted',
+              message: 'Workspace is untrusted',
+            }
+          : { kind: 'ok', runtime },
+      runReadOnlyAuditSession: runSession,
+      onFindingsFixRequest: vi.fn().mockReturnValue({ accepted: true }),
+    });
+    expect(
+      pipeline.observePrState({
+        prKey: PR_KEY,
+        state: makeWatchState(),
+        recipient: DEFAULT_RECIPIENT,
+        hasActionableIssue: true,
+      }),
+    ).toEqual({ status: 'blocked_by_active_issue' });
+    const outcome = pipeline.triggerManualAudit({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      headSha: HEAD_2,
+      recipient: {
+        sessionId: 'sess-overwritten',
+        workspaceCwd: '/workspace/refused',
+        url: PR_URL,
+      },
+      force: true,
+    });
+    expect(outcome).toMatchObject({
+      status: 'refused',
+      code: 'workspace_untrusted',
+    });
+    expect(pipeline.getSnapshot().metadata[PR_KEY]).toMatchObject({
+      sessionId: 'sess-1',
+      workspaceCwd: WORKSPACE,
+    });
+    expect(runSession).not.toHaveBeenCalled();
+  });
+
+  it('bounds metadata-only keys', () => {
+    const runtime = makeRuntime();
+    const pipeline = new AutofixPostFixAuditPipeline({
+      config: makeAuditConfig({ enabled: false }),
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      runReadOnlyAuditSession: vi.fn(),
+      onFindingsFixRequest: vi.fn().mockReturnValue({ accepted: true }),
+    });
+    expect(
+      pipeline.observePrState({
+        prKey: PR_KEY,
+        state: makeWatchState(),
+        recipient: DEFAULT_RECIPIENT,
+        hasActionableIssue: true,
+      }),
+    ).toEqual({ status: 'blocked_by_active_issue' });
+    expect(pipeline.getSnapshot().metadata[PR_KEY]).toMatchObject({
+      sessionId: 'sess-1',
+      workspaceCwd: WORKSPACE,
+    });
+
+    const threshold = 256;
+    for (let i = 0; i < threshold + 10; i += 1) {
+      const number = 1000 + i;
+      pipeline.observePrState({
+        prKey: `github.com/qwenlm/qwen-code#${number}`,
+        state: makeWatchState({
+          pr: { host: 'github.com', repo: 'QwenLM/qwen-code', number },
+        }),
+        recipient: {
+          sessionId: `sess-${i}`,
+          workspaceCwd: WORKSPACE,
+          url: PR_URL,
+        },
+        hasActionableIssue: true,
+      });
+    }
+    const metadata = pipeline.getSnapshot().metadata;
+    expect(Object.keys(metadata).length).toBeLessThanOrEqual(threshold);
+    expect(
+      metadata[`github.com/qwenlm/qwen-code#${1000 + threshold + 9}`],
+    ).toBeDefined();
+    expect(metadata[PR_KEY]).toBeUndefined();
+  });
 });
 
 describe('runBridgeReadOnlyAuditSession', () => {
