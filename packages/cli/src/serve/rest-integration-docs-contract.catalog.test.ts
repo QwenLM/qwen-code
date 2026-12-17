@@ -16,6 +16,7 @@ import {
   type SessionPrCommentActivity,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from './acp-session-bridge.js';
+import type { CatalogSession } from './server/session-family-sort.js';
 import { SESSION_CATALOG_SORT_KEYS } from './routes/session-catalog.js';
 import { projectListSummary } from './server/session-list-live-fingerprint.js';
 
@@ -96,8 +97,11 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
 
     // Populate every declared field so the projection exercises its full set.
     const populated = Object.fromEntries(
-      Object.keys(LIST_FIELDS).map((field) => [field, null]),
-    ) as unknown as BridgeSessionSummary;
+      [...Object.keys(LIST_FIELDS), 'groupSortAt'].map((field) => [
+        field,
+        null,
+      ]),
+    ) as unknown as CatalogSession;
     const emitted = Object.keys(projectListSummary(populated)).sort();
 
     expect(Object.keys(summary.properties!).sort()).toEqual(emitted);
@@ -111,7 +115,9 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
     ] as unknown as {
       properties: {
         options: {
-          properties: { sortBy: { enum: string[]; description?: string } };
+          properties: Record<string, unknown> & {
+            sortBy: { enum: string[]; description?: string };
+          };
           if?: {
             properties?: { sortBy?: { const?: string } };
             required?: string[];
@@ -132,6 +138,10 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
 
     const sortKeys = request.properties.options.properties.sortBy.enum;
     expect([...sortKeys].sort()).toEqual([...SESSION_CATALOG_SORT_KEYS].sort());
+    expect(request.properties.options.properties).toHaveProperty(
+      'groupByParent',
+      expect.objectContaining({ type: 'boolean' }),
+    );
     expect(request.properties.options.if).toEqual({
       properties: { sortBy: { const: 'archivedAt' } },
       required: ['sortBy'],
