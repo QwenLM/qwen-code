@@ -3213,4 +3213,6 @@ export default {
     'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
   'advisory context only; use /permissions for enforced rules':
     'advisory context only; use /permissions for enforced rules',
+  'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".':
+    'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".',
 };

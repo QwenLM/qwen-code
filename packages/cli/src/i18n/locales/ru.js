@@ -3251,4 +3251,6 @@ export default {
     'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
   'advisory context only; use /permissions for enforced rules':
     'только рекомендательный контекст; для обязательных правил используйте /permissions',
+  'Selecting a plugin requires an interactive terminal. Re-run in a terminal, or name the plugin in the source, e.g. "marketplace-url:plugin-name".':
+    'Для выбора плагина требуется интерактивный терминал. Запустите команду снова в терминале или укажите плагин в источнике, например "marketplace-url:plugin-name".',
 };
