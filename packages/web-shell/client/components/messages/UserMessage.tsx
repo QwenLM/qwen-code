@@ -53,6 +53,8 @@ import type {
   DaemonMessageAuthor,
 } from '../../adapters/messageTypes';
 import { AuthorAvatar } from './AuthorAvatar';
+import { AutofixPrCommandMessage } from './AutofixPrCommandMessage';
+import { parseAutofixPrCommand } from './autofix-pr-command';
 import type { ImageTabSource } from '../artifacts/ArtifactPanel';
 import { useI18n } from '../../i18n';
 import {
@@ -442,6 +444,31 @@ export const UserMessage = memo(function UserMessage({
       hasDetails: !isDetailFreeAutomaticEcho(content),
     };
   }, [automaticTriggerSource, content]);
+  const autofixPrCommand = useMemo(() => {
+    if (
+      scheduledTaskRun ||
+      isAutomaticTriggerSource(source) ||
+      renderUserMessageContent ||
+      parseUserMessageContent ||
+      renderComposerTag ||
+      renderComposerTagTooltip ||
+      author ||
+      inputAnnotations?.length
+    ) {
+      return null;
+    }
+    return parseAutofixPrCommand(content);
+  }, [
+    scheduledTaskRun,
+    source,
+    renderUserMessageContent,
+    parseUserMessageContent,
+    renderComposerTag,
+    renderComposerTagTooltip,
+    author,
+    inputAnnotations,
+    content,
+  ]);
   const expansionGeneration = {
     // Replay aliases do not change the automatic variant or hide its details.
     automatic: automaticTriggerSource !== undefined,
@@ -564,6 +591,15 @@ export const UserMessage = memo(function UserMessage({
       >
         {renderedContent}
       </AutomaticTriggerMessage>
+    ) : autofixPrCommand ? (
+      <AutofixPrCommandMessage
+        command={autofixPrCommand}
+        documentMode={documentMode}
+        expanded={documentMode ? documentExpanded : interactiveDetailsExpanded}
+        onToggle={() => setExpanded((value) => !value)}
+      >
+        {renderedContent}
+      </AutofixPrCommandMessage>
     ) : (
       renderedContent
     );
@@ -571,8 +607,8 @@ export const UserMessage = memo(function UserMessage({
   const measureOverflow = useCallback(() => {
     const el = contentRef.current;
     if (!el) return;
-    setHeightOverflowing(el.scrollHeight > 400);
-  }, []);
+    setHeightOverflowing(!autofixPrCommand && el.scrollHeight > 400);
+  }, [autofixPrCommand]);
 
   // The generation above handles variant changes without resetting aliases.
   useLayoutEffect(() => {
@@ -600,6 +636,7 @@ export const UserMessage = memo(function UserMessage({
     if (
       !el ||
       automaticTriggerSource ||
+      autofixPrCommand ||
       typeof ResizeObserver === 'undefined'
     ) {
       return;
@@ -612,6 +649,7 @@ export const UserMessage = memo(function UserMessage({
     files?.length,
     editing,
     automaticTriggerSource,
+    autofixPrCommand,
     measureOverflow,
   ]);
 
@@ -792,7 +830,8 @@ export const UserMessage = memo(function UserMessage({
                     heightOverflowing &&
                     !documentMode &&
                     !expanded &&
-                    !automaticTriggerSource
+                    !automaticTriggerSource &&
+                    !autofixPrCommand
                       ? styles.chatContentCollapsed
                       : ''
                   }`}
@@ -839,7 +878,8 @@ export const UserMessage = memo(function UserMessage({
                 {heightOverflowing &&
                   !documentMode &&
                   !editing &&
-                  !automaticTriggerSource && (
+                  !automaticTriggerSource &&
+                  !autofixPrCommand && (
                     <button
                       type="button"
                       className={styles.toggleButton}
