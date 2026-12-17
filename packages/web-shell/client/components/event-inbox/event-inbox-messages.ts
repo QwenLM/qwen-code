@@ -25,6 +25,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': 'Search events, sessions, branches, PRs…',
   'eventInbox.workspaceAll': 'All workspaces',
   'eventInbox.workspaceStandalone': 'Standalone',
+  'eventInbox.archiveMerged': 'Archive merged sessions in view',
+  'eventInbox.releaseIdle': 'Release idle sessions in view',
   'eventInbox.refresh': 'Refresh',
   'eventInbox.ackVisible': 'Mark visible done',
   'eventInbox.ackVisibleCount': (v) => `Done (${v?.['count'] ?? 0})`,
@@ -92,7 +94,7 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     'Realtime voice sessions open in the main voice workspace.',
   'eventInbox.side.removedWorktreeUnsupported':
-    'This session’s worktree was removed on disk. Open it in the main window to inspect or restore.',
+    'This session’s worktree was removed on disk.',
 };
 
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -111,6 +113,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': '搜索事件、会话、分支、PR 编号…',
   'eventInbox.workspaceAll': '全部工作区',
   'eventInbox.workspaceStandalone': '独立会话',
+  'eventInbox.archiveMerged': '归档筛选内已合并会话',
+  'eventInbox.releaseIdle': '释放筛选内空闲会话内存',
   'eventInbox.refresh': '刷新',
   'eventInbox.ackVisible': '全部标记已处理',
   'eventInbox.ackVisibleCount': (v) => `标记已处理 (${v?.['count'] ?? 0})`,
@@ -178,7 +182,7 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     '实时语音会话需要在主窗口语音界面中打开。',
   'eventInbox.side.removedWorktreeUnsupported':
-    '该会话对应的 worktree 已在磁盘上移除，请在主窗口打开检查或恢复。',
+    '该会话对应的 worktree 已从磁盘移除。',
 };
 
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -197,6 +201,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': '搜尋事件、工作階段、分支、PR 編號…',
   'eventInbox.workspaceAll': '全部工作區',
   'eventInbox.workspaceStandalone': '獨立工作階段',
+  'eventInbox.archiveMerged': '封存篩選內已合併對話',
+  'eventInbox.releaseIdle': '釋放篩選內閒置對話記憶體',
   'eventInbox.refresh': '重新整理',
   'eventInbox.ackVisible': '全部標記已處理',
   'eventInbox.ackVisibleCount': (v) => `標記已處理 (${v?.['count'] ?? 0})`,
@@ -264,7 +270,7 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     '即時語音工作階段需於主視窗語音介面開啟。',
   'eventInbox.side.removedWorktreeUnsupported':
-    '此工作階段的 worktree 已從磁碟移除，請於主視窗開啟檢視或復原。',
+    '此工作階段的 worktree 已從磁碟移除。',
 };
 
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -284,6 +290,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': 'Поиск событий, сессий, веток, PR…',
   'eventInbox.workspaceAll': 'Все рабочие области',
   'eventInbox.workspaceStandalone': 'Автономные',
+  'eventInbox.archiveMerged': 'Архивировать видимые сеансы со слитыми PR',
+  'eventInbox.releaseIdle': 'Выгрузить видимые неактивные сеансы',
   'eventInbox.refresh': 'Обновить',
   'eventInbox.ackVisible': 'Отметить видимые выполненными',
   'eventInbox.ackVisibleCount': (v) => `Готово (${v?.['count'] ?? 0})`,
@@ -356,7 +364,7 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     'Голосовые сессии в реальном времени открываются в основном окне.',
   'eventInbox.side.removedWorktreeUnsupported':
-    'Рабочее дерево этой сессии удалено с диска. Откройте её в основном окне для проверки или восстановления.',
+    'Рабочее дерево этой сессии удалено с диска.',
 };
 
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -376,6 +384,8 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': 'ابحث في الأحداث والجلسات والفروع وPR…',
   'eventInbox.workspaceAll': 'كل مساحات العمل',
   'eventInbox.workspaceStandalone': 'مستقلة',
+  'eventInbox.archiveMerged': 'أرشفة الجلسات الظاهرة ذات الطلبات المدمجة',
+  'eventInbox.releaseIdle': 'تحرير ذاكرة الجلسات الخاملة الظاهرة',
   'eventInbox.refresh': 'تحديث',
   'eventInbox.ackVisible': 'تحديد الظاهر كمُنجَز',
   'eventInbox.ackVisibleCount': (v) => `تم (${v?.['count'] ?? 0})`,
@@ -445,5 +455,5 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     'تُفتح جلسات الصوت الفوري في نافذة الصوت الرئيسية.',
   'eventInbox.side.removedWorktreeUnsupported':
-    'تمت إزالة شجرة العمل لهذه الجلسة من القرص. افتحها في النافذة الرئيسية للفحص أو الاستعادة.',
+    'تمت إزالة شجرة العمل لهذه الجلسة من القرص.',
 };

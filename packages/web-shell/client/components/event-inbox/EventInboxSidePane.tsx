@@ -39,6 +39,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { openSessionContext } from '../overview/overview-model';
 import { Badge } from '../ui/badge';
+import { InboxDeleteMenu } from './InboxBatch';
 import { Button } from '../ui/button';
 import {
   canEmbedCardInSidePane,
@@ -111,7 +112,7 @@ export interface EventInboxSidePaneProps {
   resolvedReason?: 'auto_resolved' | 'acked';
   narrow: boolean;
   navigation: InboxQueueNavigation;
-  actionCapabilities: EventInboxSessionActionCapabilities;
+  actionCapabilities?: EventInboxSessionActionCapabilities;
   actionBusy: boolean;
   actionError: string | null;
   sideSessionHost?: EventInboxSideSessionHost;
@@ -185,6 +186,19 @@ export function EventInboxSidePane({
         ? styles.contextP1
         : styles.contextP2;
 
+  const archiveButton = actionCapabilities?.archive && (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      disabled={actionBusy}
+      onClick={() => onSessionMutation(item, 'archive')}
+      data-testid="event-inbox-side-archive"
+    >
+      <ArchiveIcon size={12} aria-hidden="true" />
+      <span>{t('eventInbox.side.archive')}</span>
+    </Button>
+  );
   const renderEmbeddedBody = (): ReactNode => {
     if (item.daemonIssue) {
       return (
@@ -257,6 +271,17 @@ export function EventInboxSidePane({
               : t('eventInbox.side.removedWorktreeUnsupported')}
           </p>
           <div className={styles.fallbackActions}>
+            {actionCapabilities?.restore && (
+              <Button
+                disabled={actionBusy}
+                size="sm"
+                onClick={() => onSessionMutation(item, 'restore')}
+                data-testid="event-inbox-restore"
+              >
+                {t('sessionsOverview.restoreWorktree')}
+              </Button>
+            )}
+            {archiveButton}
             <Button
               type="button"
               size="sm"
@@ -587,7 +612,7 @@ export function EventInboxSidePane({
                 <span>{t('eventInbox.side.doneAndNext')}</span>
               </Button>
             ) : null}
-            {card && actionCapabilities.canStop ? (
+            {card && actionCapabilities?.cancel ? (
               <Button
                 type="button"
                 size="xs"
@@ -600,7 +625,7 @@ export function EventInboxSidePane({
                 <span>{t('eventInbox.side.stop')}</span>
               </Button>
             ) : null}
-            {card && actionCapabilities.canRelease ? (
+            {card && actionCapabilities?.release ? (
               <Button
                 type="button"
                 size="xs"
@@ -613,19 +638,13 @@ export function EventInboxSidePane({
                 <span>{t('eventInbox.side.release')}</span>
               </Button>
             ) : null}
-            {card && actionCapabilities.canArchive ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={actionBusy}
-                onClick={() => onSessionMutation(item, 'archive')}
-                data-testid="event-inbox-side-archive"
-              >
-                <ArchiveIcon size={12} aria-hidden="true" />
-                <span>{t('eventInbox.side.archive')}</span>
-              </Button>
-            ) : null}
+            {embedCheck?.ok && archiveButton}
+            {actionCapabilities?.delete && (
+              <InboxDeleteMenu
+                busy={actionBusy}
+                remove={() => onSessionMutation(item, 'delete')}
+              />
+            )}
             {item.ackable && !isResolved ? (
               <Button
                 type="button"

@@ -4,102 +4,135 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { SESSION_ARCHIVE_BATCH_SIZE } from '../../constants/sessions';
+import { hasLiveWork } from '../../session-catalog/session-live-work';
 import {
+  getSessionIdentity,
+  getWorkspaceScopeKey,
   isCancellableCard,
   isLiveVoiceCard,
   type SessionCard,
 } from '../overview/overview-model';
 
-export type EventInboxSessionMutation = 'cancel' | 'release' | 'archive';
-
-export interface EventInboxSessionGuardContext {
-  card: SessionCard;
-  isUntrustedWorkspace: boolean;
-  isDuplicateSessionId: boolean;
-  sessionArchiveEnabled: boolean;
-}
-
-export interface EventInboxSessionActionCapabilities {
-  canStop: boolean;
-  canRelease: boolean;
-  canArchive: boolean;
-}
+export type EventInboxSessionMutation =
+  | 'cancel'
+  | 'release'
+  | 'archive'
+  | 'delete'
+  | 'restore';
+export type EventInboxSessionActionCapabilities = Record<
+  EventInboxSessionMutation,
+  boolean
+>;
 
 export function evaluateEventInboxSessionActions({
   card,
-  isUntrustedWorkspace,
-  isDuplicateSessionId,
-  sessionArchiveEnabled,
-}: EventInboxSessionGuardContext): EventInboxSessionActionCapabilities {
-  if (isLiveVoiceCard(card) || isUntrustedWorkspace) {
-    return { canStop: false, canRelease: false, canArchive: false };
+  session,
+  trusted,
+  duplicate,
+  features,
+}: {
+  card: SessionCard;
+  session: DaemonSessionSummary | undefined;
+  trusted: boolean;
+  duplicate: boolean;
+  features: readonly string[];
+}): EventInboxSessionActionCapabilities {
+  const standalone = card.sourceType === 'standalone';
+  const allowed =
+    trusted && !!session && !isLiveVoiceCard(card) && !card.pendingPromptCount;
+  const idle =
+    allowed &&
+    (card.status === 'idle' || card.status === 'error') &&
+    !hasLiveWork(session) &&
+    session.activeWorkState !== 'unknown' &&
+    session.activeWorkState !== 'unsupported';
+  return {
+    cancel: allowed && !duplicate && isCancellableCard(card),
+    release: idle && !duplicate && !card.isCurrent && card.isLive,
+    archive:
+      idle &&
+      features.includes('session_archive') &&
+      (standalone || features.includes('session_archive_idle_guard')),
+    delete:
+      idle &&
+      !card.worktree &&
+      (standalone || features.includes('session_delete_idle_guard')),
+    restore:
+      idle &&
+      !standalone &&
+      !!card.worktree?.worktreeRemoved &&
+      card.worktree.canRestore === true &&
+      features.includes('session_worktree_restore_v1'),
+  };
+}
+
+export function inboxBatches(
+  cards: SessionCard[],
+  action: EventInboxSessionMutation,
+) {
+  const owners = new Map<string, SessionCard[]>();
+  for (const card of cards) {
+    const key = getWorkspaceScopeKey(card);
+    if (!owners.has(key)) owners.set(key, []);
+    owners.get(key)!.push(card);
   }
-
-  const canStop = !isDuplicateSessionId && isCancellableCard(card);
-  const canRelease =
-    !isDuplicateSessionId &&
-    !card.isCurrent &&
-    card.isLive &&
-    !card.hasActivePrompt &&
-    !card.hasRunningBackgroundTasks &&
-    (card.status === 'idle' || card.status === 'error');
-  const canArchive =
-    sessionArchiveEnabled &&
-    !card.hasActivePrompt &&
-    !card.hasRunningBackgroundTasks &&
-    (card.status === 'idle' || card.status === 'error');
-
-  return { canStop, canRelease, canArchive };
+  const size = action === 'archive' ? SESSION_ARCHIVE_BATCH_SIZE : 1;
+  const batches: SessionCard[][] = [];
+  for (const group of owners.values()) {
+    for (let i = 0; i < group.length; i += size)
+      batches.push(group.slice(i, i + size));
+  }
+  return batches;
 }
 
-export interface ExecuteEventInboxSessionMutationDeps {
-  currentClientId?: string;
-  cancelCurrentSession?: () => Promise<void>;
-  cancelSession?: (sessionId: string, clientId?: string) => Promise<void>;
-  releaseSession?: (sessionId: string) => Promise<void>;
-  archiveSession?: (
-    sessionId: string,
-    workspaceCwd: string | undefined,
-    isStandalone: boolean,
-  ) => Promise<void>;
-  onRefreshWorkspace?: (workspaceCwd: string) => void;
-  onRefreshStandalone?: () => void;
-}
-
-export async function executeEventInboxSessionMutation(
-  card: SessionCard,
-  mutation: EventInboxSessionMutation,
-  deps: ExecuteEventInboxSessionMutationDeps,
-): Promise<void> {
-  const isStandalone = card.sourceType === 'standalone';
-  const ownerCwd = isStandalone ? undefined : card.workspaceCwd;
-
-  if (mutation === 'cancel') {
-    if (card.isCurrent && deps.cancelCurrentSession) {
-      await deps.cancelCurrentSession();
-    } else if (deps.cancelSession) {
-      await deps.cancelSession(
-        card.sessionId,
-        card.isCurrent ? deps.currentClientId : undefined,
+export async function mutateInboxSessions(
+  client: DaemonClient,
+  primary: string | undefined,
+  cards: SessionCard[],
+  action: 'archive' | 'delete',
+  unavailable: string,
+  captureDeletion?: (cwd: string) => (ids: string[]) => void,
+) {
+  const first = cards[0]!;
+  const ids = cards.map((card) => card.sessionId);
+  const standalone = first.sourceType === 'standalone';
+  const owner =
+    standalone || first.workspaceCwd === primary
+      ? client
+      : client.workspaceByCwd(first.workspaceCwd);
+  const invalidate =
+    !standalone && action === 'delete'
+      ? captureDeletion?.(first.workspaceCwd)
+      : undefined;
+  const result =
+    action === 'archive'
+      ? standalone
+        ? await client.archiveStandaloneSessions(ids)
+        : await owner.archiveSessionsData(ids, { requireIdle: true })
+      : standalone
+        ? await client.deleteStandaloneSessions(ids)
+        : await owner.deleteSessionsData(ids, { requireIdle: true });
+  const done = new Set([
+    ...result.notFound,
+    ...('removed' in result
+      ? result.removed
+      : [...result.archived, ...result.alreadyArchived]),
+  ]);
+  invalidate?.([...done]);
+  const failed = new Map<string, string>();
+  for (const card of cards) {
+    const error = result.errors.find((e) => e.sessionId === card.sessionId);
+    if (error || !done.has(card.sessionId))
+      failed.set(
+        getSessionIdentity(card),
+        error
+          ? 'message' in error
+            ? error.message
+            : error.error
+          : unavailable,
       );
-    } else {
-      throw new Error('Cancel action is unavailable');
-    }
-  } else if (mutation === 'release') {
-    if (!deps.releaseSession) {
-      throw new Error('Release action is unavailable');
-    }
-    await deps.releaseSession(card.sessionId);
-  } else {
-    if (!deps.archiveSession) {
-      throw new Error('Archive action is unavailable');
-    }
-    await deps.archiveSession(card.sessionId, ownerCwd, isStandalone);
   }
-
-  if (isStandalone) {
-    deps.onRefreshStandalone?.();
-  } else if (ownerCwd) {
-    deps.onRefreshWorkspace?.(ownerCwd);
-  }
+  return failed;
 }

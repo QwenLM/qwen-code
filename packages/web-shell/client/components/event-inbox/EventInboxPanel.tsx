@@ -29,7 +29,6 @@ import {
   SquareIcon,
 } from 'lucide-react';
 import {
-  useActions,
   useConnection,
   useStatusReport,
   useWorkspace,
@@ -37,6 +36,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   STANDALONE_SESSIONS_CAPABILITY,
+  type DaemonSessionClient,
   type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
@@ -66,18 +66,13 @@ import { isAbsolutePath } from '../sidebar/WorkspaceSection';
 import {
   deriveSessionCards,
   getSessionIdentity,
-  type SessionCard,
   type SessionIdentity,
 } from '../overview/overview-model';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Spinner } from '../ui/spinner';
-import {
-  evaluateEventInboxSessionActions,
-  executeEventInboxSessionMutation,
-  type EventInboxSessionMutation,
-} from './event-inbox-actions';
+import { useInboxBatch } from './useInboxBatch';
 import {
   applyAckToEngineState,
   clampInboxSplitRatio,
@@ -154,6 +149,7 @@ export interface EventInboxPanelProps {
     sessionId: string,
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
+    restoredSession?: DaemonSessionClient,
   ) => void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
@@ -182,10 +178,7 @@ export function EventInboxPanel({
   const { t } = useI18n();
   const portalRoot = useWebShellPortalRoot();
   const connection = useConnection();
-  const connectionRef = useRef(connection);
-  connectionRef.current = connection;
   const workspace = useWorkspace();
-  const actions = useActions();
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
   );
@@ -230,8 +223,7 @@ export function EventInboxPanel({
   const organizationEnabled =
     connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE) ??
     false;
-  const sessionArchiveEnabled =
-    connection.capabilities?.features?.includes('session_archive') ?? false;
+  const [standaloneReady, setStandaloneReady] = useState(false);
 
   const visibleWorkspaces = useMemo(() => {
     if (!workspaceCatalogAdvertised) return undefined;
@@ -367,12 +359,13 @@ export function EventInboxPanel({
         cursor = page.nextCursor;
       } while (cursor);
       if (standaloneGenRef.current === generation) {
+        setStandaloneReady(true);
         setStandaloneSessions((prev) =>
           collected.length === 0 && prev.length === 0 ? prev : collected,
         );
       }
     } catch {
-      // Non-fatal: standalone sessions retry on next interval or manual refresh.
+      if (standaloneGenRef.current === generation) setStandaloneReady(false);
     } finally {
       if (standaloneWalkGenRef.current === generation) {
         standaloneWalkGenRef.current = null;
@@ -381,6 +374,7 @@ export function EventInboxPanel({
   }, [available, availability, standaloneSupported, workspace.client]);
 
   useEffect(() => {
+    setStandaloneReady(false);
     standaloneGenRef.current += 1;
     standaloneWalkGenRef.current = null;
     if (!standaloneSupported) {
@@ -533,7 +527,6 @@ export function EventInboxPanel({
   const [selectedSnapshot, setSelectedSnapshot] = useState<
     EventInboxItem | undefined
   >(undefined);
-  const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [sideLiveSession, setSideLiveSession] =
     useState<SidePaneLiveSessionReport | null>(null);
@@ -737,131 +730,44 @@ export function EventInboxPanel({
     acknowledgeItems(ackableVisible, true);
   }, [acknowledgeItems, visibleItems]);
 
-  const getCardActionCapabilities = useCallback(
-    (card: SessionCard) => {
-      const isStandalone = card.sourceType === 'standalone';
-      const isUntrustedWorkspace =
-        !isStandalone &&
-        Boolean(card.workspaceCwd) &&
-        workspaceCatalogAdvertised &&
-        !trustedWorkspaceCwds.has(card.workspaceCwd);
-      return evaluateEventInboxSessionActions({
-        card,
-        isUntrustedWorkspace,
-        isDuplicateSessionId: duplicateLiveSessionIds.has(card.sessionId),
-        sessionArchiveEnabled,
-      });
+  const batch = useInboxBatch({
+    cards,
+    sessions: sessionsByIdentity,
+    primary: primaryCwd,
+    visible: activeTab === 'resolved' ? [] : visibleItems,
+    duplicate: duplicateLiveSessionIds,
+    onOpenSession,
+    onCurrentSessionRemoved,
+    setError: setActionError,
+    acknowledge: (items) => acknowledgeItems(items, false),
+    ready: (card) =>
+      available &&
+      (card.sourceType === 'standalone'
+        ? standaloneSupported && standaloneReady
+        : trustedWorkspaceCwds.has(card.workspaceCwd) &&
+          (card.workspaceCwd === scopedWorkspaceCwd
+            ? !catalogError && !stale
+            : !notReadyCwds.includes(card.workspaceCwd))),
+    refresh: (cwd) => {
+      if (cwd) sessionCatalogController.refreshWorkspace(cwd);
+      else void reloadStandalone();
     },
-    [
-      duplicateLiveSessionIds,
-      sessionArchiveEnabled,
-      trustedWorkspaceCwds,
-      workspaceCatalogAdvertised,
-    ],
-  );
-
-  const handleSessionMutation = useCallback(
-    async (item: EventInboxItem, mutation: EventInboxSessionMutation) => {
-      const card = item.card;
-      if (!card || actionBusy) return;
-      setActionBusy(true);
-      setActionError(null);
-      try {
-        // Close side pane first when archiving its own session so standalone
-        // archive does not race with an attached client, and skip any sibling
-        // inbox events backed by the same session.
-        if (
-          mutation === 'archive' &&
-          selectedItem?.card?.sessionId === card.sessionId
-        ) {
-          selectEventById(
-            resolveNextEventExcludingEntity(
-              visibleItems,
-              selectedEventId,
-              getSessionIdentity(card),
-            ),
-          );
-        }
-        await executeEventInboxSessionMutation(card, mutation, {
-          currentClientId: connectionRef.current.clientId,
-          cancelCurrentSession: actions.cancel,
-          cancelSession: (sessionId, clientId) =>
-            workspace.client.cancel(sessionId, clientId, {
-              cancelReason: 'user',
-            }),
-          releaseSession: (sessionId) =>
-            actions.releaseSession
-              ? actions.releaseSession(sessionId)
-              : workspace.client.closeSession(sessionId),
-          archiveSession: async (sessionId, ownerCwd, isStandalone) => {
-            if (isStandalone) {
-              const selectedId = connectionRef.current.sessionId;
-              const selectedClientId = connectionRef.current.clientId;
-              if (selectedId === sessionId && selectedClientId) {
-                await workspace.client.detachSession(
-                  sessionId,
-                  selectedClientId,
-                );
-              }
-              const result = await workspace.client.archiveStandaloneSessions([
-                sessionId,
-              ]);
-              if (result.errors[0]) {
-                throw new Error(result.errors[0].message);
-              }
-              return;
-            }
-            const client =
-              ownerCwd && ownerCwd !== primaryCwd
-                ? workspace.client.workspaceByCwd(ownerCwd)
-                : workspace.client;
-            const result = await client.archiveSessionsData([sessionId]);
-            if (result.errors[0]) {
-              throw new Error(result.errors[0].error);
-            }
-          },
-          onRefreshWorkspace: (cwd) =>
-            sessionCatalogController.refreshWorkspace(cwd),
-          onRefreshStandalone: () => {
-            void reloadStandalone();
-          },
-        });
-        if (mutation === 'archive' && card.isCurrent) {
-          const cleared = await onCurrentSessionRemoved?.({
-            sessionId: card.sessionId,
-            workspaceCwd:
-              card.sourceType === 'standalone' ? '' : card.workspaceCwd,
-          });
-          if (cleared === false && mountedRef.current) {
-            setActionError(t('sidebar.newSessionFailed'));
-          }
-        }
-      } catch (err) {
-        if (mountedRef.current) {
-          const message = err instanceof Error ? err.message : String(err);
-          setActionError(t('eventInbox.side.actionFailed', { error: message }));
-        }
-      } finally {
-        if (mountedRef.current) {
-          setActionBusy(false);
-        }
-      }
+    closeTarget: (keys) => {
+      if (!selectedItem || !keys.has(selectedItem.entityKey)) return;
+      selectEventById(
+        resolveNextEventExcludingEntity(
+          visibleItems.filter(
+            (item) =>
+              item.entityKey === selectedItem.entityKey ||
+              !keys.has(item.entityKey),
+          ),
+          selectedEventId,
+          selectedItem.entityKey,
+        ),
+      );
     },
-    [
-      actionBusy,
-      actions,
-      onCurrentSessionRemoved,
-      primaryCwd,
-      reloadStandalone,
-      selectEventById,
-      selectedEventId,
-      selectedItem?.card?.sessionId,
-      sessionCatalogController,
-      t,
-      visibleItems,
-      workspace.client,
-    ],
-  );
+  });
+  const { busy: actionBusy, request: handleSessionMutation } = batch;
 
   const handleTerminalArchived = useCallback(
     (archivedSessionId: string) => {
@@ -1087,7 +993,8 @@ export function EventInboxPanel({
           </div>
 
           <div className={styles.inboxHeaderActions}>
-            {ackableVisibleCount > 0 ? (
+            {activeTab !== 'resolved' && batch.menu}
+            {!batch.selecting && ackableVisibleCount > 0 ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -1240,7 +1147,7 @@ export function EventInboxPanel({
                     : styles.cardP2;
               const headline = formatEventHeadline(item, t);
               const detailChip = formatEventDetailChip(item, t);
-              const caps = card ? getCardActionCapabilities(card) : undefined;
+              const caps = batch.caps(card);
               const resolvedReason = isResolvedTab
                 ? resolvedReasonById.get(item.id)
                 : undefined;
@@ -1275,6 +1182,7 @@ export function EventInboxPanel({
                 >
                   <div className={styles.cardTop}>
                     <div className={styles.cardTopBadges}>
+                      {!isResolvedTab && batch.checkbox(item)}
                       <Badge
                         variant={
                           isResolvedTab
@@ -1359,7 +1267,7 @@ export function EventInboxPanel({
                         className={styles.cardQuickActions}
                         onClick={(event) => event.stopPropagation()}
                       >
-                        {card && caps?.canStop ? (
+                        {card && caps?.cancel ? (
                           <Button
                             type="button"
                             size="xs"
@@ -1376,7 +1284,7 @@ export function EventInboxPanel({
                           </Button>
                         ) : null}
                         {card &&
-                        caps?.canRelease &&
+                        caps?.release &&
                         item.kind === 'session_idle_resident' ? (
                           <Button
                             type="button"
@@ -1394,7 +1302,7 @@ export function EventInboxPanel({
                           </Button>
                         ) : null}
                         {card &&
-                        caps?.canArchive &&
+                        caps?.archive &&
                         item.kind === 'pr_merged_cleanup' ? (
                           <Button
                             type="button"
@@ -1434,6 +1342,7 @@ export function EventInboxPanel({
         </div>
       </div>
 
+      {batch.dialog}
       {!isNarrow ? (
         <>
           <div
@@ -1469,11 +1378,7 @@ export function EventInboxPanel({
                 }
                 narrow={false}
                 navigation={navigation}
-                actionCapabilities={
-                  selectedItem.card
-                    ? getCardActionCapabilities(selectedItem.card)
-                    : { canStop: false, canRelease: false, canArchive: false }
-                }
+                actionCapabilities={batch.caps(selectedItem.card)}
                 actionBusy={actionBusy}
                 actionError={actionError}
                 sideSessionHost={sideSessionHost}
@@ -1542,11 +1447,7 @@ export function EventInboxPanel({
             }
             narrow
             navigation={navigation}
-            actionCapabilities={
-              selectedItem.card
-                ? getCardActionCapabilities(selectedItem.card)
-                : { canStop: false, canRelease: false, canArchive: false }
-            }
+            actionCapabilities={batch.caps(selectedItem.card)}
             actionBusy={actionBusy}
             actionError={actionError}
             sideSessionHost={sideSessionHost}
