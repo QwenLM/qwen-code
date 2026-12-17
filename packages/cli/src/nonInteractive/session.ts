@@ -251,10 +251,23 @@ class Session {
       this.configInitialized = true;
       this.registerMonitorRegistrations();
       this.registerMonitorNotifications();
+      this.queueSessionStartMessage();
     } catch (error) {
       debugLogger.error('[Session] Failed to initialize config:', error);
       throw error;
     }
+  }
+
+  private queueSessionStartMessage(): void {
+    const message = this.config.getHookSystem?.()?.takeInitialUserMessage();
+    if (!message) return;
+    this.userMessageQueue.unshift({
+      type: 'user',
+      session_id: this.sessionId,
+      message: { role: 'user', content: message },
+      parent_tool_use_id: null,
+    });
+    this.ensureProcessingStarted();
   }
 
   private registerMonitorNotifications(): void {
@@ -770,6 +783,10 @@ class Session {
       !this.isShuttingDown &&
       !this.sessionAbortController.signal.aborted
     ) {
+      // Pick work once the session is ready: a SessionStart hook's first
+      // message goes ahead of what arrived while the hooks ran. A failed
+      // start is reported by each item.
+      await this.waitForInitialization().catch(() => {});
       if (this.pendingContinueTurn) {
         this.pendingContinueTurn = false;
         try {

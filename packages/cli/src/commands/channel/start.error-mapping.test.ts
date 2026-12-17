@@ -142,7 +142,7 @@ vi.mock('../extensions/utils.js', () => ({
   getExtensionManager: mockGetExtensionManager,
 }));
 
-vi.mock('./pidfile.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/pidfile.js', () => ({
   readServiceInfo: mockReadServiceInfo,
   removeServiceInfo: mockRemoveServiceInfo,
   writeServiceInfo: mockWriteServiceInfo,

@@ -489,12 +489,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // dismissal keys measures 2,160,166 injected JS bytes on both Node 22.23.4 and
 // 26.12.1 (component CSS 1,994,617), +14 over the 2,160,152 row above.
 // Re-track with the same 713 / 1,713 margins.
-// Merging main f6fef4bac686 (follow-up previews, model-picker fit, restart
-// recovery dismissal and SDK release) on top of the quick-recap review fixes
-// measures 2,160,758 injected JS bytes on Node 22.23.4 x64 (component CSS
-// 1,994,923). Re-track to the merged measurement with the same 713 / 1,713
-// margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_758;
+// Merging main 0556a31d3d8d (thinking-effort tooltip removed, disabled
+// reasoning labels hidden) plus the S2 user-shell card fixes measures
+// 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
+// tracked with the same 713 / 1,713 margins.
+// Merging main 75332ba3ea3a (including 0556a31d3d8d) on top of the quick-recap
+// popover measures 2,169,709 injected JS bytes on Node 22.23.4 x64 (component
+// CSS 2,006,261), tracked with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_709;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
