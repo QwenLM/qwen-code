@@ -55,7 +55,76 @@ import {
   type PrWatchState,
 } from './pr-watch-store.js';
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
+import {
+  classifyCiChecks,
+  hasObservedZeroToPositiveThreadTransition,
+  resolveObservedUnresolvedThreadCount,
+  type ObservedUnresolvedThreads,
+  type ThreadFreshnessOptions,
+} from './pr-watch-signal-filter.js';
 import { pullRequestKey } from './session-pr-url.js';
+
+export {
+  hasObservedZeroToPositiveThreadTransition,
+  resolveObservedUnresolvedThreadCount,
+  type ObservedUnresolvedThreads,
+};
+
+export interface PrWatchCommentSignalSummary {
+  unresolvedThreads: ObservedUnresolvedThreads;
+  zeroToPositiveTransition: boolean;
+  latestComment?: SessionPrCommentActivity;
+  commentsObservedAt?: string;
+}
+
+export function summarizePrWatchCommentSignal(
+  previous: PrWatchState | undefined,
+  next: PrWatchState,
+  options?: ThreadFreshnessOptions,
+): PrWatchCommentSignalSummary {
+  const unresolvedThreads = resolveObservedUnresolvedThreadCount(next, options);
+  return {
+    unresolvedThreads,
+    zeroToPositiveTransition: hasObservedZeroToPositiveThreadTransition(
+      previous,
+      next,
+      options,
+    ),
+    ...(next.latestComment !== undefined
+      ? { latestComment: { ...next.latestComment } }
+      : {}),
+    ...(next.commentsObservedAt !== undefined
+      ? { commentsObservedAt: next.commentsObservedAt }
+      : {}),
+  };
+}
+
+function resolveActionableFailingChecks(
+  checks: PrWatchObservation['checks'] | undefined,
+  failingChecks: readonly string[] | undefined,
+  failingChecksTotal: number | undefined,
+): { actionable: boolean; names: string[] } {
+  if (checks !== 'failing') {
+    return { actionable: false, names: [] };
+  }
+  if (!failingChecks || failingChecks.length === 0) {
+    return { actionable: true, names: [] };
+  }
+  const classified = classifyCiChecks(failingChecks);
+  if (
+    classified.actionableFailing.length === 0 &&
+    classified.noiseFailing.length === 0
+  ) {
+    return { actionable: true, names: [] };
+  }
+  const hasTruncatedOverflow =
+    failingChecksTotal !== undefined &&
+    failingChecksTotal > failingChecks.length;
+  return {
+    actionable: classified.actionableFailing.length > 0 || hasTruncatedOverflow,
+    names: classified.actionableFailing,
+  };
+}
 
 /**
  * A fresh observation of one PR, as `fetchGitHubPullRequestView` reports it.
@@ -326,20 +395,28 @@ export function detectPrTransitions(
     }
 
     // Once per head: a head already in ciFired never fires again, and a head
-    // that was already failing at the previous observation is not a new edge.
-    // A new head resets the comparison (its first failing observation fires).
+    // that was already actionable-failing at the previous observation is not a
+    // new edge. A new head resets the comparison (its first failing observation
+    // fires). Pure non-code CI noise never fires or consumes `ciFired`.
+    const nextCiFailure = resolveActionableFailingChecks(
+      observation.checks,
+      observation.failingChecks,
+      observation.failingChecksTotal,
+    );
+    const prevCiFailure = resolveActionableFailingChecks(
+      previous?.checks,
+      previous?.failingChecks,
+      previous?.failingChecksTotal,
+    );
     const sameHeadAlreadyFailing =
-      prevHead === observation.headSha && previous?.checks === 'failing';
+      prevHead === observation.headSha && prevCiFailure.actionable;
     if (
-      observation.checks === 'failing' &&
+      nextCiFailure.actionable &&
       !ciFired.includes(observation.headSha) &&
       !sameHeadAlreadyFailing
     ) {
       ciFired = [...ciFired, observation.headSha].slice(-PR_WATCH_CI_FIRED_CAP);
-      const names = (observation.failingChecks ?? []).slice(
-        0,
-        FAILING_CHECKS_IN_SUMMARY,
-      );
+      const names = nextCiFailure.names.slice(0, FAILING_CHECKS_IN_SUMMARY);
       const verifiedCiFailure =
         isPrCiFailure(observation.ciFailure) &&
         observation.ciFailure.headSha.toLowerCase() ===
@@ -527,7 +604,8 @@ export function detectPrTransitions(
 
   const normalizedUnresolvedThreads =
     observation.unresolvedReviewThreads !== undefined &&
-    Number.isFinite(observation.unresolvedReviewThreads)
+    Number.isFinite(observation.unresolvedReviewThreads) &&
+    observation.unresolvedReviewThreads >= 0
       ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
       : undefined;
   const persistedUnresolvedThreads =
@@ -1115,13 +1193,23 @@ export async function observeWorkspacePrBindings(
     const prev = preRead.kind === 'state' ? preRead.state : undefined;
     const isStale =
       prev?.observedAt !== undefined && startedAt < Date.parse(prev.observedAt);
+    const nextCiActionable = resolveActionableFailingChecks(
+      viewData.checks,
+      viewData.failingChecks,
+      viewData.failingChecksTotal,
+    ).actionable;
+    const prevCiActionable = resolveActionableFailingChecks(
+      prev?.checks,
+      prev?.failingChecks,
+      prev?.failingChecksTotal,
+    ).actionable;
     const isNewCiFailureEdge =
       prev !== undefined &&
       prev.headSha !== undefined &&
       !isStale &&
-      viewData.checks === 'failing' &&
+      nextCiActionable &&
       !(prev.ciFired ?? []).includes(viewData.headSha) &&
-      !(prev.headSha === viewData.headSha && prev.checks === 'failing');
+      !(prev.headSha === viewData.headSha && prevCiActionable);
     if (!isNewCiFailureEdge) return undefined;
     try {
       deps.assertGenerationOpen?.();
