@@ -96,6 +96,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useReducer,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -9595,7 +9596,8 @@ export function App({
   const composerTextRef = useRef('');
   const followupListSyncRef = useRef<(text: string) => void>(() => {});
   const [composerShellMode, setComposerShellMode] = useState(false);
-  const [draftEmpty, setDraftEmpty] = useState(true);
+  const hasTaskSuggestionsRef = useRef(false);
+  const [, refreshTaskDrafts] = useReducer((n: number) => n + 1, 0);
   const [hasComposerText, setHasComposerText] = useState(false);
   const effectiveComposerCollapsedRef = useRef(false);
   const mobileComposerCollapseState = useMobileComposerCollapseState({
@@ -19389,9 +19391,11 @@ export function App({
   const handleComposerTextChange = useCallback(
     (text: string) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
+      const wasEmpty = composerTextRef.current === '';
       composerTextRef.current = text;
       followupListSyncRef.current(text);
-      setDraftEmpty(text === '');
+      if (hasTaskSuggestionsRef.current && wasEmpty !== (text === ''))
+        refreshTaskDrafts();
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
@@ -26557,6 +26561,7 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
+  hasTaskSuggestionsRef.current = !!subSessions.currentTasks?.length;
   const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
     language: selectedLanguage,
     prOptions:
@@ -26599,7 +26604,10 @@ export function App({
     showTasks: environmentPanelItems.includes('subSessions'),
     onTasks: subSessions.banner.onOpenPanel,
     onGit: handleOpenGitDiff,
-    empty: !composerShellMode && draftEmpty && !hasComposerAttachments,
+    empty:
+      !composerShellMode &&
+      composerTextRef.current === '' &&
+      !hasComposerAttachments,
     editorRef,
     expand: expandMobileComposerIfCollapsed,
   });
@@ -26640,16 +26648,14 @@ export function App({
     !!visibleFailedPromptBlock;
   const followupState = hidePredictions ? undefined : modelFollowup;
   const visibleModelSuggestions = hidePredictions ? [] : modelSuggestions;
-  const {
-    suggestions: followupSuggestions,
-    syncDraft: syncFollowupListDraft,
-    onFollowupCursorChange,
-  } = useFollowupListPresentation(
+  const followupList = useFollowupListPresentation(
     visibleModelSuggestions,
     composerTextRef,
     isTouchComposer,
   );
-  followupListSyncRef.current = syncFollowupListDraft;
+  const { suggestions: followupSuggestions, onFollowupCursorChange } =
+    followupList;
+  followupListSyncRef.current = followupList.syncDraft;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: withModelRetry(
