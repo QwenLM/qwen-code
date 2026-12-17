@@ -165,11 +165,14 @@ it.each(WEB_SHELL_LANGUAGES)(
       onTasks,
       tasks: [task],
     };
+    let showDetails = false;
     function Probe({ props }: { props: Parameters<typeof useStatusTail>[0] }) {
-      const { leadingTail, hasStatusActions } = useStatusTail(props);
+      const { leadingTail, prDetails, hasStatusActions } = useStatusTail(props);
       return (
         <I18nProvider language={props.language}>
-          <div data-priority={hasStatusActions}>{leadingTail}</div>
+          <div data-priority={hasStatusActions}>
+            {showDetails ? prDetails : leadingTail}
+          </div>
         </I18nProvider>
       );
     }
@@ -249,6 +252,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       const prOptions = {
         watch: null,
         compact: true,
+        fill: vi.fn((_prompt: string) => true),
         submit,
         clear: vi.fn(),
       };
@@ -315,6 +319,19 @@ it.each(WEB_SHELL_LANGUAGES)(
       render({ prOptions, summary });
       expect(chips()).toHaveLength(2);
       expect(chips()[0]!.textContent).toContain('#12');
+      expect(host.querySelector('[data-web-shell-followup-edit]')).toBeNull();
+      act(() => chips()[0]!.click());
+      expect(prOptions.fill).toHaveBeenCalledOnce();
+      const filled = prOptions.fill.mock.calls[0]![0];
+      expect(filled).toContain(pr.url);
+      expect(filled).toContain(prMessages[language].push);
+      expect(submit).not.toHaveBeenCalled();
+      vi.setSystemTime(now + 300000);
+      act(() => chips()[1]!.click());
+      expect(prOptions.fill).toHaveBeenCalledOnce();
+      vi.setSystemTime(now);
+      showDetails = true;
+      render({ prOptions, summary });
       const preview = () => {
         act(() =>
           host
@@ -357,7 +374,7 @@ it.each(WEB_SHELL_LANGUAGES)(
           prs: [{ ...pr, activity: { ...activity, headSha: 'c'.repeat(40) } }],
         },
       });
-      expect(chips()).toHaveLength(2);
+      expect(chips()).toHaveLength(3);
       expect(replaced.isConnected).toBe(false);
       const expired = preview();
       vi.setSystemTime(now + 300000);
@@ -381,7 +398,7 @@ it.each(WEB_SHELL_LANGUAGES)(
           prs: [{ ...pr, activity: { ...activity, headSha: 'b'.repeat(40) } }],
         },
       });
-      expect(chips()).toHaveLength(2);
+      expect(chips()).toHaveLength(3);
       act(() => chips()[1]!.click());
       expect(chips()[0]!.textContent).toBe(
         `PR #12: ${prMessages[language].labels.all}`,
@@ -417,6 +434,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(commentPrompt).toContain(prMessages[language].labels.comment);
       expect(commentPrompt).toContain(prMessages[language].read);
       expect(commentPrompt).not.toContain(prMessages[language].push);
+      showDetails = false;
       render({});
       const group = host.querySelector('[role="group"]')!;
       expect(group.textContent).toContain(text.title);
