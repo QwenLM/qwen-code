@@ -1507,10 +1507,12 @@ export class DaemonSessionClient {
   shellCommand(
     command: string,
     signal?: AbortSignal,
+    executionId?: string,
   ): Promise<DaemonShellCommandResult> {
     return this.client.shellCommand(this.sessionId, command, {
       ...(signal ? { signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
+      ...(executionId ? { executionId } : {}),
     });
   }
 
