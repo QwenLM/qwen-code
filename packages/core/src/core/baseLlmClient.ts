@@ -73,6 +73,49 @@ function splitModelBaseUrl(model: string): { model: string; baseUrl?: string } {
 }
 
 /**
+ * Whether a model/compaction selector routes to the main content generator:
+ * the resolved model is the main one, a spelled authType is the main one, and
+ * the `\0` endpoint pin matches the main base URL. That normalization is the
+ * only thing that makes `openai:test-model` and `test-model` one route;
+ * comparing route keys never would. Shared by `resolveForModel`'s early
+ * return and the compression service's route gate; a caller that resolves
+ * the selector itself keeps its own unresolvable-selector fallback
+ * (`resolveForModel` falls back to the main generator, the compression side
+ * to the cold path). The selector is split with `splitModelBaseUrl`, which
+ * changes three selector shapes versus the raw gate this replaces — a
+ * trailing empty pin segment (`"model\0"`) counts as unpinned, an empty
+ * model part drops the pin entirely, and only the first NUL splits the
+ * pin — all three pinned in `baseLlmClient.main-route-selector.test.ts`.
+ */
+export function isMainRouteSelector(selector: string, config: Config): boolean {
+  const { model, baseUrl: pin } = splitModelBaseUrl(selector);
+  return isMainRoute(
+    model,
+    pin,
+    resolveModelId(model, buildModelIdContext(config)),
+    config,
+  );
+}
+
+/**
+ * The route test on a selector the caller has already split and resolved, so
+ * `resolveForModel` does not resolve the same selector twice.
+ */
+export function isMainRoute(
+  model: string,
+  pin: string | undefined,
+  resolved: ResolvedModelId | undefined,
+  config: Config,
+): boolean {
+  const main = config.getContentGeneratorConfig();
+  return (
+    (resolved?.modelId ?? model) === config.getModel() &&
+    (!resolved?.authType || resolved.authType === main?.authType) &&
+    (pin === undefined || pin === main?.baseUrl)
+  );
+}
+
+/**
  * Estimate the tokens a `systemInstruction` occupies on the wire. It travels
  * with the request but is not part of `contents`, so a room term that measures
  * only `contents` over-budgets by exactly this much (#13208). Callers pass a
@@ -921,13 +964,15 @@ export class BaseLlmClient {
     const mainAuthType = mainGeneratorConfig?.authType;
     const mainBaseUrl = mainGeneratorConfig?.baseUrl;
     const mainRetryErrorCodes = mainGeneratorConfig?.retryErrorCodes;
-    const matchesMainBaseUrl =
-      requested.baseUrl === undefined || requested.baseUrl === mainBaseUrl;
-
+    // An unresolvable selector falls back to the main generator only when
+    // its endpoint pin does not point elsewhere; otherwise the shared
+    // predicate decides whether the request rides the main route, on the
+    // selector resolved above.
     if (
-      requestModel === mainModel &&
-      (!selector?.authType || selector.authType === mainAuthType) &&
-      matchesMainBaseUrl
+      (selector === undefined &&
+        (requested.baseUrl === undefined ||
+          requested.baseUrl === mainBaseUrl)) ||
+      isMainRoute(requested.model, requested.baseUrl, selector, this.config)
     ) {
       // The default URL can be shared by an implicit row and an explicit one.
       const pinnedModel =

@@ -1782,7 +1782,7 @@ describe('MCP OAuth enrichment (real token state)', () => {
   });
 });
 
-vi.mock('../../config/mcpApprovals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
   loadMcpApprovals: () => ({
     setState: vi.fn(),
     getState: vi.fn(() => 'pending'),
