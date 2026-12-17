@@ -10,7 +10,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
-import { createVoiceWsConnectionHandler } from './voice-ws.js';
+import { createVoiceWsConnectionHandler, encodeWav } from './voice-ws.js';
 import { WorkspaceVoiceCoordinator } from './workspace-voice-coordinator.js';
 import type { DaemonVoiceContext } from './resolve-voice-config.js';
 import type {
@@ -900,5 +900,269 @@ describe('daemon default guard wiring', () => {
       'ws://10.0.0.8/api-ws/v1/realtime?model=qwen3-asr-flash-realtime',
     );
     expect(ws.frames().some((f) => f['type'] === 'error')).toBe(false);
+  });
+
+  it('encodes multi-chunk default batch audio into a valid WAV payload', async () => {
+    let requestBody = '';
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      requestBody = String(init?.body ?? '');
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'ok' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const ws = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => allowlistedCtx('qwen3-asr-flash', false),
+      })(ws as never, {} as never);
+      ws.text({ type: 'start' });
+      await tick();
+      ws.binary([1, 2, 3]);
+      ws.binary([4, 5]);
+      await tick();
+      ws.text({ type: 'stop' });
+      await tick();
+
+      const match = /data:audio\/wav;base64,([A-Za-z0-9+/=]+)/.exec(
+        requestBody,
+      );
+      expect(match).not.toBeNull();
+      const wav = Buffer.from(match![1], 'base64');
+      expect(wav.byteLength).toBe(49);
+      expect(wav.subarray(0, 4).toString('ascii')).toBe('RIFF');
+      expect(wav.readUInt32LE(4)).toBe(41);
+      expect(wav.subarray(8, 12).toString('ascii')).toBe('WAVE');
+      expect(wav.subarray(12, 16).toString('ascii')).toBe('fmt ');
+      expect(wav.subarray(36, 40).toString('ascii')).toBe('data');
+      expect(wav.readUInt32LE(40)).toBe(5);
+      expect([...wav.subarray(44)]).toEqual([1, 2, 3, 4, 5]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe('WAV encoding and structured timing summaries', () => {
+  const captureStderr = () => {
+    const lines: string[] = [];
+    const spy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk: string | Uint8Array) => {
+        lines.push(String(chunk));
+        return true;
+      });
+    const summaries = () =>
+      lines
+        .join('')
+        .split('\n')
+        .filter((l) => l.startsWith('qwen serve: voice websocket summary '));
+    return { lines, summaries, restore: () => spy.mockRestore() };
+  };
+
+  it('encodes a Uint8Array subarray without copying wrong offsets and passes single chunk directly', async () => {
+    const backing = Uint8Array.from([99, 99, 99, 99, 10, 20, 30, 40, 50, 60]);
+    const wav = Buffer.from(encodeWav(backing.subarray(4, 10)));
+    expect(wav.byteLength).toBe(50);
+    expect(wav.subarray(0, 4).toString('ascii')).toBe('RIFF');
+    expect(wav.readUInt32LE(4)).toBe(42);
+    expect(wav.subarray(8, 12).toString('ascii')).toBe('WAVE');
+    expect(wav.subarray(12, 16).toString('ascii')).toBe('fmt ');
+    expect(wav.readUInt16LE(20)).toBe(1);
+    expect(wav.readUInt16LE(22)).toBe(1);
+    expect(wav.readUInt32LE(24)).toBe(16_000);
+    expect(wav.readUInt32LE(28)).toBe(32_000);
+    expect(wav.readUInt16LE(32)).toBe(2);
+    expect(wav.readUInt16LE(34)).toBe(16);
+    expect(wav.subarray(36, 40).toString('ascii')).toBe('data');
+    expect(wav.readUInt32LE(40)).toBe(6);
+    expect([...wav.subarray(44)]).toEqual([10, 20, 30, 40, 50, 60]);
+
+    let received: Uint8Array | undefined;
+    const singleChunk = Buffer.from([1, 2, 3, 4]);
+    const ws = new FakeWs();
+    createVoiceWsConnectionHandler('/ws', {
+      loadContext: () => batchCtx(),
+      transcribe: async (_ctx, pcm) => {
+        received = pcm;
+        return 'ok';
+      },
+    })(ws as never, {} as never);
+    ws.binaryBuffer(singleChunk);
+    await tick();
+    ws.text({ type: 'stop' });
+    await tick();
+    expect(received).toBe(singleChunk);
+  });
+
+  it('logs batch and streaming timing summaries without leaking transcripts', async () => {
+    vi.useFakeTimers();
+    const cap = captureStderr();
+    try {
+      const batchWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => {
+          vi.advanceTimersByTime(5);
+          return batchCtx();
+        },
+        transcribe: async () => {
+          vi.advanceTimersByTime(25);
+          return 'SECRET_BATCH_TRANSCRIPT';
+        },
+      })(batchWs as never, {} as never);
+      batchWs.binaryBuffer(Buffer.alloc(3200));
+      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(10);
+      batchWs.text({ type: 'stop' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const streamWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => {
+          vi.advanceTimersByTime(7);
+          return streamingCtx();
+        },
+        openStream: async () => {
+          vi.advanceTimersByTime(12);
+          return {
+            pushAudio: vi.fn(),
+            finish: async () => {
+              vi.advanceTimersByTime(30);
+              return 'SECRET_STREAM_TRANSCRIPT';
+            },
+            abort: vi.fn(),
+          };
+        },
+      })(streamWs as never, {} as never);
+      streamWs.text({ type: 'start' });
+      await vi.advanceTimersByTimeAsync(0);
+      streamWs.binaryBuffer(Buffer.alloc(3200));
+      streamWs.binaryBuffer(Buffer.alloc(3200));
+      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(15);
+      streamWs.text({ type: 'stop' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const raw = cap.lines.join('');
+      expect(raw).toContain(
+        'qwen serve: voice websocket finalized successfully',
+      );
+      expect(raw).not.toContain('SECRET_BATCH_TRANSCRIPT');
+      expect(raw).not.toContain('SECRET_STREAM_TRANSCRIPT');
+
+      const [batchSummary, streamSummary] = cap.summaries();
+      expect(batchSummary).toMatch(
+        /ts=\d{4}-\d{2}-\d{2}T.* outcome=finalized streaming=false model=qwen3-asr-flash audioMs=100 audioBytes=3200 contextMs=5 finalizeMs=25 totalMs=40/,
+      );
+      expect(batchSummary).not.toContain('streamOpenMs=');
+      expect(streamSummary).toMatch(
+        /ts=\d{4}-\d{2}-\d{2}T.* outcome=finalized streaming=true model=paraformer-realtime-v2 audioMs=200 audioBytes=6400 contextMs=7 streamOpenMs=12 finalizeMs=30 totalMs=64/,
+      );
+    } finally {
+      cap.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs structured summaries for failed, aborted, and closed outcomes', async () => {
+    const cap = captureStderr();
+    try {
+      const failWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => batchCtx(),
+        transcribe: async () => {
+          throw new Error('sk-secret-key-leak');
+        },
+      })(failWs as never, {} as never);
+      failWs.binaryBuffer(Buffer.alloc(1600));
+      await tick();
+      failWs.text({ type: 'stop' });
+      await tick();
+
+      const streamFailWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => streamingCtx(),
+        openStream: async () => ({
+          pushAudio: vi.fn(),
+          finish: async () => {
+            throw new Error('upstream-secret-token');
+          },
+          abort: vi.fn(),
+        }),
+      })(streamFailWs as never, {} as never);
+      streamFailWs.binaryBuffer(Buffer.alloc(3200));
+      await tick();
+      streamFailWs.text({ type: 'stop' });
+      await tick();
+
+      const abortWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => streamingCtx(),
+        openStream: async () => ({
+          pushAudio: vi.fn(),
+          finish: vi.fn(async () => 'NEVER_LOGGED'),
+          abort: vi.fn(),
+        }),
+      })(abortWs as never, {} as never);
+      abortWs.binaryBuffer(Buffer.alloc(1600));
+      await tick();
+      abortWs.text({ type: 'abort' });
+      await tick();
+
+      const abortFinalize = deferred<string>();
+      const abortFinWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => streamingCtx(),
+        openStream: async () => ({
+          pushAudio: vi.fn(),
+          finish: () => abortFinalize.promise,
+          abort: vi.fn(),
+        }),
+      })(abortFinWs as never, {} as never);
+      abortFinWs.binaryBuffer(Buffer.alloc(3200));
+      await tick();
+      abortFinWs.text({ type: 'stop' });
+      await tick();
+      abortFinWs.text({ type: 'abort' });
+      abortFinalize.resolve('LATE_SECRET');
+      await tick();
+
+      const closeWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => batchCtx(),
+      })(closeWs as never, {} as never);
+      closeWs.close();
+
+      const raw = cap.lines.join('');
+      expect(raw).not.toContain('sk-secret-key-leak');
+      expect(raw).not.toContain('upstream-secret-token');
+      expect(raw).not.toContain('LATE_SECRET');
+      expect(raw).toContain('qwen serve: voice websocket failed:');
+      expect(raw).toContain('qwen serve: voice websocket abort received');
+
+      const [failSum, streamFailSum, abortSum, abortFinSum, closeSum] =
+        cap.summaries();
+      expect(cap.summaries()).toHaveLength(5);
+      expect(failSum).toMatch(
+        /outcome=failed streaming=false model=qwen3-asr-flash audioMs=50 audioBytes=1600 contextMs=\d+ finalizeMs=\d+ totalMs=\d+/,
+      );
+      expect(streamFailSum).toMatch(
+        /outcome=failed streaming=true model=paraformer-realtime-v2 audioMs=100 audioBytes=3200 contextMs=\d+ streamOpenMs=\d+ finalizeMs=\d+ totalMs=\d+/,
+      );
+      expect(abortSum).toMatch(
+        /outcome=aborted streaming=true model=paraformer-realtime-v2 audioMs=50 audioBytes=1600 contextMs=\d+ streamOpenMs=\d+ totalMs=\d+/,
+      );
+      expect(abortSum).not.toContain('finalizeMs=');
+      expect(abortFinSum).toMatch(
+        /outcome=aborted streaming=true model=paraformer-realtime-v2 audioMs=100 audioBytes=3200 contextMs=\d+ streamOpenMs=\d+ finalizeMs=\d+ totalMs=\d+/,
+      );
+      expect(closeSum).toMatch(
+        /outcome=closed audioMs=0 audioBytes=0 totalMs=\d+/,
+      );
+    } finally {
+      cap.restore();
+    }
   });
 });
