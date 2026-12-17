@@ -3709,6 +3709,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'rewind.title': 'Rewind Conversation',
   'rewind.toHere': 'Rewind to before this message',
   'rewind.targetUnavailable': 'This message has no rewind point.',
+  'rewind.revertFiles': 'Revert file changes',
+  'rewind.revertFilesStats': (v) =>
+    `${v?.files ?? 0} ${v?.files === 1 ? 'file' : 'files'} changed since this point (+${v?.insertions ?? 0} −${v?.deletions ?? 0})`,
+  'rewind.revertFilesNone': 'No file changes since this point',
+  'rewind.revertFilesFailed': (v) =>
+    `Rewound the conversation, but these files could not be restored: ${v?.files ?? ''}`,
   'rewind.turn': (v) => `Prompt ${v?.turn ?? 0}`,
   'local.rename': 'Rename current session',
   'rename.empty':

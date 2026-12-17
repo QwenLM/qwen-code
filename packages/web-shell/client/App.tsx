@@ -22049,12 +22049,21 @@ export function App({
     t,
   );
 
-  const rewindConversationOnly = useCallback(
-    (promptId: string) =>
-      sessionActions
-        .rewindSession(promptId, { rewindFiles: false })
-        .then(() => undefined),
-    [sessionActions],
+  const rewindFromDialog = useCallback(
+    (promptId: string, { rewindFiles }: { rewindFiles: boolean }) =>
+      sessionActions.rewindSession(promptId, { rewindFiles }).then((result) => {
+        // The conversation is already rewound here, so a file the daemon
+        // could not restore is reported, not treated as a failed rewind.
+        if (result.filesFailed.length > 0) {
+          pushToast(
+            'error',
+            t('rewind.revertFilesFailed', {
+              files: result.filesFailed.join(', '),
+            }),
+          );
+        }
+      }),
+    [pushToast, sessionActions, t],
   );
 
   // The inline editor is owned by the message row. This only reports whether a
@@ -27903,7 +27912,7 @@ export function App({
               <LiveRewindDialog
                 initialDaemonPromptId={rewindTargetPromptId}
                 loadSnapshots={loadRewindSnapshots}
-                rewind={rewindConversationOnly}
+                rewind={rewindFromDialog}
                 onError={handleRewindError}
                 onClose={() => setShowRewindDialog(false)}
               />

@@ -3152,6 +3152,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'rewind.title': 'إرجاع المحادثة',
   'rewind.toHere': 'الإرجاع إلى ما قبل هذه الرسالة',
   'rewind.targetUnavailable': 'لا تملك هذه الرسالة نقطة إرجاع.',
+  'rewind.revertFiles': 'إرجاع تغييرات الملفات',
+  'rewind.revertFilesStats': (v) =>
+    `الملفات المتغيرة منذ هذه النقطة: ${v?.['files'] ?? 0} (+${v?.['insertions'] ?? 0} −${v?.['deletions'] ?? 0})`,
+  'rewind.revertFilesNone': 'لا توجد تغييرات في الملفات منذ هذه النقطة',
+  'rewind.revertFilesFailed': (v) =>
+    `تم إرجاع المحادثة، لكن تعذّرت استعادة هذه الملفات: ${v?.['files'] ?? ''}`,
   'rewind.turn': (v) => `الموجه ${v?.['turn'] ?? 0}`,
   'local.rename': 'إعادة تسمية الجلسة الحالية',
   'rename.empty':

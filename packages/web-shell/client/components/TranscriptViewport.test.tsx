@@ -191,6 +191,7 @@ async function setup(supported = true, cursorOnly = false, turnCount = 4) {
     isResponding: true,
     onEditUserMessage: vi.fn(),
     onRewindToUserMessage: vi.fn(),
+    canRewindToUserMessage: vi.fn(),
     onBranchSession: vi.fn(),
     onRetryClick: vi.fn(),
     onReloadTranscript: vi.fn(),
@@ -591,6 +592,9 @@ describe('TranscriptViewport', () => {
     expect(observed.props?.onEditUserMessage).toBe(props.onEditUserMessage);
     expect(observed.props?.onRewindToUserMessage).toBe(
       props.onRewindToUserMessage,
+    );
+    expect(observed.props?.canRewindToUserMessage).toBe(
+      props.canRewindToUserMessage,
     );
     expect(observed.props?.sourceEntries).toBe(props.sourceEntries);
     expect(observed.props?.sourceSessionId).toBe('session');

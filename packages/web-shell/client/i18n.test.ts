@@ -789,6 +789,55 @@ describe('web-shell i18n catalog', () => {
     },
   );
 
+  it.each([
+    [
+      'en',
+      'Revert file changes',
+      'No file changes since this point',
+      '1 file changed since this point (+4 −0)',
+      'Rewound the conversation, but these files could not be restored: a.ts',
+    ],
+    [
+      'zh-CN',
+      '回退文件改动',
+      '此后没有文件改动',
+      '此后改动了 1 个文件（+4 −0）',
+      '会话已回退，但以下文件未能恢复：a.ts',
+    ],
+    [
+      'zh-TW',
+      '回退檔案變更',
+      '此後沒有檔案變更',
+      '此後變更了 1 個檔案（+4 −0）',
+      '會話已回退，但以下檔案未能還原：a.ts',
+    ],
+    [
+      'ru',
+      'Откатить изменения файлов',
+      'После этой точки файлы не менялись',
+      'Файлов изменено после этой точки: 1 (+4 −0)',
+      'Сессия откачена, но эти файлы не удалось восстановить: a.ts',
+    ],
+    [
+      'ar',
+      'إرجاع تغييرات الملفات',
+      'لا توجد تغييرات في الملفات منذ هذه النقطة',
+      'الملفات المتغيرة منذ هذه النقطة: 1 (+4 −0)',
+      'تم إرجاع المحادثة، لكن تعذّرت استعادة هذه الملفات: a.ts',
+    ],
+  ] as const)(
+    'translates the rewind file-revert option in %s',
+    (language, label, none, stats, failed) => {
+      const t = getTranslator(language);
+      expect(t('rewind.revertFiles')).toBe(label);
+      expect(t('rewind.revertFilesNone')).toBe(none);
+      expect(
+        t('rewind.revertFilesStats', { files: 1, insertions: 4, deletions: 0 }),
+      ).toBe(stats);
+      expect(t('rewind.revertFilesFailed', { files: 'a.ts' })).toBe(failed);
+    },
+  );
+
   it('pluralizes deletion counts and explains unsupported sessions in both locales', () => {
     const en = getTranslator('en');
     expect(en('messageDelete.selected', { count: 1 })).toBe('1 group selected');

@@ -17,7 +17,11 @@ interface RewindDialogProps {
   /** Preselect the turn whose user message carries this daemon prompt id. */
   initialDaemonPromptId?: string;
   loadSnapshots: () => Promise<{ snapshots: DaemonRewindSnapshotInfo[] }>;
-  rewind: (promptId: string) => Promise<void>;
+  /** `rewindFiles` also restores the files the agent changed since that turn. */
+  rewind: (
+    promptId: string,
+    options: { rewindFiles: boolean },
+  ) => Promise<void>;
   onError: (error: unknown) => void;
   onClose: () => void;
 }
@@ -52,6 +56,9 @@ export function RewindDialog({
   // a second identical failure would otherwise be invisible in this dialog.
   const [message, setMessage] = useState<string | null>(null);
   const [targetUnavailable, setTargetUnavailable] = useState(false);
+  // Off by default: unless the user opts in, a rewind keeps the workspace files
+  // and only rewinds the conversation.
+  const [revertFiles, setRevertFiles] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -131,13 +138,20 @@ export function RewindDialog({
 
   const listRef = useRef<HTMLDivElement>(null);
   const isRewinding = rewindingPromptId !== null;
+  const selectedItem = items.find(
+    (item) => item.available && item.snapshot.promptId === selectedPromptId,
+  );
+  // The daemon's totals for the files that differ from their state at the
+  // selected turn: exactly what reverting would undo.
+  const selectedDiff = selectedItem?.snapshot.diffStats;
+  const hasFileChanges = (selectedDiff?.filesChanged ?? 0) > 0;
 
   const handleRewind = (promptId: string | null) => {
     if (!promptId || rewindingPromptId) return;
     setRewindingPromptId(promptId);
     setMessage(null);
     setTargetUnavailable(false);
-    rewind(promptId)
+    rewind(promptId, { rewindFiles: revertFiles && hasFileChanges })
       .then(() => {
         onClose();
       })
@@ -245,6 +259,26 @@ export function RewindDialog({
           );
         })}
       </div>
+      <label className={styles.revertFiles}>
+        <input
+          type="checkbox"
+          checked={revertFiles && hasFileChanges}
+          disabled={isRewinding || !hasFileChanges}
+          onChange={(event) => setRevertFiles(event.target.checked)}
+        />
+        <span>{t('rewind.revertFiles')}</span>
+        {selectedDiff && (
+          <span className={styles.revertFilesStats}>
+            {hasFileChanges
+              ? t('rewind.revertFilesStats', {
+                  files: selectedDiff.filesChanged,
+                  insertions: selectedDiff.insertions,
+                  deletions: selectedDiff.deletions,
+                })
+              : t('rewind.revertFilesNone')}
+          </span>
+        )}
+      </label>
       <div className={styles.footer}>
         {(message || targetUnavailable) && (
           <span className={styles.footerMessage} role="alert">

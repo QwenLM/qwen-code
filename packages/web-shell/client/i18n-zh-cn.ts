@@ -3534,6 +3534,12 @@ export const ZH: Messages = {
   'rewind.title': '回退会话',
   'rewind.toHere': '回退到这条消息之前',
   'rewind.targetUnavailable': '这条消息没有可回退的节点。',
+  'rewind.revertFiles': '回退文件改动',
+  'rewind.revertFilesStats': (v) =>
+    `此后改动了 ${v?.files ?? 0} 个文件（+${v?.insertions ?? 0} −${v?.deletions ?? 0}）`,
+  'rewind.revertFilesNone': '此后没有文件改动',
+  'rewind.revertFilesFailed': (v) =>
+    `会话已回退，但以下文件未能恢复：${v?.files ?? ''}`,
   'rewind.turn': (v) => `第 ${v?.turn ?? 0} 个 prompt`,
   'local.rename': '重命名当前会话',
   'rename.empty':

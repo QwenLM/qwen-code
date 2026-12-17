@@ -49,7 +49,7 @@ function renderDialog(props: Parameters<typeof RewindDialog>[0]) {
 }
 
 async function mount(
-  rewind: (id: string) => Promise<void>,
+  rewind: (id: string, options: { rewindFiles: boolean }) => Promise<void>,
   entries = snapshots,
   transcriptBlocks = blocks,
   initialDaemonPromptId?: string,
@@ -120,7 +120,7 @@ describe('RewindDialog keyboard', () => {
     act(() => {
       rewindButton().dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    expect(rewind).toHaveBeenCalledWith('p1');
+    expect(rewind).toHaveBeenCalledWith('p1', { rewindFiles: false });
   });
 
   it('does not relabel a retained checkpoint as an earlier visible turn', async () => {
@@ -132,7 +132,7 @@ describe('RewindDialog keyboard', () => {
     await act(async () => {
       rewindButton().click();
     });
-    expect(rewind).toHaveBeenCalledWith('p1');
+    expect(rewind).toHaveBeenCalledWith('p1', { rewindFiles: false });
   });
 
   it('keeps session turn numbers after earlier transcript blocks are evicted', async () => {
@@ -145,7 +145,7 @@ describe('RewindDialog keyboard', () => {
     await act(async () => {
       rewindButton().click();
     });
-    expect(rewind).toHaveBeenCalledWith('p1');
+    expect(rewind).toHaveBeenCalledWith('p1', { rewindFiles: false });
   });
 
   it('numbers the checkpoint the way the chat numbers it past an injected row', async () => {
@@ -208,7 +208,7 @@ describe('RewindDialog keyboard', () => {
     await act(async () => {
       rewindButton().click();
     });
-    expect(rewind).toHaveBeenCalledWith(entry.promptId);
+    expect(rewind).toHaveBeenCalledWith(entry.promptId, { rewindFiles: false });
   });
 
   it('preselects the turn of the given prompt identity but still waits for the button', async () => {
@@ -226,7 +226,7 @@ describe('RewindDialog keyboard', () => {
     await act(async () => {
       rewindButton().click();
     });
-    expect(rewind).toHaveBeenCalledWith('p1');
+    expect(rewind).toHaveBeenCalledWith('p1', { rewindFiles: false });
   });
 
   it('selects nothing and says so when the given identity has no snapshot', async () => {
@@ -281,7 +281,7 @@ describe('RewindDialog keyboard', () => {
     await act(async () => {
       rewindButton().click();
     });
-    expect(rewind).toHaveBeenCalledWith('p0');
+    expect(rewind).toHaveBeenCalledWith('p0', { rewindFiles: false });
   });
 
   it('keeps a rewind failure visible when the row is picked again', async () => {
@@ -311,7 +311,7 @@ describe('RewindDialog keyboard', () => {
     act(() => {
       rewindButton().dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    expect(rewind).toHaveBeenCalledWith('p1');
+    expect(rewind).toHaveBeenCalledWith('p1', { rewindFiles: false });
 
     // While rewinding, arrows must not move the highlight (enabled: false).
     press('ArrowUp');
@@ -349,5 +349,104 @@ describe('RewindDialog keyboard', () => {
     const listbox = container!.querySelector<HTMLElement>('[role="listbox"]');
     expect(document.activeElement).toBe(listbox);
     panel.remove();
+  });
+});
+
+describe('RewindDialog file revert', () => {
+  const withDiffStats = [
+    {
+      ...snapshots[0]!,
+      diffStats: { filesChanged: 0, insertions: 0, deletions: 0 },
+    },
+    {
+      ...snapshots[1]!,
+      diffStats: { filesChanged: 2, insertions: 5, deletions: 1 },
+    },
+  ] as DaemonRewindSnapshotInfo[];
+
+  function revertFilesBox(): HTMLInputElement {
+    return container!.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )!;
+  }
+
+  function rewindButton(): HTMLButtonElement {
+    return Array.from(container!.querySelectorAll('button')).find((el) =>
+      /rewind/i.test(el.textContent || ''),
+    ) as HTMLButtonElement;
+  }
+
+  it('keeps the files by default and shows what reverting would undo', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, withDiffStats, blocks, 'daemon-B');
+
+    expect(revertFilesBox().checked).toBe(false);
+    expect(revertFilesBox().disabled).toBe(false);
+    expect(container!.textContent).toContain(
+      '2 files changed since this point (+5 −1)',
+    );
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(rewind).toHaveBeenCalledWith('p1', { rewindFiles: false });
+  });
+
+  it('reverts the files only after the user opts in', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, withDiffStats, blocks, 'daemon-B');
+
+    act(() => {
+      revertFilesBox().click();
+    });
+    expect(revertFilesBox().checked).toBe(true);
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(rewind).toHaveBeenCalledWith('p1', { rewindFiles: true });
+  });
+
+  it('leaves Space on the focused checkbox to the checkbox, not the list', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, withDiffStats, blocks, 'daemon-B');
+    // Highlight the other turn without committing it.
+    press('ArrowUp');
+
+    revertFilesBox().focus();
+    const space = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      revertFilesBox().dispatchEvent(space);
+    });
+
+    // The browser may toggle the box, and the highlighted turn is not picked.
+    expect(space.defaultPrevented).toBe(false);
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(rewind).toHaveBeenCalledWith('p1', { rewindFiles: false });
+  });
+
+  it('cannot revert files at a point that changed none, even after opting in elsewhere', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, withDiffStats, blocks, 'daemon-B');
+    act(() => {
+      revertFilesBox().click();
+    });
+
+    // Pick the earlier turn, whose snapshot changed no files.
+    press('ArrowUp');
+    press('Enter');
+    expect(container!.textContent).toContain(
+      'No file changes since this point',
+    );
+    expect(revertFilesBox().disabled).toBe(true);
+    expect(revertFilesBox().checked).toBe(false);
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(rewind).toHaveBeenCalledWith('p0', { rewindFiles: false });
   });
 });

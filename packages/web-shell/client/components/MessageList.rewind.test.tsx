@@ -86,6 +86,24 @@ describe('MessageList rewind-to-here button', () => {
     expect(onRewindToUserMessage).toHaveBeenCalledWith('prompt');
   });
 
+  it('also sits under a timestamped user message, as daemon messages are', () => {
+    const { render, rewindButtons, onRewindToUserMessage } = mount([
+      {
+        id: 'prompt',
+        role: 'user',
+        content: 'Question',
+        promptId: 'daemon-1',
+        timestamp: Date.UTC(2026, 11, 13, 8, 30),
+      },
+      answer,
+    ]);
+    render(false);
+
+    expect(rewindButtons()).toHaveLength(1);
+    act(() => rewindButtons()[0]!.click());
+    expect(onRewindToUserMessage).toHaveBeenCalledWith('prompt');
+  });
+
   it('is hidden while a reply is streaming and returns once idle', () => {
     const { render, rewindButtons } = mount([
       { id: 'prompt', role: 'user', content: 'Question', promptId: 'daemon-1' },

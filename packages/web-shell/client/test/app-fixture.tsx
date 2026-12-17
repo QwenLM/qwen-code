@@ -852,7 +852,12 @@ const {
     setReasoningEffort: vi.fn().mockResolvedValue(undefined),
     setApprovalMode: vi.fn().mockResolvedValue(undefined),
     getRewindSnapshots: vi.fn().mockResolvedValue([]),
-    rewindSession: vi.fn().mockResolvedValue(undefined),
+    rewindSession: vi.fn().mockResolvedValue({
+      rewound: true,
+      targetTurnIndex: 0,
+      filesChanged: [],
+      filesFailed: [],
+    }),
     branchSession: vi.fn().mockResolvedValue({
       sessionId: 'branch-1',
       displayName: 'Historical branch',
@@ -1094,6 +1099,10 @@ const {
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
       latestRewindDialogProps: null as {
         initialDaemonPromptId?: string;
+        rewind: (
+          promptId: string,
+          options: { rewindFiles: boolean },
+        ) => Promise<void>;
         onClose: () => void;
       } | null,
       latestTaskChipsTasks: null as
@@ -3820,6 +3829,10 @@ vi.doMock('../components/dialogs/RewindDialog', async () => {
   return {
     RewindDialog: (props: {
       initialDaemonPromptId?: string;
+      rewind: (
+        promptId: string,
+        options: { rewindFiles: boolean },
+      ) => Promise<void>;
       onClose: () => void;
     }) => {
       testState.latestRewindDialogProps = props;
@@ -4861,7 +4874,12 @@ beforeEach(() => {
     }),
   );
   mockSessionActions.getRewindSnapshots.mockResolvedValue([]);
-  mockSessionActions.rewindSession.mockResolvedValue(undefined);
+  mockSessionActions.rewindSession.mockResolvedValue({
+    rewound: true,
+    targetTurnIndex: 0,
+    filesChanged: [],
+    filesFailed: [],
+  });
   mockSessionActions.branchSession.mockResolvedValue({
     sessionId: 'branch-1',
     displayName: 'Historical branch',

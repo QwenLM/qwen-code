@@ -7,8 +7,8 @@ import {
 } from 'react';
 import {
   EllipsisVerticalIcon,
-  RotateCcwIcon,
   Trash2Icon,
+  Undo2Icon,
   WrenchIcon,
 } from 'lucide-react';
 import {
@@ -129,12 +129,12 @@ export function MessageTimestamp({
   const rewindButton = onRewind ? (
     <button
       type="button"
-      className={styles.copyButton}
+      className={`${styles.copyButton} ${styles.rewindButton}`}
       title={rewindTitle}
       aria-label={rewindTitle}
       onClick={onRewind}
     >
-      <RotateCcwIcon strokeWidth={1.6} aria-hidden="true" />
+      <Undo2Icon strokeWidth={1.6} aria-hidden="true" />
     </button>
   ) : null;
   const moreActions =
