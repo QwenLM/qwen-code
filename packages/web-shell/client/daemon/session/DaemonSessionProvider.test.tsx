@@ -9866,7 +9866,7 @@ describe('DaemonSessionProvider', () => {
       autoConnect: true,
       reconnectDelayMs: 1,
       maxReconnectDelayMs: 1,
-      historyPageSize: 40,
+      historyPageSize: 100,
     });
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
     expect(session.getTranscriptPage).not.toHaveBeenCalled();
@@ -9894,7 +9894,7 @@ describe('DaemonSessionProvider', () => {
       session.sessionId,
       {
         beforeRecordId: 'record-retained',
-        limit: 40,
+        limit: 100,
         clientId: session.clientId,
       },
     );

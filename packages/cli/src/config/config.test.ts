@@ -75,7 +75,7 @@ vi.mock('./hook-approvals.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../serve/ssh-workspace-store.js', () => ({
+vi.mock('@qwen-code/serve/support/serve/ssh-workspace-store.js', () => ({
   readSshWorkspace: sshWorkspaceProbe,
 }));
 
