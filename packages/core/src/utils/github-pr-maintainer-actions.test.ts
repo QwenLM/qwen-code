@@ -642,7 +642,43 @@ describe('github-pr-maintainer-actions', () => {
         kind: 'error',
         reason: 'invalid_input',
       });
+      const tooManyRunIds = await rerunGitHubPullRequestFailedChecks(
+        PR_URL,
+        tmpDir,
+        {
+          expectedHeadSha: HEAD,
+          runIds: Array.from({ length: 11 }, (_, i) => String(100 + i)),
+        },
+      );
+      expect(tooManyRunIds).toMatchObject({
+        kind: 'error',
+        reason: 'invalid_input',
+      });
       expect(execFile).not.toHaveBeenCalled();
+    });
+
+    it('rejects closed or merged pull requests for review and rerun', async () => {
+      mockExecSequence([graphqlPr({ state: 'MERGED' })]);
+      const review = await submitGitHubPullRequestReview(PR_URL, tmpDir, {
+        event: 'APPROVE',
+        expectedHeadSha: HEAD,
+      });
+      expect(review).toMatchObject({
+        kind: 'error',
+        reason: 'unprocessable',
+      });
+      expect(execFile).toHaveBeenCalledTimes(1);
+
+      vi.clearAllMocks();
+      mockExecSequence([graphqlPr({ state: 'CLOSED' })]);
+      const rerun = await rerunGitHubPullRequestFailedChecks(PR_URL, tmpDir, {
+        expectedHeadSha: HEAD,
+      });
+      expect(rerun).toMatchObject({
+        kind: 'error',
+        reason: 'unprocessable',
+      });
+      expect(execFile).toHaveBeenCalledTimes(1);
     });
 
     it('rejects stale head commits before listing workflow runs', async () => {
@@ -677,7 +713,7 @@ describe('github-pr-maintainer-actions', () => {
         failedRuns: [],
       });
       expect(getCall(1).args.at(-1)).toBe(
-        `repos/o/r/actions/runs?head_sha=${HEAD}&per_page=50`,
+        `repos/o/r/actions/runs?head_sha=${HEAD}&per_page=100&page=1`,
       );
       expect(getCall(2).args).toContain(
         'repos/o/r/actions/runs/111/rerun-failed-jobs',
@@ -700,6 +736,99 @@ describe('github-pr-maintainer-actions', () => {
         skippedRunIds: ['999', '111', '555', '777'],
         failedRuns: [],
       });
+    });
+
+    it('paginates workflow runs beyond the first page', async () => {
+      const firstPage = Array.from({ length: 100 }, (_, i) => ({
+        id: 1000 + i,
+        head_sha: HEAD,
+        status: 'completed',
+        conclusion: 'success',
+      }));
+      mockExecSequence([
+        graphqlPr(),
+        {
+          stdout: JSON.stringify({
+            total_count: 101,
+            workflow_runs: firstPage,
+          }),
+        },
+        {
+          stdout: JSON.stringify({
+            total_count: 101,
+            workflow_runs: [
+              {
+                id: 999,
+                head_sha: HEAD,
+                status: 'completed',
+                conclusion: 'failure',
+              },
+            ],
+          }),
+        },
+        { stdout: '' },
+      ]);
+      const result = await rerunGitHubPullRequestFailedChecks(PR_URL, tmpDir, {
+        expectedHeadSha: HEAD,
+      });
+      expect(result).toMatchObject({
+        kind: 'ok',
+        rerunRunIds: ['999'],
+        skippedRunIds: [],
+      });
+      expect(getCall(1).args.at(-1)).toBe(
+        `repos/o/r/actions/runs?head_sha=${HEAD}&per_page=100&page=1`,
+      );
+      expect(getCall(2).args.at(-1)).toBe(
+        `repos/o/r/actions/runs?head_sha=${HEAD}&per_page=100&page=2`,
+      );
+      expect(getCall(3).args).toContain(
+        'repos/o/r/actions/runs/999/rerun-failed-jobs',
+      );
+    });
+
+    it('verifies explicitly requested run ids when listing is pagination-capped', async () => {
+      const fullPage = (page: number) => ({
+        stdout: JSON.stringify({
+          total_count: 600,
+          workflow_runs: Array.from({ length: 100 }, (_, i) => ({
+            id: 10000 + page * 100 + i,
+            head_sha: HEAD,
+            status: 'completed',
+            conclusion: 'success',
+          })),
+        }),
+      });
+      mockExecSequence([
+        graphqlPr(),
+        fullPage(0),
+        fullPage(1),
+        fullPage(2),
+        fullPage(3),
+        fullPage(4),
+        {
+          stdout: JSON.stringify({
+            id: 777,
+            head_sha: HEAD,
+            status: 'completed',
+            conclusion: 'failure',
+          }),
+        },
+        { stdout: '' },
+      ]);
+      const result = await rerunGitHubPullRequestFailedChecks(PR_URL, tmpDir, {
+        expectedHeadSha: HEAD,
+        runIds: ['777'],
+      });
+      expect(result).toMatchObject({
+        kind: 'ok',
+        rerunRunIds: ['777'],
+        skippedRunIds: [],
+      });
+      expect(getCall(6).args.at(-1)).toBe('repos/o/r/actions/runs/777');
+      expect(getCall(7).args).toContain(
+        'repos/o/r/actions/runs/777/rerun-failed-jobs',
+      );
     });
 
     it('caps reruns at ten and records skipped runs', async () => {

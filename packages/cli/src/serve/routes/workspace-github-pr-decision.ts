@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import type { Application } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
@@ -13,6 +14,7 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
 import {
   canonicalGhRepoArg,
+  canonicalGhRepoHost,
   ghRepoArgHost,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
@@ -61,6 +63,7 @@ export interface WorkspacePrDecisionCache {
     workspaceCwd: string,
     repo: string | undefined,
     prNumber: number,
+    scopeKey?: string,
   ): WorkspacePrDecisionCachedOutcome | undefined;
   getOrLoad(
     workspaceCwd: string,
@@ -69,7 +72,7 @@ export interface WorkspacePrDecisionCache {
     loader: (
       signal: AbortSignal,
     ) => Promise<FetchGitHubPullRequestDecisionResult>,
-    options?: { refresh?: boolean; signal?: AbortSignal },
+    options?: { refresh?: boolean; signal?: AbortSignal; scopeKey?: string },
   ): Promise<WorkspacePrDecisionCachedOutcome>;
   invalidate(workspaceCwd: string, prNumber?: number): void;
 }
@@ -124,7 +127,9 @@ export function createWorkspacePrDecisionCache(
     rootKey: string,
     repo: string | undefined,
     prNumber: number,
-  ): string => `${rootKey}\u0000${repo ?? ''}\u0000${prNumber}`;
+    scopeKey?: string,
+  ): string =>
+    `${rootKey}\u0000${scopeKey ?? ''}\u0000${repo ?? ''}\u0000${prNumber}`;
 
   const readCached = (
     key: string,
@@ -222,14 +227,14 @@ export function createWorkspacePrDecisionCache(
     });
 
   return {
-    get(workspaceCwd, repo, prNumber) {
+    get(workspaceCwd, repo, prNumber, scopeKey) {
       const rootKey = resolveRootKey(workspaceCwd);
-      return readCached(makeKey(rootKey, repo, prNumber));
+      return readCached(makeKey(rootKey, repo, prNumber, scopeKey));
     },
 
     getOrLoad(workspaceCwd, repo, prNumber, loader, getOptions) {
       const rootKey = resolveRootKey(workspaceCwd);
-      const key = makeKey(rootKey, repo, prNumber);
+      const key = makeKey(rootKey, repo, prNumber, getOptions?.scopeKey);
       const existing = inflight.get(key);
       if (existing) return subscribe(key, existing, getOptions?.signal);
       if (!getOptions?.refresh) {
@@ -301,7 +306,9 @@ export interface WorkspaceGitHubPrDecisionRouteDeps {
     runtime: WorkspaceRuntime,
     signal: AbortSignal,
     options?: { refresh?: boolean },
-  ) => Promise<unknown[] | undefined>;
+  ) => Promise<
+    unknown[] | { reports: unknown[]; warnings?: string[] } | undefined
+  >;
   cache?: WorkspacePrDecisionCache;
   cacheTtlMs?: number;
   maxCacheEntries?: number;
@@ -408,6 +415,23 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
 
       const abortScope = createRequestAbortScope(res);
       try {
+        const env = runtime.env.effectiveEnv ?? {};
+        const envFingerprint = createHash('sha256')
+          .update(
+            JSON.stringify([
+              env['GH_HOST'] ?? '',
+              env['GH_REPO'] ?? '',
+              env['GH_TOKEN'] ?? '',
+              env['GITHUB_TOKEN'] ?? '',
+              env['GH_ENTERPRISE_TOKEN'] ?? '',
+              env['GH_CONFIG_DIR'] ?? '',
+              env['XDG_CONFIG_HOME'] ?? '',
+              env['HOME'] ?? '',
+              env['PATH'] ?? '',
+            ]),
+          )
+          .digest('hex');
+        const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprint}`;
         const outcome = await cache.getOrLoad(
           runtime.workspaceCwd,
           repo,
@@ -415,10 +439,10 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           (signal) =>
             fetchWorkspaceDecision(cwd, prNumber, {
               ...(repo !== undefined ? { repo } : {}),
-              env: runtime.env.effectiveEnv,
+              env,
               signal,
             }),
-          { refresh, signal: abortScope.signal },
+          { refresh, signal: abortScope.signal, scopeKey },
         );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
@@ -443,11 +467,38 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           return;
         }
         const decision = outcome.result.decision;
+        let decisionHost: string | undefined;
+        try {
+          decisionHost = canonicalGhRepoHost(new URL(decision.url).host);
+        } catch {
+          decisionHost = undefined;
+        }
+        if (
+          decisionHost === undefined ||
+          !(await isAllowedHost(decisionHost, cwd, runtime.env.effectiveEnv))
+        ) {
+          if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+            return;
+          }
+          runtime.generationGuard?.assertOpen();
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'pull request host is not configured for this workspace',
+            code: 'invalid_pr_reference',
+            status: 400,
+          });
+          return;
+        }
+        if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+        runtime.generationGuard?.assertOpen();
         let automationReports: unknown[] | undefined;
+        let automationReportWarnings: string[] | undefined;
         let automationReportsError: string | undefined;
         if (deps.fetchAutomationReports) {
           try {
-            automationReports = refresh
+            const reportResult = refresh
               ? await deps.fetchAutomationReports(
                   decision,
                   runtime,
@@ -459,6 +510,14 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
                   runtime,
                   abortScope.signal,
                 );
+            if (Array.isArray(reportResult)) {
+              automationReports = reportResult;
+            } else if (reportResult) {
+              automationReports = reportResult.reports;
+              if (reportResult.warnings && reportResult.warnings.length > 0) {
+                automationReportWarnings = reportResult.warnings;
+              }
+            }
           } catch (err) {
             if (
               abortScope.signal.aborted ||
@@ -483,6 +542,9 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           fetchedAt: outcome.fetchedAt,
           decision,
           ...(automationReports !== undefined ? { automationReports } : {}),
+          ...(automationReportWarnings !== undefined
+            ? { automationReportWarnings }
+            : {}),
           ...(automationReportsError !== undefined
             ? { automationReportsError }
             : {}),

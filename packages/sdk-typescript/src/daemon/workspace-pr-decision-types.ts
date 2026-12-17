@@ -95,6 +95,7 @@ export interface DaemonGitHubPrDecision {
   reviewDecision?: DaemonSessionPrReviewDecision | null;
   approvedBy: string[];
   approvedByTotal: number;
+  approvedByTruncated?: boolean;
   blockingReviews: DaemonSessionPrBlockingReview[];
   unresolvedReviewThreads: number;
   unresolvedReviewThreadsTruncated?: boolean;
@@ -109,6 +110,7 @@ export interface DaemonGitHubPrDecisionResponse {
   fetchedAt: number;
   decision: DaemonGitHubPrDecision;
   automationReports?: DaemonPrAutomationReport[];
+  automationReportWarnings?: string[];
   automationReportsError?: string;
 }
 
@@ -330,6 +332,7 @@ function isDaemonGitHubPrDecision(
     !Array.isArray(approvedBy) ||
     !approvedBy.every((login) => typeof login === 'string') ||
     !isNonNegativeInteger(value['approvedByTotal']) ||
+    !isOptionalBoolean(value['approvedByTruncated']) ||
     !Array.isArray(blockingReviews) ||
     !blockingReviews.every(isBlockingReview) ||
     !isNonNegativeInteger(value['unresolvedReviewThreads']) ||
@@ -362,6 +365,15 @@ export function isDaemonGitHubPrDecisionResponse(
     value['automationReports'] !== undefined &&
     (!Array.isArray(value['automationReports']) ||
       !value['automationReports'].every(isDaemonPrAutomationReport))
+  ) {
+    return false;
+  }
+  if (
+    value['automationReportWarnings'] !== undefined &&
+    (!Array.isArray(value['automationReportWarnings']) ||
+      !value['automationReportWarnings'].every(
+        (warning) => typeof warning === 'string',
+      ))
   ) {
     return false;
   }

@@ -2,7 +2,8 @@
 
 [English](2026-12-17-web-shell-maintainer-pr-decision.md) | [简体中文](2026-12-17-web-shell-maintainer-pr-decision.zh-CN.md)
 
-**Status:** Implemented locally on `feat/web-shell-maintainer-pr-decision` (S1–S4); S5–S7 planned as follow-up slices.  
+**Status:** Implemented in upstream PR #21073 (S1–S4); S5–S7 planned as follow-up slices.
+
 **Date:** 2026-12-17
 
 ## Problem Statement

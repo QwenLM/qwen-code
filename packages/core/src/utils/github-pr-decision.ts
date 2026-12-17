@@ -155,6 +155,7 @@ export interface GitHubPullRequestDecision {
   reviewDecision: GitHubPullRequestReviewDecision | null;
   approvedBy: string[];
   approvedByTotal: number;
+  approvedByTruncated?: boolean;
   blockingReviews: GitHubPullRequestBlockingReview[];
   unresolvedReviewThreads: number;
   unresolvedReviewThreadsTruncated?: boolean;
@@ -215,7 +216,7 @@ const DECISION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: 
             oid
             statusCheckRollup {
               contexts(first: 100) {
-                pageInfo { hasNextPage }
+                pageInfo { hasNextPage endCursor }
                 nodes {
                   __typename
                   ... on CheckRun {
@@ -278,6 +279,99 @@ const DECISION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: 
     }
   }
 }`;
+
+const DECISION_CONTEXTS_PAGE_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              contexts(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    name
+                    status
+                    conclusion
+                    startedAt
+                    completedAt
+                    detailsUrl
+                    checkSuite { workflowRun { workflow { name } } }
+                  }
+                  ... on StatusContext {
+                    context
+                    state
+                    targetUrl
+                    createdAt
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+const DECISION_CONTEXTS_PAGE_MAX = 10;
+
+function extractContextsPage(rawJson: string):
+  | {
+      nodes: unknown[];
+      hasNextPage: boolean;
+      endCursor?: string;
+      oid?: string;
+    }
+  | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed)) return undefined;
+  const data = isRecord(parsed['data']) ? parsed['data'] : undefined;
+  const repository = isRecord(data?.['repository'])
+    ? data['repository']
+    : undefined;
+  const pullRequest = isRecord(repository?.['pullRequest'])
+    ? repository['pullRequest']
+    : undefined;
+  const commits = isRecord(pullRequest?.['commits'])
+    ? pullRequest['commits']
+    : undefined;
+  const commitNodes = Array.isArray(commits?.['nodes']) ? commits['nodes'] : [];
+  const commitNode = isRecord(commitNodes[0]) ? commitNodes[0] : undefined;
+  const commit = isRecord(commitNode?.['commit'])
+    ? commitNode['commit']
+    : undefined;
+  const oid =
+    typeof commit?.['oid'] === 'string' && commit['oid'].trim().length > 0
+      ? commit['oid']
+      : undefined;
+  const rollup = isRecord(commit?.['statusCheckRollup'])
+    ? commit['statusCheckRollup']
+    : undefined;
+  const contexts = isRecord(rollup?.['contexts'])
+    ? rollup['contexts']
+    : undefined;
+  if (!contexts || !Array.isArray(contexts['nodes'])) return undefined;
+  const pageInfo = isRecord(contexts['pageInfo'])
+    ? contexts['pageInfo']
+    : undefined;
+  return {
+    nodes: contexts['nodes'] as unknown[],
+    hasNextPage: pageInfo?.['hasNextPage'] === true,
+    ...(typeof pageInfo?.['endCursor'] === 'string' && pageInfo['endCursor']
+      ? { endCursor: pageInfo['endCursor'] }
+      : {}),
+    ...(oid ? { oid } : {}),
+  };
+}
 
 function hasControlChar(value: string): boolean {
   for (const ch of value) {
@@ -1128,11 +1222,14 @@ function parseAutoMergeRequest(
 function parseApprovalsAndBlockingReviews(raw: unknown): {
   approvedBy: string[];
   approvedByTotal: number;
+  approvedByTruncated?: boolean;
   blockingReviews: GitHubPullRequestBlockingReview[];
 } {
   if (!isRecord(raw) || !Array.isArray(raw['nodes'])) {
     return { approvedBy: [], approvedByTotal: 0, blockingReviews: [] };
   }
+  const hasPreviousPage =
+    isRecord(raw['pageInfo']) && raw['pageInfo']['hasPreviousPage'] === true;
   const approvedByKey = new Map<
     string,
     { login: string; submittedAtMs: number }
@@ -1227,7 +1324,12 @@ function parseApprovalsAndBlockingReviews(raw: unknown): {
     })
     .map((entry) => entry.review);
 
-  return { approvedBy, approvedByTotal, blockingReviews };
+  return {
+    approvedBy,
+    approvedByTotal,
+    ...(hasPreviousPage ? { approvedByTruncated: true } : {}),
+    blockingReviews,
+  };
 }
 
 function parseReviewThreads(raw: unknown): {
@@ -1260,9 +1362,7 @@ function parseReviewThreads(raw: unknown): {
     isRecord(raw['pageInfo']) && raw['pageInfo']['hasPreviousPage'] === true;
   return {
     unresolvedReviewThreads: count,
-    ...(hasPreviousPage && count > 0
-      ? { unresolvedReviewThreadsTruncated: true }
-      : {}),
+    ...(hasPreviousPage ? { unresolvedReviewThreadsTruncated: true } : {}),
   };
 }
 
@@ -1273,7 +1373,7 @@ function parseBodyExcerpt(raw: unknown): {
   if (typeof raw !== 'string') return {};
   const normalized = raw.replace(/\s+/g, ' ').trim();
   if (normalized.length === 0) return {};
-  const probe = sanitizeBoundedText(normalized, DECISION_BODY_MAX + 1);
+  const probe = sanitizeBoundedText(normalized, DECISION_BODY_MAX + 2);
   if (probe.length === 0) return {};
   const truncated = probe.length > DECISION_BODY_MAX;
   const bodyExcerpt = truncated
@@ -1597,7 +1697,7 @@ export function parseGitHubPullRequestDecisionGraphQl(
     pullRequest['autoMergeRequest'],
   );
   const reviewDecision = mapReviewDecision(pullRequest['reviewDecision']);
-  const { approvedBy, approvedByTotal, blockingReviews } =
+  const { approvedBy, approvedByTotal, approvedByTruncated, blockingReviews } =
     parseApprovalsAndBlockingReviews(pullRequest['latestOpinionatedReviews']);
   const { unresolvedReviewThreads, unresolvedReviewThreadsTruncated } =
     parseReviewThreads(pullRequest['reviewThreads']);
@@ -1635,6 +1735,7 @@ export function parseGitHubPullRequestDecisionGraphQl(
       reviewDecision,
       approvedBy,
       approvedByTotal,
+      ...(approvedByTruncated ? { approvedByTruncated: true } : {}),
       blockingReviews,
       unresolvedReviewThreads,
       ...(unresolvedReviewThreadsTruncated
@@ -1720,6 +1821,62 @@ export async function fetchGitHubPullRequestDecision(
   );
   if (parsed.kind === 'error' && parsed.reason !== 'invalid_url') {
     return { ...parsed, ...binaryField };
+  }
+  if (parsed.kind === 'ok') {
+    const firstPage = extractContextsPage(raw.stdout);
+    const location = buildPrLocation(canonicalUrl);
+    if (firstPage?.hasNextPage && firstPage.endCursor && location) {
+      const allNodes = [...firstPage.nodes];
+      let cursor = firstPage.endCursor;
+      let hasNextPage = true;
+      for (
+        let page = 2;
+        page <= DECISION_CONTEXTS_PAGE_MAX && hasNextPage;
+        page += 1
+      ) {
+        if (options?.signal?.aborted) break;
+        const extra = await runGhRaw(
+          [
+            'api',
+            ...hostArgs,
+            'graphql',
+            '-f',
+            `query=${DECISION_CONTEXTS_PAGE_QUERY}`,
+            '-f',
+            `owner=${target.owner}`,
+            '-f',
+            `repo=${target.repo}`,
+            '-F',
+            `number=${target.number}`,
+            '-f',
+            `after=${cursor}`,
+          ],
+          cwd,
+          childEnv,
+          GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+          options?.signal,
+        );
+        if (extra.error || extra.stdout.trim().length === 0) break;
+        const pageData = extractContextsPage(extra.stdout);
+        if (!pageData) break;
+        if (firstPage.oid && pageData.oid && pageData.oid !== firstPage.oid) {
+          break;
+        }
+        allNodes.push(...pageData.nodes);
+        hasNextPage = pageData.hasNextPage;
+        if (!pageData.endCursor) break;
+        cursor = pageData.endCursor;
+      }
+      if (allNodes.length > firstPage.nodes.length) {
+        parsed.decision.checks = buildChecksDetail(
+          {
+            nodes: allNodes,
+            pageInfo: { hasNextPage },
+          },
+          location,
+        );
+      }
+    }
   }
   return parsed;
 }

@@ -41,6 +41,9 @@ const GITHUB_PR_REVIEW_STATE_MAX = 64;
 const GITHUB_PR_REVIEW_URL_MAX = 2048;
 const GITHUB_PR_REPO_LABEL_PAGE_SIZE = 100;
 const GITHUB_PR_REPO_LABEL_PAGES_MAX = 10;
+const GITHUB_PR_RUNS_PAGE_SIZE = 100;
+const GITHUB_PR_RUNS_PAGES_MAX = 5;
+const GITHUB_PR_RERUN_SKIPPED_MAX = 500;
 const RUN_ID_RE = /^[1-9]\d{0,19}$/;
 
 const FAILED_WORKFLOW_RUN_CONCLUSIONS = new Set([
@@ -613,6 +616,13 @@ export async function submitGitHubPullRequestReview(
     options.signal,
   );
   if (info.kind === 'error') return info;
+  if (info.state !== 'open') {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message: 'Merged or closed pull requests cannot receive new reviews.',
+    };
+  }
   if (!info.headSha) {
     return {
       kind: 'error',
@@ -1243,6 +1253,13 @@ export async function rerunGitHubPullRequestFailedChecks(
         message: '`runIds` must be a non-empty array of workflow run ids.',
       };
     }
+    if (options.runIds.length > GITHUB_PR_RERUN_MAX) {
+      return {
+        kind: 'error',
+        reason: 'invalid_input',
+        message: `At most ${GITHUB_PR_RERUN_MAX} workflow run ids may be requested.`,
+      };
+    }
     const seen = new Set<string>();
     const normalized: string[] = [];
     for (const raw of options.runIds) {
@@ -1278,6 +1295,14 @@ export async function rerunGitHubPullRequestFailedChecks(
     options.signal,
   );
   if (info.kind === 'error') return info;
+  if (info.state !== 'open') {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message:
+        'Merged or closed pull requests cannot rerun failed workflow runs.',
+    };
+  }
   if (!info.headSha) {
     return {
       kind: 'error',
@@ -1295,55 +1320,80 @@ export async function rerunGitHubPullRequestFailedChecks(
   }
 
   const { hostArgs, childEnv } = ghHostDispatch(target, options.env);
-  const runsRaw = await runGhRaw(
-    [
-      'api',
-      ...hostArgs,
-      ...GITHUB_API_HEADERS,
-      `repos/${target.owner}/${target.repo}/actions/runs?head_sha=${expectedHeadSha}&per_page=50`,
-    ],
-    cwd,
-    childEnv,
-    GH_ACTION_TIMEOUT_MS,
-    options.signal,
-  );
-  if (runsRaw.error) {
-    return classifyGhFailure(
-      Object.assign(runsRaw.error, { stderr: runsRaw.stderr }),
-      'gh api list-workflow-runs',
-      GH_ACTION_TIMEOUT_MS,
-      options.env,
+  const rawRuns: unknown[] = [];
+  let runsPaginationIncomplete = false;
+  for (let page = 1; page <= GITHUB_PR_RUNS_PAGES_MAX; page += 1) {
+    const runsRaw = await runGhRaw(
+      [
+        'api',
+        ...hostArgs,
+        ...GITHUB_API_HEADERS,
+        `repos/${target.owner}/${target.repo}/actions/runs?head_sha=${expectedHeadSha}&per_page=${GITHUB_PR_RUNS_PAGE_SIZE}&page=${page}`,
+      ],
       cwd,
+      childEnv,
+      GH_ACTION_TIMEOUT_MS,
+      options.signal,
     );
-  }
-  let runsParsed: unknown;
-  try {
-    runsParsed = JSON.parse(runsRaw.stdout);
-  } catch {
-    return {
-      kind: 'error',
-      reason: 'failed',
-      message: 'GitHub returned an unreadable workflow runs response.',
-      ...fallbackBinaryField(ghEnv(options.env), cwd),
-    };
-  }
-  const rawRuns =
-    runsParsed && typeof runsParsed === 'object'
-      ? (runsParsed as { workflow_runs?: unknown }).workflow_runs
-      : undefined;
-  if (!Array.isArray(rawRuns)) {
-    return {
-      kind: 'error',
-      reason: 'failed',
-      message: 'GitHub returned an unreadable workflow runs response.',
-      ...fallbackBinaryField(ghEnv(options.env), cwd),
-    };
+    if (runsRaw.error) {
+      return classifyGhFailure(
+        Object.assign(runsRaw.error, { stderr: runsRaw.stderr }),
+        'gh api list-workflow-runs',
+        GH_ACTION_TIMEOUT_MS,
+        options.env,
+        cwd,
+      );
+    }
+    let runsParsed: unknown;
+    try {
+      runsParsed = JSON.parse(runsRaw.stdout);
+    } catch {
+      return {
+        kind: 'error',
+        reason: 'failed',
+        message: 'GitHub returned an unreadable workflow runs response.',
+        ...fallbackBinaryField(ghEnv(options.env), cwd),
+      };
+    }
+    const pageRuns =
+      runsParsed && typeof runsParsed === 'object'
+        ? (runsParsed as { workflow_runs?: unknown }).workflow_runs
+        : undefined;
+    if (!Array.isArray(pageRuns)) {
+      return {
+        kind: 'error',
+        reason: 'failed',
+        message: 'GitHub returned an unreadable workflow runs response.',
+        ...fallbackBinaryField(ghEnv(options.env), cwd),
+      };
+    }
+    rawRuns.push(...pageRuns);
+    const rawTotalCount =
+      runsParsed && typeof runsParsed === 'object'
+        ? (runsParsed as { total_count?: unknown }).total_count
+        : undefined;
+    const totalCount =
+      typeof rawTotalCount === 'number' &&
+      Number.isSafeInteger(rawTotalCount) &&
+      rawTotalCount >= 0
+        ? rawTotalCount
+        : undefined;
+    if (
+      pageRuns.length < GITHUB_PR_RUNS_PAGE_SIZE ||
+      (totalCount !== undefined && rawRuns.length >= totalCount)
+    ) {
+      break;
+    }
+    if (page === GITHUB_PR_RUNS_PAGES_MAX) {
+      runsPaginationIncomplete = true;
+    }
   }
 
   const failedRunIds: string[] = [];
   const seenFailed = new Set<string>();
-  for (const entry of rawRuns) {
-    if (!entry || typeof entry !== 'object') continue;
+  const seenRunIds = new Set<string>();
+  const collectFailedRun = (entry: unknown): void => {
+    if (!entry || typeof entry !== 'object') return;
     const run = entry as {
       id?: unknown;
       head_sha?: unknown;
@@ -1351,20 +1401,46 @@ export async function rerunGitHubPullRequestFailedChecks(
       conclusion?: unknown;
     };
     const runId = normalizeWorkflowRunId(run.id);
-    if (!runId || seenFailed.has(runId)) continue;
+    if (!runId) return;
+    seenRunIds.add(runId);
+    if (seenFailed.has(runId)) return;
     const runHeadSha =
       typeof run.head_sha === 'string' ? run.head_sha.trim().toLowerCase() : '';
-    if (runHeadSha !== expectedHeadSha) continue;
+    if (runHeadSha !== expectedHeadSha) return;
     const status =
       typeof run.status === 'string' ? run.status.trim().toLowerCase() : '';
-    if (status !== 'completed') continue;
+    if (status !== 'completed') return;
     const conclusion =
       typeof run.conclusion === 'string'
         ? run.conclusion.trim().toLowerCase()
         : '';
-    if (!FAILED_WORKFLOW_RUN_CONCLUSIONS.has(conclusion)) continue;
+    if (!FAILED_WORKFLOW_RUN_CONCLUSIONS.has(conclusion)) return;
     seenFailed.add(runId);
     failedRunIds.push(runId);
+  };
+  for (const entry of rawRuns) collectFailedRun(entry);
+  if (requestedRunIds !== undefined && runsPaginationIncomplete) {
+    for (const id of requestedRunIds) {
+      if (seenRunIds.has(id) || options.signal?.aborted) continue;
+      const singleRaw = await runGhRaw(
+        [
+          'api',
+          ...hostArgs,
+          ...GITHUB_API_HEADERS,
+          `repos/${target.owner}/${target.repo}/actions/runs/${id}`,
+        ],
+        cwd,
+        childEnv,
+        GH_ACTION_TIMEOUT_MS,
+        options.signal,
+      );
+      if (singleRaw.error) continue;
+      try {
+        collectFailedRun(JSON.parse(singleRaw.stdout));
+      } catch {
+        // A malformed single-run lookup leaves the run skipped below.
+      }
+    }
   }
 
   const skippedRunIds: string[] = [];
@@ -1432,7 +1508,7 @@ export async function rerunGitHubPullRequestFailedChecks(
     kind: 'ok',
     headSha: expectedHeadSha,
     rerunRunIds,
-    skippedRunIds,
+    skippedRunIds: skippedRunIds.slice(0, GITHUB_PR_RERUN_SKIPPED_MAX),
     failedRuns,
   };
 }

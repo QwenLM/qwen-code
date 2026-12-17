@@ -345,6 +345,18 @@ describe('workspace-github-pr-decision cache', () => {
     expect(outcome.result.kind).toBe('ok');
     expect(cache.get('/w', undefined, 9)).toBeUndefined();
   });
+
+  it('keys cached decisions by resolved scope key', async () => {
+    const cache = createWorkspacePrDecisionCache();
+    const first = vi.fn(async () => okResult());
+    const second = vi.fn(async () => okResult());
+    await cache.getOrLoad('/w', undefined, 9, first, { scopeKey: 'repo-a' });
+    await cache.getOrLoad('/w', undefined, 9, second, { scopeKey: 'repo-b' });
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(cache.get('/w', undefined, 9, 'repo-a')).toBeDefined();
+    expect(cache.get('/w', undefined, 9, 'repo-b')).toBeDefined();
+  });
 });
 
 describe('workspace GitHub PR decision route', () => {
@@ -499,7 +511,11 @@ describe('workspace GitHub PR decision route', () => {
       .get('/workspaces/primary/github/prs/42/decision')
       .query({ repo: 'Owner/Repo' });
     expect(hostless.status).toBe(200);
-    expect(isAllowedHost).not.toHaveBeenCalled();
+    expect(isAllowedHost).toHaveBeenCalledWith(
+      'github.com',
+      primary.workspaceCwd,
+      primary.env.effectiveEnv,
+    );
     expect(fetchWorkspaceDecision).toHaveBeenCalledWith(
       primary.workspaceCwd,
       42,
@@ -726,6 +742,25 @@ describe('workspace GitHub PR decision route', () => {
     expect(failOpen.body.automationReportsError).toBe(
       'report failed under <workspace>',
     );
+
+    const warningHook = vi.fn(async () => ({
+      reports: [{ kind: 'verify', verdict: 'merge_ready' }],
+      warnings: ['Ignoring invalid rule.'],
+    }));
+    const { app: warningApp } = createApp({
+      runtimes: [primary],
+      fetchAutomationReports: warningHook,
+    });
+    const warned = await request(warningApp).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(warned.status).toBe(200);
+    expect(warned.body.automationReports).toEqual([
+      { kind: 'verify', verdict: 'merge_ready' },
+    ]);
+    expect(warned.body.automationReportWarnings).toEqual([
+      'Ignoring invalid rule.',
+    ]);
 
     const undefinedHook = vi.fn(async () => undefined);
     const { app: emptyApp } = createApp({

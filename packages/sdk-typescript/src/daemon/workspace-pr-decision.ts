@@ -44,6 +44,9 @@ import {
 } from './workspace-pr-decision-types.js';
 
 const WORKSPACE_PR_ACTION_TIMEOUT_MS = 60_000;
+const WORKSPACE_PR_READ_TIMEOUT_MS = 200_000;
+const WORKSPACE_PR_RERUN_TIMEOUT_MS = 800_000;
+const WORKSPACE_PR_LABELS_TIMEOUT_MS = 1_000_000;
 
 export interface DaemonWorkspacePrSelectorOptions {
   cwd?: string;
@@ -105,6 +108,7 @@ export async function fetchWorkspaceGitHubPrDecision(
     'GET /workspaces/:workspace/github/prs/:number/decision',
     {
       mode: 'rest',
+      timeoutMs: WORKSPACE_PR_READ_TIMEOUT_MS,
       ...(options?.signal ? { signal: options.signal } : {}),
     },
   );
@@ -185,7 +189,7 @@ export async function updateWorkspaceGitHubPrLabels(
       method: 'POST',
       body: request,
       mode: 'rest',
-      timeoutMs: WORKSPACE_PR_ACTION_TIMEOUT_MS,
+      timeoutMs: WORKSPACE_PR_LABELS_TIMEOUT_MS,
       ...(selector?.signal ? { signal: selector.signal } : {}),
     },
   );
@@ -211,7 +215,7 @@ export async function rerunWorkspaceGitHubPrFailedChecks(
       method: 'POST',
       body: request,
       mode: 'rest',
-      timeoutMs: WORKSPACE_PR_ACTION_TIMEOUT_MS,
+      timeoutMs: WORKSPACE_PR_RERUN_TIMEOUT_MS,
       ...(selector?.signal ? { signal: selector.signal } : {}),
     },
   );
@@ -234,6 +238,7 @@ export async function getWorkspaceGitHubPrMergeInfo(
     'GET /workspaces/:workspace/github/prs/:number/merge-info',
     {
       mode: 'rest',
+      timeoutMs: WORKSPACE_PR_READ_TIMEOUT_MS,
       ...(selector?.signal ? { signal: selector.signal } : {}),
     },
   );
@@ -358,7 +363,10 @@ export async function updateWorkspaceGitHubPrBranch(
   client: Pick<DaemonClient, 'workspaceJsonRequest'>,
   workspaceSelector: string,
   prNumber: number,
-  options?: DaemonSessionPrUpdateBranchOptions & { repo?: string },
+  options: DaemonSessionPrUpdateBranchOptions & {
+    expectedHeadSha: string;
+    repo?: string;
+  },
   selector?: DaemonWorkspacePrSelectorOptions,
 ): Promise<DaemonSessionPrUpdateBranchResult> {
   assertPositivePrNumber(prNumber);
@@ -368,7 +376,7 @@ export async function updateWorkspaceGitHubPrBranch(
     'POST /workspaces/:workspace/github/prs/:number/update-branch',
     {
       method: 'POST',
-      body: options ?? {},
+      body: options,
       mode: 'rest',
       timeoutMs: WORKSPACE_PR_ACTION_TIMEOUT_MS,
       ...(selector?.signal ? { signal: selector.signal } : {}),
@@ -397,6 +405,7 @@ export async function listWorkspaceGitHubPrBlockingReviews(
     'GET /workspaces/:workspace/github/prs/:number/blocking-reviews',
     {
       mode: 'rest',
+      timeoutMs: WORKSPACE_PR_READ_TIMEOUT_MS,
       ...(selector?.signal ? { signal: selector.signal } : {}),
     },
   );

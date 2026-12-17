@@ -996,6 +996,31 @@ describe('github-pr-decision', () => {
       );
       expect(truncated.unresolvedReviewThreads).toBe(1);
       expect(truncated.unresolvedReviewThreadsTruncated).toBe(true);
+
+      const truncatedZero = parseDecision(
+        decisionPayload({
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasPreviousPage: true },
+              nodes: [{ isResolved: true, comments: { nodes: [] } }],
+            },
+          },
+        }),
+      );
+      expect(truncatedZero.unresolvedReviewThreads).toBe(0);
+      expect(truncatedZero.unresolvedReviewThreadsTruncated).toBe(true);
+
+      const truncatedApprovals = parseDecision(
+        decisionPayload({
+          pullRequest: {
+            latestOpinionatedReviews: {
+              pageInfo: { hasPreviousPage: true },
+              nodes: [],
+            },
+          },
+        }),
+      );
+      expect(truncatedApprovals.approvedByTruncated).toBe(true);
     });
 
     it('bounds and truncates the PR body', () => {
@@ -1019,6 +1044,14 @@ describe('github-pr-decision', () => {
       );
       expect(empty.bodyExcerpt).toBeUndefined();
       expect(empty.bodyTruncated).toBeUndefined();
+
+      const emojiBoundary = parseDecision(
+        decisionPayload({
+          pullRequest: { body: `${'a'.repeat(2000)}😀b` },
+        }),
+      );
+      expect(emojiBoundary.bodyExcerpt?.length).toBeLessThanOrEqual(2000);
+      expect(emojiBoundary.bodyTruncated).toBe(true);
     });
 
     it('merges recent comments and reviews newest first, bounded to ten', () => {
@@ -1230,6 +1263,79 @@ describe('github-pr-decision', () => {
         true,
       );
       expect(mockArgsQuery(call.args)).toContain('viewerPermission');
+      expect(mockArgsQuery(call.args)).toContain('endCursor');
+    });
+
+    it('paginates check contexts when the first page is truncated', async () => {
+      mockExecOnce({
+        stdout: decisionPayload({
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: HEAD_SHA,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: {
+                          hasNextPage: true,
+                          endCursor: 'cursor-1',
+                        },
+                        nodes: [statusContext()],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      });
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          contexts: {
+                            pageInfo: {
+                              hasNextPage: false,
+                              endCursor: null,
+                            },
+                            nodes: [
+                              checkRun({ conclusion: 'FAILURE', name: 'e2e' }),
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      });
+      const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+        env: { PATH: process.env['PATH'] },
+      });
+      expect(result.kind).toBe('ok');
+      if (result.kind === 'ok') {
+        expect(result.decision.checks.totalCount).toBe(2);
+        expect(result.decision.checks.failingCount).toBe(1);
+        expect(result.decision.checks.overall).toBe('failing');
+        expect(result.decision.checks.truncated).toBeUndefined();
+      }
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(2);
+      const second = lastExecCall();
+      expect(second.args).toContain('after=cursor-1');
+      expect(mockArgsQuery(second.args)).toContain(
+        'contexts(first: 100, after: $after)',
+      );
     });
 
     it('uses GH_HOST instead of --hostname for port-bearing enterprise URLs', async () => {

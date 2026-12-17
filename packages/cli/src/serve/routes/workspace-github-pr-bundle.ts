@@ -19,6 +19,19 @@ import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-pr
 const REPORT_CACHE_TTL_MS = 30_000;
 const REPORT_CACHE_MAX_ENTRIES = 64;
 
+interface ReportFetchResult {
+  reports: unknown[];
+  warnings: string[];
+}
+
+interface ReportInflightEntry {
+  rootKey: string;
+  number: number;
+  controller: AbortController;
+  subscribers: number;
+  promise: Promise<ReportFetchResult>;
+}
+
 export function registerWorkspaceGitHubPrRoutesBundle(
   app: Application,
   deps: {
@@ -34,8 +47,58 @@ export function registerWorkspaceGitHubPrRoutesBundle(
   const decisionCache = createWorkspacePrDecisionCache();
   const reportCache = new Map<
     string,
-    { rootKey: string; number: number; storedAt: number; reports: unknown[] }
+    {
+      rootKey: string;
+      number: number;
+      storedAt: number;
+      reports: unknown[];
+      warnings: string[];
+    }
   >();
+  const reportInflight = new Map<string, ReportInflightEntry>();
+
+  const subscribeReport = (
+    cacheKey: string,
+    entry: ReportInflightEntry,
+    signal: AbortSignal | undefined,
+  ): Promise<ReportFetchResult> =>
+    new Promise<ReportFetchResult>((resolve, reject) => {
+      entry.subscribers += 1;
+      let settled = false;
+      function cleanup(): void {
+        signal?.removeEventListener('abort', onAbort);
+      }
+      function leave(): void {
+        entry.subscribers = Math.max(0, entry.subscribers - 1);
+        if (entry.subscribers === 0 && reportInflight.get(cacheKey) === entry) {
+          reportInflight.delete(cacheKey);
+          entry.controller.abort();
+        }
+      }
+      function finishOk(result: ReportFetchResult): void {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        leave();
+        resolve(result);
+      }
+      function finishErr(error: unknown): void {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        leave();
+        reject(error);
+      }
+      function onAbort(): void {
+        finishErr(new Error('The GitHub request was aborted.'));
+      }
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      entry.promise.then(finishOk, finishErr);
+    });
 
   const invalidateReportCache = (
     workspaceCwd: string,
@@ -50,6 +113,14 @@ export function registerWorkspaceGitHubPrRoutesBundle(
         reportCache.delete(key);
       }
     }
+    for (const [key, entry] of Array.from(reportInflight.entries())) {
+      if (
+        entry.rootKey === rootKey &&
+        (prNumber === undefined || entry.number === prNumber)
+      ) {
+        reportInflight.delete(key);
+      }
+    }
   };
 
   registerWorkspaceGitHubPrDecisionRoutes(app, {
@@ -57,40 +128,74 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     sendBridgeError: deps.sendBridgeError,
     cache: decisionCache,
     fetchAutomationReports: async (decision, runtime, signal, opts) => {
+      if (signal?.aborted) {
+        throw new Error('The GitHub request was aborted.');
+      }
       const rootKey = findGitRoot(runtime.workspaceCwd) ?? runtime.workspaceCwd;
-      const cacheKey = `${rootKey}\u0000${decision.url}\u0000${decision.headSha ?? ''}`;
+      const cacheKey = `${rootKey}\u0000${runtime.workspaceCwd}\u0000${decision.url}\u0000${decision.headSha ?? ''}`;
       const now = Date.now();
       if (opts?.refresh) {
         reportCache.delete(cacheKey);
+        const existingInflight = reportInflight.get(cacheKey);
+        if (existingInflight) {
+          reportInflight.delete(cacheKey);
+        }
       } else {
         const cached = reportCache.get(cacheKey);
         if (cached && now - cached.storedAt < REPORT_CACHE_TTL_MS) {
-          return cached.reports;
+          return { reports: cached.reports, warnings: cached.warnings };
+        }
+        const existingInflight = reportInflight.get(cacheKey);
+        if (existingInflight) {
+          return subscribeReport(cacheKey, existingInflight, signal);
         }
       }
-      const outcome = await fetchGitHubPrAutomationReports(
+      const controller = new AbortController();
+      const entry: ReportInflightEntry = {
+        rootKey,
+        number: decision.number,
+        controller,
+        subscribers: 0,
+        promise: Promise.resolve({
+          reports: [] as unknown[],
+          warnings: [] as string[],
+        }),
+      };
+      reportInflight.set(cacheKey, entry);
+      entry.promise = fetchGitHubPrAutomationReports(
         decision.url,
         runtime.workspaceCwd,
         {
           loadWorkspaceRules: true,
           env: runtime.env.effectiveEnv,
-          signal,
+          signal: controller.signal,
         },
-      );
-      if (outcome.kind === 'error') {
-        throw new Error(outcome.message);
-      }
-      if (reportCache.size >= REPORT_CACHE_MAX_ENTRIES) {
-        const oldestKey = reportCache.keys().next().value;
-        if (oldestKey !== undefined) reportCache.delete(oldestKey);
-      }
-      reportCache.set(cacheKey, {
-        rootKey,
-        number: decision.number,
-        storedAt: Date.now(),
-        reports: outcome.reports,
-      });
-      return outcome.reports;
+      )
+        .then((outcome) => {
+          if (outcome.kind === 'error') {
+            throw new Error(outcome.message);
+          }
+          if (reportInflight.get(cacheKey) === entry) {
+            if (reportCache.size >= REPORT_CACHE_MAX_ENTRIES) {
+              const oldestKey = reportCache.keys().next().value;
+              if (oldestKey !== undefined) reportCache.delete(oldestKey);
+            }
+            reportCache.set(cacheKey, {
+              rootKey,
+              number: decision.number,
+              storedAt: Date.now(),
+              reports: outcome.reports,
+              warnings: outcome.warnings,
+            });
+          }
+          return { reports: outcome.reports, warnings: outcome.warnings };
+        })
+        .finally(() => {
+          if (reportInflight.get(cacheKey) === entry) {
+            reportInflight.delete(cacheKey);
+          }
+        });
+      return subscribeReport(cacheKey, entry, signal);
     },
   });
 

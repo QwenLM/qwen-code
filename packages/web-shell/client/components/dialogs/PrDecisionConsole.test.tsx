@@ -409,6 +409,76 @@ describe('PrDecisionConsole', () => {
     );
   });
 
+  it('surfaces refresh failures while keeping the previous decision visible', async () => {
+    workspaceJsonRequest
+      .mockResolvedValueOnce(sampleResponse())
+      .mockRejectedValueOnce(new Error('network down'));
+    mount();
+    await flush();
+
+    const refreshBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-refresh"]',
+    );
+    await act(async () => {
+      refreshBtn!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-refresh-error"]')
+        ?.textContent,
+    ).toContain('network down');
+    expect(
+      container.querySelector('[data-testid="pr-decision-merge-gate"]'),
+    ).not.toBeNull();
+  });
+
+  it('shows rerun failures as errors instead of success', async () => {
+    const onDecisionMutated = vi.fn();
+    workspaceJsonRequest
+      .mockResolvedValueOnce(sampleResponse())
+      .mockResolvedValueOnce({
+        headSha: HEAD_SHA,
+        rerunRunIds: [],
+        skippedRunIds: [],
+        failedRuns: [{ runId: '901', message: 'permission denied' }],
+      })
+      .mockResolvedValueOnce(sampleResponse());
+
+    mount({ onDecisionMutated });
+    await flush();
+
+    const rerunBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-rerun-ci-btn"]',
+    );
+    await act(async () => {
+      rerunBtn!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    const feedback = container.querySelector(
+      '[data-testid="pr-decision-feedback"]',
+    );
+    expect(feedback?.getAttribute('role')).toBe('alert');
+    expect(feedback?.textContent).toContain('Failed to rerun 1 run(s).');
+    expect(feedback?.textContent).toContain('permission denied');
+    expect(onDecisionMutated).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides update-branch when the decision has no head SHA', async () => {
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({}, { headSha: undefined }),
+    );
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-update-branch-btn"]'),
+    ).toBeNull();
+  });
+
   it('renders Chinese UI strings when language is zh-CN', async () => {
     workspaceJsonRequest.mockResolvedValue(sampleResponse());
     mount({ language: 'zh-CN' });

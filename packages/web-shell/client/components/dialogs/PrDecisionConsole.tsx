@@ -251,6 +251,7 @@ export function PrDecisionConsole({
       } catch (err) {
         if (controller.signal.aborted || loadGenRef.current !== gen) return;
         setLoadError(extractPrActionErrorMessage(err));
+        setFeedback((prev) => (prev?.kind === 'success' ? null : prev));
       } finally {
         if (loadGenRef.current === gen) {
           setLoading(false);
@@ -283,9 +284,9 @@ export function PrDecisionConsole({
   );
 
   const handleAfterMutation = useCallback(
-    (successText?: string) => {
-      if (successText) {
-        setFeedback({ kind: 'success', text: successText });
+    (resultText?: string, kind: 'success' | 'error' = 'success') => {
+      if (resultText) {
+        setFeedback({ kind, text: resultText });
       }
       setConfirmCloseOpen(false);
       onDecisionMutatedRef.current?.();
@@ -359,14 +360,18 @@ export function PrDecisionConsole({
 
   const runDirectAction = async (
     actionKey: string,
-    fn: () => Promise<string>,
+    fn: () => Promise<string | { text: string; kind: 'success' | 'error' }>,
   ) => {
     if (busyAction !== null) return;
     setBusyAction(actionKey);
     setFeedback(null);
     try {
-      const msg = await fn();
-      handleAfterMutation(msg);
+      const result = await fn();
+      if (typeof result === 'string') {
+        handleAfterMutation(result);
+      } else {
+        handleAfterMutation(result.text, result.kind);
+      }
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -431,7 +436,7 @@ export function PrDecisionConsole({
               type="button"
               className={styles.actionBtn}
               onClick={() => {
-                void loadDecision(true);
+                void loadDecision(false);
               }}
               data-testid="pr-decision-retry"
             >
@@ -467,6 +472,7 @@ export function PrDecisionConsole({
     actionsSupported &&
     isOpenOrDraft &&
     canWrite &&
+    Boolean(decision.headSha) &&
     decision.mergeable !== 'conflicting';
   const canRerunCi =
     actionsSupported &&
@@ -494,8 +500,14 @@ export function PrDecisionConsole({
       : (decision.mergeStateStatus ?? (decision.isDraft ? 'draft' : 'unknown'));
 
   const automationReports = response?.automationReports ?? [];
+  const automationReportWarnings = response?.automationReportWarnings ?? [];
   const showReportsBlock =
-    automationReports.length > 0 || Boolean(response?.automationReportsError);
+    automationReports.length > 0 ||
+    automationReportWarnings.length > 0 ||
+    Boolean(response?.automationReportsError);
+  const approvedByLogins = `${decision.approvedBy.map((u) => `@${u}`).join(', ')}${decision.approvedByTruncated ? ', …' : ''}`;
+  const unresolvedThreadsCount = `${decision.unresolvedReviewThreads}${decision.unresolvedReviewThreadsTruncated ? '+' : ''}`;
+  const blockingReviewsCount = `${decision.blockingReviews.length}${decision.approvedByTruncated ? '+' : ''}`;
 
   return (
     <section className={styles.console} data-testid="pr-decision-console">
@@ -559,6 +571,30 @@ export function PrDecisionConsole({
           </button>
         </div>
 
+        {loadError && (
+          <div
+            role="alert"
+            className={`${styles.feedbackBanner} ${styles.feedbackError}`}
+            data-testid="pr-decision-refresh-error"
+          >
+            <AlertCircleIcon size={14} aria-hidden="true" />
+            <span>
+              {t('prDecision.error')} {loadError}
+            </span>
+            <button
+              type="button"
+              className={styles.actionBtn}
+              onClick={() => {
+                void loadDecision(true);
+              }}
+              data-testid="pr-decision-refresh-retry"
+            >
+              <RefreshCwIcon size={14} aria-hidden="true" />
+              <span>{t('prDecision.retry')}</span>
+            </button>
+          </div>
+        )}
+
         <div className={styles.pillRow} data-testid="pr-decision-signals">
           {isOpenOrDraft && (
             <span
@@ -583,7 +619,7 @@ export function PrDecisionConsole({
               <CheckCircle2Icon size={12} aria-hidden="true" />
               <span>
                 {t('prDecision.approvedBy', {
-                  logins: decision.approvedBy.map((u) => `@${u}`).join(', '),
+                  logins: approvedByLogins,
                 })}
               </span>
             </span>
@@ -596,12 +632,13 @@ export function PrDecisionConsole({
               <XCircleIcon size={12} aria-hidden="true" />
               <span>
                 {t('prDecision.blockingReviewsCount', {
-                  count: decision.blockingReviews.length,
+                  count: blockingReviewsCount,
                 })}
               </span>
             </span>
           )}
-          {decision.unresolvedReviewThreads > 0 && (
+          {(decision.unresolvedReviewThreads > 0 ||
+            decision.unresolvedReviewThreadsTruncated) && (
             <span
               className={`${styles.pill} ${styles.pillWarning}`}
               data-testid="pr-decision-unresolved-threads"
@@ -609,7 +646,7 @@ export function PrDecisionConsole({
               <MessageSquareIcon size={12} aria-hidden="true" />
               <span>
                 {t('prDecision.unresolvedThreads', {
-                  count: decision.unresolvedReviewThreads,
+                  count: unresolvedThreadsCount,
                 })}
               </span>
             </span>
@@ -624,6 +661,16 @@ export function PrDecisionConsole({
             <span className={styles.sectionMeta}>
               {t('prDecision.reports.heading')}
             </span>
+            {automationReportWarnings.length > 0 && (
+              <div
+                className={styles.sectionMeta}
+                data-testid="pr-decision-report-warnings"
+              >
+                {automationReportWarnings.map((warning, index) => (
+                  <div key={`${index}:${warning}`}>{warning}</div>
+                ))}
+              </div>
+            )}
             {response?.automationReportsError &&
               automationReports.length === 0 && (
                 <span className={styles.sectionMeta}>
@@ -691,6 +738,9 @@ export function PrDecisionConsole({
                           href={report.url}
                           target="_blank"
                           rel="noopener noreferrer"
+                          aria-label={t('prDecision.reports.openReportAria', {
+                            name: report.name,
+                          })}
                           className={styles.inlineLink}
                           onClick={(event) =>
                             openExternalLink(event, report.url!)
@@ -880,14 +930,14 @@ export function PrDecisionConsole({
                   disabled={busyAction !== null}
                   data-testid="pr-decision-update-branch-btn"
                   onClick={() => {
+                    if (!decision.headSha) return;
+                    const expectedHeadSha = decision.headSha;
                     void runDirectAction('update-branch', async () => {
                       await updateWorkspaceGitHubPrBranch(
                         client,
                         workspaceCwd,
                         pr.number,
-                        decision.headSha
-                          ? { expectedHeadSha: decision.headSha }
-                          : undefined,
+                        { expectedHeadSha },
                         selector,
                       );
                       return t('prDecision.actions.branchUpdated');
@@ -909,20 +959,60 @@ export function PrDecisionConsole({
                   disabled={busyAction !== null}
                   data-testid="pr-decision-rerun-ci-btn"
                   onClick={() => {
+                    if (!decision.headSha) return;
+                    const expectedHeadSha = decision.headSha;
+                    const requestedRunIds = rerunnableFailedRunIds.slice(0, 10);
+                    const notQueuedCount =
+                      rerunnableFailedRunIds.length - requestedRunIds.length;
                     void runDirectAction('rerun-ci', async () => {
                       const res = await rerunWorkspaceGitHubPrFailedChecks(
                         client,
                         workspaceCwd,
                         pr.number,
                         {
-                          expectedHeadSha: decision.headSha!,
-                          runIds: rerunnableFailedRunIds,
+                          expectedHeadSha,
+                          runIds: requestedRunIds,
                         },
                         selector,
                       );
-                      return t('prDecision.actions.rerunQueued', {
+                      if (res.failedRuns.length > 0) {
+                        const detail = res.failedRuns[0]?.message;
+                        let text = t('prDecision.actions.rerunFailed', {
+                          count: res.failedRuns.length,
+                        });
+                        if (res.rerunRunIds.length > 0) {
+                          text += ` ${t('prDecision.actions.rerunQueued', {
+                            count: res.rerunRunIds.length,
+                          })}`;
+                        }
+                        if (notQueuedCount > 0) {
+                          text += ` ${t(
+                            'prDecision.actions.rerunMoreNotQueued',
+                            { count: notQueuedCount },
+                          )}`;
+                        }
+                        return {
+                          kind: 'error' as const,
+                          text: `${text}${detail ? ` ${detail}` : ''}`,
+                        };
+                      }
+                      if (res.rerunRunIds.length === 0) {
+                        return {
+                          kind: 'error' as const,
+                          text: t('prDecision.actions.rerunFailed', {
+                            count: res.skippedRunIds.length || 1,
+                          }),
+                        };
+                      }
+                      let text = t('prDecision.actions.rerunQueued', {
                         count: res.rerunRunIds.length,
                       });
+                      if (notQueuedCount > 0) {
+                        text += ` ${t('prDecision.actions.rerunMoreNotQueued', {
+                          count: notQueuedCount,
+                        })}`;
+                      }
+                      return text;
                     });
                   }}
                 >
@@ -1085,6 +1175,14 @@ export function PrDecisionConsole({
             })}
           </span>
         </button>
+        {decision.checks.truncated && (
+          <div
+            className={styles.checksNotice}
+            data-testid="pr-decision-checks-truncated"
+          >
+            {t('prDecision.checks.truncated')}
+          </div>
+        )}
         {checksOpen && (
           <div className={styles.sectionContent}>
             {sortedChecks.length === 0 ? (
@@ -1242,7 +1340,17 @@ export function PrDecisionConsole({
           onOpenChange={setMergeDialogOpen}
           pr={dialogPr}
           mergeActions={mergeHandlers}
-          onActionCompleted={() => handleAfterMutation()}
+          onActionCompleted={(outcome) =>
+            handleAfterMutation(
+              t(
+                outcome.action === 'merged'
+                  ? 'prDecision.actions.mergeCompleted'
+                  : outcome.action === 'auto_merge_enabled'
+                    ? 'prDecision.actions.autoMergeEnabled'
+                    : 'prDecision.actions.autoMergeDisabled',
+              ),
+            )
+          }
         />
       )}
 
@@ -1252,7 +1360,13 @@ export function PrDecisionConsole({
           onOpenChange={setDismissDialogOpen}
           pr={dialogPr}
           prActions={dismissHandlers}
-          onDismissed={() => handleAfterMutation()}
+          onDismissed={(outcome) =>
+            handleAfterMutation(
+              t('prDecision.actions.dismissCompleted', {
+                count: outcome.dismissedCount,
+              }),
+            )
+          }
         />
       )}
     </section>

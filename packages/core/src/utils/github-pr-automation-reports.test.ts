@@ -530,6 +530,7 @@ describe('extractPrAutomationReports', () => {
       ['not_sure', 'inconclusive'],
       ['hold-on', 'pending'],
       ['mystery', 'inconclusive'],
+      ['constructor', 'inconclusive'],
     ] as const) {
       const reports = extractPrAutomationReports(
         {
@@ -547,6 +548,73 @@ describe('extractPrAutomationReports', () => {
       );
       expect(reports[0]?.status).toBe(expected);
     }
+  });
+
+  it('falls back to check conclusion when a check_run rule has no verdict pattern', () => {
+    const rule: PrAutomationReportRule = {
+      id: 'ci-check',
+      name: 'CI Check',
+      source: 'check_run',
+      checkNamePattern: '^ci$',
+    };
+    const reports = extractPrAutomationReports(
+      {
+        checkRuns: [
+          {
+            name: 'ci',
+            status: 'completed',
+            conclusion: 'failure',
+            title: 'CI failed',
+          },
+        ],
+        comments: [],
+      },
+      [rule],
+    );
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      id: 'rule:ci-check',
+      status: 'blocked',
+      summary: 'CI failed',
+    });
+  });
+
+  it('accepts 64-character SHA-256 head SHAs for stale detection', () => {
+    const sha256Head =
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const otherSha256 =
+      'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+    const check = {
+      name: 'build',
+      status: 'completed',
+      conclusion: 'success',
+      title: 'Build passed',
+      summary: 'All good',
+      headSha: sha256Head,
+    };
+    const fresh = extractPrAutomationReports({
+      currentHeadSha: sha256Head,
+      checkRuns: [check],
+      comments: [],
+    });
+    expect(fresh[0]).toMatchObject({
+      headSha: sha256Head,
+      currentHeadSha: sha256Head,
+      isStale: false,
+      status: 'passed',
+    });
+    const stale = extractPrAutomationReports({
+      currentHeadSha: otherSha256,
+      checkRuns: [check],
+      comments: [],
+    });
+    expect(stale[0]).toMatchObject({
+      headSha: sha256Head,
+      currentHeadSha: otherSha256,
+      isStale: true,
+      status: 'stale',
+      rawStatus: 'passed',
+    });
   });
 
   it('lets a configured check_run rule claim a check run without producing a generic duplicate', () => {
@@ -716,6 +784,14 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
       '([^x]+)+',
       '(?:a{1,})+',
       '((a)+)+',
+      '(a+){1,10}',
+      '(a{2,5})+',
+      '(a|aa)+',
+      '(a|ab)+',
+      '((a|aa))+',
+      '(?:(a|aa))+',
+      '(a{0}b|b)+',
+      '(a{00}b|b)+',
     ]) {
       const result = validatePrAutomationReportRule({
         ...base,
@@ -730,6 +806,29 @@ describe('validatePrAutomationReportRule and compilePrAutomationReportRules', ()
         verdictPattern: '^(foo|bar)-([a-z]+)$',
       }).ok,
     ).toBe(true);
+    for (const safe of [
+      '(?:\\d{4}-){3}([a-z]+)',
+      '(?:foo|bar)+([a-z]+)',
+      '(a|b)+([a-z]+)',
+      '(?:ab|cd)+([a-z]+)',
+    ]) {
+      expect(
+        validatePrAutomationReportRule({ ...base, verdictPattern: safe }).ok,
+      ).toBe(true);
+    }
+    for (const noCapture of [
+      { verdictPattern: 'merge-ready' },
+      { headShaPattern: '[0-9a-f]{40}' },
+      { summaryPattern: 'Summary: .+' },
+      { findingsPatterns: { critical: 'Critical: \\d+' } },
+    ]) {
+      const result = validatePrAutomationReportRule({
+        ...base,
+        ...noCapture,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain('capturing group');
+    }
   });
 
   it('rejects missing required patterns, malformed status maps, findings keys, and author filters', () => {
@@ -926,6 +1025,22 @@ describe('loadPrAutomationReportRulesFromWorkspace', () => {
     expect(symlinked.warnings).toEqual([
       expect.stringContaining('refusing to follow a symlink'),
     ]);
+
+    const configDir = path.join(tmpDir, '.qwen');
+    fs.rmSync(configDir, { recursive: true, force: true });
+    const outsideDir = path.join(tmpDir, 'outside');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(outsideDir, 'pr-automation-reports.json'),
+      JSON.stringify([REVIEW_RULE]),
+      'utf8',
+    );
+    fs.symlinkSync(outsideDir, configDir);
+    const symlinkedParent = loadPrAutomationReportRulesFromWorkspace(tmpDir);
+    expect(symlinkedParent.rules).toEqual([]);
+    expect(symlinkedParent.warnings).toEqual([
+      expect.stringContaining('parent directory is not a regular directory'),
+    ]);
   });
 });
 
@@ -1034,6 +1149,9 @@ describe('fetchGitHubPrAutomationReports', () => {
     expect(call.args.some((arg) => arg.includes('comments(last: 100)'))).toBe(
       true,
     );
+    expect(call.args.some((arg) => arg.includes('comments(first: 100)'))).toBe(
+      true,
+    );
     expect(call.options.timeout).toBe(15_000);
     expect(result.kind).toBe('ok');
     if (result.kind === 'ok') {
@@ -1056,6 +1174,63 @@ describe('fetchGitHubPrAutomationReports', () => {
         author: 'review-bot[bot]',
         url: 'https://github.com/o/r/pull/42#issuecomment-900',
       });
+    }
+  });
+
+  it('merges early and recent comment pages without duplicates and surfaces GraphQL partial errors', async () => {
+    mockExecOnce({
+      stdout: JSON.stringify({
+        errors: [{ message: 'Something nullable failed' }],
+        data: {
+          repository: {
+            pullRequest: {
+              headRefOid: FULL_SHA,
+              commits: { nodes: [] },
+              recentComments: {
+                nodes: [
+                  {
+                    databaseId: 2,
+                    author: { login: 'review-bot' },
+                    body: reviewBody({ verdict: 'merge-ready' }),
+                    createdAt: '2026-12-17T00:00:00Z',
+                  },
+                ],
+              },
+              earlyComments: {
+                nodes: [
+                  {
+                    databaseId: 1,
+                    author: { login: 'review-bot' },
+                    body: reviewBody({ verdict: 'blocked' }),
+                    createdAt: '2026-12-16T00:00:00Z',
+                    updatedAt: '2026-12-17T01:00:00Z',
+                  },
+                  {
+                    databaseId: 2,
+                    author: { login: 'review-bot' },
+                    body: reviewBody({ verdict: 'merge-ready' }),
+                    createdAt: '2026-12-17T00:00:00Z',
+                  },
+                ],
+              },
+            },
+          },
+        },
+      }),
+    });
+    const result = await fetchGitHubPrAutomationReports(
+      'https://github.com/org/repo/pull/42',
+      tmpDir,
+      { rules: [REVIEW_RULE], loadWorkspaceRules: false },
+    );
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.warnings).toEqual([
+        expect.stringContaining('partial data'),
+      ]);
+      expect(result.reports).toHaveLength(1);
+      expect(result.reports[0]?.status).toBe('blocked');
+      expect(result.reports[0]?.updatedAt).toBe('2026-12-17T01:00:00Z');
     }
   });
 

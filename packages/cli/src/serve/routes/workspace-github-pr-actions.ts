@@ -22,7 +22,6 @@ import {
   dismissGitHubPullRequestReview,
   fetchGitHubPullRequestBlockingReviews,
   GITHUB_PR_DISMISS_MESSAGE_MAX,
-  isValidGitHubHeadSha,
   isValidGitHubReviewId,
   normalizeDismissReviewMessage,
   parseGitHubPullRequestTarget,
@@ -32,6 +31,7 @@ import {
   changeGitHubPullRequestState,
   GITHUB_PR_LABEL_NAME_MAX,
   GITHUB_PR_LABELS_MAX,
+  GITHUB_PR_RERUN_MAX,
   isValidGitHubPullRequestReviewEvent,
   isValidGitHubPullRequestStateAction,
   isValidGitHubWorkflowRunId,
@@ -44,7 +44,10 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js';
 import {
   canonicalGhRepoArg,
+  canonicalGhRepoHost,
+  fetchRemoteWebUrl,
   ghRepoArgHost,
+  isSafeGhRepoArg,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
@@ -280,6 +283,28 @@ async function resolvePrUrlForAction(
         );
         return null;
       }
+    } else if (isSafeGhRepoArg(repo)) {
+      const ghHost = env?.['GH_HOST']?.trim();
+      if (!ghHost) {
+        const remoteUrl = await fetchRemoteWebUrl(cwd, env);
+        if (signal.aborted || res.writableEnded || res.destroyed) return null;
+        let remoteHost: string | undefined;
+        if (remoteUrl !== undefined) {
+          try {
+            remoteHost = canonicalGhRepoHost(new URL(remoteUrl).host);
+          } catch {
+            remoteHost = undefined;
+          }
+        }
+        if (remoteHost !== undefined && remoteHost !== 'github.com') {
+          sendInvalidAction(
+            res,
+            'repo must include the workspace host when the workspace remote is not github.com',
+            'invalid_pr_reference',
+          );
+          return null;
+        }
+      }
     }
     canonicalRepo = canonicalGhRepoArg(repo) ?? repo;
   }
@@ -325,6 +350,7 @@ async function resolvePrUrlForAction(
     );
     return null;
   }
+  if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return null;
   return { cwd, url: resolved.url };
 }
 
@@ -553,8 +579,8 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -566,6 +592,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             reviewed: true,
             ...(outcome.reviewId !== undefined
@@ -624,8 +651,8 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -637,6 +664,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             action: outcome.action,
             state: outcome.state,
@@ -671,6 +699,13 @@ export function registerWorkspaceGitHubPrActionsRoutes(
           sendInvalidAction(
             res,
             `\`${field}\` must be an array of label names`,
+          );
+          return;
+        }
+        if (raw.length > GITHUB_PR_LABELS_MAX) {
+          sendInvalidAction(
+            res,
+            `At most ${GITHUB_PR_LABELS_MAX} labels may be changed per request`,
           );
           return;
         }
@@ -738,8 +773,8 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -751,6 +786,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             added: outcome.added,
             removed: outcome.removed,
@@ -801,6 +837,13 @@ export function registerWorkspaceGitHubPrActionsRoutes(
           );
           return;
         }
+        if (rawRunIds.length > GITHUB_PR_RERUN_MAX) {
+          sendInvalidAction(
+            res,
+            `At most ${GITHUB_PR_RERUN_MAX} workflow run ids may be requested`,
+          );
+          return;
+        }
         const normalized: string[] = [];
         for (const entry of rawRunIds) {
           if (typeof entry !== 'string') {
@@ -841,8 +884,8 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -854,6 +897,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             headSha: outcome.headSha,
             rerunRunIds: outcome.rerunRunIds,
@@ -951,8 +995,8 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -964,6 +1008,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             merged: true,
             method: outcome.method,
@@ -1008,8 +1053,8 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1021,6 +1066,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             autoMergeEnabled: true,
             method: outcome.method,
@@ -1067,8 +1113,8 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1080,6 +1126,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({ autoMergeDisabled: true });
         },
       );
@@ -1102,21 +1149,18 @@ export function registerWorkspaceGitHubPrActionsRoutes(
       const repoResult = parseRepoSelector(req, body, res);
       if (repoResult.kind === 'error') return;
 
-      let expectedHeadSha: string | undefined;
-      if (body['expectedHeadSha'] !== undefined) {
-        const rawHeadSha = body['expectedHeadSha'];
-        if (
-          typeof rawHeadSha !== 'string' ||
-          !isValidGitHubHeadSha(rawHeadSha.trim())
-        ) {
-          sendInvalidAction(
-            res,
-            '`expectedHeadSha` must be a valid git commit SHA',
-          );
-          return;
-        }
-        expectedHeadSha = rawHeadSha.trim();
+      const rawHeadSha = body['expectedHeadSha'];
+      if (
+        typeof rawHeadSha !== 'string' ||
+        !isValidGitHubFullHeadSha(rawHeadSha.trim())
+      ) {
+        sendInvalidAction(
+          res,
+          '`expectedHeadSha` must be a full 40- or 64-character git commit SHA',
+        );
+        return;
       }
+      const expectedHeadSha = rawHeadSha.trim().toLowerCase();
 
       await executeResolvedPrAction(
         deps,
@@ -1130,13 +1174,13 @@ export function registerWorkspaceGitHubPrActionsRoutes(
         repoResult.repo,
         async ({ cwd, url, signal }) => {
           const outcome = await updateBranch(url, cwd, {
-            ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
+            expectedHeadSha,
             env: runtime.env.effectiveEnv,
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1148,6 +1192,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             updated: true,
             message: outcome.message,
@@ -1266,8 +1311,8 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             signal,
           });
           if (signal.aborted || res.writableEnded || res.destroyed) return;
-          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {
+            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
             sendMappedActionFailure(
               res,
               runtime,
@@ -1279,6 +1324,7 @@ export function registerWorkspaceGitHubPrActionsRoutes(
             return;
           }
           deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           res.status(200).json({
             dismissed: true,
             reviewId: outcome.reviewId,

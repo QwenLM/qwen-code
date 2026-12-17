@@ -89,7 +89,7 @@ describe('workspace-pr-decision SDK helpers', () => {
       '%2Ftmp%2Forg%2Fmy%20repo',
       '/github/prs/42/decision?refresh=1&repo=org%2Frepo',
       'GET /workspaces/:workspace/github/prs/:number/decision',
-      { mode: 'rest' },
+      { mode: 'rest', timeoutMs: 200_000 },
     );
 
     await expect(

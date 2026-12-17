@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type {
   DaemonWorkspacePrReviewEvent,
   DaemonWorkspacePrReviewRequest,
@@ -80,6 +80,14 @@ export function SubmitPrReviewDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const submittingRef = useRef(false);
+  const pinnedHeadShaRef = useRef(headSha);
+  const wasOpenRef = useRef(open);
+  const pinnedPrRef = useRef(prNumber);
+  if (open && (!wasOpenRef.current || pinnedPrRef.current !== prNumber)) {
+    pinnedHeadShaRef.current = headSha;
+  }
+  wasOpenRef.current = open;
+  pinnedPrRef.current = prNumber;
 
   useEffect(() => {
     if (!open) return;
@@ -88,12 +96,49 @@ export function SubmitPrReviewDialog({
     setError(undefined);
     setSubmitting(false);
     submittingRef.current = false;
-  }, [open, prNumber, headSha]);
+  }, [open, prNumber]);
 
+  const activeHeadSha = open ? pinnedHeadShaRef.current : headSha;
   const trimmedBody = body.trim();
   const bodyRequired = event !== 'APPROVE';
   const canSubmit = !submitting && (!bodyRequired || trimmedBody.length > 0);
-  const shortSha = headSha.slice(0, 7);
+  const shortSha = activeHeadSha.slice(0, 7);
+
+  const handleEventKeyDown = (
+    keyEvent: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (
+      keyEvent.key !== 'ArrowRight' &&
+      keyEvent.key !== 'ArrowDown' &&
+      keyEvent.key !== 'ArrowLeft' &&
+      keyEvent.key !== 'ArrowUp' &&
+      keyEvent.key !== 'Home' &&
+      keyEvent.key !== 'End'
+    ) {
+      return;
+    }
+    keyEvent.preventDefault();
+    let nextIndex = index;
+    if (keyEvent.key === 'ArrowRight' || keyEvent.key === 'ArrowDown') {
+      nextIndex = (index + 1) % REVIEW_EVENTS.length;
+    } else if (keyEvent.key === 'ArrowLeft' || keyEvent.key === 'ArrowUp') {
+      nextIndex = (index - 1 + REVIEW_EVENTS.length) % REVIEW_EVENTS.length;
+    } else if (keyEvent.key === 'Home') {
+      nextIndex = 0;
+    } else {
+      nextIndex = REVIEW_EVENTS.length - 1;
+    }
+    const nextItem = REVIEW_EVENTS[nextIndex];
+    if (!nextItem) return;
+    setEvent(nextItem.event);
+    setError(undefined);
+    const buttons =
+      keyEvent.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+        '[role="radio"]',
+      );
+    buttons?.[nextIndex]?.focus();
+  };
 
   const handleSubmit = async () => {
     if (submittingRef.current) return;
@@ -107,7 +152,7 @@ export function SubmitPrReviewDialog({
     try {
       await onSubmitReview({
         event,
-        expectedHeadSha: headSha,
+        expectedHeadSha: activeHeadSha,
         ...(trimmedBody.length > 0 ? { body: trimmedBody } : {}),
       });
       onOpenChange(false);
@@ -127,7 +172,7 @@ export function SubmitPrReviewDialog({
     >
       <DialogContent
         data-web-shell-submit-pr-review-dialog={prNumber}
-        className="max-w-lg"
+        className="sm:max-w-lg"
       >
         <DialogHeader>
           <DialogTitle>
@@ -146,7 +191,7 @@ export function SubmitPrReviewDialog({
               aria-label={t('prDecision.reviewDialog.eventLabel')}
               className="flex flex-wrap gap-2"
             >
-              {REVIEW_EVENTS.map((item) => {
+              {REVIEW_EVENTS.map((item, index) => {
                 const selected = event === item.event;
                 return (
                   <Button
@@ -156,9 +201,13 @@ export function SubmitPrReviewDialog({
                     variant={selected ? 'default' : 'outline'}
                     role="radio"
                     aria-checked={selected}
+                    tabIndex={selected ? 0 : -1}
                     disabled={submitting}
                     className="min-h-[44px]"
                     data-testid={`pr-review-event-${item.event.toLowerCase()}`}
+                    onKeyDown={(keyEvent) =>
+                      handleEventKeyDown(keyEvent, index)
+                    }
                     onClick={() => {
                       setEvent(item.event);
                       setError(undefined);

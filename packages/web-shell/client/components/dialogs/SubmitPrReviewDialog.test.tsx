@@ -89,6 +89,87 @@ describe('SubmitPrReviewDialog', () => {
     expect(onCompleted).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the form and pinned head when the parent headSha changes while open', async () => {
+    const onSubmitReview = vi.fn().mockResolvedValue({
+      reviewed: true,
+      reviewId: '99',
+      state: 'REQUEST_CHANGES',
+      commitSha: HEAD_SHA,
+    });
+    const onCompleted = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const renderWithHead = (headSha: string) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SubmitPrReviewDialog
+              open={true}
+              onOpenChange={vi.fn()}
+              prNumber={42}
+              headSha={headSha}
+              onSubmitReview={onSubmitReview}
+              onCompleted={onCompleted}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderWithHead(HEAD_SHA);
+    act(() => {
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pr-review-event-request_changes"]',
+        )!
+        .click();
+    });
+    const textarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-testid="pr-review-body-input"]',
+    )!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(textarea, 'Keep this review text.');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    renderWithHead('fedcba9876543210fedcba9876543210fedcba98');
+    const dialog = document.body.querySelector(
+      '[data-web-shell-submit-pr-review-dialog="42"]',
+    );
+    expect(dialog?.textContent).toContain('1234567');
+    expect(dialog?.textContent).not.toContain('fedcba9');
+    expect(
+      document.body.querySelector<HTMLTextAreaElement>(
+        '[data-testid="pr-review-body-input"]',
+      )?.value,
+    ).toBe('Keep this review text.');
+    expect(
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pr-review-event-request_changes"]',
+        )
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="pr-review-submit"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(onSubmitReview).toHaveBeenCalledWith({
+      event: 'REQUEST_CHANGES',
+      expectedHeadSha: HEAD_SHA,
+      body: 'Keep this review text.',
+    });
+  });
+
   it('requires a body for REQUEST_CHANGES and shows server errors inline', async () => {
     const onSubmitReview = vi
       .fn()

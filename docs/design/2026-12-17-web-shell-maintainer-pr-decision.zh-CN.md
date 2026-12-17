@@ -2,7 +2,8 @@
 
 [English](2026-12-17-web-shell-maintainer-pr-decision.md) | [简体中文](2026-12-17-web-shell-maintainer-pr-decision.zh-CN.md)
 
-**状态：** 已在本地分支 `feat/web-shell-maintainer-pr-decision` 完成 S1–S4 实现；S5–S7 作为后续切片规划。  
+**状态：** 已在上游 PR #21073 完成 S1–S4 实现；S5–S7 作为后续切片规划。
+
 **日期：** 2026-12-17
 
 ## 问题背景

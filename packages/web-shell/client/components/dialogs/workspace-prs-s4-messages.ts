@@ -48,6 +48,8 @@ export const WORKSPACE_PRS_S4_MESSAGES_EN: Record<string, MessageEntry> = {
     `Stale · built on ${v?.['sha'] ?? ''}`,
   'prDecision.reports.showBody': 'View report',
   'prDecision.reports.hideBody': 'Hide report',
+  'prDecision.reports.openReportAria': (v) =>
+    `Open report ${v?.['name'] ?? ''} in a new tab`,
   'prDecision.reports.finding.critical': (v) =>
     `Critical: ${v?.['count'] ?? 0}`,
   'prDecision.reports.finding.high': (v) => `High: ${v?.['count'] ?? 0}`,
@@ -80,11 +82,21 @@ export const WORKSPACE_PRS_S4_MESSAGES_EN: Record<string, MessageEntry> = {
   'prDecision.actions.stateUpdated': 'PR state updated.',
   'prDecision.actions.labelsUpdated': 'Labels updated.',
   'prDecision.actions.failed': 'Action failed.',
+  'prDecision.actions.rerunFailed': (v) =>
+    `Failed to rerun ${v?.['count'] ?? 0} run(s).`,
+  'prDecision.actions.mergeCompleted': 'PR merged.',
+  'prDecision.actions.dismissCompleted': (v) =>
+    `Dismissed ${v?.['count'] ?? 0} blocking review(s).`,
+  'prDecision.actions.autoMergeEnabled': 'Auto-merge enabled.',
+  'prDecision.actions.autoMergeDisabled': 'Auto-merge disabled.',
+  'prDecision.actions.rerunMoreNotQueued': (v) =>
+    `${v?.['count'] ?? 0} more failed run(s) were not queued.`,
   'prDecision.checks.heading': 'Checks',
   'prDecision.checks.summary': (v) =>
     `${v?.['failing'] ?? 0} failing · ${v?.['pending'] ?? 0} pending · ${v?.['passing'] ?? 0} passing`,
   'prDecision.checks.empty': 'No checks reported.',
   'prDecision.checks.viewLogs': 'Logs',
+  'prDecision.checks.truncated': 'Showing a truncated list of checks.',
   'prDecision.discussion.heading': 'Description & discussion',
   'prDecision.discussion.commentsCount': (v) =>
     `${v?.['count'] ?? 0} recent item(s)`,
@@ -145,6 +157,8 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH: Record<string, MessageEntry> = {
     `已过期 · 对应提交 ${v?.['sha'] ?? ''}`,
   'prDecision.reports.showBody': '查看全文',
   'prDecision.reports.hideBody': '收起全文',
+  'prDecision.reports.openReportAria': (v) =>
+    `在新标签页打开报告 ${v?.['name'] ?? ''}`,
   'prDecision.reports.finding.critical': (v) => `严重：${v?.['count'] ?? 0}`,
   'prDecision.reports.finding.high': (v) => `高危：${v?.['count'] ?? 0}`,
   'prDecision.reports.finding.medium': (v) => `中危：${v?.['count'] ?? 0}`,
@@ -174,11 +188,21 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prDecision.actions.stateUpdated': 'PR 状态已更新。',
   'prDecision.actions.labelsUpdated': '标签已更新。',
   'prDecision.actions.failed': '操作失败。',
+  'prDecision.actions.rerunFailed': (v) =>
+    `有 ${v?.['count'] ?? 0} 个运行重跑失败。`,
+  'prDecision.actions.mergeCompleted': 'PR 已合并。',
+  'prDecision.actions.dismissCompleted': (v) =>
+    `已撤销 ${v?.['count'] ?? 0} 条阻塞评审。`,
+  'prDecision.actions.autoMergeEnabled': '已开启自动合并。',
+  'prDecision.actions.autoMergeDisabled': '已关闭自动合并。',
+  'prDecision.actions.rerunMoreNotQueued': (v) =>
+    `另有 ${v?.['count'] ?? 0} 个失败运行未触发重跑。`,
   'prDecision.checks.heading': 'CI 检查明细',
   'prDecision.checks.summary': (v) =>
     `${v?.['failing'] ?? 0} 失败 · ${v?.['pending'] ?? 0} 运行中 · ${v?.['passing'] ?? 0} 通过`,
   'prDecision.checks.empty': '暂无检查项。',
   'prDecision.checks.viewLogs': '日志',
+  'prDecision.checks.truncated': '检查列表已截断，仅显示部分检查项。',
   'prDecision.discussion.heading': 'PR 描述与近期讨论',
   'prDecision.discussion.commentsCount': (v) => `近期 ${v?.['count'] ?? 0} 条`,
   'prDecision.discussion.empty': '暂无描述或近期评论。',
@@ -236,6 +260,8 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `已過期 · 對應提交 ${v?.['sha'] ?? ''}`,
   'prDecision.reports.showBody': '檢視全文',
   'prDecision.reports.hideBody': '收起全文',
+  'prDecision.reports.openReportAria': (v) =>
+    `在新分頁開啟報告 ${v?.['name'] ?? ''}`,
   'prDecision.reports.finding.critical': (v) => `嚴重：${v?.['count'] ?? 0}`,
   'prDecision.reports.finding.high': (v) => `高危：${v?.['count'] ?? 0}`,
   'prDecision.reports.finding.medium': (v) => `中危：${v?.['count'] ?? 0}`,
@@ -265,11 +291,21 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prDecision.actions.stateUpdated': 'PR 狀態已更新。',
   'prDecision.actions.labelsUpdated': '標籤已更新。',
   'prDecision.actions.failed': '操作失敗。',
+  'prDecision.actions.rerunFailed': (v) =>
+    `有 ${v?.['count'] ?? 0} 個執行重跑失敗。`,
+  'prDecision.actions.mergeCompleted': 'PR 已合併。',
+  'prDecision.actions.dismissCompleted': (v) =>
+    `已撤銷 ${v?.['count'] ?? 0} 條阻塞審閱。`,
+  'prDecision.actions.autoMergeEnabled': '已啟用自動合併。',
+  'prDecision.actions.autoMergeDisabled': '已停用自動合併。',
+  'prDecision.actions.rerunMoreNotQueued': (v) =>
+    `另有 ${v?.['count'] ?? 0} 個失敗執行未觸發重跑。`,
   'prDecision.checks.heading': 'CI 檢查明細',
   'prDecision.checks.summary': (v) =>
     `${v?.['failing'] ?? 0} 失敗 · ${v?.['pending'] ?? 0} 執行中 · ${v?.['passing'] ?? 0} 通過`,
   'prDecision.checks.empty': '暫無檢查項目。',
   'prDecision.checks.viewLogs': '日誌',
+  'prDecision.checks.truncated': '檢查清單已截斷，僅顯示部分檢查項目。',
   'prDecision.discussion.heading': 'PR 描述與近期討論',
   'prDecision.discussion.commentsCount': (v) => `近期 ${v?.['count'] ?? 0} 條`,
   'prDecision.discussion.empty': '暫無描述或近期評論。',
@@ -329,6 +365,8 @@ export const WORKSPACE_PRS_S4_MESSAGES_RU: Record<string, MessageEntry> = {
     `Устарело · для коммита ${v?.['sha'] ?? ''}`,
   'prDecision.reports.showBody': 'Показать отчёт',
   'prDecision.reports.hideBody': 'Скрыть отчёт',
+  'prDecision.reports.openReportAria': (v) =>
+    `Открыть отчёт ${v?.['name'] ?? ''} в новой вкладке`,
   'prDecision.reports.finding.critical': (v) =>
     `Критических: ${v?.['count'] ?? 0}`,
   'prDecision.reports.finding.high': (v) => `Высоких: ${v?.['count'] ?? 0}`,
@@ -361,11 +399,21 @@ export const WORKSPACE_PRS_S4_MESSAGES_RU: Record<string, MessageEntry> = {
   'prDecision.actions.stateUpdated': 'Статус PR обновлён.',
   'prDecision.actions.labelsUpdated': 'Метки обновлены.',
   'prDecision.actions.failed': 'Ошибка действия.',
+  'prDecision.actions.rerunFailed': (v) =>
+    `Не удалось перезапустить запусков: ${v?.['count'] ?? 0}.`,
+  'prDecision.actions.mergeCompleted': 'PR объединён.',
+  'prDecision.actions.dismissCompleted': (v) =>
+    `Снято блокирующих ревью: ${v?.['count'] ?? 0}.`,
+  'prDecision.actions.autoMergeEnabled': 'Автослияние включено.',
+  'prDecision.actions.autoMergeDisabled': 'Автослияние отключено.',
+  'prDecision.actions.rerunMoreNotQueued': (v) =>
+    `Ещё ${v?.['count'] ?? 0} неудачных запусков не поставлены в очередь.`,
   'prDecision.checks.heading': 'Проверки CI',
   'prDecision.checks.summary': (v) =>
     `Ошибок: ${v?.['failing'] ?? 0} · В работе: ${v?.['pending'] ?? 0} · Успешно: ${v?.['passing'] ?? 0}`,
   'prDecision.checks.empty': 'Проверки отсутствуют.',
   'prDecision.checks.viewLogs': 'Логи',
+  'prDecision.checks.truncated': 'Список проверок показан частично.',
   'prDecision.discussion.heading': 'Описание и обсуждение',
   'prDecision.discussion.commentsCount': (v) =>
     `Недавних: ${v?.['count'] ?? 0}`,
@@ -428,6 +476,8 @@ export const WORKSPACE_PRS_S4_MESSAGES_AR: Record<string, MessageEntry> = {
     `قديم · مبني على ${v?.['sha'] ?? ''}`,
   'prDecision.reports.showBody': 'عرض التقرير',
   'prDecision.reports.hideBody': 'إخفاء التقرير',
+  'prDecision.reports.openReportAria': (v) =>
+    `فتح التقرير ${v?.['name'] ?? ''} في علامة تبويب جديدة`,
   'prDecision.reports.finding.critical': (v) => `حرجة: ${v?.['count'] ?? 0}`,
   'prDecision.reports.finding.high': (v) => `عالية: ${v?.['count'] ?? 0}`,
   'prDecision.reports.finding.medium': (v) => `متوسطة: ${v?.['count'] ?? 0}`,
@@ -459,11 +509,21 @@ export const WORKSPACE_PRS_S4_MESSAGES_AR: Record<string, MessageEntry> = {
   'prDecision.actions.stateUpdated': 'تم تحديث حالة طلب السحب.',
   'prDecision.actions.labelsUpdated': 'تم تحديث التسميات.',
   'prDecision.actions.failed': 'فشل تنفيذ الإجراء.',
+  'prDecision.actions.rerunFailed': (v) =>
+    `تعذّر إعادة تشغيل ${v?.['count'] ?? 0} تشغيل.`,
+  'prDecision.actions.mergeCompleted': 'تم دمج طلب السحب.',
+  'prDecision.actions.dismissCompleted': (v) =>
+    `تمت إزالة ${v?.['count'] ?? 0} من مراجعات الحظر.`,
+  'prDecision.actions.autoMergeEnabled': 'تم تفعيل الدمج التلقائي.',
+  'prDecision.actions.autoMergeDisabled': 'تم تعطيل الدمج التلقائي.',
+  'prDecision.actions.rerunMoreNotQueued': (v) =>
+    `لم تتم إعادة تشغيل ${v?.['count'] ?? 0} تشغيل فاشل إضافي.`,
   'prDecision.checks.heading': 'تفاصيل الفحوصات',
   'prDecision.checks.summary': (v) =>
     `${v?.['failing'] ?? 0} فشل · ${v?.['pending'] ?? 0} قيد التنفيذ · ${v?.['passing'] ?? 0} نجاح`,
   'prDecision.checks.empty': 'لا توجد فحوصات.',
   'prDecision.checks.viewLogs': 'السجلات',
+  'prDecision.checks.truncated': 'عرض قائمة فحوصات مقتطعة.',
   'prDecision.discussion.heading': 'الوصف والمناقشة',
   'prDecision.discussion.commentsCount': (v) =>
     `${v?.['count'] ?? 0} عناصر حديثة`,

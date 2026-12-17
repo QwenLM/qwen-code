@@ -40,7 +40,7 @@ const MAX_FINDING_COUNT = 1_000_000;
 const MAX_CONFIG_BYTES = 64 * 1024;
 const WORKSPACE_CONFIG_RELATIVE_PATH = '.qwen/pr-automation-reports.json';
 
-const HEAD_SHA_REPORT_RE = /^[0-9a-f]{7,40}$/i;
+const HEAD_SHA_REPORT_RE = /^[0-9a-f]{7,64}$/i;
 const RULE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 const FINDING_SEVERITIES = [
@@ -256,7 +256,9 @@ function compareText(a: string, b: string): number {
 
 interface QuantifierScan {
   found: boolean;
-  isUnbounded: boolean;
+  unbounded: boolean;
+  repeats: boolean;
+  variable: boolean;
   nextIndex: number;
 }
 
@@ -269,43 +271,159 @@ function readQuantifier(pattern: string, index: number): QuantifierScan {
   if (ch === '*' || ch === '+') {
     return {
       found: true,
-      isUnbounded: true,
+      unbounded: true,
+      repeats: true,
+      variable: true,
       nextIndex: skipLazyModifier(pattern, index + 1),
     };
   }
   if (ch === '?') {
     return {
       found: true,
-      isUnbounded: false,
+      unbounded: false,
+      repeats: false,
+      variable: true,
       nextIndex: skipLazyModifier(pattern, index + 1),
     };
   }
   if (ch === '{') {
     const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(index));
     if (match) {
+      const unbounded = match[2] === '';
+      const minRepeat = Number(match[1]);
+      const maxRepeat = unbounded
+        ? Number.POSITIVE_INFINITY
+        : match[2] === undefined
+          ? minRepeat
+          : Number(match[2]);
       return {
         found: true,
-        isUnbounded: match[2] === '',
+        unbounded,
+        repeats: unbounded || maxRepeat > 1,
+        variable: unbounded || minRepeat !== maxRepeat,
         nextIndex: skipLazyModifier(pattern, index + match[0].length),
       };
     }
   }
-  return { found: false, isUnbounded: false, nextIndex: index };
+  return {
+    found: false,
+    unbounded: false,
+    repeats: false,
+    variable: false,
+    nextIndex: index,
+  };
+}
+
+function splitTopLevelAlternatives(content: string): string[] {
+  const branches: string[] = [];
+  let current = '';
+  let depth = 0;
+  let i = 0;
+  while (i < content.length) {
+    const ch = content[i];
+    if (ch === '\\') {
+      current += content.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === '[') {
+      const start = i;
+      i += 1;
+      if (content[i] === '^') i += 1;
+      if (content[i] === ']') i += 1;
+      while (i < content.length) {
+        if (content[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (content[i] === ']') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      current += content.slice(start, i);
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === '|' && depth === 0) {
+      branches.push(current);
+      current = '';
+      i += 1;
+      continue;
+    }
+    current += ch;
+    i += 1;
+  }
+  branches.push(current);
+  return branches;
+}
+
+function firstLiteralSet(branch: string): Set<string> | undefined {
+  let branchText = branch;
+  while (branchText.startsWith('^')) branchText = branchText.slice(1);
+  if (branchText.length === 0) return undefined;
+  const first = branchText[0]!;
+  let literal: string;
+  let rest: string;
+  if (!'\\.[](){}*+?|'.includes(first)) {
+    literal = first;
+    rest = branchText.slice(1);
+  } else if (first === '\\') {
+    const escaped = branchText[1];
+    if (!escaped || /[0-9A-Za-z]/.test(escaped)) return undefined;
+    literal = escaped;
+    rest = branchText.slice(2);
+  } else {
+    return undefined;
+  }
+  if (/^(?:\*|\?|\{0+(?:,\d*)?\})/.test(rest)) return undefined;
+  return new Set([literal]);
+}
+
+function hasAmbiguousAlternation(groupContent: string): boolean {
+  const branches = splitTopLevelAlternatives(groupContent);
+  if (branches.length < 2) return false;
+  const firstSets: Array<Set<string>> = [];
+  for (const branch of branches) {
+    const set = firstLiteralSet(branch);
+    if (!set) return true;
+    firstSets.push(set);
+  }
+  for (let i = 0; i < firstSets.length; i += 1) {
+    for (let j = i + 1; j < firstSets.length; j += 1) {
+      for (const ch of firstSets[i]!) {
+        if (firstSets[j]!.has(ch)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
- * Conservative nested-quantifier detector for user-supplied regexes: rejects
- * groups that contain an unbounded quantifier and are themselves repeated,
- * the classic catastrophic-backtracking shape (`(a+)+`, `(.*)*`, `([^x]+)+`).
+ * Conservative detector for user-supplied regexes: rejects repeated groups
+ * carrying a variable quantifier (`(a+)+`, `(a+){1,10}`, `(a{2,5})+`), and
+ * repeated groups with ambiguous alternation (`(a|aa)+`), while allowing
+ * clearly disjoint repeated alternations such as `(?:foo|bar)+`.
  */
 function isUnsafeRegexPattern(pattern: string): boolean {
-  const stack: Array<{ hasUnboundedQuantifier: boolean }> = [
-    { hasUnboundedQuantifier: false },
+  const stack: Array<{
+    contentStart: number;
+    hasVariableRepeat: boolean;
+    hasAlternation: boolean;
+    hasAmbiguousAlternation: boolean;
+  }> = [
+    {
+      contentStart: 0,
+      hasVariableRepeat: false,
+      hasAlternation: false,
+      hasAmbiguousAlternation: false,
+    },
   ];
-  const markTopUnbounded = (): void => {
-    const top = stack[stack.length - 1];
-    if (top) top.hasUnboundedQuantifier = true;
-  };
+  const top = () => stack[stack.length - 1]!;
   let i = 0;
   while (i < pattern.length) {
     const ch = pattern[i];
@@ -331,7 +449,37 @@ function isUnsafeRegexPattern(pattern: string): boolean {
       continue;
     }
     if (ch === '(') {
-      stack.push({ hasUnboundedQuantifier: false });
+      let contentStart = i + 1;
+      if (pattern[i + 1] === '?') {
+        if (
+          pattern[i + 2] === ':' ||
+          pattern[i + 2] === '=' ||
+          pattern[i + 2] === '!'
+        ) {
+          contentStart = i + 3;
+        } else if (
+          pattern[i + 2] === '<' &&
+          (pattern[i + 3] === '=' || pattern[i + 3] === '!')
+        ) {
+          contentStart = i + 4;
+        } else if (pattern[i + 2] === '<') {
+          const close = pattern.indexOf('>', i + 3);
+          contentStart = close > i ? close + 1 : i + 2;
+        } else {
+          contentStart = i + 2;
+        }
+      }
+      stack.push({
+        contentStart,
+        hasVariableRepeat: false,
+        hasAlternation: false,
+        hasAmbiguousAlternation: false,
+      });
+      i = contentStart;
+      continue;
+    }
+    if (ch === '|') {
+      top().hasAlternation = true;
       i += 1;
       continue;
     }
@@ -339,27 +487,83 @@ function isUnsafeRegexPattern(pattern: string): boolean {
       const frame =
         stack.length > 1
           ? stack.pop()!
-          : (stack[0] ?? { hasUnboundedQuantifier: false });
+          : {
+              contentStart: 0,
+              hasVariableRepeat: false,
+              hasAlternation: false,
+              hasAmbiguousAlternation: false,
+            };
       const quantifier = readQuantifier(pattern, i + 1);
+      const ambiguousAlternation =
+        frame.hasAmbiguousAlternation ||
+        (frame.hasAlternation &&
+          hasAmbiguousAlternation(pattern.slice(frame.contentStart, i)));
       if (
-        frame.hasUnboundedQuantifier &&
         quantifier.found &&
-        quantifier.isUnbounded
+        quantifier.repeats &&
+        (frame.hasVariableRepeat || ambiguousAlternation)
       ) {
         return true;
       }
-      const propagated =
-        frame.hasUnboundedQuantifier ||
-        (quantifier.found && quantifier.isUnbounded);
-      if (propagated) markTopUnbounded();
+      if (stack.length > 0) {
+        const parent = top();
+        if (
+          frame.hasVariableRepeat ||
+          (quantifier.found && quantifier.variable)
+        ) {
+          parent.hasVariableRepeat = true;
+        }
+        if (frame.hasAlternation) parent.hasAlternation = true;
+        if (ambiguousAlternation) parent.hasAmbiguousAlternation = true;
+      }
       i = quantifier.nextIndex;
       continue;
     }
     const quantifier = readQuantifier(pattern, i);
     if (quantifier.found) {
-      if (quantifier.isUnbounded) markTopUnbounded();
+      if (quantifier.variable) top().hasVariableRepeat = true;
       i = quantifier.nextIndex;
       continue;
+    }
+    i += 1;
+  }
+  return false;
+}
+
+function hasCapturingGroup(pattern: string): boolean {
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '[') {
+      i += 1;
+      if (pattern[i] === '^') i += 1;
+      if (pattern[i] === ']') i += 1;
+      while (i < pattern.length) {
+        if (pattern[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (pattern[i] === ']') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      if (pattern[i + 1] !== '?') return true;
+      if (
+        pattern[i + 2] === '<' &&
+        pattern[i + 3] !== '=' &&
+        pattern[i + 3] !== '!'
+      ) {
+        return true;
+      }
     }
     i += 1;
   }
@@ -369,6 +573,7 @@ function isUnsafeRegexPattern(pattern: string): boolean {
 function validateRulePattern(
   value: unknown,
   label: string,
+  options?: { requireCapture?: boolean },
 ): { ok: true; pattern?: string } | { ok: false; error: string } {
   if (value === undefined || value === null) return { ok: true };
   if (typeof value !== 'string') {
@@ -389,7 +594,13 @@ function validateRulePattern(
   if (isUnsafeRegexPattern(value)) {
     return {
       ok: false,
-      error: `${label} contains an unsafe nested-quantifier pattern.`,
+      error: `${label} contains an unsafe nested-quantifier or repeated-alternation pattern.`,
+    };
+  }
+  if (options?.requireCapture && !hasCapturingGroup(value)) {
+    return {
+      ok: false,
+      error: `${label} must contain a capturing group so extracted text can be read.`,
     };
   }
   return { ok: true, pattern: value };
@@ -482,11 +693,17 @@ export function validatePrAutomationReportRule(
   if (!checkName.ok) return checkName;
   const marker = validateRulePattern(raw['markerPattern'], 'markerPattern');
   if (!marker.ok) return marker;
-  const verdict = validateRulePattern(raw['verdictPattern'], 'verdictPattern');
+  const verdict = validateRulePattern(raw['verdictPattern'], 'verdictPattern', {
+    requireCapture: true,
+  });
   if (!verdict.ok) return verdict;
-  const headSha = validateRulePattern(raw['headShaPattern'], 'headShaPattern');
+  const headSha = validateRulePattern(raw['headShaPattern'], 'headShaPattern', {
+    requireCapture: true,
+  });
   if (!headSha.ok) return headSha;
-  const summary = validateRulePattern(raw['summaryPattern'], 'summaryPattern');
+  const summary = validateRulePattern(raw['summaryPattern'], 'summaryPattern', {
+    requireCapture: true,
+  });
   if (!summary.ok) return summary;
 
   if (source === 'bot_comment' && !marker.pattern) {
@@ -555,7 +772,9 @@ export function validatePrAutomationReportRule(
           error: `findingsPatterns keys must be one of ${FINDING_SEVERITIES.join(', ')}.`,
         };
       }
-      const validated = validateRulePattern(value, `findingsPatterns.${key}`);
+      const validated = validateRulePattern(value, `findingsPatterns.${key}`, {
+        requireCapture: true,
+      });
       if (!validated.ok) return validated;
       if (!validated.pattern) {
         return {
@@ -686,9 +905,12 @@ function statusFromVerdict(
 ): PrAutomationReportVerdictStatus {
   if (!verdict) return 'inconclusive';
   const key = normalizeVerdictToken(verdict);
-  const mapped = statusMap?.[key];
+  const mapped =
+    statusMap && Object.hasOwn(statusMap, key) ? statusMap[key] : undefined;
   if (mapped) return mapped;
-  return DEFAULT_VERDICT_STATUS[key] ?? 'inconclusive';
+  return Object.hasOwn(DEFAULT_VERDICT_STATUS, key)
+    ? DEFAULT_VERDICT_STATUS[key]!
+    : 'inconclusive';
 }
 
 function extractFindings(
@@ -996,6 +1218,11 @@ export function extractPrAutomationReports(
     claimedCheckRunIndexes.add(index);
     const { rule, patterns } = matched;
     const verdict = extractVerdict(patterns, text);
+    const status = verdict
+      ? statusFromVerdict(verdict, rule.statusMap)
+      : patterns.verdict
+        ? 'inconclusive'
+        : mapCheckRunStatus(check.status, check.conclusion);
     const headSha = resolveHeadSha(patterns, text, check.headSha);
     const summary =
       sanitizeSummary(matchCapture(patterns.summary, text)) ??
@@ -1010,7 +1237,7 @@ export function extractPrAutomationReports(
       id: `rule:${rule.id}`,
       name: sanitizeReportName(rule.name) ?? 'Automation report',
       source: 'check_run',
-      status: statusFromVerdict(verdict, rule.statusMap),
+      status,
       ...(verdict ? { verdict } : {}),
       ...(summary ? { summary } : {}),
       ...(findings ? { findings } : {}),
@@ -1188,6 +1415,22 @@ interface WorkspaceConfigReadResult {
 function readBoundedWorkspaceConfig(
   filePath: string,
 ): WorkspaceConfigReadResult {
+  const parentDir = path.dirname(filePath);
+  try {
+    const parentStat = fs.lstatSync(parentDir);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+      return {
+        warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: parent directory is not a regular directory.`,
+      };
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      return {
+        warning: `Ignoring ${WORKSPACE_CONFIG_RELATIVE_PATH}: parent directory cannot be read.`,
+      };
+    }
+  }
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
@@ -1300,6 +1543,7 @@ const GH_AUTOMATION_REPORTS_QUERY = `query($owner: String!, $repo: String!, $num
           commit {
             statusCheckRollup {
               contexts(first: 100) {
+                pageInfo { hasNextPage }
                 nodes {
                   __typename
                   ... on CheckRun {
@@ -1321,7 +1565,19 @@ const GH_AUTOMATION_REPORTS_QUERY = `query($owner: String!, $repo: String!, $num
           }
         }
       }
-      comments(last: 100) {
+      recentComments: comments(last: 100) {
+        totalCount
+        nodes {
+          databaseId
+          author { login }
+          body
+          createdAt
+          updatedAt
+          url
+        }
+      }
+      earlyComments: comments(first: 100) {
+        totalCount
         nodes {
           databaseId
           author { login }
@@ -1339,6 +1595,7 @@ interface ParsedAutomationReportsData {
   headSha?: string;
   checkRuns: RawPrCheckRunForReport[];
   comments: RawPrCommentForReport[];
+  warnings: string[];
 }
 
 type ParsedAutomationReportsResult =
@@ -1420,6 +1677,10 @@ function parsePrAutomationReportsResponse(
     typeof headShaRaw === 'string' && isValidGitHubHeadSha(headShaRaw)
       ? headShaRaw
       : undefined;
+  const warnings: string[] = [];
+  if (firstErrorMessage) {
+    warnings.push(`GitHub GraphQL returned partial data: ${firstErrorMessage}`);
+  }
 
   const checkRuns: RawPrCheckRunForReport[] = [];
   const commits = pr['commits'];
@@ -1439,6 +1700,15 @@ function parsePrAutomationReportsResponse(
     isPlainObject(contexts) && Array.isArray(contexts['nodes'])
       ? contexts['nodes']
       : [];
+  if (
+    isPlainObject(contexts) &&
+    isPlainObject(contexts['pageInfo']) &&
+    contexts['pageInfo']['hasNextPage'] === true
+  ) {
+    warnings.push(
+      'GitHub returned more than 100 check contexts; only the first 100 were inspected.',
+    );
+  }
   for (const node of contextNodes) {
     if (!isPlainObject(node)) continue;
     const name = stringField(node['name']);
@@ -1482,36 +1752,59 @@ function parsePrAutomationReportsResponse(
     });
   }
 
-  const commentsNode = pr['comments'];
-  const commentNodes =
-    isPlainObject(commentsNode) && Array.isArray(commentsNode['nodes'])
-      ? commentsNode['nodes']
-      : [];
+  const recentCommentsConnection = pr['recentComments'];
+  if (
+    isPlainObject(recentCommentsConnection) &&
+    typeof recentCommentsConnection['totalCount'] === 'number' &&
+    recentCommentsConnection['totalCount'] > 200
+  ) {
+    warnings.push(
+      `GitHub returned ${recentCommentsConnection['totalCount']} comments; only the earliest and latest 100 were inspected.`,
+    );
+  }
   const comments: RawPrCommentForReport[] = [];
-  for (const node of commentNodes) {
-    if (!isPlainObject(node)) continue;
-    const body = stringField(node['body']);
-    if (body === undefined) continue;
-    const authorNode = isPlainObject(node['author'])
-      ? node['author']
-      : undefined;
-    const author = authorNode ? stringField(authorNode['login']) : undefined;
-    const rawId = node['databaseId'];
-    const id =
-      typeof rawId === 'number' || typeof rawId === 'string'
-        ? rawId
+  const seenCommentKeys = new Set<string>();
+  for (const field of [
+    'comments',
+    'recentComments',
+    'earlyComments',
+  ] as const) {
+    const commentsNode = pr[field];
+    const commentNodes =
+      isPlainObject(commentsNode) && Array.isArray(commentsNode['nodes'])
+        ? commentsNode['nodes']
+        : [];
+    for (const node of commentNodes) {
+      if (!isPlainObject(node)) continue;
+      const body = stringField(node['body']);
+      if (body === undefined) continue;
+      const authorNode = isPlainObject(node['author'])
+        ? node['author']
         : undefined;
-    const createdAt = stringField(node['createdAt']);
-    const updatedAt = stringField(node['updatedAt']);
-    const url = stringField(node['url']);
-    comments.push({
-      ...(id !== undefined ? { id } : {}),
-      ...(author ? { author } : {}),
-      body,
-      ...(createdAt ? { createdAt } : {}),
-      ...(updatedAt ? { updatedAt } : {}),
-      ...(url ? { url } : {}),
-    });
+      const author = authorNode ? stringField(authorNode['login']) : undefined;
+      const rawId = node['databaseId'];
+      const id =
+        typeof rawId === 'number' || typeof rawId === 'string'
+          ? rawId
+          : undefined;
+      const createdAt = stringField(node['createdAt']);
+      const updatedAt = stringField(node['updatedAt']);
+      const url = stringField(node['url']);
+      const dedupeKey =
+        id !== undefined
+          ? `id:${String(id)}`
+          : `meta:${author ?? ''}|${createdAt ?? ''}|${updatedAt ?? ''}|${url ?? ''}|${body}`;
+      if (seenCommentKeys.has(dedupeKey)) continue;
+      seenCommentKeys.add(dedupeKey);
+      comments.push({
+        ...(id !== undefined ? { id } : {}),
+        ...(author ? { author } : {}),
+        body,
+        ...(createdAt ? { createdAt } : {}),
+        ...(updatedAt ? { updatedAt } : {}),
+        ...(url ? { url } : {}),
+      });
+    }
   }
 
   return {
@@ -1520,6 +1813,7 @@ function parsePrAutomationReportsResponse(
       ...(headSha ? { headSha } : {}),
       checkRuns,
       comments,
+      warnings,
     },
   };
 }
@@ -1611,5 +1905,9 @@ export async function fetchGitHubPrAutomationReports(
     },
     rules,
   );
-  return { kind: 'ok', reports, warnings };
+  return {
+    kind: 'ok',
+    reports,
+    warnings: [...warnings, ...parsed.data.warnings],
+  };
 }

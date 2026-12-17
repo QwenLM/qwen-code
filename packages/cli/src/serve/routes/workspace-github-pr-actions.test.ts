@@ -278,7 +278,8 @@ describe('workspace-github-pr-actions route', () => {
     expect(forbidden.body.code).toBe('pr_action_forbidden');
     expect(forbidden.body.error).not.toContain(primary.workspaceCwd);
     expect(forbidden.body.error).toContain('<workspace>');
-    expect(onPrMutated).not.toHaveBeenCalled();
+    expect(onPrMutated).toHaveBeenCalledTimes(2);
+    expect(onPrMutated).toHaveBeenCalledWith(primary.workspaceCwd, 42);
   });
 
   it('changes pull request state and rejects unknown actions', async () => {
@@ -426,6 +427,13 @@ describe('workspace-github-pr-actions route', () => {
       .post(url)
       .send({ expectedHeadSha: HEAD, runIds: [] });
     expect(emptyRunIds.status).toBe(400);
+    const tooManyRunIds = await request(app)
+      .post(url)
+      .send({
+        expectedHeadSha: HEAD,
+        runIds: Array.from({ length: 11 }, (_, i) => String(200 + i)),
+      });
+    expect(tooManyRunIds.status).toBe(400);
     expect(resolvePullRequestUrl).not.toHaveBeenCalled();
   });
 
@@ -590,7 +598,7 @@ describe('workspace-github-pr-actions route', () => {
 
     const updated = await request(app)
       .post(`${base}/update-branch`)
-      .send({ expectedHeadSha: 'deadbeef' });
+      .send({ expectedHeadSha: HEAD });
     expect(updated.status).toBe(200);
     expect(updated.body).toEqual({
       updated: true,
@@ -599,8 +607,16 @@ describe('workspace-github-pr-actions route', () => {
     expect(updateBranch).toHaveBeenCalledWith(
       'https://github.com/o/r/pull/42',
       primary.workspaceCwd,
-      expect.objectContaining({ expectedHeadSha: 'deadbeef' }),
+      expect.objectContaining({ expectedHeadSha: HEAD }),
     );
+    const missingBranchSha = await request(app)
+      .post(`${base}/update-branch`)
+      .send({});
+    expect(missingBranchSha.status).toBe(400);
+    const shortBranchSha = await request(app)
+      .post(`${base}/update-branch`)
+      .send({ expectedHeadSha: 'deadbeef' });
+    expect(shortBranchSha.status).toBe(400);
     const badBranchSha = await request(app)
       .post(`${base}/update-branch`)
       .send({ expectedHeadSha: 'bad!' });

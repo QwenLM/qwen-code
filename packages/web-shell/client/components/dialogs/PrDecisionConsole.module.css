@@ -81,6 +81,8 @@
   border-radius: 4px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.14));
   color: var(--foreground);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .actionBar {
@@ -200,6 +202,11 @@
   gap: 6px;
 }
 
+.reportHeader strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .reportSummary {
   margin: 0;
   font-size: 12px;
@@ -233,6 +240,13 @@
   font-size: 12px;
   background: var(--background);
   color: var(--foreground);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.labelChip > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .labelRemoveBtn {
@@ -247,6 +261,7 @@
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .labelRemoveBtn:hover {
@@ -307,6 +322,14 @@
   font-size: 12px;
   font-weight: 400;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.checksNotice {
+  padding: 0 12px 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 
 .sectionContent {
@@ -418,5 +441,10 @@
     min-height: 44px;
     min-width: 44px;
     justify-content: center;
+  }
+
+  .labelRemoveBtn {
+    width: 44px;
+    height: 44px;
   }
 }
