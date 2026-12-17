@@ -632,6 +632,16 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       expect(out.body['error']).toBe(code);
     });
 
+    it('anchors the diverged fatal match to the end of stderr', async () => {
+      // A newline-bearing URL is echoed verbatim mid-stderr; an embedded
+      // divergence fatal followed by more output must stay unclassified.
+      const urlNewlineOut = await classify(
+        "warning: url contains a newline in its path component: https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git\nfatal: credential url cannot be parsed: 'https://example.invalid'",
+      );
+      expect(urlNewlineOut.status).toBe(500);
+      expect(String(urlNewlineOut.body['error'])).toMatch(/credential url/i);
+    });
+
     it('preserves a trailing fatal line past the 512-char client cap without widening loose keyword matching', async () => {
       const trailingFatal =
         'fatal: Need to specify how to reconcile divergent branches.';
@@ -704,16 +714,38 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       expect(emptyHeadMessage).toBe(tightTail);
       expect(emptyHeadMessage.startsWith('\n...\n')).toBe(false);
 
-      // M10 (`headBudget <= 0`): a single diagnostic line longer than 512 keeps
-      // the tail's own prefix capped at 512 without any ellipsis or earlier text.
+      // M10 (`headBudget <= 0`): an oversized single diagnostic line cannot
+      // fit whole, so keep a bounded head prefix plus the start of the tail
+      // inside the 512-char cap instead of dropping the head entirely.
       const overLongFatal = `fatal: unable to access 'https://example.invalid/${'u'.repeat(600)}': Could not resolve host`;
       const overLongOut = await classify(
         `${'x'.repeat(200)}\n${overLongFatal}`,
       );
       expect(overLongOut.status).toBe(500);
       expect(String(overLongOut.body['error'])).toBe(
-        overLongFatal.slice(0, 512),
+        `${'x'.repeat(200)}\n...\n${overLongFatal.slice(0, 307)}`,
       );
+
+      // A stash-pull failure leads with the recovery pointer (the only
+      // inline reference to the stash entry) and ends with git's detail; a
+      // huge final `error:` line must not drop that notice.
+      const stashNotice = `update failed and your local changes could not be restored automatically; they are kept in stash entry ${'a'.repeat(40)}:`;
+      const hugeRebaseError = `error: could not apply ${'b'.repeat(40)}... ${'s'.repeat(600)}`;
+      const stashOut = await classify(`${stashNotice}\n${hugeRebaseError}`);
+      expect(stashOut.status).toBe(500);
+      const stashMessage = String(stashOut.body['error']);
+      expect(stashMessage.length).toBeLessThanOrEqual(512);
+      expect(stashMessage.startsWith(`${stashNotice}\n...\n`)).toBe(true);
+      expect(stashMessage).toContain('error: could not apply ');
+
+      // The split cut can also land inside a surrogate pair in the head:
+      // drop the dangling high surrogate instead of emitting malformed UTF-16.
+      const splitHead = `${'q'.repeat(252)}\uD83D\uDE00${'r'.repeat(20)}`;
+      const splitOut = await classify(`${splitHead}\n${hugeRebaseError}`);
+      expect(splitOut.status).toBe(500);
+      const splitMessage = String(splitOut.body['error']);
+      expect(splitMessage.length).toBeLessThanOrEqual(512);
+      expect(splitMessage.startsWith(`${'q'.repeat(252)}\n...\n`)).toBe(true);
 
       // `tailStart === -1`: non-diagnostic long text keeps the first 512 chars.
       const noDiag = `remote: ${'a'.repeat(600)}`;
@@ -728,13 +760,6 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       const earlyOut = await classify(earlyLongTail);
       expect(earlyOut.status).toBe(500);
       expect(String(earlyOut.body['error'])).toBe(earlyLongTail.slice(0, 512));
-
-      // Finding 1: an embedded divergence line echoed mid-stderr from a
-      // newline-bearing remote URL must not steer into 409 diverged.
-      const urlNewlineOut = await classify(
-        "warning: url contains a newline in its path component: https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git\nfatal: credential url cannot be parsed: 'https://example.invalid'",
-      );
-      expect(urlNewlineOut.status).toBe(500);
     });
 
     it('bounds the loose keyword branches to the capped slice', async () => {

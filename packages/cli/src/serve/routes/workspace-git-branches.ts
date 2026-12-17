@@ -355,10 +355,14 @@ async function readHead(
  * character and leave a lone surrogate that JSON carries and a browser draws
  * as a replacement glyph. Drop the orphan.
  */
+function sliceWellFormed(text: string, max: number): string {
+  const sliced = text.slice(0, max);
+  const last = sliced.charCodeAt(sliced.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
+}
+
 function boundForClient(full: string): string {
-  const bounded = full.slice(0, GIT_ERROR_MESSAGE_MAX);
-  const last = bounded.charCodeAt(bounded.length - 1);
-  return last >= 0xd800 && last <= 0xdbff ? bounded.slice(0, -1) : bounded;
+  return sliceWellFormed(full, GIT_ERROR_MESSAGE_MAX);
 }
 
 function findLastDiagnosticLineStart(text: string): number {
@@ -390,7 +394,17 @@ function boundGitFailureForClient(full: string): string {
   const tail = full.slice(tailStart);
   const ellipsis = '\n...\n';
   const headBudget = GIT_ERROR_MESSAGE_MAX - ellipsis.length - tail.length;
-  if (headBudget <= 0) return boundForClient(tail);
+  if (headBudget <= 0) {
+    // An oversized final diagnostic line cannot fit whole beside the head.
+    // Keep a bounded head prefix (where stash-pull recovery notices live)
+    // plus the start of that diagnostic line inside the client cap.
+    const bodyBudget = GIT_ERROR_MESSAGE_MAX - ellipsis.length;
+    const headRegion = full.slice(0, tailStart).replace(/\r?\n$/, '');
+    const head = sliceWellFormed(headRegion, Math.floor(bodyBudget / 2));
+    if (!head) return boundForClient(tail);
+    const tailPart = sliceWellFormed(tail, bodyBudget - head.length);
+    return `${head}${ellipsis}${tailPart}`;
+  }
   let head = full.slice(0, headBudget);
   const last = head.charCodeAt(head.length - 1);
   if (last >= 0xd800 && last <= 0xdbff) {
@@ -677,6 +691,8 @@ async function handleCheckout(
       // repository is in a known state and the code tells the client what
       // it can offer next. A kept stash entry rides along as data so the
       // client can render its whereabouts as a standing warning.
+      // Checkout refusals lead with that kept-stash-entry notice, so they
+      // keep head-only slicing instead of pull's tail-preserving bound.
       res.status(409).json({
         error: err.code,
         message: await redactGitMessage(err.message, cwd),
@@ -859,7 +875,9 @@ async function handlePull(
     if (err instanceof GitPullFailure) {
       // A typed refusal or a failure the core already recovered from: the
       // repository is in a known state and the code tells the client what
-      // it can offer next.
+      // it can offer next. Pull failures may append Git's trailing
+      // `fatal:`/`error:` line after a leading recovery notice, so preserve
+      // both head and tail instead of checkout's head-only slice.
       res.status(409).json({
         error: err.code,
         message: boundGitFailureForClient(
