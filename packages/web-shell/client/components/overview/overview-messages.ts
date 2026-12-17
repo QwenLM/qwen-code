@@ -218,6 +218,13 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.sortOldest': 'Oldest updated',
   'sessionsOverview.mobile.showSessions': (v) =>
     `Show ${plural(v?.['count'], 'session')}`,
+  'sessionsOverview.triage.label': 'Session triage',
+  'sessionsOverview.triage.actionable': (v) =>
+    `Actionable ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'Questions',
+  'sessionsOverview.triage.approval': 'Approvals',
+  'sessionsOverview.triage.error': 'Errors',
+  'sessionsOverview.triage.prAttention': 'PR needs action',
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -419,6 +426,12 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.sortOldest': '最久未更新',
   'sessionsOverview.mobile.showSessions': (v) =>
     `显示 ${v?.['count'] ?? 0} 个会话`,
+  'sessionsOverview.triage.label': '待处理汇总',
+  'sessionsOverview.triage.actionable': (v) => `待处理 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': '待回答',
+  'sessionsOverview.triage.approval': '待审批',
+  'sessionsOverview.triage.error': '报错',
+  'sessionsOverview.triage.prAttention': 'PR 需处理',
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -621,6 +634,12 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.sortOldest': '最久未更新',
   'sessionsOverview.mobile.showSessions': (v) =>
     `顯示 ${v?.['count'] ?? 0} 個工作階段`,
+  'sessionsOverview.triage.label': '待處理總覽',
+  'sessionsOverview.triage.actionable': (v) => `待處理 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': '待回答',
+  'sessionsOverview.triage.approval': '待審批',
+  'sessionsOverview.triage.error': '錯誤',
+  'sessionsOverview.triage.prAttention': 'PR 待處理',
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -835,6 +854,13 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.sortOldest': 'Давно не обновлялись',
   'sessionsOverview.mobile.showSessions': (v) =>
     `Показать ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'сессию', 'сессии', 'сессий')}`,
+  'sessionsOverview.triage.label': 'Требующие внимания',
+  'sessionsOverview.triage.actionable': (v) =>
+    `Требуют действия: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'Вопросы',
+  'sessionsOverview.triage.approval': 'Одобрения',
+  'sessionsOverview.triage.error': 'Ошибки',
+  'sessionsOverview.triage.prAttention': 'PR требует действий',
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -1195,4 +1221,11 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
       `عرض ${v?.['count'] ?? 0} جلسة`,
       `عرض ${v?.['count'] ?? 0} جلسة`,
     ),
+  'sessionsOverview.triage.label': 'الجلسات التي تحتاج إلى إجراء',
+  'sessionsOverview.triage.actionable': (v) =>
+    `بحاجة إلى إجراء ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'أسئلة',
+  'sessionsOverview.triage.approval': 'موافقات',
+  'sessionsOverview.triage.error': 'أخطاء',
+  'sessionsOverview.triage.prAttention': 'PR يحتاج إلى إجراء',
 };

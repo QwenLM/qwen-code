@@ -178,6 +178,13 @@ import { OverviewModelControls } from './overview/OverviewModelControls';
 import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
 import { OverviewMobileList } from './overview/OverviewMobileList';
 import {
+  deriveOverviewTriage,
+  matchesOverviewTriage,
+  sortCardsForTriage,
+} from './overview/overview-triage';
+import type { OverviewTriageFilter as TriageFilter } from './overview/overview-triage';
+import { OverviewTriageSummary } from './overview/OverviewTriageSummary';
+import {
   OVERVIEW_NARROW_MEDIA_QUERY,
   OverviewMobileToolbar,
 } from './overview/OverviewMobileToolbar';
@@ -698,6 +705,8 @@ function SessionOverviewPanelInner({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] =
     useState<SessionOverviewFilter>('all');
+  const [triageFilter, setTriageFilter] = useState<TriageFilter | null>(null);
+  const [sorting, setSorting] = useState<SortingState>([]);
   const [groupByParent, setGroupByParent] = useState<boolean>(() =>
     readGroupByParentPreference(),
   );
@@ -850,15 +859,31 @@ function SessionOverviewPanelInner({
   useEffect(() => {
     if (managed.providerFilter === 'managed') closeSideSession();
   }, [managed.providerFilter, closeSideSession]);
-  const filteredCards = useMemo(
-    () =>
-      searchedCards.filter((card) => matchesOverviewFilter(card, statusFilter)),
-    [searchedCards, statusFilter],
+  const triage = useMemo(
+    () => deriveOverviewTriage(searchedCards),
+    [searchedCards],
   );
+  const filteredCards = useMemo(() => {
+    let list = searchedCards.filter((card) =>
+      matchesOverviewFilter(card, statusFilter),
+    );
+    if (triageFilter === null) return list;
+    list = list.filter((card) => matchesOverviewTriage(card, triageFilter));
+    if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
+    return list;
+  }, [searchedCards, statusFilter, triageFilter, sorting]);
   const updateGroupByParent = useCallback((next: boolean) => {
     setGroupByParent(next);
     writeGroupByParentPreference(next);
   }, []);
+  const handleStatusFilterChange = (next: SessionOverviewFilter) => {
+    setStatusFilter(next);
+    setTriageFilter(null);
+  };
+  const handleTriageFilterChange = (next: TriageFilter | null) => {
+    setTriageFilter(next);
+    if (next !== null) setStatusFilter('all');
+  };
   const toggleGroupByParent = useCallback(() => {
     setGroupByParent((prev) => {
       const next = !prev;
@@ -1888,7 +1913,6 @@ function SessionOverviewPanelInner({
   ]);
 
   // ── Data table state ──────────────────────────────────────────────────
-  const [sorting, setSorting] = useState<SortingState>([]);
   const [pagination, setPagination] = useState<PaginationState>(() => ({
     pageIndex: 0,
     pageSize: readPageSize(),
@@ -1923,6 +1947,7 @@ function SessionOverviewPanelInner({
     groupByParent,
     searchQuery,
     statusFilter,
+    triageFilter,
     model,
     channel,
   ]);
@@ -1930,7 +1955,14 @@ function SessionOverviewPanelInner({
   // Sessions genuinely removed by a filter are dropped by the prune below.
   useEffect(() => {
     setRowSelection({});
-  }, [excludedWorkspaceCwds, searchQuery, statusFilter, model, channel]);
+  }, [
+    excludedWorkspaceCwds,
+    searchQuery,
+    statusFilter,
+    triageFilter,
+    model,
+    channel,
+  ]);
   // Prune against the filtered sessions, not the rendered rows: collapsing a
   // parent group hides child rows without removing the sessions, and a pure
   // view toggle must not destroy their selection.
@@ -2942,7 +2974,7 @@ function SessionOverviewPanelInner({
           searchQuery={searchQuery}
           onSearchQueryChange={setSearchQuery}
           statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
+          onStatusFilterChange={handleStatusFilterChange}
           filterCounts={filterCounts}
           workspaceOptions={workspaceOptions}
           excludedWorkspaceCwds={excludedWorkspaceCwds}
@@ -2987,7 +3019,7 @@ function SessionOverviewPanelInner({
       {!isNarrowOverview && (
         <OverviewDesktopFilterBar
           statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
+          onStatusFilterChange={handleStatusFilterChange}
           filterCounts={filterCounts}
           groupByParent={groupByParent}
           onGroupByParentChange={toggleGroupByParent}
@@ -3046,6 +3078,13 @@ function SessionOverviewPanelInner({
               })}
               disabled={modelControlsDisabled}
               switchOnly={isNarrowOverview}
+            />
+          )}
+          {isNarrowOverview && (triage.total > 0 || triageFilter !== null) && (
+            <OverviewTriageSummary
+              summary={triage}
+              activeFilter={triageFilter}
+              onFilterChange={handleTriageFilterChange}
             />
           )}
           <TooltipProvider delayDuration={300}>
