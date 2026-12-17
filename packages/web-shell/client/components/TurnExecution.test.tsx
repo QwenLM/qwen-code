@@ -92,20 +92,34 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     const zhCn = renderNode(<TurnExecution tools={tools} />, 'zh-CN');
     const execCn = zhCn.querySelector('[data-turn-execution]')!;
     expect(execCn.textContent).toBe(
-      '失败 1 次 · 编辑文件 1 次 · 执行命令 1 次 · 读取文件 1 次 · 搜索 1 次 · 智能体 1 个 · 更新任务清单 1 次 · 其他工具 1 次',
+      '编辑文件 1 次 · 执行命令 2 次 · 读取文件 1 次 · 搜索 1 次 · 智能体 1 个 · 更新任务清单 1 次 · 其他工具 1 次',
     );
     expect(
       execCn.querySelectorAll(`.${turnCollapseStyles.summaryItem}`),
-    ).toHaveLength(8);
+    ).toHaveLength(7);
     expect(
       execCn.querySelectorAll(`.${turnCollapseStyles.itemSep}`),
-    ).toHaveLength(7);
+    ).toHaveLength(6);
+    expect(execCn.querySelector('.text-destructive')).toBeNull();
 
     const zhTw = renderNode(<TurnExecution tools={tools} />, 'zh-TW');
     const execTw = zhTw.querySelector('[data-turn-execution]')!;
     expect(execTw.textContent).toBe(
-      '失敗 1 次 · 編輯檔案 1 次 · 執行命令 1 次 · 讀取檔案 1 次 · 搜尋 1 次 · 智慧體 1 個 · 更新任務清單 1 次 · 其他工具 1 次',
+      '編輯檔案 1 次 · 執行命令 2 次 · 讀取檔案 1 次 · 搜尋 1 次 · 智慧體 1 個 · 更新任務清單 1 次 · 其他工具 1 次',
     );
+
+    const failedOnly = renderNode(
+      <TurnExecution
+        tools={[
+          makeTool('f1', 'run_shell_command', 'failed'),
+          makeTool('f2', 'read_file', 'failed'),
+        ]}
+      />,
+      'zh-CN',
+    );
+    const execFailedOnly = failedOnly.querySelector('[data-turn-execution]')!;
+    expect(execFailedOnly.textContent).toBe('执行命令 1 次 · 读取文件 1 次');
+    expect(execFailedOnly.querySelector('.text-destructive')).toBeNull();
 
     const pendingOnly = renderNode(
       <TurnExecution
@@ -128,14 +142,16 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       '[data-turn-execution-mode="icons"]',
     )!;
     const stats = iconExec.querySelectorAll('[data-turn-stat]');
-    expect(stats).toHaveLength(8);
-    expect(stats[0]?.getAttribute('data-turn-stat')).toBe('failed');
-    expect(stats[0]?.getAttribute('aria-label')).toBe('失败 1 次');
-    expect(stats[0]?.textContent).toBe('1');
-    expect(stats[5]?.getAttribute('data-turn-stat')).toBe('ranAgents');
-    expect(stats[5]?.getAttribute('aria-label')).toBe('智能体 1 个');
-    expect(stats[7]?.getAttribute('data-turn-stat')).toBe('otherTools');
-    expect(stats[7]?.getAttribute('aria-label')).toBe('其他工具 1 次');
+    expect(stats).toHaveLength(7);
+    expect(iconExec.querySelector('[data-turn-stat="failed"]')).toBeNull();
+    expect(stats[0]?.getAttribute('data-turn-stat')).toBe('editedFiles');
+    expect(stats[1]?.getAttribute('data-turn-stat')).toBe('ranCommands');
+    expect(stats[1]?.getAttribute('aria-label')).toBe('执行命令 2 次');
+    expect(stats[1]?.textContent).toBe('2');
+    expect(stats[4]?.getAttribute('data-turn-stat')).toBe('ranAgents');
+    expect(stats[4]?.getAttribute('aria-label')).toBe('智能体 1 个');
+    expect(stats[6]?.getAttribute('data-turn-stat')).toBe('otherTools');
+    expect(stats[6]?.getAttribute('aria-label')).toBe('其他工具 1 次');
   });
 
   it('shows a confirmed edit basename and keeps the duration and toggle', () => {
@@ -547,6 +563,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
 
     const coarseMinHeightTargets = new Set<string>();
     const nonCoarseMinHeightLeaks: string[] = [];
+    const destructiveDecls: string[] = [];
     let processedLabelHasNowrap = false;
     const coarseTargetClasses = [
       '.collapseRowClickable',
@@ -568,6 +585,11 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
         /^(?!.*\bnot\b).*\(\s*pointer:\s*coarse\s*\)/i,
       );
       rule.walkDecls((decl) => {
+        if (decl.value.includes('--destructive')) {
+          destructiveDecls.push(
+            `${rule.selector} { ${decl.prop}: ${decl.value} }`,
+          );
+        }
         if (
           decl.prop === 'white-space' &&
           decl.value.trim() === 'nowrap' &&
@@ -601,6 +623,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       [...coarseTargetClasses].sort(),
     );
     expect(nonCoarseMinHeightLeaks).toEqual([]);
+    expect(destructiveDecls).toEqual([]);
     expect(processedLabelHasNowrap).toBe(false);
 
     let hidesNarrowTrajSummary = false;
