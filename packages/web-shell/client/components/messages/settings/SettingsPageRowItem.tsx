@@ -57,7 +57,12 @@ import {
   isSettingWritableInScope,
 } from '../settings-search';
 import { SettingsRow } from './SettingsRow';
-import { SettingInput } from './SettingInput';
+import {
+  AUTO_COMPACT_THRESHOLD_KEY,
+  PercentThresholdInput,
+  SettingInput,
+  formatThresholdPercent,
+} from './SettingInput';
 import {
   formatSettingDescription,
   formatSettingLabel,
@@ -325,6 +330,28 @@ function SettingControl({
   }
 
   const scopedKey = `${scope}:${setting.key}`;
+  if (
+    setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+    typeof setting.default === 'number'
+  ) {
+    return (
+      <PercentThresholdInput
+        name={setting.key}
+        label={formatSettingLabel(setting, t)}
+        value={value}
+        defaultValue={setting.default}
+        minimum={setting.minimum}
+        maximum={setting.maximum}
+        disabled={disabled}
+        onCommit={(next) => onSetValue(setting.key, next)}
+        invalid={invalid}
+        onInvalid={(message) => setFieldError(setting.key, message, true)}
+        onClearError={() => clearFieldError(setting.key)}
+        onClearValidationError={() => clearLocalFieldError(scopedKey)}
+      />
+    );
+  }
+
   return (
     <SettingInput
       name={setting.key}
@@ -614,11 +641,11 @@ export function SettingsPageRowItem({
     setting.key !== 'general.displayLanguage' &&
     isSettingHonoredInScope(setting, otherScope) &&
     scopeHasValue(setting, otherScope);
-  const defaultValueText = formatDefaultSettingValue(
-    setting,
-    t,
-    formatSettingOption,
-  );
+  const defaultValueText =
+    setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+    typeof setting.default === 'number'
+      ? formatThresholdPercent(setting.default) + '%'
+      : formatDefaultSettingValue(setting, t, formatSettingOption);
   const unsetBadgeId =
     setting.type === 'boolean' && resolveValue(setting, scope) === undefined
       ? `${settingsId}-unset-${setting.key}`

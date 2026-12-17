@@ -164,3 +164,128 @@ export function SettingInput({
     />
   );
 }
+
+export const AUTO_COMPACT_THRESHOLD_KEY = 'context.autoCompactThreshold';
+
+export function formatThresholdPercent(fraction: number) {
+  return String(Number((fraction * 100).toFixed(2)));
+}
+
+export function PercentThresholdInput({
+  name,
+  label,
+  value,
+  defaultValue,
+  minimum = 0.01,
+  maximum = 1,
+  disabled,
+  onCommit,
+  invalid,
+  onInvalid,
+  onClearError,
+  onClearValidationError,
+}: {
+  name: string;
+  label: string;
+  value: unknown;
+  defaultValue: number;
+  minimum?: number;
+  maximum?: number;
+  disabled: boolean;
+  onCommit: (value: number) => unknown;
+  invalid: boolean;
+  onInvalid: (message: string) => void;
+  onClearError: () => void;
+  onClearValidationError: () => void;
+}) {
+  const { t } = useI18n();
+  const invalidStoredValue =
+    typeof value === 'number' && !(value > 0 && value <= 1);
+  const fraction =
+    typeof value === 'number' && !invalidStoredValue ? value : defaultValue;
+  const currentPercent = formatThresholdPercent(fraction);
+  const [draft, setDraft] = useState(currentPercent);
+
+  const edited = useRef(false);
+  const clearValidationErrorRef = useRef(onClearValidationError);
+  clearValidationErrorRef.current = onClearValidationError;
+  useEffect(() => () => clearValidationErrorRef.current(), [value]);
+
+  useEffect(() => {
+    edited.current = false;
+    setDraft(currentPercent);
+  }, [value, currentPercent]);
+
+  const commit = () => {
+    // Older settings may have more precision or be below the editor minimum.
+    if (!edited.current) {
+      onClearValidationError();
+      return;
+    }
+    edited.current = false;
+    if (!invalidStoredValue && draft === currentPercent) return;
+    const trimmed = draft.trim().replace(/%\s*$/, '');
+    const parsed = Number(trimmed) / 100;
+    if (
+      !trimmed ||
+      !Number.isFinite(parsed) ||
+      parsed < minimum ||
+      parsed > maximum
+    ) {
+      setDraft(currentPercent);
+      onInvalid(
+        t('settings.autoCompactThreshold.invalid', {
+          min: formatThresholdPercent(minimum),
+          max: formatThresholdPercent(maximum),
+        }),
+      );
+      return;
+    }
+    const next = Number(parsed.toFixed(4));
+    if (invalidStoredValue || next !== fraction) {
+      applyCommitResult(onCommit(next), () => setDraft(currentPercent));
+    } else {
+      setDraft(currentPercent);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-2">
+      <Input
+        type="text"
+        inputMode="decimal"
+        name={name}
+        autoComplete="off"
+        aria-label={`${label} (%)`}
+        aria-invalid={invalid || undefined}
+        value={draft}
+        disabled={disabled}
+        placeholder={formatThresholdPercent(defaultValue)}
+        className="w-[min(80px,50vw)] max-md:w-full"
+        onInput={() => {
+          edited.current = true;
+          onClearError();
+        }}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            onClearError();
+            edited.current = false;
+            setDraft(currentPercent);
+          }
+        }}
+      />
+      <span aria-hidden="true" className="text-muted-foreground">
+        %
+      </span>
+      {invalidStoredValue && (
+        <span className="text-xs text-muted-foreground" role="status">
+          {t('settings.invalidNumber')}{' '}
+          {t('settings.defaultValue', { value: currentPercent + '%' })}
+        </span>
+      )}
+    </div>
+  );
+}
