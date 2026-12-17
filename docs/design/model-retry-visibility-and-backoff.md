@@ -63,6 +63,6 @@ When a model provider or proxy gateway returns sustained HTTP `429` or `503` res
 
 - **S1**: Unit tests in `packages/core` verify single-attempt outer probes (`7 + N` instead of `7 × N`), narrowed `503 auth_unavailable` budget vs. intact transient `503`/`429` recovery, inner retry progress + `skipDelay`, and abort cleanup.
 - **S2**: Unit tests across `acp-integration`, `acp-bridge`, `serve`, `sdk-typescript`, and `web-shell` verify notification emission/deduped clear, ownership guarding, `/status` snapshot recovery, single-line countdown + non-English locale rendering, and clean `build:managed-host`.
-- **S3**: Unit tests verify `POST /session/:id/retry-now` wakes active retry waits (and is a safe no-op/409 when idle), and mid-backoff `setModel` switches route + wakes sleep while leaving `modelOverride`-pinned turns untouched.
+- **S3**: Unit tests verify `POST /session/:id/retry-now` wakes active retry waits (and idempotently returns `200 { skipped: false }` when idle), and mid-backoff `setModel` switches route + wakes sleep while leaving `modelOverride`-pinned turns untouched.
 - **S4**: Unit tests verify workspace session list fingerprint/projection for `retryStatus` and sidebar / Session Overview status dot differentiation without adding extra row width.
 - **End-to-end integration**: Full build, typecheck, and targeted real-runtime verification on the integrated S1–S4 branch.

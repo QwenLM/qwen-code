@@ -63,6 +63,6 @@
 
 - **S1**：`packages/core` 单测覆盖外层单次探活（`7 + N` 替代 `7 × N`）、`503 auth_unavailable` 收紧上限对比普通 `503`/`429` 完整恢复、内层进度与 `skipDelay`、abort 无定时器泄漏。
 - **S2**：`acp-integration`、`acp-bridge`、`serve`、`sdk-typescript`、`web-shell` 单测覆盖通知发送与去重清除、归属守卫、`/status` 恢复、单行倒计时与非英语 locale 渲染，以及 `build:managed-host` 独立构建绿。
-- **S3**：单测覆盖 `POST /session/:id/retry-now` 唤醒活跃等待（空闲时安全幂等/明确返回），以及退避期 `setModel` 切渠道并立即唤醒且不干扰 `modelOverride` 锁定回合。
+- **S3**：单测覆盖 `POST /session/:id/retry-now` 唤醒活跃等待（空闲时幂等返回 `200 { skipped: false }`），以及退避期 `setModel` 切渠道并立即唤醒且不干扰 `modelOverride` 锁定回合。
 - **S4**：单测覆盖工作区会话列表指纹/投影 `retryStatus`，以及侧栏与 Session Overview 复用单圆点槽位展示重试态、零新增占宽。
 - **端到端集成**：在 S1–S4 集成分支执行完整构建、类型检查与受影响测试集及真实运行态验证。
