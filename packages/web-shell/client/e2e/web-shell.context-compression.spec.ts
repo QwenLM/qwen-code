@@ -36,6 +36,19 @@ for (const theme of ['light', 'dark']) {
           },
         ],
       },
+      settings: {
+        settings: [
+          {
+            key: 'context.autoCompactThreshold',
+            type: 'number',
+            label: 'Auto-compaction threshold',
+            category: 'Context',
+            requiresRestart: false,
+            default: 0.85,
+            values: { effective: 0.85 },
+          },
+        ],
+      },
       state: {
         models: {
           currentModelId: 'qwen-test',
@@ -43,6 +56,20 @@ for (const theme of ['light', 'dark']) {
             { modelId: 'qwen-test', name: 'Qwen Test', contextLimit: 100_000 },
           ],
         },
+      },
+      settings: {
+        v: 1,
+        settings: [
+          {
+            key: 'context.autoCompactThreshold',
+            type: 'number',
+            label: 'Auto-Compact Threshold',
+            category: 'Context',
+            requiresRestart: true,
+            default: 0.85,
+            values: { effective: 0.85 },
+          },
+        ],
       },
     });
     const daemon = await installMockDaemon(page, scenario, {

@@ -8,7 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 const raceState = vi.hoisted(() => ({
   target: '',
