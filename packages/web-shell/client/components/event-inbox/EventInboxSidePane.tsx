@@ -56,6 +56,12 @@ import type {
   EventInboxItem,
   EventInboxSideSessionHost,
 } from './event-inbox-types';
+import {
+  InboxParent,
+  InboxPrCounts,
+  type InboxRelations,
+} from './InboxRelations';
+import { InboxRetry } from './InboxRetry';
 import styles from './EventInboxSidePane.module.css';
 
 export interface SidePaneLiveSessionReport {
@@ -106,6 +112,7 @@ function TerminalArchivedReporter({
 }
 
 export interface EventInboxSidePaneProps {
+  relations: InboxRelations;
   item: EventInboxItem;
   isResolved: boolean;
   resolvedReason?: 'auto_resolved' | 'acked';
@@ -134,6 +141,7 @@ export interface EventInboxSidePaneProps {
 }
 
 export function EventInboxSidePane({
+  relations,
   item,
   isResolved,
   resolvedReason,
@@ -344,6 +352,22 @@ export function EventInboxSidePane({
           <ChatPane
             sessionId={card.sessionId}
             title={card.label}
+            renderTurnRecovery={
+              !isResolved &&
+              !actionBusy &&
+              relations.canRetry(card) &&
+              (item.kind === 'turn_errored' ||
+                item.kind === 'sub_session_failed')
+                ? (models, blocks) => (
+                    <InboxRetry
+                      key={item.id}
+                      card={card}
+                      models={models}
+                      blocks={blocks}
+                    />
+                  )
+                : undefined
+            }
             workspaceCwd={isStandalone ? undefined : card.workspaceCwd}
             embedded
             isActive
@@ -444,6 +468,11 @@ export function EventInboxSidePane({
             </div>
             {card ? (
               <div className={styles.metaRow}>
+                <InboxParent
+                  card={card}
+                  relations={relations}
+                  open={onOpenSessionFull}
+                />
                 {wsLabel ? (
                   <span className={styles.metaPill}>{wsLabel}</span>
                 ) : null}
@@ -460,6 +489,7 @@ export function EventInboxSidePane({
                     compact
                   />
                 ) : null}
+                <InboxPrCounts card={card} relations={relations} />
               </div>
             ) : null}
           </div>
