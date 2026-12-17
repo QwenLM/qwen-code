@@ -46,6 +46,14 @@ import {
   WorktreeCleanupWizard,
   type WorktreeWizardState,
 } from './worktree-cleanup/WorktreeCleanupWizard';
+import { WorktreeScopeToggle } from './worktree-cleanup/WorktreeScopeToggle';
+import {
+  belongsToWorkspaceScope,
+  buildWorktreeSessionDisplay,
+  getWorkspaceShortName,
+  sameWorkspacePath,
+  type WorktreeScope,
+} from './worktree-cleanup/worktree-ownership-scope';
 import cleanupStyles from './worktree-cleanup/WorktreeCleanup.module.css';
 import styles from './GitWorktreesDialog.module.css';
 
@@ -184,6 +192,7 @@ function refusalSentence(
 
 const WorktreeRow = memo(function WorktreeRow({
   worktree,
+  workspaceCwd,
   status,
   sessions,
   governance,
@@ -197,6 +206,7 @@ const WorktreeRow = memo(function WorktreeRow({
   onCancelRemove,
 }: {
   worktree: DaemonGitWorktree;
+  workspaceCwd: string;
   status: DaemonGitWorktreeStatus | null | undefined;
   sessions: DaemonSessionSummary[];
   governance: WorktreeGovernanceEntry;
@@ -206,7 +216,7 @@ const WorktreeRow = memo(function WorktreeRow({
   /** A removal of THIS worktree is in flight, whichever row is confirming. */
   busy: boolean;
   onToggleSelect: (path: string) => void;
-  onOpenSession?: (sessionId: string) => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onRemove: (path: string, force: boolean) => void;
   onCancelRemove: () => void;
 }) {
@@ -381,6 +391,17 @@ const WorktreeRow = memo(function WorktreeRow({
   const blockTooltip = governance.blockReason
     ? t(`worktreeOps.block.${governance.blockReason}`)
     : undefined;
+  const sessionDisplay = buildWorktreeSessionDisplay(worktree, sessions);
+  const hasSessionRow =
+    sessionDisplay.chips.length > 0 ||
+    sessionDisplay.overflowCount > 0 ||
+    sessionDisplay.archivedCount > 0;
+  const foreignOwnerCwd =
+    !worktree.isWorkspace &&
+    worktree.ownerWorkspaceCwd &&
+    !sameWorkspacePath(worktree.ownerWorkspaceCwd, workspaceCwd)
+      ? worktree.ownerWorkspaceCwd
+      : undefined;
 
   return (
     <div className={styles.row} data-testid="git-worktree-row" ref={rowRef}>
@@ -405,9 +426,33 @@ const WorktreeRow = memo(function WorktreeRow({
             {t('gitWorktrees.main')}
           </span>
         )}
-        {worktree.isWorkspace && (
+        {governance.isCurrentWorkspaceCheckout && (
           <span className={`${styles.badge} ${styles.badgeMain}`}>
             {t('gitWorktrees.current')}
+          </span>
+        )}
+        {governance.isOtherWorkspace && (
+          <span
+            className={`${styles.badge} ${styles.badgeWarn}`}
+            title={worktree.ownerWorkspaceCwd ?? worktree.path}
+            data-testid="worktree-other-workspace-badge"
+          >
+            {t('worktreeOps.badge.otherWorkspace', {
+              name: getWorkspaceShortName(
+                worktree.ownerWorkspaceCwd ?? worktree.path,
+              ),
+            })}
+          </span>
+        )}
+        {foreignOwnerCwd && (
+          <span
+            className={styles.badge}
+            title={foreignOwnerCwd}
+            data-testid="worktree-owner-badge"
+          >
+            {t('worktreeOps.badge.ownerWorkspace', {
+              name: getWorkspaceShortName(foreignOwnerCwd),
+            })}
           </span>
         )}
         {worktree.locked !== undefined && (
@@ -441,6 +486,12 @@ const WorktreeRow = memo(function WorktreeRow({
             {t('worktreeOps.badge.runningSession')}
           </span>
         )}
+        {governance.hasOtherWorkspaceActiveSession &&
+          !governance.hasRunningSession && (
+            <span className={cleanupStyles.tagRunning}>
+              {t('worktreeOps.badge.otherWorkspaceSession')}
+            </span>
+          )}
         {governance.isStale7d && (
           <span className={cleanupStyles.tagStale}>
             {t('worktreeOps.badge.stale7d')}
@@ -481,26 +532,50 @@ const WorktreeRow = memo(function WorktreeRow({
         )}
       </div>
       <div className={styles.path}>{worktree.path}</div>
-      {sessions.length > 0 && (
+      {hasSessionRow && (
         <div className={styles.sessions}>
-          {sessions.map((session) => {
-            const live =
-              (session.clientCount ?? 0) > 0 ||
-              session.hasActivePrompt === true;
-            const label = session.displayName || session.sessionId.slice(0, 8);
-            return (
-              <button
-                key={session.sessionId}
-                type="button"
-                className={`${styles.sessionChip}${live ? ` ${styles.sessionLive}` : ''}`}
-                title={label}
-                disabled={!onOpenSession}
-                onClick={() => onOpenSession?.(session.sessionId)}
-              >
-                {label}
-              </button>
-            );
-          })}
+          {sessionDisplay.chips.map((chip) => (
+            <button
+              key={chip.sessionId}
+              type="button"
+              className={`${styles.sessionChip}${chip.isLive ? ` ${styles.sessionLive}` : ''}`}
+              title={chip.title}
+              disabled={!onOpenSession}
+              onClick={() => {
+                if (!onOpenSession) return;
+                if (
+                  chip.workspaceCwd &&
+                  !sameWorkspacePath(chip.workspaceCwd, workspaceCwd)
+                ) {
+                  onOpenSession(chip.sessionId, chip.workspaceCwd);
+                } else {
+                  onOpenSession(chip.sessionId);
+                }
+              }}
+            >
+              {chip.title}
+            </button>
+          ))}
+          {sessionDisplay.overflowCount > 0 && (
+            <span
+              className={styles.sessionMeta}
+              data-testid="worktree-sessions-more"
+            >
+              {t('worktreeOps.sessions.more', {
+                count: sessionDisplay.overflowCount,
+              })}
+            </span>
+          )}
+          {sessionDisplay.archivedCount > 0 && (
+            <span
+              className={styles.sessionMeta}
+              data-testid="worktree-sessions-archived"
+            >
+              {t('worktreeOps.sessions.archivedCount', {
+                count: sessionDisplay.archivedCount,
+              })}
+            </span>
+          )}
         </div>
       )}
       {confirmNode}
@@ -515,7 +590,7 @@ export function GitWorktreesContent({
   onSubtitleChange,
 }: {
   workspaceCwd: string;
-  onOpenSession?: (sessionId: string) => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onNewWorktreeSession?: () => void;
   onSubtitleChange?: (subtitle: string | undefined) => void;
 }) {
@@ -536,6 +611,7 @@ export function GitWorktreesContent({
     Record<string, DaemonGitWorktreeStatus | null>
   >({});
   const [filter, setFilter] = useState('');
+  const [scope, setScope] = useState<WorktreeScope>('this_workspace');
   const [governanceFilter, setGovernanceFilter] =
     useState<WorktreeGovernanceFilter>('all');
   const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(
@@ -590,6 +666,7 @@ export function GitWorktreesContent({
     setRemoval(null);
     batchAbortRef.current?.abort();
     batchAbortRef.current = null;
+    setScope('this_workspace');
     setGovernanceFilter('all');
     setSelectedPaths(new Set());
     setWizard({ stage: 'idle' });
@@ -646,9 +723,13 @@ export function GitWorktreesContent({
     if (!list?.available) return;
     let cancelled = false;
     const ws = client.workspaceByCwd(workspaceCwd);
-    const queue = list.worktrees
-      .filter((w) => w.prunable === undefined && !w.bare)
-      .map((w) => w.path);
+    const liveWorktrees = list.worktrees.filter(
+      (w) => w.prunable === undefined && !w.bare,
+    );
+    const queue = [
+      ...liveWorktrees.filter((w) => belongsToWorkspaceScope(w, workspaceCwd)),
+      ...liveWorktrees.filter((w) => !belongsToWorkspaceScope(w, workspaceCwd)),
+    ].map((w) => w.path);
     const worker = async () => {
       while (!cancelled) {
         const next = queue.shift();
@@ -862,7 +943,7 @@ export function GitWorktreesContent({
     return byPath;
   }, [sessions]);
 
-  const governanceEntries = useMemo(() => {
+  const allGovernanceEntries = useMemo(() => {
     if (!list?.available) return [] as WorktreeGovernanceEntry[];
     const nowMs = Date.now();
     return list.worktrees
@@ -880,9 +961,27 @@ export function GitWorktreesContent({
           statusEntry,
           sessionsByPath.get(worktree.path) ?? NO_SESSIONS,
           nowMs,
+          workspaceCwd,
         );
       });
-  }, [list, gone, statuses, sessionsByPath]);
+  }, [list, gone, statuses, sessionsByPath, workspaceCwd]);
+
+  const thisWorkspaceEntries = useMemo(
+    () =>
+      allGovernanceEntries.filter((entry) =>
+        belongsToWorkspaceScope(entry.worktree, workspaceCwd),
+      ),
+    [allGovernanceEntries, workspaceCwd],
+  );
+  const hasMultiWorkspace =
+    thisWorkspaceEntries.length < allGovernanceEntries.length;
+  const effectiveScope: WorktreeScope = hasMultiWorkspace
+    ? scope
+    : 'all_in_repo';
+  const governanceEntries =
+    effectiveScope === 'this_workspace'
+      ? thisWorkspaceEntries
+      : allGovernanceEntries;
 
   const entryByPath = useMemo(() => {
     const map = new Map<string, WorktreeGovernanceEntry>();
@@ -906,7 +1005,13 @@ export function GitWorktreesContent({
           (!q ||
             entry.worktree.path.toLowerCase().includes(q) ||
             (entry.worktree.branch ?? '').toLowerCase().includes(q) ||
-            (entry.worktree.slug ?? '').toLowerCase().includes(q)),
+            (entry.worktree.slug ?? '').toLowerCase().includes(q) ||
+            (entry.worktree.ownerWorkspaceCwd ?? '')
+              .toLowerCase()
+              .includes(q) ||
+            (entry.worktree.sessionSummary?.primarySessionTitle ?? '')
+              .toLowerCase()
+              .includes(q)),
       ),
     [governanceEntries, governanceFilter, q],
   );
@@ -1127,6 +1232,7 @@ export function GitWorktreesContent({
             <WorktreeRow
               key={worktree.path}
               worktree={worktree}
+              workspaceCwd={workspaceCwd}
               status={statuses[worktree.path]}
               sessions={sessionsByPath.get(worktree.path) ?? NO_SESSIONS}
               governance={entry}
@@ -1163,6 +1269,14 @@ export function GitWorktreesContent({
             onChange={(e) => setFilter(e.target.value)}
           />
         </label>
+        {list?.available && hasMultiWorkspace && (
+          <WorktreeScopeToggle
+            scope={scope}
+            thisWorkspaceCount={thisWorkspaceEntries.length}
+            allInRepoCount={allGovernanceEntries.length}
+            onChange={setScope}
+          />
+        )}
         {onNewWorktreeSession && list?.available && (
           <button
             type="button"

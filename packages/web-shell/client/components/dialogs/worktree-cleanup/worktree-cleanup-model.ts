@@ -10,6 +10,10 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  hasOtherWorkspaceActiveSession,
+  isCurrentWorkspaceCheckout,
+} from './worktree-ownership-scope';
 
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -33,9 +37,11 @@ export const WORKTREE_GOVERNANCE_FILTERS: readonly WorktreeGovernanceFilter[] =
 export type WorktreeSafetyBlockReason =
   | 'main'
   | 'current_workspace'
+  | 'other_workspace'
   | 'bare'
   | 'locked'
   | 'running_session'
+  | 'other_workspace_session'
   | 'dirty'
   | 'status_pending'
   | 'status_unavailable';
@@ -50,6 +56,11 @@ export interface WorktreeGovernanceEntry {
   isClean: boolean;
   isDirty: boolean;
   dirtyCount: number;
+  sessionTotalCount: number;
+  archivedSessionCount: number;
+  isCurrentWorkspaceCheckout: boolean;
+  isOtherWorkspace: boolean;
+  hasOtherWorkspaceActiveSession: boolean;
   hasRunningSession: boolean;
   hasNoSession: boolean;
   terminalPrState: WorktreeTerminalPrState;
@@ -148,14 +159,45 @@ export function classifyWorktreeGovernance(
   status: WorktreeStatusEntry | undefined,
   sessions: readonly DaemonSessionSummary[],
   nowMs: number = Date.now(),
+  currentWorkspaceCwd?: string,
 ): WorktreeGovernanceEntry {
   const isPrunable = worktree.prunable !== undefined;
-  const hasRunningSession = sessions.some(isSessionRunningOrActive);
-  const hasNoSession = !worktree.isMain && sessions.length === 0;
-  const terminalPrState = classifyTerminalPrState(sessions);
+  const summary = worktree.sessionSummary;
+  const currentWsCheckout = isCurrentWorkspaceCheckout(
+    worktree,
+    currentWorkspaceCwd,
+  );
+  const isOtherWorkspace = worktree.isWorkspace && !currentWsCheckout;
+
+  const sessionTotalCount =
+    summary !== undefined ? summary.totalCount : sessions.length;
+  const archivedSessionCount =
+    summary !== undefined ? summary.archivedCount : 0;
+  const hasRunningSession =
+    summary !== undefined
+      ? summary.runningCount > 0
+      : sessions.some(isSessionRunningOrActive);
+  const otherWorkspaceActive = hasOtherWorkspaceActiveSession(
+    worktree,
+    sessions,
+    currentWorkspaceCwd,
+  );
+  const hasNoSession =
+    !worktree.isMain && !worktree.isWorkspace && sessionTotalCount === 0;
+  const terminalPrState: WorktreeTerminalPrState =
+    summary !== undefined
+      ? summary.hasOpenPr
+        ? null
+        : (summary.terminalPrState ?? null)
+      : classifyTerminalPrState(sessions);
   const hasMergedOrClosedPr = terminalPrState !== null;
-  const lastActivityMs = latestSessionActivityMs(sessions);
+  const lastActivityMs =
+    summary !== undefined
+      ? parseTimestampMs(summary.latestActivityAt)
+      : latestSessionActivityMs(sessions);
   const isStale7d =
+    !worktree.isMain &&
+    !worktree.isWorkspace &&
     lastActivityMs !== null &&
     !hasRunningSession &&
     nowMs - lastActivityMs >= SEVEN_DAYS_MS;
@@ -170,13 +212,15 @@ export function classifyWorktreeGovernance(
   if (worktree.isMain) {
     blockReason = 'main';
   } else if (worktree.isWorkspace) {
-    blockReason = 'current_workspace';
+    blockReason = currentWsCheckout ? 'current_workspace' : 'other_workspace';
   } else if (worktree.bare) {
     blockReason = 'bare';
   } else if (worktree.locked !== undefined) {
     blockReason = 'locked';
   } else if (hasRunningSession) {
     blockReason = 'running_session';
+  } else if (otherWorkspaceActive) {
+    blockReason = 'other_workspace_session';
   } else if (!isPrunable) {
     if (status === undefined || status.kind === 'loading') {
       blockReason = 'status_pending';
@@ -195,6 +239,11 @@ export function classifyWorktreeGovernance(
     isClean,
     isDirty,
     dirtyCount,
+    sessionTotalCount,
+    archivedSessionCount,
+    isCurrentWorkspaceCheckout: currentWsCheckout,
+    isOtherWorkspace,
+    hasOtherWorkspaceActiveSession: otherWorkspaceActive,
     hasRunningSession,
     hasNoSession,
     terminalPrState,

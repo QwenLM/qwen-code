@@ -254,14 +254,35 @@ describe('workspace git worktree routes', () => {
     );
     expect(response.status).toBe(200);
     expect(listMock).toHaveBeenCalledWith(ROOT, {});
+    const emptySummary = {
+      totalCount: 0,
+      activeCount: 0,
+      archivedCount: 0,
+      runningCount: 0,
+    };
     expect(response.body).toEqual({
       v: 1,
       workspaceCwd: ROOT,
       available: true,
       worktrees: [
-        { ...MAIN, isWorkspace: true },
-        { ...LINKED, isWorkspace: false, slug: 'swift-fox' },
-        { ...OUTSIDE, isWorkspace: false },
+        {
+          ...MAIN,
+          isWorkspace: true,
+          ownerWorkspaceCwd: ROOT,
+          sessionSummary: emptySummary,
+        },
+        {
+          ...LINKED,
+          isWorkspace: false,
+          ownerWorkspaceCwd: ROOT,
+          sessionSummary: emptySummary,
+          slug: 'swift-fox',
+        },
+        {
+          ...OUTSIDE,
+          isWorkspace: false,
+          sessionSummary: emptySummary,
+        },
       ],
     });
   });

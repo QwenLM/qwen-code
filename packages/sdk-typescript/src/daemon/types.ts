@@ -581,7 +581,9 @@ export interface DaemonGitBranchesResult {
 export type {
   DaemonGitWorktree,
   DaemonGitWorktreeRemoveResult,
+  DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,
 } from './git-worktree-types.js';
 

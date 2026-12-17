@@ -69,7 +69,7 @@ export function GitDialog({
     forceCreate?: boolean,
   ) => Promise<string | undefined>;
   /** Worktrees tab: switch to a session that lives in a worktree. */
-  onOpenSession?: (sessionId: string) => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   /** Worktrees tab: start a new session in a fresh worktree. */
   onNewWorktreeSession?: () => void;
   onClose: () => void;
