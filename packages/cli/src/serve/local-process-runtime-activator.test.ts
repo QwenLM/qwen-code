@@ -422,7 +422,9 @@ process.on('SIGTERM', () => process.exit(0));
     const { activator } = await setup(1);
     const workspace = scope();
     const use = activator.activate(workspace);
-    await use.endpoint;
+    const { boot } = await use.endpoint;
+    const output = path.join(boot.outputRoot, 'result');
+    await writeFile(output, 'unfinished');
     try {
       use.beginOperation()(false);
       use.release('cancelled');
@@ -438,13 +440,14 @@ process.on('SIGTERM', () => process.exit(0));
         code: 'managed_runtime_capacity_exhausted',
       });
       await expect(activator.close()).rejects.toBe(failure);
+      await expect(readFile(output, 'utf8')).resolves.toBe('unfinished');
     } finally {
       active.splice(active.indexOf(activator), 1);
       await activator.close().catch(() => {});
     }
   });
 
-  it('recovers capacity after the registry releases a worker whose stop timed out', async () => {
+  it('recovers capacity and removes output after a timed-out worker exits', async () => {
     const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
     const workspace = scope();
@@ -463,24 +466,88 @@ process.on('SIGTERM', () => process.exit(0));
       ).rejects.toMatchObject({
         code: 'managed_runtime_capacity_exhausted',
       });
-      await exitWorker();
-      expect(activator.workspaceActivity(workspace.runtime)).toBe(0);
       await expect(readFile(output, 'utf8')).resolves.toBe('unfinished');
       await expect(
         activator.reloadWorkspace(workspace.runtime),
       ).rejects.toThrow('surviving pgids=[stub]');
+      await exitWorker();
+      expect(activator.workspaceActivity(workspace.runtime)).toBe(0);
+      await activator.reloadWorkspace(workspace.runtime);
+      await expect(readFile(output)).rejects.toMatchObject({ code: 'ENOENT' });
       activator.completeReload(workspace.runtime);
       const replacement = activator.activate(workspace);
       expect((await replacement.endpoint).boot.epoch).toBe(2);
       replacement.release('completed');
-      await expect(
-        activator.revokeWorkspace(workspace.runtime),
-      ).rejects.toThrow('surviving pgids=[stub]');
+      await activator.revokeWorkspace(workspace.runtime);
       await replacement.exited;
-      await expect(activator.close()).rejects.toThrow('surviving pgids=[stub]');
+      await activator.close();
     } finally {
       active.splice(active.indexOf(activator), 1);
       await activator.close().catch(() => {});
+    }
+  });
+
+  it('joins deferred removal and reports its failure instead of the timeout', async () => {
+    const exitWorker = stubFailingTerminate();
+    const { activator } = await setup(1);
+    const workspace = scope();
+    await activator.activate(workspace).endpoint;
+    const removal = pauseNextRemoval();
+    try {
+      await expect(
+        activator.reloadWorkspace(workspace.runtime),
+      ).rejects.toBeInstanceOf(ProcessTreeExitTimeoutError);
+      activator.completeReload(workspace.runtime);
+      await exitWorker();
+      const retry = activator.revokeWorkspace(workspace.runtime);
+      const closing = activator.close();
+      const settled = vi.fn();
+      void retry.then(settled, settled);
+      void closing.then(settled, settled);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+      const failure = new Error('deferred removal failed');
+      removal.reject(failure);
+      await expect(retry).rejects.toBe(failure);
+      await expect(closing).rejects.toBe(failure);
+      await expect(activator.revokeWorkspace(workspace.runtime)).rejects.toBe(
+        failure,
+      );
+    } finally {
+      removal.resolve();
+      active.splice(active.indexOf(activator), 1);
+      await activator.close().catch(() => {});
+    }
+  });
+
+  it('waits for deferred removal started during registry shutdown', async () => {
+    const exitWorker = stubFailingTerminate();
+    const { activator } = await setup(1);
+    const workspace = scope();
+    await activator.activate(workspace).endpoint;
+    await expect(
+      activator.revokeWorkspace(workspace.runtime),
+    ).rejects.toBeInstanceOf(ProcessTreeExitTimeoutError);
+    const removal = pauseNextRemoval();
+    const realShutdown = ProcessRegistry.prototype.shutdown;
+    const shutdownSpy = vi
+      .spyOn(ProcessRegistry.prototype, 'shutdown')
+      .mockImplementation(async function (this: ProcessRegistry) {
+        await exitWorker();
+        await realShutdown.call(this);
+      });
+    onTestFinished(() => shutdownSpy.mockRestore());
+    try {
+      const closing = activator.close();
+      const settled = vi.fn();
+      void closing.then(settled, settled);
+      await Promise.race([removal.started, closing]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+      removal.resolve();
+      await closing;
+    } finally {
+      removal.resolve();
     }
   });
 
@@ -507,18 +574,16 @@ process.on('SIGTERM', () => process.exit(0));
   });
 
   it('preserves the registry shutdown aggregate over earlier and current failures', async () => {
-    const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
     const workspace = scope();
     const use = activator.activate(workspace);
     await use.endpoint;
-    await expect(activator.revokeWorkspace(workspace.runtime)).rejects.toThrow(
-      'surviving pgids=[stub]',
+    const earlier = new Error('earlier removal failed');
+    vi.mocked(rm).mockRejectedValueOnce(earlier);
+    await expect(activator.revokeWorkspace(workspace.runtime)).rejects.toBe(
+      earlier,
     );
     use.release('completed');
-    // Let the fixture exit normally so a forced exit on Windows cannot
-    // cause the real shutdown to throw before the stub returns its error.
-    await exitWorker();
     const next = activator.activate(scope('b'));
     await next.endpoint;
     const removalFailure = new Error('current removal failed');

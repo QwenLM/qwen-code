@@ -35,10 +35,15 @@ export class ProcessExitError extends Error {}
 /** Only the exit deadline elapsed. A later registry release can free capacity. */
 export class ProcessTreeExitTimeoutError extends Error {}
 
-function treeExitTimeout(message: string, cleanupError?: Error): Error {
-  return cleanupError
-    ? new Error(`${message}; ${cleanupError.message}`)
-    : new ProcessTreeExitTimeoutError(message);
+function treeExitTimeout(
+  message: string,
+  cleanupError: Error | undefined,
+  canReclaim = true,
+): Error {
+  if (cleanupError) return new Error(`${message}; ${cleanupError.message}`);
+  return canReclaim
+    ? new ProcessTreeExitTimeoutError(message)
+    : new Error(message);
 }
 
 export interface ProcessAttachmentOptions {
@@ -179,6 +184,7 @@ class TrackedChild implements TrackedChildProcess {
   });
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   private readonly knownGroups = new Set<number>();
+  private hasOwnershipSnapshot = false;
   private cleanupProofError: Error | undefined;
   private exitInfo: AcpChannelExitInfo | undefined;
   private exitedSettled = false;
@@ -451,6 +457,7 @@ class TrackedChild implements TrackedChildProcess {
           `ACP child pid=${rootPid} did not exit with its owned process groups ` +
             `within ${EXIT_DEADLINE_MS}ms (surviving pgids=${groups})`,
           this.cleanupProofError,
+          this.hasOwnershipSnapshot,
         );
       }
       await delay(
@@ -544,6 +551,10 @@ class TrackedChild implements TrackedChildProcess {
   }
 
   private mergeSnapshot(snapshot: OwnershipSnapshot): void {
+    // After early root exit, releasing the known root group alone cannot
+    // account for descendants that started independent process groups.
+    this.hasOwnershipSnapshot =
+      snapshot.rootIsGroupLeader && !snapshot.truncated;
     if (!snapshot.rootIsGroupLeader) {
       const rootPid = this.rootPid;
       if (snapshot.rootSeen && rootPid) this.knownGroups.delete(rootPid);

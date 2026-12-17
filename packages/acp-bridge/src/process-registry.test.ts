@@ -540,6 +540,44 @@ describe('ProcessRegistry', () => {
     expect(registry.activeProcessCount).toBe(0);
   });
 
+  it.each(['before', 'during'])(
+    'does not allow slot recovery after a timeout if the root exited %s the initial snapshot',
+    async (timing) => {
+      vi.useFakeTimers();
+      setPlatform('linux');
+      setAsyncProcessTable('1234 1 1234 S 1');
+      const registry = new ProcessRegistry();
+      const child = fakeChild(1234);
+      const tracked = registry
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      const aliveGroups = new Set([1234]);
+      mockGroupKills(aliveGroups, () => {});
+
+      if (timing === 'before') child.emit('exit', 0, null);
+      const terminating = tracked.terminate().catch((error: unknown) => error);
+      if (timing === 'during') {
+        // Escalation cannot take a synchronous snapshot either.
+        setSyncProcessTable('');
+        tracked.killSync();
+        child.emit('exit', null, 'SIGKILL');
+      }
+      await vi.advanceTimersByTimeAsync(10_000);
+      const failure = await terminating;
+      expect(failure).toMatchObject({
+        message:
+          'ACP child pid=1234 did not exit with its owned process groups within 10000ms (surviving pgids=1234)',
+      });
+      expect(failure).not.toBeInstanceOf(ProcessTreeExitTimeoutError);
+      expect(registry.activeProcessCount).toBe(1);
+
+      aliveGroups.clear();
+      await vi.advanceTimersByTimeAsync(250);
+      await tracked.registryReleased;
+      expect(registry.activeProcessCount).toBe(0);
+    },
+  );
+
   it('releases a Linux process group containing only zombies after escalation', async () => {
     vi.useFakeTimers();
     setPlatform('linux');

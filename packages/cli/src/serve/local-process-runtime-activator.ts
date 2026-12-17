@@ -313,7 +313,12 @@ export class LocalProcessRuntimeActivator {
     // Earlier stops contribute only through firstCleanupFailure, in failure order.
     await Promise.allSettled(pending);
     // A surviving child takes precedence over any output cleanup error.
-    await this.registry.shutdown();
+    try {
+      await this.registry.shutdown();
+    } finally {
+      // The drain itself can release a worker that previously timed out.
+      await Promise.allSettled(this.pendingStops.values());
+    }
     const failure = results.find((result) => result.status === 'rejected');
     if (failure) throw failure.reason;
     if (this.firstCleanupFailure !== undefined) throw this.firstCleanupFailure;
@@ -462,41 +467,48 @@ export class LocalProcessRuntimeActivator {
   private stop(g: Generation, reason: Error): Promise<void> {
     if (g.stop) return g.stop;
     g.retiring = true;
-    const releaseSlot = () => {
-      if (this.generations.get(g.key) === g) this.generations.delete(g.key);
-    };
-    g.stop = (async () => {
+    const stop = (async () => {
       await g.endpoint.catch(() => {});
       if (g.tracked) {
         try {
           await g.tracked.terminate();
         } catch (error) {
-          if (!(error instanceof ProcessExitError)) {
-            // A tree cleanup error can outlive registry ownership of the root.
-            if (error instanceof ProcessTreeExitTimeoutError)
-              void g.tracked.registryReleased.then(releaseSlot);
-            throw error;
-          }
+          if (!(error instanceof ProcessExitError)) throw error;
           this.log(g, 'terminated');
         }
       }
-      releaseSlot();
-      await rm(g.boot.outputRoot, { recursive: true, force: true });
-      this.log(g, 'released');
+      await this.removeOutput(g);
       g.resolveExit();
-    })().catch((error) => {
-      g.rejectExit(error);
-      this.workspaceFailures.set(g.scope.runtime, error);
-      this.log(g, 'cleanup_failed');
-      this.firstCleanupFailure ??= error;
-      throw error;
-    });
-    this.pendingStops.set(g, g.stop);
-    const settled = () => this.pendingStops.delete(g);
-    void g.stop.then(settled, settled);
+    })();
+    this.trackStop(g, stop);
     // Abort listeners can synchronously request another stop.
     g.controller.abort(reason);
-    return g.stop;
+    return stop;
+  }
+  private async removeOutput(g: Generation): Promise<void> {
+    if (this.generations.get(g.key) === g) this.generations.delete(g.key);
+    await rm(g.boot.outputRoot, { recursive: true, force: true });
+    this.log(g, 'released');
+  }
+  private trackStop(g: Generation, stop: Promise<void>): void {
+    g.stop = stop;
+    this.pendingStops.set(g, stop);
+    const settled = () => this.pendingStops.delete(g);
+    void stop.then(settled, (error: unknown) => {
+      settled();
+      g.rejectExit(error);
+      if (error instanceof ProcessTreeExitTimeoutError && g.tracked) {
+        // Until release, retries see the rejected stop. Once released they
+        // join directory removal, without retaining a recovered timeout.
+        void g.tracked.registryReleased.then(() => {
+          this.trackStop(g, this.removeOutput(g));
+        });
+      } else {
+        this.workspaceFailures.set(g.scope.runtime, error);
+        this.firstCleanupFailure ??= error;
+      }
+      this.log(g, 'cleanup_failed');
+    });
   }
   private log(g: Generation, event: string): void {
     this.options.log(event, {
