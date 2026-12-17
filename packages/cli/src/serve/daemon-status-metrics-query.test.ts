@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import supertest from 'supertest';
@@ -19,7 +22,10 @@ import {
 import type { LoadAdmissionSnapshot } from './load-admission.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import { createServeApp } from './server.js';
-import { getServeAppLifecycle } from './serve-app-lifecycle.js';
+import {
+  getServeAppLifecycle,
+  ServeAppLifecycleController,
+} from './serve-app-lifecycle.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { DaemonWorkspaceService } from './workspace-service/index.js';
 
@@ -439,6 +445,62 @@ describe('GET /daemon/status lightweight metrics query option', () => {
   });
 });
 
+describe('GET /daemon/inbox through the real serve app', () => {
+  it('requires authentication and returns the same redacted snapshot as the internal reader', async () => {
+    const base = makeOptions();
+    const token = 'inbox-test-token';
+    const root = await mkdtemp(join(tmpdir(), 'daemon-inbox-http-'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', root);
+    const app = createServeApp(
+      { ...base.opts, port: 31234, token },
+      undefined,
+      {
+        boundWorkspace: WORKSPACE,
+        primaryWorkspaceTrusted: true,
+        bridge: Object.assign(base.bridge, {
+          listWorkspaceSessions: () => [
+            {
+              sessionId: 'inbox-session',
+              workspaceCwd: WORKSPACE,
+              createdAt: '2026-12-01',
+              clientCount: 0,
+              hasActivePrompt: false,
+              hasTurnError: true,
+              turnError: { message: 'secret' },
+            },
+          ],
+        }),
+        workspace: base.workspace,
+        deviceFlowRegistry: base.deviceFlowRegistry,
+        serveAppLifecycle: new ServeAppLifecycleController(),
+      },
+    );
+    try {
+      const read = () =>
+        supertest(app).get('/daemon/inbox').set('Host', '127.0.0.1:31234');
+      expect((await read()).status).toBe(401);
+      const response = await read().set('Authorization', `Bearer ${token}`);
+      expect(response.status).toBe(200);
+      expect(response.headers['cache-control']).toBe('no-store');
+      const inbox = app.locals[
+        'daemonInbox'
+      ] as import('./inbox/collector.js').DaemonInbox;
+      expect(response.body.events).toEqual(inbox.current());
+      expect(response.body.events).toContainEqual(
+        expect.objectContaining({
+          kind: 'turn_errored',
+          sessionId: 'inbox-session',
+        }),
+      );
+      expect(response.text).not.toContain('secret');
+    } finally {
+      await getServeAppLifecycle(app).close();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('GET /daemon/status metrics option through the real serve app', () => {
   it('accepts metrics=0 to omit runtime.metrics and rejects invalid metrics values', async () => {
     const getMetricsSeries = vi.fn(() => []);
@@ -755,6 +817,55 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
     expect(
       Buffer.byteLength(JSON.stringify(twoAlertHealth), 'utf8'),
     ).toBeGreaterThan(healthBytes);
+  });
+
+  it('returns only the latest bucket in summary by default while full and metricsSince keep history', async () => {
+    const b1: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 1_000 };
+    const b2: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 6_000 };
+    const b3: DaemonMetricsBucket = { ...METRICS_BUCKET, t: 11_000 };
+    const sharedInputs = {
+      ...makeOptions(),
+      getMetricsSeries: () => [b1, b2, b3],
+      getSlowRoutes: () => [],
+    };
+
+    const summary = await buildDaemonStatusResponse('summary', sharedInputs);
+    expect(summary.runtime.metrics?.series).toEqual([b3]);
+
+    const full = await buildDaemonStatusResponse('full', sharedInputs);
+    expect(full.runtime.metrics?.series).toEqual([b1, b2, b3]);
+
+    const delta = await buildDaemonStatusResponse('summary', {
+      ...sharedInputs,
+      metricsSince: 1_000,
+    });
+    expect(delta.runtime.metrics?.series).toEqual([b2, b3]);
+
+    const { poll } = captureStatusRoute(sharedInputs);
+    const httpDefault = await poll({});
+    expect(
+      (
+        (httpDefault.body['runtime'] as Record<string, unknown>)[
+          'metrics'
+        ] as Record<string, unknown>
+      )['series'],
+    ).toEqual([b3]);
+    const httpSummary = await poll({ detail: 'summary' });
+    expect(
+      (
+        (httpSummary.body['runtime'] as Record<string, unknown>)[
+          'metrics'
+        ] as Record<string, unknown>
+      )['series'],
+    ).toEqual([b3]);
+    const httpFull = await poll({ detail: 'full' });
+    expect(
+      (
+        (httpFull.body['runtime'] as Record<string, unknown>)[
+          'metrics'
+        ] as Record<string, unknown>
+      )['series'],
+    ).toEqual([b1, b2, b3]);
   });
 
   it('filters runtime.metrics.series strictly to t > metricsSince while keeping runtime.metrics present', async () => {

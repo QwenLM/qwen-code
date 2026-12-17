@@ -382,7 +382,15 @@ describe('ACP tool-result text projection', () => {
     const contentProjected = projectAcpToolResultUpdate(
       toolUpdate(longContent, structuredRaw),
     );
-    expect(asRecord(contentProjected)['rawOutput']).toBe(structuredRaw);
+    const projectedStructuredRaw = asRecord(contentProjected)['rawOutput'];
+    expect(projectedStructuredRaw).not.toBe(structuredRaw);
+    expect(projectedStructuredRaw).toMatchObject({
+      value: expect.stringContaining(ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER),
+    });
+    const projectedValue = (projectedStructuredRaw as { value: string }).value;
+    expect(projectedValue.startsWith('r')).toBe(true);
+    expect(projectedValue.endsWith('r')).toBe(true);
+    expect(jsonBytes(projectedStructuredRaw)).toBeLessThanOrEqual(65_536);
     expect(
       jsonBytes(asRecord(contentProjected)['content']),
     ).toBeLessThanOrEqual(65_536);
@@ -550,5 +558,240 @@ describe('ACP tool-result text projection', () => {
 
     expect(() => JSON.parse(encoded)).not.toThrow();
     expect(Buffer.byteLength(encoded, 'utf8')).toBeLessThan(256 * 1024);
+  });
+
+  it('bounds an oversized task_execution rawOutput while preserving progress skeleton', () => {
+    const sourceCalls = Array.from({ length: 60 }, (_, index) => ({
+      callId: `call-${index}`,
+      name: index === 59 ? 'edit' : 'read_file',
+      status: index === 59 ? 'awaiting_approval' : 'success',
+      description: `step-${index}`,
+      args: { content: 'a'.repeat(16_384) },
+      resultDisplay: 'r'.repeat(16_384),
+      responseParts: [{ text: 'p'.repeat(4096) }],
+    }));
+    const rawOutput = {
+      type: 'task_execution',
+      subagentName: 'reviewer',
+      taskDescription: `DESC-${'d'.repeat(5000)}-DESC-END`,
+      taskPrompt: `PROMPT-${'p'.repeat(20_000)}-PROMPT-END`,
+      status: 'running',
+      result: `RESULT-${'r'.repeat(100_000)}-RESULT-END`,
+      tokenCount: 1234,
+      executionSummary: { totalToolCalls: 60, outputTokens: 1234 },
+      toolCalls: sourceCalls,
+    };
+    const update = toolUpdate([], rawOutput, { toolName: 'agent' });
+    const projected = projectAcpToolResultUpdate(update);
+    const projectedRaw = asRecord(projected)['rawOutput'] as Record<
+      string,
+      unknown
+    >;
+    const retainedCalls = projectedRaw['toolCalls'] as Array<
+      Record<string, unknown>
+    >;
+
+    expect(jsonBytes(projectedRaw)).toBeLessThanOrEqual(
+      ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+    );
+    expect(projectedRaw).toMatchObject({
+      type: 'task_execution',
+      subagentName: 'reviewer',
+      status: 'running',
+      tokenCount: 1234,
+      executionSummary: { totalToolCalls: 60, outputTokens: 1234 },
+    });
+    expect(retainedCalls.length).toBeGreaterThan(0);
+    expect(retainedCalls.length).toBeLessThan(sourceCalls.length);
+    expect(projectedRaw['toolCallsOmittedCount']).toBe(
+      sourceCalls.length - retainedCalls.length,
+    );
+    expect(retainedCalls.at(-1)).toMatchObject({
+      callId: 'call-59',
+      name: 'edit',
+      status: 'awaiting_approval',
+      description: 'step-59',
+    });
+    expect(retainedCalls[0]['callId']).not.toBe('call-0');
+    for (const call of retainedCalls) {
+      expect(call).not.toHaveProperty('responseParts');
+      expect(call).not.toHaveProperty('args');
+    }
+    expect(projectedRaw['taskDescription']).toContain(
+      ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER,
+    );
+    expect(projectedRaw['result']).toContain(
+      ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER,
+    );
+    expect(sourceCalls[0]!.responseParts).toHaveLength(1);
+    expect(sourceCalls[0]!.args.content).toHaveLength(16_384);
+    expect(projectAcpToolResultUpdate(projected)).toBe(projected);
+  });
+
+  it('keeps repeated agent progress updates bounded as subagent tool calls accumulate', () => {
+    const calls = Array.from({ length: 200 }, (_, index) => ({
+      callId: `call-${index}`,
+      name: 'read_file',
+      status: 'success',
+      description: `step-${index}`,
+      args: { content: 'x'.repeat(8192) },
+      responseParts: [{ text: 'y'.repeat(8192) }],
+    }));
+
+    for (const count of [1, 25, 100, 200]) {
+      const rawOutput = {
+        type: 'task_execution',
+        subagentName: 'general-purpose',
+        status: 'running',
+        toolCalls: calls.slice(0, count),
+      };
+      const projected = projectAcpToolResultUpdate(
+        toolUpdate([], rawOutput, { toolName: 'agent' }),
+      );
+      const projectedRaw = asRecord(projected)['rawOutput'] as Record<
+        string,
+        unknown
+      >;
+      const retainedCalls = projectedRaw['toolCalls'] as Array<
+        Record<string, unknown>
+      >;
+      const frame = {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 'session-1', update: projected },
+      };
+
+      expect(jsonBytes(projectedRaw)).toBeLessThanOrEqual(
+        ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+      );
+      expect(Buffer.byteLength(JSON.stringify(frame), 'utf8')).toBeLessThan(
+        256 * 1024,
+      );
+      expect(retainedCalls.at(-1)?.['callId']).toBe(`call-${count - 1}`);
+    }
+  });
+
+  it('bounds arbitrary oversized object rawOutput and keeps recent list entries', () => {
+    const items = Array.from({ length: 1000 }, (_, index) => ({
+      id: index,
+      value: 'v'.repeat(100),
+    }));
+    const rawOutput = {
+      type: 'custom_result',
+      status: 'completed',
+      count: 1000,
+      items,
+    };
+    const update = toolUpdate([], rawOutput);
+    const projected = projectAcpToolResultUpdate(update);
+    const projectedRaw = asRecord(projected)['rawOutput'] as Record<
+      string,
+      unknown
+    >;
+    const retainedItems = projectedRaw['items'] as Array<{
+      id: number;
+      value: string;
+    }>;
+
+    expect(jsonBytes(projectedRaw)).toBeLessThanOrEqual(
+      ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+    );
+    expect(projectedRaw).toMatchObject({
+      type: 'custom_result',
+      status: 'completed',
+      count: 1000,
+    });
+    expect(retainedItems.length).toBeGreaterThan(0);
+    expect(retainedItems.length).toBeLessThan(items.length);
+    expect(retainedItems.at(-1)?.id).toBe(999);
+    expect(rawOutput.items).toHaveLength(1000);
+    expect(projectAcpToolResultUpdate(projected)).toBe(projected);
+
+    const longString = {
+      type: 'custom_text',
+      status: 'running',
+      payload: `HEAD-${'z'.repeat(200_000)}-TAIL`,
+    };
+    const stringProjected = asRecord(
+      projectAcpToolResultUpdate(toolUpdate([], longString)),
+    )['rawOutput'] as Record<string, unknown>;
+    expect(jsonBytes(stringProjected)).toBeLessThanOrEqual(
+      ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+    );
+    expect(stringProjected).toMatchObject({
+      type: 'custom_text',
+      status: 'running',
+    });
+    expect(stringProjected['payload']).toContain(
+      ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER,
+    );
+    expect(stringProjected['payload']).toContain('HEAD-');
+    expect(stringProjected['payload']).toContain('-TAIL');
+  });
+
+  it.each([65_536, 65_537])(
+    'enforces the structured rawOutput boundary at %i JSON bytes',
+    (targetBytes) => {
+      const overhead = jsonBytes({ payload: '' });
+      const rawOutput = {
+        payload: 's'.repeat(targetBytes - overhead),
+      };
+      expect(jsonBytes(rawOutput)).toBe(targetBytes);
+      const update = toolUpdate([], rawOutput);
+      const projected = projectAcpToolResultUpdate(update);
+
+      expect(jsonBytes(asRecord(projected)['rawOutput'])).toBeLessThanOrEqual(
+        ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+      );
+      expect(projected === update).toBe(targetBytes <= 65_536);
+    },
+  );
+
+  it('preserves small task_execution and oversized mcp_app structured rawOutput', () => {
+    const smallTask = {
+      type: 'task_execution',
+      subagentName: 'reviewer',
+      status: 'running',
+      toolCalls: [{ callId: 'call-1', name: 'read_file', status: 'success' }],
+    };
+    const smallUpdate = toolUpdate([], smallTask, { toolName: 'agent' });
+    expect(projectAcpToolResultUpdate(smallUpdate)).toBe(smallUpdate);
+
+    const mcpApp = {
+      type: 'mcp_app',
+      serverName: 'charts',
+      resourceUri: 'ui://charts/chart',
+      html: 'h'.repeat(200_000),
+      fallbackText: 'chart',
+    };
+    const mcpUpdate = toolUpdate([], mcpApp);
+    expect(projectAcpToolResultUpdate(mcpUpdate)).toBe(mcpUpdate);
+  });
+
+  it('accumulates prior toolCallsOmittedCount when re-projecting an oversized task_execution payload', () => {
+    const oversizedAgain = {
+      type: 'task_execution',
+      subagentName: 'reviewer',
+      status: 'running',
+      toolCallsOmittedCount: 15,
+      toolCalls: Array.from({ length: 120 }, (_, i) => ({
+        callId: `call-${i}`,
+        name: 'read_file',
+        status: 'success',
+        description: `inspecting file ${i} ${'d'.repeat(400)}`,
+        resultDisplay: `result ${i} ${'r'.repeat(800)}`,
+      })),
+    };
+    const projected = asRecord(
+      projectAcpToolResultUpdate(
+        toolUpdate([], oversizedAgain, { toolName: 'agent' }),
+      ),
+    )['rawOutput'] as Record<string, unknown>;
+    expect(jsonBytes(projected)).toBeLessThanOrEqual(
+      ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+    );
+    const retained = (projected['toolCalls'] as unknown[]).length;
+    expect(retained).toBeLessThan(120);
+    expect(projected['toolCallsOmittedCount']).toBe(15 + (120 - retained));
   });
 });
