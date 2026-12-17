@@ -1455,8 +1455,6 @@ export async function loadCliConfig(
       : undefined);
   const shellExecutionSandbox = requestedShellExecutionSandbox;
 
-  const ideMode = !sandboxEnabled && (settings.ide?.enabled ?? false);
-
   const isAcpMode = argv.acp || argv.experimentalAcp;
   const folderTrust = settings.security?.folderTrust?.enabled ?? false;
   const trustedFolder =
@@ -1597,6 +1595,9 @@ export async function loadCliConfig(
   }
 
   const interactive = isInteractiveInvocation(argv);
+  const ideMode =
+    (!sandboxEnabled || (interactive && !isAcpMode)) &&
+    (settings.ide?.enabled ?? false);
   // ── Unified permissions construction ─────────────────────────────────────
   // All permission sources are merged here, before constructing Config.
   // The resulting three arrays are the single source of truth that Config /
@@ -2201,9 +2202,11 @@ export async function loadCliConfig(
   // said no to this exact block, and trust does not override that decision.
   // Mirror Config.isExplicitlyTrustedFolder(): IDE-reported workspace trust
   // counts even with the feature off, as the docs promise.
-  const ideTrust = isAcpMode
-    ? ideContextStore.getWorkspaceTrust(cwd)
-    : ideContextStore.get()?.workspaceState?.isTrusted;
+  const ideTrust = sandboxEnabled
+    ? undefined
+    : isAcpMode
+      ? ideContextStore.getWorkspaceTrust(cwd)
+      : ideContextStore.get()?.workspaceState?.isTrusted;
   const explicitlyTrusted =
     (folderTrust || ideTrust !== undefined) && trustedFolder;
   const projectHooksPendingApproval = gateHooks
@@ -2793,12 +2796,12 @@ export async function loadCliConfig(
   config.setExternalAgentExecutor({
     create: (params) =>
       params.spec.kind === 'codex'
-        ? import('../external-agents/codex-subagent-executor.js').then(
-            (module) => module.codexExternalAgentExecutor.create(params),
-          )
-        : import('../external-agents/acp-subagent-executor.js').then((module) =>
-            module.acpExternalAgentExecutor.create(params),
-          ),
+        ? import(
+            '@qwen-code/serve/support/external-agents/codex-subagent-executor.js'
+          ).then((module) => module.codexExternalAgentExecutor.create(params))
+        : import(
+            '@qwen-code/serve/support/external-agents/acp-subagent-executor.js'
+          ).then((module) => module.acpExternalAgentExecutor.create(params)),
   });
 
   if (lspEnabled) {

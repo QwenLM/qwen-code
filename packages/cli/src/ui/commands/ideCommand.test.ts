@@ -285,5 +285,62 @@ describe('ideCommand', () => {
         expect.any(Number),
       );
     });
+
+    it('should not invoke host installer in executionSandbox mode', async () => {
+      const sandboxConfig = {
+        ...mockContext.services.config,
+        getShellExecutionSandbox: vi.fn().mockReturnValue({
+          filesystem: 'workspace-write',
+          network: 'closed',
+        }),
+      } as unknown as core.Config;
+      mockContext.services.config = sandboxConfig;
+
+      const command = await ideCommand(sandboxConfig);
+      expect(core.IdeClient.getInstance).toHaveBeenCalledWith({
+        sandboxed: true,
+      });
+
+      await command!.subCommands!.find((c) => c.name === 'install')!.action!(
+        mockContext,
+        '',
+      );
+
+      expect(core.getIdeInstaller).not.toHaveBeenCalled();
+      expect(mockInstall).not.toHaveBeenCalled();
+      expect(mockContext.ui.addItem).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'info',
+          text: expect.stringContaining('needs to be installed on the host'),
+        }),
+        expect.any(Number),
+      );
+    });
+
+    it('should enable IDE mode with sandboxed IdeClient in executionSandbox mode', async () => {
+      const sandboxConfig = {
+        ...mockContext.services.config,
+        getShellExecutionSandbox: vi.fn().mockReturnValue({
+          filesystem: 'workspace-write',
+          network: 'closed',
+        }),
+      } as unknown as core.Config;
+      mockContext.services.config = sandboxConfig;
+      vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
+        status: core.IDEConnectionStatus.Disconnected,
+      });
+
+      const command = await ideCommand(sandboxConfig);
+      await command!.subCommands!.find((c) => c.name === 'enable')!.action!(
+        mockContext,
+        '',
+      );
+
+      expect(sandboxConfig.setIdeMode).toHaveBeenCalledWith(true);
+      expect(core.IdeClient.getInstance).toHaveBeenCalledWith({
+        sandboxed: true,
+      });
+      expect(mockIdeClient.connect).toHaveBeenCalled();
+    });
   });
 });
