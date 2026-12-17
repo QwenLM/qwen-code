@@ -14,10 +14,12 @@ import {
   baseOpts,
   WS_BOUND,
   WS_DIFFERENT,
+  stopCreatedApps,
 } from './__tests__/server-test-fixture.js';
-import { realpathSync } from 'node:fs';
+import { realpathSync, promises as fsp } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
-import { trace, type Span } from '@opentelemetry/api';
+import { trace } from '@opentelemetry/api';
+import type { Span } from '@opentelemetry/api';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import {
   CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY,
@@ -35,8 +37,11 @@ import {
   PromptQueueFullError,
   BridgeChannelQuarantinedError,
   SessionNotFoundError,
+  InvalidPermissionOptionError,
 } from './acp-session-bridge.js';
 import { createWorkspaceRegistry } from './workspace-registry.js';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 describe('createServeApp', () => {
   describe('POST /session/:id/prompt', () => {
@@ -1683,4 +1688,592 @@ describe('createServeApp', () => {
       await new Promise((r) => setTimeout(r, 10));
     });
   });
+});
+
+describe('createServeApp', () => {
+  describe('POST /session/:id/permission/:requestId', () => {
+    it('200 when bridge accepts the scoped vote', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      expect(res.status).toBe(200);
+      // F3 Commit 2 — vote routes attach `fromLoopback` from
+      // `detectFromLoopback(req)`. The supertest fixture connects
+      // from `127.0.0.1`, so the captured context carries
+      // `fromLoopback: true` even though no client-id header is set.
+      expect(bridge.sessionPermissionVotes).toEqual([
+        {
+          sessionId: 'session-A',
+          requestId: 'req-1',
+          response: { outcome: { outcome: 'selected', optionId: 'allow' } },
+          context: { fromLoopback: true },
+        },
+      ]);
+    });
+
+    it('passes client identity context into scoped permission votes', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ outcome: { outcome: 'cancelled' } });
+      expect(res.status).toBe(200);
+      // F3 Commit 2 — `fromLoopback` is derived from the kernel-stamped
+      // peer IP (`127.0.0.1` in tests), independent of the client-id
+      // header. Both fields end up on the context the route forwards
+      // to the bridge.
+      expect(bridge.sessionPermissionVotes[0]?.context).toEqual({
+        clientId: 'client-1',
+        fromLoopback: true,
+      });
+    });
+
+    it('404 when bridge reports no pending scoped request', async () => {
+      const bridge = fakeBridge({ sessionRespondImpl: () => false });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/permission/missing')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'cancelled' } });
+      expect(res.status).toBe(404);
+      expect(res.body).toMatchObject({
+        sessionId: 'session-A',
+        requestId: 'missing',
+      });
+    });
+
+    it('400 on a malformed scoped selected outcome', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'selected' } });
+      expect(res.status).toBe(400);
+      expect(bridge.sessionPermissionVotes).toHaveLength(0);
+    });
+
+    it('400 when scoped outcome is missing entirely', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({});
+      expect(res.status).toBe(400);
+      expect(bridge.sessionPermissionVotes).toHaveLength(0);
+    });
+
+    it('400 when scoped selected outcome has an empty-string optionId', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'selected', optionId: '' } });
+      expect(res.status).toBe(400);
+      expect(bridge.sessionPermissionVotes).toHaveLength(0);
+    });
+
+    it('400 with invalid_option_id when bridge rejects a scoped option', async () => {
+      const bridge = fakeBridge({
+        sessionRespondImpl: () => {
+          throw new InvalidPermissionOptionError(
+            'req-1',
+            'ProceedAlwaysProject',
+          );
+        },
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({
+          outcome: { outcome: 'selected', optionId: 'ProceedAlwaysProject' },
+        });
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({
+        code: 'invalid_option_id',
+        requestId: 'req-1',
+        optionId: 'ProceedAlwaysProject',
+      });
+    });
+
+    it('404 when bridge reports unknown session on scoped vote', async () => {
+      const bridge = fakeBridge({
+        sessionRespondImpl: (sessionId) => {
+          throw new SessionNotFoundError(sessionId);
+        },
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/missing/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'cancelled' } });
+      expect(res.status).toBe(404);
+      expect(res.body.sessionId).toBe('missing');
+    });
+  });
+
+  describe('POST /permission/:requestId', () => {
+    it('200 when bridge accepts the vote', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      expect(res.status).toBe(200);
+      // F3 Commit 2 — see the scoped-vote case: `fromLoopback: true`
+      // is attached because the supertest peer is `127.0.0.1`.
+      expect(bridge.permissionVotes).toEqual([
+        {
+          requestId: 'req-1',
+          response: { outcome: { outcome: 'selected', optionId: 'allow' } },
+          context: { fromLoopback: true },
+        },
+      ]);
+    });
+
+    it('passes client identity context into permission votes', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      expect(res.status).toBe(200);
+      expect(bridge.permissionVotes[0]?.context).toEqual({
+        clientId: 'client-1',
+        fromLoopback: true,
+      });
+    });
+
+    it('400 invalid_client_id when the bridge rejects permission voter', async () => {
+      const bridge = fakeBridge({
+        respondImpl: () => {
+          throw new InvalidClientIdError('session-A', 'client-unknown');
+        },
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-unknown')
+        .send({ outcome: { outcome: 'selected', optionId: 'allow' } });
+
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({
+        code: 'invalid_client_id',
+        sessionId: 'session-A',
+        clientId: 'client-unknown',
+      });
+    });
+
+    it('200 with cancelled outcome', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'cancelled' } });
+      expect(res.status).toBe(200);
+      expect(bridge.permissionVotes[0]?.response.outcome.outcome).toBe(
+        'cancelled',
+      );
+    });
+
+    it('404 when bridge reports the requestId is unknown or already resolved', async () => {
+      const bridge = fakeBridge({ respondImpl: () => false });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/missing')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'cancelled' } });
+      expect(res.status).toBe(404);
+      expect(res.body.requestId).toBe('missing');
+    });
+
+    it('400 on a malformed outcome', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'selected' } }); // missing optionId
+      expect(res.status).toBe(400);
+      expect(bridge.permissionVotes).toHaveLength(0);
+    });
+
+    it('400 when outcome is missing entirely', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({});
+      expect(res.status).toBe(400);
+      expect(bridge.permissionVotes).toHaveLength(0);
+    });
+
+    it('400 when selected outcome has an empty-string optionId', async () => {
+      // An empty string passes `typeof === 'string'` but isn't a meaningful
+      // selection — would push a malformed vote to the agent which would
+      // reject with an opaque "unknown option" error.
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ outcome: { outcome: 'selected', optionId: '' } });
+      expect(res.status).toBe(400);
+      expect(bridge.permissionVotes).toHaveLength(0);
+    });
+
+    it('400 with invalid_option_id when bridge throws InvalidPermissionOptionError (Blehl)', async () => {
+      // The bridge's optionId-validation path (BkwQI) surfaces
+      // forged outcomes (e.g. `ProceedAlways*` when the prompt's
+      // `hideAlwaysAllow` policy hid them). Route maps that
+      // distinct error to 400 with code `invalid_option_id`
+      // (vs 404 for "unknown requestId").
+      const bridge = fakeBridge({
+        respondImpl: () => {
+          throw new InvalidPermissionOptionError(
+            'req-1',
+            'ProceedAlwaysProject',
+          );
+        },
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/permission/req-1')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({
+          outcome: { outcome: 'selected', optionId: 'ProceedAlwaysProject' },
+        });
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({
+        code: 'invalid_option_id',
+        requestId: 'req-1',
+        optionId: 'ProceedAlwaysProject',
+      });
+    });
+  });
+
+  describe('POST /session/:id/cancel', () => {
+    it('204 on success and forwards routing id', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/cancel')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ sessionId: 'spoofed-B' });
+      expect(res.status).toBe(204);
+      expect(res.body).toEqual({});
+      expect(bridge.cancelCalls).toHaveLength(1);
+      expect(bridge.cancelCalls[0]?.sessionId).toBe('session-A');
+      expect(bridge.cancelCalls[0]?.req?.sessionId).toBe('session-A');
+    });
+
+    it('passes client identity context into bridge.cancelSession', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/cancel')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({});
+      expect(res.status).toBe(204);
+      expect(bridge.cancelCalls[0]?.context).toEqual({
+        clientId: 'client-1',
+      });
+    });
+
+    it('204 with empty body', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/cancel')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(res.status).toBe(204);
+      expect(bridge.cancelCalls).toHaveLength(1);
+    });
+
+    it('404 on unknown session', async () => {
+      const bridge = fakeBridge({
+        cancelImpl: async (sessionId) => {
+          throw new SessionNotFoundError(sessionId);
+        },
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/missing/cancel')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(res.status).toBe(404);
+      expect(res.body.sessionId).toBe('missing');
+    });
+  });
+
+  describe('POST /session/:id/heartbeat', () => {
+    it('200 with the bridge result and forwards the routing id', async () => {
+      const bridge = fakeBridge({
+        heartbeatImpl: (sessionId) => ({
+          sessionId,
+          lastSeenAt: 1_700_000_000_001,
+        }),
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/heartbeat')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({});
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        sessionId: 'session-A',
+        lastSeenAt: 1_700_000_000_001,
+      });
+      expect(bridge.heartbeatCalls).toEqual([{ sessionId: 'session-A' }]);
+    });
+
+    it('forwards X-Qwen-Client-Id into the bridge context and echoes it back', async () => {
+      const bridge = fakeBridge({
+        heartbeatImpl: (sessionId, context) => ({
+          sessionId,
+          ...(context?.clientId !== undefined
+            ? { clientId: context.clientId }
+            : {}),
+          lastSeenAt: 1_700_000_000_002,
+        }),
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/heartbeat')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-1');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        sessionId: 'session-A',
+        clientId: 'client-1',
+        lastSeenAt: 1_700_000_000_002,
+      });
+      expect(bridge.heartbeatCalls).toEqual([
+        { sessionId: 'session-A', context: { clientId: 'client-1' } },
+      ]);
+    });
+
+    it('400 invalid_client_id when the header is malformed', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/heartbeat')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'bad client id');
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ code: 'invalid_client_id' });
+      expect(bridge.heartbeatCalls).toHaveLength(0);
+    });
+
+    it('400 invalid_client_id when the bridge rejects an unknown client', async () => {
+      const bridge = fakeBridge({
+        heartbeatImpl: (sessionId, context) => {
+          throw new InvalidClientIdError(sessionId, context!.clientId!);
+        },
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/session-A/heartbeat')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('X-Qwen-Client-Id', 'client-unknown');
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({
+        code: 'invalid_client_id',
+        sessionId: 'session-A',
+        clientId: 'client-unknown',
+      });
+    });
+
+    it('404 when the bridge reports an unknown session', async () => {
+      const bridge = fakeBridge({
+        heartbeatImpl: (sessionId) => {
+          throw new SessionNotFoundError(sessionId);
+        },
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .post('/session/missing/heartbeat')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(res.status).toBe(404);
+      expect(res.body.sessionId).toBe('missing');
+    });
+  });
+});
+
+it('auto-records prompt, mid-turn-message, and shell inputs into workspace input history', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-input-hist-'));
+  const home = path.join(root, 'home');
+  const workspace = path.join(root, 'workspace');
+  await fsp.mkdir(home, { recursive: true });
+  await fsp.mkdir(workspace, { recursive: true });
+  vi.stubEnv('QWEN_HOME', home);
+  const bridge = fakeBridge({
+    enqueueMidTurnImpl: (_sessionId, message, _context, messageId) =>
+      message === 'rejected mid turn'
+        ? { accepted: false }
+        : { accepted: true, messageId: messageId ?? 'mid-default' },
+    getMidTurnMessagesImpl: () => ({
+      messages: [],
+      settledMessageIds: ['replayed-id'],
+      promotedMessageIds: [],
+    }),
+  });
+  const app = createServeApp(
+    { ...baseOpts, token: 'tkn', workspace, enableSessionShell: true },
+    undefined,
+    { bridge },
+  );
+  try {
+    const created = await request(app)
+      .post('/session')
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ cwd: workspace });
+    expect(created.status).toBe(200);
+    const sessionId = created.body.sessionId as string;
+
+    // 1. Prompt with submittedPrompt metadata records the user-typed original.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        prompt: [{ type: 'text', text: 'expanded file contents' }],
+        _meta: { 'qwen.submittedPrompt': 'check @src/a.ts' },
+      })
+      .expect(202);
+
+    // 2. Host-generated prompts explicitly opt out of composer history.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        prompt: [{ type: 'text', text: 'scheduled command' }],
+        suppressInputHistory: true,
+      })
+      .expect(202);
+
+    // 3. A normal prompt without optional metadata is still recorded.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ prompt: [{ type: 'text', text: 'normal user prompt' }] })
+      .expect(202);
+
+    // 4. Channel-marked prompt must NOT enter composer input history.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        prompt: [{ type: 'text', text: 'external channel message' }],
+        _meta: { 'qwen.channel.prompt': true },
+      })
+      .expect(202);
+
+    const answer =
+      '<ask_user_reply>{"toolUseId":"ask","answers":[{"questionIndex":0,"answer":"Customers"}]}</ask_user_reply>';
+    for (const route of ['mid-turn-message', 'prompt']) {
+      await request(app)
+        .post(`/session/${sessionId}/${route}`)
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', '127.0.0.1:4170')
+        .set('X-Qwen-Client-Id', 'desktop-client')
+        .send(
+          route === 'prompt'
+            ? { prompt: [{ type: 'text', text: answer }] }
+            : { message: answer, messageId: 'async-reply' },
+        )
+        .expect(route === 'prompt' ? 202 : 200);
+    }
+
+    // 5. Mid-turn message records into prompt history.
+    await request(app)
+      .post(`/session/${sessionId}/mid-turn-message`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ message: '  follow up mid turn  ', messageId: 'fresh-id' })
+      .expect(200);
+    await request(app)
+      .post(`/session/${sessionId}/mid-turn-message`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ message: 'rejected mid turn' })
+      .expect(200)
+      .expect((response) => {
+        expect(response.body.accepted).toBe(false);
+      });
+    await request(app)
+      .post(`/session/${sessionId}/mid-turn-message`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        message: 'different text from the replayed id',
+        messageId: 'replayed-id',
+      })
+      .expect(200)
+      .expect((response) => {
+        expect(response.body).toEqual({
+          accepted: true,
+          messageId: 'replayed-id',
+        });
+      });
+
+    // 6. Shell command records into shell history.
+    await request(app)
+      .post(`/session/${sessionId}/shell`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ command: 'git status' })
+      .expect(200);
+
+    await vi.waitFor(async () => {
+      const promptHist = await request(app)
+        .get('/workspace/input-history?kind=prompt')
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', '127.0.0.1:4170');
+      expect(promptHist.status).toBe(200);
+      expect(promptHist.body.entries).toEqual([
+        'check @src/a.ts',
+        'normal user prompt',
+        'follow up mid turn',
+      ]);
+
+      const shellHist = await request(app)
+        .get('/workspace/input-history?kind=shell')
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', '127.0.0.1:4170');
+      expect(shellHist.status).toBe(200);
+      expect(shellHist.body.entries).toEqual(['git status']);
+    });
+  } finally {
+    await stopCreatedApps();
+    vi.unstubAllEnvs();
+    await fsp.rm(root, { recursive: true, force: true });
+  }
 });
