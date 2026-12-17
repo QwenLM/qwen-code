@@ -24495,6 +24495,33 @@ export function App({
     hasQueuedPrompts,
   ]);
 
+  const userShellActions = useMemo(
+    () => ({
+      ...(connection.clientId ? { clientId: connection.clientId } : {}),
+      onRerunCommand: (command: string) => {
+        handleSubmitRef.current(`!${command}`, undefined, undefined, () => {});
+      },
+      onEditCommand: (command: string) => {
+        expandMobileComposerIfCollapsed();
+        const editor = editorRef.current;
+        editor?.editShellCommand(command);
+        editor?.focus();
+      },
+      onCancelCommand: (command?: string, executionId?: string) =>
+        executionId !== undefined
+          ? sessionActions.cancelShellCommand?.(command, executionId)
+          : sessionActions.cancelShellCommand?.(command),
+      ...(webTerminalAvailable ? { onOpenTerminal: openTerminalTab } : {}),
+    }),
+    [
+      connection.clientId,
+      expandMobileComposerIfCollapsed,
+      openTerminalTab,
+      sessionActions,
+      webTerminalAvailable,
+    ],
+  );
+
   const handleFocusTaskChips = useCallback((): boolean => {
     if (interactionBlocked) return false;
     return composerTaskChipsRef.current?.focus() ?? false;
@@ -26476,6 +26503,24 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
+  const {
+    activeSession: activeHeaderPrSession,
+    headerSession: headerPrSession,
+    openable: headerPrOpenable,
+  } = useHeaderPrSession({
+    summary: currentSessionSummary,
+    autofixPr: autofixPrContextValue,
+    sessionId: connection.sessionId,
+    hasActivePrompt: sessionHasActivePrompt,
+    mainView,
+    isChatEmptyState,
+    sessionPrHeaderItemVisible,
+    compactShell,
+    sidebarEnabled: sidebarOptions.enabled,
+    sidebarCollapsed: sidebarCollapsedEffective,
+    sidebarRailLayout: sidebarRailEnabled,
+    sidebarPage,
+  });
   const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
     prOptions:
       sessionIsStandalone ||
@@ -26485,7 +26530,15 @@ export function App({
         : {
             language: selectedLanguage,
             watch: autofixPrContextValue,
-            compact: compactShell,
+            // Keep every action in the tail when the header details surface
+            // cannot render; only truncate when that sheet holds the full list.
+            compact:
+              compactShell &&
+              !!headerPrSession &&
+              chatHeaderEnabled &&
+              !renderChatHeader &&
+              !managedMode &&
+              !activePanel,
             preparing:
               isPreparingPrompt && connected && !sessionHasActivePrompt,
             submit: (prompt, commit) =>
@@ -27467,24 +27520,6 @@ export function App({
     ],
   );
 
-  const {
-    activeSession: activeHeaderPrSession,
-    headerSession: headerPrSession,
-    openable: headerPrOpenable,
-  } = useHeaderPrSession({
-    summary: currentSessionSummary,
-    autofixPr: autofixPrContextValue,
-    sessionId: connection.sessionId,
-    hasActivePrompt: sessionHasActivePrompt,
-    mainView,
-    isChatEmptyState,
-    sessionPrHeaderItemVisible,
-    compactShell,
-    sidebarEnabled: sidebarOptions.enabled,
-    sidebarCollapsed: sidebarCollapsedEffective,
-    sidebarRailLayout: sidebarRailEnabled,
-    sidebarPage,
-  });
   const getHeaderPrRefreshAction = useHostSessionPrRefreshFactory({
     workspaces,
     workspaceCapabilities: workspace.capabilities,
@@ -30256,6 +30291,7 @@ export function App({
               <div
                 className={[
                   styles.chatViewWrap,
+                  !careMode && styles.compactCodeHeaders,
                   approvalOverlayActive && mainView === 'chat'
                     ? styles.chatViewWithApproval
                     : undefined,
@@ -30464,6 +30500,7 @@ export function App({
                                 failedPromptMessageId={visibleFailedPromptBlock?.id}
                                 failedPromptStatus={visibleFailedPromptBlock ? failedPrompt?.reason : undefined}
                                 onRetryFailedPrompt={handleFailedPromptRetry}
+                                userShellActions={userShellActions}
                                 onEditUserMessage={
                                   userMessageEditing
                                     ? beginUserMessageEdit

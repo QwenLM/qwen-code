@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentEventEmitter,
   AgentEventType,
@@ -125,12 +128,22 @@ setInterval(()=>{},1000);
 `;
 
 const executors: SubagentExecutor[] = [];
+beforeEach(async ({ onTestFinished }) => {
+  const qwenHome = await mkdtemp(join(tmpdir(), 'qwen-acp-executor-'));
+  vi.stubEnv('QWEN_HOME', qwenHome);
+  vi.stubEnv('QWEN_RUNTIME_DIR', undefined);
+  vi.stubEnv('QWEN_CONVERSATIONS_DIR', undefined);
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await rm(qwenHome, { recursive: true, force: true });
+  });
+});
+
 afterEach(async () => {
   await Promise.all(
     executors.splice(0).map((executor) => executor.dispose?.()),
   );
   vi.restoreAllMocks();
-  vi.unstubAllEnvs();
 });
 
 function params(
