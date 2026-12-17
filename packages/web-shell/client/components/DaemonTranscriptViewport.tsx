@@ -19,6 +19,9 @@ import { Button } from './ui/button';
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { MessageDeletionToolbar } from './MessageDeletionToolbar';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
+import { TurnBookmarksPopover } from './TurnBookmarksPopover';
+import { requestToast } from './ToastHost';
+import type { Message } from '../adapters/types';
 import { createPortal } from 'react-dom';
 import { TurnOutlineSlot } from './TurnOutline';
 import styles from './TranscriptViewport.module.css';
@@ -220,6 +223,82 @@ const DaemonSessionTranscriptViewport = forwardRef<
     });
     return map;
   }, [globalNavigation, viewport.navigation]);
+
+  const turnBookmarkMaps = useMemo(() => {
+    const navigation = viewport.navigation;
+    if (!navigation.bookmarksSupported) return undefined;
+    const turnIdByBlockId = new Map<string, string>();
+    const turnIdByPromptId = new Map<string, string>();
+    const ordinalByTurnId = new Map<string, number>();
+    for (const [turnId, location] of navigation.locations) {
+      turnIdByBlockId.set(location.blockId, turnId);
+    }
+    for (const page of navigation.indexPages.values()) {
+      for (const entry of page.turns) {
+        ordinalByTurnId.set(entry.turnId, entry.ordinal);
+        if (entry.promptId) turnIdByPromptId.set(entry.promptId, entry.turnId);
+      }
+    }
+    const bookmarkedTurnIds = new Set(
+      navigation.bookmarks.map((bookmark) => bookmark.turnId),
+    );
+    return {
+      turnIdByBlockId,
+      turnIdByPromptId,
+      ordinalByTurnId,
+      bookmarkedTurnIds,
+    };
+  }, [viewport.navigation]);
+
+  const turnBookmarkMapsRef = useRef(turnBookmarkMaps);
+  turnBookmarkMapsRef.current = turnBookmarkMaps;
+
+  const toggleMessageBookmark = useCallback(
+    (turnId: string, message: Message, target?: HTMLElement | null) => {
+      const ordinal = turnBookmarkMapsRef.current?.ordinalByTurnId.get(turnId);
+      const label = message.role === 'user' ? message.content : undefined;
+      const timestamp =
+        message.timestamp !== undefined
+          ? new Date(message.timestamp).toISOString()
+          : undefined;
+      void viewport.store
+        .toggleBookmark(turnId, {
+          ...(ordinal !== undefined ? { ordinal } : {}),
+          ...(label ? { label } : {}),
+          ...(timestamp ? { timestamp } : {}),
+        })
+        .catch(() => {
+          requestToast(
+            'error',
+            t('timeline.bookmarkUpdateFailed'),
+            target ?? root.current,
+          );
+        });
+    },
+    [t, viewport.store],
+  );
+
+  const turnBookmarks = useMemo(() => {
+    if (!turnBookmarkMaps) return undefined;
+    return {
+      bookmarkedTurnIds: turnBookmarkMaps.bookmarkedTurnIds,
+      resolveTurnId(message: Message): string | undefined {
+        if (message.role !== 'user') return undefined;
+        for (const blockId of message.sourceBlockIds ?? []) {
+          const mapped = turnBookmarkMaps.turnIdByBlockId.get(blockId);
+          if (mapped) return mapped;
+        }
+        if (message.promptId) {
+          const mapped = turnBookmarkMaps.turnIdByPromptId.get(
+            message.promptId,
+          );
+          if (mapped) return mapped;
+        }
+        return message.sourceRecordIds?.[0];
+      },
+      onToggle: toggleMessageBookmark,
+    };
+  }, [turnBookmarkMaps, toggleMessageBookmark]);
   const [follow, setFollow] = useState<TurnFollowRange | undefined>(undefined);
   const followFrame = useRef<number | undefined>(undefined);
   const readFollow = useCallback(() => {
@@ -491,10 +570,40 @@ const DaemonSessionTranscriptViewport = forwardRef<
     void viewport.selectOrdinal(ordinal);
   };
   selectTurnRef.current = selectTurn;
+  const hasNarrowBookmarks =
+    globalNavigation &&
+    !navigationVisible &&
+    viewport.navigation.bookmarks.length > 0;
   const hasNarrowOutlineAction =
-    globalNavigation && !navigationVisible && Boolean(props.timelineAction);
+    globalNavigation &&
+    !navigationVisible &&
+    (Boolean(props.timelineAction) || hasNarrowBookmarks);
   const narrowAction = hasNarrowOutlineAction ? (
-    <div className={styles.headerAction}>{props.timelineAction}</div>
+    <div className={styles.headerAction}>
+      {props.timelineAction}
+      {hasNarrowBookmarks && (
+        <TurnBookmarksPopover
+          bookmarks={viewport.navigation.bookmarks}
+          chapters={viewport.navigation.chapters}
+          store={viewport.store}
+          compact
+          onSelect={selectTurn}
+          onRemoveBookmark={
+            viewport.navigation.bookmarksSupported
+              ? (turnId, scope) => {
+                  void viewport.store.toggleBookmark(turnId).catch(() => {
+                    requestToast(
+                      'error',
+                      t('timeline.bookmarkUpdateFailed'),
+                      scope ?? root.current,
+                    );
+                  });
+                }
+              : undefined
+          }
+        />
+      )}
+    </div>
   ) : undefined;
 
   // Approval centers global navigation against the outer chat wrap instead.
@@ -592,6 +701,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                 key={viewport.viewKey}
                 ref={list}
                 messages={viewport.messages}
+                turnBookmarks={turnBookmarks}
                 hookStatisticsSessionId={props.sourceSessionId}
                 activeHookPromptBlockId={activeHookPromptBlockId}
                 deletion={historical ? undefined : deletion}

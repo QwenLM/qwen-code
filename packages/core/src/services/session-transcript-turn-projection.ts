@@ -89,6 +89,7 @@ import {
   type SessionTurnRecordHint,
 } from './session-turn-state.js';
 import { buildTurnChapters } from './session-turn-chapters.js';
+import type { PersistedSessionBookmark } from './session-bookmarks-sidecar.js';
 import {
   clearTurnProjectionFlightState,
   createSharedAbortableTask,
@@ -1548,9 +1549,10 @@ export function createTurnIndexPreview(
   limit: number,
   chapterTimeZone?: string,
   signal?: AbortSignal,
+  persistedBookmarks?: readonly PersistedSessionBookmark[],
 ) {
   const selectedTurns = navigationTurns.slice(start, start + limit);
-  const selectedKinds = new Map(
+  const labelKinds = new Map(
     selectedTurns.map((turn) => [turn.turnId, turn.kind]),
   );
   const selectedAssistantUuids = new Set<string>();
@@ -1560,6 +1562,27 @@ export function createTurnIndexPreview(
     if (turn.finalAssistantRecordId) {
       recordIds.add(turn.finalAssistantRecordId);
       selectedAssistantUuids.add(turn.finalAssistantRecordId);
+    }
+  }
+  const matchedBookmarks: Array<{
+    ordinal: number;
+    turn: PersistedTranscriptNavigationTurnHint;
+    createdAt: string;
+  }> = [];
+  if (persistedBookmarks && persistedBookmarks.length > 0) {
+    const createdAtByTurnId = new Map(
+      persistedBookmarks.map((bookmark) => [
+        bookmark.turnId,
+        bookmark.createdAt,
+      ]),
+    );
+    for (let ordinal = 0; ordinal < navigationTurns.length; ordinal += 1) {
+      const turn = navigationTurns[ordinal]!;
+      const createdAt = createdAtByTurnId.get(turn.turnId);
+      if (createdAt === undefined) continue;
+      matchedBookmarks.push({ ordinal, turn, createdAt });
+      labelKinds.set(turn.turnId, turn.kind);
+      recordIds.add(turn.turnId);
     }
   }
   const missingChapterTimes = new Map<
@@ -1590,7 +1613,7 @@ export function createTurnIndexPreview(
       const chapterTurn = missingChapterTimes.get(record.uuid);
       if (chapterTurn)
         recoveredNavigationTimestamps.set(chapterTurn, record.timestamp ?? '');
-      const kind = selectedKinds.get(record.uuid);
+      const kind = labelKinds.get(record.uuid);
       if (kind) {
         labels.set(record.uuid, {
           label: projectNavigationLabel(record, kind),
@@ -1608,12 +1631,13 @@ export function createTurnIndexPreview(
         uuid: string;
         segments: readonly PersistedRecordSegment[];
       }> = [];
-      const turnsToRead = missingChapterTimes.size
-        ? projection.navigationTurns
-        : projection.navigationTurns.slice(start, start + limit);
+      const turnsToRead =
+        missingChapterTimes.size || matchedBookmarks.length
+          ? projection.navigationTurns
+          : projection.navigationTurns.slice(start, start + limit);
       for (const turn of turnsToRead) {
         if (
-          (selectedKinds.has(turn.turnId) ||
+          (labelKinds.has(turn.turnId) ||
             missingChapterTimes.has(turn.turnId)) &&
           !seen.has(turn.turnId) &&
           turn.turnSegments.length > 0
@@ -1647,6 +1671,31 @@ export function createTurnIndexPreview(
           })),
           chapterTimeZone,
         ),
+      };
+    },
+    bookmarks() {
+      if (!persistedBookmarks) return {};
+      return {
+        bookmarks: matchedBookmarks.map(({ ordinal, turn, createdAt }) => {
+          const label = labels.get(turn.turnId);
+          const timestamp =
+            label?.timestamp ??
+            turn.timestamp ??
+            recoveredNavigationTimestamps.get(turn);
+          return {
+            turnId: turn.turnId,
+            ordinal,
+            label: label
+              ? label.label
+              : turn.kind === 'scheduled'
+                ? 'Scheduled prompt'
+                : turn.kind === 'realtime'
+                  ? 'Realtime message'
+                  : 'Prompt',
+            ...(timestamp ? { timestamp } : {}),
+            createdAt,
+          };
+        }),
       };
     },
   };

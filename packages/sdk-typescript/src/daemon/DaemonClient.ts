@@ -26,6 +26,7 @@ import { DaemonEtagCache } from './etag-cache.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
 import type {
@@ -164,6 +165,7 @@ import type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -4253,6 +4255,18 @@ export class DaemonClient {
       `/session/${urlEncode(sessionId)}/turn-chapter-title`,
       'POST /session/:id/turn-chapter-title',
       { method: 'POST', body: chapter, clientId, mode: 'rest' },
+    );
+  }
+
+  addSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.jsonRequest<DaemonSessionTurnBookmarksResult>(
+      ...turnBookmarkRequest('PUT', id, turnId, clientId),
+    );
+  }
+
+  removeSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.jsonRequest<DaemonSessionTurnBookmarksResult>(
+      ...turnBookmarkRequest('DELETE', id, turnId, clientId),
     );
   }
 
@@ -10428,6 +10442,20 @@ export class WorkspaceDaemonClient {
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/turn-index',
       { clientId: opts.clientId, mode: 'rest' },
+    );
+  }
+
+  addSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
+      this.workspaceSelector,
+      ...turnBookmarkRequest('PUT', id, turnId, clientId, true),
+    );
+  }
+
+  removeSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
+      this.workspaceSelector,
+      ...turnBookmarkRequest('DELETE', id, turnId, clientId, true),
     );
   }
 

@@ -133,6 +133,7 @@ export function turnIndexPageSuffix(
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
   if (opts.chapterTimeZone !== undefined)
     query.set('chapterTimeZone', opts.chapterTimeZone);
+  if (opts.includeBookmarks) query.set('includeBookmarks', '1');
   const value = query.toString();
   return value ? `?${value}` : '';
 }

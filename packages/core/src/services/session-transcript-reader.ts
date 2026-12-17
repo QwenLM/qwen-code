@@ -250,6 +250,10 @@ import {
   type TurnProjectionModeEvent,
 } from './session-transcript-turn-projection.js';
 import type { SessionTurnChapter } from './session-turn-chapters.js';
+import {
+  readSessionBookmarksForTranscript,
+  type SessionTranscriptTurnBookmark,
+} from './session-bookmarks-sidecar.js';
 
 import {
   backwardPageBytesFit,
@@ -372,6 +376,7 @@ export interface SessionTranscriptReadTurnIndexOptions {
   limit?: number;
   signal?: AbortSignal;
   chapterTimeZone?: string;
+  includeBookmarks?: boolean;
 }
 
 export interface SessionTranscriptTurnIndexPage {
@@ -382,6 +387,7 @@ export interface SessionTranscriptTurnIndexPage {
   start: number;
   turns: SessionTranscriptNavigationTurn[];
   chapters?: SessionTurnChapter[];
+  bookmarks?: SessionTranscriptTurnBookmark[];
   startTime?: string;
   lastUpdated?: string;
 }
@@ -5571,38 +5577,33 @@ export class SessionTranscriptReader {
     ) {
       throw new RangeError('Transcript turn index start must be non-negative');
     }
-    const { index, projection, snapshotState } =
-      await this.readTurnIndexSnapshot(
+    const { index, projection, snapshotState, projected, navigationTurns } =
+      await this.readNavigationTurns(
         sessionId,
-        options.snapshot,
         options.signal,
+        options.snapshot,
       );
-    options.signal?.throwIfAborted();
     const { startTime, lastUpdated } = snapshotState;
-    const projected =
-      index !== undefined && indexHasManagedHeader(index)
-        ? await this.readManagedRecords(sessionId, index, {
-            signal: options.signal,
-          })
-        : undefined;
-    options.signal?.throwIfAborted();
-    const navigationTurns = projection
-      ? projection.navigationTurns
-      : projected
-        ? managedNavigationTurns(projected)
-        : (index?.navigationTurns ?? []);
     const totalTurns = navigationTurns.length;
     const start =
       options.start ?? Math.max(0, totalTurns - Math.min(limit, totalTurns));
     if (start > totalTurns) {
       throw new InvalidSessionTranscriptCursorError();
     }
+    const persistedBookmarks =
+      options.start === undefined && options.includeBookmarks
+        ? readSessionBookmarksForTranscript(
+            this.getSessionFilePath(sessionId),
+            sessionId,
+          )
+        : undefined;
     const preview = createTurnIndexPreview(
       navigationTurns,
       start,
       limit,
       options.start === undefined ? options.chapterTimeZone : undefined,
       options.signal,
+      persistedBookmarks,
     );
     options.signal?.throwIfAborted();
     if (projection) {
@@ -5660,9 +5661,35 @@ export class SessionTranscriptReader {
       start,
       turns,
       ...preview.chapters(),
+      ...preview.bookmarks(),
       startTime,
       lastUpdated,
     };
+  }
+
+  private async readNavigationTurns(
+    sessionId: string,
+    signal?: AbortSignal,
+    snapshot?: string,
+  ) {
+    const snap = await this.readTurnIndexSnapshot(sessionId, snapshot, signal);
+    signal?.throwIfAborted();
+    const projected =
+      snap.index !== undefined && indexHasManagedHeader(snap.index)
+        ? await this.readManagedRecords(sessionId, snap.index, { signal })
+        : undefined;
+    signal?.throwIfAborted();
+    const navigationTurns = snap.projection
+      ? snap.projection.navigationTurns
+      : projected
+        ? managedNavigationTurns(projected)
+        : (snap.index?.navigationTurns ?? []);
+    return { ...snap, projected, navigationTurns };
+  }
+
+  async readNavigationTurnIds(id: string, signal?: AbortSignal) {
+    const { navigationTurns } = await this.readNavigationTurns(id, signal);
+    return new Set(navigationTurns.map((t) => t.turnId));
   }
 
   async readTurnHooksPage(

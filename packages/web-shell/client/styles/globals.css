@@ -71,6 +71,9 @@
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
+  --timeline-bookmark: #d97706;
+  --timeline-bookmark-soft: color-mix(in srgb, #d97706 78%, transparent);
+  --timeline-bookmark-pill-bg: color-mix(in srgb, #d97706 12%, transparent);
   --radius: 0.625rem;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -100,6 +103,9 @@
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
+  --timeline-bookmark: #f59e0b;
+  --timeline-bookmark-soft: color-mix(in srgb, #f59e0b 84%, transparent);
+  --timeline-bookmark-pill-bg: color-mix(in srgb, #f59e0b 16%, transparent);
 }
 
 :is(

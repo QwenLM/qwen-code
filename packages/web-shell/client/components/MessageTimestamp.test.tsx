@@ -240,4 +240,68 @@ describe('MessageTimestamp', () => {
       container.querySelector('button[aria-label="More message actions"]'),
     ).toBeNull();
   });
+
+  it('renders a trailing bookmark toggle with persistent bookmarked state and omits it in document mode', () => {
+    const onToggleBookmark = vi.fn();
+    const ts = new Date(2026, 5, 13, 9, 8, 7).getTime();
+    const unbookmarked = render(
+      <MessageTimestamp
+        timestamp={ts}
+        chatMode
+        copyText="hello"
+        copyTitle="Copy"
+        bookmarked={false}
+        onToggleBookmark={onToggleBookmark}
+      >
+        <div>body</div>
+      </MessageTimestamp>,
+    );
+    const actionsRow = unbookmarked.querySelector(`.${styles.chatActions}`)!;
+    expect(actionsRow.getAttribute('data-bookmarked')).toBeNull();
+    const toggleBtn = unbookmarked.querySelector<HTMLButtonElement>(
+      '[data-message-bookmark-toggle]',
+    )!;
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(toggleBtn.getAttribute('aria-label')).toBe('Add bookmark');
+    act(() => toggleBtn.click());
+    expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+
+    const bookmarked = render(
+      <MessageTimestamp
+        timestamp={ts}
+        chatMode
+        copyText="hello"
+        copyTitle="Copy"
+        bookmarked
+        onToggleBookmark={onToggleBookmark}
+      >
+        <div>body</div>
+      </MessageTimestamp>,
+    );
+    expect(
+      bookmarked
+        .querySelector(`.${styles.chatActions}`)
+        ?.getAttribute('data-bookmarked'),
+    ).toBe('true');
+    const activeBtn = bookmarked.querySelector<HTMLButtonElement>(
+      '[data-message-bookmark-toggle]',
+    )!;
+    expect(activeBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(activeBtn.getAttribute('aria-label')).toBe('Remove bookmark');
+    expect(activeBtn.getAttribute('data-bookmarked')).toBe('true');
+
+    const docMode = render(
+      <TranscriptRenderModeProvider value="document">
+        <MessageTimestamp
+          timestamp={ts}
+          chatMode
+          bookmarked
+          onToggleBookmark={onToggleBookmark}
+        >
+          <div>body</div>
+        </MessageTimestamp>
+      </TranscriptRenderModeProvider>,
+    );
+    expect(docMode.querySelector('[data-message-bookmark-toggle]')).toBeNull();
+  });
 });

@@ -39,6 +39,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -1483,6 +1484,24 @@ export class DaemonSessionClient {
     return this.client.getSessionTurnChapterTitle(
       this.sessionId,
       chapter,
+      this.clientId,
+    );
+  }
+
+  addTurnBookmark(turnId: string): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.addSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
+  removeTurnBookmark(
+    turnId: string,
+  ): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.removeSessionTurnBookmark(
+      this.sessionId,
+      turnId,
       this.clientId,
     );
   }

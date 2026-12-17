@@ -658,3 +658,219 @@ it('keeps individual marks when chapter stacks would use more space', async () =
   expect(container.querySelector('[data-turn-chapter]')).toBeNull();
   expect(container.querySelector('ol')?.style.height).toBe('400px');
 });
+
+it('renders Plan A amber bookmark indicators, B shortcut, chapter filter pill, and bookmarks overview popover', async () => {
+  const { state, store, select } = await setup(50, false);
+  const toggleBookmark = vi
+    .spyOn(store, 'toggleBookmark')
+    .mockResolvedValue(true);
+  const currentChapterPage = new Map([
+    [
+      40,
+      {
+        start: 40,
+        end: 50,
+        snapshot: 'tail-snapshot',
+        retainedBytes: 100,
+        turns: Array.from({ length: 10 }, (_, index) => ({
+          ordinal: 40 + index,
+          turnId: `turn-${40 + index}`,
+          kind: 'prompt' as const,
+          label:
+            40 + index === 45
+              ? 'Current chapter bookmark'
+              : `Turn ${40 + index + 1}`,
+        })),
+      },
+    ],
+  ]);
+  const chapters = [
+    {
+      start: 0,
+      endExclusive: 20,
+      firstTurnId: 'turn-0',
+      lastTurnId: 'turn-19',
+      startTime: '2026-12-08T10:12:00.000Z',
+      endTime: '2026-12-08T11:40:00.000Z',
+      closed: true,
+    },
+    {
+      start: 20,
+      endExclusive: 40,
+      firstTurnId: 'turn-20',
+      lastTurnId: 'turn-39',
+      startTime: '2026-12-09T14:05:00.000Z',
+      endTime: '2026-12-09T16:28:00.000Z',
+      closed: true,
+    },
+    {
+      start: 40,
+      endExclusive: 50,
+      firstTurnId: 'turn-40',
+      lastTurnId: 'turn-49',
+      startTime: '2026-12-10T09:30:00.000Z',
+      endTime: '2026-12-10T11:15:00.000Z',
+      closed: false,
+    },
+  ];
+  const bookmarks = [
+    {
+      turnId: 'turn-5',
+      ordinal: 5,
+      label: 'Early finding',
+      timestamp: '2026-12-08T10:30:00.000Z',
+      createdAt: '2026-12-10T10:00:00.000Z',
+    },
+    {
+      turnId: 'turn-45',
+      ordinal: 45,
+      label: 'Current chapter bookmark',
+      timestamp: '2026-12-10T10:15:00.000Z',
+      createdAt: '2026-12-10T10:20:00.000Z',
+    },
+  ];
+
+  // Zero bookmarks renders no overview button.
+  expect(container.querySelector('[data-turn-bookmarks-trigger]')).toBeNull();
+
+  await act(async () =>
+    root.render(
+      <GlobalTurnNavigation
+        state={{
+          ...state,
+          indexPages: currentChapterPage,
+          chapters,
+          bookmarksSupported: true,
+          bookmarks,
+        }}
+        store={store}
+        follow={{ start: 44, end: 49, current: 48 }}
+        onSelect={select}
+      />,
+    ),
+  );
+
+  // Single-turn bookmarked tick carries data-turn-bookmarked and aria-label status.
+  const bookmarkedTurnBtn = container.querySelector<HTMLButtonElement>(
+    '[data-turn-ordinal="45"]',
+  )!;
+  expect(bookmarkedTurnBtn.getAttribute('data-turn-bookmarked')).toBe('true');
+  expect(bookmarkedTurnBtn.getAttribute('aria-label')).toContain(
+    'timeline.bookmarked',
+  );
+  expect(bookmarkedTurnBtn.textContent).toBe('');
+
+  // Pressing B on a focused single-turn rail button toggles bookmark & updates polite live region.
+  await act(async () => {
+    bookmarkedTurnBtn.focus();
+    bookmarkedTurnBtn.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'b',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(toggleBookmark).toHaveBeenCalledWith(
+    'turn-45',
+    expect.objectContaining({ ordinal: 45 }),
+  );
+  expect(
+    container.querySelector('[aria-live="polite"]')?.textContent,
+  ).toContain('timeline.bookmarkRemoved');
+  toggleBookmark.mockClear();
+
+  // Collapsed chapter with bookmarks keeps 3 stack children and flags data-chapter-has-bookmark.
+  const firstChapterBtn = container.querySelector<HTMLButtonElement>(
+    '[data-turn-chapter="turn-0"]',
+  )!;
+  expect(firstChapterBtn.getAttribute('data-chapter-has-bookmark')).toBe(
+    'true',
+  );
+  expect(firstChapterBtn.firstElementChild?.children.length).toBe(3);
+
+  const secondChapterBtn = container.querySelector<HTMLButtonElement>(
+    '[data-turn-chapter="turn-20"]',
+  )!;
+  expect(secondChapterBtn.getAttribute('data-chapter-has-bookmark')).toBeNull();
+
+  // Open first chapter popover -> filter pill filters down to the 1 bookmarked turn.
+  await act(async () => {
+    firstChapterBtn.focus();
+    firstChapterBtn.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  const filterPill = document.querySelector<HTMLButtonElement>(
+    '[data-chapter-bookmark-filter]',
+  )!;
+  expect(filterPill).not.toBeNull();
+  expect(filterPill.textContent).toContain('1');
+  expect(document.querySelectorAll('[data-chapter-turn-ordinal]').length).toBe(
+    20,
+  );
+
+  await act(async () => filterPill.click());
+  expect(document.querySelectorAll('[data-chapter-turn-ordinal]').length).toBe(
+    1,
+  );
+  expect(
+    document.querySelector('[data-chapter-turn-ordinal="5"]')?.textContent,
+  ).toContain('Early finding');
+
+  // Row bookmark toggle calls stopPropagation and does NOT jump.
+  const rowToggle = document.querySelector<HTMLButtonElement>(
+    '[data-chapter-turn-bookmark-toggle="5"]',
+  )!;
+  expect(rowToggle.getAttribute('aria-pressed')).toBe('true');
+  await act(async () => rowToggle.click());
+  expect(toggleBookmark).toHaveBeenCalledWith(
+    'turn-5',
+    expect.objectContaining({ ordinal: 5 }),
+  );
+  expect(select).not.toHaveBeenCalled();
+  toggleBookmark.mockClear();
+
+  // Cross-chapter bookmarks overview trigger shows count badge and grouped list.
+  const overviewTrigger = container.querySelector<HTMLButtonElement>(
+    '[data-turn-bookmarks-trigger]',
+  )!;
+  expect(overviewTrigger).not.toBeNull();
+  expect(overviewTrigger.textContent).toBe('2');
+
+  await act(async () => overviewTrigger.click());
+  const overviewPopover = document.querySelector(
+    '[data-turn-bookmarks-popover]',
+  )!;
+  expect(overviewPopover).not.toBeNull();
+  expect(overviewPopover.textContent).toContain('Early finding');
+  expect(overviewPopover.textContent).toContain('Current chapter bookmark');
+
+  // Hovering a collapsed chapter while the bookmarks overview is open must not cover it.
+  await act(async () => {
+    const enter = new MouseEvent('pointerover', { bubbles: true });
+    Object.defineProperty(enter, 'pointerType', { value: 'mouse' });
+    firstChapterBtn.dispatchEvent(enter);
+  });
+  expect(document.querySelector('[data-turn-chapter-preview]')).toBeNull();
+
+  // Removing from overview calls toggle without selecting turn.
+  const removeBtn = overviewPopover.querySelector<HTMLButtonElement>(
+    '[data-bookmark-remove-turn="turn-45"]',
+  )!;
+  await act(async () => removeBtn.click());
+  expect(toggleBookmark).toHaveBeenCalledWith('turn-45', undefined);
+  expect(select).not.toHaveBeenCalled();
+
+  // Selecting from overview closes popover and calls onSelect with ordinal.
+  const jumpBtn = overviewPopover.querySelector<HTMLButtonElement>(
+    '[data-bookmark-turn-ordinal="5"]',
+  )!;
+  await act(async () => jumpBtn.click());
+  expect(select).toHaveBeenCalledExactlyOnceWith(5);
+  expect(document.querySelector('[data-turn-bookmarks-popover]')).toBeNull();
+});

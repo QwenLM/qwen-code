@@ -25,6 +25,8 @@ export function createTurnNavigationClient(
       });
       return title;
     },
+    addTurnBookmark: (turnId) => session.addTurnBookmark(turnId),
+    removeTurnBookmark: (turnId) => session.removeTurnBookmark(turnId),
     getTranscriptPage: (options) =>
       session.getTranscriptPage({
         ...options,

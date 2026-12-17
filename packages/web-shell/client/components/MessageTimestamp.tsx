@@ -19,6 +19,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
+import { MessageBookmarkButton } from './MessageBookmarkButton';
 import styles from './MessageTimestamp.module.css';
 
 interface MessageTimestampProps {
@@ -41,6 +42,9 @@ interface MessageTimestampProps {
   /** When set, render an action that opens this turn's tool-call list. */
   onOpenTurnCalls?: () => void;
   turnCallsTitle?: string;
+  /** Whether this turn is bookmarked; keeps the bookmark icon visible at rest. */
+  bookmarked?: boolean;
+  onToggleBookmark?: (target?: HTMLElement | null) => void;
 }
 
 /**
@@ -62,6 +66,8 @@ export function MessageTimestamp({
   deleteTitle = 'Delete messages',
   onOpenTurnCalls,
   turnCallsTitle = 'View tool calls',
+  bookmarked = false,
+  onToggleBookmark,
 }: MessageTimestampProps) {
   const { t } = useI18n();
   const documentMode = useTranscriptRenderMode() === 'document';
@@ -100,10 +106,17 @@ export function MessageTimestamp({
     !toolGroupSpacing &&
     !onEdit &&
     !onDelete &&
-    !onOpenTurnCalls
+    !onOpenTurnCalls &&
+    !onToggleBookmark
   ) {
     return <>{children}</>;
   }
+  const bookmarkButton = onToggleBookmark ? (
+    <MessageBookmarkButton
+      bookmarked={bookmarked}
+      onToggleBookmark={onToggleBookmark}
+    />
+  ) : null;
   const copyButton = copyText ? (
     <button
       type="button"
@@ -215,26 +228,48 @@ export function MessageTimestamp({
       : styles.row;
   if (timestamp === undefined || hideTimestamp) {
     return (
-      <div className={rowClassName}>
+      <div
+        className={rowClassName}
+        data-message-chat-row={chatMode || undefined}
+      >
         {children}
-        {copyButton}
-        {moreActions}
+        {chatMode && bookmarkButton ? (
+          <span
+            className={styles.chatActions}
+            data-message-chat-actions
+            data-menu-open={menuOpen || undefined}
+            data-bookmarked={bookmarked || undefined}
+          >
+            {copyButton}
+            {moreActions}
+            {bookmarkButton}
+          </span>
+        ) : (
+          <>
+            {copyButton}
+            {moreActions}
+            {bookmarkButton}
+          </>
+        )}
       </div>
     );
   }
   return (
-    <div className={rowClassName}>
+    <div className={rowClassName} data-message-chat-row={chatMode || undefined}>
       {children}
       {chatMode ? (
         <span
           className={styles.chatActions}
+          data-message-chat-actions
           data-menu-open={menuOpen || undefined}
+          data-bookmarked={bookmarked || undefined}
         >
           <span className={styles.chatTip} aria-hidden="true">
             {formatTimestamp(timestamp)}
           </span>
           {copyButton}
           {moreActions}
+          {bookmarkButton}
         </span>
       ) : (
         <span className={styles.tip} aria-hidden="true">

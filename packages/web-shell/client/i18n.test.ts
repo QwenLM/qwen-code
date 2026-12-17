@@ -1466,6 +1466,22 @@ describe('web-shell zh-TW locale', () => {
       expect(t('timeline.chapterTurns', { count: 12 })).not.toBe(
         en('timeline.chapterTurns', { count: 12 }),
       );
+      expect(t('timeline.bookmarks')).not.toBe(en('timeline.bookmarks'));
+      expect(t('timeline.bookmarked')).not.toBe(en('timeline.bookmarked'));
+      expect(t('timeline.addBookmark')).not.toBe(en('timeline.addBookmark'));
+      expect(t('timeline.removeBookmark')).not.toBe(
+        en('timeline.removeBookmark'),
+      );
+      expect(t('timeline.bookmarksCount', { count: 3 })).not.toBe(
+        en('timeline.bookmarksCount', { count: 3 }),
+      );
+      expect(t('timeline.filterBookmarks')).not.toBe(
+        en('timeline.filterBookmarks'),
+      );
+      expect(t('timeline.showAllTurns')).not.toBe(en('timeline.showAllTurns'));
+      expect(t('timeline.bookmarkUpdateFailed')).not.toBe(
+        en('timeline.bookmarkUpdateFailed'),
+      );
     },
   );
 
