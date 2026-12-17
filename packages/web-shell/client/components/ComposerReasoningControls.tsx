@@ -68,8 +68,8 @@ function getReasoningStatusLabel(
 export function getReasoningRowLabel(
   reasoning: DaemonReasoningControls,
   t: Translate,
-): string {
-  if (!reasoning.enabled) return t('reasoning.effort.none');
+): string | undefined {
+  if (!reasoning.enabled) return undefined;
   if (reasoning.efforts.length === 0 || reasoning.enableValue === 'default') {
     return t('reasoning.thinking');
   }
