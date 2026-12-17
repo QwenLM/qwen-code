@@ -245,11 +245,14 @@ describe.skipIf(process.platform === 'win32')(
       expect((await scope()).shellcheck).toBe(true);
     });
 
-    it('rejects shallow alternate ancestry even when Git finds a merge base', async () => {
-      git('checkout', '-qb', 'side');
+    it('rejects shallow alternate ancestry when merge base is older than baseSha', async () => {
+      const olderBase = baseSha;
+      put('main.ts');
+      baseSha = commit();
+      git('checkout', '-qb', 'side', baseSha);
       put('side.ts');
       commit();
-      git('checkout', '-qb', 'pr', baseSha);
+      git('checkout', '-qb', 'pr', olderBase);
       put('pr.ts');
       const firstParent = commit();
       git('merge', '--no-ff', '-qm', 'merge', 'side');
@@ -264,12 +267,15 @@ describe.skipIf(process.platform === 'win32')(
       execFileSync('git', ['fetch', '-q', '--depth=2', 'origin', firstParent], {
         cwd: clone,
       });
+      execFileSync('git', ['fetch', '-q', '--depth=2', 'origin', baseSha], {
+        cwd: clone,
+      });
       expect(
         execFileSync('git', ['merge-base', baseSha, 'HEAD'], {
           cwd: clone,
           encoding: 'utf8',
         }).trim(),
-      ).toBe(baseSha);
+      ).toBe(olderBase);
       const result = await getLintScope({ cwd: clone, baseSha });
       expect(result.full).toBe(true);
       expect(result.reason).toContain('Shallow history above the merge base');
@@ -277,6 +283,54 @@ describe.skipIf(process.platform === 'win32')(
         cwd: clone,
       });
       expect((await getLintScope({ cwd: clone, baseSha })).full).toBe(false);
+    });
+
+    it('stays incremental when baseSha is already merged into HEAD despite shallow older ancestry', async () => {
+      const olderBase = baseSha;
+      put('main-1.ts');
+      commit();
+      put('main-2.ts');
+      commit();
+      put('main-3.ts');
+      baseSha = commit();
+      git('checkout', '-qb', 'pr', olderBase);
+      put('pr.ts');
+      commit();
+      git('merge', '--no-ff', '-qm', 'merge-base-tip', baseSha);
+      const clone = join(root, 'shallow');
+      execFileSync('git', [
+        'clone',
+        '-q',
+        '--depth=2',
+        pathToFileURL(repo).href,
+        clone,
+      ]);
+      execFileSync('git', ['fetch', '-q', '--depth=1', 'origin', baseSha], {
+        cwd: clone,
+      });
+      expect(
+        execFileSync('git', ['merge-base', baseSha, 'HEAD'], {
+          cwd: clone,
+          encoding: 'utf8',
+        }).trim(),
+      ).toBe(baseSha);
+      const shallow = readFileSync(join(clone, '.git', 'shallow'), 'utf8')
+        .trim()
+        .split('\n');
+      const aboveBase = new Set(
+        execFileSync('git', ['rev-list', `${baseSha}..HEAD`], {
+          cwd: clone,
+          encoding: 'utf8',
+        })
+          .trim()
+          .split('\n'),
+      );
+      expect(shallow.some((sha) => aboveBase.has(sha))).toBe(true);
+      expect(await getLintScope({ cwd: clone, baseSha })).toMatchObject({
+        full: false,
+        eslint: ['pr.ts'],
+        prettier: ['pr.ts'],
+      });
     });
 
     it('falls back when a shallow checkout cannot reach the base', async () => {

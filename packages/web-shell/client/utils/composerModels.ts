@@ -84,20 +84,29 @@ export interface ComposerModelOption {
   reasoningPreview?: DaemonReasoningControls;
   tooltip?: string;
   disabled?: boolean;
+  authType?: string;
+  baseUrl?: string;
+  envKey?: string;
 }
+
+export type ComposerModelHint = Pick<
+  ComposerModelOption,
+  | 'id'
+  | 'label'
+  | 'description'
+  | 'reasoningPreview'
+  | 'authType'
+  | 'baseUrl'
+  | 'envKey'
+>;
 
 /**
  * Append host-injected unavailable models after the daemon-available list.
  * Available ids win. Empty, hidden, and duplicate injected ids are skipped.
  */
 export function appendUnavailableComposerModels(
-  available: readonly {
-    id: string;
-    label?: string;
-    description?: string;
-    reasoningPreview?: DaemonReasoningControls;
-  }[],
-  unavailable?: readonly { id: string; label?: string; tooltip?: string }[],
+  available: readonly ComposerModelHint[],
+  unavailable?: readonly (ComposerModelHint & { tooltip?: string })[],
 ): ComposerModelOption[] {
   const seen = new Set<string>();
   const merged: ComposerModelOption[] = [];
@@ -111,6 +120,9 @@ export function appendUnavailableComposerModels(
       ...(model.reasoningPreview
         ? { reasoningPreview: model.reasoningPreview }
         : {}),
+      ...(model.authType ? { authType: model.authType } : {}),
+      ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+      ...(model.envKey ? { envKey: model.envKey } : {}),
     });
   }
   for (const model of unavailable ?? []) {

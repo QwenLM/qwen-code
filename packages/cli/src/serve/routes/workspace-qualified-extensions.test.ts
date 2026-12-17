@@ -3015,6 +3015,27 @@ describe('extension management v2 REST', () => {
     }
   });
 
+  it('checks the workspace-selected copy on both update-check routes', async () => {
+    const h = await makeHarness();
+    const slot = mockExtensionManager();
+    const checked = vi
+      .spyOn(ExtensionManager.prototype, 'checkForAllExtensionUpdates')
+      .mockImplementation(async () => {});
+    try {
+      await auth(request(h.app).post('/workspace/extensions/check-updates'));
+      const started = await auth(
+        request(h.app).post('/extensions/check-updates'),
+      );
+      await pollOperation(h.app, started.body.operationId);
+      // Both routes update the workspace-selected copy, so neither may fall
+      // back to the manager default, which prefers a shadowed global primary.
+      expect(checked).toHaveBeenCalledTimes(2);
+      for (const call of checked.mock.calls) expect(call[3]).toEqual([slot]);
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it('times out a legacy update check while its cache refresh stalls', async () => {
     vi.useFakeTimers();
     const h = await makeHarness();

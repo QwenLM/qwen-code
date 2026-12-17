@@ -866,7 +866,9 @@ import {
   isExitPlanApprovalRequest,
   type FloatingTodosState,
 } from './utils/todos';
-import { ThemeProvider } from './themeContext';
+import { ThemeProvider, type ThemePresetOptions } from './themeContext';
+import { resolvePreset, editStyle, syncPortalPreset } from './themes/presets';
+import { BrowserAppearanceContext } from './themes/useBrowserAppearance';
 import {
   BrandProvider,
   EMPTY_BRAND,
@@ -1298,7 +1300,7 @@ export type WebShellSlashCommandHandler = (
   command: WebShellSlashCommand,
 ) => boolean | void;
 
-export interface WebShellProps {
+export interface WebShellProps extends ThemePresetOptions {
   /** Refresh and persist the host catalog before Qwen reloads models. No return data is required. */
   onRefreshModels?: WebShellCustomization['onRefreshModels'];
   /** Native settings-page presentation. Does not restrict commands or daemon access. */
@@ -3621,6 +3623,8 @@ export function App({
   enableDeploymentUpgrade,
   canForkLocalToManaged,
   theme: providedTheme,
+  themePresets,
+  onThemePresetChange,
   onThemeChange,
   onThemeResolved,
   language: providedLanguage,
@@ -4043,6 +4047,8 @@ export function App({
   const hostOwnsArtifactPreview = Boolean(onRightPanelOpen);
   const connection = useConnection();
   const standalone = useContext(StandaloneContext);
+  const browserAppearance = useContext(BrowserAppearanceContext);
+  const hasBrowserAppearance = browserAppearance !== null;
   const sessionActions = useActions();
   // Standalone opt-in for the per-turn marks: the entry has no session
   // client, so the app wires the telemetry notification itself, gated by
@@ -9726,6 +9732,7 @@ export function App({
       hasLiveSessionSnapshot,
     ],
   );
+  const [taskSnapshotAt, setTaskSnapshotAt] = useState(0);
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -9735,6 +9742,7 @@ export function App({
     workflowsEnabled,
     sessionScheduledTasks.syncSessionTasks,
     scheduledTaskActivityKey,
+    setTaskSnapshotAt,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -11850,6 +11858,7 @@ export function App({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenCompactionSettings,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -15181,6 +15190,9 @@ export function App({
         label: getModelDisplayName(m.label || m.id),
         ...(m.description ? { description: m.description } : {}),
         ...(m.reasoningPreview ? { reasoningPreview: m.reasoningPreview } : {}),
+        ...(m.authType ? { authType: m.authType } : {}),
+        ...(m.baseUrl ? { baseUrl: m.baseUrl } : {}),
+        ...(m.envKey ? { envKey: m.envKey } : {}),
       })),
     [connection.models],
   );
@@ -17146,13 +17158,14 @@ export function App({
   const onLanguageResolvedRef = useRef(onLanguageResolved);
   onLanguageResolvedRef.current = onLanguageResolved;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (providedTheme) {
       setSelectedTheme(providedTheme);
       return;
     }
     const settingTheme = themeSettingToWebShellTheme(
       themeSetting?.values.effective,
+      hasBrowserAppearance ? WebShellThemeId.Dark : undefined,
     );
     if (settingTheme) {
       setSelectedTheme(settingTheme);
@@ -17160,7 +17173,7 @@ export function App({
       // without handing it a new opinion — the value stays settings-owned.
       onThemeResolvedRef.current?.(settingTheme);
     }
-  }, [providedTheme, themeSetting?.values.effective]);
+  }, [providedTheme, themeSetting?.values.effective, hasBrowserAppearance]);
 
   useEffect(() => {
     if (providedLanguage !== undefined) {
@@ -26974,18 +26987,28 @@ export function App({
   ]
     .filter(Boolean)
     .join(' ');
+  const { enabled: careMode, applyTo: syncCareMode } = useCareMode();
+  const presetId = resolvePreset(selectedTheme, themePresets?.[selectedTheme]);
+  const edits = browserAppearance?.appearance.overrides?.[presetId];
   const appStyle = useMemo(
     () => ({
+      ...editStyle(presetId, edits, careMode),
       ...externalStyle,
       ...getChatWidthStyle(effectiveChatWidthMode, chatMaxWidth),
     }),
-    [chatMaxWidth, effectiveChatWidthMode, externalStyle],
+    [
+      chatMaxWidth,
+      effectiveChatWidthMode,
+      externalStyle,
+      presetId,
+      edits,
+      careMode,
+    ],
   );
   const handleChatWidthModeChange = useCallback((mode: ChatWidthMode) => {
     setChatWidthMode(mode);
     writeChatWidthMode(mode);
   }, []);
-  const { enabled: careMode, applyTo: syncCareMode } = useCareMode();
 
   useLayoutEffect(() => {
     const footer = footerRef.current;
@@ -27077,11 +27100,8 @@ export function App({
         nextVariables.set(name, computedStyle.getPropertyValue(name));
       }
       portalRoot.dataset.webShellShadcn = '';
+      syncPortalPreset(portalRoot, presetId, careMode, edits);
       syncCareMode([portalRoot]);
-      portalRoot.classList.toggle(
-        'dark',
-        selectedTheme === WebShellThemeId.Dark,
-      );
       portalRoot.lang = selectedLanguage;
       portalRoot.dir = languageDirection(selectedLanguage);
       for (const [name, value] of nextVariables) {
@@ -27118,9 +27138,11 @@ export function App({
   }, [
     appClassName,
     appStyle,
+    careMode,
+    edits,
+    presetId,
     portalRoot,
     selectedLanguage,
-    selectedTheme,
     syncCareMode,
   ]);
 
@@ -27475,7 +27497,13 @@ export function App({
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
   // same reason WebShellPortalRootContext below carries one.
   return (
-    <ThemeProvider value={selectedTheme}>
+    <ThemeProvider
+      value={selectedTheme}
+      themePresets={themePresets}
+      onThemePresetChange={onThemePresetChange}
+      careMode={careMode}
+      edits={edits}
+    >
       {/* prettier-ignore */}
       <BrandProvider value={resolvedBrand}>
       <I18nProvider language={selectedLanguage}>
@@ -27508,6 +27536,8 @@ export function App({
           ref={appRootRef}
           className={appClassName}
           style={appStyle}
+          data-web-shell-preset={presetId}
+          data-web-shell-ui-font={edits?.font}
           data-web-shell-root
           data-web-shell-shadcn
           data-web-shell-care-mode={careMode ? 'true' : undefined}
@@ -30961,6 +30991,9 @@ export function App({
                             <ComposerTaskChips
                               ref={composerTaskChipsRef}
                               tasks={composerChipTasks}
+                              taskSnapshotAt={
+                                connection.status === 'connected' ? taskSnapshotAt : 0
+                              }
                               // Headerless embeds have no environment panel to
                               // list background agents, and keep them out of
                               // their task surfaces.
@@ -31239,6 +31272,18 @@ export function App({
                           contextUsageControls: connection.sessionId
                             ? contextUsageControls[connection.sessionId]
                             : undefined,
+                          onOpenCompactionSettings:
+                            settingsAvailable &&
+                            workspaceSettings.some(
+                              (setting) =>
+                                setting.key === 'context.autoCompactThreshold',
+                            ) &&
+                            isSettingVisible(
+                              'context.autoCompactThreshold',
+                              settingsPresentation,
+                            )
+                              ? handleOpenCompactionSettings
+                              : undefined,
                           onOpenContextUsage: contextUsageAvailable
                             ? openCurrentContextUsagePanel
                             : undefined,

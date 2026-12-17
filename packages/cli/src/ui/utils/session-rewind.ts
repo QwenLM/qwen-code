@@ -70,6 +70,8 @@ export async function rewindSession(
         history,
         userItem.id,
         llmClient.getHistoryShallow(),
+        recordingService,
+        llmClient.getChat?.(),
       );
       if (apiTruncateIndex < 0) {
         messages.push({
