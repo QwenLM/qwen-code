@@ -1118,6 +1118,9 @@ describe('extractCommentExcerpt rendered semantics', () => {
     expect(extractCommentExcerpt('Hello </br> world')).toBe('Hello');
     expect(extractCommentExcerpt('Hello <br> world')).toBe('Hello');
     expect(
+      extractCommentExcerpt('Hello <details open>Body</details> World'),
+    ).toBe('Hello');
+    expect(
       extractCommentExcerpt('Hello <span title="<br>">x</span> world'),
     ).toBe('Hello x world');
     expect(
@@ -1126,5 +1129,19 @@ describe('extractCommentExcerpt rendered semantics', () => {
     expect(extractCommentExcerpt('Hello <!-- <br> --> world')).toBe(
       'Hello world',
     );
+  });
+
+  it('does not splice a <br> tag across removed comments or raw-text spans', () => {
+    expect(
+      extractCommentExcerpt('<div>\nHello <<!-- c -->br> world\n</div>'),
+    ).toBe('Hello <br> world');
+    expect(
+      extractCommentExcerpt(
+        '<div>\nHello <<script>x</script>br> world\n</div>',
+      ),
+    ).toBe('Hello <br> world');
+    expect(
+      extractCommentExcerpt('<div>\nHello  <!-- c -->  world\n</div>'),
+    ).toBe('Hello world');
   });
 });

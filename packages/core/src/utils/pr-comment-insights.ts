@@ -642,7 +642,7 @@ function maskNonContent(
     dropMasked = false,
   } = options;
   const maskSpan = (span: string): string =>
-    dropMasked ? '' : blankSpan(span);
+    dropMasked ? '\u0000' : blankSpan(span);
   let out = '';
   let i = 0;
   while (i < raw.length) {
@@ -1284,7 +1284,10 @@ function finalizeCandidateLine(raw: string): string | undefined {
     const sanitized = sanitizeBoundedText(
       collapsed,
       SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
-    ).trim();
+    )
+      .trim()
+      .replace(/[ \t\u00A0]+/g, ' ')
+      .trim();
     if (sanitized.length > 0 && !DIVIDER_LINE_RE.test(sanitized)) {
       return sanitized;
     }
