@@ -149,10 +149,8 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   : 'shell.result.completed',
               );
 
-  const documentTaskId = documentMode ? backgroundShellTaskId(tool) : undefined;
-  if (documentTaskId) {
-    return `${t('tasks.kind.shell')} · ${documentTaskId}`;
-  }
+  const documentTaskId = documentMode && backgroundShellTaskId(tool);
+  if (documentTaskId) return `${t('tasks.kind.shell')} · ${documentTaskId}`;
 
   if (documentMode && !result) {
     return (

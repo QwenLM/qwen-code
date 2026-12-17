@@ -678,8 +678,6 @@ interface ToolLineProps {
   forceExpanded?: boolean;
   detailsVisible?: boolean;
   hideHeader?: boolean;
-  /** Hides the background-shell summary badge; short name kept for export byte budget. */
-  noBg?: boolean;
   hideCollapsedOutput?: boolean;
   /** Bumped by the enclosing group to open this row from elsewhere. */
   revealSeq?: number;
@@ -1041,9 +1039,6 @@ function SingleToolSummary({
           <span className={styles.lineName}>{info.displayName}</span>
         )}
         <ToolHeaderExtra info={info} />
-        {import.meta.env.MODE !== 'transcript' && (
-          <BackgroundShellSummaryBadge tool={tool} />
-        )}
       </span>
     </>
   );
@@ -1378,9 +1373,6 @@ function areToolLinePropsEqual(
   if (prev.forceExpanded !== next.forceExpanded) return false;
   if (prev.detailsVisible !== next.detailsVisible) return false;
   if (prev.hideHeader !== next.hideHeader) return false;
-  if (import.meta.env.MODE !== 'transcript' && prev.noBg !== next.noBg) {
-    return false;
-  }
   if (prev.hideCollapsedOutput !== next.hideCollapsedOutput) return false;
   if (prev.revealSeq !== next.revealSeq) return false;
   const a = prev.tool;
@@ -1500,7 +1492,6 @@ export const ToolLine = memo(function ToolLine({
   forceExpanded = false,
   detailsVisible = true,
   hideHeader = false,
-  noBg = false,
   hideCollapsedOutput = false,
   revealSeq,
 }: ToolLineProps) {
@@ -1970,7 +1961,7 @@ export const ToolLine = memo(function ToolLine({
               workspaceCwd,
             }}
           />
-          {import.meta.env.MODE !== 'transcript' && bgShell && !noBg && (
+          {import.meta.env.MODE !== 'transcript' && bgShell && (
             <BackgroundShellSummaryBadge tool={tool} />
           )}
           {interactive && (
@@ -2584,6 +2575,11 @@ export const ToolGroup = memo(function ToolGroup({
             ) : (
               formatToolGroupSummary(tools, t, workspaceCwd, compactSummary)
             )}
+            {import.meta.env.MODE !== 'transcript' &&
+              singleTool &&
+              !compactToolLines && (
+                <BackgroundShellSummaryBadge tool={singleTool} />
+              )}
           </span>
           <span
             className={
@@ -2667,7 +2663,6 @@ export const ToolGroup = memo(function ToolGroup({
                         }
                         detailsVisible={showGroupContent}
                         hideHeader={!!singleTool && !compactToolLines}
-                        noBg={!!singleTool}
                         revealSeq={revealSeqFor(tool)}
                       />,
                     ];
