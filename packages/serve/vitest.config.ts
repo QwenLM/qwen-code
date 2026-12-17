@@ -27,6 +27,10 @@ export default defineConfig({
           '../core/src/utils/atomicFileWrite.ts',
         ),
       },
+      {
+        find: '@qwen-code/qwen-code-core/subagentRuntime',
+        replacement: path.resolve(__dirname, '../core/src/subagent-runtime.ts'),
+      },
       // Named subpaths the settings layer imports.
       {
         find: '@qwen-code/qwen-code-core/envVarResolver',
@@ -80,6 +84,20 @@ export default defineConfig({
         replacement: path.resolve(
           __dirname,
           '../acp-bridge/src/ndJsonStream.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/acp-bridge/processRegistry',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/process-registry.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/acp-bridge/spawnChannel',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/spawnChannel.ts',
         ),
       },
     ],
