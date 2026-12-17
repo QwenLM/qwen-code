@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import type { DaemonStatusIssue } from './daemon-status.js';
 
 export const HOST_RESOURCE_SAMPLE_MS = 30_000;
@@ -281,6 +282,22 @@ async function defaultReadProcessTree(params: {
   return { processCount, totalRssBytes };
 }
 
+async function readCgroupMemoryLimitBytes(
+  readFile: (filePath: string) => Promise<string>,
+  filePath: string,
+): Promise<number | null> {
+  try {
+    const maxRaw = (await readFile(filePath)).trim();
+    if (maxRaw === 'max') return null;
+    const limit = parseNonNegativeInt(maxRaw);
+    return limit !== undefined && limit >= MIN_CGROUP_MEMORY_LIMIT_BYTES
+      ? limit
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function defaultReadTotalMemoryBytes(
   readFile: (filePath: string) => Promise<string>,
   platform: NodeJS.Platform,
@@ -296,17 +313,33 @@ async function defaultReadTotalMemoryBytes(
   } catch {
     return null;
   }
-  let cgroupLimitBytes: number | null = null;
+  const candidatePaths = new Set<string>();
   try {
-    const maxRaw = (await readFile('/sys/fs/cgroup/memory.max')).trim();
-    if (maxRaw !== 'max') {
-      const limit = parseNonNegativeInt(maxRaw);
-      if (limit !== undefined && limit >= MIN_CGROUP_MEMORY_LIMIT_BYTES) {
-        cgroupLimitBytes = limit;
+    const cgroupRaw = await readFile('/proc/self/cgroup');
+    for (const line of cgroupRaw.split('\n')) {
+      const match = /^0::(\/.*)$/.exec(line.trim());
+      const cgroupPath = match?.[1];
+      if (!cgroupPath) continue;
+      const ownPath = path.posix.join(
+        '/sys/fs/cgroup',
+        cgroupPath,
+        'memory.max',
+      );
+      if (ownPath.startsWith('/sys/fs/cgroup/')) {
+        candidatePaths.add(ownPath);
       }
     }
   } catch {
-    // cgroup v2 files absent on bare-metal or v1 hosts.
+    // /proc/self/cgroup is absent on non-Linux or restricted procfs.
+  }
+  candidatePaths.add('/sys/fs/cgroup/memory.max');
+
+  let cgroupLimitBytes: number | null = null;
+  for (const candidate of candidatePaths) {
+    const limit = await readCgroupMemoryLimitBytes(readFile, candidate);
+    if (limit === null) continue;
+    cgroupLimitBytes =
+      cgroupLimitBytes === null ? limit : Math.min(cgroupLimitBytes, limit);
   }
   return cgroupLimitBytes === null
     ? hostTotalBytes

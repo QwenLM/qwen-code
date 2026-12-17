@@ -376,6 +376,57 @@ describe('createHostResourceLimitsMonitor', () => {
     expect(cgroupSnap.processTree.level).toBe('critical');
   });
 
+  it('honors the process own cgroup v2 memory.max and takes the tightest valid limit', async () => {
+    const files = new Map<string, string>([
+      [
+        '/proc/self/limits',
+        'Max open files            1024              1024               files\n',
+      ],
+      ['/proc/sys/fs/inotify/max_user_watches', '8192\n'],
+      [
+        '/proc/100/status',
+        'Name:\tnode\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t47185920 kB\n',
+      ],
+      [
+        '/proc/meminfo',
+        'MemTotal:       104857600 kB\nMemAvailable:   56623104 kB\n',
+      ],
+      ['/proc/self/cgroup', '0::/system.slice/qwen-serve.service\n'],
+      [
+        '/sys/fs/cgroup/system.slice/qwen-serve.service/memory.max',
+        String(50 * 1024 ** 3),
+      ],
+    ]);
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      now: () => 2_000,
+      getPid: () => 100,
+      getUid: () => 1000,
+      readDir: async (dir) => {
+        if (dir === '/proc') return ['100'];
+        if (dir === '/proc/self/fd') return ['0'];
+        return [];
+      },
+      readFile: async (file) => {
+        const value = files.get(file);
+        if (value === undefined) throw new Error('ENOENT');
+        return value;
+      },
+      getUserInotifyWatches: () => 10,
+    });
+
+    const ownSnap = await monitor.refresh();
+    expect(ownSnap.processTree.totalBytes).toBe(50 * 1024 ** 3);
+    expect(ownSnap.processTree.ratio).toBeCloseTo(0.9, 2);
+    expect(ownSnap.processTree.level).toBe('critical');
+
+    files.set('/sys/fs/cgroup/memory.max', String(40 * 1024 ** 3));
+    const tighterRoot = await monitor.refresh();
+    expect(tighterRoot.processTree.totalBytes).toBe(40 * 1024 ** 3);
+    expect(tighterRoot.processTree.ratio).toBe(1);
+  });
+
   it('pre-filters non-inotify descriptors via readLink before opening fdinfo', async () => {
     const fdinfoReads: string[] = [];
     const dirs = new Map<string, string[]>([

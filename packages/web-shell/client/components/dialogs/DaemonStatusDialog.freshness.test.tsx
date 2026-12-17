@@ -469,6 +469,46 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(text).not.toContain(stalePermissions.message);
   });
 
+  it('replaces a cached host-resource row that the fresher summary re-derives', () => {
+    const staleFd = {
+      code: 'daemon_fd_high',
+      severity: 'warning',
+      message: 'stale fd pressure row',
+    };
+    const freshFd = {
+      code: 'daemon_fd_high',
+      severity: 'warning',
+      message: 'fresh fd pressure row',
+    };
+    fullState = {
+      report: {
+        ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+        issues: [criticalDiskIssue, staleFd],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          mounts: [],
+        }),
+        issues: [freshFd],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain(freshFd.message);
+    expect(text).not.toContain(staleFd.message);
+  });
+
   it('suppresses the cached warning row when an incomplete tick resolves the same severity', () => {
     // Equality side of the severity boundary: the localized warning card already
     // reports this filesystem, so the raw English row must not sit beside it.

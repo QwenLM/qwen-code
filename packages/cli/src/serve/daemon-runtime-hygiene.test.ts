@@ -49,7 +49,10 @@ describe('daemon-runtime-hygiene', () => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  function discoveryRecord(pid: number): string {
+  function discoveryRecord(
+    pid: number,
+    extra: Record<string, unknown> = {},
+  ): string {
     return JSON.stringify({
       v: 1,
       pid,
@@ -60,6 +63,7 @@ describe('daemon-runtime-hygiene', () => {
       primaryWorkspace: '/tmp/ws',
       startedAt: '2026-12-01T00:00:00.000Z',
       auth: 'none',
+      ...extra,
     });
   }
 
@@ -144,6 +148,66 @@ describe('daemon-runtime-hygiene', () => {
       removed: 0,
       completed: true,
     });
+  });
+
+  it('keeps discovery records written from another PID namespace', async () => {
+    const daemonDir = path.join(rootDir, 'daemon');
+    const foreignNamespace = path.join(daemonDir, 'daemon-4008.json');
+    writeFileWithAge(
+      foreignNamespace,
+      2 * HOUR_MS,
+      discoveryRecord(424242, { pidNamespace: 'pid:[4026539999]' }),
+    );
+
+    let currentNamespace: string | undefined;
+    try {
+      currentNamespace = fs.readlinkSync('/proc/self/ns/pid');
+    } catch {
+      currentNamespace = undefined;
+    }
+    const localNamespace = path.join(daemonDir, 'daemon-4009.json');
+    if (currentNamespace !== undefined) {
+      writeFileWithAge(
+        localNamespace,
+        2 * HOUR_MS,
+        discoveryRecord(424243, { pidNamespace: currentNamespace }),
+      );
+    }
+
+    const result = await cleanupStaleDaemonDiscoveryFiles({
+      daemonDir,
+      currentPid: 5555,
+      minAgeMs: HOUR_MS,
+      isPidAlive: () => false,
+    });
+
+    expect(result.completed).toBe(true);
+    expect(result.errors).toBe(0);
+    expect(fs.existsSync(foreignNamespace)).toBe(true);
+    if (currentNamespace !== undefined) {
+      expect(fs.existsSync(localNamespace)).toBe(false);
+      expect(result.removedPaths).toEqual([localNamespace]);
+    }
+  });
+
+  it('skips discovery cleanup when the daemon directory is a symlink', async () => {
+    const outsideDir = path.join(rootDir, 'outside-daemon');
+    const outsideRecord = path.join(outsideDir, 'daemon-4170.json');
+    writeFileWithAge(outsideRecord, 2 * HOUR_MS, discoveryRecord(1001));
+    const daemonDir = path.join(rootDir, 'daemon');
+    fs.symlinkSync(outsideDir, daemonDir);
+
+    const result = await cleanupStaleDaemonDiscoveryFiles({
+      daemonDir,
+      currentPid: 5555,
+      minAgeMs: HOUR_MS,
+      isPidAlive: () => false,
+    });
+
+    expect(result.matched).toBe(0);
+    expect(result.removed).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(fs.existsSync(outsideRecord)).toBe(true);
   });
 
   it('removes only old dead-pid leases and preserves active.json and versions', async () => {
@@ -270,6 +334,34 @@ describe('daemon-runtime-hygiene', () => {
     expect(fs.existsSync(linkedRun)).toBe(true);
     expect(fs.existsSync(outsideDir)).toBe(true);
     expect(fs.existsSync(locator)).toBe(true);
+  });
+
+  it('keeps aged run-log directories whose -p<pid> process is alive', async () => {
+    const logsDir = path.join(rootDir, 'logs');
+    const runsDir = path.join(logsDir, 'runs');
+    const liveRun = path.join(runsDir, '2026-10-01T00-00-00-p424242');
+    const deadRun = path.join(runsDir, '2026-10-01T00-00-00-p434343');
+    makeDirWithAge(liveRun, 2 * DAY_MS);
+    makeDirWithAge(deadRun, 2 * DAY_MS);
+    fs.writeFileSync(path.join(liveRun, 'daemon.log'), 'fresh log content');
+    fs.utimesSync(
+      liveRun,
+      new Date(Date.now() - 2 * DAY_MS),
+      new Date(Date.now() - 2 * DAY_MS),
+    );
+
+    const result = await cleanupOldRunLogDirs({
+      logsDir,
+      cutoffDate: new Date(Date.now() - DAY_MS),
+      isPidAlive: (pid) => pid === 424242,
+    });
+
+    expect(result.completed).toBe(true);
+    expect(result.errors).toBe(0);
+    expect(result.matched).toBe(1);
+    expect(result.removedPaths).toEqual([deadRun]);
+    expect(fs.existsSync(liveRun)).toBe(true);
+    expect(fs.existsSync(deadRun)).toBe(false);
   });
 
   it('refuses to sweep when the runs directory itself is a symlink', async () => {

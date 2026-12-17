@@ -11,9 +11,11 @@ Long-running, high-concurrency `qwen serve` daemons (dozens of concurrent
 sessions/sub-sessions across 20+ registered workspaces) exhibit four classes of
 silent degradation that cause unplanned restarts or host exhaustion within days:
 
-1. **Log self-flooding under TLS**: When running with `--tls-cert` (HTTPS) and
-   Live Host discovery enabled, `writeLiveDiscoveryFile` rejects non-loopback
-   HTTP URLs as a permanent configuration error, yet `publishLiveDiscovery` in
+1. **Log self-flooding on non-loopback listener URLs**: When Live Host
+   discovery is enabled and the advertised listener URL is not loopback (for
+   example `--hostname 0.0.0.0`, under either HTTPS or HTTP),
+   `writeLiveDiscoveryFile` rejects non-loopback URLs as a permanent
+   configuration error, yet `publishLiveDiscovery` in
    `packages/cli/src/serve/run-qwen-serve.ts` retries every 5 seconds forever
    (~11,000+ identical `WARN` lines per day), drowning out actionable errors.
 2. **Large-volume disk blind spot & runaway worktree cloning**:
@@ -44,7 +46,7 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
 - **S2**: Scale disk byte thresholds cleanly for large volumes while keeping
   small-volume ratios intact, and refuse `create_sub_session` with
   `isolation: "worktree"` when `diskSpace.level === 'critical'` (`code:
-'disk_space_critical'`, HTTP `409` over daemon-link).
+'disk_space_critical'`).
 - **S3**: Add safe, symlink-guarded runtime hygiene sweeps (stale discovery
   files, dead-PID update leases, aged run-log directories) to
   `daemon-housekeeping.ts`, and expose bounded read-only
@@ -99,22 +101,25 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
 - `packages/cli/src/serve/create-sub-session.ts` checks optional
   `getDiskSpaceSnapshot` only when `info.isolation === 'worktree'`. When
   `enabled && level === 'critical'`, launch throws `SubSessionLaunchRefusal`
-  with `code: 'disk_space_critical'`. `packages/cli/src/serve/routes/daemon-link.ts`
-  maps `disk_space_critical` to HTTP `409` so linked-daemon clients treat it as
-  a clean refusal rather than a transport failure.
+  with `code: 'disk_space_critical'`. The refusal is delivered through the
+  sub-session launcher (ACP tool path and local sub-session route); daemon-link
+  launches never carry `isolation` and reject remote worktree isolation earlier,
+  so daemon-link defines no HTTP status mapping for this code.
 
 ### S3: Runtime Hygiene Sweeps & Bounded Storage Inventory
 
 - `packages/cli/src/serve/daemon-runtime-hygiene.ts` implements three
   `AbortSignal`- and `dryRun`-aware sweeps using symlink checks and `fs-safety`
   ancestor validation:
-  - `cleanupStaleDaemonDiscoveryFiles`: removes `daemon-<port>.json` only when
-    the recorded PID is not current, is dead (`ESRCH`; `EPERM` treated as
-    alive), and mtime exceeds the grace window.
+  - `cleanupStaleDaemonDiscoveryFiles`: skips a symlinked `daemonDir`, removes
+    `daemon-<port>.json` only when the recorded PID is not current, is dead
+    (`ESRCH`; `EPERM` treated as alive), mtime exceeds the grace window, and any
+    recorded `pidNamespace` matches this process's namespace.
   - `cleanupStaleUpdateLeases`: removes dead-PID `updates/npm/*/leases/*.json`
     without touching `active.json` or `versions/`.
   - `cleanupOldRunLogDirs`: removes aged `logs/runs/*` directories while
-    preserving the target of `logs/latest` and skipping symlinks.
+    preserving the target of `logs/latest`, skipping symlinks, and protecting
+    directories whose `-p<pid>` harness suffix names a live process.
 - Wired into `packages/cli/src/serve/daemon-housekeeping.ts` as isolated
   throttled sweeps with markers `.daemon-runtime-hygiene-{discovery,leases,run-logs}`.
 - `packages/cli/src/serve/daemon-storage-inventory.ts` and
@@ -135,7 +140,9 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
   - `inotify`: daemon and same-UID watches vs. `max_user_watches` (warn
     75%/65%, critical 90%/80%).
   - `processTree`: daemon process-tree RSS vs. total memory capacity (host
-    `MemTotal` capped by cgroup `memory.max`) (warn 70%/65%, critical 85%/80%).
+    `MemTotal` capped by the tightest valid cgroup v2 `memory.max`, checking the
+    process's own `/proc/self/cgroup` path and the root cgroup fallback) (warn
+    70%/65%, critical 85%/80%).
   - `acpControlRpc`: 60s sliding-window timeout rate over ACP control-plane
     RPCs (`minSamples >= 5`; warn 20%/15%, critical 40%/30%), fed from
     `requestSessionStatus` in `packages/acp-bridge/src/session-status-read-cache.ts`.
@@ -172,11 +179,12 @@ silent degradation that cause unplanned restarts or host exhaustion within days:
 2. `npm run build && npm run bundle` and TypeScript typechecks pass cleanly.
 3. Isolated packaged `dist/cli.js serve` verification (never touching any live
    user daemon) confirms:
-   - HTTPS + Live Voice startup logs only one Live Host discovery warning over
-     multiple retry intervals;
+   - Non-loopback listener (HTTPS or HTTP) + Live Voice startup logs only one
+     Live Host discovery warning over multiple retry intervals;
    - `GET /daemon/status?detail=full` and `?detail=health` return scaled disk
      thresholds and live Linux `runtime.hostResources`;
    - `GET /daemon/storage/inventory` enforces query/auth contracts and reports
      seeded worktrees, large transcripts, and backups;
-   - Runtime hygiene sweeps clean dead-PID discovery files, stale leases, and
-     aged run logs while preserving live PIDs and `logs/latest`.
+   - Runtime hygiene sweeps clean dead-PID discovery files (respecting foreign
+     PID namespaces), stale leases, and aged run logs while preserving live-PID
+     and `-p<pid>` run directories, `logs/latest`, and symlinked roots.

@@ -15,6 +15,7 @@ import {
   isPidAlive as defaultIsPidAlive,
   readPidNamespaceId,
 } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
+import { currentPidNamespace } from './daemon-discovery.js';
 
 export const DEFAULT_DISCOVERY_MIN_AGE_MS = 60 * 60 * 1000;
 export const DEFAULT_CORRUPT_DISCOVERY_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -113,6 +114,15 @@ function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
+function runLogDirPid(name: string): number | undefined {
+  const match = /-p(\d+)$/.exec(name);
+  if (!match?.[1]) return undefined;
+  const pid = Number(match[1]);
+  return Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff
+    ? pid
+    : undefined;
+}
+
 async function removeRegularFileUnchanged(
   filePath: string,
   expected: Stats,
@@ -178,6 +188,21 @@ export async function cleanupStaleDaemonDiscoveryFiles(
   const now = options.now ?? Date.now;
   const dryRun = options.dryRun === true;
 
+  let daemonDirStat: Stats;
+  try {
+    daemonDirStat = await lstat(options.daemonDir);
+  } catch (error) {
+    if (errnoCode(error) === 'ENOENT') return result;
+    result.errors++;
+    result.completed = false;
+    return result;
+  }
+  if (!daemonDirStat.isDirectory() || daemonDirStat.isSymbolicLink()) {
+    result.skipped++;
+    return result;
+  }
+  const currentNamespace = currentPidNamespace();
+
   let names: string[];
   try {
     names = await readdir(options.daemonDir);
@@ -226,6 +251,17 @@ export async function cleanupStaleDaemonDiscoveryFiles(
     }
 
     if (pid === currentPid || isPidAlive(pid) || ageMs < minAgeMs) {
+      result.skipped++;
+      continue;
+    }
+
+    const recordNamespace = record?.['pidNamespace'];
+    if (
+      recordNamespace !== undefined &&
+      (typeof recordNamespace !== 'string' ||
+        currentNamespace === undefined ||
+        recordNamespace !== currentNamespace)
+    ) {
       result.skipped++;
       continue;
     }
@@ -361,6 +397,7 @@ export async function cleanupStaleUpdateLeases(
 export interface CleanupOldRunLogDirsOptions {
   logsDir: string;
   cutoffDate: Date;
+  isPidAlive?: (pid: number) => boolean;
   dryRun?: boolean;
   signal?: AbortSignal;
 }
@@ -374,6 +411,7 @@ export async function cleanupOldRunLogDirs(
     return result;
   }
   const dryRun = options.dryRun === true;
+  const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
 
   let logsStat: Stats;
   try {
@@ -464,6 +502,12 @@ export async function cleanupOldRunLogDirs(
       continue;
     }
     if (stat.mtimeMs >= cutoffMs) {
+      result.skipped++;
+      continue;
+    }
+
+    const livePid = runLogDirPid(name);
+    if (livePid !== undefined && isPidAlive(livePid)) {
       result.skipped++;
       continue;
     }
