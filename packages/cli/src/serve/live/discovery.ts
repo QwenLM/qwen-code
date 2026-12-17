@@ -695,3 +695,29 @@ export async function removeLiveDiscoveryFile(
     await lock.release();
   }
 }
+
+export interface LiveDiscoveryPublishFailureState {
+  pendingBaseDirs: Set<string>;
+  warnedOwners: Set<string>;
+  warnedConfigurationFailure: boolean;
+}
+
+export function recordLiveDiscoveryPublishFailure(
+  err: unknown,
+  runtimeBaseDir: string,
+  state: LiveDiscoveryPublishFailureState,
+): string | undefined {
+  if (err instanceof LiveDiscoveryOwnerActiveError) {
+    if (state.warnedOwners.has(runtimeBaseDir)) return undefined;
+    state.warnedOwners.add(runtimeBaseDir);
+    return `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`;
+  }
+  if (err instanceof LiveDiscoveryConfigurationError) {
+    state.pendingBaseDirs.clear();
+    if (state.warnedConfigurationFailure) return undefined;
+    state.warnedConfigurationFailure = true;
+    return `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`;
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return `failed to publish Live Host discovery at ${runtimeBaseDir}: ${message}`;
+}
