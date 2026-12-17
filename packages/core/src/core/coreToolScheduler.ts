@@ -129,7 +129,7 @@ import {
 } from '../telemetry/tool-duration.js';
 import { ToolCallEvent } from '../telemetry/types.js';
 import { InputFormat } from '../output/types.js';
-import { ToolErrorType } from '../tools/tool-error.js';
+import { ToolErrorType, thrownToolErrorType } from '../tools/tool-error.js';
 import {
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
   DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
@@ -3486,8 +3486,7 @@ export class CoreToolScheduler {
           response: createErrorResponse(
             request,
             normalizedError,
-            (error as { errorType?: ToolErrorType } | undefined)?.errorType ??
-              ToolErrorType.UNHANDLED_EXCEPTION,
+            thrownToolErrorType(error) ?? ToolErrorType.UNHANDLED_EXCEPTION,
             'not_started',
           ),
           ...(tool ? { tool } : {}),
@@ -4846,7 +4845,7 @@ export class CoreToolScheduler {
                   ? planShellDecision.noApprovalMessage
                   : modAsk
                     ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
-                    : `Qwen Code requires permission to use "${reqInfo.name}", but that permission was declined (non-interactive mode cannot prompt for confirmation).`;
+                    : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
               if (planShellDecision.classification === 'unknown') {
                 rejectPlanShell(errorMessage);
                 continue;
@@ -5404,9 +5403,7 @@ export class CoreToolScheduler {
           // tools/priorReadEnforcement.ts). When present, surface
           // that code instead of collapsing every confirmation-time
           // failure into UNHANDLED_EXCEPTION.
-          const explicitErrorType = (
-            error as { errorType?: ToolErrorType } | undefined
-          )?.errorType;
+          const explicitErrorType = thrownToolErrorType(error);
           this.setStatusInternal(
             reqInfo.callId,
             'error',
@@ -5579,7 +5576,7 @@ export class CoreToolScheduler {
           createErrorResponse(
             toolCall.request,
             error instanceof Error ? error : new Error(String(error)),
-            ToolErrorType.UNHANDLED_EXCEPTION,
+            thrownToolErrorType(error) ?? ToolErrorType.UNHANDLED_EXCEPTION,
             'not_started',
           ),
         );
@@ -8370,9 +8367,7 @@ export class CoreToolScheduler {
       // differ.
       const executionThrew =
         !executionSettled && executionStatus !== 'not_started';
-      const explicitErrorType = (
-        executionError as { errorType?: ToolErrorType } | undefined
-      )?.errorType;
+      const explicitErrorType = thrownToolErrorType(executionError);
       const executionTimedOut =
         executionThrew && explicitErrorType === ToolErrorType.EXECUTION_TIMEOUT;
       const aborted = signal.aborted && !executionTimedOut;

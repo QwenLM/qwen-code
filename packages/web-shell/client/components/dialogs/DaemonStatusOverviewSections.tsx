@@ -127,7 +127,7 @@ export function MemoryPressureCard({
   };
 
   return (
-    <Card title={t('daemon.memory.title')}>
+    <Card title={t('daemon.memory.title')} dataSection="memory">
       {hostMemory?.enabled && hostMemory.sampledAtMs > 0 && (
         <Row
           label={t('daemon.memory.hostMemory')}
