@@ -319,10 +319,15 @@ describe('qwen-autofix workflow', () => {
       )
         .trim()
         .split(' ');
-      const derivGapMin =
+      // Each cutoff is a separate `date` invocation truncated to whole
+      // seconds, so a pair straddling a second boundary yields a gap one
+      // second short; compare in seconds with a one-second tolerance.
+      const derivGapSec =
         (new Date(derivOut[0]).getTime() - new Date(derivOut[1]).getTime()) /
-        60000;
-      expect(derivGapMin).toBe(Number(longMinConst) - Number(staleMinConst));
+        1000;
+      const expectedGapSec =
+        (Number(longMinConst) - Number(staleMinConst)) * 60;
+      expect(Math.abs(derivGapSec - expectedGapSec)).toBeLessThanOrEqual(1);
     }
     // The staleness filter itself, including the comparison operator: a check only
     // blocks if its start is newer than its row's cutoff. Asserting `> $rowcut`
