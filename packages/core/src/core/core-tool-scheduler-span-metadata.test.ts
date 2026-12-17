@@ -77,6 +77,7 @@ import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
 import { CoreToolScheduler, type ToolCall } from './coreToolScheduler.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
+import { StructuredToolError, ToolErrorType } from '../tools/tool-error.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
   ToolConfirmationOutcome,
@@ -306,6 +307,108 @@ describe('CoreToolScheduler tool span correlation and metadata', () => {
       'tool.call_id': 'call-missing-tool',
       'tool.type': 'native',
       'tool.failure_kind': 'tool_exception',
+      success: false,
+    });
+  });
+
+  it.each([
+    [
+      'a structured denial',
+      'permission_denied',
+      ToolErrorType.EXECUTION_DENIED,
+    ],
+    ['a structured timeout', 'timeout', ToolErrorType.EXECUTION_TIMEOUT],
+    [
+      'another structured error',
+      'tool_exception',
+      ToolErrorType.EDIT_REQUIRES_PRIOR_READ,
+    ],
+    ['a plain error', 'tool_exception', undefined],
+  ])(
+    'ends the span of a call that throws %s while it runs as %s, keeping its approval',
+    async (_thrown, failureKind, errorType) => {
+      const tool = new MockTool({
+        name: 'throwing_tool',
+        execute: async () => {
+          throw errorType
+            ? new StructuredToolError('thrown while running', errorType)
+            : new Error('thrown while running');
+        },
+      });
+      const scheduler = new CoreToolScheduler({
+        config: createSchedulerConfig({
+          tools: new Map([[tool.name, tool]]),
+          approvalMode: ApprovalMode.DEFAULT,
+        }),
+        getPreferredEditor: () => undefined,
+        onEditorClose: () => {},
+      });
+
+      await scheduler.schedule(
+        {
+          callId: 'call-throw',
+          name: tool.name,
+          args: {},
+          isClientInitiated: false,
+          prompt_id: 'prompt-throw-1',
+        },
+        new AbortController().signal,
+      );
+
+      const toolSpan = mockSpans.find((s) => s.name === 'qwen-code.tool');
+      expect(toolSpan?.ended).toBe(true);
+      expect(toolSpan?.attributes).toMatchObject({
+        'tool.failure_kind': failureKind,
+        'error.type': failureKind,
+        'tool.approval.outcome': 'auto_approved',
+        'tool.approval.source': 'policy',
+        success: false,
+      });
+    },
+  );
+
+  it('ends the span of an MCP call whose request timed out as a timeout', async () => {
+    const callable = {
+      callTool: vi
+        .fn()
+        .mockRejectedValue(
+          Object.assign(new Error('Request timed out'), { code: -32001 }),
+        ),
+    } as unknown as CallableTool;
+    const mcpTool = new DiscoveredMCPTool(
+      callable,
+      'slow-server',
+      'slow_op',
+      'Slow MCP tool',
+      { type: 'object', properties: {} },
+    );
+    const scheduler = new CoreToolScheduler({
+      config: createSchedulerConfig({
+        tools: new Map([[mcpTool.name, mcpTool]]),
+        approvalMode: ApprovalMode.YOLO,
+      }),
+      getPreferredEditor: () => undefined,
+      onEditorClose: () => {},
+    });
+
+    await scheduler.schedule(
+      {
+        callId: 'call-mcp-timeout',
+        name: mcpTool.name,
+        args: {},
+        isClientInitiated: false,
+        prompt_id: 'prompt-mcp-timeout-1',
+      },
+      new AbortController().signal,
+    );
+
+    const toolSpan = mockSpans.find((s) => s.name === 'qwen-code.tool');
+    expect(toolSpan?.ended).toBe(true);
+    expect(toolSpan?.attributes).toMatchObject({
+      'tool.failure_kind': 'timeout',
+      'error.type': 'timeout',
+      'tool.approval.outcome': 'auto_approved',
+      'tool.approval.source': 'auto',
       success: false,
     });
   });
