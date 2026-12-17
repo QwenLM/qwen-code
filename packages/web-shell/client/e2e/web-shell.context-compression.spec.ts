@@ -13,6 +13,19 @@ for (const theme of ['light', 'dark']) {
   }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     const scenario = createWebShellDaemonScenario({
+      settings: {
+        settings: [
+          {
+            key: 'context.autoCompactThreshold',
+            type: 'number',
+            label: 'Auto-compaction threshold',
+            category: 'Context',
+            requiresRestart: true,
+            default: 0.85,
+            values: { effective: 0.85 },
+          },
+        ],
+      },
       supportedCommands: {
         availableCommands: [
           {
@@ -20,21 +33,6 @@ for (const theme of ['light', 'dark']) {
             description: 'Compress context',
             input: null,
             _meta: { source: 'builtin-command' },
-          },
-        ],
-      },
-      settings: {
-        settings: [
-          {
-            key: 'context.autoCompactThreshold',
-            type: 'number',
-            label: 'Auto-Compact Threshold',
-            category: 'Context',
-            requiresRestart: true,
-            default: 0.85,
-            minimum: 0.01,
-            maximum: 1,
-            values: { effective: 0.85 },
           },
         ],
       },
