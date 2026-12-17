@@ -27008,6 +27008,7 @@ describe('createAcpSessionBridge', () => {
         exitCode: 0,
         output: 'hello\n',
         aborted: false,
+        timedOut: false,
       });
       expect(shellSpy).toHaveBeenCalledTimes(1);
       expect(shellSpy).toHaveBeenCalledWith(
@@ -27071,6 +27072,7 @@ describe('createAcpSessionBridge', () => {
         exitCode: 0,
         output: 'done\n',
         aborted: false,
+        timedOut: false,
       });
       await bridge.shutdown();
       shellSpy.mockRestore();
@@ -27346,6 +27348,7 @@ describe('createAcpSessionBridge', () => {
         exitCode: null,
         output: '',
         aborted: true,
+        timedOut: false,
       });
       expect(shellSpy).not.toHaveBeenCalled();
 

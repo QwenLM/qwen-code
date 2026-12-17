@@ -1156,42 +1156,84 @@ it.each([{}, 'abc', { truncated: true }, { text: 1 }])(
   },
 );
 
-it('renders localized user-shell labels and re-projects when they change', () => {
-  const userShell = event(1, 'user_shell', {
-    command: 'pwd',
-    output: '/workspace',
-    exitCode: 0,
-    timedOut: true,
-    truncated: false,
-  });
-  const zh = {
-    timedOut: '已超时',
-    exitCode: (code: number) => `退出码：${code}`,
+it.each([
+  [0, false, false, 'completed'],
+  [7, false, false, 'failed'],
+  [124, true, false, 'timed_out'],
+  [-1, false, true, 'aborted'],
+])(
+  'projects managed user-shell result (exitCode=%s, timedOut=%s, aborted=%s) as structured status',
+  (exitCode, timedOut, aborted, expectedStatus) => {
+    const userShell = event(1, 'user_shell', {
+      command: 'pwd',
+      output: '/workspace',
+      exitCode,
+      timedOut,
+      aborted,
+      truncated: true,
+      durationMs: 1234,
+      // Java `user_shell.completed` carries the execution id as `id`.
+      id: 'exec-managed-1',
+    });
+    const [message] = managedEventsToMessages([userShell], '[truncated]');
+    expect(message).toMatchObject({
+      role: 'user_shell',
+      command: 'pwd',
+      output: '/workspace',
+      status: expectedStatus,
+      exitCode,
+      truncated: true,
+      executionId: 'exec-managed-1',
+      ...(timedOut ? { timedOut: true } : {}),
+      ...(aborted ? { aborted: true } : {}),
+    });
+    expect(message).not.toHaveProperty('durationMs');
+  },
+);
+
+it('reads managed user-shell executionId from id or executionId, preferring executionId', () => {
+  const project = (extra: Record<string, unknown>) => {
+    const [message] = managedEventsToMessages(
+      [
+        event(1, 'user_shell', {
+          command: 'pwd',
+          output: '/workspace',
+          exitCode: 0,
+          ...extra,
+        }),
+      ],
+      '[truncated]',
+    );
+    return message;
   };
-  const ru = {
-    timedOut: 'Время истекло',
-    exitCode: (code: number) => `Код выхода: ${code}`,
-  };
-  // Non-English labels must be used instead of the English fallbacks.
-  expect(
-    managedEventsToMessages([userShell], '[truncated]', zh)[0],
-  ).toMatchObject({
+  expect(project({ id: 'exec-java' })).toMatchObject({
     role: 'user_shell',
-    command: 'pwd',
-    output: '已超时\n退出码：0\n/workspace',
+    executionId: 'exec-java',
   });
-  // A changed label object must invalidate the cached projection instead of
-  // replaying the previous locale's transcript. Both calls share one
-  // mergeManagedEvents array so its epoch is stable and the label comparison
-  // is actually consulted: a raw literal never carries an epoch, so canAppend
-  // would short-circuit before reaching the labels and leave the assertion
-  // green even if the comparison were deleted.
+  expect(project({ executionId: 'exec-camel' })).toMatchObject({
+    role: 'user_shell',
+    executionId: 'exec-camel',
+  });
+  expect(project({ executionId: 'exec-camel', id: 'exec-java' })).toMatchObject(
+    {
+      role: 'user_shell',
+      executionId: 'exec-camel',
+    },
+  );
+});
+
+it('re-projects when the truncated label changes', () => {
+  const truncatedTool = event(1, 'tool_completed', {
+    output: 'abc',
+    truncated: true,
+  });
   const projector = createManagedMessageProjector();
-  const tagged = mergeManagedEvents([], [userShell]);
-  expect(projector(tagged, '[truncated]', zh)[0]).toMatchObject({
-    output: '已超时\n退出码：0\n/workspace',
-  });
-  expect(projector(tagged, '[truncated]', ru)[0]).toMatchObject({
-    output: 'Время истекло\nКод выхода: 0\n/workspace',
-  });
+  const tagged = mergeManagedEvents([], [truncatedTool]);
+  const outputOf = (label: string) => {
+    const messages = projector(tagged, label);
+    const tool = messages.find((message) => message.role === 'tool_group');
+    return tool?.role === 'tool_group' ? tool.tools[0]?.rawOutput : undefined;
+  };
+  expect(outputOf('отрезано')).toBe('abc\nотрезано');
+  expect(outputOf('[truncated]')).toBe('abc\n[truncated]');
 });
