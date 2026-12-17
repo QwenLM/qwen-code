@@ -299,6 +299,7 @@ import {
   TOOL_SPAN_STATUS_TOOL_ERROR,
   TOOL_SPAN_STATUS_TOOL_EXCEPTION,
   TOOL_SPAN_STATUS_TOOL_TIMEOUT,
+  applyApprovalErrorToolSpanStatus,
   applyEarlyTerminalToolSpanStatus,
   buildSchedulerToolSpanAttrs,
   mapConfirmationOutcomeToApproval,
@@ -5415,15 +5416,10 @@ export class CoreToolScheduler {
             ),
           );
           // Non-aborted catch is a system error (e.g. getConfirmationDetails
-          // threw). 'error' decision keeps it distinct from user 'cancel'
-          // counts in dashboards.
+          // threw) unless the tool threw a structured denial. 'error' keeps it
+          // distinct from user 'cancel' counts in dashboards.
           this.finalizeBlockedSpan(reqInfo.callId, 'error', 'system');
-          setToolSpanApproval(toolSpan, 'error', 'system');
-          setToolSpanFailure(
-            toolSpan,
-            TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-            error instanceof Error ? error.message : String(error),
-          );
+          applyApprovalErrorToolSpanStatus(toolSpan, error);
           this.finalizeToolSpan(reqInfo.callId);
         }
       }
@@ -5583,17 +5579,11 @@ export class CoreToolScheduler {
       }
       this.finalizeBlockedSpan(callId, aborted ? 'aborted' : 'error', 'system');
       const toolSpan = this.toolSpans.get(callId);
-      if (toolSpan) {
-        setToolSpanApproval(toolSpan, aborted ? 'aborted' : 'error', 'system');
-        if (aborted) {
-          setToolSpanCancelled(toolSpan);
-        } else {
-          setToolSpanFailure(
-            toolSpan,
-            TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-            error instanceof Error ? error.message : String(error),
-          );
-        }
+      if (toolSpan && aborted) {
+        setToolSpanApproval(toolSpan, 'aborted', 'system');
+        setToolSpanCancelled(toolSpan);
+      } else if (toolSpan) {
+        applyApprovalErrorToolSpanStatus(toolSpan, error);
       }
       this.finalizeToolSpan(callId);
       // Surface the failure in application logs even though we re-throw.
