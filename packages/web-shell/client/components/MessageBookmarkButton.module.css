@@ -36,52 +36,48 @@
   color: var(--timeline-bookmark, #d97706);
 }
 
-:global([data-message-chat-actions][data-bookmarked='true']) {
+:global([data-message-chat-actions]):has(> .bookmarkButtonActive) {
   opacity: 1;
 }
 
-:global([data-message-chat-actions][data-bookmarked='true'])
+:global([data-message-chat-actions]):has(> .bookmarkButtonActive)
   > :not(.bookmarkButtonActive) {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
 }
 
-:global([data-message-chat-actions][data-bookmarked='true'])
+:global([data-message-chat-actions]):has(> .bookmarkButtonActive)
   > .bookmarkButtonActive {
   opacity: 0.85;
 }
 
-:global(
-    [data-message-chat-row]:hover
-      > [data-message-chat-actions][data-bookmarked='true']
+:global([data-message-chat-row]:hover > [data-message-chat-actions]):has(
+    > .bookmarkButtonActive
   )
   > :not(.bookmarkButtonActive),
-:global(
-    [data-message-chat-row]:focus-within
-      > [data-message-chat-actions][data-bookmarked='true']
+:global([data-message-chat-row]:focus-within > [data-message-chat-actions]):has(
+    > .bookmarkButtonActive
   )
   > :not(.bookmarkButtonActive),
-:global(
-    [data-message-chat-actions][data-bookmarked='true'][data-menu-open='true']
+:global([data-message-chat-actions][data-menu-open='true']):has(
+    > .bookmarkButtonActive
   )
   > :not(.bookmarkButtonActive) {
   opacity: 1;
   pointer-events: auto;
 }
 
-:global(
-    [data-message-chat-row]:hover
-      > [data-message-chat-actions][data-bookmarked='true']
+:global([data-message-chat-row]:hover > [data-message-chat-actions]):has(
+    > .bookmarkButtonActive
   )
   > .bookmarkButtonActive,
-:global(
-    [data-message-chat-row]:focus-within
-      > [data-message-chat-actions][data-bookmarked='true']
+:global([data-message-chat-row]:focus-within > [data-message-chat-actions]):has(
+    > .bookmarkButtonActive
   )
   > .bookmarkButtonActive,
-:global(
-    [data-message-chat-actions][data-bookmarked='true'][data-menu-open='true']
+:global([data-message-chat-actions][data-menu-open='true']):has(
+    > .bookmarkButtonActive
   )
   > .bookmarkButtonActive {
   opacity: 1;

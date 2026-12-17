@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createContext, useContext, type ReactNode } from 'react';
 import { BookmarkIcon } from 'lucide-react';
 import type { Message } from '../adapters/types';
 import { useI18n } from '../i18n';
@@ -17,6 +18,42 @@ export interface MessageListTurnBookmarks {
     message: Message,
     target?: HTMLElement | null,
   ) => void;
+}
+
+const TurnBookmarksContext = createContext<
+  MessageListTurnBookmarks | undefined
+>(undefined);
+
+export function TurnBookmarksProvider({
+  value,
+  children,
+}: {
+  value?: MessageListTurnBookmarks;
+  children: ReactNode;
+}) {
+  return (
+    <TurnBookmarksContext.Provider value={value}>
+      {children}
+    </TurnBookmarksContext.Provider>
+  );
+}
+
+export function useMessageBookmarkAction(
+  message: Message,
+  enabled: boolean,
+): ReactNode {
+  const turnBookmarks = useContext(TurnBookmarksContext);
+  if (!enabled || !turnBookmarks || message.role !== 'user') return null;
+  const turnId = turnBookmarks.resolveTurnId(message);
+  if (!turnId) return null;
+  return (
+    <MessageBookmarkButton
+      bookmarked={turnBookmarks.bookmarkedTurnIds.has(turnId)}
+      onToggleBookmark={(target) =>
+        turnBookmarks.onToggle(turnId, message, target)
+      }
+    />
+  );
 }
 
 export interface MessageBookmarkButtonProps {

@@ -4,8 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { MessageBookmarkButtonProps } from './MessageBookmarkButton';
+import type { ReactNode } from 'react';
+import type { Message } from '../adapters/types';
 
-export function MessageBookmarkButton(_props: MessageBookmarkButtonProps) {
+export function useMessageBookmarkAction(
+  _message: Message,
+  _enabled: boolean,
+): ReactNode {
   return null;
 }

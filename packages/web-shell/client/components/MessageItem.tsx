@@ -49,6 +49,7 @@ import type {
   DaemonAssistantMessage,
 } from '../adapters/messageTypes';
 import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
+import { useMessageBookmarkAction } from './MessageBookmarkButton';
 import { HookStatistics } from './messages/HookStatistics';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 
@@ -85,13 +86,6 @@ interface MessageItemProps {
   onEditUserMessage?: () => boolean | void;
   onDeleteMessage?: () => void;
   deleteMessageDisabled?: boolean;
-  bookmarkTurnId?: string;
-  bookmarked?: boolean;
-  onToggleBookmark?: (
-    turnId: string,
-    message: Message,
-    target?: HTMLElement | null,
-  ) => void;
   /**
    * Send the text the user confirmed in the inline editor. Resolves `false`
    * when the resend was refused or failed; the editor stays open then.
@@ -143,9 +137,6 @@ export const MessageItem = memo(function MessageItem({
   onEditUserMessage,
   onDeleteMessage,
   deleteMessageDisabled,
-  bookmarkTurnId,
-  bookmarked = false,
-  onToggleBookmark,
   onSubmitUserMessageEdit,
   onBranchSession,
   branchRecordId,
@@ -192,14 +183,6 @@ export const MessageItem = memo(function MessageItem({
     },
     [onSubmitUserMessageEdit],
   );
-  const boundToggleBookmark = useMemo(
-    () =>
-      onToggleBookmark && bookmarkTurnId && message.role === 'user'
-        ? (target?: HTMLElement | null) =>
-            onToggleBookmark(bookmarkTurnId, message, target)
-        : undefined,
-    [onToggleBookmark, bookmarkTurnId, message],
-  );
   const boundBranchSession = useMemo(
     () =>
       onBranchSession && branchRecordId
@@ -239,6 +222,10 @@ export const MessageItem = memo(function MessageItem({
     (message.role === 'system' &&
       message.source === 'mid_turn_message_injected');
   const openTurnCalls = useOpenTurnCalls();
+  const bookmarkAction = useMessageBookmarkAction(
+    message,
+    !sendFailed && !editingUserMessage,
+  );
   const body = ((): ReactElement | null => {
     switch (message.role) {
       case 'user':
@@ -498,8 +485,7 @@ export const MessageItem = memo(function MessageItem({
           : undefined
       }
       turnCallsTitle={t('turnCalls.open')}
-      bookmarked={bookmarked}
-      onToggleBookmark={!editingUserMessage ? boundToggleBookmark : undefined}
+      trailingAction={bookmarkAction}
     >
       {selectableSafeBody}
     </MessageTimestamp>
@@ -555,9 +541,6 @@ function areMessageItemPropsEqual(
   if (prev.onEditUserMessage !== next.onEditUserMessage) return false;
   if (prev.onDeleteMessage !== next.onDeleteMessage) return false;
   if (prev.deleteMessageDisabled !== next.deleteMessageDisabled) return false;
-  if (prev.bookmarkTurnId !== next.bookmarkTurnId) return false;
-  if (prev.bookmarked !== next.bookmarked) return false;
-  if (prev.onToggleBookmark !== next.onToggleBookmark) return false;
   if (prev.onSubmitUserMessageEdit !== next.onSubmitUserMessageEdit)
     return false;
   if (prev.onInsightReportOpen !== next.onInsightReportOpen) return false;

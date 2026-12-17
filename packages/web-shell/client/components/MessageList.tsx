@@ -56,7 +56,6 @@ import {
 import { useI18n } from '../i18n';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
 import { formatDuration } from './messages/StatsMessage';
-import type { MessageListTurnBookmarks } from './MessageBookmarkButton';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
 import { useAssistantFeedback } from '../hooks/useAssistantFeedback';
@@ -240,7 +239,6 @@ export interface MessageListProps {
   bottomOverlayInset?: number;
   hideSessionTimeline?: boolean;
   timelineAction?: ReactNode;
-  turnBookmarks?: MessageListTurnBookmarks;
   hideFirstUserMessage?: boolean;
   firstTurnMetrics?: {
     durationMs?: number;
@@ -3665,7 +3663,6 @@ export const MessageList = memo(
       bottomOverlayInset = 0,
       hideSessionTimeline = false,
       timelineAction,
-      turnBookmarks,
       hideFirstUserMessage = false,
       firstTurnMetrics,
       includeSubagentToolUsageInMetrics = true,
@@ -6854,26 +6851,11 @@ export const MessageList = memo(
                 }
               : undefined;
 
-          const bookmarkTurnId =
-            turnBookmarks &&
-            displayItem.message.role === 'user' &&
-            displayItem.message.id !== failedPromptMessageId
-              ? turnBookmarks.resolveTurnId(displayItem.message)
-              : undefined;
-
           return (
             <MessageItem
               message={displayItem.message}
               sessionKey={readAloudSessionKey}
               hookTurn={hookTurns.get(displayItem.message.id)}
-              bookmarkTurnId={bookmarkTurnId}
-              bookmarked={Boolean(
-                bookmarkTurnId &&
-                  turnBookmarks?.bookmarkedTurnIds.has(bookmarkTurnId),
-              )}
-              onToggleBookmark={
-                bookmarkTurnId ? turnBookmarks?.onToggle : undefined
-              }
               onLocateBackgroundSource={
                 displayItem.message.role === 'system' &&
                 displayItem.message.source ===
@@ -7032,7 +7014,6 @@ export const MessageList = memo(
         onInsightReportOpen,
         onEditUserMessage,
         deletion,
-        turnBookmarks,
         onSubmitUserMessageEdit,
         editableUserTurn,
         hasOlderHistory,

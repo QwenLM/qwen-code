@@ -19,6 +19,7 @@ import { Button } from './ui/button';
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { MessageDeletionToolbar } from './MessageDeletionToolbar';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
+import { TurnBookmarksProvider } from './MessageBookmarkButton';
 import { requestToast } from './ToastHost';
 import type { Message } from '../adapters/types';
 import { createPortal } from 'react-dom';
@@ -665,65 +666,68 @@ const DaemonSessionTranscriptViewport = forwardRef<
             onOpen={openTurnCalls ? openViewportTurnCalls : undefined}
           >
             <ModRowsProvider messages={viewport.messages}>
-              <MessageList
-                {...props}
-                key={viewport.viewKey}
-                ref={list}
-                messages={viewport.messages}
-                turnBookmarks={turnBookmarks}
-                hookStatisticsSessionId={props.sourceSessionId}
-                activeHookPromptBlockId={activeHookPromptBlockId}
-                deletion={historical ? undefined : deletion}
-                mcpAppSessionId={props.mcpAppSessionId ?? props.sourceSessionId}
-                timelineAction={
-                  globalNavigation || !navigationVisible
-                    ? undefined
-                    : props.timelineAction
-                }
-                hideSessionTimeline={
-                  historical || globalNavigation || props.hideSessionTimeline
-                }
-                {...(viewport.historical
-                  ? {
-                      frozenViewport: true,
-                      hasOlderHistory: false,
-                      onLoadOlderHistory: undefined,
-                      historyCapacityReached: false,
-                      historyPaginationError: false,
-                      loadingOlderHistory: false,
-                      onCanScrollToBottomChange: undefined,
-                      firstTurnMetrics: undefined,
-                      sessionKey: viewport.viewKey,
-                      pendingApproval: null,
-                      loadingTranscript: false,
-                      catchingUp: false,
-                      isResponding: false,
-                      transcriptActivity: undefined,
-                      onReloadTranscript: undefined,
-                      transcriptReloadPaused: true,
-                      onEditUserMessage: undefined,
-                      onSubmitUserMessageEdit: undefined,
-                      onShowContextDetail: undefined,
-                      onOpenMemoryFile: undefined,
-                      onBranchSession: undefined,
-                      onRetryClick: undefined,
-                      onRetryFailedPrompt: undefined,
-                      showRetryHint: false,
-                      failedPromptMessageId: undefined,
-                      failedPromptStatus: undefined,
-                      tailContent: undefined,
-                      welcomeHeader: undefined,
-                      activeTurnStartedAt: undefined,
-                      turnFileChanges: undefined,
-                      sourceEntries: undefined,
-                      sourceSessionId: undefined,
-                      onSourceOpen: undefined,
-                      turnArtifacts: undefined,
-                      turnScheduledTasks: undefined,
-                      generateContent: undefined,
-                    }
-                  : {})}
-              />
+              <TurnBookmarksProvider value={turnBookmarks}>
+                <MessageList
+                  {...props}
+                  key={viewport.viewKey}
+                  ref={list}
+                  messages={viewport.messages}
+                  hookStatisticsSessionId={props.sourceSessionId}
+                  activeHookPromptBlockId={activeHookPromptBlockId}
+                  deletion={historical ? undefined : deletion}
+                  mcpAppSessionId={
+                    props.mcpAppSessionId ?? props.sourceSessionId
+                  }
+                  timelineAction={
+                    globalNavigation || !navigationVisible
+                      ? undefined
+                      : props.timelineAction
+                  }
+                  hideSessionTimeline={
+                    historical || globalNavigation || props.hideSessionTimeline
+                  }
+                  {...(viewport.historical
+                    ? {
+                        frozenViewport: true,
+                        hasOlderHistory: false,
+                        onLoadOlderHistory: undefined,
+                        historyCapacityReached: false,
+                        historyPaginationError: false,
+                        loadingOlderHistory: false,
+                        onCanScrollToBottomChange: undefined,
+                        firstTurnMetrics: undefined,
+                        sessionKey: viewport.viewKey,
+                        pendingApproval: null,
+                        loadingTranscript: false,
+                        catchingUp: false,
+                        isResponding: false,
+                        transcriptActivity: undefined,
+                        onReloadTranscript: undefined,
+                        transcriptReloadPaused: true,
+                        onEditUserMessage: undefined,
+                        onSubmitUserMessageEdit: undefined,
+                        onShowContextDetail: undefined,
+                        onOpenMemoryFile: undefined,
+                        onBranchSession: undefined,
+                        onRetryClick: undefined,
+                        onRetryFailedPrompt: undefined,
+                        showRetryHint: false,
+                        failedPromptMessageId: undefined,
+                        failedPromptStatus: undefined,
+                        tailContent: undefined,
+                        welcomeHeader: undefined,
+                        activeTurnStartedAt: undefined,
+                        turnFileChanges: undefined,
+                        sourceEntries: undefined,
+                        sourceSessionId: undefined,
+                        onSourceOpen: undefined,
+                        turnArtifacts: undefined,
+                        turnScheduledTasks: undefined,
+                        generateContent: undefined,
+                      }
+                    : {})}
+                />
+              </TurnBookmarksProvider>
             </ModRowsProvider>
           </TurnCallsProvider>
           {deletion && !historical && (
