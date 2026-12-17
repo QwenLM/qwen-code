@@ -27,6 +27,7 @@ import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import type * as Cleanup from './cleanup-types.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -1671,6 +1672,34 @@ export class DaemonClient {
     );
   }
 
+  /** Read the daemon cleanup controller status and supported categories. */
+  async getDaemonCleanupStatus(
+    signal?: AbortSignal,
+  ): Promise<Cleanup.DaemonCleanupStatusResponse> {
+    return await this.jsonRequest<Cleanup.DaemonCleanupStatusResponse>(
+      '/daemon/cleanup',
+      'GET /daemon/cleanup',
+      { mode: 'rest', ...(signal ? { signal } : {}) },
+    );
+  }
+
+  /** Run a manual cleanup pass or dry-run preview. */
+  async runDaemonCleanup(
+    request: Cleanup.DaemonCleanupRunRequest = {},
+    signal?: AbortSignal,
+  ): Promise<Cleanup.DaemonCleanupRunResponse> {
+    return await this.jsonRequest<Cleanup.DaemonCleanupRunResponse>(
+      '/daemon/cleanup',
+      'POST /daemon/cleanup',
+      {
+        method: 'POST',
+        body: request,
+        mode: 'rest',
+        ...(signal ? { signal } : {}),
+      },
+    );
+  }
+
   /**
    * Aggregate local token-usage dashboard (`GET /usage/dashboard`): the
    * selected range's flattened totals plus a trailing per-day heatmap, read
@@ -1681,6 +1710,8 @@ export class DaemonClient {
   async usageDashboard(
     opts: {
       range?: DaemonUsageRange;
+      /** Daemon-local YYYY-MM-DD in the last 366 days or 'yesterday'. Omit range or use today. */
+      date?: string;
       heatmapDays?: number;
       refresh?: boolean;
       timeoutMs?: number;
@@ -1688,6 +1719,7 @@ export class DaemonClient {
   ): Promise<DaemonUsageDashboard> {
     const params = new URLSearchParams();
     if (opts.range !== undefined) params.set('range', opts.range);
+    if (opts.date !== undefined) params.set('date', opts.date);
     if (opts.heatmapDays !== undefined) {
       params.set('heatmapDays', String(opts.heatmapDays));
     }
@@ -1699,11 +1731,22 @@ export class DaemonClient {
         : this.hasExplicitFetchTimeout
           ? {}
           : { timeoutMs: 60_000 };
-    return await this.jsonRequest<DaemonUsageDashboard>(
+    const result = await this.jsonRequest<DaemonUsageDashboard>(
       `/usage/dashboard${query ? `?${query}` : ''}`,
       'GET /usage/dashboard',
       timeoutOpt,
     );
+    if (
+      opts.date !== undefined &&
+      (!result.date ||
+        result.date !==
+          (opts.date === 'yesterday'
+            ? result.recentDaily?.at(-2)?.date
+            : opts.date))
+    ) {
+      throw new Error('Daemon did not return the requested usage date');
+    }
+    return result;
   }
 
   async workspaceMcp(): Promise<DaemonWorkspaceMcpStatus> {

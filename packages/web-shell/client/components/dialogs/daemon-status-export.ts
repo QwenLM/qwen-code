@@ -614,6 +614,21 @@ export function formatDaemonDiagnosticsSummary({
     lines.push(`  Native scanner: ${nsParts.join(', ')}`);
   }
 
+  const cleanup = fresherReport.runtime.cleanup ?? runtime.cleanup;
+  if (cleanup) {
+    lines.push(
+      `  Cleanup: enabled=${cleanup.enabled ? 'yes' : 'no'}, running=${cleanup.running ? 'yes' : 'no'}, intervalMs=${cleanup.intervalMs}`,
+    );
+    if (cleanup.lastRun) {
+      const run = cleanup.lastRun;
+      lines.push(
+        `  Cleanup last run: reason=${run.reason} | finished=${run.finishedAt} | duration=${formatDurationMs(run.durationMs)} | removed=${run.totalRemoved} | reclaimed=${formatBytes(run.totalReclaimedBytes)} | errors=${run.totalErrors}`,
+      );
+    } else {
+      lines.push('  Cleanup last run: none');
+    }
+  }
+
   // Load admission
   lines.push('', 'Load admission:');
   const metricsSource = fresherReport;

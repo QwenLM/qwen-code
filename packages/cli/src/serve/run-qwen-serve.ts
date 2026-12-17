@@ -6221,6 +6221,9 @@ async function runQwenServeImpl(
     // wired on the daemon-created bridge — an injected `deps.bridge` (embed/test)
     // brings its own options.
     const subSessionLauncher = createSubSessionLauncher({
+      modelPolicyEnv: readSshWorkspace(boundWorkspace)
+        ? undefined
+        : runtimeEffectiveEnv,
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
       boundWorkspace,
@@ -6898,6 +6901,9 @@ async function runQwenServeImpl(
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
       const secondarySubSessionLauncher = createSubSessionLauncher({
+        modelPolicyEnv: readSshWorkspace(workspaceInput.cwd)
+          ? undefined
+          : secondaryEnv.effectiveEnv,
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         boundWorkspace: workspaceInput.cwd,
@@ -7633,6 +7639,10 @@ async function runQwenServeImpl(
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
       const wsSubSessionLauncher = createSubSessionLauncher({
+        modelPolicyEnv:
+          provenance === 'live-conversation' || readSshWorkspace(cwd)
+            ? undefined
+            : wsEnv.effectiveEnv,
         getBridge: () => wsBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         getWorktreeRoot: () =>
@@ -8644,9 +8654,14 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
+    let autofixFleetAuditHooks:
+      | import('./routes/autofix-pr-fleet.js').AutofixPrFleetAuditRouteHooks
+      | undefined;
+
     const app = runtime.createServeApp(opts, () => actualPort, {
       ...getHostCapabilities(),
       autofixFleet: autofixConcurrencyGate,
+      getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
       ...(runtime.mountHostedHarnessSubsystem
@@ -8960,14 +8975,24 @@ async function runQwenServeImpl(
                 webhookRuntime,
                 settingsRuntime,
                 configMod,
+                auditBridgeMod,
               ] = await Promise.all([
                 import('./server/pr-watch-deps.js'),
                 import('./server/pr-watch-store.js'),
                 loadChannelWebhookConfigRuntime(),
                 loadSettingsRuntimeModules(),
                 import('./server/pr-watch-config.js'),
+                import('./server/autofix-fleet-audit-bridge.js'),
               ]);
               if (gen !== sessionPrRefreshGeneration) return;
+              autofixFleetAuditHooks =
+                auditBridgeMod.createAutofixFleetAuditRouteDeps({
+                  workspaceRegistry,
+                  getCentralDriver: () =>
+                    resolvePrWatchDeps()?.autofixCentralDriver,
+                  getWatchDir: () => resolvePrWatchDeps()?.watch.watchDir,
+                  getLocks: () => resolvePrWatchDeps()?.watch.locks,
+                });
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;

@@ -15,7 +15,8 @@ import {
 
 type CompressionResult =
   | { kind: 'completed'; usage: DaemonSessionContextUsageStatus }
-  | { kind: 'noop' | 'failed' | 'cancelled' | 'refreshFailed' | 'interrupted' };
+  | { kind: 'failed' }
+  | { kind: 'noop' | 'cancelled' | 'refreshFailed' | 'interrupted' };
 
 export interface ContextCompressionControls {
   canCompress: boolean;
