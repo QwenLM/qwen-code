@@ -1446,6 +1446,41 @@ export const useLlmStream = (
     [],
   );
 
+  const releaseToolOwners = useCallback((callIds: string[]) => {
+    const owners = continuationOwnersByToolCallIdRef.current;
+    const detached = new Set<AbortController>();
+    const foreground = new Set<AbortController>();
+    for (const callId of callIds) {
+      const owner = owners.get(callId);
+      if (owner?.detachedAbortController)
+        detached.add(owner.detachedAbortController);
+      if (owner?.foregroundAbortController)
+        foreground.add(owner.foregroundAbortController);
+      interactionOwnersByToolCallIdRef.current.delete(callId);
+      owners.delete(callId);
+    }
+
+    // Other calls in the same turn can still need the controller.
+    const remaining = [...owners.values()];
+    for (const controller of detached) {
+      if (
+        !remaining.some((owner) => owner.detachedAbortController === controller)
+      ) {
+        detachedToolContinuationAbortControllersRef.current.delete(controller);
+      }
+    }
+    for (const controller of foreground) {
+      if (
+        abortControllerRef.current === controller &&
+        !remaining.some(
+          (owner) => owner.foregroundAbortController === controller,
+        )
+      ) {
+        abortControllerRef.current = null;
+      }
+    }
+  }, []);
+
   const [toolCalls, scheduleToolCalls, markToolsAsSubmitted] =
     useReactToolScheduler(
       // This onComplete is called when ALL scheduled tools for a given batch
@@ -4658,12 +4693,7 @@ export const useLlmStream = (
                   await commitCompletedToolBatchRef.current(calls);
                 } else if (getToolBatchId(callId) === batchId) {
                   toolBatchIdByCallIdRef.current.delete(callId);
-                  continuationOwnersByToolCallIdRef.current.delete(callId);
-                  if (
-                    abortControllerRef.current === foregroundAbortController
-                  ) {
-                    abortControllerRef.current = null;
-                  }
+                  releaseToolOwners([callId]);
                 }
               } finally {
                 release?.();
@@ -5428,6 +5458,7 @@ export const useLlmStream = (
       prepareQueryForLlm,
       registerToolBatch,
       getToolBatchId,
+      releaseToolOwners,
       scheduleToolCalls,
       processLlmStreamEvents,
       pendingHistoryItemRef,
@@ -6120,42 +6151,7 @@ export const useLlmStream = (
           );
         }
         markToolsAsSubmitted(dedupedCallIds);
-        const detachedAbortControllers = new Set<AbortController>();
-        const foregroundAbortControllers = new Set<AbortController>();
-        for (const callId of dedupedCallIds) {
-          const continuationOwner =
-            continuationOwnersByToolCallIdRef.current.get(callId);
-          if (continuationOwner?.detachedAbortController) {
-            detachedAbortControllers.add(
-              continuationOwner.detachedAbortController,
-            );
-          }
-          if (continuationOwner?.foregroundAbortController) {
-            foregroundAbortControllers.add(
-              continuationOwner.foregroundAbortController,
-            );
-          }
-          interactionOwnersByToolCallIdRef.current.delete(callId);
-          continuationOwnersByToolCallIdRef.current.delete(callId);
-        }
-        for (const controller of detachedAbortControllers) {
-          const isStillOwned = [
-            ...continuationOwnersByToolCallIdRef.current.values(),
-          ].some((owner) => owner.detachedAbortController === controller);
-          if (!isStillOwned) {
-            detachedToolContinuationAbortControllersRef.current.delete(
-              controller,
-            );
-          }
-        }
-        for (const controller of foregroundAbortControllers) {
-          const isStillOwned = [
-            ...continuationOwnersByToolCallIdRef.current.values(),
-          ].some((owner) => owner.foregroundAbortController === controller);
-          if (!isStillOwned && abortControllerRef.current === controller) {
-            abortControllerRef.current = null;
-          }
-        }
+        releaseToolOwners(dedupedCallIds);
       }
 
       if (
@@ -7085,6 +7081,7 @@ export const useLlmStream = (
     },
     [
       markToolsAsSubmitted,
+      releaseToolOwners,
       llmClient,
       performMemoryRefresh,
       config,
@@ -7419,6 +7416,7 @@ export const useLlmStream = (
           ? committedToolGroup.batchId
           : getToolBatchId(completedToolCallsFromScheduler[0].request.callId);
         let nextRound: ToolResultRound | undefined;
+        let committed = false;
         try {
           if (!committedToolGroup) {
             addCompletedToolGroup(completedToolCallsFromScheduler, batchId);
@@ -7429,21 +7427,19 @@ export const useLlmStream = (
             completedToolCallsFromScheduler as TrackedToolCall[],
             shared,
           );
+          committed = true;
         } finally {
           // On the shared loop the batch keeps the TUI off Idle until the
           // turn sent the next round.
           releaseToolCompletionActivity();
-          // Entries are only needed until the batch commits; the scheduler
-          // clears its display copy right after this callback returns.
-          // Delete only entries still pointing at this batch's id: a
-          // provider reusing a wire callId may have already registered
-          // the next batch under the same key during the await above.
-          for (const tc of completedToolCallsFromScheduler) {
-            if (
-              toolBatchIdByCallIdRef.current.get(tc.request.callId) === batchId
-            ) {
-              toolBatchIdByCallIdRef.current.delete(tc.request.callId);
-            }
+          const callIds = completedToolCallsFromScheduler
+            .map(({ request }) => request.callId)
+            .filter((callId) => getToolBatchId(callId) === batchId);
+          // A successful commit may defer these calls to the drain. On
+          // rejection, release their owners before dropping the batch IDs.
+          if (!committed) releaseToolOwners(callIds);
+          for (const callId of callIds) {
+            toolBatchIdByCallIdRef.current.delete(callId);
           }
         }
         return nextRound;
@@ -7454,6 +7450,7 @@ export const useLlmStream = (
       setSubmissionInFlight,
       retainSubmissionActivity,
       getToolBatchId,
+      releaseToolOwners,
       addCompletedToolGroup,
       handleCompletedTools,
     ],
@@ -7565,7 +7562,7 @@ export const useLlmStream = (
       // A detached ?btw batch only needs the hold when it starts finalizing.
       if (batch.foreground) releaseBatchActivity = retainBatchActivity();
       let cancelledBeforeSettlement = false;
-      let handedOff = false;
+      let commitAttempted = false;
       try {
         // The batch of the round's loop call runs on this scheduler.
         const result = await batch.loop
@@ -7620,7 +7617,7 @@ export const useLlmStream = (
           if (!result.responses) abandonment?.abort();
         }
         if (settled.length === 0 || !owner) return undefined;
-        handedOff = true;
+        commitAttempted = true;
         // Through the ref: the batch may have waited on approvals or long
         // tools, and the continuation must use the TUI's state as it is now
         // (a quota fallback, a new submitQuery), as the scheduler's
@@ -7642,10 +7639,10 @@ export const useLlmStream = (
         // The scheduler already settled the calls: complete them without
         // the batch's results, so the tool group is kept and the turn goes
         // on.
-        if (!handedOff) clearUnsentReplays();
-        if (!handedOff && settled.length > 0 && owner) {
+        if (!commitAttempted) clearUnsentReplays();
+        if (!commitAttempted && settled.length > 0 && owner) {
           try {
-            handedOff = true;
+            commitAttempted = true;
             nextRound = await commitCompletedToolBatchRef.current(
               settled,
               {
@@ -7667,15 +7664,13 @@ export const useLlmStream = (
         }
       } finally {
         batchEnded = true;
-        // Completion can defer results until another stream finishes. Otherwise
-        // release this batch's owners so Esc cannot target a finished turn.
-        if (!handedOff) {
-          let continuationOwner: ToolContinuationOwner | undefined;
+        // Once attempted, commit handles cleanup even if it rejects.
+        if (!commitAttempted) {
+          const abandonedCallIds: string[] = [];
           let goalBinding: GoalTurnBinding | undefined;
           for (const { callId, goalContext } of batch.calls) {
             if (getToolBatchId(callId) !== batch.batchId) continue;
-            continuationOwner ??=
-              continuationOwnersByToolCallIdRef.current.get(callId);
+            abandonedCallIds.push(callId);
             if (cancelledBeforeSettlement && goalContext && !goalBinding) {
               const binding = goalTurnBindingsRef.current.get(
                 goalContext.turnId,
@@ -7685,33 +7680,8 @@ export const useLlmStream = (
               }
             }
             toolBatchIdByCallIdRef.current.delete(callId);
-            interactionOwnersByToolCallIdRef.current.delete(callId);
-            continuationOwnersByToolCallIdRef.current.delete(callId);
           }
-          const stillOwned = [
-            ...continuationOwnersByToolCallIdRef.current.values(),
-          ];
-          const detached = continuationOwner?.detachedAbortController;
-          if (
-            detached &&
-            !stillOwned.some(
-              (owner) => owner.detachedAbortController === detached,
-            )
-          ) {
-            detachedToolContinuationAbortControllersRef.current.delete(
-              detached,
-            );
-          }
-          const foreground = continuationOwner?.foregroundAbortController;
-          if (
-            foreground &&
-            abortControllerRef.current === foreground &&
-            !stillOwned.some(
-              (owner) => owner.foregroundAbortController === foreground,
-            )
-          ) {
-            abortControllerRef.current = null;
-          }
+          releaseToolOwners(abandonedCallIds);
           if (goalBinding) {
             await failClosedGoalTurn(
               goalBinding,
@@ -7758,6 +7728,7 @@ export const useLlmStream = (
       config,
       dualOutput,
       getToolBatchId,
+      releaseToolOwners,
       addCompletedToolGroup,
       waitForModelStreamsIdle,
       failClosedGoalTurn,
