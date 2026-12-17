@@ -411,6 +411,16 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       // (which would leave `stats` undefined).
       try {
         const memStat = stats ?? (await fs.stat(contentPath));
+        if (
+          !signal.aborted &&
+          result.llmContent &&
+          !result.emptyTextRange &&
+          this.config.getMemoryRecallMode?.() === 'legacy'
+        ) {
+          this.config
+            .getMemoryManager()
+            .usage?.record(this.config, absPath, 'read');
+        }
         const note = memoryFreshnessNote(memStat.mtimeMs);
         if (note) {
           llmContent = note + llmContent;

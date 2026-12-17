@@ -1787,6 +1787,7 @@ export class LlmClient {
     // A previous recall may still be pending (slow side-query, new user turn
     // arrived before it settled). Abort it before installing the new handle so
     // the orphan doesn't keep running indefinitely.
+    this.config.getMemoryManager().usage?.beginTurn();
     this.cancelPendingMemoryPrefetch('new_query');
     const controller = new AbortController();
     // Bridge the caller's signal into the prefetch controller so a user abort
@@ -1888,6 +1889,12 @@ export class LlmClient {
     delivery: MemoryDeliveryResult | null,
   ): void {
     delivery?.commitDeliveryState?.();
+    for (const doc of delivery?.selectedDocs ?? []) {
+      if (doc.scope !== 'team')
+        this.config
+          .getMemoryManager()
+          .usage?.record(this.config, doc.filePath, 'surfaced');
+    }
     if (delivery?.deliveredTreeRevision) {
       this.lastDeliveredMemoryTreeRevision = delivery.deliveredTreeRevision;
     }
