@@ -409,6 +409,7 @@ async function recordListedPrStates(
                     state,
                     headSha: base.headSha,
                     checks: base.checks ?? 'none',
+                    partial: true,
                   },
                   observedAt,
                   events,
