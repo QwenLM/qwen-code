@@ -28,7 +28,7 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -68,7 +68,7 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   outline: none;
 }
 
@@ -84,7 +84,7 @@
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   white-space: nowrap;
 }
 
@@ -104,7 +104,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .list {
@@ -146,7 +146,7 @@
   border-radius: 4px;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: var(--web-shell-text-3xs, 10px);
   line-height: 16px;
   white-space: nowrap;
 }
@@ -170,14 +170,14 @@
   overflow: hidden;
   white-space: nowrap;
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   color: var(--muted-foreground);
 }
 
 .meta {
   flex-shrink: 0;
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
 }
 
@@ -191,7 +191,7 @@
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -233,7 +233,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
 }
 
@@ -254,7 +254,7 @@
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -278,7 +278,7 @@
   border-radius: 999px;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--web-shell-font-scale, 1));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -294,7 +294,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .confirmText {
@@ -323,7 +323,7 @@
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .btn:hover:not(:disabled) {
