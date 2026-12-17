@@ -72,9 +72,10 @@ function renderBadge(
   autofixCtx?: AutofixPrContextValue,
   sessionId?: string,
   language: Language = 'en',
-  watchIconOnly = false,
+  watchIconOnly?: boolean,
 ): HTMLElement {
   const { container, root } = mountRoot();
+  const iconOnlyProp = watchIconOnly === undefined ? {} : { watchIconOnly };
   act(() => {
     root.render(
       <I18nProvider language={language}>
@@ -83,7 +84,7 @@ function renderBadge(
             <SessionPrBadge
               prs={prs}
               compact={compact}
-              watchIconOnly={watchIconOnly}
+              {...iconOnlyProp}
               sessionId={sessionId}
             />
           </AutofixPrContext.Provider>
@@ -91,7 +92,7 @@ function renderBadge(
           <SessionPrBadge
             prs={prs}
             compact={compact}
-            watchIconOnly={watchIconOnly}
+            {...iconOnlyProp}
             sessionId={sessionId}
           />
         )}
@@ -231,10 +232,24 @@ describe('SessionPrBadge', () => {
 
   it('opts into icon-only watch text only when asked', () => {
     const ctx = makeAutofixCtx([makeWatch()]);
-    const compact = renderBadge([pr(9500)], true, ctx);
-    expect(compact.querySelector('a')?.className.split(/\s+/)).not.toContain(
-      badgeStyles.sessionPrBadgeWatchIconOnly,
-    );
+    const { container: defaultCompact, root: defaultRoot } = mountRoot();
+    act(() => {
+      defaultRoot.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={ctx}>
+            <SessionPrBadge prs={[pr(9500)]} compact />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      defaultCompact.querySelector('a')?.className.split(/\s+/),
+    ).not.toContain(badgeStyles.sessionPrBadgeWatchIconOnly);
+    expect(
+      defaultCompact.querySelector('[data-autofix-pr-badge-state="watching"]')
+        ?.textContent,
+    ).toBe('Watch');
+
     const iconOnly = renderBadge([pr(9500)], true, ctx, undefined, 'en', true);
     expect(iconOnly.querySelector('a')?.className.split(/\s+/)).toContain(
       badgeStyles.sessionPrBadgeWatchIconOnly,
