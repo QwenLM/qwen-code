@@ -2354,26 +2354,9 @@
 }
 
 .hoverCardReasoningHeader {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
   line-height: 16px;
-}
-
-.hoverCardHint {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--border);
-  border-radius: 9999px;
-  color: var(--muted-foreground);
-  font-size: 10px;
-  line-height: 1;
-  cursor: help;
 }
 
 .hoverCardEffortRow {

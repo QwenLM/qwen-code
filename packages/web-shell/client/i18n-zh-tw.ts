@@ -4107,7 +4107,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
-  'model.shortcuts': '快速切換模型',
   'model.section': '模型',
   'model.search': '搜尋模型',
   'reasoning.options': '選項',
@@ -4121,8 +4120,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'reasoning.effort.high': '高',
   'reasoning.effort.xhigh': '極高',
   'reasoning.effort.max': '最高',
-  'reasoning.effort.hint':
-    '開啟後模型會先進行深度思考再作答；選擇「關閉」可加快回應。',
   'reasoning.updateFailed': '更新思考選項失敗',
   'model.setFast': '設定 Fast Model',
   'model.setCompaction': '設定壓縮模型',

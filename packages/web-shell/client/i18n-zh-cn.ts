@@ -4049,7 +4049,6 @@ export const ZH: Messages = {
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
-  'model.shortcuts': '快捷切换模型',
   'model.section': '模型',
   'model.search': '搜索模型',
   'reasoning.options': '选项',
@@ -4063,8 +4062,6 @@ export const ZH: Messages = {
   'reasoning.effort.high': '高',
   'reasoning.effort.xhigh': '极高',
   'reasoning.effort.max': '最高',
-  'reasoning.effort.hint':
-    '开启后模型会先进行深度思考再作答；选择「关闭」可加快响应。',
   'reasoning.updateFailed': '更新思考选项失败',
   'model.setFast': '设置 Fast Model',
   'model.setVoice': '设置语音模型',
@@ -5629,12 +5626,16 @@ export const ZH: Messages = {
   'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
-  'welcome.explore': '了解项目',
-  'welcome.explorePrompt':
-    '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
-  'welcome.run': '如何运行',
-  'welcome.runPrompt':
-    '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': '了解项目',
+        'welcome.explorePrompt':
+          '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
+        'welcome.run': '如何运行',
+        'welcome.runPrompt':
+          '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
+      } satisfies Messages)),
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
