@@ -14,6 +14,7 @@ import {
   handoffLiveDiscoveryOwner,
   LiveDiscoveryConfigurationError,
   LiveDiscoveryOwnerActiveError,
+  LiveDiscoveryPermanentError,
   LiveDiscoveryStateError,
   removeLiveDiscoveryFile,
   writeLiveDiscoveryFile,
@@ -433,17 +434,21 @@ describe('Live discovery file', () => {
     await expect(fs.readFile(discoveryPath, 'utf8')).resolves.toBe('{broken');
   });
 
-  it('rejects non-loopback URLs and malformed nonces', async () => {
+  it('rejects non-loopback URLs and malformed nonces as permanent errors', async () => {
     const runtime = await temporaryRuntime();
-    await expect(
-      writeLiveDiscoveryFile(runtime, {
-        ...record('daemon_instance_nonce_0005'),
-        url: 'https://example.com',
-      }),
-    ).rejects.toThrow(/loopback/);
-    await expect(
-      writeLiveDiscoveryFile(runtime, record('short')),
-    ).rejects.toThrow(/invalid/);
+    const invalidUrlError = await writeLiveDiscoveryFile(runtime, {
+      ...record('daemon_instance_nonce_0005'),
+      url: 'https://example.com',
+    }).catch((error: unknown) => error);
+    expect(invalidUrlError).toBeInstanceOf(LiveDiscoveryPermanentError);
+    expect((invalidUrlError as Error).message).toMatch(/loopback/);
+
+    const invalidNonceError = await writeLiveDiscoveryFile(
+      runtime,
+      record('short'),
+    ).catch((error: unknown) => error);
+    expect(invalidNonceError).toBeInstanceOf(LiveDiscoveryPermanentError);
+    expect((invalidNonceError as Error).message).toMatch(/invalid/);
   });
 
   it('classifies permanent record validation failures as configuration errors', async () => {

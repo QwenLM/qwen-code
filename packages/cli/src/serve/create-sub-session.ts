@@ -157,6 +157,7 @@ import {
   isPortableAbsolutePath,
   resolveRegisteredWorkspaceRuntimeByPathSelector,
 } from './workspace-route-runtime.js';
+import * as wtInit from './routes/worktree-initial-cwd.js';
 import {
   buildDiskSpaceIssue,
   type DiskSpaceSnapshot,
@@ -2499,6 +2500,9 @@ export function createSubSessionLauncher(
     const guardedSent =
       info.completion === 'sent' && (named || info.isolation === 'worktree');
     let worktree: BridgeSession['worktree'];
+    let worktreeAllowedRoots: string[] | undefined;
+    const failedSpawnTeardowns: Array<Promise<boolean>> = [];
+    let startupConfigRejectedSessionId: string | undefined;
     let rollbackWorktree: (() => Promise<void>) | undefined;
     const followUpDispatchAbort =
       reusing && info.completion === 'sent' ? new AbortController() : undefined;
@@ -2576,7 +2580,9 @@ export function createSubSessionLauncher(
         lastEventId = created.initialPrompt.lastEventId;
         turn = created.initialPrompt.turn;
       } else {
-        let attachWorktree: ((id: string) => Promise<() => void>) | undefined;
+        let attachWorktree:
+          | ((session: BridgeSession) => Promise<() => void>)
+          | undefined;
         if (info.isolation === 'worktree') {
           const assertCurrent = () => {
             if (stopAc.signal.aborted || isTrusted?.(bridge) !== true) {
@@ -2660,6 +2666,14 @@ export function createSubSessionLauncher(
           // the bridge reports, so the two forms are never conflated.
           const worktreePath = created.worktree.path;
           const canonicalPath = realpathSync.native(worktreePath);
+          const rawWorktreesDir = git.getUserWorktreesDir();
+          let canonicalWorktreesDir: string;
+          try {
+            canonicalWorktreesDir = realpathSync.native(rawWorktreesDir);
+          } catch {
+            canonicalWorktreesDir = rawWorktreesDir;
+          }
+          worktreeAllowedRoots = [canonicalWorktreesDir];
           const meta = {
             slug,
             path: worktreePath,
@@ -2668,7 +2682,8 @@ export function createSubSessionLauncher(
             baseBranch: base.branch,
           };
           worktree = meta;
-          attachWorktree = async (sessionId) => {
+          attachWorktree = async (session) => {
+            const sessionId = session.sessionId;
             // Resolved here, not at meta construction: the new session's own
             // id is only known after spawn, and a stack must not record a
             // self-edge. Ids are stored in lookup form because the base was
@@ -2685,12 +2700,16 @@ export function createSubSessionLauncher(
             const owned = dependsOnSessionIds
               ? { ...meta, dependsOnSessionIds }
               : meta;
-            const changed = await bridge.changeSessionCwd(sessionId, {
-              path: worktreePath,
-              allowedRoots: [git.getUserWorktreesDir()],
+            const landedCwd = await wtInit.ensureSessionInWorktree({
+              bridge,
+              session,
+              workspaceCwd: boundWorkspace,
+              targetPath: worktreePath,
+              expectedCanonicalPath: canonicalPath,
+              allowedRoots: worktreeAllowedRoots,
+              mismatchMessage: 'Sub-session worktree relocation failed.',
             });
-            if (changed.newCwd !== canonicalPath)
-              throw new Error('Sub-session worktree relocation failed.');
+            session.currentCwd = landedCwd;
             bridge.setSessionWorktree(sessionId, owned);
             try {
               await createWorktreeSessionMarkerExclusive(
@@ -2796,7 +2815,11 @@ export function createSubSessionLauncher(
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
           ...(startupConfig ? { startupConfig } : {}),
-          ...(worktree ? { worktree } : {}),
+          ...wtInit.buildWorktreeSpawnFields(
+            worktree,
+            worktreeAllowedRoots,
+            failedSpawnTeardowns,
+          ),
           sessionScope: 'thread', // force a fresh top-level session, never attach
           // Record the caller as the sub-session's parent so the UI can link it
           // back. Persisted into the sub-session's transcript at spawn time.
@@ -2813,16 +2836,17 @@ export function createSubSessionLauncher(
             : {}),
         });
         sub = await spawning.catch(async (error: unknown) => {
-          if (
-            startupConfig &&
-            isSessionStartupConfigError(error) &&
-            error.sessionId &&
-            !bridge.hasSessionOrPendingRegistration(error.sessionId)
-          ) {
-            await rollbackChildSession(bridge, error.sessionId, {
-              removeUnusedTranscript: true,
-              named,
-            });
+          if (isSessionStartupConfigError(error) && error.sessionId) {
+            startupConfigRejectedSessionId = error.sessionId;
+            if (
+              startupConfig &&
+              !bridge.hasSessionOrPendingRegistration(error.sessionId)
+            ) {
+              await rollbackChildSession(bridge, error.sessionId, {
+                removeUnusedTranscript: true,
+                named,
+              });
+            }
           }
           throw error;
         });
@@ -2837,7 +2861,7 @@ export function createSubSessionLauncher(
           );
         }
         if (attachWorktree) {
-          assertTargetReady = await attachWorktree(sub.sessionId);
+          assertTargetReady = await attachWorktree(sub);
         }
       }
       // A reused session is never rolled back: it is not this launch's to close.
@@ -3472,20 +3496,67 @@ export function createSubSessionLauncher(
       releaseOnce();
       remote?.releaseCompletionSlot?.();
       releaseReusedClient();
+      const removeWorktreeNow = async () => {
+        const remove = rollbackWorktree;
+        if (!remove) return;
+        rollbackWorktree = undefined;
+        await remove().catch((error) =>
+          log.debug('Worktree rollback failed', error),
+        );
+      };
       // Remove the prepared worktree only once the child is gone, so a deferred
-      // (timed-out) rollback below cannot leave the checkout orphaned: the gate
-      // is re-evaluated after the session closes, not while it is still live.
+      // (timed-out) rollback below or an abandoned failed-spawn teardown cannot
+      // delete a checkout under a still-running child: the gate is re-evaluated
+      // after the session/channel settles, not while it is still live.
       const removeWorktreeIfOrphaned = async () => {
-        if (
-          rollbackWorktree &&
-          !promptAdmitted &&
-          (!spawnedSession ||
-            !bridge.hasSessionOrPendingRegistration(spawnedSession.sessionId))
-        ) {
-          await rollbackWorktree().catch((error) =>
-            log.debug('Worktree rollback failed', error),
-          );
+        if (!rollbackWorktree || promptAdmitted) return;
+        if (spawnedSession) {
+          if (
+            !bridge.hasSessionOrPendingRegistration(spawnedSession.sessionId)
+          ) {
+            await removeWorktreeNow();
+          }
+          return;
         }
+        // Agent rejected `initialCwd` before creating or entering any session.
+        if (wtInit.getWorktreeInitialCwdRejectionKind(err)) {
+          await removeWorktreeNow();
+          return;
+        }
+        if (
+          startupConfigRejectedSessionId !== undefined &&
+          bridge.hasSessionOrPendingRegistration(startupConfigRejectedSessionId)
+        ) {
+          log.debug(
+            'Sub-session worktree preserved after startupConfig rejection because session is still registered',
+            startupConfigRejectedSessionId,
+          );
+          return;
+        }
+        if (failedSpawnTeardowns.length > 0) {
+          const teardownWait = Promise.all(
+            failedSpawnTeardowns.map((settlement) =>
+              settlement.catch(() => false),
+            ),
+          ).then(async (results) => {
+            if (
+              results.every(Boolean) &&
+              (!startupConfigRejectedSessionId ||
+                !bridge.hasSessionOrPendingRegistration(
+                  startupConfigRejectedSessionId,
+                ))
+            ) {
+              await removeWorktreeNow();
+            } else {
+              log.debug(
+                'Sub-session worktree preserved after failed spawn because abandoned teardown was inconclusive',
+              );
+            }
+          });
+          trackBackgroundWork(teardownWait);
+          return;
+        }
+        await removeWorktreeNow();
       };
       // If the spawn succeeded but a later step failed (e.g. sendPrompt threw
       // synchronously), roll back the orphaned session so it doesn't leak a slot
