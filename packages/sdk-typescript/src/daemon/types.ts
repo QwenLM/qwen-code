@@ -51,6 +51,7 @@ import type {
   DaemonSessionShellTaskStatus,
 } from './task-runtime-types.js';
 import type { DaemonWorktreeInfo } from './worktree-types.js';
+import type { DaemonFollowupSuggestionData } from './events.js';
 
 export type {
   DaemonSessionTurnChapter,
@@ -1664,6 +1665,14 @@ export interface DaemonRestoredSession extends DaemonSession {
    * `GET /session/:id/artifacts`.
    */
   artifacts?: DaemonSessionArtifact[];
+  /**
+   * Persisted follow-up suggestion for the session's latest completed turn,
+   * embedded by newer daemons on idle `POST /session/:id/load` responses so
+   * returning, cold-loaded, and cross-tab clients can restore suggestions
+   * without re-running the model. Absent on older daemons, active turns, or
+   * sessions with no fresh persisted suggestion.
+   */
+  followupSuggestion?: DaemonFollowupSuggestionData;
   /** True when persisted replay could only be reconstructed partially. */
   partial?: true;
   /** Diagnostic for a partial persisted replay. */

@@ -66,6 +66,10 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import { hydrateSessionDisplayName } from './session-display-name.js';
+import {
+  readRestoredFollowupSuggestion,
+  withFollowupSuggestion,
+} from './session-followup-restore.js';
 import type {
   RequestedSessionIdAdmission,
   RequestedSessionIdReservation,
@@ -1234,16 +1238,29 @@ export async function restoreSessionCore(options: {
     );
     // The load response embeds the replay snapshot inline; redact the
     // skill bodies there just like the SSE egress does (#9234).
-    const responseSession = withPromptTerminals(
-      hydratedDisplayName && session.displayName !== hydratedDisplayName
-        ? { ...session, displayName: hydratedDisplayName }
-        : session,
-      action === 'load'
-        ? await readRecentPromptTerminals(
-            createWorkspaceRuntimeSessionService(runtime),
-            sessionId,
-          )
-        : undefined,
+    const restoredSessionService =
+      createWorkspaceRuntimeSessionService(runtime);
+    const restoredFollowupSuggestion =
+      action === 'load' && !session.hasActivePrompt
+        ? await readRestoredFollowupSuggestion({
+            sessionService: restoredSessionService,
+            sessionId: session.sessionId,
+            storageSessionId: restoredStorageSessionId,
+            workspaceCwd: runtime.workspaceCwd,
+            workspaceTrusted: runtime.trusted,
+            environment: runtime.env?.effectiveEnv,
+          })
+        : undefined;
+    const responseSession = withFollowupSuggestion(
+      withPromptTerminals(
+        hydratedDisplayName && session.displayName !== hydratedDisplayName
+          ? { ...session, displayName: hydratedDisplayName }
+          : session,
+        action === 'load'
+          ? await readRecentPromptTerminals(restoredSessionService, sessionId)
+          : undefined,
+      ),
+      restoredFollowupSuggestion,
     );
     return { kind: 'restored', session: responseSession };
   } finally {
