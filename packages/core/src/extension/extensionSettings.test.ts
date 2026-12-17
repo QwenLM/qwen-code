@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import {
+  clearWorkspaceExtensionSettings,
   getEnvContents,
   maybePromptForSettings,
   promptForSetting,
+  prepareWorkspaceExtensionSettings,
   type ExtensionSetting,
   updateSetting,
   ExtensionSettingScope,
@@ -126,6 +128,116 @@ describe('extensionSettings', () => {
   });
   const userContents = (config: ExtensionConfig) =>
     getScopedEnvContents(config, ID, ExtensionSettingScope.USER);
+
+  it('removes stored workspace secrets even if an earlier setting was never saved', async () => {
+    const config = extConfig([
+      setting(1, { sensitive: true }),
+      setting(2, { sensitive: true }),
+    ]);
+    const stored = new Set(['VAR2']);
+    vi.mocked(KeychainTokenStorage).mockImplementationOnce(
+      () =>
+        ({
+          isAvailable: vi.fn().mockResolvedValue(true),
+          listSecrets: vi.fn(async () => [...stored]),
+          deleteSecret: vi.fn(async (key: string) => {
+            if (!stored.delete(key)) {
+              throw new Error(`No secret found for key: ${key}`);
+            }
+          }),
+        }) as unknown as KeychainTokenStorage,
+    );
+
+    await clearWorkspaceExtensionSettings(config.name, ID, {
+      workspaceDir: tempWorkspaceDir,
+    });
+    expect(stored.size).toBe(0);
+  });
+
+  it('clears workspace secrets whose sensitive declarations were removed from the manifest', async () => {
+    // A linked extension stored a workspace secret under a sensitive setting,
+    // then changed its manifest to drop that sensitive declaration. Cleanup
+    // must still clear the version/workspace secret namespace on uninstall or
+    // prune, independent of the current manifest's declarations.
+    await workspaceKeychain().setSecret('VAR1', 'workspace-secret');
+    const changedConfig = extConfig([setting(1)]);
+
+    await clearWorkspaceExtensionSettings(changedConfig.name, ID, {
+      workspaceDir: tempWorkspaceDir,
+    });
+
+    expect(await workspaceKeychain().getSecret('VAR1')).toBeNull();
+  });
+
+  it('retains answered workspace settings when another install prompt is skipped', async () => {
+    const config = extConfig([setting(1), setting(2)]);
+    const options = {
+      workspaceDir: tempWorkspaceDir,
+      workspaceEnvFilePath: path.join(tempHomeDir, 'workspace.env'),
+    };
+    const request = vi.fn<(setting: ExtensionSetting) => Promise<string>>();
+    request.mockResolvedValueOnce(undefined as unknown as string);
+    request.mockResolvedValueOnce('answered');
+    const commit = await prepareWorkspaceExtensionSettings(
+      config,
+      ID,
+      request,
+      options,
+    );
+    await commit?.();
+    expect(
+      await getScopedEnvContents(
+        config,
+        ID,
+        ExtensionSettingScope.WORKSPACE,
+        options,
+      ),
+    ).toEqual({ VAR2: 'answered' });
+  });
+
+  it('shares user secrets across version ids while keeping workspace secrets isolated', async () => {
+    const config = extConfig([setting(1, { sensitive: true })]);
+    const options = {
+      userSettingsDir: path.join(
+        tempHomeDir,
+        'extension-store',
+        'user-settings',
+        config.name,
+      ),
+      workspaceDir: tempWorkspaceDir,
+      workspaceEnvFilePath: path.join(tempHomeDir, 'workspace.env'),
+    };
+    await updateSetting(
+      config,
+      'version-a',
+      'VAR1',
+      async () => 'user-secret',
+      ExtensionSettingScope.USER,
+      options,
+    );
+    await updateSetting(
+      config,
+      'version-a',
+      'VAR1',
+      async () => 'workspace-secret',
+      ExtensionSettingScope.WORKSPACE,
+      options,
+    );
+    expect(
+      await getScopedEnvContents(
+        config,
+        'version-b',
+        ExtensionSettingScope.USER,
+        options,
+      ),
+    ).toEqual({ VAR1: 'user-secret' });
+    expect(await getEnvContents(config, 'version-a', options)).toEqual({
+      VAR1: 'workspace-secret',
+    });
+    expect(await getEnvContents(config, 'version-b', options)).toEqual({
+      VAR1: 'user-secret',
+    });
+  });
   /** Prepare settings into `envFile` with keychain mutations deferred until commit. */
   const stage = (
     config: ExtensionConfig,

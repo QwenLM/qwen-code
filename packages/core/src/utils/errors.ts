@@ -16,6 +16,12 @@ export function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && 'code' in error;
 }
 
+export function getErrnoCode(error: unknown): string | undefined {
+  return error && typeof error === 'object' && 'code' in error
+    ? String((error as NodeJS.ErrnoException).code)
+    : undefined;
+}
+
 /**
  * Returns the `ERR_MODULE_NOT_FOUND` error in `error`'s cause chain, if any.
  * A lazily imported bundle chunk fails this way when a background update

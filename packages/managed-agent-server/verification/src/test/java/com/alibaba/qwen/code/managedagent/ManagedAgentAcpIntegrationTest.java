@@ -245,7 +245,7 @@ class ManagedAgentAcpIntegrationTest {
     void loadsEveryPageBeforeReplyOnConnectionStreamAndScopesConnectionToActor() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         var user = item("input-1", "input_text", "Historic question", 1);
         var agent = item("output-1", "output_text", "Historic answer", 2);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
@@ -285,6 +285,11 @@ class ManagedAgentAcpIntegrationTest {
                 next(output);
                 assertThat(next(output).path("method").asText()).isEqualTo("session/request_permission");
                 events.add(event(3, null, "stream.reconciled", null, Map.of(), false));
+                JsonNode resync = next(output);
+                assertThat(resync.path("method").asText()).isEqualTo("_qwen/notify");
+                assertThat(resync.at("/params/kind").asText()).isEqualTo("state_resync_required");
+                assertThat(resync.at("/params/data/sessionId").asText()).isEqualTo(SESSION);
+                assertThat(resync.at("/params/data/reason").asText()).isEqualTo("stream_reconciled");
                 assertThatThrownBy(() -> next(output)).hasRootCauseMessage("ACP stream ended before the next frame.");
             }
         } finally {
@@ -346,7 +351,7 @@ class ManagedAgentAcpIntegrationTest {
     void sessionLoadAdoptsActiveTurnAndPendingApprovalOnANewConnection() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         var user = item("input-1", "input_text", "Continue after reload", 1);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(user), false, null, 2));
@@ -408,7 +413,7 @@ class ManagedAgentAcpIntegrationTest {
     void cancelsAnAdoptedActiveTurnViaSessionCancel() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(), false, null, 0));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
@@ -546,7 +551,7 @@ class ManagedAgentAcpIntegrationTest {
         when(sessionRecord.lastSequence()).thenReturn(2L);
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
@@ -609,7 +614,7 @@ class ManagedAgentAcpIntegrationTest {
     void sessionLoadTransientErrorAfterFirstPagePreservesConnectionForLastEventIdResume() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
         PublicItem first = item("item-1", "input_text", "Page 1", 1);
@@ -656,7 +661,7 @@ class ManagedAgentAcpIntegrationTest {
         when(sessionRecord.lastSequence()).thenReturn(2L);
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
@@ -727,7 +732,7 @@ class ManagedAgentAcpIntegrationTest {
         when(sessionRecord.lastSequence()).thenReturn(2L);
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
@@ -822,7 +827,7 @@ class ManagedAgentAcpIntegrationTest {
         when(sessionRecord.lastSequence()).thenReturn(2L);
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
@@ -878,7 +883,7 @@ class ManagedAgentAcpIntegrationTest {
     void sessionLoad404AfterFirstPageFailsRequestWithoutClosingConnection() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         PublicItem first = item("item-1", "input_text", "Page 1", 1);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(first), true, "p2", 2));
@@ -1078,7 +1083,7 @@ class ManagedAgentAcpIntegrationTest {
     void adoptedTerminalFallbackStaysStrictlyAboveSameStrideErrorId() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(), false, null, 0));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
@@ -1168,7 +1173,7 @@ class ManagedAgentAcpIntegrationTest {
                 null, null, null, null, null, null);
         when(sessions.listPublicSessions(TENANT, ACTOR, null, 10, "unarchived", "deploy"))
                 .thenReturn(new PublicList<>("list", List.of(matching, otherWs), true, "cursor-2"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(matching);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(matching);
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(matching.activeTurn()), false, null));
         when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(OperationKind.CLOSE)))
@@ -1430,7 +1435,7 @@ class ManagedAgentAcpIntegrationTest {
 
         PublicSession stored = mock(PublicSession.class);
         when(stored.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(stored);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(stored);
         PublicItem replayedTool = new PublicItem("call-todo", "item", SESSION, TURN, "tool_call", "assistant",
                 1, "completed", List.of(),
                 Map.of("name", "todo_write", "title", "Update plan", "todoSnapshot", todoJson),
@@ -1669,7 +1674,7 @@ class ManagedAgentAcpIntegrationTest {
         // Adopt a pending question Action carrying a real questions array on session/load.
         PublicSession stored = mock(PublicSession.class);
         when(stored.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(stored);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(stored);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(), false, null, 10L));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
@@ -2482,8 +2487,8 @@ class ManagedAgentAcpIntegrationTest {
         //    attaches Session pumps on both session/resume and session/load.
         PublicSession stored = mock(PublicSession.class);
         when(stored.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(stored);
-        when(sessions.getPublicSession(TENANT, ACTOR, "s2")).thenReturn(stored);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(stored);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s2")).thenReturn(stored);
         SessionRecord session2 = mock(SessionRecord.class);
         when(session2.lastSequence()).thenReturn(0L);
         when(sessions.requireReadableSession(TENANT, ACTOR, "s2")).thenReturn(session2);
@@ -2572,7 +2577,7 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession other = new PublicSession("s-other", "agent.session", "qwen-code", null, null, "active",
                 1_700_000_000L, 1_700_000_100L, Map.of("title", "Other"), null, 0L, 0L, 0L, null, otherWs,
                 null, null, null, null, null, null);
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(matching);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(matching);
         when(sessions.listPublicSessions(eq(TENANT), eq(ACTOR), any(), anyInt(), any(), any()))
                 .thenReturn(new PublicList<>("list", List.of(matching, other), false, null));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
@@ -2679,7 +2684,7 @@ class ManagedAgentAcpIntegrationTest {
         SessionRecord record2 = mock(SessionRecord.class);
         when(record2.lastSequence()).thenReturn(0L);
         when(sessions.requireReadableSession(TENANT, ACTOR, "s2")).thenReturn(record2);
-        when(sessions.getPublicSession(TENANT, ACTOR, "s2")).thenReturn(session2);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s2")).thenReturn(session2);
         when(sessions.listPublicItems(TENANT, ACTOR, "s2", null, 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
         when(sessions.listPublicTurns(TENANT, ACTOR, "s2", null, 20))
@@ -2896,6 +2901,7 @@ class ManagedAgentAcpIntegrationTest {
             // Force the WS session pump to exit on a transient 503 poll error while the SQL binding stays open.
             failNextPoll.set(true);
             awaitCondition(() -> pollFailures.get() == 1 && countActiveSessionPumps() == 0);
+            assertThat(collector.nextJson(json).at("/params/kind").asText()).isEqualTo("stream_error");
 
             // 1. Direct JSON-RPC permission reply frame (no method) re-attaches the detached pump and completes Turn 1.
             ws.sendText("""
@@ -2909,6 +2915,7 @@ class ManagedAgentAcpIntegrationTest {
             // 2. Force another transient pump exit, then send session/set_mode -> pump re-attaches and delivers reply.
             failNextPoll.set(true);
             awaitCondition(() -> pollFailures.get() == 2 && countActiveSessionPumps() == 0);
+            assertThat(collector.nextJson(json).at("/params/kind").asText()).isEqualTo("stream_error");
 
             ws.sendText("""
                     {"jsonrpc":"2.0","id":10,"method":"session/set_mode",
@@ -2925,13 +2932,18 @@ class ManagedAgentAcpIntegrationTest {
 
     @Test
     void initializeAdvertisesQwenVendorMethodsOnHttpAndWebSocketWithoutLeakingWsConnectionId() throws Exception {
+        // runtime-broker.enabled=false in this test context, so _qwen/session/shell is omitted.
         List<String> expectedMethods = List.of(
+                "_qwen/file/list",
+                "_qwen/file/read",
                 "_qwen/health",
                 "_qwen/session/artifacts",
+                "_qwen/session/btw",
                 "_qwen/session/context",
                 "_qwen/session/context_usage",
                 "_qwen/session/detach",
                 "_qwen/session/heartbeat",
+                "_qwen/session/recap",
                 "_qwen/session/tasks",
                 "_qwen/session/tasks/cancel",
                 "_qwen/session/update_metadata",
@@ -2949,6 +2961,16 @@ class ManagedAgentAcpIntegrationTest {
             httpQwenMeta.path("methods").forEach(node -> httpMethods.add(node.asText()));
             assertThat(httpMethods).containsExactlyElementsOf(expectedMethods);
             assertThat(httpQwenMeta.has("connectionId")).isFalse();
+
+            // Calling _qwen/session/shell when Runtime Broker user shell is disabled fails synchronously with 403.
+            var disabledShell = post(connId, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"_qwen/session/shell",
+                     "params":{"sessionId":"s1","command":"pwd"}}
+                    """, 403);
+            JsonNode disabledErr = json.readTree(disabledShell.body());
+            assertThat(disabledErr.path("id").asInt()).isEqualTo(2);
+            assertThat(disabledErr.at("/error/data/code").asText()).isEqualTo("session_shell_disabled");
+            assertThat(disabledErr.at("/error/data/httpStatus").asInt()).isEqualTo(403);
         } finally {
             close(connId);
         }
@@ -3057,7 +3079,7 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession renamedFlat = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
                 1_700_000_000L, 1_700_000_150L, Map.of("title", "Flat Title"), null, 0L, 0L, 0L, null, ws,
                 null, null, null, null, null, null);
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(current);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(current);
         when(sessions.renameSession(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("Nested Title")))
                 .thenReturn(new SessionMutationResult<>(renamedNested, false));
         when(sessions.renameSession(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("Flat Title")))
@@ -3136,12 +3158,12 @@ class ManagedAgentAcpIntegrationTest {
                 1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
                 null, null, null, null, null, null);
 
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(closedSession);
-        when(sessions.getPublicSession(TENANT, ACTOR, "s-closed-2")).thenReturn(closedSession2);
-        when(sessions.getPublicSession(TENANT, ACTOR, "s-archived")).thenReturn(archivedSession);
-        when(sessions.getPublicSession(TENANT, ACTOR, "s-busy")).thenReturn(busySession);
-        when(sessions.getPublicSession(TENANT, ACTOR, "s-active")).thenReturn(activeSession);
-        when(sessions.getPublicSession(TENANT, ACTOR, "s-missing"))
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(closedSession);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s-closed-2")).thenReturn(closedSession2);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s-archived")).thenReturn(archivedSession);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s-busy")).thenReturn(busySession);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s-active")).thenReturn(activeSession);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s-missing"))
                 .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
 
         when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(OperationKind.ARCHIVE)))
@@ -3235,11 +3257,11 @@ class ManagedAgentAcpIntegrationTest {
             assertThat(deleteResult.at("/notFound/0").asText()).isEqualTo("s-missing");
             assertThat(deleteResult.path("errors")).hasSize(1);
             assertThat(deleteResult.at("/errors/0/sessionId").asText()).isEqualTo("s-busy");
-            // Concurrent deletion between getPublicSession and admitPublic classifies into notFound without extra turn lookup.
+            // Concurrent deletion between getPublicSessionMetadata and admitPublic classifies into notFound without extra turn lookup.
             PublicSession vanishing = new PublicSession("s-vanish", "agent.session", "qwen-code", null, null, "closed",
                     1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
                     null, null, null, null, null, null);
-            when(sessions.getPublicSession(TENANT, ACTOR, "s-vanish")).thenReturn(vanishing);
+            when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s-vanish")).thenReturn(vanishing);
             when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("s-vanish"), eq(OperationKind.DELETE)))
                     .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
             post(connection, null, """
@@ -3264,7 +3286,7 @@ class ManagedAgentAcpIntegrationTest {
             PublicSession closed = new PublicSession(sid, "agent.session", "qwen-code", null, null, "closed",
                     1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
                     null, null, null, null, null, null);
-            when(sessions.getPublicSession(TENANT, ACTOR, sid)).thenReturn(closed);
+            when(sessions.getPublicSessionMetadata(TENANT, ACTOR, sid)).thenReturn(closed);
             when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq(sid), eq(OperationKind.ARCHIVE)))
                     .thenAnswer(inv -> {
                         Thread.sleep(80L);
@@ -3277,7 +3299,7 @@ class ManagedAgentAcpIntegrationTest {
             PublicSession closed = new PublicSession(sid, "agent.session", "qwen-code", null, null, "closed",
                     1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
                     null, null, null, null, null, null);
-            when(sessions.getPublicSession(TENANT, ACTOR, sid)).thenReturn(closed);
+            when(sessions.getPublicSessionMetadata(TENANT, ACTOR, sid)).thenReturn(closed);
         }
 
         ReflectionTestUtils.setField(acpController, "admittingStaleMillis", 300L);
@@ -3330,7 +3352,7 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
                 1_700_000_000L, 1_700_000_050L, Map.of("title", "Work"), null, 0L, 0L, 0L, null, ws,
                 null, null, null, null, null, null);
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.queryWebShellSessionApproval(TENANT, ACTOR, SESSION)).thenReturn(
                 new WebShellSessionApproval("default", 1L, List.of("default", "auto-edit", "yolo"),
                         true, false, true, true, false, null));
@@ -3451,7 +3473,7 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
                 1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
                 null, null, null, null, null, null);
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
 
         JsonNode stdoutDesc = json.readTree("""
                 {"id":"artifact_1","session_id":"s1","result_id":"res-1","revision":"rev-1",
@@ -3623,7 +3645,7 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
                 1_700_000_000L, 1_700_000_050L, Map.of("title", "WS Session"), null, 0L, 0L, 0L, null, ws,
                 null, null, null, null, null, null);
-        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
 
         WsCollector collector = new WsCollector();
         WebSocket wsConn = connectWs(collector);

@@ -4,24 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstat as lstatAsync, type FileHandle } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import {
+  isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
-  readPromptLedgerRecordsAsync,
+  readPromptLedgerEntriesAsync,
+  type PromptLedgerEntry,
   type PromptLedgerRecord,
   type PromptLedgerTerminalRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
-import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 import {
   openNoFollow,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
-import { runWithConcurrency } from './concurrency.js';
 
 const LEDGER_TAIL_BYTES = 64 * 1024;
 const RECOVERY_SOURCE_TAIL_BYTES = 64 * 1024;
-const RECOVERY_SCAN_CONCURRENCY = 16;
 const TERMINAL_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const LIFECYCLE_INTERRUPTION_CODES = new Set([
   'daemon_shutdown',
@@ -29,13 +28,17 @@ const LIFECYCLE_INTERRUPTION_CODES = new Set([
   'channel_closed',
 ]);
 
+function isTimestampInDateRange(at: number): boolean {
+  return Number.isFinite(at) && Math.abs(at) <= 8.64e15;
+}
+
 export const DEFAULT_RESTART_RECOVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const MAX_RESTART_RECOVERY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_RESTART_RECOVERY_ITEMS = 200;
 
 export interface RestartRecoveryItem {
   sessionId: string;
-  /** ISO timestamp of the newest ledger record in the scan tail. */
+  /** ISO timestamp of the newest undismissed ledger record in the scan tail. */
   lastActivityAt: string;
   /**
    * `in_flight` for a crash before the terminal was persisted, otherwise the
@@ -43,11 +46,6 @@ export interface RestartRecoveryItem {
    * `interrupted` when the terminal carries no code.
    */
   interruption: string;
-}
-
-export interface RestartRecoveryScanResult {
-  items: RestartRecoveryItem[];
-  truncated: boolean;
 }
 
 export type RestartRecoveryState =
@@ -58,22 +56,6 @@ export type RestartRecoveryState =
     }
   | { kind: 'settled' }
   | { kind: 'missing' };
-
-export interface ScanRestartRecoveriesInput {
-  sessionService: Pick<SessionService, 'getPromptLedgerPath'>;
-  sessionIds: readonly string[];
-  /** Only entries at or after this timestamp are returned. */
-  sinceMs: number;
-  /** Maximum returned items; callers may enumerate before their own filtering. */
-  limit?: number;
-  /** Optional signal to cancel an in-progress recovery scan. */
-  signal?: AbortSignal;
-  /**
-   * Optional memory-only live check. A session with an active or queued prompt
-   * is running now, not interrupted by a restart, so it is omitted.
-   */
-  isSessionLiveActive?: (sessionId: string) => boolean;
-}
 
 /**
  * Verifies asynchronously that the trailing window of a transcript has intact
@@ -157,21 +139,32 @@ export async function hasIntactRecoverySourceTail(
 /**
  * Classifies one session from the latest record of each prompt in its ledger.
  *
- * A session with any prompt still `in_flight` is interrupted even when another
- * prompt's terminal was appended later. Otherwise the newest terminal decides.
- * `settled` covers a completed, cancelled, or unrelated errored turn and any
- * record older than `sinceMs`. `missing` means there is no readable evidence;
- * the caller must not guess an outcome from it.
+ * A session with an active undismissed `in_flight` prompt is interrupted even
+ * when an earlier prompt's terminal was appended later (a queued prompt behind
+ * a completing predecessor). Conversely, an older dangling `in_flight` whose
+ * admission preceded a later prompt that reached `terminal: 'completed'` is a
+ * historical orphan from a past crash under single-session FIFO execution and
+ * no longer holds the session interrupted.
+ *
+ * A `recovery_dismissed` watermark suppresses every `promptId` that appeared
+ * before it (including any terminal appended for those same prompt ids by
+ * later cold-load reconciliation, even when that admission has already aged
+ * out of the tail); only brand-new prompt ids admitted after the watermark can
+ * surface the session again.
+ *
+ * Otherwise the newest undismissed terminal decides. `settled` covers a
+ * completed, cancelled, dismissed, or unrelated errored turn and any record
+ * older than `sinceMs`. `missing` means there is no readable evidence; the
+ * caller must not guess an outcome from it.
  */
 export async function readRestartRecoveryState(
   ledgerPath: string,
-  sinceMs?: number,
   signal?: AbortSignal,
 ): Promise<RestartRecoveryState> {
   signal?.throwIfAborted();
-  let records: PromptLedgerRecord[];
+  let entries: PromptLedgerEntry[];
   try {
-    records = await readPromptLedgerRecordsAsync(ledgerPath, {
+    entries = await readPromptLedgerEntriesAsync(ledgerPath, {
       tailBytes: LEDGER_TAIL_BYTES,
       ...(signal ? { signal } : {}),
     });
@@ -179,29 +172,88 @@ export async function readRestartRecoveryState(
     signal?.throwIfAborted();
     return { kind: 'missing' };
   }
+
+  let dismissedAtIndex = -1;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (
+      isPromptLedgerRecoveryDismissedRecord(entry) &&
+      isTimestampInDateRange(entry.at)
+    ) {
+      dismissedAtIndex = index;
+      break;
+    }
+  }
+
+  const dismissedPromptIds = new Set<string>();
+  const postWatermarkInFlightPromptIds = new Set<string>();
+  const firstInFlightIndex = new Map<string, number>();
+  let supersededBeforeIndex = -1;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    if (isPromptLedgerRecoveryDismissedRecord(entry)) continue;
+    if (index < dismissedAtIndex) {
+      dismissedPromptIds.add(entry.promptId);
+    }
+    if (!isPromptLedgerTerminalRecord(entry)) {
+      if (index > dismissedAtIndex) {
+        postWatermarkInFlightPromptIds.add(entry.promptId);
+      }
+      if (!firstInFlightIndex.has(entry.promptId)) {
+        firstInFlightIndex.set(entry.promptId, index);
+      }
+    } else if (
+      entry.terminal === 'completed' &&
+      isTimestampInDateRange(entry.at)
+    ) {
+      const admittedIndex = firstInFlightIndex.get(entry.promptId);
+      if (
+        admittedIndex !== undefined &&
+        admittedIndex > supersededBeforeIndex
+      ) {
+        supersededBeforeIndex = admittedIndex;
+      }
+    }
+  }
+
   let newestInFlight: PromptLedgerRecord | undefined;
   let newestTerminal: PromptLedgerTerminalRecord | undefined;
   let newestAt = -Infinity;
   const seenPromptIds = new Set<string>();
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const record = records[index]!;
-    if (seenPromptIds.has(record.promptId)) continue;
-    seenPromptIds.add(record.promptId);
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (isPromptLedgerRecoveryDismissedRecord(entry)) continue;
+    if (seenPromptIds.has(entry.promptId)) continue;
+    seenPromptIds.add(entry.promptId);
+    if (dismissedPromptIds.has(entry.promptId)) continue;
     // `at` is only checked for finiteness by the ledger reader; a value
     // outside the Date range cannot produce an ISO timestamp.
-    if (!Number.isFinite(record.at) || Math.abs(record.at) > 8.64e15) {
+    if (!isTimestampInDateRange(entry.at)) {
       continue;
     }
-    newestAt = Math.max(newestAt, record.at);
-    if (!isPromptLedgerTerminalRecord(record)) {
-      newestInFlight ??= record;
+    const terminalRecord = isPromptLedgerTerminalRecord(entry);
+    if (
+      terminalRecord &&
+      dismissedAtIndex >= 0 &&
+      !postWatermarkInFlightPromptIds.has(entry.promptId)
+    ) {
+      // Cold-load reconciliation can append a terminal for a dismissed prompt
+      // whose admission has already aged out of the tail; treat that terminal
+      // as dismissed rather than resurrecting the session.
+      continue;
+    }
+    newestAt = Math.max(newestAt, entry.at);
+    if (!terminalRecord) {
+      if (index < supersededBeforeIndex) continue;
+      newestInFlight ??= entry;
     } else {
-      newestTerminal ??= record;
+      newestTerminal ??= entry;
     }
   }
 
-  if (newestAt === -Infinity) return { kind: 'missing' };
-  if (sinceMs !== undefined && newestAt < sinceMs) return { kind: 'settled' };
+  if (newestAt === -Infinity) {
+    return dismissedAtIndex >= 0 ? { kind: 'settled' } : { kind: 'missing' };
+  }
 
   if (newestInFlight !== undefined) {
     return {
@@ -210,7 +262,9 @@ export async function readRestartRecoveryState(
       lastActivityAt: new Date(newestAt).toISOString(),
     };
   }
-  if (newestTerminal === undefined) return { kind: 'missing' };
+  if (newestTerminal === undefined) {
+    return dismissedAtIndex >= 0 ? { kind: 'settled' } : { kind: 'missing' };
+  }
 
   const code = newestTerminal.code;
   const interruptedByLifecycle =
@@ -228,68 +282,4 @@ export async function readRestartRecoveryState(
         : 'interrupted',
     lastActivityAt: new Date(newestAt).toISOString(),
   };
-}
-
-/**
- * Lists sessions with a prompt whose latest ledger record did not settle.
- *
- * Reads only the bounded tail of each prompt ledger asynchronously with
- * bounded concurrency so large workspaces do not stall the event loop. The
- * ledger is written at admission and at every terminal, so reducing it by
- * prompt id tells a crash (`in_flight`), an interrupted turn, or a settled
- * turn apart. Sessions with no readable evidence (or unsafe non-regular paths)
- * are skipped rather than guessed.
- */
-export async function scanRestartRecoveries({
-  sessionService,
-  sessionIds,
-  sinceMs,
-  limit = MAX_RESTART_RECOVERY_ITEMS,
-  signal,
-  isSessionLiveActive,
-}: ScanRestartRecoveriesInput): Promise<RestartRecoveryScanResult> {
-  const matched: Array<{ index: number; item: RestartRecoveryItem }> = [];
-  await runWithConcurrency(
-    sessionIds,
-    RECOVERY_SCAN_CONCURRENCY,
-    async (sessionId, index) => {
-      const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
-      let mtimeMs: number;
-      try {
-        const stat = await lstatAsync(ledgerPath);
-        if (!stat.isFile()) return;
-        mtimeMs = stat.mtimeMs;
-      } catch {
-        signal?.throwIfAborted();
-        return;
-      }
-      // The ledger is append-only, so its mtime bounds every record in it.
-      if (mtimeMs < sinceMs) return;
-
-      const state = await readRestartRecoveryState(ledgerPath, sinceMs, signal);
-      if (state.kind !== 'interrupted') return;
-      if (isSessionLiveActive?.(sessionId)) return;
-
-      matched.push({
-        index,
-        item: {
-          sessionId,
-          lastActivityAt: state.lastActivityAt,
-          interruption: state.interruption,
-        },
-      });
-    },
-    { signal },
-  );
-
-  matched.sort(
-    (left, right) =>
-      Date.parse(right.item.lastActivityAt) -
-        Date.parse(left.item.lastActivityAt) || left.index - right.index,
-  );
-  const truncated = matched.length > limit;
-  const items = (truncated ? matched.slice(0, limit) : matched).map(
-    (entry) => entry.item,
-  );
-  return { items, truncated };
 }

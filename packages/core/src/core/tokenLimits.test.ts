@@ -21,6 +21,14 @@ vi.mock('../models/model-catalog.js', async (importOriginal) => {
     'qwen-catalog-context-only': { context: 50_000 },
     'qwen-catalog-tiny': { context: 5 },
     'qwen4-catalog-override': { context: 400_000 },
+    // Commercial Qwen catalog entries must still obey endpoint gating on
+    // custom/local baseUrls instead of short-circuiting to 1M.
+    'qwen3-coder-plus': { context: 1_000_000 },
+    'qwen3.7-plus': { context: 1_000_000 },
+    // Live models.dev values for commercial-only ids whose real window sits
+    // either side of the 256K family fallback.
+    'qwen3.5-omni-flash': { context: 196_608 },
+    'qwen3.7-flash': { context: 991_808 },
     // Spelling twins: `findTokenLimit` consults OUTPUT_PATTERNS against the
     // other spelling only when this one matched no row.
     'glm-4-7': { context: 200_000, output: 131_072 },
@@ -316,6 +324,65 @@ describe('tokenLimit', () => {
       expect(tokenLimit('qwen-turbo')).toBe(262144);
       expect(tokenLimit('qwen2.5')).toBe(262144);
       expect(tokenLimit('qwen-vl-max-latest')).toBe(262144);
+    });
+
+    it('should gate commercial 1M Qwen rules on DashScope / Qwen endpoints', () => {
+      const localBaseUrl = 'http://127.0.0.1:8080/v1';
+      const customBaseUrl = 'https://llm.example.com/v1';
+      const dashscopeBaseUrl =
+        'https://dashscope.aliyuncs.com/compatible-mode/v1';
+      const subscriptionBaseUrl = 'https://api.qwen.ai/compatible-mode/v1';
+
+      // Local / custom OpenAI-compatible endpoints must not inherit commercial
+      // 1M windows for Qwen3.x/4.x ids absent from models.dev (#13415).
+      expect(
+        tokenLimit('Qwen/Qwen3.6-35B-A3B-Q4_K_M', 'input', {
+          baseUrl: localBaseUrl,
+        }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('Qwen/Qwen3.5-9B', 'input', { baseUrl: localBaseUrl }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('qwen3-coder-plus', 'input', { baseUrl: localBaseUrl }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('qwen3.7-plus', 'input', { baseUrl: customBaseUrl }),
+      ).toBe(262144);
+      // A catalogued window below the family fallback must survive gating;
+      // only one above it is capped, so the boundary is 256K and not 1M.
+      expect(
+        tokenLimit('qwen3.5-omni-flash', 'input', { baseUrl: customBaseUrl }),
+      ).toBe(196608);
+      expect(
+        tokenLimit('qwen3.7-flash', 'input', { baseUrl: customBaseUrl }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('Qwen/Qwen4-35B-A3B', 'input', { baseUrl: localBaseUrl }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('coder-model', 'input', { baseUrl: localBaseUrl }),
+      ).toBe(DEFAULT_TOKEN_LIMIT);
+
+      // DashScope / Qwen commercial endpoints and the QWEN_OAUTH sentinel keep
+      // the 1M commercial rules.
+      expect(
+        tokenLimit('qwen3-coder-plus', 'input', { baseUrl: dashscopeBaseUrl }),
+      ).toBe(1000000);
+      expect(
+        tokenLimit('qwen3.7-plus', 'input', { baseUrl: dashscopeBaseUrl }),
+      ).toBe(1000000);
+      expect(
+        tokenLimit('qwen4-max', 'input', { baseUrl: subscriptionBaseUrl }),
+      ).toBe(1000000);
+      expect(
+        tokenLimit('coder-model', 'input', { baseUrl: dashscopeBaseUrl }),
+      ).toBe(1000000);
+      expect(
+        tokenLimit('coder-model', 'input', {
+          baseUrl: 'DYNAMIC_QWEN_OAUTH_BASE_URL',
+        }),
+      ).toBe(1000000);
     });
   });
 

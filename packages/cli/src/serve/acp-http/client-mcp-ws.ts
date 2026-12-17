@@ -39,7 +39,7 @@
 import type { ClientMcpFrame } from '@qwen-code/qwen-code-core';
 import { ClientMcpRegistrar } from '@qwen-code/qwen-code-core/tools/client-mcp-registrar.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
-import { isValidServerName } from '../../runtime/validate-server-name.js';
+import { isValidServerName } from '@qwen-code/serve/support/runtime/validate-server-name.js';
 
 /** WS frame discriminators owned by this module. */
 export const CLIENT_MCP_FRAME_TYPES = {

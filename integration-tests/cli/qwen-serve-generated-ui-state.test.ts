@@ -26,7 +26,6 @@ const CARD = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
 const skillListing = /<name>(?:\\n|\s)*generated-ui(?:\\n|\s)*<\/name>/;
 
 async function startGeneratedUiSession(
-  unifiedAgentLoop: boolean,
   respond: FakeOpenAIHandler = () => ({ content: 'done' }),
 ) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'qwen-ui-skill-')));
@@ -37,7 +36,7 @@ async function startGeneratedUiSession(
   mkdirSync(qwenHome, { recursive: true });
   writeFileSync(
     path.join(qwenHome, 'settings.json'),
-    JSON.stringify({ experimental: { generatedUi: true, unifiedAgentLoop } }),
+    JSON.stringify({ experimental: { generatedUi: true } }),
   );
 
   const fakeModel = await startFakeOpenAIServer(respond);
@@ -421,11 +420,11 @@ describe('Generated UI view state through the daemon', () => {
     }
   }, 180_000);
 
-  it('updates the Generated UI skill in successive legacy model requests after saving settings', async ({
+  it('updates the Generated UI skill in successive model requests after saving settings', async ({
     skip,
   }) => {
     skip(process.platform === 'win32', 'requires the POSIX daemon harness');
-    const session = await startGeneratedUiSession(false);
+    const session = await startGeneratedUiSession();
     const { client, sessionId, clientId, requestMessages, setGeneratedUi } =
       session;
     try {
@@ -466,12 +465,12 @@ describe('Generated UI view state through the daemon', () => {
     }
   }, 180_000);
 
-  it('restores the legacy skill after re-enabling Generated UI following compression', async ({
+  it('restores the skill after re-enabling Generated UI following compression', async ({
     skip,
   }) => {
     skip(process.platform === 'win32', 'requires the POSIX daemon harness');
     const summary = 'The meeting agenda is ready for review.';
-    const session = await startGeneratedUiSession(false, ({ body }) => ({
+    const session = await startGeneratedUiSession(({ body }) => ({
       content: JSON.stringify(body['messages']).includes(
         'produce the <state_snapshot> XML',
       )
@@ -496,7 +495,7 @@ describe('Generated UI view state through the daemon', () => {
     }
   }, 180_000);
 
-  it('removes a later skill announcement from a shared tool result request after disabling Generated UI', async ({
+  it('removes a later skill announcement from a tool result request after disabling Generated UI', async ({
     skip,
   }) => {
     skip(process.platform === 'win32', 'requires the POSIX daemon harness');
@@ -508,7 +507,7 @@ describe('Generated UI view state through the daemon', () => {
     const holdResponse = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const session = await startGeneratedUiSession(true, async ({ body }) => {
+    const session = await startGeneratedUiSession(async ({ body }) => {
       const messages = JSON.stringify(body['messages']);
       if (messages.includes(promptWithTool) && !messages.includes(fileText)) {
         waitingForRelease = true;

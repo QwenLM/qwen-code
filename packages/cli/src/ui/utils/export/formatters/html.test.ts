@@ -62,7 +62,6 @@ const sourceTemplatesDir = join(repoRoot, 'packages/web-templates');
 const execFileAsync = promisify(execFile);
 let isolatedRoot: string | undefined;
 let templatesDir: string;
-let isolatedBuildReady = false;
 let defaultRenderer: RendererInfo;
 
 // Keep every subprocess async so long builds never block the Vitest worker
@@ -141,7 +140,6 @@ async function cleanupWorkspace() {
   if (isolatedRoot === undefined) return;
   const rootToRemove = isolatedRoot;
   isolatedRoot = undefined;
-  isolatedBuildReady = false;
   // Detach directory junctions/symlinks explicitly before recursive removal.
   await unlinkIfExists(
     join(rootToRemove, 'packages/web-templates/node_modules'),
@@ -190,7 +188,7 @@ process.stdout.write(JSON.stringify({
   EXPORT_TRANSCRIPT_RENDERER_VERSION,
 }));`,
     ],
-    { cwd: process.cwd(), env, timeout: 30_000 },
+    { cwd: repoRoot, env, timeout: 30_000 },
   );
   commandSucceeded(output, 'load compiled web-templates module');
   return JSON.parse(output.stdout) as IsolatedWebTemplatesModule;
@@ -328,7 +326,6 @@ beforeAll(async () => {
     );
     commandSucceeded(initialBuild, 'build isolated default renderer');
     defaultRenderer = await readRendererInfo(templatesDir);
-    isolatedBuildReady = true;
   } catch (error) {
     try {
       await cleanupWorkspace();
@@ -409,55 +406,30 @@ function createBuilderEnvironment() {
 }
 
 afterAll(async () => {
-  if (isolatedRoot === undefined) return;
-  try {
-    if (isolatedBuildReady) {
-      commandSucceeded(
-        await buildTemplates(templatesDir, createBuilderEnvironment()),
-        'restore isolated default renderer',
-      );
-      const template = await readFile(
-        join(templatesDir, 'src/generated/exportTranscriptDocumentTemplate.ts'),
-        'utf8',
-      );
-      expect(template).toContain(
-        'EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION: 1 | 2 = 2',
-      );
-      expect(template).toContain(
-        `EXPORT_TRANSCRIPT_RENDERER_VERSION = ${JSON.stringify(
-          (await readRendererInfo(templatesDir)).identity,
-        )};`,
-      );
-      for (const extension of ['js', 'css']) {
-        expect(
-          (
-            await readFile(
-              join(
-                templatesDir,
-                `src/export-html/dist/export-transcript-document.${extension}`,
-              ),
-              'utf8',
-            )
-          ).length,
-        ).toBeGreaterThan(0);
-      }
-    }
-  } finally {
-    await cleanupWorkspace();
-  }
-}, 120_000);
+  await cleanupWorkspace();
+});
 
 describe('HTML export formatter', () => {
   it.each([
     { delegated: false, schemaMaxVersion: 2 },
     { delegated: true, schemaMaxVersion: 1 },
     { delegated: true, schemaMaxVersion: 1, schemaOverride: '' },
-    { delegated: true, schemaMaxVersion: 2, schemaOverride: '2' },
     {
       delegated: true,
       schemaMaxVersion: 2,
       schemaOverride: '2',
-      delegatedIdentity: '9.9.9+88485ce86a090982',
+      delegatedIdentity: '0.28.4+88485ce86a090982',
+    },
+    {
+      delegated: true,
+      schemaMaxVersion: 2,
+      schemaOverride: '2',
+      delegatedIdentity: '0.29.7+88485ce86a090982',
+    },
+    {
+      delegated: true,
+      schemaMaxVersion: 1,
+      delegatedIdentity: '0.23.3+88485ce86a090982',
     },
   ])(
     'emits schema $schemaMaxVersion when delegated=$delegated and override=$schemaOverride',
@@ -585,6 +557,36 @@ describe('HTML export formatter', () => {
       expect(result.error).toBeUndefined();
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain(message);
+      expect(
+        await Promise.all(snapshot.paths.map((path) => readFile(path, 'utf8'))),
+      ).toEqual(snapshot.contents);
+    },
+  );
+
+  it.each([
+    '0.23.2+88485ce86a090982',
+    '0.29.8+88485ce86a090982',
+    '0.30.0+88485ce86a090982',
+  ])(
+    'rejects delegated identity %s outside the published renderer range',
+    async (identity) => {
+      const snapshot = await snapshotRendererAssets(templatesDir);
+      const env = createBuilderEnvironment();
+      Object.assign(env, {
+        QWEN_EXPORT_RENDERER_IDENTITY: identity,
+        QWEN_EXPORT_RENDERER_INTEGRITY:
+          'sha384-RmZTu+dlEMG0jEt1MPe6uwIFPUR0wy3BVWW/vf8HIJwf0DvYK5GVg9c8F+mo3xei',
+        QWEN_EXPORT_RENDERER_CSS_INTEGRITY:
+          'sha384-1b7aeIUXXz756dLmrlvZotdgyGVkZgJTxDJSHyrGt+l87CPiuPqosQM4Uz7dElT7',
+      });
+      const result = await runCommand(process.execPath, ['build.mjs'], {
+        cwd: templatesDir,
+        env,
+        timeout: 60_000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('outside the delegated range');
       expect(
         await Promise.all(snapshot.paths.map((path) => readFile(path, 'utf8'))),
       ).toEqual(snapshot.contents);

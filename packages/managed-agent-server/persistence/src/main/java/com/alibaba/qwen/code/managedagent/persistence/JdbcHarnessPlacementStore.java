@@ -51,7 +51,7 @@ public class JdbcHarnessPlacementStore
             + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END"
             + " WHEN EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id"
             + " AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
-            + " AND h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ") THEN 1 ELSE 0 END";
+            + " AND " + HeadLiveness.writerLive("h") + ") THEN 1 ELSE 0 END";
     private static final String UNRESERVED_DEMAND = " WHERE harness_claim_requested_at IS NOT NULL"
             + " AND (harness_claim_reserved_until IS NULL OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")";
     // Narrower than UNRESERVED_DEMAND: the wake tick only watches for changes, while the gauges must exclude
@@ -64,8 +64,7 @@ public class JdbcHarnessPlacementStore
             + " AND m.harness_placement_state <> 'RELEASED'"
             + " AND (m.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED') OR EXISTS ("
             + " SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id AND h.session_id = m.session_id"
-            + " AND h.head_kind = 'MANAGED_SESSION' AND h.state = 'ACTIVE' AND h.writer_lease_until > "
-            + ManagedSchemaTime.SQL_NOW + "))";
+            + " AND h.head_kind = 'MANAGED_SESSION' AND h.state = 'ACTIVE' AND " + HeadLiveness.writerLive("h") + "))";
     private static final ObjectMapper JSON = new ObjectMapper();
     private final JdbcTemplate jdbc;
 
@@ -273,10 +272,10 @@ public class JdbcHarnessPlacementStore
                 + " WHERE m.harness_claim_requested_at IS NOT NULL"
                 + " AND (m.harness_claim_reserved_until IS NULL OR m.harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")"
                 + " AND (h.session_id IS NULL OR (m.harness_placement_state = 'RELEASED' AND h.state = 'SEALED')"
-                + " OR (h.writer_lease_until <= " + ManagedSchemaTime.SQL_NOW
+                + " OR (" + HeadLiveness.writerLapsed("h")
                 + " AND (h.activation_head_revision = COALESCE(h.journal_revision, 0) OR COALESCE(h.activation_epoch, 0) = 0)"
                 + " AND (COALESCE(h.activation_epoch, 0) = 0 OR h.activation_phase IN ('released', 'revoked')"
-                + " OR (h.activation_phase = 'active' AND h.activation_expires_at <= " + ManagedSchemaTime.SQL_NOW + "))))"
+                + " OR (h.activation_phase = 'active' AND " + HeadLiveness.activationLapsed("h") + "))))"
                 + " AND (m.status = 'ACTIVE' OR o.operation_id IS NOT NULL)"
                 + " AND m.deleted_at IS NULL AND m.retired_at IS NULL"
                 + " AND (m.session_kind = 'PUBLIC' OR m.workspace_id IS NOT NULL)"
@@ -425,6 +424,15 @@ public class JdbcHarnessPlacementStore
                 tenant, session);
     }
 
+    /**
+     * Drops the demand of a Turn that ended before its submission, so no poller opens the Session for it. The caller
+     * holds the Session row lock. Any other work still waiting for the Session records demand again when it retries.
+     */
+    static void withdrawDemand(JdbcTemplate jdbc, String tenant, String session) {
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL WHERE tenant_id = ? AND session_id = ?"
+                + " AND harness_claim_requested_at IS NOT NULL", tenant, session);
+    }
+
     private Claim reserveClaim(String tenant, String session, Placement expected, String instance, String boot,
             LifecycleClaim lifecycle) {
         identity(instance);
@@ -438,12 +446,13 @@ public class JdbcHarnessPlacementStore
             requireUnambiguous(session);
         }
         var heads = jdbc.query("SELECT state, writer_lease_until, activation_phase, activation_expires_at,"
-                + " activation_head_revision, journal_revision, activation_epoch, writer_id, phase"
-                + " FROM ma_session_head WHERE tenant_id = ? AND"
+                + " activation_head_revision, journal_revision, activation_epoch, writer_id, phase, writer_boot_epoch, "
+                + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head WHERE tenant_id = ? AND"
                 + " harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
                 (row, index) -> new Object[] {row.getString(1), row.getObject(2, Long.class),
                         row.getString(3), row.getObject(4, Long.class), row.getObject(5, Long.class),
-                        row.getLong(6), row.getLong(7), row.getString(8), row.getString(9)},
+                        row.getLong(6), row.getLong(7), row.getString(8), row.getString(9),
+                        row.getObject(10, Long.class), row.getObject(11, Long.class)},
                 tenant, session);
         long now = now(jdbc);
         Long reservedUntil = locked.reservedUntil();
@@ -456,9 +465,13 @@ public class JdbcHarnessPlacementStore
             boolean released = "RELEASED".equals(current.state()) && "SEALED".equals(head[0])
                     && released(jdbc, tenant, session, current.epoch());
             boolean activationKnown = Objects.equals(head[4], head[5]) || Objects.equals(head[6], 0L);
-            boolean expired = head[1] != null && (Long) head[1] <= now && activationKnown
+            Long bootEpoch = (Long) head[9];
+            Long bootLease = (Long) head[10];
+            boolean expired = head[1] != null && !HeadLiveness.live((Long) head[1], bootEpoch, bootLease, now)
+                    && activationKnown
                     && (Objects.equals(head[6], 0L) || "released".equals(head[2]) || "revoked".equals(head[2])
-                            || "active".equals(head[2]) && head[3] != null && (Long) head[3] <= now);
+                            || "active".equals(head[2]) && head[3] != null
+                                    && !HeadLiveness.live((Long) head[3], bootEpoch, bootLease, now));
             if (!released && !expired) {
                 throw blocked("harness_owner_still_live");
             }
@@ -501,15 +514,15 @@ public class JdbcHarnessPlacementStore
                 tenant, workspace, session, token, writer, newWork);
     }
 
-    record SessionRoot(Placement placement, String storageId, boolean registered, boolean retired) {
+    record SessionRoot(Placement placement, String status, String storageId, boolean registered, boolean retired) {
     }
 
     static SessionRoot lockRoot(JdbcTemplate jdbc, String tenant, String session) {
-        var rows = jdbc.query("SELECT " + COLUMNS + ", workspace_storage_id, is_publication_retention_registered, retired_at"
+        var rows = jdbc.query("SELECT " + COLUMNS + ", status, workspace_storage_id, is_publication_retention_registered, retired_at"
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new SessionRoot(new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)),
-                        row.getString(8), row.getBoolean(9), row.getObject(10) != null), tenant, session);
+                        row.getString(8), row.getString(9), row.getBoolean(10), row.getObject(11) != null), tenant, session);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 

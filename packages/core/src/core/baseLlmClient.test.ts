@@ -291,7 +291,11 @@ describe('BaseLlmClient', () => {
           { color: 'cyan' },
           { maxAttempts: 1, boundedRetries: true },
         );
-        expectRetriedWith({ maxAttempts: 1, persistentMode: false });
+        expectRetriedWith({
+          maxAttempts: 1,
+          persistentMode: false,
+          boundedRetries: true,
+        });
         vi.mocked(retryWithBackoff).mockClear();
         await generateJsonWith({ color: 'blue' });
         expectRetriedWith({ persistentMode: true });
@@ -612,6 +616,23 @@ describe('BaseLlmClient', () => {
         authType: AuthType.USE_OPENAI,
       });
 
+    it('keeps explicitly bounded text requests out of persistent retries', async () => {
+      vi.mocked(isUnattendedMode).mockReturnValue(true);
+      try {
+        await summarize({ maxAttempts: 3, boundedRetries: true });
+        expectRetriedWith({
+          maxAttempts: 3,
+          persistentMode: false,
+          boundedRetries: true,
+        });
+        vi.mocked(retryWithBackoff).mockClear();
+        await summarize({ maxAttempts: 3 });
+        expectRetriedWith({ maxAttempts: 3, persistentMode: true });
+      } finally {
+        vi.mocked(isUnattendedMode).mockReturnValue(false);
+      }
+    });
+
     it('routes through generateContentStream, concatenates deltas, trims once, and captures final-chunk usage', async () => {
       const usage = {
         promptTokenCount: 11,
@@ -673,6 +694,15 @@ describe('BaseLlmClient', () => {
 
       expect(mockGenerateContentStream).toHaveBeenCalledWith(
         expect.objectContaining({ promptCacheSharing: true }),
+        '',
+      );
+    });
+
+    it('forwards the system-only cache marker to the provider request', async () => {
+      await summarize({ promptCacheSystemOnly: true });
+
+      expect(mockGenerateContentStream).toHaveBeenCalledWith(
+        expect.objectContaining({ promptCacheSystemOnly: true }),
         '',
       );
     });
@@ -1614,9 +1644,48 @@ describe('BaseLlmClient', () => {
       const resolved = await resolve(fastModel);
 
       expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      // Sending a cross-provider model id to the main generator would pair
+      // the wrong id with the main generator's baseUrl; fall back to mainModel.
+      expect(resolved.model).toBe('main-model');
       // retryAuthType still reflects the target provider: failing to build the
       // generator does not change which provider's retry policy applies.
       expect(resolved.retryAuthType).toBe(AuthType.USE_ANTHROPIC);
+    });
+
+    it('falls back to mainModel when a same-authType different-baseUrl generator fails to build', async () => {
+      crossProviderConfig.getModel.mockReturnValue('kimi-k3.1-pro');
+      crossProviderConfig.getContentGeneratorConfig.mockReturnValue({
+        authType: AuthType.USE_OPENAI,
+        model: 'kimi-k3.1-pro',
+        baseUrl: 'https://pai.example/v1',
+      });
+      registerOnly(AuthType.USE_OPENAI, 'qwen3.8-flash', {
+        id: 'qwen3.8-flash',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://dashscope.example/v1',
+        envKey: 'DASH_KEY',
+      });
+      mockCreateContentGenerator.mockRejectedValue(new Error('missing key'));
+
+      const resolved = await resolve('openai:qwen3.8-flash');
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.model).toBe('kimi-k3.1-pro');
+    });
+
+    it('falls back to mainModel for an unregistered cross-authType selector', async () => {
+      crossProviderConfig.getModel.mockReturnValue('gemini-4-neon-xhigh');
+      crossProviderConfig.getContentGeneratorConfig.mockReturnValue({
+        authType: AuthType.USE_GEMINI,
+        model: 'gemini-4-neon-xhigh',
+        baseUrl: 'http://47.77.219.17:8317',
+      });
+      getResolvedModel.mockReturnValue(undefined);
+
+      const resolved = await resolve('openai:qwen3.8-flash');
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.model).toBe('gemini-4-neon-xhigh');
     });
 
     it('generateJson routes through the per-model generator and forwards retry authType', async () => {

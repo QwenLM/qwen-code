@@ -2512,6 +2512,7 @@ describe('App session callbacks', () => {
           undefined,
           undefined,
           '/skills bugfix',
+          undefined,
         );
       }
       expect(
@@ -2647,8 +2648,9 @@ describe('App session callbacks', () => {
     } as typeof mockWorkspace.capabilities;
     const { container } = renderApp();
     await flush();
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     expect(testState.latestChatEditorProps?.selectedWorkspaceCwd).toBe(
       '/work/secondary',
@@ -2793,6 +2795,7 @@ describe('App session callbacks', () => {
         ?.click();
       await Promise.resolve();
     });
+    await flush();
     const panel = container.querySelector('[data-testid="inline-panel"]');
     const mcpTab =
       panel?.querySelectorAll<HTMLButtonElement>('button[role="tab"]')[1];

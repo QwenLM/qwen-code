@@ -80,8 +80,17 @@ daemon 的 PR 状态 sweep（`packages/cli/src/serve/server/session-pr-refresh.t
 允许 `github.com`、`GH_HOST` 覆盖、gh 自己配置里列出的主机
 （`readGhConfiguredHosts(..., { keepPort: true })`），以及——除非传
 `allowWorkspaceRemote: false`——workspace 自己的 remote 主机；其余一律拒绝，
-fail-closed。它就是 resolve 路由的那道闸，被移到共享的 server 侧模块，使路由
-与 sweep 不会漂移。
+fail-closed。该闸由 resolve 路由、PR 文件路由与刷新 sweep 共享，确保三者不会
+漂移。
+
+信任闸与每个 `gh` selector 构造器都按**端点**主机拼写比较
+（`canonicalGhRepoHost`）：转小写、省略默认 `:443`、保留非默认端口，且**只**
+对 `www.github.com` 折叠 `www.`。在企业主机上保持 `www.` 与 apex 区分，避免
+一条 apex 信任项（`GH_HOST`、`hosts.yml` 或 workspace remote 里的
+`ghe.corp.example`）放行 `www.ghe.corp.example` 的绑定或 slug——对称地，配置
+`www.` 也不放行 apex。因为 `gh api --hostname` 不折叠 `www.`，若用 apex 放行
+`www.` 主机，就会把 `GH_ENTERPRISE_TOKEN` 递给没有任何信任源命名的端点。身份
+比较（`pullRequestKey` / `selectorRepoKey`）仍折叠 `www.` 并丢弃端口。
 
 sweep 传 `allowWorkspaceRemote: false`。路由服务的是在飞请求，保留 remote 作
 为信任来源；sweep 从存储文本出发、没有在飞请求，而一个 remote 命名非 GitHub
@@ -111,9 +120,10 @@ sweep 每轮只查一个 selector，由 `repoSweepStart % window.length` 选出�
 
 ### 两条腿
 
-- **listing**：结构性失败时带 `gh pr list --repo <selector>` 重试一次。带显式
-  仓库时封装即使没有 git root 也在 `cwd` 下执行，因此完全不在任何仓库里的
-  workspace 也能被服务。
+- **listing**：结构性失败时带 `gh pr list --repo <selector>` 重试一次（透传
+  sweep 的 `AbortSignal`，并在记录结果前检查是否已中止）。带显式仓库时封装即使
+  没有 git root 也在 `cwd` 下执行，因此完全不在任何仓库里的 workspace 也能被
+  服务。
 - **closing issues**：`gh api` 不认 `--repo`，而它的 `{owner}`/`{repo}` 占位符
   只能从检出的 remote 解析，所以显式仓库以字面 `-f owner=… -f name=…` 变量传
   入，企业主机再加 `--hostname`。用 `-f` 而非 `-F`：纯数字仓库名必须保持
@@ -136,8 +146,12 @@ closing issue 腿上，这样的槽位会被**跳过**并计入已消耗，于�
 不是丢端口的身份键：`host/o/r` 与 `host:8443/o/r` 在身份上是一个仓库、在查询上
 是两个端点，发给 issue 腿的 number 也按同样方式收窄。「窗口被咨询过但没有任何可
 指向的条目」也一样——主机全被拒、或条目全带端口：没有任何查询为任何仓库作答，因此
-什么都不收敛。能解析出自己 GitHub 仓库的 workspace 根本不咨询窗口，沿用既有收
-敛规则，不变。
+什么都不收敛。具名查询本身失败的已合并绑定也保持 pending（要求
+`lookupAnswered`）。在回退路径上，带 `issuesDropped` 标记的已合并绑定按
+`selectorRepoKey(issuesSelector)` 与该次查询实际发出的 scoped number 做归属
+认证，而不是调 `fetchAttributionRepoKeys(workspaceCwd)`（无检出时返回 `{}`，
+会永久否决退休）。能解析出自己 GitHub 仓库的 workspace 根本不咨询窗口，沿用
+既有收敛与 workspace-remote 认证规则，不变。
 
 ### PR 文件路由
 
@@ -149,13 +163,15 @@ closing issue 腿上，这样的槽位会被**跳过**并计入已消耗，于�
 `owner/repo` 不需要闸，因为 gh 会按 github.com 或 `GH_HOST` 解析；畸形 slug 交
 给 argv 闸，保留它自己的 `invalid_repo` 答复。
 
-主机按 `URL.host` 拼写比较（`ghRepoArgHost`），因此显式默认端口与裸主机命名同
-一个端点，不会被拒。argv 闸接受但 `new URL` 拒绝的 slug（非法 punycode 标签、
-端口大于 65535）仍然命名了一个主机：helper 返回原始小写 token，让闸门比较并拒
-绝。在那里答 `undefined` 会被读成「不带主机」而跳过闸门，把原始主机递给 gh。交给封装的 slug 也按同样方式规范化
-（`canonicalGhRepoArg`）：gh 会用 selector 里的主机原样拼 API base，`host:443`
-会打到 `https://host:443/api/graphql` 而 GitHub 回 422。非默认端口在两步中都保
-留，因为它是另一个端点。
+主机按端点拼写比较（`ghRepoArgHost` → `canonicalGhRepoHost`），因此显式默认
+端口与裸主机命名同一个端点、不会被拒，而企业主机的 `www.` 前缀与 apex 保持区
+分。argv 闸接受但 `new URL` 拒绝的 slug（非法 punycode 标签、端口大于 65535）
+仍然命名了一个主机：helper 返回原始小写 token，让闸门比较并拒绝。在那里答
+`undefined` 会被读成「不带主机」而跳过闸门，把原始主机递给 gh。交给封装的
+slug 也用完全相同的端点拼写规范化（`canonicalGhRepoArg`），使闸门与 spawn 不
+可能分叉：gh 会用 selector 里的主机原样拼 API base，`host:443` 会打到
+`https://host:443/api/graphql` 而 GitHub 回 422。非默认端口与企业主机的
+`www.` 前缀在两步中都保留，因为它们各自命名不同的端点。
 
 ### 诊断
 

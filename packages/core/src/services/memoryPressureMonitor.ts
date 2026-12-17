@@ -738,6 +738,11 @@ export class MemoryPressureMonitor extends EventEmitter {
             },
           );
           if (result.meta) {
+            if (result.meta.tokensSaved > 0) {
+              this.coreConfig
+                .getChatRecordingService()
+                ?.recordMicrocompaction(history, result.history);
+            }
             chat.setHistory(result.history, chat.getCompletedToolCallIds());
             notePromptCacheRewrite('microcompaction', this.coreConfig);
             markEvictedMemoryBodies(

@@ -10,9 +10,11 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
+  cleanupOrPreservePostSpawnWorktree,
   cleanupWorktreeAfterFailedSpawn,
   finalizeWorktreeEntryAfterSpawn,
   getWorktreeInitialCwdRejectionKind,
+  registerKeptWorktreeAfterDisconnect,
   resolveWorktreeCreateAllowedRoots,
   retireUnusedWorktreePreheat,
   sendWorktreeInitialCwdRejectionResponse,
@@ -133,22 +135,58 @@ describe('worktree-initial-cwd helpers', () => {
     await Promise.resolve();
     expect(reclaimIdleChannel).not.toHaveBeenCalled();
 
-    // Must reclaim a newly booted workspace-control channel.
+    // Must reclaim a newly booted workspace-control channel (fresh handle:
+    // retirement is idempotent per handle).
     currentCandidate = {
       channelId: 'legacy-2',
       runtimeEpoch: 2,
       lastUsedAt: 20,
     };
+    const freshHandle = startColdWorktreePreheat({
+      isWorkspaceControlLive: () => false,
+      isChannelLive: () => true,
+      preheat,
+      getIdleChannelCandidate: () => undefined,
+    });
     retireUnusedWorktreePreheat(
       {
         getIdleChannelCandidate: () => currentCandidate,
         reclaimIdleChannel,
       },
-      handle,
+      freshHandle,
     );
-    await handle!.promise;
+    await freshHandle!.promise;
     await new Promise((r) => setTimeout(r, 0));
     expect(reclaimIdleChannel).toHaveBeenCalledWith(currentCandidate);
+  });
+
+  it('registers one reclaim callback when the same preheat handle is retired twice', async () => {
+    const preheat = vi.fn(async () => {});
+    const reclaimIdleChannel = vi.fn(async () => true);
+    const handle = startColdWorktreePreheat({
+      isWorkspaceControlLive: () => false,
+      isChannelLive: () => false,
+      preheat,
+      getIdleChannelCandidate: () => undefined,
+    });
+    const bridge = {
+      getIdleChannelCandidate: () => ({
+        channelId: 'concurrent-preheat',
+        runtimeEpoch: 9,
+        lastUsedAt: 99,
+      }),
+      reclaimIdleChannel,
+    };
+
+    // Per-handle idempotency only: a second retire of the SAME handle must not
+    // register a second callback. This says nothing about a concurrent
+    // request's channel — that race is #19590 and is not closed here.
+    retireUnusedWorktreePreheat(bridge, handle);
+    retireUnusedWorktreePreheat(bridge, handle);
+    await handle!.promise;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(reclaimIdleChannel).toHaveBeenCalledTimes(1);
+    expect(handle!.retired).toBe(true);
   });
 
   it('defers failed-spawn worktree removal until teardown settles and preserves with warning on inconclusive teardown', async () => {
@@ -172,6 +210,7 @@ describe('worktree-initial-cwd helpers', () => {
       removeWorktree,
       failedSpawnTeardowns: [deferred],
       startupConfigRemoved: undefined,
+      removalFailureMessage: 'removal failed',
       daemonLog,
     });
     expect(removeWorktree).not.toHaveBeenCalled();
@@ -188,6 +227,7 @@ describe('worktree-initial-cwd helpers', () => {
       removeWorktree,
       failedSpawnTeardowns: [Promise.resolve(false)],
       startupConfigRemoved: undefined,
+      removalFailureMessage: 'removal failed',
       daemonLog,
     });
     await new Promise((r) => setTimeout(r, 0));
@@ -205,12 +245,333 @@ describe('worktree-initial-cwd helpers', () => {
       removeWorktree,
       failedSpawnTeardowns: [Promise.resolve(false)],
       startupConfigRemoved: true,
+      removalFailureMessage: 'removal failed',
       daemonLog,
     });
     expect(removeWorktree).toHaveBeenCalledTimes(1);
   });
 
-  it('maps user-actionable initialCwd rejections to 403/400/403 with path matching error-response.ts (R2-5)', () => {
+  it.each([
+    {
+      label: 'resolves { success: false } (the real service contract)',
+      removeWorktree: async () => ({
+        success: false as const,
+        error: 'Failed to remove worktree: index.lock held',
+      }),
+      expectedError: 'Failed to remove worktree: index.lock held',
+    },
+    {
+      label: 'rejects',
+      removeWorktree: async () => {
+        throw new Error('index.lock held');
+      },
+      expectedError: 'index.lock held',
+    },
+  ])(
+    'names slug/path/branch when a failed-spawn checkout removal $label',
+    async ({ removeWorktree, expectedError }) => {
+      const warn = vi.fn();
+      const daemonLog = { warn } as unknown as DaemonLogger;
+      const worktreeMeta = {
+        slug: 'wt-orphan',
+        path: '/repo/.qwen/worktrees/wt-orphan',
+        branch: 'worktree-wt-orphan',
+      };
+
+      await cleanupWorktreeAfterFailedSpawn({
+        err: new Error('spawn failed'),
+        worktreeMeta,
+        removeWorktree,
+        failedSpawnTeardowns: [],
+        startupConfigRemoved: undefined,
+        removalFailureMessage: 'worktree removal failed during rollback',
+        daemonLog,
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        'worktree removal failed during rollback',
+        expect.objectContaining({
+          slug: 'wt-orphan',
+          path: '/repo/.qwen/worktrees/wt-orphan',
+          branch: 'worktree-wt-orphan',
+          error: expectedError,
+        }),
+      );
+    },
+  );
+
+  it('treats a void or successful removal result as success and logs nothing', async () => {
+    for (const removeWorktree of [
+      async () => undefined,
+      async () => ({ success: true as const }),
+    ]) {
+      const warn = vi.fn();
+      await cleanupWorktreeAfterFailedSpawn({
+        err: new Error('spawn failed'),
+        worktreeMeta: {
+          slug: 'ok',
+          path: '/repo/.qwen/worktrees/ok',
+          branch: '',
+        },
+        removeWorktree,
+        failedSpawnTeardowns: [],
+        startupConfigRemoved: undefined,
+        removalFailureMessage: 'worktree removal failed during rollback',
+        daemonLog: { warn } as unknown as DaemonLogger,
+      });
+      expect(warn).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    {
+      label: 'reports { success: false }',
+      rejects: false,
+      expectedError: 'index.lock held',
+    },
+    { label: 'rejects', rejects: true, expectedError: 'index.lock held' },
+  ])(
+    'names the checkout when relocation rollback removal $label',
+    async ({ rejects, expectedError }) => {
+      const warn = vi.fn();
+      const daemonLog = { warn } as unknown as DaemonLogger;
+      const wtDir = path.join(tmpRoot, 'wt-reloc-fail');
+      await fs.mkdir(wtDir, { recursive: true });
+      let statusCode = 0;
+      const res = {
+        status: (code: number) => {
+          statusCode = code;
+          return { json: () => {} };
+        },
+      };
+
+      const result = await finalizeWorktreeEntryAfterSpawn({
+        bridge: {
+          changeSessionCwd: vi.fn(async () => {
+            throw new Error('cd timed out');
+          }),
+          setSessionWorktree: vi.fn(),
+        },
+        session: { sessionId: 'sess-reloc-fail', workspaceCwd: tmpRoot },
+        workspaceCwd: tmpRoot,
+        worktreeMeta: {
+          slug: 'wt-reloc-fail',
+          path: wtDir,
+          branch: 'worktree-x',
+        },
+        allowedRoots: [tmpRoot],
+        deleteOrphanSession: async () => true,
+        removeWorktree: async () => {
+          if (rejects) throw new Error('index.lock held');
+          return { success: false as const, error: 'index.lock held' };
+        },
+        res,
+        daemonLog,
+      });
+
+      expect(result).toBeUndefined();
+      expect(statusCode).toBe(500);
+      expect(warn).toHaveBeenCalledWith(
+        'worktree removal failed during relocation rollback',
+        expect.objectContaining({
+          sessionId: 'sess-reloc-fail',
+          slug: 'wt-reloc-fail',
+          path: wtDir,
+          branch: 'worktree-x',
+          error: expectedError,
+        }),
+      );
+    },
+  );
+
+  it('registers a kept worktree after disconnect without touching any response or rollback path', async () => {
+    const wtDir = path.join(tmpRoot, 'wt-kept-ok');
+    await fs.mkdir(wtDir, { recursive: true });
+    const warn = vi.fn();
+    const setSessionWorktree = vi.fn();
+    const persist = vi.fn(async () => {});
+    const session = {
+      sessionId: 'sess-kept-ok',
+      workspaceCwd: tmpRoot,
+      currentCwd: wtDir,
+    };
+
+    const canonical = await registerKeptWorktreeAfterDisconnect({
+      bridge: {
+        changeSessionCwd: vi.fn(),
+        setSessionWorktree,
+      },
+      session,
+      workspaceCwd: tmpRoot,
+      worktreeMeta: { slug: 'wt-kept-ok', path: wtDir, branch: 'worktree-ok' },
+      allowedRoots: [tmpRoot],
+      persist,
+      daemonLog: { warn } as unknown as DaemonLogger,
+    });
+
+    expect(canonical.path).toBe(wtDir);
+    expect(setSessionWorktree).toHaveBeenCalledWith('sess-kept-ok', canonical);
+    expect(persist).toHaveBeenCalledWith(canonical);
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      'preserving worktree because the disconnected session is still in use',
+    ]);
+  });
+
+  it('logs and preserves a kept worktree when relocation fails instead of tearing it down', async () => {
+    const wtDir = path.join(tmpRoot, 'wt-kept-reloc-fail');
+    await fs.mkdir(wtDir, { recursive: true });
+    const warn = vi.fn();
+    const setSessionWorktree = vi.fn();
+    const persist = vi.fn(async () => {});
+
+    const canonical = await registerKeptWorktreeAfterDisconnect({
+      bridge: {
+        changeSessionCwd: vi.fn(async () => {
+          throw new Error('cd refused');
+        }),
+        setSessionWorktree,
+      },
+      session: { sessionId: 'sess-kept-fail', workspaceCwd: tmpRoot },
+      workspaceCwd: tmpRoot,
+      worktreeMeta: {
+        slug: 'wt-kept-fail',
+        path: wtDir,
+        branch: 'worktree-fail',
+      },
+      allowedRoots: [tmpRoot],
+      persist,
+      daemonLog: { warn } as unknown as DaemonLogger,
+    });
+
+    expect(canonical.path).toBe(wtDir);
+    expect(setSessionWorktree).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      'kept worktree registration failed after disconnect',
+      'preserving worktree because the disconnected session is still in use',
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      'kept worktree registration failed after disconnect',
+      {
+        sessionId: 'sess-kept-fail',
+        slug: 'wt-kept-fail',
+        error: 'cd refused',
+      },
+    );
+  });
+
+  it('preserves the canonical checkout warning when kept persistence fails', async () => {
+    const wtDir = path.join(tmpRoot, 'wt-kept-persist-fail');
+    await fs.mkdir(wtDir, { recursive: true });
+    const warn = vi.fn();
+
+    await registerKeptWorktreeAfterDisconnect({
+      bridge: {
+        changeSessionCwd: vi.fn(),
+        setSessionWorktree: vi.fn(),
+      },
+      session: {
+        sessionId: 'sess-kept-persist',
+        workspaceCwd: tmpRoot,
+        currentCwd: wtDir,
+      },
+      workspaceCwd: tmpRoot,
+      worktreeMeta: {
+        slug: 'wt-kept-persist',
+        path: wtDir,
+        branch: 'worktree-persist',
+      },
+      allowedRoots: [tmpRoot],
+      persist: async () => {
+        throw new Error('disk full');
+      },
+      daemonLog: { warn } as unknown as DaemonLogger,
+    });
+
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      'kept worktree registration failed after disconnect',
+      'preserving worktree because the disconnected session is still in use',
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      'kept worktree registration failed after disconnect',
+      {
+        sessionId: 'sess-kept-persist',
+        slug: 'wt-kept-persist',
+        error: 'disk full',
+      },
+    );
+  });
+
+  it.each([
+    { label: 'reports { success: false }', rejects: false },
+    { label: 'rejects', rejects: true },
+  ])(
+    'names the checkout when a post-spawn rollback removal $label',
+    async ({ rejects }) => {
+      const warn = vi.fn();
+      const worktreeMeta = {
+        slug: 'wt-post',
+        path: '/repo/.qwen/worktrees/wt-post',
+        branch: 'worktree-wt-post',
+        sessionId: 'sess-post',
+      };
+
+      await cleanupOrPreservePostSpawnWorktree({
+        worktreeMeta,
+        enteredWorktreeDuringSpawn: true,
+        removedSession: true,
+        removeWorktree: async () => {
+          if (rejects) throw new Error('permission denied');
+          return { success: false as const, error: 'permission denied' };
+        },
+        preserveMessage: 'preserving worktree',
+        removalFailureMessage:
+          'worktree removal failed during post-spawn rollback',
+        daemonLog: { warn } as unknown as DaemonLogger,
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        'worktree removal failed during post-spawn rollback',
+        expect.objectContaining({
+          sessionId: 'sess-post',
+          slug: 'wt-post',
+          path: '/repo/.qwen/worktrees/wt-post',
+          branch: 'worktree-wt-post',
+          error: 'permission denied',
+        }),
+      );
+    },
+  );
+
+  it('treats a rejected teardown settlement as inconclusive and preserves the checkout', async () => {
+    const removeWorktree = vi.fn(async () => {});
+    const warn = vi.fn();
+    const daemonLog = { warn } as unknown as DaemonLogger;
+    const worktreeMeta = {
+      slug: 'wt-reject',
+      path: '/repo/.qwen/worktrees/wt-reject',
+      branch: '',
+    };
+
+    await cleanupWorktreeAfterFailedSpawn({
+      err: new Error('spawn failed'),
+      worktreeMeta,
+      removeWorktree,
+      failedSpawnTeardowns: [Promise.reject(new Error('kill prefix threw'))],
+      startupConfigRemoved: undefined,
+      removalFailureMessage: 'removal failed',
+      daemonLog,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(removeWorktree).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('preserving worktree after failed spawn'),
+      expect.objectContaining(worktreeMeta),
+    );
+  });
+
+  it('maps user-actionable initialCwd rejections to 403/400/403 and the containment fallback to 500, with paths matching error-response.ts (R2-5)', () => {
     const warn = vi.fn();
     const daemonLog = { warn } as unknown as DaemonLogger;
     const captureRes = () => {
@@ -338,4 +699,52 @@ describe('worktree-initial-cwd helpers', () => {
       }),
     );
   });
+
+  it.each([
+    {
+      label: 'an initialCwd rejection',
+      err: Object.assign(new Error('Path outside allowed roots'), {
+        data: { errorKind: 'containment_violation', path: '/outside' },
+      }),
+      startupConfigRemoved: undefined,
+    },
+    {
+      label: 'a definite startup-config removal',
+      err: new Error('startup_config_rejected'),
+      startupConfigRemoved: true,
+    },
+  ])(
+    'names the checkout when removal fails after $label',
+    async ({ err, startupConfigRemoved }) => {
+      const warn = vi.fn();
+      const worktreeMeta = {
+        slug: 'wt-early',
+        path: '/repo/.qwen/worktrees/wt-early',
+        branch: 'worktree-wt-early',
+      };
+
+      await cleanupWorktreeAfterFailedSpawn({
+        err,
+        worktreeMeta,
+        removeWorktree: async () => ({
+          success: false as const,
+          error: 'Failed to remove worktree: index.lock held',
+        }),
+        failedSpawnTeardowns: [],
+        startupConfigRemoved,
+        removalFailureMessage: 'worktree removal failed during rollback',
+        daemonLog: { warn } as unknown as DaemonLogger,
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        'worktree removal failed during rollback',
+        expect.objectContaining({
+          slug: 'wt-early',
+          path: '/repo/.qwen/worktrees/wt-early',
+          branch: 'worktree-wt-early',
+          error: 'Failed to remove worktree: index.lock held',
+        }),
+      );
+    },
+  );
 });

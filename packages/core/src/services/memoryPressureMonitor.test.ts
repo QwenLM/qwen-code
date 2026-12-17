@@ -178,6 +178,7 @@ function createMockConfig(
         ...overrides.fileReadCache,
       }) as unknown as FileReadCache,
     getLlmClient: () => client as never,
+    getChatRecordingService: () => undefined,
     getMemoryManager: () => ({
       markMemoryBodiesEvictedFromHistory: vi.fn(),
     }),

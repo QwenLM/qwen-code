@@ -18,6 +18,8 @@ import { readManagedMessageBody } from './managed-message-chunks.js';
 
 export const EXECUTION_DIAGNOSTICS_KIND = 'managed-execution-diagnostics';
 export const EXECUTION_DIAGNOSTICS_MAX_BYTES = 64 * 1024;
+// Two reads per event, so about eight at once, like the model usage restore.
+const RESTORE_READ_AHEAD = 4;
 export const DIAGNOSTIC_ADMISSIONS = [
   'allowed',
   'denied',
@@ -312,25 +314,57 @@ export class ManagedExecutionDiagnostics {
   ) {}
 
   async restore(): Promise<void> {
-    for (const event of this.authority.eventsInSequenceRange(
+    const events = this.authority.eventsInSequenceRange(
       1,
       this.authority.committedSequence,
-    )) {
+    );
+    const assistant = (event: (typeof events)[number]) =>
+      event.kind === 'message.committed' &&
+      event.payload['role'] === 'assistant';
+    const read = async (ref: ManagedSessionDurableRef) =>
+      this.resources.read(ref);
+    // The reads run ahead of the replay, which still checks and applies the
+    // events in journal order, so a restore fails on the same event as before.
+    const sources = events.filter((event) => event.payload['diagnosticsRef']);
+    const reads: Array<
+      { evidence: Promise<Buffer>; body?: Promise<Buffer> } | undefined
+    > = [];
+    let next = 0;
+    for (const event of events) {
       const ref = event.payload['diagnosticsRef'] as
         | ManagedSessionDurableRef
         | undefined;
       if (!ref) {
-        if (
-          !this.epoch &&
-          event.kind === 'message.committed' &&
-          event.payload['role'] === 'assistant'
-        )
+        if (!this.epoch && assistant(event))
           this.historyBeforeCollection = true;
         continue;
       }
-      const evidence = parseManagedExecutionEvidence(
-        await this.resources.read(ref),
-      );
+      while (
+        reads.length < Math.min(next + RESTORE_READ_AHEAD, sources.length)
+      ) {
+        const source = sources[reads.length]!;
+        const started = {
+          evidence: read(
+            source.payload[
+              'diagnosticsRef'
+            ] as unknown as ManagedSessionDurableRef,
+          ),
+          body: assistant(source)
+            ? readManagedMessageBody(
+                read,
+                source.payload[
+                  'contentRef'
+                ] as unknown as ManagedSessionDurableRef,
+              )
+            : undefined,
+        };
+        started.evidence.catch(() => undefined);
+        started.body?.catch(() => undefined);
+        reads.push(started);
+      }
+      const ahead = reads[next]!;
+      reads[next++] = undefined;
+      const evidence = parseManagedExecutionEvidence(await ahead.evidence);
       if (
         ref.kind !== EXECUTION_DIAGNOSTICS_KIND ||
         ref.schemaVersion !== 1 ||
@@ -345,19 +379,9 @@ export class ManagedExecutionDiagnostics {
         invalid();
       this.epoch = evidence;
       this.epochCommitted = true;
-      if (
-        event.kind === 'message.committed' &&
-        event.payload['role'] === 'assistant'
-      ) {
+      if (ahead.body) {
         const record = JSON.parse(
-          (
-            await readManagedMessageBody(
-              (r) => this.resources.read(r),
-              event.payload[
-                'contentRef'
-              ] as unknown as ManagedSessionDurableRef,
-            )
-          ).toString('utf8'),
+          (await ahead.body).toString('utf8'),
         ) as ChatRecord;
         this.requests(record);
       }

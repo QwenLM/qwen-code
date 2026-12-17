@@ -1626,11 +1626,12 @@ class HarnessCoordinatorTest {
                 anyString(), anyLong(), anyBoolean());
     }
 
-    // `managed_session_writer_conflict` is the only wait that ends on its
-    // own when the fenced predecessor's lease lapses, so a bound Session's
-    // recovery attach escapes the pre-admission budget on that code.
-    @Test
-    void boundSessionEscapesRetryBudgetOnWriterConflict409() {
+    // The writer conflict and boot lapse codes are the waits that end on
+    // their own when the fenced predecessor's lease or boot lapses, so a bound
+    // Session's recovery attach escapes the pre-admission budget on them.
+    @ParameterizedTest
+    @ValueSource(strings = {"managed_session_writer_conflict", "managed_session_writer_boot_lapsed"})
+    void boundSessionEscapesRetryBudgetOnLeaseBounded409(String code) {
         AgentStateStore store = mock(AgentStateStore.class);
         HarnessConnector harness = mock(HarnessConnector.class);
         RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
@@ -1645,8 +1646,7 @@ class HarnessCoordinatorTest {
                         "ACTIVE", "boot-old", null, 0, 0, 1, 1, null, 1));
         HarnessHttpFailure conflict = mock(HarnessHttpFailure.class);
         when(conflict.getStatusCode()).thenReturn(409);
-        when(conflict.getErrorCode())
-                .thenReturn("managed_session_writer_conflict");
+        when(conflict.getErrorCode()).thenReturn(code);
         when(harness.recoverManagedRuntime("tenant", "session", false))
                 .thenThrow(conflict);
         HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
@@ -5106,7 +5106,8 @@ class HarnessCoordinatorTest {
                         && events.get(0).sourceId() == 4L));
         order.verify(store).retractHarnessTurnOutput(eq(tenantId),
                 eq(sessionId), eq(turnId), anyString(), eq("epoch-new"),
-                eq(3L), eq(5L));
+                eq(3L), eq(5L), isNull(), isNull(), isNull(),
+                eq("message-1"));
         order.verify(store).recordHarnessEvents(eq(tenantId), eq(sessionId),
                 eq(turnId), anyString(), eq("epoch-new"),
                 argThat(events -> events.size() == 1
@@ -5186,7 +5187,7 @@ class HarnessCoordinatorTest {
 
         verify(store, never()).retractHarnessTurnOutput(anyString(),
                 anyString(), anyString(), anyString(), anyString(), anyLong(),
-                anyLong());
+                anyLong(), any(), any(), any(), any());
         verify(store, never()).recordHarnessEvents(anyString(), anyString(),
                 anyString(), anyString(), anyString(),
                 argThat(events -> events.stream().anyMatch(

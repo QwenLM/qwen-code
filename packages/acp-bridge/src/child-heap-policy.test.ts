@@ -97,7 +97,7 @@ describe('createChildHeapPolicy', () => {
   // before the legacy ceiling can drop under the floor. An explicit budget
   // separates the two: `--memory-budget-mb` has a floor of 1024 while the
   // legacy ceiling is `floor(available / 2)`, so on a host under 1024 MB the
-  // pool clears 512 and the cap does not. `docs/users/qwen-serve.md` tells
+  // pool clears 512 and the cap does not. `docs/users/qwen-serve-config.md` tells
   // operators on exactly these hosts to pass that flag, so this band is the
   // documented remedy rather than a contrived input.
   it.each([768, 900, 1_000, 1_023])(

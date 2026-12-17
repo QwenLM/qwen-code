@@ -23,13 +23,15 @@
  * literal (`import(variable)`) is not seen.
  *
  * A module moved from `packages/cli/src/<p>` lives at
- * `packages/serve/src/support/<p>`. While its old path exists, the check also
+ * `packages/serve/src/support/<p>`, or at `packages/settings/src/<p>` when it
+ * belongs to the settings layer. While its old path exists, the check also
  * fails when that file holds anything but
- * `export * from '@qwen-code/serve/support/<p>.js'` and comments, and when a
- * `vi.mock` or `vi.doMock` in the CLI, in serve or in the integration tests
- * names it: an open pull request's edit to the old path conflicts there
- * instead of following the move, and a mock of the old path does not reach
- * code that imports the new one.
+ * `export * from '@qwen-code/serve/support/<p>.js'` (or
+ * `'@qwen-code/settings/<p>.js'`) and comments, and when a `vi.mock` or
+ * `vi.doMock` in the CLI, serve, settings or the integration tests names it: an
+ * open pull request's edit to the old path conflicts there instead of
+ * following the move, and a mock of the old path does not reach code that
+ * imports the new one.
  *
  * Usage:  node scripts/check-serve-boundary.mjs
  */
@@ -53,10 +55,19 @@ const SERVE_ROOTS = [
   { path: 'packages/cli/src/serve', required: true, output: [] },
   { path: 'packages/serve', required: false, output: ['node_modules', 'dist'] },
 ];
-const SUPPORT_DIR = 'packages/serve/src/support';
-const SUPPORT_SPECIFIER = '@qwen-code/serve/support';
+// Where a module moved from `packages/cli/src` lives, and the specifier its
+// old path re-exports.
+const MOVE_TARGETS = [
+  { dir: 'packages/serve/src/support', specifier: '@qwen-code/serve/support' },
+  { dir: 'packages/settings/src', specifier: '@qwen-code/settings' },
+];
 // The trees whose tests name CLI modules by relative paths.
-const MOCK_ROOTS = ['packages/cli', 'packages/serve', 'integration-tests'];
+const MOCK_ROOTS = [
+  'packages/cli',
+  'packages/serve',
+  'packages/settings',
+  'integration-tests',
+];
 // Stripped from an old path with a regular expression, because the TypeScript
 // parser skips merge-conflict markers, and one side of the conflict, as trivia.
 const COMMENTS = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
@@ -144,30 +155,35 @@ function collectCrossings(root) {
 }
 
 /**
- * The modules moved to `packages/serve/src/support` whose old path still
- * exists, the old paths that hold more than the re-export, and the `vi.mock`
- * and `vi.doMock` calls that name an old path.
+ * The modules moved to each of `MOVE_TARGETS` whose old path still exists,
+ * counted per target, the old paths that hold more than the re-export, and
+ * the `vi.mock` and `vi.doMock` calls that name an old path.
  */
 function checkMovedModules(root) {
-  const supportDir = join(root, SUPPORT_DIR);
   const moved = new Map();
+  const movedTo = {};
   const notReExports = [];
   const mocks = [];
-  if (!existsSync(supportDir)) return { moved: 0, notReExports, mocks };
-  for (const file of listSourceFiles(supportDir).files) {
-    const path = toPosix(relative(supportDir, file));
-    const oldFile = join(root, CLI_PACKAGE, 'src', path);
-    if (!existsSync(oldFile)) continue;
-    const module = {
-      oldPath: `${CLI_PACKAGE}/src/${path}`,
-      newPath: `${SUPPORT_DIR}/${path}`,
-    };
-    moved.set(oldFile, module);
-    const reExport = `export * from '${SUPPORT_SPECIFIER}/${path.replace(/\.tsx?$/, '.js')}';`;
-    if (
-      readFileSync(oldFile, 'utf8').replace(COMMENTS, '').trim() !== reExport
-    ) {
-      notReExports.push({ ...module, reExport });
+  for (const { dir, specifier } of MOVE_TARGETS) {
+    movedTo[dir] = 0;
+    const targetDir = join(root, dir);
+    if (!existsSync(targetDir)) continue;
+    for (const file of listSourceFiles(targetDir).files) {
+      const path = toPosix(relative(targetDir, file));
+      const oldFile = join(root, CLI_PACKAGE, 'src', path);
+      if (!existsSync(oldFile)) continue;
+      const module = {
+        oldPath: `${CLI_PACKAGE}/src/${path}`,
+        newPath: `${dir}/${path}`,
+      };
+      moved.set(oldFile, module);
+      movedTo[dir]++;
+      const reExport = `export * from '${specifier}/${path.replace(/\.tsx?$/, '.js')}';`;
+      if (
+        readFileSync(oldFile, 'utf8').replace(COMMENTS, '').trim() !== reExport
+      ) {
+        notReExports.push({ ...module, reExport });
+      }
     }
   }
   if (moved.size > 0) {
@@ -192,7 +208,7 @@ function checkMovedModules(root) {
       }
     }
   }
-  return { moved: moved.size, notReExports, mocks };
+  return { moved: moved.size, movedTo, notReExports, mocks };
 }
 
 /** Compare the collected modules with the allowlist's `modules` array. */
@@ -235,7 +251,7 @@ function runCheck(root, write = (text) => stdout.write(text)) {
     errors.push(`could not read ${ALLOWLIST}: ${error.message}`);
   }
   errors.push(...compared.errors);
-  const { moved, notReExports, mocks } = checkMovedModules(root);
+  const { movedTo, notReExports, mocks } = checkMovedModules(root);
 
   write('Serve boundary check (#19476)\n');
   write(
@@ -243,7 +259,9 @@ function runCheck(root, write = (text) => stdout.write(text)) {
       `of the CLI package; the allowlist has ` +
       `${Array.isArray(modules) ? modules.length : 0}\n`,
   );
-  write(`  modules moved to ${SUPPORT_DIR} whose old path exists: ${moved}\n`);
+  for (const [dir, count] of Object.entries(movedTo)) {
+    write(`  modules moved to ${dir} whose old path exists: ${count}\n`);
+  }
   for (const error of errors) write(`error: ${error}\n`);
   if (compared.added.length > 0) {
     write(

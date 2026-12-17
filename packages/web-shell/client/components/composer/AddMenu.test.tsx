@@ -1398,13 +1398,22 @@ describe('mobile AddMenu', () => {
       portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
     ).toBeNull();
   });
-  it('opens live voice from a tiled row after closing the drawer', async () => {
+  it('opens live voice from a tiled row after closing the drawer and prepares synchronously inside the tap gesture', async () => {
     const props = mobileProps();
+    const order: string[] = [];
+    const onPrepareLiveVoice = vi.fn(() => {
+      order.push('prepare');
+      expect(
+        portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
+      ).not.toBeNull();
+    });
     const onLiveVoice = vi.fn(() => {
+      order.push('open');
       expect(
         portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
       ).toBeNull();
     });
+    props.mobileActions!.onPrepareLiveVoice = onPrepareLiveVoice;
     props.mobileActions!.onLiveVoice = onLiveVoice;
     renderWith(props);
     await openMenu();
@@ -1415,7 +1424,9 @@ describe('mobile AddMenu', () => {
       row.querySelector(':scope > span[aria-hidden="true"] svg'),
     ).not.toBeNull();
     await tap('Open Live Voice');
+    expect(onPrepareLiveVoice).toHaveBeenCalledOnce();
     expect(onLiveVoice).toHaveBeenCalledOnce();
+    expect(order).toEqual(['prepare', 'open']);
   });
 
   it.each(['en', 'zh-CN'] as const)(
@@ -1498,5 +1509,50 @@ describe('AddMenu BTW entry', () => {
     await act(async () => menuItem('composer-add-menu-btw')!.click());
     await settle();
     expect(onSelect).toHaveBeenCalledOnce();
+  });
+
+  it('replays a pending mobile close action on immediate reopen before onCloseAutoFocus fires', async () => {
+    const onSelect = vi.fn();
+    renderWith(
+      baseProps({
+        btw: { onSelect },
+        mobileActions: {
+          commands: [],
+          onHistory: vi.fn(),
+          onToggleShell: vi.fn(),
+          shellMode: false,
+        },
+      }),
+    );
+    await openMenu();
+    await act(async () => {
+      menuItem('composer-add-menu-btw')!.click();
+    });
+    // Reopen before the deferred onCloseAutoFocus timer fires: handleOpenChange
+    // must flush the pending action synchronously and clear it so a later close
+    // cannot invoke it a second time.
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-add-menu-trigger"]',
+        )!
+        .click();
+    });
+    expect(onSelect).toHaveBeenCalledOnce();
+    await settle();
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+
+  it('offers Input history in the desktop Add menu when onHistory is provided', async () => {
+    const onHistory = vi.fn();
+    renderWith(baseProps({ onHistory }));
+    await openMenu();
+    const item = menuItem('composer-add-menu-history');
+    expect(item).not.toBeNull();
+    expect(item?.textContent).toContain('Input history');
+    expect(item?.textContent).toContain('Ctrl+R');
+    await act(async () => item!.click());
+    await settle();
+    expect(onHistory).toHaveBeenCalledOnce();
   });
 });
