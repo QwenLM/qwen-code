@@ -14,14 +14,13 @@ for (const theme of ['light', 'dark']) {
     await page.setViewportSize({ width: 1440, height: 1000 });
     const scenario = createWebShellDaemonScenario({
       settings: {
-        v: 1,
         settings: [
           {
             key: 'context.autoCompactThreshold',
             type: 'number',
-            label: 'Auto-Compaction Threshold',
+            label: 'Auto-compaction threshold',
             category: 'Context',
-            requiresRestart: false,
+            requiresRestart: true,
             default: 0.85,
             values: { effective: 0.85 },
           },

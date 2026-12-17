@@ -5,7 +5,11 @@
  */
 
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
-import { fetchGitHubPullRequestCommentActivity } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  fetchGitHubPullRequestCommentActivity,
+  fetchGitHubPullRequestWatchFingerprintsBatch,
+  fetchGitHubWorkflowRunSupplements,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
@@ -32,11 +36,10 @@ import type {
   PrWatchRecipient,
   PrWatchWakeOutcome,
 } from './pr-watch-drain.js';
-import {
-  PR_TRANSITION_TYPES,
-  type AutofixPrConfig,
-  type HostedGithubChannel,
-  type PrWatchSubscription,
+import type {
+  AutofixPrConfig,
+  HostedGithubChannel,
+  PrWatchSubscription,
 } from './pr-watch-config.js';
 import type { PrTransitionType } from './pr-watch-store.js';
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
@@ -249,6 +252,14 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     sources.subscription.anyEvents ||
     autofixCentralEnabled ||
     autofixSafeCloseoutEnabled;
+  const autofixCentralRequiredEvents: readonly PrTransitionType[] = [
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+    'merge_queue_removed',
+  ];
+
   const effectiveEventsForHost = (
     host: string,
   ): ReadonlySet<PrTransitionType> => {
@@ -258,7 +269,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     }
     const merged = new Set<PrTransitionType>(base);
     if (autofixCentralEnabled) {
-      for (const type of PR_TRANSITION_TYPES) {
+      for (const type of autofixCentralRequiredEvents) {
         merged.add(type);
       }
     } else if (autofixSafeCloseoutEnabled) {
@@ -443,6 +454,8 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     },
     eventsForHost: effectiveEventsForHost,
     viewCommentActivity: fetchGitHubPullRequestCommentActivity,
+    viewWatchFingerprintsBatch: fetchGitHubPullRequestWatchFingerprintsBatch,
+    viewWorkflowRunSupplements: fetchGitHubWorkflowRunSupplements,
     ...(sources.language ? { language: sources.language } : {}),
     log,
   };
