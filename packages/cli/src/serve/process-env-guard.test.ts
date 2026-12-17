@@ -479,6 +479,18 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/__tests__/server-test-fixture.ts',
+    {
+      reason:
+        'The serve fixture saves and overrides QWEN_HOME and QWEN_RUNTIME_DIR for suite isolation, then restores or deletes each key during teardown.',
+      accesses: {
+        'key:QWEN_HOME': 2,
+        'key:QWEN_RUNTIME_DIR': 2,
+        'computed:key': 2,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-runtime-tool-executor.ts',
     {
       reason:
