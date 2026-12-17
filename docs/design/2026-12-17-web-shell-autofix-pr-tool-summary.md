@@ -2,7 +2,7 @@
 
 [English](2026-12-17-web-shell-autofix-pr-tool-summary.md) | [简体中文](2026-12-17-web-shell-autofix-pr-tool-summary.zh-CN.md)
 
-Status: implemented locally (not pushed). Date: 2026-12-17.
+Status: implemented (2026-12-17), integrated with S1 and S3 in PR #21015.
 
 This design covers **Slice 2** of the Web Shell Watch and Fix conversation
 presentation work: a dedicated compact summary for `autofix_pr` tool calls in
@@ -254,8 +254,8 @@ Targeted checks run for this slice:
 - Formatting, ESLint, Oxlint, and package `tsc --noEmit` (the two known
   baseline TS2307 daemon-status fixture errors remain unrelated to this slice).
 
-Repository-wide build, wider test suites, and joint E2E are deferred to the
-parent integration session as requested.
+Repository-wide build, typecheck, lint, and joint Chromium E2E are run for the
+integrated PR #21015 change.
 
 ## 8. Acceptance Criteria
 
@@ -271,8 +271,8 @@ parent integration session as requested.
 5. All new copy exists in `en`, `zh-CN`, `zh-TW`, `ru`, `ar` in an independent
    module; no shared catalog, `UserMessage`, `MessageList`, backend, or shared
    translation files are modified.
-6. Targeted tests and checks above pass; local commit is created without
-   pushing, opening a PR, or touching the resident daemon.
+6. Targeted tests and checks above pass as part of the integrated PR #21015
+   validation.
 
 ## 9. Open Questions / Follow-Ups
 

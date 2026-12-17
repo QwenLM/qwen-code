@@ -2,7 +2,7 @@
 
 [English](2026-12-17-web-shell-autofix-pr-tool-summary.md) | [简体中文](2026-12-17-web-shell-autofix-pr-tool-summary.zh-CN.md)
 
-状态：已在本地实现（未推送）。日期：2026-12-17。
+状态：已实现（2026-12-17），已在 PR #21015 中与 S1、S3 集成。
 
 本文档覆盖 Web Shell Watch and Fix 对话呈现优化的 **切片 2**：为消息流中的
 `autofix_pr` 工具调用提供专属紧凑摘要。实现基于
@@ -151,7 +151,7 @@ Watch and Fix 循环期间，每一轮在 Web Shell 中表现为一串 `autofix_
   `ShellHistory.test.tsx`、`toolFormatting.test.ts` 套件。
 - 格式化、ESLint、Oxlint 与包级 `tsc --noEmit`（仅剩两条无关的基线 daemon-status 夹具 TS2307 错误）。
 
-按要求，全仓构建、更大范围测试与联合 E2E 留给父会话集成阶段。
+在 PR #21015 集成改动上运行全仓构建、类型检查、lint 与联合 Chromium E2E。
 
 ## 8. 验收标准
 
@@ -160,7 +160,7 @@ Watch and Fix 循环期间，每一轮在 Web Shell 中表现为一串 `autofix_
 3. 失败调用在紧凑摘要中显示拒绝/错误；完整原始错误可展开；等待中的审批仍经现有审批路径渲染，不显示伪造的完成结果。
 4. 未知命令、畸形载荷、未知枚举值与非字符串输出保守回退，且不隐藏原始细节。
 5. 所有新文案在独立模块中提供 `en`、`zh-CN`、`zh-TW`、`ru`、`ar`；不修改共享目录、`UserMessage`、`MessageList`、后端或共享翻译文件。
-6. 上述定向测试与检查通过；本地提交创建，但不推送、不开 PR、不触碰常驻 daemon。
+6. 上述定向测试与检查通过，并纳入 PR #21015 的集成验证。
 
 ## 9. 待决问题 / 后续
 

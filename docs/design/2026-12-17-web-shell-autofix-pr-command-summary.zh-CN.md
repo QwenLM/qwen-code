@@ -4,7 +4,7 @@
 
 ## 状态
 
-已在 worktree `swift-sky-374c41` 本地实现（2026-12-17），尚未推送。本改动属于 Watch and Fix 对话显示优化的切片 S1。
+已实现（2026-12-17）。本改动属于 Watch and Fix 对话显示优化的切片 S1，已在 PR #21015 中与 S2、S3 集成。
 
 ## 问题背景
 
@@ -105,7 +105,7 @@ Watch and Fix 会话通过发送原始 `/autofix-pr` 命令来启动、恢复或
    - `autofix-pr-command-i18n.test.ts`：五语键一致、非英语翻译、英文中性动作标签、zh-TW 简体字门禁。
    - `AutofixPrCommandMessage.test.tsx`：单行动作 + PR 渲染、原文展开切换、slash 高亮、全部动作变体、全部五种语言、文档模式展开、自动/计划任务 prompt 排除、普通文本排除、自定义渲染/代理消息门禁、原文编辑提交、经 `MessageItem` 复制原文、跳过溢出测量。
 2. 对所有改动文件运行 Prettier 检查。
-3. 全仓构建、类型检查、lint 与联合 E2E 由父会话集成时执行。
+3. 在 PR #21015 集成改动上运行全仓构建、类型检查、lint 与联合 Chromium E2E。
 
 ## 验收标准
 

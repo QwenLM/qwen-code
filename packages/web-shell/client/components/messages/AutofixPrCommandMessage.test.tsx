@@ -18,7 +18,6 @@ import {
 } from '../../transcriptRenderMode';
 import { MessageItem } from '../MessageItem';
 import { UserMessage } from './UserMessage';
-import type { AutofixPrCommandAction } from './autofix-pr-command';
 import { autofixPrCommandMessages } from './autofix-pr-command-i18n';
 
 (

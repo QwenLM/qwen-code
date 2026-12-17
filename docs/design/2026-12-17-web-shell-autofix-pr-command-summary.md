@@ -4,7 +4,7 @@
 
 ## Status
 
-Implemented locally in worktree `swift-sky-374c41` (2026-12-17); not pushed. This is slice S1 of the Watch and Fix conversation-display proposal.
+Implemented (2026-12-17). This is slice S1 of the Watch and Fix conversation-display changes, integrated with S2 and S3 in PR #21015.
 
 ## Problem Statement
 
@@ -173,8 +173,8 @@ show/hide tooltips for the raw command. `PR #<n>` stays universal.
      copy of raw command through `MessageItem`, and skipped overflow
      measurement.
 2. Formatting check with Prettier on all changed files.
-3. Full-repository build, typecheck, lint, and joint E2E are run by the parent
-   integration session.
+3. Full-repository build, typecheck, lint, and joint Chromium E2E are run for
+   the integrated PR #21015 change.
 
 ## Acceptance Criteria
 
