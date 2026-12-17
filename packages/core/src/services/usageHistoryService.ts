@@ -38,8 +38,8 @@ import {
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
 import {
-  getSessionTelemetrySidecarMtimeMs,
   hasSessionTelemetrySidecar,
+  probeSessionTelemetrySidecar,
   sessionTelemetrySidecarPathForTranscript,
 } from './session-telemetry-sidecar.js';
 import {
@@ -2142,6 +2142,24 @@ async function rebuildFromSessionJsonl(
   };
 
   const discoveredExistingPaths = new Set<string>();
+  const sidecarProbeByPath = new Map<
+    string,
+    { exists: boolean; mtimeMs: number | undefined }
+  >();
+  const probeSidecarInPass = (
+    filePath: string,
+  ): { exists: boolean; mtimeMs: number | undefined } => {
+    let cached = sidecarProbeByPath.get(filePath);
+    if (cached === undefined) {
+      cached = probeSessionTelemetrySidecar(filePath);
+      sidecarProbeByPath.set(filePath, cached);
+    }
+    return cached;
+  };
+  const hasSidecarInPass = (filePath: string): boolean =>
+    probeSidecarInPass(filePath).exists;
+  const getSidecarMtimeInPass = (filePath: string): number | undefined =>
+    probeSidecarInPass(filePath).mtimeMs;
   let hadDiscoveryDirErrors = false;
   let usedNativeDiscovery = false;
   if (
@@ -2171,7 +2189,7 @@ async function rebuildFromSessionJsonl(
     }
     if (rootCache) {
       for (const [filePath, entry] of rootCache) {
-        if (hasSessionTelemetrySidecar(filePath)) continue;
+        if (hasSidecarInPass(filePath)) continue;
         const sessionId = path.basename(filePath, '.jsonl');
         if (hardBoundedSessionIds.has(sessionId)) continue;
         const authorizedKeys = coveredTranscriptPathsBySession
@@ -2353,7 +2371,7 @@ async function rebuildFromSessionJsonl(
           },
         });
         if (entry.kind === 'scanned') {
-          if (!hasSessionTelemetrySidecar(meta.path)) {
+          if (!hasSidecarInPass(meta.path)) {
             precomputedRustOutcomes.set(meta.path, entry.outcome);
             rustSentAfterMsByPath.set(
               meta.path,
@@ -2580,7 +2598,7 @@ async function rebuildFromSessionJsonl(
       if (
         authorizedKey !== undefined &&
         cached?.projectKey === authorizedKey &&
-        !hasSessionTelemetrySidecar(filePath) &&
+        !hasSidecarInPass(filePath) &&
         replayEntryStampMatches(cached, stats) &&
         cached.beforeMs === undefined &&
         cached.afterMs === undefined &&
@@ -2603,7 +2621,7 @@ async function rebuildFromSessionJsonl(
     }
     // An explicitly requested run may need an older boundary supplement;
     // unrelated unrecorded transcripts still honor the trailing window.
-    const sidecarMtimeMs = getSessionTelemetrySidecarMtimeMs(filePath);
+    const sidecarMtimeMs = getSidecarMtimeInPass(filePath);
     const effectiveMtimeMs =
       sidecarMtimeMs !== undefined
         ? Math.max(stats.mtimeMs, sidecarMtimeMs)
@@ -2638,7 +2656,7 @@ async function rebuildFromSessionJsonl(
   ): boolean =>
     Boolean(
       cached &&
-        !hasSessionTelemetrySidecar(filePath) &&
+        !hasSidecarInPass(filePath) &&
         (cached.summarized !== undefined || cached.rawRustData !== undefined) &&
         cached.projectKey === projectKey &&
         replayEntryStampMatches(cached, stats) &&
@@ -2707,7 +2725,7 @@ async function rebuildFromSessionJsonl(
       usedSupplementalExemption,
     } of replayCandidates) {
       if (precomputedRustOutcomes?.has(filePath)) continue;
-      if (hasSessionTelemetrySidecar(filePath)) continue;
+      if (hasSidecarInPass(filePath)) continue;
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
@@ -2840,6 +2858,7 @@ async function rebuildFromSessionJsonl(
         let entryStats = stats;
         let summarized: TranscriptSummary = null;
         let rejectedSupplemental = false;
+        let ranJsSummarize = false;
         let entryOmittedExecutionIds = false;
         let entryHasRequestExecutionIds = false;
         let entryRawRustData: RustUsageTranscriptData | undefined;
@@ -3041,6 +3060,7 @@ async function rebuildFromSessionJsonl(
             }
           }
           if (!handledByRust) {
+            ranJsSummarize = true;
             const scopeArgs = {
               beforeMsBySession,
               afterMsBySession,
@@ -3068,7 +3088,9 @@ async function rebuildFromSessionJsonl(
         if (
           nextCache &&
           !rejectedSupplemental &&
-          !hasSessionTelemetrySidecar(filePath)
+          !(ranJsSummarize
+            ? hasSessionTelemetrySidecar(filePath)
+            : hasSidecarInPass(filePath))
         ) {
           nextCache.set(filePath, {
             mtimeMs: entryStats.mtimeMs,

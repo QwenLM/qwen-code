@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionService } from './sessionService.js';
 import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
+import {
+  writePersistedUsageSummaryCache,
+  type PersistedUsageSummaryCacheEntry,
+} from './usage-summary-cache.js';
 import {
   aggregateUsage,
   loadUsageHistoryWithLive,
@@ -111,6 +115,7 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     if (originalQwenHome === undefined) delete process.env['QWEN_HOME'];
     else process.env['QWEN_HOME'] = originalQwenHome;
     fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -250,5 +255,146 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
 
     const afterRemoval = await loadUsageHistoryWithLive({ sinceMs: 0 });
     expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(110);
+  });
+
+  it('does not cache a hydrated replay summary when a telemetry sidecar appears during hydration', async () => {
+    const sharedSessionId = 'hydrated-shared';
+    const project = '/repro/project';
+    const qwenHome = process.env['QWEN_HOME']!;
+    const fileA = new SessionService(project, {
+      runtimeBaseDir: qwenHome,
+    }).getSessionTranscriptPath('hydrated-file-a');
+    const chatsDir = path.dirname(fileA);
+    fs.mkdirSync(chatsDir, { recursive: true });
+    const fileB = path.join(chatsDir, 'hydrated-file-b.jsonl');
+
+    const buildTranscriptLines = (responseId: string, minute: number) =>
+      [
+        {
+          sessionId: sharedSessionId,
+          cwd: project,
+          uuid: `u1-${responseId}`,
+          parentUuid: null,
+          timestamp: `2026-06-11T00:0${minute}:00.000Z`,
+          type: 'user',
+          message: { role: 'user', content: 'hi' },
+        },
+        {
+          sessionId: sharedSessionId,
+          cwd: project,
+          uuid: `u2-${responseId}`,
+          parentUuid: `u1-${responseId}`,
+          timestamp: `2026-06-11T00:0${minute + 1}:00.000Z`,
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'qwen-code.api_response',
+              'event.timestamp': `2026-06-11T00:0${minute + 1}:00.000Z`,
+              response_id: responseId,
+              model: 'qwen-max',
+              duration_ms: 1200,
+              input_token_count: 66,
+              output_token_count: 33,
+              cached_content_token_count: 0,
+              thoughts_token_count: 11,
+              total_token_count: 110,
+              prompt_id: `p-${responseId}`,
+            },
+          },
+        },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n') + '\n';
+
+    fs.writeFileSync(fileA, buildTranscriptLines('r-a', 0));
+    fs.writeFileSync(fileB, buildTranscriptLines('r-b', 2));
+
+    const stA = fs.statSync(fileA, { bigint: true });
+    const cachedEntry: PersistedUsageSummaryCacheEntry = {
+      size: Number(stA.size),
+      mtimeMs: Number(stA.mtimeNs) / 1_000_000,
+      ctime: String(stA.ctimeNs),
+      nativeMtimeSecs: Number(stA.mtimeNs / 1_000_000_000n),
+      nativeMtimeNanos: Number(stA.mtimeNs % 1_000_000_000n),
+      dev: String(stA.dev),
+      ino: String(stA.ino),
+      executionIdsOmitted: true,
+      projectKey: `${sharedSessionId}\0${project}`,
+      lastAccessedAt: Date.now(),
+      summarized: {
+        sessionId: sharedSessionId,
+        projectKey: `${sharedSessionId}\0${project}`,
+        record: {
+          ...persistedRec(sharedSessionId, 110),
+          transcriptRebuild: true,
+        },
+      },
+    };
+    expect(
+      await writePersistedUsageSummaryCache(
+        qwenHome,
+        new Map([[fileA, cachedEntry]]),
+        { force: true },
+      ),
+    ).toBe(true);
+    _resetReplayCacheForTest();
+
+    // Simulate a live sidecar appearing right as the hydration pass re-reads fileA.
+    let injectedSidecar = false;
+    const origOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementation(((
+      p: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (!injectedSidecar && String(p) === fileA) {
+        injectedSidecar = true;
+        writeSidecar(fileA, sharedSessionId);
+      }
+      return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.promises.open);
+
+    const hydrated = await loadUsageHistoryWithLive({
+      sinceMs: 0,
+      omitUnneededExecutionIds: true,
+    });
+    expect(injectedSidecar).toBe(true);
+    expect(totalTokensOf(aggregateUsage(hydrated, 'all'))).toBe(610);
+
+    vi.restoreAllMocks();
+    fs.rmSync(sessionTelemetrySidecarPathForTranscript(fileA));
+
+    const afterRemoval = await loadUsageHistoryWithLive({
+      sinceMs: 0,
+      omitUnneededExecutionIds: true,
+    });
+    expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(110);
+  });
+
+  it('probes each non-sidecar transcript sidecar path at most once per warm pass', async () => {
+    const coveredPath = seedCoveredSession('warm-covered-memoized');
+    const uncoveredPath = plantSession('warm-uncovered-memoized');
+    const coveredSidecar =
+      sessionTelemetrySidecarPathForTranscript(coveredPath);
+    const uncoveredSidecar =
+      sessionTelemetrySidecarPathForTranscript(uncoveredPath);
+
+    await loadUsageHistoryWithLive({ sinceMs: 0 });
+
+    const lstatSpy = vi.spyOn(fs, 'lstatSync');
+    const existsSpy = vi.spyOn(fs, 'existsSync');
+    try {
+      const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+      expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(220);
+
+      const countProbes = (target: string) =>
+        lstatSpy.mock.calls.filter(([p]) => String(p) === target).length +
+        existsSpy.mock.calls.filter(([p]) => String(p) === target).length;
+      expect(countProbes(coveredSidecar)).toBe(1);
+      expect(countProbes(uncoveredSidecar)).toBe(1);
+    } finally {
+      lstatSpy.mockRestore();
+      existsSpy.mockRestore();
+    }
   });
 });
