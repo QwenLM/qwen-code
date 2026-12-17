@@ -7,7 +7,10 @@
 import { Fragment, useState } from 'react';
 import type { DaemonUsageDashboard } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
-import { formatContextTokens } from '../../utils/formatTokenCount';
+import {
+  formatCacheReadRate,
+  formatContextTokens,
+} from '../../utils/formatTokenCount';
 import { hourlyUsageMessages } from './hourly-usage-messages';
 import { usageDashboardMessages } from './usage-dashboard-messages';
 import tab from './UsageDashboardTab.module.css';
@@ -165,9 +168,9 @@ export function HourlyUsage({ hourly }: { hourly: Hourly }) {
                     <span>{h.requests.toLocaleString()}</span>
                     <span>{h.sessions.toLocaleString()}</span>
                     <span>
-                      {h.inputTokens
-                        ? `${Math.round(Math.max(0, Math.min(1, h.cachedTokens / h.inputTokens)) * 100)}%`
-                        : '—'}
+                      {formatCacheReadRate(
+                        h.inputTokens ? h.cachedTokens / h.inputTokens : null,
+                      )}
                     </span>
                   </>
                 )}

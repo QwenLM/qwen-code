@@ -6,7 +6,10 @@
 
 import { useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useI18n } from '../../i18n';
-import { formatMegaTokens } from '../../utils/formatTokenCount';
+import {
+  cacheReadPercent,
+  formatMegaTokens,
+} from '../../utils/formatTokenCount';
 import styles from './TokenHeatmap.module.css';
 
 const MS_PER_DAY = 86_400_000;
@@ -192,7 +195,7 @@ export function TokenHeatmap({ heatmap, days }: TokenHeatmapProps) {
       text: t('daemon.usage.cellTokens', {
         date,
         tokens: formatMegaTokens(tokens),
-        cache: Math.round(Math.max(0, Math.min(1, cache)) * 100),
+        cache: cacheReadPercent(cache),
       }),
     });
   };
