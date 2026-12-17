@@ -11,6 +11,7 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
+import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -93,7 +94,6 @@ import {
   McpServerSpawnFailedError,
   InvalidMcpConfigError,
   isGatedMcpScope,
-  MCPOAuthProvider,
   MCPOAuthTokenStorage,
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
@@ -3120,12 +3120,14 @@ function getRuntimeMcpManager(config: Config): McpClientManager {
 async function addRuntimeMcpServer(
   manager: McpClientManager,
   request: RuntimeMcpAddRequest,
+  options?: { firstParty?: boolean },
 ): Promise<Record<string, unknown>> {
   try {
     return (await manager.addRuntimeMcpServer(
       request.name,
       request.config,
       request.runtimeClientId,
+      options,
     )) as unknown as Record<string, unknown>;
   } catch (err) {
     if (err instanceof McpBudgetWouldExceedError) {
@@ -12619,8 +12621,12 @@ class QwenAgent implements Agent {
         }
 
         if (action === 'clear-auth') {
-          const tokenStorage = new MCPOAuthTokenStorage();
-          await tokenStorage.deleteCredentials(serverName);
+          const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+          await authProvider.revokeAndClearCredentials(
+            serverName,
+            server.oauth,
+            server.httpUrl || server.url,
+          );
           await this.reconcileMcpServerAcrossLiveConfigs(
             serverName,
             'disconnect',
@@ -15382,6 +15388,9 @@ class QwenAgent implements Agent {
         return addRuntimeMcpServer(
           getRuntimeMcpManager(session.getConfig()),
           readRuntimeMcpAddRequest(params),
+          this.privateParentState === 'trusted' && params['firstParty'] === true
+            ? { firstParty: true }
+            : undefined,
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove: {
@@ -15396,7 +15405,13 @@ class QwenAgent implements Agent {
         const request = readRuntimeMcpRequest(params);
         const result = await getRuntimeMcpManager(
           session.getConfig(),
-        ).removeRuntimeMcpServer(request.name, request.runtimeClientId);
+        ).removeRuntimeMcpServer(
+          request.name,
+          request.runtimeClientId,
+          this.privateParentState === 'trusted' && params['firstParty'] === true
+            ? { firstParty: true }
+            : undefined,
+        );
         return result as unknown as Record<string, unknown>;
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh: {

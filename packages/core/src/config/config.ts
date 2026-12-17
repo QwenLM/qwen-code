@@ -343,6 +343,12 @@ import type {
 } from './mcp-server-config.js';
 import { matchesAnyServerPattern } from './mcp-server-config.js';
 import {
+  getMcpServerUnavailableReason,
+  isFirstPartyRuntimeMcpServer,
+  isMcpServerExcludedByConfig,
+  syncFirstPartyRuntimeMcpServer,
+} from './config-first-party-mcp.js';
+import {
   registerSessionModel,
   registerSessionProjectDir,
   sessionIdContext,
@@ -2856,6 +2862,7 @@ export class Config {
   private readonly topTierMcpServers:
     | Record<string, MCPServerConfig>
     | undefined;
+  private readonly firstPartyMcp = new Map<string, MCPServerConfig>();
   private readonly runtimeMcpServers = new Map<string, MCPServerConfig>();
   private readonly lspEnabled: boolean;
   private lspClient?: LspClient;
@@ -9260,9 +9267,12 @@ export class Config {
     return this.mcpToolIdleTimeoutMs;
   }
 
+  isFirstPartyRuntimeMcpServer(name: string): boolean {
+    return isFirstPartyRuntimeMcpServer(this, name, this.firstPartyMcp);
+  }
+
   isMcpServerDisabled(serverName: string): boolean {
-    if (matchesAnyServerPattern(serverName, this.excludedMcpServers))
-      return true;
+    if (isMcpServerExcludedByConfig(this, serverName)) return true;
     // Extension-bundled servers can be disabled individually via extension
     // preferences. Only the extension that actually contributed the server is
     // consulted, so a same-named server from another source (e.g. a shadowing
@@ -9290,6 +9300,7 @@ export class Config {
    * `.mcp.json` has no side effects. See issue #4615.
    */
   isMcpServerPendingApproval(serverName: string): boolean {
+    if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
     return this.pendingMcpServers?.includes(serverName) ?? false;
   }
 
@@ -9479,16 +9490,7 @@ export class Config {
   ): McpServerUnavailableReason | undefined {
     if (this.recentlyRemovedMcpServers.has(serverName)) return 'removed';
     if (!(serverName in this.getMergedMcpServers())) return undefined;
-    if (
-      this.allowedMcpServers &&
-      !matchesAnyServerPattern(serverName, this.allowedMcpServers)
-    ) {
-      return 'not_allowed';
-    }
-    if (matchesAnyServerPattern(serverName, this.excludedMcpServers))
-      return 'excluded';
-    if (this.isMcpServerPendingApproval(serverName)) return 'pending_approval';
-    return undefined;
+    return getMcpServerUnavailableReason(this, serverName);
   }
 
   /**
@@ -9609,11 +9611,16 @@ export class Config {
    * daemon surface. `getMcpServers()` will overlay these entries on top
    * of the settings layer (Task 5).
    */
-  addRuntimeMcpServer(name: string, config: MCPServerConfig): void {
+  addRuntimeMcpServer(
+    name: string,
+    config: MCPServerConfig,
+    options?: { firstParty?: boolean },
+  ): void {
     this.assertGeneratedUiServerNotReplaced({ [name]: config });
     if (this.shellExecutionSandbox)
       throw new Error('Tool execution sandbox does not support MCP servers.');
     this.runtimeMcpServers.set(name, config);
+    syncFirstPartyRuntimeMcpServer(this.firstPartyMcp, name, config, options);
   }
 
   /**
@@ -9639,6 +9646,7 @@ export class Config {
    * removed, `false` otherwise.
    */
   removeRuntimeMcpServer(name: string): boolean {
+    this.firstPartyMcp.delete(name);
     return this.runtimeMcpServers.delete(name);
   }
 

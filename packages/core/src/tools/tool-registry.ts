@@ -12,8 +12,12 @@ import type {
   ToolInvocation,
 } from './tools.js';
 import { Kind, BaseDeclarativeTool, BaseToolInvocation } from './tools.js';
-import { type Config, matchesAnyServerPattern } from '../config/config.js';
+import type { Config } from '../config/config.js';
 import { canDeclareAsyncQuestions } from '../config/interaction-tools.js';
+import {
+  isMcpServerExcluded,
+  matchesAnyServerPattern,
+} from '../config/mcp-server-config.js';
 import { isMediaPolicyToolHiddenFromModel } from '../omni/policy/model-access.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
@@ -799,7 +803,12 @@ export class ToolRegistry {
         // while isMcpServerDisabled still returns false, mis-reporting
         // an intentional disable as a connectivity failure.
         const currentExcluded = this.config.getExcludedMcpServers() || [];
-        if (!matchesAnyServerPattern(serverName, currentExcluded)) {
+        const alreadyExcluded =
+          !this.config.isSafeMode?.() &&
+          this.config.isFirstPartyRuntimeMcpServer?.(serverName)
+            ? isMcpServerExcluded(serverName, currentExcluded)
+            : matchesAnyServerPattern(serverName, currentExcluded);
+        if (!alreadyExcluded) {
           this.config.setExcludedMcpServers([...currentExcluded, serverName]);
         }
       } finally {

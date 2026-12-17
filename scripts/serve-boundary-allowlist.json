@@ -14,8 +14,6 @@
     "packages/cli/src/commands/serve.ts",
     "packages/cli/src/config/config.ts",
     "packages/cli/src/config/hook-approvals.ts",
-    "packages/cli/src/i18n/index.ts",
-    "packages/cli/src/i18n/languageUtils.ts",
     "packages/cli/src/services/voice-model.ts",
     "packages/cli/src/services/voice-service.ts",
     "packages/cli/src/services/voice-transcriber.ts",

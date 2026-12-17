@@ -103,6 +103,7 @@ export interface ServeArgs {
   'allow-origin'?: string[];
   'allow-private-auth-base-url': boolean;
   'prompt-deadline-ms'?: number;
+  'strict-verifier'?: string;
   'experimental-paired-engines': boolean;
   'experimental-managed-agents': boolean;
   'experimental-managed-runtime-worker': boolean;
@@ -460,6 +461,7 @@ export interface ServeOptions {
    * endpoints.
    */
   allowPrivateAuthBaseUrl?: boolean;
+  strictVerifier?: string;
   /**
    * Server-side wallclock cap on a single
    * `POST /session/:id/prompt` from receipt to completion.
