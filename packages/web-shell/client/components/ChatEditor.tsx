@@ -3072,6 +3072,7 @@ export const ChatEditor = memo(
         modelItems.some((item) => item.id === modelId && item.disabled)
       )
         return;
+      if (source === 'sheet' && modelId === currentModel) return;
       void choices.selectModel(modelId);
       if (source !== 'sheet') {
         setModelDropdownOpen(false);

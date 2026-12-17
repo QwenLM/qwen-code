@@ -566,6 +566,9 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
 
   await page.locator('[data-web-shell-model-button]').tap();
   await expectSelectedInView('qwen-28');
+  await selected.tap();
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => daemon.modelRequests().length).toBe(1);
   await controls.locator('[data-web-shell-effort="low"]').tap();
   await expect(sheet).toBeVisible();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(2);
