@@ -21,7 +21,11 @@ import {
 import { openVoiceStream } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import { openQwenAsrRealtimeStream } from '@qwen-code/serve/support/ui/voice/qwen-asr-realtime-session.js';
 import { openVoiceStreamWithRetry } from '@qwen-code/serve/support/ui/voice/voice-stream-retry.js';
-import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import {
+  sanitizeDaemonLogLine,
+  writeStderrLine,
+  writeStderrLineSafe,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { SessionModelUsage } from '@qwen-code/acp-bridge/status';
 import type { ProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 import type {
@@ -391,7 +395,10 @@ export function createVoiceWsConnectionHandler(
       ];
       if (ctx) {
         fields.push(`streaming=${ctx.streaming}`);
-        const safeModel = ctx.voiceModel.replace(/\s+/g, '_');
+        const safeModel = sanitizeDaemonLogLine(ctx.voiceModel).replace(
+          /\s+/g,
+          '_',
+        );
         if (safeModel.length > 0) {
           fields.push(`model=${safeModel}`);
         }
@@ -406,7 +413,7 @@ export function createVoiceWsConnectionHandler(
       }
       fields.push(`totalMs=${totalMs}`);
       const summary = fields.join(' ');
-      writeStderrLine(`qwen serve: voice websocket summary ${summary}`);
+      writeStderrLineSafe(`qwen serve: voice websocket summary ${summary}`);
       debugLogger.debug(`[voice-ws] summary ${summary}`);
     }
 
@@ -434,8 +441,8 @@ export function createVoiceWsConnectionHandler(
       'abort',
       () => {
         if (state === 'closed') return;
-        emitSummary('closed');
         cleanup();
+        emitSummary('closed');
         try {
           ws.close(1012, voiceLeaseCloseReason(lease.signal));
         } catch {
@@ -449,9 +456,9 @@ export function createVoiceWsConnectionHandler(
     function fail(message: string): void {
       if (state === 'closed') return;
       writeStderrLine(`qwen serve: voice websocket failed: ${message}`);
-      emitSummary('failed');
       sendJson({ type: 'error', message });
       cleanup();
+      emitSummary('failed');
       releaseSlotWhenIdle();
       try {
         ws.close(1011, 'voice error');
@@ -569,8 +576,8 @@ export function createVoiceWsConnectionHandler(
         );
       }
       writeStderrLine('qwen serve: voice websocket finalized successfully');
-      emitSummary('finalized');
       cleanup();
+      emitSummary('finalized');
       releaseSlotWhenIdle();
       try {
         ws.close(1000, 'done');
@@ -625,8 +632,8 @@ export function createVoiceWsConnectionHandler(
         if (control?.type === 'abort') {
           writeStderrLine('qwen serve: voice websocket abort received');
           if (state !== 'closed') {
-            emitSummary('aborted');
             cleanup();
+            emitSummary('aborted');
           }
           try {
             ws.close(1000, 'aborted');
@@ -667,16 +674,16 @@ export function createVoiceWsConnectionHandler(
     });
     ws.on('close', () => {
       if (state !== 'closed') {
-        emitSummary('closed');
         cleanup();
+        emitSummary('closed');
       }
       releaseSlotWhenIdle();
     });
     ws.on('error', (error: Error) => {
       debugLogger.debug(`[voice-ws] socket error: ${error.message}`);
       if (state !== 'closed') {
-        emitSummary('closed');
         cleanup();
+        emitSummary('closed');
       }
       releaseSlotWhenIdle();
     });

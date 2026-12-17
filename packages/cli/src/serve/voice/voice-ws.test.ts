@@ -1165,4 +1165,139 @@ describe('WAV encoding and structured timing summaries', () => {
       cap.restore();
     }
   });
+
+  it('sanitizes ANSI, control characters, and whitespace in the summary model field', async () => {
+    const cap = captureStderr();
+    try {
+      const hostile: DaemonVoiceContext = {
+        ...batchCtx(),
+        voiceModel: 'weird\u001b[31m model\nnext',
+      };
+      const hostileWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => hostile,
+      })(hostileWs as never, {} as never);
+      hostileWs.text({ type: 'start' });
+      await tick();
+      hostileWs.close();
+
+      const spaced: DaemonVoiceContext = {
+        ...batchCtx(),
+        voiceModel: 'my voice model',
+      };
+      const spacedWs = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => spaced,
+      })(spacedWs as never, {} as never);
+      spacedWs.text({ type: 'start' });
+      await tick();
+      spacedWs.close();
+
+      const raw = cap.lines.join('');
+      expect(raw).not.toContain('\u001b');
+      const [hostileSum, spacedSum] = cap.summaries();
+      expect(cap.summaries()).toHaveLength(2);
+      expect(hostileSum).toContain('model=weird_modelnext');
+      expect(hostileSum.split('\n')).toHaveLength(1);
+      expect(spacedSum).toContain('model=my_voice_model');
+    } finally {
+      cap.restore();
+    }
+  });
+
+  it('releases the lease when the summary stderr write throws synchronously', () => {
+    const coordinator = new WorkspaceVoiceCoordinator();
+    const runtime = { workspaceId: 'primary' } as WorkspaceRuntime;
+    const ws = new FakeWs();
+    createVoiceWsConnectionHandler('/ws', {
+      acquireVoiceLease: () => coordinator.acquire(runtime),
+      loadContext: () => batchCtx(),
+    })(ws as never, {} as never);
+    expect(coordinator.getWorkspaceActivity(runtime)).toBe(1);
+
+    const spy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk: string | Uint8Array) => {
+        if (String(chunk).includes('qwen serve: voice websocket summary ')) {
+          throw new Error('simulated stderr EPIPE');
+        }
+        return true;
+      });
+    try {
+      expect(() => ws.close()).not.toThrow();
+      expect(coordinator.getWorkspaceActivity(runtime)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('suppresses late final logs and usage recording when aborted mid-transcription', async () => {
+    const cap = captureStderr();
+    const pending = deferred<string>();
+    const recordUsage = vi.fn(async () => undefined);
+    try {
+      const ws = new FakeWs();
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => batchCtx(),
+        transcribe: async (_ctx, _pcm, _signal, onUsage) => {
+          onUsage?.(
+            {
+              inputTokens: 1,
+              outputTokens: 1,
+              cachedTokens: 0,
+              totalTokens: 2,
+            },
+            'qwen3-asr-flash',
+          );
+          return pending.promise;
+        },
+        recordUsage,
+      })(ws as never, {} as never);
+
+      ws.binaryBuffer(Buffer.alloc(1600));
+      await tick();
+      ws.text({ type: 'stop', sessionId: 'session-1' });
+      await tick();
+      ws.text({ type: 'abort' });
+      pending.resolve('LATE_TRANSCRIPT');
+      await tick();
+
+      const raw = cap.lines.join('');
+      expect(raw).not.toContain('LATE_TRANSCRIPT');
+      expect(raw).not.toContain('finalized successfully');
+      expect(recordUsage).not.toHaveBeenCalled();
+      expect(ws.frames().some((f) => f['type'] === 'final')).toBe(false);
+      expect(cap.summaries()).toHaveLength(1);
+      expect(cap.summaries()[0]).toContain('outcome=aborted');
+    } finally {
+      cap.restore();
+    }
+  });
+
+  it('logs summaries for lease aborts and socket errors', async () => {
+    const cap = captureStderr();
+    try {
+      const coordinator = new WorkspaceVoiceCoordinator();
+      const runtime = { workspaceId: 'primary' } as WorkspaceRuntime;
+      const leaseWs = new FakeWs(false);
+      createVoiceWsConnectionHandler('/ws', {
+        acquireVoiceLease: () => coordinator.acquire(runtime),
+        loadContext: () => streamingCtx(),
+      })(leaseWs as never, {} as never);
+      await coordinator.disposeRuntime(runtime, 'daemon_shutdown');
+
+      const errWs = new FakeWs(false);
+      createVoiceWsConnectionHandler('/ws', {
+        loadContext: () => batchCtx(),
+      })(errWs as never, {} as never);
+      errWs.emit('error', new Error('boom'));
+
+      expect(cap.summaries()).toHaveLength(2);
+      expect(cap.summaries()[0]).toContain('outcome=closed');
+      expect(cap.summaries()[1]).toContain('outcome=closed');
+      expect(cap.lines.join('')).not.toContain('boom');
+    } finally {
+      cap.restore();
+    }
+  });
 });
