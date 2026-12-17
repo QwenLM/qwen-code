@@ -3013,7 +3013,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
 
   const isTimelineSort =
     sortBy === 'lastUserPromptAt' || sortBy === 'recencyAt';
-  if (!isTimelineSort) {
+  if (!isTimelineSort && !options.groupByParent) {
     const matchesRow = (
       session: BridgeSessionSummary,
       organization:
@@ -3148,6 +3148,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
       const emitted = nextEmittedSessionIds({
         carried: emittedBeforePage,
         page,
+        key: (row) => getLiveSessionCursorKey(row, sortBy),
         liveSessionIds,
         listedById,
         persistedTimeById,
@@ -3429,7 +3430,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
   const sortBy = options.sortBy;
   const isTimelineSort =
     sortBy === 'lastUserPromptAt' || sortBy === 'recencyAt';
-  if (!canonicalizeStandaloneIds && !isTimelineSort) {
+  if (!canonicalizeStandaloneIds && !isTimelineSort && !options.groupByParent) {
     const persistedById: ReadonlyMap<
       string,
       Readonly<BridgeSessionSummary>
@@ -3597,6 +3598,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
       const emitted = nextEmittedSessionIds({
         carried: emittedBeforePage,
         page,
+        key: (row) => getLiveSessionCursorKey(row, sortBy),
         liveSessionIds,
         listedById,
         persistedTimeById,
