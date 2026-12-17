@@ -187,6 +187,29 @@ describe('RemoteOAuthProviderClient outbound proxy support', () => {
     expect(proxy.connects).toHaveLength(0);
   });
 
+  it('defers SOCKS proxy error to request time instead of failing construction', async () => {
+    const target = createGitHubIdp();
+    const targetPort = await listen(target.server);
+    const provider = resolveProvider(
+      'github',
+      `http://127.0.0.1:${targetPort}`,
+    ) as ResolvedGitHubOAuthProvider;
+
+    for (const env of [
+      { HTTPS_PROXY: 'socks5h://127.0.0.1:1080', NO_PROXY: '*' },
+      { https_proxy: 'socks5://127.0.0.1:1080', NO_PROXY: '*' },
+    ]) {
+      let client: RemoteOAuthProviderClient | undefined;
+      expect(() => {
+        client = new RemoteOAuthProviderClient({ env });
+      }).not.toThrow();
+      await expect(exchangeGitHub(client!, provider)).rejects.toMatchObject({
+        code: 'provider_error',
+      });
+    }
+    expect(target.hits()).toBe(0);
+  });
+
   it('uses an injected HTTPS_PROXY for https OIDC discovery', async () => {
     const connects: string[] = [];
     const proxyServer = http.createServer((_req, res) => {

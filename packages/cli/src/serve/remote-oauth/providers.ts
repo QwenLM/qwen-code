@@ -196,6 +196,15 @@ export interface RemoteOAuthProviderClientOptions {
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
+function readProxyPresence(
+  env: Readonly<NodeJS.ProcessEnv>,
+  lowerKey: 'http_proxy' | 'https_proxy',
+  upperKey: 'HTTP_PROXY' | 'HTTPS_PROXY',
+): boolean {
+  const raw = env[lowerKey] ?? env[upperKey];
+  return raw !== undefined && raw.trim() !== '';
+}
+
 function readProxyUrl(
   env: Readonly<NodeJS.ProcessEnv>,
   lowerKey: 'http_proxy' | 'https_proxy',
@@ -213,9 +222,10 @@ function createOutboundFetch(
   fetchImpl: typeof globalThis.fetch | undefined,
 ): typeof globalThis.fetch {
   if (fetchImpl !== undefined) return fetchImpl;
-  const httpProxy = readProxyUrl(env, 'http_proxy', 'HTTP_PROXY');
-  const httpsProxy = readProxyUrl(env, 'https_proxy', 'HTTPS_PROXY');
-  if (httpProxy === undefined && httpsProxy === undefined) {
+  if (
+    !readProxyPresence(env, 'http_proxy', 'HTTP_PROXY') &&
+    !readProxyPresence(env, 'https_proxy', 'HTTPS_PROXY')
+  ) {
     return globalThis.fetch.bind(globalThis);
   }
   const noProxy = (env['no_proxy'] ?? env['NO_PROXY'] ?? '').trim();
@@ -226,14 +236,19 @@ function createOutboundFetch(
       }>
     | undefined;
   const loadProxy = () => {
-    undiciPromise ??= loadUndici().then((undici) => ({
-      undici,
-      dispatcher: new undici.EnvHttpProxyAgent({
-        httpProxy: httpProxy ?? '',
-        httpsProxy: httpsProxy ?? '',
-        noProxy,
-      }),
-    }));
+    undiciPromise ??= (async () => {
+      const httpProxy = readProxyUrl(env, 'http_proxy', 'HTTP_PROXY');
+      const httpsProxy = readProxyUrl(env, 'https_proxy', 'HTTPS_PROXY');
+      const undici = await loadUndici();
+      return {
+        undici,
+        dispatcher: new undici.EnvHttpProxyAgent({
+          httpProxy: httpProxy ?? '',
+          httpsProxy: httpsProxy ?? '',
+          noProxy,
+        }),
+      };
+    })();
     return undiciPromise;
   };
   const proxiedFetch: typeof globalThis.fetch = async (input, init) => {
