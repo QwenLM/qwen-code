@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { handleUninstall, uninstallCommand } from './uninstall.js';
+import { initializeI18n } from '../../i18n/index.js';
 import yargs from 'yargs';
 
 const mockRefreshCache = vi.hoisted(() => vi.fn());
@@ -157,6 +158,28 @@ describe('extensions uninstall command', () => {
       expect(exit).toHaveBeenCalledWith(1);
     } finally {
       exit.mockRestore();
+    }
+  });
+
+  it('reports a missing slot in the language the settings configure', async () => {
+    const exit = vi
+      .spyOn(process, 'exit')
+      .mockImplementation(() => undefined as never);
+    mockLoadSettings.mockReturnValue({
+      merged: { general: { language: 'zh' } },
+    });
+    // Empty so the setting, not the environment, decides the locale.
+    vi.stubEnv('QWEN_CODE_LANG', '');
+    try {
+      await handleUninstall({ name: 'demo', slot: 'nope' });
+
+      expect(mockWriteStderrLine).toHaveBeenCalledWith(
+        '未找到匹配槽位 "nope" 的扩展 "demo"。',
+      );
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      exit.mockRestore();
+      await initializeI18n('en');
     }
   });
 

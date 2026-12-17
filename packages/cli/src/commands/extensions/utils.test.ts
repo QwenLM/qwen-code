@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getExtensionManager, extensionToOutputString } from './utils.js';
+import { initializeI18n } from '../../i18n/index.js';
 import type { Extension, ExtensionManager } from '@qwen-code/qwen-code-core';
 
 const mockRefreshCache = vi.fn();
@@ -77,6 +78,26 @@ describe('getExtensionManager', () => {
     await getExtensionManager();
 
     expect(mockRefreshCache).toHaveBeenCalled();
+  });
+
+  it('initializes i18n from the language setting before building the manager', async () => {
+    const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
+    mockLoadSettings.mockReturnValue({
+      merged: { general: { language: 'zh' } },
+    });
+    // Empty so the setting, not the environment, decides the locale.
+    vi.stubEnv('QWEN_CODE_LANG', '');
+    try {
+      await getExtensionManager();
+
+      // The manager captures the locale at construction, so standalone
+      // extension subcommands only localize if i18n is initialized first.
+      expect(ExtensionManager).toHaveBeenCalledWith(
+        expect.objectContaining({ locale: 'zh' }),
+      );
+    } finally {
+      await initializeI18n('en');
+    }
   });
 
   it('should use current working directory as workspace', async () => {
