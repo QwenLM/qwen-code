@@ -2,7 +2,7 @@
 
 [English](2026-12-09-posted-comment-rust-fast-track.md) | [简体中文](2026-12-09-posted-comment-rust-fast-track.zh-CN.md)
 
-- **Status:** Implemented in S2 — local commit on branch `perf/issue-19401-posted-comment-rust`; pending PR and CI rebuild of the two arm64 vendored binaries.
+- **Status:** Implemented in PR #21007 on branch `perf/issue-19401-posted-comment-rust`; all four vendored binaries (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) synced to the merged source digest.
 - **Date:** 2026-12-09
 - **Updated:** 2026-12-17 (S2 implementation and measurements)
 - **Tracks:** Issue #19401 direction ② (the optional Rust accelerator). Direction ① is already delivered.
@@ -210,9 +210,10 @@ Acceptance status against the plan:
 1. **301 MiB cold < 150 ms / RSS growth < 10 MB — not met on this host.** Native cold scan is 164.7–167.5 ms (about 7.5x faster than the JS arm), with the helper alone at 140–150 ms; the remaining gap is the JS authority parsing/extracting 6,558 candidate lines. Calling-process RSS growth is 31.9–36.1 MB, caused by V8 heap expansion while parsing those candidate lines (the helper's own max RSS is 2.8 MB); reducing it would require changing the JS authority or skipping candidate lines, both out of scope.
 2. Parity rows: covered by the new Rust unit tests, TS dual-track suite and helper parity battery, including `consumed`.
 3. Mutation witnesses: not run as a separate mutation driver in S2; each pinned edge has a direct test, but no kill/restore mutation sweep was executed.
-4. Fallback: proven for missing helper, non-zero exit, protocol abort, invalid `consumed` and timeout.
-5. Binaries: `x64-linux` and `riscv64-linux` rebuilt locally with source digest `a1c0529adb0c11326d582dac3535e9024a143226f21f6ec8753dc8f8f0574b1f`; `arm64-linux` and `arm64-darwin` still carry the old digest and await CI artifact sync (no aarch64 cross-linker / `xcrun` on this host). There is no vendored `win32` session-scan binary target; the Windows check is compile-only.
-6. Existing attribution suites: no regression; the two existing tests that spy on `fs.createReadStream` explicitly force the JS arm with `QWEN_SESSION_SCAN_DISABLE=1`.
+4. Fallback: proven for missing helper, non-zero exit, protocol abort, invalid `consumed`, timeout, no-stdout `exit 2/126/127` immediate retirement, consecutive empty `SIGKILL` retirement, and persistent worker `exitCode === 2` retirement.
+5. Binaries: all four vendored targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) embed the merged source digest `e35ca41051c7c9dc9268829ea74cc7446b1919f540b70229f70b87031f60e9be` (`arm64-linux` and `arm64-darwin` backfilled from `Verify Session Scan helper` run `49996193326`). There is no vendored `win32` session-scan binary target; the Windows check is compile-only.
+6. Existing attribution suites: no regression; the two existing tests that spy on `fs.createReadStream` explicitly force the JS arm with `QWEN_SESSION_SCAN_DISABLE=1`, and the dual-track parity suite asserts `fs.createReadStream` is not called on the native arm.
+7. Real high-tool-density workload caveat (measured on a real 145.7 MiB coding transcript, 8 posted IDs): when 57.5% of file bytes themselves carry `functionCall`/`functionResponse` (10,783 candidate frames / 83.9 MiB JSON-escaped stdout), warm interleaved median is 901.1 ms native vs 711.3 ms JS (exact ID parity) because D1/Non-Goals intentionally keep `indexShellCalls` / `commands.delete(id)` authoritative in JS; the speedup concentrates on telemetry/prose-heavy transcripts where candidate density is low.
 
 ## Open Questions
 

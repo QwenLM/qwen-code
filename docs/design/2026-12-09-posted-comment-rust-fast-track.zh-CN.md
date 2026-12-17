@@ -2,7 +2,7 @@
 
 [English](2026-12-09-posted-comment-rust-fast-track.md) | [简体中文](2026-12-09-posted-comment-rust-fast-track.zh-CN.md)
 
-- **状态：** 已在 S2 实现 —— 本地提交于分支 `perf/issue-19401-posted-comment-rust`；待建 PR 并由 CI 重编两枚 arm64 预编译二进制。
+- **状态：** 已在 PR #21007（分支 `perf/issue-19401-posted-comment-rust`）实现；全部四枚预编译二进制（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）已同步至合并后源码摘要。
 - **日期：** 2026-12-09
 - **更新：** 2026-12-17（S2 实现与实测）
 - **跟踪：** Issue #19401 方向②（可选的 Rust 加速器）。方向①已交付。
@@ -210,9 +210,10 @@ PR #19611 删除 `packages/core/vendor/session-scan/src/qwen-session-scan.rs`（
 1. **301 MiB 冷扫 < 150 ms / RSS 增长 < 10 MB —— 在本机未达成。** 原生冷扫 164.7–167.5 ms（比 JS 臂快约 7.5x），其中 helper 单独已占 140–150 ms；剩余差距来自 JS 权威实现解析/提取 6,558 条候选行。调用进程 RSS 增长 31.9–36.1 MB，来自解析这些候选行时 V8 堆扩张（helper 自身最大 RSS 仅 2.8 MB）；要压下去必须改 JS 权威或跳过候选行，均超出范围。
 2. parity 行：由 Rust 单测、TS 双轨套件与 helper 对拍脚本覆盖，含 `consumed`。
 3. 变异见证：S2 未单独运行变异驱动；每个边界都有直接用例，但未执行 kill/restore 变异扫掠。
-4. 回退：缺失 helper、非零退出、协议中止、非法 `consumed`、超时均有证明。
-5. 二进制：`x64-linux` 与 `riscv64-linux` 已在本机用源码摘要 `a1c0529adb0c11326d582dac3535e9024a143226f21f6ec8753dc8f8f0574b1f` 重编；`arm64-linux` 与 `arm64-darwin` 仍为旧摘要，待 CI artifact 同步（本机无 aarch64 交叉链接器 / `xcrun`）。仓库无 `win32` session-scan 预编译目标，Windows 仅做编译检查。
-6. 既有归因套件：无回归；两条 spy `fs.createReadStream` 的既有用例显式用 `QWEN_SESSION_SCAN_DISABLE=1` 强制走 JS 臂。
+4. 回退：缺失 helper、非零退出、协议中止、非法 `consumed`、超时、无输出 `exit 2/126/127` 立即退休、连续空 `SIGKILL` 退休以及常驻 Worker `exitCode === 2` 退休均有证明。
+5. 二进制：全部四枚预编译目标（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均已内嵌合并后源码摘要 `e35ca41051c7c9dc9268829ea74cc7446b1919f540b70229f70b87031f60e9be`（其中 `arm64-linux` 与 `arm64-darwin` 已从 `Verify Session Scan helper` run `49996193326` 回填）。仓库无 `win32` session-scan 预编译目标，Windows 仅做编译检查。
+6. 既有归因套件：无回归；两条 spy `fs.createReadStream` 的既有用例显式用 `QWEN_SESSION_SCAN_DISABLE=1` 强制走 JS 臂，且双轨对拍套件在原生臂断言 `fs.createReadStream` 零调用。
+7. 真实高工具调用密度语料边界（实测真实 145.7 MiB 编码转录，含 8 条已发评论 ID）：当文件 57.5% 字节本身含 `functionCall`/`functionResponse`（10,783 候选帧 / 83.9 MiB 二次 JSON 转义 stdout）时，热缓存交错中位数为原生 901.1 ms 对 JS 711.3 ms（ID 精确一致），这是因为 D1 与非目标刻意将 `indexShellCalls` / `commands.delete(id)` 权威留在 JS；提速主要集中在遥测/散文占比高、候选密度低的转录上。
 
 ## 待决问题
 
