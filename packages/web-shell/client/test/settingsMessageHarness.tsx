@@ -219,6 +219,12 @@ export function makeModelManagement(): ModelManagementProps {
 export const noop = () => {};
 
 export function renderPanel(
+  ...args: Parameters<typeof settingsPanel>
+): HTMLElement {
+  return render(settingsPanel(...args));
+}
+
+export function settingsPanel(
   state: SettingsMessageSettingsState,
   overrides: Partial<{
     onSubDialog: (key: string, scope: 'workspace' | 'user') => void;
@@ -244,8 +250,8 @@ export function renderPanel(
     workspaceSettingsWritable: boolean;
     embedded: boolean;
   }> = {},
-): HTMLElement {
-  return render(
+) {
+  return (
     <I18nProvider language="en">
       <SettingsMessage
         settingsState={state}
@@ -268,7 +274,7 @@ export function renderPanel(
         desktopConversationsSection={overrides.desktopConversationsSection}
         workspaceSettingsWritable={overrides.workspaceSettingsWritable}
       />
-    </I18nProvider>,
+    </I18nProvider>
   );
 }
 
