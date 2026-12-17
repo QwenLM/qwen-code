@@ -6,6 +6,7 @@ import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-mess
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_EN } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_EN } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_EN } from './trajectory/window-messages.js';
@@ -1485,6 +1486,8 @@ const EN: Messages = {
   'restartRecovery.hide': 'Hide',
   'restartRecovery.continue': 'Continue',
   'restartRecovery.continueAll': 'Continue all',
+  'restartRecovery.dismiss': 'Dismiss',
+  'restartRecovery.dismissAll': 'Dismiss all',
   'restartRecovery.confirmToolTurn': 'Confirm and continue',
   'restartRecovery.toolTurnHint':
     'This task stopped during a tool call. Continuing closes the unfinished call as failed before the model resumes.',
@@ -1496,8 +1499,11 @@ const EN: Messages = {
   'restartRecovery.notContinuable':
     'This task is no longer waiting for recovery.',
   'restartRecovery.failed': 'Could not continue',
+  'restartRecovery.dismissFailed': 'Could not dismiss',
   'restartRecovery.batchStopped':
     'No reply from the daemon. Earlier sessions may already be running; check their state before retrying.',
+  'restartRecovery.dismissBatchStopped':
+    'No reply from the daemon. Earlier dismissals may already have been saved; refresh before retrying.',
   'restartRecovery.loadFailed': 'Could not read interrupted tasks',
   'restartRecovery.retry': 'Retry',
   'restartRecovery.truncated':
@@ -4264,7 +4270,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
-  'model.shortcuts': 'Model shortcuts',
   'model.section': 'Model',
   'model.search': 'Search models',
   'reasoning.options': 'Options',
@@ -4278,8 +4283,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'reasoning.effort.high': 'High',
   'reasoning.effort.xhigh': 'Extra High',
   'reasoning.effort.max': 'Max',
-  'reasoning.effort.hint':
-    'Enable extended reasoning before answering. Choose Off for faster replies.',
   'reasoning.updateFailed': 'Failed to update reasoning options',
   'model.setFast': 'Set Fast Model',
   'model.setVoice': 'Set Voice Model',
@@ -4554,6 +4557,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.unknown':
     'Context usage has not been observed for this session yet.',
   ...TOKEN_USAGE_MESSAGES_EN,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_EN,
   ...CHANNEL_EVENTS_MESSAGES_EN,
   'trajectory.title': 'Trajectory',
   'trajectory.description': 'View time and tokens',
@@ -5942,12 +5946,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
-  'welcome.explore': 'Explore project',
-  'welcome.explorePrompt':
-    'Explain what this project does and point out its main files. Do not change any files.',
-  'welcome.run': 'How to run',
-  'welcome.runPrompt':
-    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': 'Explore project',
+        'welcome.explorePrompt':
+          'Explain what this project does and point out its main files. Do not change any files.',
+        'welcome.run': 'How to run',
+        'welcome.runPrompt':
+          'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
+      } satisfies Messages)),
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
