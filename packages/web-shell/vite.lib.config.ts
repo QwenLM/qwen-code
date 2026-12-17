@@ -361,6 +361,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/composer/composer-compression-strip-messages.transcript-stub.ts',
     ],
     [
+      './client/components/composer/context-compression-modes-messages.ts',
+      './client/components/composer/context-compression-modes-messages.transcript-stub.ts',
+    ],
+    [
       './client/voice/messages.ts',
       './client/voice/messages.transcript-stub.ts',
     ],
@@ -451,6 +455,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-cleanup-messages.ts',
+      './client/components/dialogs/daemon-cleanup-messages.transcript-stub.ts',
     ],
     [
       './client/typography/font-scale-messages.ts',

@@ -10,6 +10,7 @@ import { TRAJECTORY_EXECUTION_MESSAGES_RU } from './trajectory/execution-message
 import { FILES_MESSAGES_RU } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_RU } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_RU } from './components/composer/composer-compression-strip-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_RU } from './components/composer/context-compression-modes-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_RU } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_RU } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_RU } from './voice/messages.js';
@@ -29,6 +30,7 @@ import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-li
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_RU } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
 import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
@@ -72,6 +74,7 @@ export const RU: Messages = {
   ...FILES_MESSAGES_RU,
   ...TOKEN_USAGE_MESSAGES_RU,
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_RU,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_RU,
   ...MESSAGE_DELETION_MESSAGES_RU,
   ...BROWSER_NOTIFICATION_MESSAGES_RU,
   ...READ_ALOUD_MESSAGES_RU,
@@ -95,6 +98,7 @@ export const RU: Messages = {
   ...WORKSPACE_PAGINATION_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
+  ...DAEMON_CLEANUP_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
   ...CARE_MODE_MESSAGES_RU,
   ...SPREADSHEET_MESSAGES_RU,

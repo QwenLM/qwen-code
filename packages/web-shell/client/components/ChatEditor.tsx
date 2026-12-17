@@ -4365,7 +4365,7 @@ export const ChatEditor = memo(
               known={contextUsageKnown}
               controls={contextUsageControls}
               onOpenDetails={onOpenContextUsage}
-              showSnapshotHint={contextRingHint}
+              onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
             >
               <ContextUsageRingButton
                 className={styles.toolBtn}
@@ -4377,7 +4377,11 @@ export const ChatEditor = memo(
                   e.stopPropagation();
                   contextRingAction?.();
                 }}
-                disabled={!contextRingAction && contextUsageKnown === undefined}
+                disabled={
+                  !contextRingAction &&
+                  !knownContextUsage &&
+                  !contextUsageControls
+                }
               />
             </ContextUsagePopover>
           )}
