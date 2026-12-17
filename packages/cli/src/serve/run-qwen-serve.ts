@@ -9810,6 +9810,7 @@ async function runQwenServeImpl(
       const pendingLiveDiscoveryBaseDirs = new Set<string>();
       const warnedLiveDiscoveryOwners = new Set<string>();
       let warnedLiveDiscoveryBootFailure = false;
+      let warnedLiveDiscoveryConfigurationFailure = false;
       const liveDiscoveryRetryDelayMs =
         deps.liveDiscoveryRetryDelayMs !== undefined &&
         Number.isFinite(deps.liveDiscoveryRetryDelayMs) &&
@@ -9876,6 +9877,7 @@ async function runQwenServeImpl(
           .then(
             async ({
               handoffLiveDiscoveryOwner,
+              LiveDiscoveryConfigurationError,
               LiveDiscoveryOwnerActiveError,
               LiveDiscoveryPublicationError,
               removeLiveDiscoveryFile,
@@ -9959,6 +9961,16 @@ async function runQwenServeImpl(
                     if (err instanceof LiveDiscoveryOwnerActiveError) {
                       if (!warnedLiveDiscoveryOwners.has(runtimeBaseDir)) {
                         warnedLiveDiscoveryOwners.add(runtimeBaseDir);
+                        daemonLog.warn(
+                          `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`,
+                        );
+                      }
+                      return;
+                    }
+                    if (err instanceof LiveDiscoveryConfigurationError) {
+                      pendingLiveDiscoveryBaseDirs.clear();
+                      if (!warnedLiveDiscoveryConfigurationFailure) {
+                        warnedLiveDiscoveryConfigurationFailure = true;
                         daemonLog.warn(
                           `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`,
                         );
