@@ -176,8 +176,6 @@ export function resolveInitialWorkspaceMetadataPromises({
     activeWorkspaceScoped &&
     activeProductSessionContext.kind === 'workspace' &&
     atLoad.workspaceCwd === activeProductSessionContext.cwd;
-  const canReuseWorkspaceProviders =
-    isFreshEmptySession && sameWorkspace && atLoad.providers !== undefined;
   const canReuseWorkspaceGitBranch =
     isFreshEmptySession &&
     sameWorkspace &&
@@ -189,9 +187,7 @@ export function resolveInitialWorkspaceMetadataPromises({
   const providersPromise =
     canReuseSessionMetadata || !activeWorkspaceScoped
       ? Promise.resolve(undefined)
-      : canReuseWorkspaceProviders
-        ? Promise.resolve(atLoad.providers)
-        : client.workspaceProviders();
+      : client.workspaceProviders();
 
   const gitPromise =
     skipMetadataRefreshThisIteration || canReuseWorkspaceGitBranch

@@ -554,9 +554,9 @@ describe('fresh empty session hydration & in-flight deduplication', () => {
     expect(freshSession.artifacts).toHaveBeenCalledTimes(0);
     expect(freshSession.listSources).toHaveBeenCalledTimes(0);
     expect(freshSession.tasks).toHaveBeenCalledTimes(0);
-    expect(sdkMocks.workspaceProviders).toHaveBeenCalledTimes(0);
+    expect(sdkMocks.workspaceProviders).toHaveBeenCalledTimes(1);
     expect(sdkMocks.workspaceGit).toHaveBeenCalledTimes(0);
-    expect(freshGetCount).toBe(2); // only context + supportedCommands
+    expect(freshGetCount).toBe(3); // context + supportedCommands + workspaceProviders
 
     // Verify restoreSessionStatusSummary skips full 200-item catalog rescan for fresh empty sessions.
     const client = new sdkMocks.MockDaemonClient() as unknown as DaemonClient;
