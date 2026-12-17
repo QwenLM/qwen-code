@@ -23,6 +23,9 @@ const ORPHAN_START_RE =
   /^ {0,3}<(\/?)(task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective)(?:\s[^>]*)?>/i;
 const CLOSE_TAG_RE = /<\/task-notification>[ \t]*(?:\r?\n|$)/i;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// A `user`-prefixed opening tag also matches prose that merely mentions it,
+// unlike a bare `<task-notification>`.
+const USER_ROLE_OPEN_RE = /^ {0,3}user</i;
 
 function applyTickRun(openTicks: number, run: number): number {
   if (run === 0) return openTicks;
@@ -78,6 +81,10 @@ function updateFenceState(
     return { fenceChar: null, fenceLen: 0 };
   }
   return { fenceChar: m[1][0] as '`' | '~', fenceLen: m[1].length };
+}
+
+function opensFence(line: string): boolean {
+  return updateFenceState(line, null, 0).fenceChar !== null;
 }
 
 function findUnclosedOrphanTag(line: string): string | null {
@@ -246,6 +253,14 @@ export class TaskNotificationLeakFilter {
         this.holdLineStart = 0;
         this.openOrphanTag = null;
         continue;
+      }
+
+      // A fence inside such a hold proves it was prose, not an envelope:
+      // release it so fence tracking protects the example (#20807).
+      if (USER_ROLE_OPEN_RE.test(this.holdBuf) && opensFence(line)) {
+        const remainder = this.holdBuf.slice(lineEnd);
+        this.holdBuf = this.holdBuf.slice(0, lineEnd);
+        return { out: out + this.failOpenHold(true), remainder };
       }
 
       const closeMatch = CLOSE_TAG_RE.exec(line);

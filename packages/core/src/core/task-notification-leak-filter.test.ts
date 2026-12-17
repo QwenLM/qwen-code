@@ -149,6 +149,8 @@ describe('TaskNotificationLeakFilter', () => {
       'user<task-notification> is an opening tag.',
       'user data\nuser',
       '```xml\nuser<task-notification>\n</task-notification>\n```',
+      'user<task-notification> is an opening tag.\n\n```xml\n<task-notification>\n</task-notification>\n```',
+      'user<task-notification>\n\n```xml\n</task-notification>\n```',
       '```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
       '~~~xml\n</status>\n<summary>Done.</summary>\n</task-notification>\n~~~',
       'Literal `snippet\n<task-notification>\n<status>completed</status>\n</task-notification>\n` end.',
