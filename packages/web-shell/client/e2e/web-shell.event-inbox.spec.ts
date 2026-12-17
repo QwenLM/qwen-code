@@ -335,7 +335,18 @@ for (const width of [390, 1360]) {
     );
     await page.goto('/event-inbox');
     const search = page.getByTestId('event-inbox-search');
+    const byId = (key: string) => page.getByTestId(`event-inbox-${key}`);
+    await byId('binding').selectOption('exclude');
+    await byId('batch').click();
+    await byId('select').click();
+    await expect(byId('select')).toHaveCount(0);
+    await expect(byId('check')).toHaveCount(1);
+    await byId('check').click();
     await search.fill('20433');
+    await byId('card').click();
+    const side = byId('side-pane');
+    await expect(side).toHaveAttribute('data-session-id', 'pr-failing-session');
+    if (width === 390) await byId('side-back').click();
     const open = page.getByRole('button', { name: 'Inbox Agent' });
     await open.click();
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
@@ -357,6 +368,9 @@ for (const width of [390, 1360]) {
       agent.getByRole('button', { name: /Unavailable session/ }),
     ).toBeDisabled();
     await expect(search).toBeHidden();
+    await expect(side).toBeHidden();
+    await expect(byId('batch')).toBeHidden();
+    await page.keyboard.press('Alt+e');
     await testInfo.attach(`inbox-agent-${width}`, {
       body: await page.screenshot(),
       contentType: 'image/png',
@@ -380,7 +394,26 @@ for (const width of [390, 1360]) {
     ]);
     await agent.getByRole('button', { name: 'Back' }).click();
     await expect(search).toHaveValue('20433');
-    await expect(page.getByTestId('event-inbox-card')).toHaveCount(1);
+    await expect(byId('card')).toHaveCount(1);
+    await expect(byId('binding')).toHaveValue('exclude');
+    await expect(byId('check')).toBeChecked();
+    await expect(byId('ack-visible')).toHaveCount(0);
+    if (width === 1360) {
+      await expect(side).toBeVisible();
+      await expect(side).toHaveAttribute(
+        'data-session-id',
+        'pr-failing-session',
+      );
+    } else {
+      await expect(side).toHaveCount(0);
+    }
+    await search.clear();
+    await expect(byId('card')).toHaveCount(3);
+    await byId('batch').click();
+    await byId('selected-ack').click();
+    await expect(byId('card')).toHaveCount(2);
+    await expect(byId('list')).toContainText('Fix flaky parser');
+    await expect(byId('list')).not.toContainText('20433');
     await open.click();
     await expect(agent).toContainText('Follow-up result');
   });

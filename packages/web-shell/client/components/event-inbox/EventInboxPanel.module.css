@@ -381,6 +381,10 @@
   border: 1px solid color-mix(in srgb, var(--destructive) 25%, transparent);
 }
 
+.list > [data-inbox-recovery] ~ .emptyState {
+  display: none;
+}
+
 .emptyState {
   margin: auto;
   padding: 32px 20px;

@@ -5,6 +5,7 @@
  */
 
 import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
+import { normalizePrUrlKey } from '../../utils/autofixPrWatches';
 import {
   getSessionIdentity,
   isLiveVoiceCard,
@@ -453,6 +454,10 @@ export function reconcileEventInbox(
     }
 
     // 5. P1 / P2: Bound PR signals (needs action, merged cleanup, merge ready).
+    const prKey =
+      card.prSummary &&
+      (normalizePrUrlKey(card.prSummary.prUrl ?? '') ??
+        card.prSummary.prNumber);
     const prSignalChanged =
       prev.cardsInitialized &&
       prevSnap !== undefined &&
@@ -465,7 +470,7 @@ export function reconcileEventInbox(
         severity: 'p1',
         inInbox: true,
         ackable: true,
-        fingerprint: `pr:${card.prSummary.prNumber}:${card.prSummary.kind}:${card.prSummary.count ?? 0}`,
+        fingerprint: `pr:${prKey}:${card.prSummary.kind}:${card.prSummary.count ?? 0}`,
         occurredAt: prSignalChanged ? now : cardTimestamp,
         isLiveEdge: prSignalChanged,
         occurrences: 1,
@@ -481,7 +486,7 @@ export function reconcileEventInbox(
         severity: 'p1',
         inInbox: true,
         ackable: true,
-        fingerprint: `pr-merged:${card.prSummary.prNumber}`,
+        fingerprint: `pr-merged:${prKey}`,
         occurredAt: prSignalChanged ? now : cardTimestamp,
         isLiveEdge: prSignalChanged,
         occurrences: 1,
@@ -497,7 +502,7 @@ export function reconcileEventInbox(
         severity: 'p2',
         inInbox: true,
         ackable: true,
-        fingerprint: `pr-ready:${card.prSummary.prNumber}`,
+        fingerprint: `pr-ready:${prKey}`,
         occurredAt: prSignalChanged ? now : cardTimestamp,
         isLiveEdge: prSignalChanged,
         occurrences: 1,
@@ -596,10 +601,28 @@ export function reconcileEventInbox(
     }
   }
 
-  const resolvedItems =
-    newlyResolved.length > 0
-      ? [...newlyResolved, ...prev.resolvedItems].slice(0, MAX_RESOLVED_EVENTS)
-      : prev.resolvedItems;
+  // Rehydrate live ignores after reload, using current cards rather than stale snapshots.
+  const byId = new Map<string, ResolvedInboxItem>();
+  for (const item of Object.values(nextRawActiveById)) {
+    if (isEventAcked(item, ackMap)) {
+      byId.set(item.id, {
+        item,
+        reason: 'acked',
+        resolvedAt: ackMap[item.id].ackedAt,
+      });
+    }
+  }
+  for (const entry of [...newlyResolved, ...prev.resolvedItems]) {
+    if (
+      !byId.has(entry.item.id) &&
+      (entry.reason === 'auto_resolved' || isEventAcked(entry.item, ackMap))
+    ) {
+      byId.set(entry.item.id, entry);
+    }
+  }
+  const resolvedItems = [...byId.values()]
+    .sort((a, b) => b.resolvedAt - a.resolvedAt)
+    .slice(0, MAX_RESOLVED_EVENTS);
 
   const activeItems = Object.values(nextRawActiveById)
     .filter((item) => !isEventAcked(item, ackMap))
@@ -646,10 +669,10 @@ export function applyAckToEngineState(
     nextState: {
       ...state,
       activeItems: state.activeItems.filter((item) => !ackedIds.has(item.id)),
-      resolvedItems: [...resolvedAdditions, ...state.resolvedItems].slice(
-        0,
-        MAX_RESOLVED_EVENTS,
-      ),
+      resolvedItems: [
+        ...resolvedAdditions,
+        ...state.resolvedItems.filter(({ item }) => !ackedIds.has(item.id)),
+      ].slice(0, MAX_RESOLVED_EVENTS),
     },
     ackPatch,
   };

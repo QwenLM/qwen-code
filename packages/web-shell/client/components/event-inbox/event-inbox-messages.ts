@@ -9,7 +9,14 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': 'Watch check overdue',
+  'eventInbox.watchReadOnly':
+    'Read-only: refresh PR watches and check the owner session and workspace access.',
+  'eventInbox.dismissUnavailable': 'Persistent dismissal is unavailable.',
   'eventInbox.navTitle': 'Event Inbox',
+  'eventInbox.fix': 'Fix PR…',
+  'eventInbox.fixPrompt': (v) =>
+    `Check the current head of ${v?.['pr']}. Address this signal: ${v?.['name']}. Verify the changes and report results. Do not merge or dismiss reviews.`,
   'eventInbox.title': 'Event Inbox',
   'eventInbox.agent.title': 'Inbox Agent',
   'eventInbox.agent.model': 'Select assistant model',
@@ -38,7 +45,21 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': 'Search events, sessions, branches, PRs…',
   'eventInbox.workspaceAll': 'All workspaces',
   'eventInbox.workspaceStandalone': 'Standalone',
+  'eventInbox.archiveMerged': 'Archive merged sessions in view',
+  'eventInbox.releaseIdle': 'Release idle sessions in view',
   'eventInbox.refresh': 'Refresh',
+  'eventInbox.binding.all': 'All PR bindings',
+  'eventInbox.binding.exclude': 'Exclude review/verify',
+  'eventInbox.binding.only': 'Review/verify only',
+  'eventInbox.binding.merged': 'Merged review/verify',
+  'eventInbox.binding.onlyField': 'Include PRs by binding',
+  'eventInbox.binding.excludeField': 'Exclude PRs by binding',
+  'eventInbox.restore': 'Reopen',
+  'eventInbox.batchDone': 'Marked done',
+  'eventInbox.undo': 'Undo',
+  'eventInbox.clear': 'Clear local ignores',
+  'eventInbox.clearConfirm':
+    'Clear all local ignores across workspaces in this browser? Still active events will return.',
   'eventInbox.ackVisible': 'Mark visible done',
   'eventInbox.ackVisibleCount': (v) => `Done (${v?.['count'] ?? 0})`,
   'eventInbox.severity.p0': 'P0 Blocking',
@@ -105,11 +126,18 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     'Realtime voice sessions open in the main voice workspace.',
   'eventInbox.side.removedWorktreeUnsupported':
-    'This session’s worktree was removed on disk. Open it in the main window to inspect or restore.',
+    'This session’s worktree was removed on disk.',
 };
 
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': '看守检查已逾期',
+  'eventInbox.watchReadOnly':
+    '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
+  'eventInbox.dismissUnavailable': '暂不支持持久忽略。',
   'eventInbox.navTitle': '事件收件箱',
+  'eventInbox.fix': '修复 PR…',
+  'eventInbox.fixPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交，处理以下问题：${v?.['name']}。验证改动并报告结果。不要合并或撤销评审。`,
   'eventInbox.title': '事件收件箱',
   'eventInbox.agent.title': '收件箱助手',
   'eventInbox.agent.model': '选择助手模型',
@@ -137,7 +165,21 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': '搜索事件、会话、分支、PR 编号…',
   'eventInbox.workspaceAll': '全部工作区',
   'eventInbox.workspaceStandalone': '独立会话',
+  'eventInbox.archiveMerged': '归档筛选内已合并会话',
+  'eventInbox.releaseIdle': '释放筛选内空闲会话内存',
   'eventInbox.refresh': '刷新',
+  'eventInbox.binding.all': '全部 PR 绑定',
+  'eventInbox.binding.exclude': '排除评审/验证',
+  'eventInbox.binding.only': '仅评审/验证',
+  'eventInbox.binding.merged': '已合并的评审/验证',
+  'eventInbox.binding.onlyField': '仅看指定绑定的 PR',
+  'eventInbox.binding.excludeField': '排除指定绑定的 PR',
+  'eventInbox.restore': '放回待处理',
+  'eventInbox.batchDone': '已标记处理',
+  'eventInbox.undo': '撤销',
+  'eventInbox.clear': '清空本地忽略',
+  'eventInbox.clearConfirm':
+    '清空此浏览器中所有工作区的本地忽略记录？仍然有效的事件将重新显示。',
   'eventInbox.ackVisible': '全部标记已处理',
   'eventInbox.ackVisibleCount': (v) => `标记已处理 (${v?.['count'] ?? 0})`,
   'eventInbox.severity.p0': 'P0 阻塞',
@@ -204,11 +246,18 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     '实时语音会话需要在主窗口语音界面中打开。',
   'eventInbox.side.removedWorktreeUnsupported':
-    '该会话对应的 worktree 已在磁盘上移除，请在主窗口打开检查或恢复。',
+    '该会话对应的 worktree 已从磁盘移除。',
 };
 
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': '監看檢查已逾期',
+  'eventInbox.watchReadOnly':
+    '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
+  'eventInbox.dismissUnavailable': '暫不支援永久忽略。',
   'eventInbox.navTitle': '事件收件匣',
+  'eventInbox.fix': '修復 PR…',
+  'eventInbox.fixPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交，處理以下問題：${v?.['name']}。驗證變更並報告結果。不要合併或撤銷審查。`,
   'eventInbox.title': '事件收件匣',
   'eventInbox.agent.title': '收件匣助手',
   'eventInbox.agent.model': '選擇助手模型',
@@ -236,7 +285,21 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': '搜尋事件、工作階段、分支、PR 編號…',
   'eventInbox.workspaceAll': '全部工作區',
   'eventInbox.workspaceStandalone': '獨立工作階段',
+  'eventInbox.archiveMerged': '封存篩選內已合併對話',
+  'eventInbox.releaseIdle': '釋放篩選內閒置對話記憶體',
   'eventInbox.refresh': '重新整理',
+  'eventInbox.binding.all': '全部 PR 綁定',
+  'eventInbox.binding.exclude': '排除評審/驗證',
+  'eventInbox.binding.only': '僅評審/驗證',
+  'eventInbox.binding.merged': '已合併的評審/驗證',
+  'eventInbox.binding.onlyField': '僅看指定綁定的 PR',
+  'eventInbox.binding.excludeField': '排除指定綁定的 PR',
+  'eventInbox.restore': '放回待處理',
+  'eventInbox.batchDone': '已標記處理',
+  'eventInbox.undo': '復原',
+  'eventInbox.clear': '清空本機忽略紀錄',
+  'eventInbox.clearConfirm':
+    '清空此瀏覽器中所有工作區的本機忽略紀錄？仍然有效的事件將重新顯示。',
   'eventInbox.ackVisible': '全部標記已處理',
   'eventInbox.ackVisibleCount': (v) => `標記已處理 (${v?.['count'] ?? 0})`,
   'eventInbox.severity.p0': 'P0 阻塞',
@@ -303,11 +366,18 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     '即時語音工作階段需於主視窗語音介面開啟。',
   'eventInbox.side.removedWorktreeUnsupported':
-    '此工作階段的 worktree 已從磁碟移除，請於主視窗開啟檢視或復原。',
+    '此工作階段的 worktree 已從磁碟移除。',
 };
 
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': 'Проверка PR просрочена',
+  'eventInbox.watchReadOnly':
+    'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
+  'eventInbox.dismissUnavailable': 'Сохранить отклонение невозможно.',
   'eventInbox.navTitle': 'Входящие события',
+  'eventInbox.fix': 'Исправить PR…',
+  'eventInbox.fixPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']}. Устрани проблему: ${v?.['name']}. Проверь изменения и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
   'eventInbox.title': 'Входящие события',
   'eventInbox.agent.title': 'Помощник по событиям',
   'eventInbox.agent.model': 'Выберите модель помощника',
@@ -336,7 +406,21 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': 'Поиск событий, сессий, веток, PR…',
   'eventInbox.workspaceAll': 'Все рабочие области',
   'eventInbox.workspaceStandalone': 'Автономные',
+  'eventInbox.archiveMerged': 'Архивировать видимые сеансы со слитыми PR',
+  'eventInbox.releaseIdle': 'Выгрузить видимые неактивные сеансы',
   'eventInbox.refresh': 'Обновить',
+  'eventInbox.binding.all': 'Все связи PR',
+  'eventInbox.binding.exclude': 'Без ревью и проверки',
+  'eventInbox.binding.only': 'Только ревью и проверка',
+  'eventInbox.binding.merged': 'Ревью и проверка слитых PR',
+  'eventInbox.binding.onlyField': 'Только PR со связью',
+  'eventInbox.binding.excludeField': 'Исключить PR со связью',
+  'eventInbox.restore': 'Вернуть',
+  'eventInbox.batchDone': 'Отмечено',
+  'eventInbox.undo': 'Отменить',
+  'eventInbox.clear': 'Сбросить игнорирование',
+  'eventInbox.clearConfirm':
+    'Сбросить игнорирование для всех рабочих пространств в этом браузере? Активные события появятся снова.',
   'eventInbox.ackVisible': 'Отметить видимые выполненными',
   'eventInbox.ackVisibleCount': (v) => `Готово (${v?.['count'] ?? 0})`,
   'eventInbox.severity.p0': 'P0 Блокир.',
@@ -408,11 +492,18 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     'Голосовые сессии в реальном времени открываются в основном окне.',
   'eventInbox.side.removedWorktreeUnsupported':
-    'Рабочее дерево этой сессии удалено с диска. Откройте её в основном окне для проверки или восстановления.',
+    'Рабочее дерево этой сессии удалено с диска.',
 };
 
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': 'تأخر فحص المراقبة',
+  'eventInbox.watchReadOnly':
+    'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
+  'eventInbox.dismissUnavailable': 'التجاهل الدائم غير متاح.',
   'eventInbox.navTitle': 'صندوق الأحداث',
+  'eventInbox.fix': 'إصلاح طلب السحب…',
+  'eventInbox.fixPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']} وعالج المشكلة: ${v?.['name']}. اختبر التغييرات وأبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
   'eventInbox.title': 'صندوق الأحداث',
   'eventInbox.agent.title': 'مساعد الأحداث',
   'eventInbox.agent.model': 'اختر نموذج المساعد',
@@ -441,7 +532,21 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.searchPlaceholder': 'ابحث في الأحداث والجلسات والفروع وPR…',
   'eventInbox.workspaceAll': 'كل مساحات العمل',
   'eventInbox.workspaceStandalone': 'مستقلة',
+  'eventInbox.archiveMerged': 'أرشفة الجلسات الظاهرة ذات الطلبات المدمجة',
+  'eventInbox.releaseIdle': 'تحرير ذاكرة الجلسات الخاملة الظاهرة',
   'eventInbox.refresh': 'تحديث',
+  'eventInbox.binding.all': 'كل روابط PR',
+  'eventInbox.binding.exclude': 'استبعاد المراجعة والتحقق',
+  'eventInbox.binding.only': 'المراجعة والتحقق فقط',
+  'eventInbox.binding.merged': 'مراجعة وتحقق لطلبات مدمجة',
+  'eventInbox.binding.onlyField': 'فقط طلبات الربط المحدد',
+  'eventInbox.binding.excludeField': 'استبعاد طلبات الربط المحدد',
+  'eventInbox.restore': 'إعادة للانتظار',
+  'eventInbox.batchDone': 'تم تحديد المنجز',
+  'eventInbox.undo': 'تراجع',
+  'eventInbox.clear': 'مسح التجاهل المحلي',
+  'eventInbox.clearConfirm':
+    'مسح سجلات التجاهل لكل مساحات العمل في هذا المتصفح؟ ستظهر الأحداث النشطة مجددًا.',
   'eventInbox.ackVisible': 'تحديد الظاهر كمُنجَز',
   'eventInbox.ackVisibleCount': (v) => `تم (${v?.['count'] ?? 0})`,
   'eventInbox.severity.p0': 'P0 حرج',
@@ -510,5 +615,5 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.side.liveVoiceUnsupported':
     'تُفتح جلسات الصوت الفوري في نافذة الصوت الرئيسية.',
   'eventInbox.side.removedWorktreeUnsupported':
-    'تمت إزالة شجرة العمل لهذه الجلسة من القرص. افتحها في النافذة الرئيسية للفحص أو الاستعادة.',
+    'تمت إزالة شجرة العمل لهذه الجلسة من القرص.',
 };
