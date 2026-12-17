@@ -315,6 +315,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 575070c67b (#20535/#20505 and the web-shell work since
+// d6c3fd66f0, which added 105 catalog lines to EN/ZH-CN) with the restart
+// recovery dismissal keys (four keys in the EN and ZH-CN catalogs inlined into
+// the document entry) measures 2,148,021 injected JS bytes on Node 22.23.4 and
+// Node 26.12.1 (component CSS 1,948,296). RestartRecoveryPanel code
+// remains outside the document entry and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Re-track with the same 713 / 1,713 margins.
 // Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
 // JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
 // 2,145,223 row above, all main's own. This branch touches no
@@ -324,6 +331,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
 // with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
 // it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main f5f4cfb6eb57 (#20617/#20440/#20312/#20332/#20495/#20377/#20575)
+// on top of the 575070c67b row above plus this PR's restart-recovery dismissal
+// keys measures 2,148,081 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 1,962,298): +579 JS over the 2,147,502 main row (+519 from the four
+// dismissal keys in the EN/ZH-CN catalogs inlined into the document entry and
+// +60 from main's seven incoming commits since 575070c67b). RestartRecoveryPanel
+// code remains outside the document entry and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Re-track with the same 713 / 1,713 margins.
 // Merging main 24aab3c1e4 (#20575 and the web-shell/table-controls drift since
 // d6c3fd66f0) plus this contrast/typography slice measures 2,147,506 injected
 // JS bytes on Node 22.23.4 x64 (component CSS 1,954,642, separate; +15,699 CSS
@@ -343,6 +358,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
 // unchanged. Re-track the merged measurement and retain the derived 713 /
 // 1,713 byte warning and ceiling margins.
+// Merging main 96f6b408b4e0 (#20579 export budget re-track, #20139 trajectory,
+// #20587 PR watch trim, #20591 polling/ETag trim) on top of f5f4cfb6eb57 plus
+// this PR's restart-recovery dismissal keys measures 2,149,676 injected JS
+// bytes on Node 22.23.4 x64 (component CSS 1,963,699), 704 below the 2,150,380
+// row above because that row was measured on the unmerged trajectory branch.
+// The four dismissal keys remain this PR's only delta in the inlined EN/ZH-CN
+// catalogs; RestartRecoveryPanel code remains outside the document entry and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
 // Merging main 96f6b408b4e0 on top of the 8cd4d89b76e3 row measures
 // 2,149,421 injected JS bytes on Node 22.23.4 x64 (component CSS 1,964,180),
 // including this Care Mode branch's 264 JS bytes of stable attribute hooks
@@ -351,6 +374,26 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
+// Merging main 3e4c2df18843 (#20632 smoke shortening, #20376 read-aloud TTS,
+// #20657 arrow-key scrolling, #20544 managed OTEL, #20455 Care Mode, #20524
+// previews, #20560 visuals, #20598 barrel-import wave 3, #20638 stabilization)
+// on top of the 96f6b408b4e0 + dismissal-keys row measures 2,151,539 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,967,718), +1,053 over the
+// 2,150,486 row above (main's 37 incoming commits plus this PR's four dismissal
+// keys in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code remains
+// outside the document entry). FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
+// Merging main 41a636d24b95 (76 commits including #20459 tool_result envelope,
+// #20500 ACP caching, #20601 autofix scheduler, #20631 paging ceiling,
+// #20695 lazy pages, #20704 grouped settings and the release bumps) on top of
+// the 3e4c2df18843 row plus this PR's dismissal keys measures 2,149,997
+// injected JS bytes on a Node 22.23.4 / 26.12.1 full workspace build (component
+// CSS 1,976,360), 1,542 below the 2,151,539 row because main's lazy loading of
+// Managed and secondary pages reduced the transcript inputs. The PR merge-commit
+// CI run measured 2,153,297 against its older base; this row is the current
+// merged-tree measurement. The four dismissal keys remain this PR's only delta
+// in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code stays outside the
+// document entry and FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
 // Merging main c1712087323fe measures 2,153,108 injected JS bytes (component
 // CSS 1,968,792). This is main's own growth, not this branch's: main's own push
 // run 49473119511 (head c1712087323fe) fails the same gate with the identical
@@ -376,6 +419,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // table-value-format module) measures 2,153,787 injected JS bytes on Node
 // 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
 // with the same 713 / 1,713 margins so the hard ceiling clears.
+// Merging main bb2af3d31e61 (#20775/#20346/#20770/#20730/#20074 and the table
+// readability slice) on top of the 41a636d24b95 + dismissal-keys row plus this
+// PR's restart-recovery dismissal keys measures 2,154,158 injected JS bytes on
+// a Node 26.12.1 full workspace build (component CSS 1,981,932), +371 over the
+// 2,153,787 main row above. The four dismissal keys remain this PR's only delta
+// in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code stays outside the
+// document entry and FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
 // Merging main db93ab93a7a0 on top of the cancel-reason branch: the pinned
 // merge tree over base 5091f3fd2d measures 2,155,837 injected JS bytes on CI
 // Node 22.23.4 x64 (component CSS 1,981,697, unchanged from that base row),
@@ -386,15 +436,39 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // db93ab93a7a0 touches only packages/core, which the transcript entry does
 // not import), so this merged tree projects to 2,155,907, inside the
 // re-tracked ceiling. Re-track with the same 713 / 1,713 margins.
+// Merging main 6ec4a58d9188 (including db93ab93a7a0 and the web-shell/serve
+// changes from #20764/#20813/#20458/#20460/#20713/#20726/#20845/#20841) on top
+// of that cancel-reason row plus this PR's restart-recovery dismissal keys
+// measures 2,156,563 injected JS bytes on both Node 22.23.4 and 26.12.1
+// (component CSS 1,989,262), +726 over the 2,155,837 row above. Re-track with
+// the same 713 / 1,713 margins.
 // Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
 // validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
 // the same 713 / 1,713 margins.
+// Merging main 304ac586d181 (#20809 external-records, #20810 sub-sessions,
+// #20623 web-shell PR entries, #20033 session tree, #20865 embedder APIs,
+// #20896/#20907/#20884/#20890/#20838/#20888) on top of the 6ec4a58d9188 row
+// plus this PR's restart-recovery dismissal keys measures 2,159,098 injected
+// JS bytes on both Node 22.23.4 and 26.12.1 (component CSS 1,989,262), +2,535
+// over the 2,156,563 row above. Re-track with the same 713 / 1,713 margins.
 // Merging the model-hover-effort branch on top of that baseline measures
 // 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
 // keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
 // inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_505;
+// Merging main 775bbd39b7e7 (the 2,159,505 model-hover-effort row) on top of
+// the 2,159,098 row plus this PR's restart-recovery dismissal keys measures
+// 2,160,152 injected JS bytes on both Node 22.23.4 and 26.12.1 (component CSS
+// 1,994,617), +647 over the 2,159,505 row above. The four dismissal keys
+// remain this PR's catalog delta in the document entry and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+// Merging main 93a7bbdb7732 (#20818 task-notification XML filter, #20938
+// archive compaction + Arabic i18n, #20952 lock trims, #20463 transcript
+// compaction) on top of the 2,159,505 row plus this PR's restart-recovery
+// dismissal keys measures 2,160,166 injected JS bytes on both Node 22.23.4 and
+// 26.12.1 (component CSS 1,994,617), +14 over the 2,160,152 row above.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_166;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

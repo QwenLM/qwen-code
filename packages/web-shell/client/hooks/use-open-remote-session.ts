@@ -187,3 +187,49 @@ export function useOpenRemoteSession(
   }, [openRemote]);
   return openRemote;
 }
+
+export interface SubSessionPanelTarget {
+  sessionId: string;
+  workspaceCwd: string;
+  label: string;
+  daemonLink?: string;
+  workspaceId?: string;
+  workspaceGeneration?: string;
+}
+
+/**
+ * Routes a sub-session overview open-in-panel request to either the linked
+ * daemon opener or the local side-panel opener.
+ */
+export function useOpenSubSessionInPanel(
+  openRemote: ReturnType<typeof useOpenRemoteSession>,
+  openLocal: (task: {
+    sessionId: string;
+    workspaceCwd: string;
+    label: string;
+  }) => void,
+) {
+  return useCallback(
+    (target: SubSessionPanelTarget) => {
+      if (target.daemonLink) {
+        openRemote({
+          daemonLink: target.daemonLink,
+          sessionId: target.sessionId,
+          workspaceCwd: target.workspaceCwd,
+          ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+          ...(target.workspaceGeneration
+            ? { workspaceGeneration: target.workspaceGeneration }
+            : {}),
+          label: target.label,
+        });
+        return;
+      }
+      openLocal({
+        sessionId: target.sessionId,
+        workspaceCwd: target.workspaceCwd,
+        label: target.label,
+      });
+    },
+    [openRemote, openLocal],
+  );
+}

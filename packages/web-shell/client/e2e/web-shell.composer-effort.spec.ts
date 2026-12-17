@@ -243,6 +243,8 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   const medium = controls.locator('[data-web-shell-effort="medium"]');
   const xhigh = controls.locator('[data-web-shell-effort="xhigh"]');
   await expect(controls).toBeVisible();
+  await expect(controls.getByRole('group', { name: 'Effort' })).toBeVisible();
+  await expect(controls.getByText('?', { exact: true })).toHaveCount(0);
   await expect(
     controls.locator('[data-web-shell-effort]').first(),
   ).toHaveAttribute('data-web-shell-effort', 'none');
@@ -283,7 +285,7 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
     picker.locator(
       '[data-model-id="qwen3.8-max"] [data-web-shell-model-row-effort]',
     ),
-  ).toHaveText('Off');
+  ).toHaveCount(0);
   await expect(off).toHaveAttribute('aria-pressed', 'true');
   await expect(medium).toBeEnabled();
   await expect(medium).toHaveAttribute('aria-pressed', 'false');
@@ -299,6 +301,8 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   await modelButton.click();
   const recent = picker.locator('[data-web-shell-recent-model]');
   await expect(recent).toHaveCount(2);
+  await expect(recent.first()).toHaveText('Qwen Test');
+  await expect(recent.first()).toHaveAccessibleName('Qwen Test · Thinking Off');
   await recent.filter({ hasText: 'Medium' }).click();
   await expect(picker).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Medium/);
