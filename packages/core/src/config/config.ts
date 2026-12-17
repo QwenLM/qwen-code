@@ -8606,10 +8606,13 @@ export class Config {
   }
 
   getAppendSystemPrompt(): string | undefined {
-    const parts = [this.appendSystemPrompt, this.liveAppendSystemPrompt].filter(
-      (part): part is string => Boolean(part?.trim()),
-    );
-    return parts.length > 0 ? parts.join('\n\n') : undefined;
+    return this.appendSystemPrompt?.trim()
+      ? this.appendSystemPrompt
+      : undefined;
+  }
+
+  getLiveConversationReminder(): string | undefined {
+    return this.liveAppendSystemPrompt;
   }
 
   setLiveAppendSystemPrompt(prompt: string | undefined): void {

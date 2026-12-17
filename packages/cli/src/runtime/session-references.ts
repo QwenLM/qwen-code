@@ -30,6 +30,7 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { ToolMode } from '@qwen-code/qwen-code-core/tools/code-mode.js';
+import { isDirectToolBridgeAvailable } from '@qwen-code/qwen-code-core/tools/tool-search.js';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
 import { isHiddenCatalogSource } from './agent-session-source.js';
 import {
@@ -333,7 +334,7 @@ export class SessionReferenceScope {
     const tool = new ReadSessionTool(
       this.config,
       (id) => authorize(id, promptIdContext.getStore()),
-      status === 'deferred',
+      status === 'deferred' || isDirectToolBridgeAvailable(registry),
     );
     registry.registerTool(tool);
     if (registry.getTool(tool.name) !== tool) return false;
@@ -386,6 +387,7 @@ export class SessionReferenceScope {
         preparedParts.push(part);
         continue;
       }
+      const firstBlock = shown.size === 0;
       const allowed = references.filter(({ session_id }) => {
         if (shown.has(session_id)) return false;
         if (!ids.has(session_id) && ids.size >= MAX_REFERENCES) return false;
@@ -394,6 +396,15 @@ export class SessionReferenceScope {
         return true;
       });
       if (allowed.length > 0) {
+        if (
+          firstBlock &&
+          isDirectToolBridgeAvailable(this.config.getToolRegistry())
+        ) {
+          // Keep the reference block intact so history projection can expire it.
+          preparedParts.push({
+            text: 'If read_session is not declared for this turn, use tool_search with query "select:read_session", then tool_call with name "read_session" and arguments containing session_id.',
+          });
+        }
         preparedParts.push(createSessionReferencePart(this.config, allowed));
       }
     }

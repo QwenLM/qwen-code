@@ -61,6 +61,11 @@ import {
   PERMISSION_CONTEXT_METADATA,
 } from './permission-context.js';
 import {
+  getLiveContextSnapshot,
+  isLiveContext,
+  withoutLiveContext,
+} from './live-conversation-context.js';
+import {
   isQuotaExhaustedError,
   formatQuotaExhaustedMessage,
 } from '../utils/quotaErrorDetection.js';
@@ -2624,7 +2629,9 @@ export class LlmChat {
     private readonly telemetryService?: UiTelemetryService,
   ) {
     if (!chatRecordingService) {
-      this.history = withoutCompactionTranscriptHint(history);
+      this.history = withoutLiveContext(
+        withoutCompactionTranscriptHint(history),
+      );
     }
     validateHistory(this.history);
     markCompressedHistory(this.history);
@@ -2929,7 +2936,9 @@ export class LlmChat {
     supportedModalities: InputModalities,
     retainMemorySnapshot = true,
     startupContextLengthToSkip = 0,
+    livePrompt?: string,
   ): Content[] {
+    const liveSnapshot = getLiveContextSnapshot(this.history, livePrompt);
     const catalog = this.config.getAutoMemoryContext?.() ?? '';
     const snapshot = getAutoMemorySnapshot(this.history, catalog);
     const permissionSnapshot = this.permissionContextEnabled
@@ -2944,9 +2953,11 @@ export class LlmChat {
       : retainMemorySnapshot
         ? [...this.history]
         : withoutAutoMemorySnapshots(this.history);
-    if (permissionSnapshot) {
+    if (permissionSnapshot || liveSnapshot) {
       if (history === this.history) history = [...history];
-      appendPermissionContext(history, permissionSnapshot);
+      if (permissionSnapshot)
+        appendPermissionContext(history, permissionSnapshot);
+      if (liveSnapshot) appendPermissionContext(history, liveSnapshot);
     }
     if (snapshot && retainMemorySnapshot) {
       appendAutoMemorySnapshot(history, snapshot);
@@ -2958,6 +2969,10 @@ export class LlmChat {
       this.getRequestHistory(currentUserContent, requestHistory),
       supportedModalities,
     ).slimmedHistory;
+    if (liveSnapshot && retainMemorySnapshot) {
+      this.history = history;
+      this.unaccountedContextSnapshots.add(liveSnapshot);
+    }
     if (permissionSnapshot && retainMemorySnapshot) {
       this.history = history;
       this.chatRecordingService?.recordPermissionContextSnapshot(
@@ -3584,10 +3599,15 @@ export class LlmChat {
     this.sendPromise = streamDonePromise;
     await previousSend;
 
-    const repl =
-      options?.isSessionTurn && !this.isForkedChat && !options.preparedRequest
-        ? this.config.getCodeModeSession?.()
-        : undefined;
+    const freshSessionSend =
+      options?.isSessionTurn && !this.isForkedChat && !options.preparedRequest;
+    const repl = freshSessionSend
+      ? this.config.getCodeModeSession?.()
+      : undefined;
+    // Freeze the transition across retries and reactive compaction of this send.
+    const livePrompt = freshSessionSend
+      ? this.config.getLiveConversationReminder?.()
+      : undefined;
     const { withReplNotice, onModelRequestDispatched } =
       createReplRequestNotice(repl, options?.onModelRequestDispatched);
 
@@ -3647,6 +3667,7 @@ export class LlmChat {
         requestModalities,
         true,
         startupContextLengthToSkip,
+        livePrompt,
       );
     const rebuildAfterCompaction = (
       startupContextWasMissing: boolean,
@@ -3746,9 +3767,11 @@ export class LlmChat {
           conservative = false,
         ): number => {
           const catalog = this.config.getAutoMemoryContext?.() ?? '';
-          const snapshot = getAutoMemorySnapshot(
-            [...this.history, pending],
-            catalog,
+          const pendingHistory = [...this.history, pending];
+          const snapshot = getAutoMemorySnapshot(pendingHistory, catalog);
+          const liveSnapshot = getLiveContextSnapshot(
+            pendingHistory,
+            livePrompt,
           );
           let pendingContent = snapshot
             ? {
@@ -3758,13 +3781,14 @@ export class LlmChat {
             : pending;
           const permissionSnapshot = this.permissionContextEnabled
             ? getPermissionContextSnapshot(
-                [...this.history, pending],
+                pendingHistory,
                 this.config.getApprovalMode(),
               )
             : undefined;
-          if (permissionSnapshot) {
+          for (const part of [permissionSnapshot, liveSnapshot]) {
+            if (!part) continue;
             const preview = [pendingContent];
-            appendPermissionContext(preview, permissionSnapshot);
+            appendPermissionContext(preview, part);
             pendingContent = preview[0];
           }
           const visiblePendingContent = catalog
@@ -3780,7 +3804,8 @@ export class LlmChat {
                     (part) =>
                       this.unaccountedContextSnapshots.has(part) &&
                       (catalog ||
-                        part.partMetadata?.[PERMISSION_CONTEXT_METADATA]),
+                        part.partMetadata?.[PERMISSION_CONTEXT_METADATA] ||
+                        isLiveContext(part)),
                   ),
                 )
               : [];
@@ -4327,6 +4352,7 @@ export class LlmChat {
         for (const part of userContent.parts ?? []) {
           if (
             part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true ||
+            isLiveContext(part) ||
             typeof part.partMetadata?.[PERMISSION_CONTEXT_METADATA] === 'string'
           ) {
             this.unaccountedContextSnapshots.add(part);
@@ -8283,7 +8309,8 @@ export class LlmChat {
           (part) =>
             this.unaccountedContextSnapshots.has(part) &&
             (catalogVisible ||
-              part.partMetadata?.[PERMISSION_CONTEXT_METADATA]),
+              part.partMetadata?.[PERMISSION_CONTEXT_METADATA] ||
+              isLiveContext(part)),
         ),
       );
       if (snapshots.length > 0) {

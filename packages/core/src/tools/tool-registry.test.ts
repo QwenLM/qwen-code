@@ -426,7 +426,7 @@ describe('ToolRegistry', () => {
           );
           expect(exec?.description).toContain('tools.other_tool(args:');
           expect(exec?.description?.includes(`tools.${name}(args:`)).toBe(
-            enabled,
+            name === 'propose_goal' || enabled,
           );
         }
         if (name === 'image_gen') {
@@ -956,21 +956,17 @@ describe('ToolRegistry', () => {
       expect(declared(toolRegistry)).toEqual(['alpha', 'middle', 'zeta']);
     });
 
-    it('only declares Goal proposals during an ACP turn with a responder', () => {
+    it('keeps ACP Goal declarations stable but gates the bridge by turn', () => {
       const acpConfig = acpGoalConfig();
       const registry = new ToolRegistry(acpConfig);
       register(registry, 'other_tool', 'propose_goal');
       const both = ['other_tool', 'propose_goal'];
-      expect(declared(registry)).toEqual(['other_tool']);
-      expect(declaredFiltered(registry, both)).toEqual(['other_tool']);
-      acpConfig.setGoalProposalTurnKey('user-turn');
-      expect(declared(registry)).toEqual(['other_tool', 'propose_goal']);
-      expect(declaredFiltered(registry, both)).toEqual([
-        'other_tool',
-        'propose_goal',
-      ]);
-      acpConfig.setGoalProposalTurnKey(undefined);
-      expect(declared(registry)).toEqual(['other_tool']);
+      for (const turn of [undefined, 'user-turn', undefined]) {
+        acpConfig.setGoalProposalTurnKey(turn);
+        expect(declared(registry)).toEqual(both);
+        expect(declaredFiltered(registry, both)).toEqual(both);
+        expect(registry.isToolDeclared('propose_goal')).toBe(!!turn);
+      }
     });
 
     it('keeps Goal proposals declared in an interactive terminal', () => {
@@ -1355,7 +1351,7 @@ describe('ToolRegistry', () => {
       ]);
     });
 
-    it('excludes unavailable Goal proposals from the deferred summary', () => {
+    it('keeps the deferred summary stable across ACP turns', () => {
       const acpConfig = acpGoalConfig();
       const registry = new ToolRegistry(acpConfig);
       register(
@@ -1363,8 +1359,9 @@ describe('ToolRegistry', () => {
         deferred('propose_goal', { description: 'propose a Goal' }),
       );
 
-      expect(registry.getDeferredToolSummary()).toEqual([]);
+      const initial = registry.getDeferredToolSummary();
       acpConfig.setGoalProposalTurnKey('user-turn');
+      expect(registry.getDeferredToolSummary()).toEqual(initial);
       expect(registry.getDeferredToolSummary()).toEqual([
         { name: 'propose_goal', description: 'propose a Goal' },
       ]);
