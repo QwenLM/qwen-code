@@ -601,10 +601,28 @@ export function reconcileEventInbox(
     }
   }
 
-  const resolvedItems =
-    newlyResolved.length > 0
-      ? [...newlyResolved, ...prev.resolvedItems].slice(0, MAX_RESOLVED_EVENTS)
-      : prev.resolvedItems;
+  // Rehydrate live ignores after reload, using current cards rather than stale snapshots.
+  const byId = new Map<string, ResolvedInboxItem>();
+  for (const item of Object.values(nextRawActiveById)) {
+    if (isEventAcked(item, ackMap)) {
+      byId.set(item.id, {
+        item,
+        reason: 'acked',
+        resolvedAt: ackMap[item.id].ackedAt,
+      });
+    }
+  }
+  for (const entry of [...newlyResolved, ...prev.resolvedItems]) {
+    if (
+      !byId.has(entry.item.id) &&
+      (entry.reason === 'auto_resolved' || isEventAcked(entry.item, ackMap))
+    ) {
+      byId.set(entry.item.id, entry);
+    }
+  }
+  const resolvedItems = [...byId.values()]
+    .sort((a, b) => b.resolvedAt - a.resolvedAt)
+    .slice(0, MAX_RESOLVED_EVENTS);
 
   const activeItems = Object.values(nextRawActiveById)
     .filter((item) => !isEventAcked(item, ackMap))
@@ -651,10 +669,10 @@ export function applyAckToEngineState(
     nextState: {
       ...state,
       activeItems: state.activeItems.filter((item) => !ackedIds.has(item.id)),
-      resolvedItems: [...resolvedAdditions, ...state.resolvedItems].slice(
-        0,
-        MAX_RESOLVED_EVENTS,
-      ),
+      resolvedItems: [
+        ...resolvedAdditions,
+        ...state.resolvedItems.filter(({ item }) => !ackedIds.has(item.id)),
+      ].slice(0, MAX_RESOLVED_EVENTS),
     },
     ackPatch,
   };

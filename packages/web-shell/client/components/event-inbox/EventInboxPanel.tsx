@@ -73,29 +73,24 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Spinner } from '../ui/spinner';
 import { useInboxBatch } from './useInboxBatch';
+import { InboxBindingFilter, matchesInboxBinding } from './InboxBindingFilter';
+import { InboxLocalActions, useInboxLocalActions } from './InboxLocalActions';
 import {
-  applyAckToEngineState,
   clampInboxSplitRatio,
   countEventInboxFilters,
   countEventInboxTabs,
-  createInitialEventInboxEngineState,
   DEFAULT_INBOX_SPLIT_RATIO,
   EVENT_INBOX_FILTERS,
   INBOX_WIDE_BREAKPOINT_PX,
   matchesEventInboxFilter,
   matchesSearchQuery,
   matchesWorkspaceScope,
-  pruneInboxAckMap,
-  readInboxAckMap,
   readInboxSplitRatio,
   reconcileEventInbox,
   resolveInboxNavigation,
   resolveNextEventExcludingEntity,
   selectTabItems,
-  writeInboxAckMap,
   writeInboxSplitRatio,
-  type EventInboxAckMap,
-  type EventInboxEngineState,
 } from './event-inbox-model';
 import {
   formatEventDetailChip,
@@ -472,16 +467,9 @@ export function EventInboxPanel({
     return duplicates;
   }, [cards]);
 
-  const [ackMap, setAckMap] = useState<EventInboxAckMap>(() =>
-    readInboxAckMap(),
-  );
-  const ackMapRef = useRef(ackMap);
-  ackMapRef.current = ackMap;
-  const [engineState, setEngineState] = useState<EventInboxEngineState>(() =>
-    createInitialEventInboxEngineState(),
-  );
-  const engineStateRef = useRef(engineState);
-  engineStateRef.current = engineState;
+  const local = useInboxLocalActions();
+  const { ackMap, engineState, setEngineState, mark } = local;
+  const [binding, setBinding] = useState('all');
   const mountedRef = useRef(true);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -511,7 +499,14 @@ export function EventInboxPanel({
         issuesLoaded: statusReportLoaded,
       }),
     );
-  }, [ackMap, cards, daemonIssues, loading, statusReportLoaded]);
+  }, [
+    ackMap,
+    cards,
+    daemonIssues,
+    loading,
+    statusReportLoaded,
+    setEngineState,
+  ]);
 
   const [activeTab, setActiveTab] = useState<EventInboxTab>('inbox');
   const [filter, setFilter] = useState<EventInboxFilter>('all');
@@ -594,9 +589,10 @@ export function EventInboxPanel({
       tabItems.filter(
         (item) =>
           matchesWorkspaceScope(item, workspaceFilter) &&
-          matchesSearchQuery(item, searchQuery, workspaceLabelOf),
+          matchesSearchQuery(item, searchQuery, workspaceLabelOf) &&
+          matchesInboxBinding(item, binding),
       ),
-    [searchQuery, tabItems, workspaceFilter, workspaceLabelOf],
+    [binding, searchQuery, tabItems, workspaceFilter, workspaceLabelOf],
   );
 
   const filterCounts = useMemo(
@@ -682,8 +678,11 @@ export function EventInboxPanel({
   );
 
   const acknowledgeItems = useCallback(
-    (itemsToAck: readonly EventInboxItem[], advanceSelected: boolean) => {
-      const now = Date.now();
+    (
+      itemsToAck: readonly EventInboxItem[],
+      advanceSelected: boolean,
+      bulk = false,
+    ) => {
       let nextSelectionId: string | undefined;
       if (advanceSelected && selectedEventId) {
         const ackedIdSet = new Set(
@@ -704,28 +703,13 @@ export function EventInboxPanel({
         }
       }
 
-      const { nextState, ackPatch } = applyAckToEngineState(
-        engineStateRef.current,
-        itemsToAck,
-        now,
-      );
-      if (Object.keys(ackPatch).length === 0) return;
-
-      const mergedAckMap = pruneInboxAckMap({
-        ...ackMapRef.current,
-        ...ackPatch,
-      });
-      ackMapRef.current = mergedAckMap;
-      engineStateRef.current = nextState;
-      setAckMap(mergedAckMap);
-      writeInboxAckMap(mergedAckMap);
-      setEngineState(nextState);
+      mark(itemsToAck, bulk);
 
       if (advanceSelected) {
         selectEventById(nextSelectionId);
       }
     },
-    [selectEventById, selectedEventId, visibleItems],
+    [mark, selectEventById, selectedEventId, visibleItems],
   );
 
   const handleAckSingle = useCallback(
@@ -744,7 +728,7 @@ export function EventInboxPanel({
 
   const handleAckVisible = useCallback(() => {
     const ackableVisible = visibleItems.filter((item) => item.ackable);
-    acknowledgeItems(ackableVisible, true);
+    acknowledgeItems(ackableVisible, true, true);
   }, [acknowledgeItems, visibleItems]);
 
   const batch = useInboxBatch({
@@ -1115,7 +1099,12 @@ export function EventInboxPanel({
                 <span>{filterCounts[candidate]}</span>
               </button>
             ))}
+            <InboxBindingFilter value={binding} onChange={setBinding} />
           </div>
+          <InboxLocalActions
+            actions={local}
+            resolved={activeTab === 'resolved'}
+          />
         </div>
 
         {actionError && !selectedItem ? (
@@ -1279,6 +1268,7 @@ export function EventInboxPanel({
                       ) : null}
                     </div>
 
+                    {resolvedReason === 'acked' && local.restoreButton(item)}
                     {!isResolvedTab ? (
                       <div
                         className={styles.cardQuickActions}
