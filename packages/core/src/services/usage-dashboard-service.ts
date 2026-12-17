@@ -78,6 +78,7 @@ function uniqueProject(
 const DEFAULT_HEATMAP_DAYS = 183;
 /** Cap on the per-day series length (guards a wide `range` like `all`). */
 const MAX_DAILY_DAYS = 92;
+const RECENT_DAILY_DAYS = 30;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 /**
  * Trailing days of per-request ledger loaded for the dashboard. Matches the
@@ -142,6 +143,8 @@ export interface UsageDashboard {
   generatedAt: string;
   /** The range these totals cover; the heatmap below is always ~6 months. */
   range: TimeRange;
+  /** Explicit local day selected instead of the default today. */
+  date?: string;
   summary: UsageDashboardTotals;
   /** Per-model token share for the range, sorted by tokens desc. */
   models: UsageModelShare[];
@@ -149,6 +152,8 @@ export interface UsageDashboard {
   skills: UsageSkillCall[];
   /** Per-day tokens + sessions across the range window (continuous axis). */
   daily: UsageDailyPoint[];
+  /** Last 30 local days in ascending order, always ending today. */
+  recentDaily?: UsageDailyPoint[];
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, UsageHeatmapDay>;
   heatmapDays: number;
@@ -157,6 +162,8 @@ export interface UsageDashboard {
 export interface LoadUsageDashboardOptions {
   /** Aggregation window for the summary totals. Defaults to `today`. */
   range?: TimeRange;
+  /** Validated local YYYY-MM-DD for a single-day (`today`) query. */
+  date?: string;
   /** Trailing days covered by the heatmap. Defaults to ~6 months. */
   heatmapDays?: number;
 }
@@ -1381,7 +1388,7 @@ function buildDaily(
     }
   }
   const out: UsageDailyPoint[] = [];
-  const cursor = startOfLocalDay(startMs);
+  let cursor = startOfLocalDay(startMs);
   const last = startOfLocalDay(endMs).getTime();
   // Advance by calendar day (DST-safe) rather than fixed ms steps.
   while (cursor.getTime() <= last) {
@@ -1392,7 +1399,7 @@ function buildDaily(
       tokens: byModel ? dayTokens(byModel).tokens : 0,
       sessions: sessionsByDay.get(key)?.size ?? 0,
     });
-    cursor.setDate(cursor.getDate() + 1);
+    cursor = shiftLocalDays(cursor, 1);
   }
   return out;
 }
@@ -1416,6 +1423,7 @@ export function buildUsageDashboard(
   options: LoadUsageDashboardOptions = {},
   ledgerDaily?: TokenUsageDailyByModel,
   runtimeScopes?: readonly UsageDashboardSources[],
+  nowDate = new Date(),
 ): UsageDashboard {
   const range: TimeRange = options.range ?? 'today';
   const heatmapDays =
@@ -1423,20 +1431,22 @@ export function buildUsageDashboard(
       ? Math.floor(options.heatmapDays)
       : DEFAULT_HEATMAP_DAYS;
 
-  const nowDate = new Date();
   const now = nowDate.getTime();
   const endedRecords = records.filter(
     (record) => record.transcriptSupplement === true || record.timestamp <= now,
   );
   const todayKey = localDateKey(now);
   const rangeStart = getTimeRangeBounds(range, nowDate).start;
-  const rangeStartKey = localDateKey(rangeStart.getTime());
+  const rangeStartKey = options.date ?? localDateKey(rangeStart.getTime());
+  const rangeEndKey = options.date ?? todayKey;
   // These fields only exist on session records, but they use the same whole-day
   // window as the token table rather than a rolling millisecond cut-off.
-  const report = aggregateUsage(
-    filterUsageRecordsByLocalDay(endedRecords, rangeStartKey, todayKey),
-    'all',
+  const windowRecords = filterUsageRecordsByLocalDay(
+    endedRecords,
+    rangeStartKey,
+    rangeEndKey,
   );
+  const report = aggregateUsage(windowRecords, 'all');
 
   const table: UsageDayModelTable = new Map();
   if (runtimeScopes) {
@@ -1457,7 +1467,7 @@ export function buildUsageDashboard(
   } else {
     mergeUsageDayModelTables(table, buildUsageDayTable(records, ledgerDaily));
   }
-  const windowModels = sumUsageWindowByModel(table, rangeStartKey, todayKey);
+  const windowModels = sumUsageWindowByModel(table, rangeStartKey, rangeEndKey);
   let requests = 0;
   for (const m of windowModels.values()) requests += m.requests;
 
@@ -1494,9 +1504,9 @@ export function buildUsageDashboard(
     thoughtsTokens,
     requests,
     sessions: countActiveSessions(
-      endedRecords,
+      windowRecords,
       rangeStartKey,
-      todayKey,
+      rangeEndKey,
       ledgerDaily,
       runtimeScopes,
       now,
@@ -1525,14 +1535,19 @@ export function buildUsageDashboard(
     rangeStart.getTime(),
     shiftLocalDays(nowDate, -(MAX_DAILY_DAYS - 1)).getTime(),
   );
-  const daily = buildDaily(
+  const recentStart = shiftLocalDays(nowDate, -(RECENT_DAILY_DAYS - 1));
+  const series = buildDaily(
     table,
     records,
-    dailyStart,
+    Math.min(dailyStart, recentStart.getTime()),
     now,
     ledgerDaily,
     runtimeScopes,
   );
+  const recentDaily = series.slice(-RECENT_DAILY_DAYS);
+  const daily = options.date
+    ? [{ date: options.date, tokens: totalTokens, sessions: summary.sessions }]
+    : series.filter((point) => point.date >= rangeStartKey);
 
   // The heatmap covers the trailing `heatmapDays` (~12 months in the UI),
   // independent of `range`.
@@ -1549,10 +1564,12 @@ export function buildUsageDashboard(
   return {
     generatedAt: new Date(now).toISOString(),
     range,
+    ...(options.date && { date: options.date }),
     summary,
     models,
     skills,
     daily,
+    recentDaily,
     heatmap,
     heatmapDays,
   };

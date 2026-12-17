@@ -4406,17 +4406,18 @@ export const ChatEditor = memo(
               known={contextUsageKnown}
               controls={contextUsageControls}
               onOpenDetails={onOpenContextUsage}
-              showSnapshotHint={contextRingHint}
+              onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
             >
               <button
                 className={`${styles.toolBtn} ${styles.contextUsageBtn}`}
                 data-hide-during-mobile-voice
                 data-web-shell-context-usage
-                onClick={(e) => {
-                  e.stopPropagation();
-                  contextRingAction?.();
-                }}
-                disabled={!contextRingAction && contextUsageKnown === undefined}
+                onClick={(e) => e.stopPropagation()}
+                disabled={
+                  !contextRingAction &&
+                  !knownContextUsage &&
+                  !contextUsageControls
+                }
                 aria-label={
                   knownContextUsage
                     ? t('status.contextUsed', {
