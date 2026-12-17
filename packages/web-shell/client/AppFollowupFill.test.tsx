@@ -79,7 +79,7 @@ describe('App follow-up fill', () => {
     expect(testState.savedDrafts).toEqual(['keep draft']);
     expect(testState.prompt).toBe('Explore the repo');
     testState.prompt = 'shell draft';
-    testState.shellMode = true;
+    testState.chatEditorShellMode = true;
     await act(async () => {
       accept!.click();
       await flush();
