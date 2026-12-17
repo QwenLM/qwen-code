@@ -56,6 +56,7 @@ export type OverviewPrSignalKind =
 export interface OverviewPrSummary {
   kind: OverviewPrSignalKind;
   prNumber: number;
+  prUrl?: string;
   count?: number;
   needsAction: boolean;
   mergedPendingCleanup: boolean;
@@ -190,6 +191,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'conflict',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -198,6 +200,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'failingCi',
         prNumber: pr.number,
+        prUrl: pr.url,
         count:
           attention.failingChecksCount > 0
             ? attention.failingChecksCount
@@ -210,6 +213,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'changesRequested',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -218,6 +222,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'unresolvedThreads',
         prNumber: pr.number,
+        prUrl: pr.url,
         count: attention.unresolvedReviewThreadsCount,
         needsAction: true,
         mergedPendingCleanup: false,
@@ -227,6 +232,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'behind',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -235,6 +241,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'mergeBlocked',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -243,6 +250,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'mergeReady',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -251,6 +259,7 @@ export function deriveSessionPrSummary(
       consider({
         kind: 'pendingCi',
         prNumber: pr.number,
+        prUrl: pr.url,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -264,6 +273,7 @@ export function deriveSessionPrSummary(
       ? {
           kind: 'merged' as const,
           prNumber: latestMergedPr.number,
+          prUrl: latestMergedPr.url,
           needsAction: false,
           mergedPendingCleanup: true,
         }

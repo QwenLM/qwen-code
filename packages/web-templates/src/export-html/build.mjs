@@ -477,13 +477,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
 // unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
 // margins.
-// Merging latest main (including #21014 sidebar parent activity sort, #21043
-// settings, #21083 desktop turn header icons) plus the model-retry visibility
-// UI and its five locale catalogs measures 2,171,417 injected JS bytes
-// (component CSS 2,009,288) on Node 22.23.4. Merging #21108 Channels activity
-// logs transcript stubs lowers the merged measurement to 2,167,085 injected JS
-// bytes (component CSS 2,009,288). Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_085;
+// Merging main 4db6d30716b5 (the 2,170,010 row plus main's own growth since
+// f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
+// component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
+// inlined into the managed-session export entry measures 2,173,789 injected
+// JS bytes on Node 26.12.1. Re-track with the same 713 / 1,713 margins.
+// Merging main up to 5d89fe194a9c plus the model-retry visibility UI and its
+// five locale catalogs (including the Channels activity-log transcript stubs)
+// measures 2,170,188 injected JS bytes on Node 22.23.4 (component CSS
+// 2,009,288). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_188;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
