@@ -298,6 +298,7 @@ function loadWatchStateForManualAudit(
   state: PrWatchState;
   workspaceCwd?: string;
   worktreePath?: string;
+  strict?: boolean;
 } | null {
   const cached = driver.getObservedPrWatch(prKey);
   if (!cached) return null;
@@ -307,6 +308,7 @@ function loadWatchStateForManualAudit(
     ...(cached.recipient.worktreePath
       ? { worktreePath: cached.recipient.worktreePath }
       : {}),
+    ...(cached.strict ? { strict: true } : {}),
   };
 }
 
@@ -418,7 +420,9 @@ export function createAutofixFleetAuditRouteDeps(
         prKey: parsed.prKey,
         identity: loaded.state.pr,
         headSha,
-        ...(loaded.state.audit?.strict === true ? { strict: true } : {}),
+        ...(loaded.state.audit?.strict === true || loaded.strict === true
+          ? { strict: true }
+          : {}),
         recipient: {
           sessionId: input.sessionId,
           workspaceCwd: input.workspaceCwd,

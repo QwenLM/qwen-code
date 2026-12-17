@@ -426,7 +426,11 @@ export class AutofixCentralDriver {
   private readonly goneSessions = new Map<string, number>();
   private readonly lastObserved = new Map<
     string,
-    { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
+    {
+      state: PrWatchState;
+      recipient: AutofixPrWatchStateRecipient;
+      strict?: boolean;
+    }
   >();
   private collisionGroupByPrKey = new Map<string, string>();
 
@@ -525,10 +529,12 @@ export class AutofixCentralDriver {
   }
 
   /** Latest observed watch state + recipient for a canonical `prKey`. */
-  getObservedPrWatch(
-    prKey: string,
-  ):
-    | { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
+  getObservedPrWatch(prKey: string):
+    | {
+        state: PrWatchState;
+        recipient: AutofixPrWatchStateRecipient;
+        strict?: boolean;
+      }
     | undefined {
     return this.lastObserved.get(prKey);
   }
@@ -1062,7 +1068,7 @@ export class AutofixCentralDriver {
     rememberBounded(
       this.lastObserved,
       prKey,
-      { state, recipient },
+      { state, recipient, ...(observation.strict ? { strict: true } : {}) },
       MAX_REVIEW_CURSORS,
     );
 
