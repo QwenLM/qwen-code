@@ -559,6 +559,7 @@ export class McpClientManager {
    */
   private discoveryInFlight?: Promise<void>;
   private readonly poolRestores = new Map<string, Promise<void>>();
+  private poolRestoresEnabled = true;
 
   /**
    * set true by
@@ -1615,6 +1616,7 @@ export class McpClientManager {
     // none would be reachable for subsequent tool calls. A fresh
     // discovery pass means we're past any prior shutdown phase.
     this.stopTimedOut = false;
+    this.poolRestoresEnabled = true;
     this.discoveryState = MCPDiscoveryState.IN_PROGRESS;
     // also write the
     // module-global `mcpDiscoveryState`. Pre-fix the pool path only
@@ -1827,6 +1829,7 @@ export class McpClientManager {
   // A restart only republishes the catalog to sessions still subscribed to
   // the entry. Reacquire a missing handle without discovering unrelated servers.
   async restorePooledConnection(name: string): Promise<void> {
+    if (!this.poolRestoresEnabled) return;
     const pool = this.pool;
     if (!pool || this.pooledConnections.has(name) || this.clients.has(name))
       return;
@@ -1925,6 +1928,8 @@ export class McpClientManager {
    * This is the cleanup method to be called on application exit.
    */
   async stop(): Promise<void> {
+    // A workspace restart can still see this session until teardown finishes.
+    this.poolRestoresEnabled = false;
     // Stop all health checks first
     this.stopAllHealthChecks();
     this.poolRestores.clear();

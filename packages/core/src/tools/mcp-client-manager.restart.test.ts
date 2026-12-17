@@ -34,13 +34,14 @@ function setup(gate: Partial<Config> = {}) {
   const acquire = vi.fn().mockResolvedValue(conn);
   const pool = {
     acquire,
+    getBudget: () => undefined,
     releaseSession: vi.fn(),
   } as unknown as McpTransportPool;
   const registry = {
     removeMcpToolsByServer: vi.fn(),
   } as unknown as ToolRegistry;
   const manager = new McpClientManager(config, registry, { pool });
-  return { manager, acquire, conn, server };
+  return { manager, acquire, conn, server, config };
 }
 
 describe('McpClientManager pooled restart', () => {
@@ -69,6 +70,25 @@ describe('McpClientManager pooled restart', () => {
     const { manager, acquire } = setup(gate);
     await manager.restorePooledConnection('srv');
     expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('ignores restart requests received after the manager stopped', async () => {
+    const { manager, acquire } = setup();
+    await manager.stop();
+    await manager.restorePooledConnection('srv');
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('allows restores again after a fresh pooled discovery', async () => {
+    const { manager, acquire, conn, config } = setup({
+      isMcpServerDisabled: (name) => name !== 'srv',
+    });
+    await manager.stop();
+    await manager.discoverAllMcpTools(config);
+    expect(acquire).toHaveBeenCalledOnce();
+    conn.on.mock.calls[0][1]({ kind: 'failed' });
+    await manager.restorePooledConnection('srv');
+    expect(acquire).toHaveBeenCalledTimes(2);
   });
 
   it.each(['disconnect', 'stop'])(
