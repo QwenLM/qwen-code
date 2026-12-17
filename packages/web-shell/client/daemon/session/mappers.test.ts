@@ -2107,3 +2107,47 @@ describe('Workflow mode configuration', () => {
     },
   );
 });
+
+it('preserves reasoningPreview and description when applySessionConfigContext updates models', () => {
+  const providers = workspaceProvidersWithConfigOptions([
+    {
+      id: 'reasoning_effort',
+      currentValue: 'high',
+      options: [{ value: 'none' }, { value: 'low' }, { value: 'high' }],
+      _meta: { 'qwenCode/reasoning': { defaultEffort: 'high' } },
+    },
+  ]);
+  providers.providers[0]!.models[0]!.description = 'Flagship coding model';
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    providers,
+    models: mapProviderStatus(providers).models,
+  };
+  const after = applySessionConfigContext(
+    current,
+    {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace',
+      state: {
+        models: {
+          currentModelId: 'qwen3.8-max',
+          availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+        },
+      },
+    },
+    current.models,
+  );
+  expect(after.models).toEqual([
+    expect.objectContaining({
+      id: 'qwen3.8-max',
+      description: 'Flagship coding model',
+      reasoningPreview: {
+        enabled: true,
+        effort: 'high',
+        efforts: ['low', 'high'],
+        defaultEffort: 'high',
+      },
+    }),
+  ]);
+});

@@ -183,6 +183,7 @@ import {
   mapSessionContextReasoning,
   mapSupportedCommands,
   mapWorkspaceSkills,
+  mergeModelMetadata,
   selectGoalStateFromRead,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
@@ -624,17 +625,28 @@ function mergeTranscriptHistoryBlocks(
     if (block.kind !== 'prompt_cancelled' || !block.promptId) return block;
     displayedCancelledPromptIds.add(block.promptId);
     const persisted = cancellations.get(block.promptId);
+    if (persisted?.kind !== 'prompt_cancelled') {
+      return block;
+    }
+    const nextElapsedMs = persisted.elapsedMs ?? block.elapsedMs;
+    const nextReason = persisted.reason ?? block.reason;
     if (
-      persisted?.kind !== 'prompt_cancelled' ||
+      nextElapsedMs === block.elapsedMs &&
+      nextReason === block.reason &&
       persisted.elapsedMs === undefined
     ) {
       return block;
     }
     return {
       ...block,
-      elapsedMs: persisted.elapsedMs,
-      serverTimestamp: persisted.serverTimestamp,
-      sourceRecordIds: persisted.sourceRecordIds,
+      ...(nextElapsedMs !== undefined ? { elapsedMs: nextElapsedMs } : {}),
+      ...(nextReason ? { reason: nextReason } : {}),
+      ...(persisted.serverTimestamp !== undefined
+        ? { serverTimestamp: persisted.serverTimestamp }
+        : {}),
+      ...(persisted.sourceRecordIds
+        ? { sourceRecordIds: persisted.sourceRecordIds }
+        : {}),
     };
   });
   return [
@@ -3994,7 +4006,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             const sessionModels =
               contextModelStatus &&
               (contextModelStatus.models.length > 0 || hasContextModelCatalog)
-                ? contextModelStatus.models
+                ? mergeModelMetadata(
+                    contextModelStatus.models,
+                    providerModelStatus.models,
+                  )
                 : providerModelStatus.models;
             const sessionCurrentModel =
               contextModelStatus?.currentModel ??

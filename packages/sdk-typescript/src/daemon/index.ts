@@ -5,8 +5,15 @@
  */
 
 export type {
+  DaemonCleanupCategory,
+  DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
+  DaemonCleanupReason,
+  DaemonCleanupReport,
+  DaemonCleanupRunRequest,
+  DaemonCleanupRunResponse,
   DaemonCleanupSnapshot,
+  DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
 export type {
   ManagedPackageManifest,
@@ -809,6 +816,12 @@ export type {
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';
 export type {
+  AutofixFleetAuditEntry,
+  AutofixFleetAuditTriggerResponse,
+  AutofixFleetCollisionGroupSummary,
+  PrWatchAuditPhase,
+} from './autofix-fleet-types.js';
+export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
   DaemonSessionSearchStreamHit,
@@ -1093,6 +1106,8 @@ export {
   parseQwenAgentMessageMeta,
 } from './session-agents.js';
 export type {
+  AgentMentionRemoteTarget,
+  AgentMessageTokenUsage,
   QwenAgentMessageMeta,
   SessionAgentAuthor,
   SessionMessageTarget,
@@ -1167,9 +1182,17 @@ export type {
 } from './capabilities.js';
 
 export type {
+  DaemonDiskHeadroomSummary,
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from './disk-space-types.js';
+
+export type {
+  DaemonHostMemoryLevel,
+  DaemonHostMemoryScope,
+  DaemonHostMemorySnapshot,
+  DaemonHostMemorySource,
+} from './host-memory-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

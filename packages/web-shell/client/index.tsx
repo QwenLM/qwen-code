@@ -285,6 +285,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
 
 /** Alias for consumers who prefer a standalone naming style. */
 export const StandaloneWebShell = WebShellWithProviders;
+export type StandaloneWebShellProps = WebShellWithProvidersProps;
 
 export type {
   WebShellApi,
@@ -454,6 +455,7 @@ export type { WebShellModelManagementOptions } from './modelManagement';
 export type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
+  WebShellModelPickerItemDetailsContext,
   WebShellModelPickerMount,
   WebShellModelPickerOptions,
 } from './model-picker';

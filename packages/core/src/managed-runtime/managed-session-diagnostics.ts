@@ -100,7 +100,7 @@ export class ManagedSessionDiagnostics {
             ),
           );
           entry.modelStatsRef =
-            record.schemaVersion === 2 ? record.modelStatsRef : null;
+            record.schemaVersion === 1 ? null : record.modelStatsRef;
         }),
       );
     }
@@ -151,7 +151,7 @@ export class ManagedSessionDiagnostics {
       'history_maintenance',
     )) {
       const maintenance = parseHistoryMaintenance(entry.record);
-      if (maintenance.schemaVersion === 2 && maintenance.modelStatsRef)
+      if (maintenance.schemaVersion !== 1 && maintenance.modelStatsRef)
         refs.set(
           maintenance.modelStatsRef.resourceId,
           maintenance.modelStatsRef,

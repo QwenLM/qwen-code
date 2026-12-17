@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  createsThreadSession,
+  isWebShellSessionSource,
+  resolveSessionModelPolicy,
+} from '../session-model-policy.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import { forwardSessionTaskRuntimeRead } from './shell-task-runtime-route.js';
 import {
@@ -74,7 +79,10 @@ import type {
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
-import type { SubSessionLauncher } from '../create-sub-session.js';
+import {
+  SubSessionLaunchRefusal,
+  type SubSessionLauncher,
+} from '../create-sub-session.js';
 import { DaemonLinkError } from '../daemon-link-client.js';
 import {
   normalizeSessionArtifactListFilter,
@@ -86,6 +94,7 @@ import {
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import * as wtInit from './worktree-initial-cwd.js';
 import { sendTypedWorktreeCreateError } from './session-worktree-create-error.js';
+import { registerSessionExternalRecordsRoute } from './session-external-records.js';
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
@@ -114,7 +123,7 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   isValidSessionId,
   normalizeSessionIdForLookup,
@@ -281,12 +290,12 @@ import {
   extractPromptHistoryText,
   type WorkspaceInputHistoryKind,
 } from '../workspace-input-history.js';
-import { GENERATION_MAX_PROMPT_BYTES } from '../../acp-integration/generation.js';
+import { GENERATION_MAX_PROMPT_BYTES } from '@qwen-code/serve/support/acp-integration/generation.js';
 import {
   PERSIST_REASONING_SELECTION_META_KEY,
   REASONING_SELECTION_PERSISTED_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
-} from '../../acp-integration/model-configuration.js';
+} from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import {
   formatGenerationSse,
   GENERATION_HEARTBEAT_MS,
@@ -302,6 +311,7 @@ import {
   sendUntrustedSessionOwnerResponse,
 } from './session-routing-errors.js';
 import { captureRuntimeGenerationAssertion as captureRuntimeGenerationAssertionShared } from './runtime-generation-assertion.js';
+import { registerSessionCompactRoutes } from './session-compact.js';
 import { registerSessionTitleSuggestionRoutes } from './session-title-suggestion.js';
 import {
   branchExists,
@@ -454,7 +464,8 @@ interface RegisterSessionRoutesDeps {
   standaloneSessionService?: Pick<
     StandaloneSessionService,
     'restoreLegacyForCompatibility' | 'dispatchPrompt' | 'continueSession'
-  >;
+  > &
+    Partial<Pick<StandaloneSessionService, 'resume'>>;
 }
 
 const ARTIFACT_LIBRARY_CONCURRENCY = 4;
@@ -626,6 +637,13 @@ export function registerSessionRoutes(
   // Registered here (not in createServeApp) so server.ts stays within its
   // file-size ratchet ceiling; registerSessionRoutes already holds these deps.
   registerSessionTitleSuggestionRoutes(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+  });
+  registerSessionCompactRoutes(app, {
     workspaceRegistry,
     archiveCoordinator,
     mutate,
@@ -2513,10 +2531,14 @@ export function registerSessionRoutes(
       sendBridgeError(res, error, { route: 'POST /session' });
       return;
     }
-    const modelServiceId =
+    let modelServiceId =
       typeof body['modelServiceId'] === 'string'
         ? (body['modelServiceId'] as string)
         : undefined;
+    const explicitModelServiceId = modelServiceId?.trim()
+      ? modelServiceId
+      : undefined;
+    if (!explicitModelServiceId) modelServiceId = undefined;
     // Per-request `sessionScope` override. Validate at the route
     // boundary so a 400 surfaces before touching the bridge.
     const rawSessionScope = body['sessionScope'];
@@ -2638,6 +2660,23 @@ export function registerSessionRoutes(
       // this block. Re-check the captured runtime before any branch, worktree,
       // or bridge side effect in case its generation changed during the scan.
       assertRuntimeGenerationOpen?.();
+      const modelPolicyEnv = runtime.env?.effectiveEnv;
+      if (
+        !startupConfig &&
+        !explicitModelServiceId &&
+        createsThreadSession(sessionScope, body, requestedSessionId) &&
+        isWebShellSessionSource(source.sourceType) &&
+        runtime.trusted &&
+        !runtime.routeFileSystemFactory.sshWorkspace &&
+        modelPolicyEnv
+      ) {
+        startupConfig = await resolveSessionModelPolicy(
+          workspaceCwd,
+          modelPolicyEnv,
+        );
+        if (startupConfig) modelServiceId = undefined;
+        assertRuntimeGenerationOpen?.();
+      }
       const rawBranch = body['branch'];
       if (rawBranch !== undefined && rawBranch !== null) {
         if (body['worktree'] !== undefined && body['worktree'] !== null) {
@@ -4856,6 +4895,7 @@ export function registerSessionRoutes(
         } catch (error) {
           if (
             !(error instanceof DaemonLinkError) &&
+            !(error instanceof SubSessionLaunchRefusal) &&
             (!(error instanceof Error) || error.constructor !== Error)
           ) {
             throw error;
@@ -8515,11 +8555,13 @@ export function registerSessionRoutes(
           sortBy !== 'updatedAt' &&
           sortBy !== 'createdAt' &&
           sortBy !== 'lastUserPromptAt' &&
-          sortBy !== 'recencyAt'
+          sortBy !== 'recencyAt' &&
+          sortBy !== 'archivedAt' &&
+          sortBy !== 'alphabetical'
         ) {
           res.status(400).json({
             error:
-              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", or "recencyAt"',
+              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", "recencyAt", "archivedAt", or "alphabetical"',
             code: 'invalid_session_sort',
           });
           return;
@@ -8561,6 +8603,13 @@ export function registerSessionRoutes(
             return;
           }
           archiveState = rawArchiveState;
+        }
+        if (sortBy === 'archivedAt' && archiveState !== 'archived') {
+          res.status(400).json({
+            error: '`sortBy="archivedAt"` requires `archiveState="archived"`',
+            code: 'invalid_session_sort',
+          });
+          return;
         }
         const rawParentSessionId = req.query['parentSessionId'];
         let parentSessionId: string | undefined;
@@ -8611,11 +8660,13 @@ export function registerSessionRoutes(
             parentSessionId !== undefined ||
             parsedSource.sourceType !== undefined ||
             sortBy === 'lastUserPromptAt' ||
-            sortBy === 'recencyAt'
+            sortBy === 'recencyAt' ||
+            sortBy === 'archivedAt' ||
+            sortBy === 'alphabetical'
           ) {
             res.status(400).json({
               error:
-                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency sorting',
+                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency/archived/alphabetical sorting',
               code: 'invalid_session_live_only_filter',
             });
             return;
@@ -9909,15 +9960,18 @@ export function registerSessionRoutes(
     withOwnerMutableSession(
       'POST /session/:id/recap',
       async (req, res, sessionId, runtime) => {
-        // Wraps `generateSessionRecap` so daemon clients can fetch a
+        // Wraps `SessionRecapGenerator` so daemon clients can fetch a
         // one-sentence "where did I leave off" summary without a full
         // prompt turn. Best-effort — `recap: null` on short history or
         // transient model failure is a normal 200, not an error.
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        const context = clientId !== undefined ? { clientId } : undefined;
         const response = await runtime.bridge.generateSessionRecap(
           sessionId,
-          clientId !== undefined ? { clientId } : undefined,
+          req.body?.trigger === 'automatic'
+            ? { ...context, trigger: 'automatic' }
+            : context,
         );
         if (daemonLog) {
           const recap = response.recap;
@@ -10782,5 +10836,14 @@ export function registerSessionRoutes(
       { cwdBound: 'sync-output-language' },
     ),
   );
+  registerSessionExternalRecordsRoute(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+    conversationRuntimeActivity: deps.conversationRuntimeActivity,
+    standaloneSessionService: deps.standaloneSessionService,
+  });
   return { resolveSubagentSessionRuntime };
 }

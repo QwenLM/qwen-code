@@ -3841,7 +3841,7 @@ describe('DaemonSessionProvider', () => {
     expect(connection?.models?.[0]?.reasoningPreview?.effort).toBe('xhigh');
   });
 
-  it('restores workspace reasoning preview after clearing live context models', async () => {
+  it('keeps the workspace reasoning preview separate from live session effort across clear', async () => {
     sdkMocks.workspaceProviders.mockResolvedValue(
       workspaceProvidersWithReasoningPreview(),
     );
@@ -3887,7 +3887,11 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(connection?.context?.sessionId).toBe('lazy-session');
-    expect(connection?.models?.[0]?.reasoningPreview).toBeUndefined();
+    expect(connection?.reasoning?.effort).toBe('medium');
+    expect(connection?.models?.[0]).toMatchObject({
+      contextWindow: 131_072,
+      reasoningPreview: { effort: 'xhigh' },
+    });
 
     await act(async () => {
       await actions?.clearSession();
@@ -3895,6 +3899,8 @@ describe('DaemonSessionProvider', () => {
 
     expect(connection?.sessionId).toBeUndefined();
     expect(connection?.context).toBeUndefined();
+    expect(connection?.reasoning).toBeUndefined();
+    expect(connection?.models?.[0]?.contextWindow).toBeUndefined();
     expect(connection?.models?.[0]?.reasoningPreview).toEqual({
       enabled: true,
       effort: 'xhigh',

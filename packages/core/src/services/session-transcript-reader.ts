@@ -98,6 +98,15 @@ import {
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
 import {
+  assertTranscriptSnapshotIndexable,
+  withTranscriptAutoCompact,
+} from './session-transcript-compactor.js';
+import {
+  SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+  SessionTranscriptTooLargeError,
+  type SessionTranscriptLimitDimension,
+} from './session-transcript-limits.js';
+import {
   ManagedSessionProjectionLimitError,
   readManagedSessionRecordsAndTitle,
 } from '../managed-runtime/managed-session-message-projection.js';
@@ -276,7 +285,6 @@ export type {
 export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
 export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
 export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
-export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES = 256 * 1024 * 1024;
 const SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES = 256 * 1024 * 1024;
@@ -315,45 +323,8 @@ export class SessionTranscriptSnapshotUnavailableError extends Error {
 
 class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
 
-export type SessionTranscriptLimitDimension =
-  | 'snapshot'
-  | 'line'
-  | 'index'
-  | 'replay'
-  | 'artifact_library';
-
-export class SessionTranscriptTooLargeError extends Error {
-  readonly dimension: SessionTranscriptLimitDimension;
-  readonly measuredBytes?: number;
-  readonly retryable?: boolean;
-
-  constructor(
-    readonly sessionId: string,
-    readonly snapshotSize: number,
-    readonly maxBytes: number,
-    details?: {
-      dimension?: SessionTranscriptLimitDimension;
-      measuredBytes?: number;
-      retryable?: boolean;
-    },
-  ) {
-    const dimension = details?.dimension ?? 'snapshot';
-    const measuredBytes = details?.measuredBytes;
-    const message =
-      dimension === 'snapshot'
-        ? `Transcript snapshot for session ${sessionId} is too large to index (${snapshotSize} bytes, max ${maxBytes} bytes)`
-        : `Transcript ${dimension} for session ${sessionId} exceeds limit (${measuredBytes ?? snapshotSize} bytes, max ${maxBytes} bytes; file size ${snapshotSize} bytes)`;
-    super(message);
-    this.name = 'SessionTranscriptTooLargeError';
-    this.dimension = dimension;
-    if (measuredBytes !== undefined) {
-      this.measuredBytes = measuredBytes;
-    }
-    if (details?.retryable !== undefined) {
-      this.retryable = details.retryable;
-    }
-  }
-}
+export { SESSION_TRANSCRIPT_MAX_INDEX_BYTES, SessionTranscriptTooLargeError };
+export type { SessionTranscriptLimitDimension };
 
 export class SessionTranscriptPageTooLargeError extends Error {
   constructor(
@@ -2729,17 +2700,7 @@ async function buildIndex(params: {
   const { filePath, fileIdentity, snapshotSize, lastUpdated, signal } = params;
   signal?.throwIfAborted();
   const sessionId = path.basename(filePath, '.jsonl');
-  if (snapshotSize > SESSION_TRANSCRIPT_MAX_INDEX_BYTES) {
-    debugLogger.warn(
-      `index rejected: snapshot too large session=${sessionId} ` +
-        `snapshotSize=${snapshotSize} max=${SESSION_TRANSCRIPT_MAX_INDEX_BYTES}`,
-    );
-    throw new SessionTranscriptTooLargeError(
-      sessionId,
-      snapshotSize,
-      SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
-    );
-  }
+  assertTranscriptSnapshotIndexable(sessionId, snapshotSize);
 
   let builtIndex: TranscriptIndex;
   let usedBase:
@@ -3403,7 +3364,17 @@ function makeNativeSelectErrorFactories() {
   };
 }
 
-async function getCachedIndex(params: {
+async function getCachedIndex(
+  params: Parameters<typeof getCachedIndexOnce>[0],
+  options: { allowAutoCompact?: boolean } = {},
+): Promise<TranscriptIndex> {
+  if (options.allowAutoCompact === false) {
+    return getCachedIndexOnce(params);
+  }
+  return withTranscriptAutoCompact(params, getCachedIndexOnce);
+}
+
+async function getCachedIndexOnce(params: {
   filePath: string;
   fileIdentity: SessionTranscriptFileIdentity;
   snapshotSize: number;
@@ -5555,12 +5526,12 @@ export class SessionTranscriptReader {
       index &&
       !indexHasManagedHeader(index) &&
       this.allowPersistedIndexCache &&
-      snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
+      index.snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
       !getCachedTurnProjection({
         filePath,
-        fileIdentity,
-        snapshotSize,
-        lastUpdated,
+        fileIdentity: index.fileIdentity,
+        snapshotSize: index.snapshotSize,
+        lastUpdated: index.lastUpdated,
       })
     ) {
       const healed = buildCompactTurnHookProjectionFromIndex(
@@ -5579,11 +5550,11 @@ export class SessionTranscriptReader {
       v: SESSION_TRANSCRIPT_TURN_INDEX_VERSION,
       kind: 'turn_index',
       sessionId,
-      fileIdentity,
-      snapshotSize,
+      fileIdentity: index?.fileIdentity ?? fileIdentity,
+      snapshotSize: index?.snapshotSize ?? snapshotSize,
       leafUuid: index?.leafUuid ?? '',
       startTime,
-      lastUpdated,
+      lastUpdated: index?.lastUpdated ?? lastUpdated,
     };
     return { index, snapshotState };
   }
@@ -5894,19 +5865,22 @@ export class SessionTranscriptReader {
     let index: TranscriptIndex;
     const indexStartedAt = performance.now();
     try {
-      index = await getCachedIndex({
-        filePath,
-        fileIdentity,
-        snapshotSize: stats.size,
-        lastUpdated,
-        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-        allowPersistedIndexCache: this.allowPersistedIndexCache,
-        onCacheState: (state) =>
-          addDaemonRequestAttribute(
-            'qwen-code.daemon.session_restore.index_cache_state',
-            state,
-          ),
-      });
+      index = await getCachedIndex(
+        {
+          filePath,
+          fileIdentity,
+          snapshotSize: stats.size,
+          lastUpdated,
+          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          onCacheState: (state) =>
+            addDaemonRequestAttribute(
+              'qwen-code.daemon.session_restore.index_cache_state',
+              state,
+            ),
+        },
+        { allowAutoCompact: false },
+      );
     } catch (error) {
       if (error instanceof EmptySessionTranscriptError) {
         if (
@@ -6669,19 +6643,22 @@ export class SessionTranscriptReader {
     const lastUpdated = new Date(stats.mtimeMs).toISOString();
     const indexStartedAt = performance.now();
     try {
-      index = await getCachedIndex({
-        filePath,
-        fileIdentity,
-        snapshotSize: stats.size,
-        lastUpdated,
-        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-        allowPersistedIndexCache: this.allowPersistedIndexCache,
-        onCacheState: (state) =>
-          addDaemonRequestAttribute(
-            'qwen-code.daemon.session_restore.index_cache_state',
-            state,
-          ),
-      });
+      index = await getCachedIndex(
+        {
+          filePath,
+          fileIdentity,
+          snapshotSize: stats.size,
+          lastUpdated,
+          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          onCacheState: (state) =>
+            addDaemonRequestAttribute(
+              'qwen-code.daemon.session_restore.index_cache_state',
+              state,
+            ),
+        },
+        { allowAutoCompact: false },
+      );
     } catch (error) {
       if (error instanceof EmptySessionTranscriptError) {
         if (
@@ -7166,8 +7143,8 @@ export class SessionTranscriptReader {
     const cursorState: SessionTranscriptCursorState = {
       v: SESSION_TRANSCRIPT_CURSOR_VERSION,
       sessionId,
-      fileIdentity,
-      snapshotSize,
+      fileIdentity: index.fileIdentity,
+      snapshotSize: index.snapshotSize,
       position,
       ...(direction === 'backward' ? { direction } : {}),
       leafUuid: index.leafUuid,
