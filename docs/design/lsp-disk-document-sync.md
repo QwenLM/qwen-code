@@ -84,12 +84,18 @@ Pull diagnostics remains the primary path. The client advertises
 `textDocument.publishDiagnostics` and keeps the latest notification per server
 connection and URI. A `-32601` reply to `textDocument/diagnostic` reads that
 cache. When the cache has no report and the server can own the file, the query
-waits a bounded time for the matching notification instead of sampling after a
-fixed delay. A server that the file provably excludes reads only an
-already-cached report for an opened document and skips the wait. An empty
-cache is not evidence that the file is clean, so the existing unsupported
-refusal remains. Every other pull failure still rejects: the cache never hides
-a crash, timeout or malformed report.
+waits for the matching notification instead of sampling after a fixed delay.
+All `-32601` servers in one query share a single two-second wait budget and
+wait in parallel, so additional silent servers do not extend the query. A
+cached report is read immediately without consuming that budget; once the
+shared budget is exhausted, a remaining server is refused without waiting. A
+server that the file provably excludes reads only an already-cached report for
+an opened document and skips the wait. The connection, server status and
+handle-map guards are checked after the wait and before deciding that a missing
+report is an unsupported pull. An empty cache is not evidence that the file is
+clean, so the existing unsupported refusal remains. A pushed empty report is a
+clean answer, not an unsupported pull. Every other pull failure still rejects:
+the cache never hides a crash, timeout or malformed report.
 
 Only documents the client opened may be served from the cache. A report for a
 URI with no open document has no lifecycle record to invalidate it after the
@@ -103,8 +109,9 @@ the affected entries. `workspaceDiagnostics` replays cached reports for
 delivered documents from `-32601` servers after parsing each URI with
 `fileURLToPath()` and checking the normalized path against the workspace. It
 never uses a raw URI prefix match and does not claim complete workspace
-coverage. Before replaying, it waits a bounded time for tracked documents the
-server can own that have no cached report yet. A non-empty pushed report whose
+coverage. Before replaying, it waits for tracked documents the server can own
+that have no cached report yet, under the same shared per-query two-second
+budget and in parallel with other waiting servers. A non-empty pushed report whose
 entries all fail normalization is a failure, not a clean workspace. An empty
 pushed report is a clean answer and is not blamed as an unsupported pull. The
 result covers documents the client opened, not files the server analyzed

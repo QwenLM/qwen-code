@@ -26,10 +26,13 @@ export const DEFAULT_LSP_WARMUP_DELAY_MS = 150;
 export const DEFAULT_LSP_DOCUMENT_OPEN_DELAY_MS = 200;
 
 /**
- * Default wait for a push-only server's `textDocument/publishDiagnostics`
- * after opening or changing a document. Servers that push only on problems may
- * never answer for a clean document; the query stops waiting at this bound and
- * keeps the existing unsupported-pull refusal when no report arrived.
+ * Default wait budget for a push-only server's
+ * `textDocument/publishDiagnostics` during one diagnostics query. When the
+ * cache has no report for a document the server can own, all `-32601` servers
+ * in the query wait in parallel under one shared budget; cached reports do not
+ * consume it. Servers that push only on problems may never answer for a clean
+ * document; once the budget expires, missing reports keep the existing
+ * unsupported-pull refusal.
  */
 export const DEFAULT_LSP_PUSH_DIAGNOSTICS_TIMEOUT_MS = 2000;
 

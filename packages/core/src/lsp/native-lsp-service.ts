@@ -348,6 +348,10 @@ interface DocumentLifecycle {
   readFailures?: number;
 }
 
+interface PushedDiagnosticsWaitBudget {
+  deadline?: number;
+}
+
 interface CallHierarchyRevision {
   checkpoint(): void;
   sign(item: LspCallHierarchyItem): string | undefined;
@@ -2377,15 +2381,17 @@ export class NativeLspService {
   }
 
   /**
-   * Wait for a push report for `uri`, bounded so a server that stays silent
-   * for a clean document cannot hang the query. The cache is read before and
-   * after waiter registration so a notification landing in between is not
-   * lost.
+   * Wait for a push report for `uri`, bounded by the query's shared budget so
+   * a server that stays silent for a clean document cannot hang the query.
+   * The cache is read before and after waiter registration so a notification
+   * landing in between is not lost. A cached report returns without charging
+   * the budget; an expired budget refuses without waiting.
    */
   private waitForPushedDiagnostics(
     serverName: string,
     handle: LspServerHandle & { connection: LspConnectionInterface },
     uri: string,
+    budget?: PushedDiagnosticsWaitBudget,
   ): Promise<LspPushedDiagnostics | undefined> {
     const pushed = this.ensurePushedDiagnosticsTracking(serverName, handle);
     if (!this.openedDocuments.get(serverName)?.has(uri)) {
@@ -2397,6 +2403,15 @@ export class NativeLspService {
     const cached = pushed.get(uri);
     if (cached) {
       return Promise.resolve(cached);
+    }
+    let timeout = DEFAULT_LSP_PUSH_DIAGNOSTICS_TIMEOUT_MS;
+    if (budget) {
+      const now = Date.now();
+      budget.deadline ??= now + DEFAULT_LSP_PUSH_DIAGNOSTICS_TIMEOUT_MS;
+      timeout = budget.deadline - now;
+      if (timeout <= 0) {
+        return Promise.resolve(undefined);
+      }
     }
     const connection = handle.connection;
     const perConnection =
@@ -2431,10 +2446,7 @@ export class NativeLspService {
         finish(registered);
         return;
       }
-      timer = setTimeout(
-        () => finish(undefined),
-        DEFAULT_LSP_PUSH_DIAGNOSTICS_TIMEOUT_MS,
-      );
+      timer = setTimeout(() => finish(undefined), timeout);
       if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
         timer.unref();
       }
@@ -2486,6 +2498,13 @@ export class NativeLspService {
     const queried: Array<
       [string, LspServerHandle & { connection: LspConnectionInterface }]
     > = [];
+    const pushBudget: PushedDiagnosticsWaitBudget = {};
+    const pushedFallbacks: Array<{
+      name: string;
+      handle: LspServerHandle;
+      connection: LspConnectionInterface;
+      pushed: Promise<LspPushedDiagnostics | undefined>;
+    }> = [];
     const pending = [...handles];
     for (let index = 0; index < pending.length; index++) {
       const [name, handle] = pending[index]!;
@@ -2583,63 +2602,9 @@ export class NativeLspService {
             extension,
             serverName,
           )
-            ? this.trustedPushedDiagnostics(name, handle, uri)
-            : await this.waitForPushedDiagnostics(name, handle, uri);
-          if (
-            handle.connection !== connection ||
-            handle.status !== 'READY' ||
-            this.serverManager.getHandles().get(name) !== handle
-          ) {
-            failures.push({
-              name,
-              handle,
-              error: new Error(
-                'server connection is no longer active while waiting for pushed diagnostics',
-              ),
-            });
-          } else if (!pushed) {
-            // A silent server is indistinguishable from one that never
-            // analyzed the file; an empty cache must not certify it clean.
-            unsupported.push({
-              name,
-              handle,
-              error: new Error(PULL_UNSUPPORTED_REASON),
-            });
-          } else {
-            // The server pushed a complete report for this document. An empty
-            // array is an authoritative clean answer from that server.
-            let kept = 0;
-            for (const item of pushed.diagnostics) {
-              const normalized = this.normalizer.normalizeDiagnostic(
-                item,
-                name,
-              );
-              if (normalized) {
-                allDiagnostics.push(normalized);
-                kept++;
-              }
-            }
-            if (pushed.diagnostics.length > 0 && kept === 0) {
-              failures.push({
-                name,
-                handle,
-                error: new Error('server returned only unusable diagnostics'),
-              });
-            } else {
-              answeredAny++;
-              if (
-                !this.serverDeclaredIrrelevant(handle, extension, serverName)
-              ) {
-                answeredRelevant++;
-                if (
-                  extension !== undefined &&
-                  this.declaredOwnerExtensions(handle, true).has(extension)
-                ) {
-                  answeredOwner++;
-                }
-              }
-            }
-          }
+            ? Promise.resolve(this.trustedPushedDiagnostics(name, handle, uri))
+            : this.waitForPushedDiagnostics(name, handle, uri, pushBudget);
+          pushedFallbacks.push({ name, handle, connection, pushed });
         } else {
           failures.push({ name, handle, error });
         }
@@ -2647,6 +2612,66 @@ export class NativeLspService {
       pending.push(
         ...this.newlyReadyDiagnosticHandles(pending, serverName, uri),
       );
+    }
+
+    if (pushedFallbacks.length > 0) {
+      const pushedReports = await Promise.all(
+        pushedFallbacks.map(({ pushed }) => pushed),
+      );
+      for (let index = 0; index < pushedFallbacks.length; index++) {
+        const { name, handle, connection } = pushedFallbacks[index]!;
+        const pushed = pushedReports[index];
+        if (
+          handle.connection !== connection ||
+          handle.status !== 'READY' ||
+          this.serverManager.getHandles().get(name) !== handle
+        ) {
+          failures.push({
+            name,
+            handle,
+            error: new Error(
+              'server connection is no longer active while waiting for pushed diagnostics',
+            ),
+          });
+        } else if (!pushed) {
+          // A silent server is indistinguishable from one that never
+          // analyzed the file; an empty cache must not certify it clean.
+          unsupported.push({
+            name,
+            handle,
+            error: new Error(PULL_UNSUPPORTED_REASON),
+          });
+        } else {
+          // The server pushed a complete report for this document. An empty
+          // array is an authoritative clean answer from that server.
+          let kept = 0;
+          for (const item of pushed.diagnostics) {
+            const normalized = this.normalizer.normalizeDiagnostic(item, name);
+            if (normalized) {
+              allDiagnostics.push(normalized);
+              kept++;
+            }
+          }
+          if (pushed.diagnostics.length > 0 && kept === 0) {
+            failures.push({
+              name,
+              handle,
+              error: new Error('server returned only unusable diagnostics'),
+            });
+          } else {
+            answeredAny++;
+            if (!this.serverDeclaredIrrelevant(handle, extension, serverName)) {
+              answeredRelevant++;
+              if (
+                extension !== undefined &&
+                this.declaredOwnerExtensions(handle, true).has(extension)
+              ) {
+                answeredOwner++;
+              }
+            }
+          }
+        }
+      }
     }
 
     if (allDiagnostics.length === 0) {
@@ -2732,6 +2757,13 @@ export class NativeLspService {
     const queried: Array<
       [string, LspServerHandle & { connection: LspConnectionInterface }]
     > = [];
+    const pushBudget: PushedDiagnosticsWaitBudget = {};
+    const pushedFallbacks: Array<{
+      name: string;
+      handle: LspServerHandle;
+      connection: LspConnectionInterface;
+      waits: Array<Promise<LspPushedDiagnostics | undefined>>;
+    }> = [];
     const pending = [...handles];
     for (let index = 0; index < pending.length; index++) {
       const [name, handle] = pending[index]!;
@@ -2882,10 +2914,10 @@ export class NativeLspService {
         debugLogger.warn(`LSP workspace/diagnostic failed for ${name}:`, error);
         if (pullUnsupported(error)) {
           // A push-only server cannot enumerate the workspace. Give reports
-          // for already tracked documents the same bounded wait the document
-          // query uses: a cold cache must not beat a notification that is
-          // still in flight. Wait for all missing reports together so one
-          // slow document does not multiply the timeout.
+          // for already tracked documents the same shared query budget the
+          // document query uses: a cold cache must not beat a notification
+          // that is still in flight. Missing reports for one server and all
+          // other waiting servers share that budget and start in parallel.
           const missingReports = [...this.trackedUrisFor(name)].filter(
             (trackedUri) => {
               if (handle.pushedDiagnostics?.has(trackedUri)) {
@@ -2909,89 +2941,10 @@ export class NativeLspService {
               }
             },
           );
-          if (missingReports.length > 0) {
-            await Promise.all(
-              missingReports.map((trackedUri) =>
-                this.waitForPushedDiagnostics(name, handle, trackedUri),
-              ),
-            );
-          }
-          if (
-            handle.connection !== connection ||
-            handle.status !== 'READY' ||
-            this.serverManager.getHandles().get(name) !== handle
-          ) {
-            failures.push({
-              name,
-              error: new Error(
-                'server connection is no longer active while waiting for pushed diagnostics',
-              ),
-            });
-          } else {
-            // Replay what the server pushed for documents this session
-            // opened; a report from outside the workspace must never leak
-            // through a string prefix match on the raw URI.
-            let replayed = 0;
-            let unusable = 0;
-            let answered = false;
-            const pushed = handle.pushedDiagnostics;
-            if (pushed) {
-              for (const [pushedUri, entry] of pushed) {
-                if (results.length >= limit) {
-                  break;
-                }
-                if (!this.trustedPushedDiagnostics(name, handle, pushedUri)) {
-                  continue;
-                }
-                let filePath: string;
-                try {
-                  filePath = fileURLToPath(pushedUri);
-                } catch {
-                  continue;
-                }
-                if (!this.workspaceContext.isPathWithinWorkspace(filePath)) {
-                  continue;
-                }
-                answered = true;
-                const normalized: LspDiagnostic[] = [];
-                for (const item of entry.diagnostics) {
-                  const diagnostic = this.normalizer.normalizeDiagnostic(
-                    item,
-                    name,
-                  );
-                  if (diagnostic) {
-                    normalized.push(diagnostic);
-                  }
-                }
-                if (normalized.length > 0) {
-                  results.push({
-                    uri: pushedUri,
-                    diagnostics: normalized,
-                    serverName: name,
-                  });
-                  replayed++;
-                } else if (entry.diagnostics.length > 0) {
-                  // The server reported problems but none survived
-                  // normalization (e.g. no range); an empty result must not
-                  // absorb that loss.
-                  unusable++;
-                }
-              }
-            }
-            if (replayed === 0) {
-              if (unusable > 0) {
-                failures.push({
-                  name,
-                  error: new Error('server returned only unusable diagnostics'),
-                });
-              } else if (!answered) {
-                unsupported.push({
-                  name,
-                  error: new Error(PULL_UNSUPPORTED_REASON),
-                });
-              }
-            }
-          }
+          const waits = missingReports.map((trackedUri) =>
+            this.waitForPushedDiagnostics(name, handle, trackedUri, pushBudget),
+          );
+          pushedFallbacks.push({ name, handle, connection, waits });
         } else {
           failures.push({ name, error });
         }
@@ -3001,6 +2954,88 @@ export class NativeLspService {
 
       if (results.length >= limit) {
         break;
+      }
+    }
+
+    if (pushedFallbacks.length > 0) {
+      await Promise.all(pushedFallbacks.flatMap(({ waits }) => waits));
+      for (const { name, handle, connection } of pushedFallbacks) {
+        if (
+          handle.connection !== connection ||
+          handle.status !== 'READY' ||
+          this.serverManager.getHandles().get(name) !== handle
+        ) {
+          failures.push({
+            name,
+            error: new Error(
+              'server connection is no longer active while waiting for pushed diagnostics',
+            ),
+          });
+          continue;
+        }
+        // Replay what the server pushed for documents this session opened; a
+        // report from outside the workspace must never leak through a string
+        // prefix match on the raw URI.
+        let replayed = 0;
+        let unusable = 0;
+        let answered = false;
+        const pushed = handle.pushedDiagnostics;
+        if (pushed) {
+          for (const [pushedUri, entry] of pushed) {
+            if (results.length >= limit) {
+              break;
+            }
+            if (!this.trustedPushedDiagnostics(name, handle, pushedUri)) {
+              continue;
+            }
+            let filePath: string;
+            try {
+              filePath = fileURLToPath(pushedUri);
+            } catch {
+              continue;
+            }
+            if (!this.workspaceContext.isPathWithinWorkspace(filePath)) {
+              continue;
+            }
+            answered = true;
+            const normalized: LspDiagnostic[] = [];
+            for (const item of entry.diagnostics) {
+              const diagnostic = this.normalizer.normalizeDiagnostic(
+                item,
+                name,
+              );
+              if (diagnostic) {
+                normalized.push(diagnostic);
+              }
+            }
+            if (normalized.length > 0) {
+              results.push({
+                uri: pushedUri,
+                diagnostics: normalized,
+                serverName: name,
+              });
+              replayed++;
+            } else if (entry.diagnostics.length > 0) {
+              // The server reported problems but none survived
+              // normalization (e.g. no range); an empty result must not
+              // absorb that loss.
+              unusable++;
+            }
+          }
+        }
+        if (replayed === 0) {
+          if (unusable > 0) {
+            failures.push({
+              name,
+              error: new Error('server returned only unusable diagnostics'),
+            });
+          } else if (!answered) {
+            unsupported.push({
+              name,
+              error: new Error(PULL_UNSUPPORTED_REASON),
+            });
+          }
+        }
       }
     }
 
