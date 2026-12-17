@@ -294,6 +294,8 @@ const expectedServeSrcTargets = {
   ...expectedSrcTargets,
   '@qwen-code/qwen-code-core/agents/session-agents/contract.js':
     'packages/core/src/agents/session-agents/contract.ts',
+  '@qwen-code/qwen-code-core/config/config-constants.js':
+    'packages/core/src/config/config-constants.ts',
   '@qwen-code/qwen-code-core/config/config.js':
     'packages/core/src/config/config.ts',
   '@qwen-code/qwen-code-core/config/storage.js':
@@ -350,8 +352,14 @@ const expectedServeSrcTargets = {
     'packages/core/src/providers/model-config-serialization.ts',
   '@qwen-code/qwen-code-core/qwen/oauth-config.js':
     'packages/core/src/qwen/oauth-config.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-errors.js':
+    'packages/core/src/qwen/subscription-errors.ts',
   '@qwen-code/qwen-code-core/qwen/subscription-models.js':
     'packages/core/src/qwen/subscription-models.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js':
+    'packages/core/src/qwen/subscription-oauth-client.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-request.js':
+    'packages/core/src/qwen/subscription-request.ts',
   '@qwen-code/qwen-code-core/qwen/subscription-session.js':
     'packages/core/src/qwen/subscription-session.ts',
   '@qwen-code/qwen-code-core/services/cronTasksFile.js':
