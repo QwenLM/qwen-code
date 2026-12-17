@@ -170,6 +170,23 @@ describe('TaskNotificationLeakFilter', () => {
     }
   });
 
+  it('strips an orphan tail after a closed literal example that mentions the opener', () => {
+    const cases: Array<[string, string]> = [
+      [
+        'Use `<task-notification>` here.\n</status>\n<summary>Done.</summary>\n</task-notification>',
+        'Use `<task-notification>` here.',
+      ],
+      [
+        '```xml\n<task-notification>\n```\n</status>\n<summary>Done.</summary>\n</task-notification>',
+        '```xml\n<task-notification>\n```\n',
+      ],
+    ];
+    for (const [input, expected] of cases) {
+      expect(run([input])).toEqual({ output: expected, stripped: true });
+      expect(run(byChar(input))).toEqual({ output: expected, stripped: true });
+    }
+  });
+
   it('preserves benign <summary> + prose before a later real leak', () => {
     const text =
       '<summary>Benign summary</summary>\nNormal prose line.\n' +
@@ -292,6 +309,9 @@ describe('TaskNotificationLeakFilter', () => {
     // Inline prose mentioning both tags on one line with trailing text, escaped `<`, or inline code stays intact.
     const preserved = [
       'Use <task-notification> and </task-notification> to report task completion.',
+      // The same mention with its closer ending the line is still prose.
+      'Use <task-notification> and </task-notification>',
+      'Use <task-notification> and </task-notification>\nTrailing prose.',
       'Use \\<task-notification>\n<status>completed</status>\n</task-notification>',
       'Use `<task-notification>\n<status>completed</status>\n</task-notification>` here.',
       '> <task-notification>\n<status>completed</status>\n</task-notification>',

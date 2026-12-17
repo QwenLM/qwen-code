@@ -190,6 +190,12 @@ export class TaskNotificationLeakFilter {
   }
 
   private noteEmittedLineText(text: string): void {
+    // An opener inside a fence, raw HTML block, or inline code span is a scoped
+    // example: the tracker suppresses detection while it stays open, and once it
+    // closes the example must not keep disarming orphan-tail stripping.
+    if (this.markdownContext.inLiteralContext) {
+      return;
+    }
     this.emittedLineTail = (this.emittedLineTail + text).slice(-24);
     if (/<\/task-notification>/i.test(this.emittedLineTail)) {
       this.emittedOpenNotification = false;
@@ -265,7 +271,14 @@ export class TaskNotificationLeakFilter {
         continue;
       }
 
-      const closeMatch = CLOSE_TAG_RE.exec(line);
+      // A mid-line opener followed by prose on the same line is an inline
+      // mention, so its closer must not commit a strip even at end of line.
+      const midLineMention =
+        this.holdingMidLine &&
+        this.holdLineStart === 0 &&
+        !MID_LINE_ENVELOPE_HEAD_RE.test(line);
+
+      const closeMatch = midLineMention ? null : CLOSE_TAG_RE.exec(line);
       if (closeMatch) {
         const afterTag =
           this.holdLineStart + closeMatch.index + '</task-notification>'.length;
@@ -289,16 +302,12 @@ export class TaskNotificationLeakFilter {
       }
 
       // If `</task-notification>` closed mid-line with trailing prose (e.g.
-      // `Use <task-notification>...</task-notification> in prose.`), or a
-      // mid-line `<task-notification>` was followed on the same line by prose
-      // rather than a child tag or line break, fail open immediately so we
-      // never swallow subsequent prose up to a later real notification.
+      // `Use <task-notification>...</task-notification> in prose.`), or the held
+      // line is an inline mention, fail open immediately so we never swallow
+      // subsequent prose up to a later real notification.
       if (
         this.holding === 'full' &&
-        (INLINE_CLOSED_WITH_PROSE_RE.test(line) ||
-          (this.holdingMidLine &&
-            this.holdLineStart === 0 &&
-            !MID_LINE_ENVELOPE_HEAD_RE.test(line)))
+        (INLINE_CLOSED_WITH_PROSE_RE.test(line) || midLineMention)
       ) {
         const remainder = this.holdBuf.slice(lineEnd);
         this.holdBuf = this.holdBuf.slice(0, lineEnd);
