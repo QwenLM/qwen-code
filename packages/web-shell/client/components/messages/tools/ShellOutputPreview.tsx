@@ -244,10 +244,14 @@ function liveTail(lines: unknown[]): PreviewTail {
       if (cut > 0) left = 0;
       budget--;
     }
-    if (left > 1 && budget > 1 && i) {
-      parts.push('\n');
-      left--;
-      budget--;
+    if (i) {
+      if (left > 1 && budget > 1) {
+        parts.push('\n');
+        left--;
+        budget--;
+      } else {
+        break;
+      }
     }
   }
   const joined = parts.reverse().join('');
@@ -359,7 +363,9 @@ function latest(tail: PreviewTail, count: number) {
 }
 
 function firstVisibleLine(text: string) {
-  const match = /[^\s][^\r\n\u2028\u2029]*/.exec(text.slice(0, tailLimit));
+  const match = /[^\s][^\r\n\u2028\u2029]*/.exec(
+    stripEscapes(text.slice(0, tailLimit)),
+  );
   if (!match) return undefined;
   return renderLine(match[0].trim(), false);
 }

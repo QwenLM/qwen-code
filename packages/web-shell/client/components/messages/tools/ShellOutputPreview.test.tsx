@@ -595,6 +595,23 @@ it('keeps the leading ellipsis when the live token budget runs out mid-line', ()
     [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
   ).toEqual(['…' + 'a'.repeat(112)]);
 });
+it('stops at a line boundary when no newline budget remains', () => {
+  render(
+    {
+      ansiOutput: [
+        [{ text: 'HEAD' }],
+        [
+          { text: 'TAIL' },
+          ...Array.from({ length: 510 }, () => ({ text: '' })),
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['TAIL']);
+});
 it('does not splice an older token after a live low-surrogate cut', () => {
   render(
     {
