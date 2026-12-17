@@ -954,6 +954,7 @@ async function drainOnePr(
         const suppressedByLocalAutofix =
           deps.autofixCentralDriver.isEnabled() &&
           current.state === 'open' &&
+          (primaryBinder.role === 'fix' || primaryBinder.role === undefined) &&
           !strictPath &&
           (await checkAutofixActive(
             centralBinders.map((b) => b.summary.workspaceCwd),

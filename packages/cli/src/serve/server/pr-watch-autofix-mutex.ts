@@ -22,6 +22,7 @@ import type {
 } from '../workspace-registry.js';
 import { readGhConfiguredUsers } from './pr-watch-gh-hosts.js';
 import { normalizeWatchHost } from './pr-watch-observation.js';
+import { tryReadRuntimeWorktreeRoot } from './worktree-root.js';
 import type {
   PrTransitionType,
   PrWatchIdentity,
@@ -115,7 +116,11 @@ async function collectWorkspaceAutofixRoots(
   }
 
   try {
-    const worktreesDir = path.join(runtime.workspaceCwd, '.qwen', 'worktrees');
+    const parsedRoot = tryReadRuntimeWorktreeRoot(runtime);
+    const worktreesDir = path.join(
+      runtime.workspaceCwd,
+      ...(parsedRoot?.segments ?? ['.qwen', 'worktrees']),
+    );
     const entries = await readdir(worktreesDir, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.isDirectory()) {
@@ -123,7 +128,7 @@ async function collectWorkspaceAutofixRoots(
       }
     }
   } catch {
-    // Absent or unreadable .qwen/worktrees directory is non-fatal.
+    // Absent or unreadable worktrees directory is non-fatal.
   }
 
   return roots;

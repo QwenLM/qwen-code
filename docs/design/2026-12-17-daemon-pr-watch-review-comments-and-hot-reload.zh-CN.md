@@ -30,11 +30,11 @@
 
 ### 2. 与活跃 `/autofix-pr` 看守互斥（`pr-watch-autofix-mutex.ts`）
 
-`PrWatchDrainDeps` 接收 `isAutofixWatchActive`，由 `pr-watch-deps.ts` 接入纯本地文件检查器（零 git 子进程、零网络调用、仅查 trusted workspace、读错 fail-open）。检查器同时覆盖每个 trusted workspace 根目录及其 linked session worktree（来自 `bridge.listWorkspaceSessions` 与 `<workspace>/.qwen/worktrees/*`），且要求存在匹配的已启用 cron 定时任务（任务被删除或禁用时 fail-open）。当目标开放 PR 存在活跃 `/autofix-pr` 看守时：
+`PrWatchDrainDeps` 接收 `isAutofixWatchActive`，由 `pr-watch-deps.ts` 接入纯本地文件检查器（零 git 子进程、零网络调用、仅查 trusted workspace、读错 fail-open）。检查器同时覆盖每个 trusted workspace 根目录及其 linked session worktree（来自 `bridge.listWorkspaceSessions` 与运行时生效的 `worktree.root`，默认 `<workspace>/.qwen/worktrees/*`，因此自定义与嵌套根目录下的休眠会话也能发现），且要求存在匹配的已启用 cron 定时任务（任务被删除或禁用时 fail-open）。当目标开放 PR 存在活跃 `/autofix-pr` 看守时：
 
 - 对修复/反馈类事件（`ci_failure`、`merge_conflict`、`head_change`、`merge_queue_removed`、`review_changes_requested`、`unresolved_review_threads`、`new_comment`），抑制 `fix` 与 `untyped` 角色组投递并写入 `delivered` 防止死循环重试；在无模板的通用模式下，被抑制的 `fix`/`untyped` 候选会继续顺延，让排在其后的 `review`/`verify` 绑定照常接收。
-- 在非 strict 的 `serve.autofixPr.centralDriver` 模式下，当活跃本地 `/autofix-pr` 看守拥有该开放 PR 时同样抑制中心驱动的修复/反馈投递与游标触发，同时保留 `merged`/`closed` 生命周期处理与 strict 看守后置审计。
-- 独立的 `review` / `verify` 角色绑定会话不受影响，照常接收。
+- 在非 strict 的 `serve.autofixPr.centralDriver` 模式下，当活跃本地 `/autofix-pr` 看守拥有该开放 PR 且选中的接收方为修复角色（`fix` 或 untyped）时，同样抑制中心驱动的修复/反馈投递与游标触发，同时保留 `merged`/`closed` 生命周期处理与 strict 看守后置审计。
+- 独立的 `review` / `verify` 角色绑定会话不受影响，照常接收；在中心驱动模式下它们作为选中接收方时同样保留。
 - 终态生命周期事件（`state_change`）与信息性检查事件（`checks_passed`、`checks_awaiting_approval`、`no_checks`）永不被抑制。
 
 ### 3. 基于 stat 缓存的配置热生效（`pr-watch-config-reload.ts`）
@@ -49,5 +49,5 @@
 
 - 首次观测与缺少 `commentsObservedAt` 基线时静默；后续 `review_changes_requested`、严格净增的 `unresolved_review_threads` 与人类 `new_comment` 在全量视图与 comment-only 快路径均稳定触发一次且去重（含中心驱动冷启动与 `0 -> N` 投递）。
 - 机器人/生命周期账号（含 `qwen-code-review-bot` 与 `qwen-code-dev-bot`）、自身评论/自发评论 ID 与时间戳回退被过滤；评论正文绝不落盘或注入。
-- 活跃 `/autofix-pr` 看守（位于工作区根目录或 linked worktree，且具活跃已启用 cron 任务）抑制 `fix`/`untyped` 与非 strict 中心驱动修复投递，保留 `review`/`verify` 角色（含通用模式顺延）与 `state_change`；已停止看守、缺失/禁用 cron 任务或读错时 fail-open。
+- 活跃 `/autofix-pr` 看守（位于工作区根目录、linked worktree 或配置的 `worktree.root` 下，且具活跃已启用 cron 任务）抑制 `fix`/`untyped` 与非 strict 中心驱动修复角色投递，保留 `review`/`verify` 角色（含通用模式顺延与中心驱动 review/verify 接收方）与 `state_change`；已停止看守、缺失/禁用 cron 任务或读错时 fail-open。
 - 运行期修改 `~/.qwen/settings.json` 在下一 tick 生效无需重启（与启动期多作用域合并、home `.env` 解析一致，并同步更新保留中心驱动的 `wakeDormant`）；非法编辑告警并保留旧有效配置；删除文件回退为空默认。

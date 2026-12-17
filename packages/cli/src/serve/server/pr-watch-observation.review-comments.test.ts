@@ -645,11 +645,23 @@ describe('review and comment PR watch transitions', () => {
     const initial: PrWatchState = {
       pr: PR,
       observedAt: T1,
+      detailObservedAt: T1,
       commentsObservedAt: T1,
       state: 'open',
       title: 'Self comment test',
       headSha: 'aaa111',
       checks: 'passing',
+      mergeable: 'mergeable',
+      reviewDecision: 'review_required',
+      evalState: {
+        startedAt: T1,
+        headSha: 'aaa111',
+        failedChecks: [],
+        passedChecks: ['ci'],
+        passed: true,
+        conflicting: false,
+        checksPending: false,
+      },
       latestComment: {
         id: 'IC_1',
         createdAt: '2026-12-17T09:50:00.000Z',
@@ -686,7 +698,11 @@ describe('review and comment PR watch transitions', () => {
       allowedHosts: new Set(['github.com']),
       events: new Set<PrTransitionType>(['new_comment']),
       resolveSelfComments,
-      viewPullRequest: vi.fn(),
+      viewPullRequest: vi.fn(() => {
+        throw new Error(
+          'detail view must not run for the comment-only observation path',
+        );
+      }),
       viewWatchFingerprintsBatch: async (urls) =>
         new Map(
           urls.map((url) => [
@@ -718,6 +734,8 @@ describe('review and comment PR watch transitions', () => {
     const reread = await readPrWatchState(watchDir, PR);
     expect(reread.kind).toBe('state');
     if (reread.kind === 'state') {
+      expect(reread.state.observedAt).toBe(T2);
+      expect(reread.state.commentsObservedAt).toBe(T2);
       expect(reread.state.pending).toBeUndefined();
     }
   });

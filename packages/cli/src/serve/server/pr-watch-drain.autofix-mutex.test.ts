@@ -435,6 +435,57 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
     const nestedWritten = writeAutofixState(nestedWorktree);
     await writeMatchingCronTask(dormantRuntime, nestedWritten.state);
     expect(await dormantChecker(PR, [trustedWs])).toBe(true);
+
+    // Watch rooted under a custom/nested worktree.root is detected for a
+    // dormant session by reading the runtime's effective worktree.root setting.
+    const makeWorktreeRootRuntime = (
+      workspaceCwd: string,
+      homeDir: string,
+    ): WorkspaceRuntime =>
+      ({
+        ...makeRuntime(workspaceCwd, true, []),
+        env: {
+          mode: 'parent-process',
+          overlayKeys: [],
+          effectiveEnv: {
+            HOME: homeDir,
+            USERPROFILE: homeDir,
+            QWEN_HOME: path.join(homeDir, '.qwen'),
+            QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(
+              homeDir,
+              'missing-system-settings.json',
+            ),
+            QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(
+              homeDir,
+              'missing-system-defaults.json',
+            ),
+          },
+        },
+      }) as WorkspaceRuntime;
+    for (const { root, relative } of [
+      { root: 'custom-wt', relative: 'custom-wt/sess-1' },
+      {
+        root: '.qwen/worktrees/team',
+        relative: '.qwen/worktrees/team/sess-1',
+      },
+    ]) {
+      const workspaceCwd = mkTempDir('autofix-custom-ws-');
+      const homeDir = mkTempDir('autofix-custom-home-');
+      mkdirSync(path.join(workspaceCwd, '.qwen'), { recursive: true });
+      writeFileSync(
+        path.join(workspaceCwd, '.qwen', 'settings.json'),
+        JSON.stringify({ worktree: { root } }),
+      );
+      const worktreeRoot = path.join(workspaceCwd, relative);
+      mkdirSync(worktreeRoot, { recursive: true });
+      const customRuntime = makeWorktreeRootRuntime(workspaceCwd, homeDir);
+      const customWritten = writeAutofixState(worktreeRoot);
+      await writeMatchingCronTask(customRuntime, customWritten.state);
+      const customChecker = createActiveAutofixWatchChecker({
+        workspaceRegistry: { listAll: () => [customRuntime] },
+      });
+      expect(await customChecker(PR, [workspaceCwd])).toBe(true);
+    }
   });
 
   it('falls through suppressed fix/untyped binders to review/verify binders in template-less generic mode', async () => {
@@ -587,6 +638,63 @@ describe('pr-watch-drain autofix-pr mutex and comment prompt rendering', () => {
       false,
     );
     expect(handlePrWatchState).toHaveBeenCalledTimes(1);
+  });
+
+  it('central-driver mutex preserves review and verify role bindings while suppressing repair roles', async () => {
+    for (const role of ['review', 'verify'] as const) {
+      const watchDir = mkTempDir('pr-watch-cd-review-role-');
+      const workspaceCwd = mkTempDir('pr-watch-ws-cd-review-');
+      const runtime = makeRuntime(workspaceCwd);
+      const entry: PrWatchPendingEntry = {
+        type: 'new_comment',
+        key: `pr-state:acme/app#77:new_comment:${role}`,
+        summary: 'New pull request comment from reviewer',
+        detectedAt: T1,
+      };
+      await writePrWatchState(watchDir, PR, makeWatchState([entry]));
+      const handlePrWatchState = vi.fn(
+        async (input: { pending: readonly PrWatchPendingEntry[] }) => ({
+          handledPendingKeys: new Set(input.pending.map((p) => p.key)),
+          deferredPendingKeys: new Set<string>(),
+          suppressedPendingKeys: new Set<string>(),
+        }),
+      );
+      const isAutofixWatchActive = vi.fn(async () => true);
+
+      await runPrWatchDrainTick(
+        [runtime],
+        {
+          watchDir,
+          locks: new PathMutexRegistry(),
+          scanBindings: async () => ({
+            bindings: [makeBinding('sess-role', workspaceCwd, role)],
+            partial: false,
+          }),
+          resolveRuntime: () => runtime,
+          isSessionLive: () => true,
+          wakeSession: async () => ({ kind: 'unavailable' }),
+          admitPrompt: async () => ({ deduplicated: false }),
+          readPushedHeads: async () => undefined,
+          isAutofixWatchActive,
+          autofixCentralDriver: {
+            isEnabled: () => true,
+            handlePrWatchState,
+          },
+          now: () => Date.parse(T1),
+        },
+        createPrWatchDrainState(),
+        false,
+      );
+
+      expect(isAutofixWatchActive).not.toHaveBeenCalled();
+      expect(handlePrWatchState).toHaveBeenCalledTimes(1);
+      const after = await readPrWatchState(watchDir, PR);
+      expect(after.kind).toBe('state');
+      if (after.kind === 'state') {
+        expect(after.state.pending).toBeUndefined();
+        expect(after.state.delivered).toContain(entry.key);
+      }
+    }
   });
 
   it('AutofixCentralDriver delivers pending review/thread/comment transitions on cold start and 0->N without double-firing the review cursor, and honors setWakeDormant', async () => {
