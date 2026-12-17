@@ -31,10 +31,12 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 // unlike a bare `<task-notification>`.
 const USER_ROLE_OPEN_RE = /^ {0,3}user</i;
 // Every in-tree producer writes a notification field before a fenced body, so
-// a held field is what separates a real envelope from prose about one.
+// a held field is what separates a real envelope from prose about one. A field
+// counts only at a line head or directly after another tag, so a sentence
+// quoting `<status>` inline stays prose.
 const ENVELOPE_FIELD_RE = new RegExp(
-  `<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
-  'i',
+  `(?:^ {0,3}|>)<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
+  'im',
 );
 
 function applyTickRun(openTicks: number, run: number): number {

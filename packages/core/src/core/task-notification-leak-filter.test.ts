@@ -189,6 +189,9 @@ describe('TaskNotificationLeakFilter', () => {
       'user<task-notification> is an opening tag.\n\nSome prose here.\n</task-notification>\nTail.',
       'user<task-notification> is an opening tag.\n\n`inline\n</task-notification>\n` end.',
       'user<task-notification> is an opening tag.\n\n    indented\n</task-notification>\nTail.',
+      // A field quoted as inline code is prose, not envelope structure.
+      'user<task-notification> contains `<status>`.\n\n```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
+      'user<task-notification>\n\nSome prose `<status>` here.\n\n```xml\n</task-notification>\n```',
       '```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
       '~~~xml\n</status>\n<summary>Done.</summary>\n</task-notification>\n~~~',
       'Literal `snippet\n<task-notification>\n<status>completed</status>\n</task-notification>\n` end.',
