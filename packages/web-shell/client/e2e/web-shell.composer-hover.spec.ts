@@ -74,7 +74,7 @@ async function setup(page: Page, testInfo: TestInfo, withClock = true) {
   };
 }
 
-test('previews the current model without focus or side effects across the portal gap', async ({
+test('previews the current model without focus or side effects across the portal gap @smoke', async ({
   page,
 }, testInfo) => {
   const { model, popup, daemon, reloads } = await setup(page, testInfo);
@@ -113,7 +113,7 @@ test('previews the current model without focus or side effects across the portal
   expect(daemon.configOptionRequests()).toHaveLength(0);
 });
 
-test('pins the model preview on explicit click until Escape', async ({
+test('pins the model preview on explicit click until Escape @smoke', async ({
   page,
 }, testInfo) => {
   const { model, popup, picker, reloads } = await setup(page, testInfo);
@@ -143,7 +143,7 @@ test('selects a model directly from the preview', async ({
   await expect(picker).toBeHidden();
 });
 
-test('keeps the preview open into the side hover card and applies effort with zero reloads', async ({
+test('keeps the preview open into the side hover card and applies effort with zero reloads @smoke', async ({
   page,
 }, testInfo) => {
   const { model, picker, hoverCard, daemon, reloads } = await setup(
@@ -201,4 +201,21 @@ test('ignores mouse hover on a narrow viewport', async ({ page }, testInfo) => {
   await page.clock.runFor(350);
   await expect(popup).toHaveCount(0);
   await expect(page.locator('[data-web-shell-model-sheet]')).toHaveCount(0);
+});
+
+test('keeps editor focus after a hover preview closes passively @smoke', async ({
+  page,
+}, testInfo) => {
+  const { model, popup, daemon, reloads } = await setup(page, testInfo, false);
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await editor.click();
+  await model.hover();
+  await expect(popup).toBeVisible();
+  await expect(editor).toBeFocused();
+  await page.mouse.move(1, 1);
+  await expect(page.locator('[data-web-shell-toolbar-popover]')).toHaveCount(0);
+  await page.waitForTimeout(500);
+  await expect(editor).toBeFocused();
+  expect(reloads()).toBe(0);
+  expect(daemon.modelRequests()).toHaveLength(0);
 });

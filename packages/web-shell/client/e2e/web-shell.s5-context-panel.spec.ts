@@ -94,8 +94,14 @@ async function mockContextRoutes(page: import('@playwright/test').Page) {
 }
 
 async function openContextPanel(page: import('@playwright/test').Page) {
-  // The Managed ring action opens the shared panel directly (no popover step).
+  // Clicking the ring pins the usage popover; its secondary button opens the
+  // shared panel.
   await page.locator('[data-web-shell-context-usage]').click();
+  const popover = page.locator('[data-web-shell-context-popover]');
+  await expect(popover).toBeVisible();
+  await popover
+    .getByRole('button', { name: 'View details', exact: true })
+    .click();
 }
 
 test('composer context ring opens the shared right panel context tab @smoke', async ({
@@ -257,6 +263,11 @@ test('closing the ring-opened panel restores focus to the ring @smoke', async ({
   const ring = page.locator('[data-web-shell-context-usage]');
   await ring.focus();
   await page.keyboard.press('Enter');
+  const popover = page.locator('[data-web-shell-context-popover]');
+  await expect(popover).toBeVisible();
+  await popover
+    .getByRole('button', { name: 'View details', exact: true })
+    .click();
   const aside = page.locator('aside[aria-label="Right panel"]');
   await expect(aside).toBeVisible();
   // The docked panel closes via its own toggle/close control (Escape is the

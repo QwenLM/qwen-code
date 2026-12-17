@@ -25,6 +25,8 @@ import {
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import * as tasks from './hooks/useSubSessionTasks';
+import { statusMessages } from './components/status-actions/messages';
 
 const projectHooksApproval = vi.hoisted(() => ({ active: false }));
 vi.mock('./components/ProjectHooksApprovalCard.js', async () => {
@@ -106,6 +108,56 @@ describe('App automatic recap', () => {
     act(() => testState.latestChatEditorProps?.onInputTextChange?.(''));
     expect(getAutoRecap(container)).toBeNull();
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('only cues predictions after dismissing a matching task action', async () => {
+    const original = tasks.useEnvironmentSubSessions;
+    const spy = vi
+      .spyOn(tasks, 'useEnvironmentSubSessions')
+      .mockImplementation((deps) => ({
+        ...original(deps),
+        currentTasks: [
+          {
+            kind: 'session',
+            id: 'one',
+            sessionId: 'child',
+            workspaceCwd: '/tmp/project',
+            label: 'child',
+            status: 'completed',
+            startTime: Date.now(),
+            endTime: Date.now(),
+            runtimeMs: 0,
+            byPerson: false,
+          },
+        ],
+      }));
+    try {
+      const { prompt, draft, dismiss } = statusMessages.en;
+      mockFollowup.inline = prompt;
+      mockFollowup.followupSuggestions = [prompt, 'Other'];
+      const { recap, container, rerender } = await triggerAutoRecap();
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: prompt });
+        await recap.promise;
+      });
+      expect(container.textContent).toContain(draft);
+      expect(container.textContent).not.toContain('Other');
+      expect(getAutoRecap(container)?.textContent).toContain(prompt);
+      mockFollowup.followupSuggestions = [];
+      rerender();
+      expect(getAutoRecap(container)?.textContent).toContain(prompt);
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(`[aria-label="${dismiss}"]`)!
+          .click(),
+      );
+      expect(getAutoRecap(container)?.textContent).toBe(
+        'Next step in composer',
+      );
+      expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('tracks ready suggestions without a second recap request', async () => {
