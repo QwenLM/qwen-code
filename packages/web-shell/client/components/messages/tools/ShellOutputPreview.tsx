@@ -25,6 +25,11 @@ import styles from './ShellOutputPreview.module.css';
 
 const tailLimit = 4096;
 const escapeLookbackLimit = 8192;
+/* eslint-disable no-control-regex */
+const STRING_CONTROL_OPENER_RE =
+  /\x1b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f]/;
+const ESCAPE_START_RE = /[\x1b\u0090\u0098\u009b\u009d\u009e\u009f]/g;
+/* eslint-enable no-control-regex */
 
 type PreviewTail = {
   text: string;
@@ -167,6 +172,20 @@ function findStringControlEnd(text: string, start: number) {
   return -1;
 }
 
+function forwardEscapeSpanEnd(text: string, start: number) {
+  let i = 0;
+  while (i < start) {
+    ESCAPE_START_RE.lastIndex = i;
+    const match = ESCAPE_START_RE.exec(text);
+    if (!match || match.index >= start) return -1;
+    i = match.index;
+    const end = escapeEnd(text, i);
+    if (end > start) return end;
+    i = end > i ? end : i + 1;
+  }
+  return -1;
+}
+
 function partialEscapeStart(text: string, start: number) {
   const before = text.charCodeAt(start - 1);
   if (isEscapeStart(before)) {
@@ -202,7 +221,12 @@ function partialEscapeStart(text: string, start: number) {
     if (end > start) return end;
   }
   const stringEnd = findStringControlEnd(text, start);
-  return stringEnd > start ? stringEnd : start;
+  if (stringEnd > start) return stringEnd;
+  if (STRING_CONTROL_OPENER_RE.test(text)) {
+    const forwardEnd = forwardEscapeSpanEnd(text, start);
+    if (forwardEnd > start) return forwardEnd;
+  }
+  return start;
 }
 
 function droppedLineHasVisibleText(text: string, from: number) {
@@ -356,15 +380,19 @@ function renderLine(line: string, partial: boolean) {
 }
 
 function latest(tail: PreviewTail, count: number) {
-  const lines = tail.text
+  const splitLines = tail.text
     .split(/[\r\n\u2028\u2029]/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+    .map((line) => line.trim());
+  const cutLineSurvives = splitLines.length > 0 && splitLines[0] !== '';
+  const lines = splitLines.filter(Boolean);
   const startIndex = Math.max(0, lines.length - count);
   return lines
     .slice(startIndex)
     .map((line, index) =>
-      renderLine(line, tail.partialHead && startIndex === 0 && index === 0),
+      renderLine(
+        line,
+        tail.partialHead && cutLineSurvives && startIndex === 0 && index === 0,
+      ),
     );
 }
 

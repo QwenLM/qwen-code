@@ -464,3 +464,46 @@ it('renders the preview signal row only for non-zero signals', () => {
   render({ ...result, signal: 0 });
   expect(container.textContent).not.toContain('Signal');
 });
+it.each([
+  ['OSC with BEL', '\x1b]0;', '\x07'],
+  ['DCS with ST', '\x1bP', '\x1b\\'],
+  ['C1 OSC with BEL', '\x9d', '\x07'],
+])(
+  'drops an over-cap %s payload whose opener is beyond the lookback window',
+  (_, opener, terminator) => {
+    render(
+      'P'.repeat(100) +
+        opener +
+        'A'.repeat(20000) +
+        terminator +
+        '\n' +
+        'C'.repeat(4000),
+    );
+    const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+      (el) => el.textContent,
+    );
+    expect(lines).toEqual(['…' + 'C'.repeat(159)]);
+  },
+);
+it('fails closed on an unterminated over-cap string control', () => {
+  render('P'.repeat(100) + '\x1b]0;' + 'A'.repeat(20000));
+  expect(container.textContent).toContain('No preview available');
+  expect(container.querySelector('[dir="ltr"]')).toBeNull();
+});
+it('does not mark the next line when the cut line is whitespace only', () => {
+  const text =
+    'A'.repeat(100) +
+    ' '.repeat(100) +
+    '\n' +
+    'bbbbbbbbbb' +
+    '\n' +
+    'c'.repeat(4034);
+  render(text);
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['bbbbbbbbbb', '…' + 'c'.repeat(159)]);
+  render({ ansiOutput: [[{ text }]] }, 'in_progress');
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['bbbbbbbbbb', '…' + 'c'.repeat(159)]);
+});
