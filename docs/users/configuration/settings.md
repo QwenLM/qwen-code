@@ -674,6 +674,10 @@ See [Share Skills with other tools](../features/skills#share-skills-with-other-t
 
 > [!note]
 >
+> In normal mode, wildcard exclusions such as `"*"` and `"channel_*"` still allow the built-in `channel_loop` runtime server. To disable it, include the exact name `"channel_loop"` in `mcp.excluded`. A custom server with the same name follows the usual wildcard rules. Safe and bare modes ignore `mcp.excluded` from settings. Use `--disable-mcp-server channel_loop` in those modes.
+
+> [!note]
+>
 > **Security Note for MCP servers:** These settings use simple string matching on MCP server names, which can be modified. If you're a system administrator looking to prevent users from bypassing this, consider configuring the `mcpServers` at the system settings level such that the user will not be able to configure any MCP servers of their own. This should not be used as an airtight security mechanism.
 
 #### lsp
