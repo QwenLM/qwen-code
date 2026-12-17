@@ -1683,6 +1683,15 @@ export class ModelsConfig {
   }
 
   /**
+   * Get a captured RuntimeModelSnapshot by ID, whether or not it is active.
+   */
+  getRuntimeModelSnapshot(
+    snapshotId: string,
+  ): RuntimeModelSnapshot | undefined {
+    return this.runtimeModelSnapshots.get(snapshotId);
+  }
+
+  /**
    * Get the ID of the currently active RuntimeModelSnapshot.
    *
    * @returns The active snapshot ID, or undefined if no runtime model is active
