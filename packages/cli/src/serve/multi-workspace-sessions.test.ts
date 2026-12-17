@@ -7185,7 +7185,9 @@ describe('multi-workspace session dispatch', () => {
           parentSessionId: sessionId === child ? parent : undefined,
         });
       }
-      const { app, secondaryBridge } = makeHarness({ secondaryTrusted: false });
+      const { app, secondaryBridge } = await makeHarness({
+        secondaryTrusted: false,
+      });
       const first = await request(app)
         .get('/workspaces/secondary-id/sessions?size=1&groupByParent=true')
         .set('Host', host())
