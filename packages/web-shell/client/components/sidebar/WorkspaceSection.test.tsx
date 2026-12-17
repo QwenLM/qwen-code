@@ -3155,6 +3155,32 @@ describe('WorkspaceSection session tree', () => {
     updatedAt: '2026-01-03T00:00:00.000Z',
   } as DaemonSessionSummary;
 
+  it('keeps the family ahead of an intermediate update across expansion', async () => {
+    const peer = {
+      ...parent,
+      sessionId: 'peer',
+      updatedAt: '2026-01-02T12:00:00Z',
+    };
+    renderSection({
+      client: treeClient([child, peer, parent]),
+      expanded: true,
+      sourceType: 'default',
+      renderSession: treeRow,
+    });
+    await flush();
+    const ids = () =>
+      Array.from(container.querySelectorAll('[data-session-id]'), (row) =>
+        row.getAttribute('data-session-id'),
+      );
+    expect(ids()).toEqual(['parent', 'peer']);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="toggle parent"]')!
+        .click(),
+    );
+    expect(ids()).toEqual(['parent', 'child', 'peer']);
+  });
+
   it('renders a derived session under its collapsed parent', async () => {
     renderSection({
       client: treeClient([parent, child]),

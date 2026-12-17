@@ -53,6 +53,7 @@ import {
 import { sshWorkspaceLabel, workspaceLabel } from '../../utils/workspace';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
+import { orderSessionFamilies } from './session-family-time';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
@@ -493,6 +494,7 @@ export function WorkspaceSection({
       options: {
         pageSize: SESSION_LIST_PAGE_SIZE,
         archiveState: 'active',
+        groupByParent: true,
         ...(sortBy !== undefined ? { sortBy } : {}),
         ...(sourceType ? { sourceType } : {}),
         ...(organizationEnabled
@@ -953,7 +955,7 @@ export function WorkspaceSection({
   );
   const searchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return scopedSessions;
+    if (!query) return orderSessionFamilies(scopedSessions, sortBy);
     const localMatches = scopedSessions.filter((session) => {
       const label = (session.displayName || '').toLowerCase();
       return (
@@ -964,14 +966,25 @@ export function WorkspaceSection({
     });
     // Merge daemon transcript-content hits into the local fast-path
     // matches (shared with WebShellSidebar's copy — see sessionSearch).
-    return mergeSessionContentHits(
-      scopedSessions,
-      localMatches,
-      contentSearchHits,
-      sourceType,
-      mapSession,
+    return orderSessionFamilies(
+      mergeSessionContentHits(
+        scopedSessions,
+        localMatches,
+        contentSearchHits,
+        sourceType,
+        mapSession,
+      ),
+      sortBy,
+      true,
     );
-  }, [contentSearchHits, mapSession, scopedSessions, searchQuery, sourceType]);
+  }, [
+    contentSearchHits,
+    mapSession,
+    scopedSessions,
+    searchQuery,
+    sourceType,
+    sortBy,
+  ]);
   const stackPageSessions = useMemo(() => {
     const ids = new Set(scopedSessions.map((session) => session.sessionId));
     const extras = searchedSessions.filter(

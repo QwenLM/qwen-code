@@ -134,6 +134,7 @@ export function getSessionCatalogQueryKey(query: SessionCatalogQuery): string {
     query.routeKind,
     query.workspaceCwd,
     options?.sortBy ?? 'updatedAt',
+    options?.groupByParent ?? false,
     options?.pageSize ?? null,
     options?.cursor ?? null,
     options?.archiveState ?? null,
@@ -2159,6 +2160,8 @@ export class SessionCatalogStore {
     if ((candidate.group ?? null) !== (options.group ?? null)) return false;
     if ((candidate.view ?? null) !== (options.view ?? null)) return false;
     if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
+    if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
+      return false;
     if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
       return false;
     }

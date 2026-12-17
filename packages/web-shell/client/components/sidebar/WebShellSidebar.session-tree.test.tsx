@@ -163,6 +163,45 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session tree enhancements', () => {
+  it.each([flatCapabilities, organizationCapabilities])(
+    'promotes the parent and updates its existing time slot with %j',
+    async (features) => {
+      connection.capabilities = features;
+      workspace.capabilities = features;
+      localStorage.setItem('web-shell:session-layout', 'detailed');
+      const ago = (minutes: number) =>
+        new Date(Date.now() - minutes * 60_000).toISOString();
+      active.sessions = [
+        makeSession('peer', { displayName: 'Peer row', updatedAt: ago(10) }),
+        makeSession('parent', {
+          displayName: 'Parent row',
+          updatedAt: ago(20),
+        }),
+        makeSession('child', {
+          displayName: 'Child row',
+          updatedAt: ago(3),
+          parentSessionId: 'parent',
+        }),
+      ];
+      active.data = active.sessions;
+      renderSidebar();
+      await flushSidebar();
+      const check = () => {
+        const parent = rowOf('Parent row')!;
+        expect(
+          parent.compareDocumentPosition(rowOf('Peer row')!) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        expect(parent.querySelector('time')?.textContent).toBe('3 min ago');
+      };
+      check();
+      act(() => click(toggleOf('Parent row')!));
+      await flushSidebar();
+      expect(rowOf('Child row')).toBeDefined();
+      check();
+    },
+  );
+
   it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;

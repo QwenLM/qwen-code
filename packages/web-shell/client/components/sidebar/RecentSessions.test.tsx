@@ -181,6 +181,7 @@ describe('recent sessions', () => {
     expect(listWorkspaceSessionsPage.mock.calls[0][1]).toMatchObject({
       sourceType: 'default',
       archiveState: 'active',
+      groupByParent: true,
     });
     expect(listWorkspaceSessionsPage.mock.calls[0][1]).toMatchObject({
       view: 'organized',
@@ -553,6 +554,7 @@ describe('recent sessions', () => {
         workspaces: [{ workspace: '/project' }, { workspace: '/other' }],
         options: {
           archiveState: 'active',
+          groupByParent: true,
           view: 'organized',
           group: 'all',
           pageSize: 50,

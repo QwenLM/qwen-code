@@ -23,6 +23,7 @@ import {
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
+import { sessionFamilyRows, sessionSortTime } from './session-family-time';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
@@ -47,9 +48,12 @@ function isCancelled(signal: AbortSignal) {
   return signal.aborted || isHidden();
 }
 
-function isRecentSession(session: DaemonSessionSummary) {
+function isRecentSession(
+  session: DaemonSessionSummary,
+  includeChildren = false,
+) {
   return !(
-    session.parentSessionId ||
+    (!includeChildren && session.parentSessionId) ||
     session.isArchived ||
     session.isPinned ||
     session.sourceType === 'qwen-live' ||
@@ -78,22 +82,25 @@ export function sortRecentSessions(
   sortBy?: SessionSort,
 ) {
   const unique = new Map<string, RecentSessionEntry>();
-  for (const entry of entries) {
-    const { session } = entry;
-    if (!isRecentSession(session)) continue;
-    unique.set(JSON.stringify([entry.workspaceCwd, session.sessionId]), entry);
+  const candidates = entries.filter(({ session }) =>
+    isRecentSession(session, true),
+  );
+  const rows = sessionFamilyRows(
+    candidates.map(({ session, workspaceCwd }) =>
+      workspaceCwd === undefined ? session : { ...session, workspaceCwd },
+    ),
+    sortBy,
+  );
+  for (const [index, entry] of candidates.entries()) {
+    const session = rows[index]!;
+    if (session.parentSessionId) continue;
+    unique.set(JSON.stringify([entry.workspaceCwd, session.sessionId]), {
+      ...entry,
+      session: { ...entry.session, groupSortAt: session.groupSortAt },
+    });
   }
   const activity = (session: DaemonSessionSummary) =>
-    sortBy === 'lastUserPromptAt'
-      ? Number.isFinite(Date.parse(session.lastUserPromptAt ?? ''))
-        ? Date.parse(session.lastUserPromptAt!)
-        : Number.MIN_SAFE_INTEGER
-      : sortBy === 'recencyAt' || sortBy === 'createdAt'
-        ? Date.parse(session[sortBy] ?? session.createdAt ?? '') || 0
-        : Math.max(
-            Date.parse(session.updatedAt ?? '') || 0,
-            Date.parse(session.createdAt ?? '') || 0,
-          );
+    sessionSortTime(session, sortBy);
   return [...unique.values()]
     .sort(
       (a, b) =>
@@ -690,9 +697,13 @@ export function RecentSessions({
       inFlight = new AbortController();
       const { signal } = inFlight;
       try {
-        const workspaceOptions = {
+        const activeOptions = {
           archiveState: 'active' as const,
+          groupByParent: true,
           ...(sortBy !== undefined ? { sortBy } : {}),
+        };
+        const workspaceOptions = {
+          ...activeOptions,
           ...(organizationEnabled
             ? { view: 'organized' as const, group: 'all' }
             : {}),
@@ -715,8 +726,7 @@ export function RecentSessions({
             (cursor) =>
               client.listStandaloneSessionsPage(
                 {
-                  archiveState: 'active',
-                  ...(sortBy !== undefined ? { sortBy } : {}),
+                  ...activeOptions,
                   pageSize: PAGE_SIZE,
                   cursor,
                 },

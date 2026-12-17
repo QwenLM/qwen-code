@@ -275,8 +275,30 @@ describe('StandaloneRecents', () => {
     expect(container.textContent).not.toContain('/private/standalone');
     expect(list).toHaveBeenCalledWith({
       archiveState: 'active',
+      groupByParent: true,
       pageSize: 50,
     });
+  });
+
+  it('promotes a loaded standalone parent without revealing children', async () => {
+    list.mockResolvedValue({
+      sessions: [
+        summary('peer', 'Peer', { updatedAt: '2026-01-02' }),
+        summary('parent', 'Parent', { updatedAt: '2026-01-01' }),
+        summary('child', 'Child', {
+          updatedAt: '2026-01-03',
+          parentSessionId: 'parent',
+          workspaceCwd: '/private/standalone/parent',
+        }),
+      ],
+    });
+    const { renderSession } = await render();
+    expect(
+      renderSession.mock.calls.slice(-2).map(([s]) => s.sessionId),
+    ).toEqual(['parent', 'peer']);
+    expect(renderSession.mock.calls.at(-2)![0].groupSortAt).toBe(
+      '2026-01-03T00:00:00.000Z',
+    );
   });
 
   it('never pages with a cursor minted under the previous sort', async () => {
@@ -465,6 +487,7 @@ describe('StandaloneRecents', () => {
 
       expect(list).toHaveBeenLastCalledWith({
         archiveState,
+        ...(archiveState === 'active' ? { groupByParent: true } : {}),
         cursor: 'next',
         pageSize: 50,
       });
@@ -844,6 +867,7 @@ describe('StandaloneRecents', () => {
     expect(container.textContent).toContain('Later chat');
     expect(list).toHaveBeenLastCalledWith({
       archiveState: 'active',
+      groupByParent: true,
       cursor: 'next',
       pageSize: 50,
     });
@@ -1208,6 +1232,7 @@ describe('StandaloneRecents', () => {
       );
       expect(list).toHaveBeenLastCalledWith({
         archiveState,
+        ...(archiveState === 'active' ? { groupByParent: true } : {}),
         cursor: 'page-two',
         pageSize: 50,
       });

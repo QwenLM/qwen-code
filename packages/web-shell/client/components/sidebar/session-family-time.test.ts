@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import { expect, it } from 'vitest';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { sessionSortStamp } from './SessionSortMenu';
+import { orderSessionFamilies } from './session-family-time';
+import { sortRecentSessions } from './RecentSessions';
+import { getSessionCatalogQueryKey } from '../../session-catalog/session-catalog-store';
+
+const old = '2026-01-01T00:00:00.000Z';
+const middle = '2026-01-02T00:00:00.000Z';
+const fresh = '2026-01-03T00:00:00.000Z';
+function row(
+  sessionId: string,
+  patch: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId,
+    workspaceCwd: '/a',
+    createdAt: old,
+    updatedAt: old,
+    recencyAt: old,
+    lastUserPromptAt: old,
+    ...patch,
+  };
+}
+
+it.each(['recencyAt', 'updatedAt', 'lastUserPromptAt'] as const)(
+  'propagates only %s through a loaded chain without mutating it',
+  (sortBy) => {
+    const parent = row('parent');
+    const child = row('child', { parentSessionId: 'parent' });
+    const peer = row('peer', { [sortBy]: middle });
+    const grandchild = row('grandchild', {
+      parentSessionId: 'child',
+      [sortBy]: fresh,
+    });
+    const page = [
+      row('pin', { isPinned: true }),
+      peer,
+      parent,
+      child,
+      grandchild,
+    ];
+    const ordered = orderSessionFamilies(page, sortBy);
+    expect(ordered.map((s) => s.sessionId)).toEqual([
+      'pin',
+      'parent',
+      'child',
+      'grandchild',
+      'peer',
+    ]);
+    expect(ordered.slice(1, 4).map((s) => sessionSortStamp(s, sortBy))).toEqual(
+      [fresh, fresh, fresh],
+    );
+    expect(parent).toEqual(row('parent'));
+    expect(child.groupSortAt).toBeUndefined();
+    expect(orderSessionFamilies(page, 'createdAt')).toBe(page);
+  },
+);
+
+it('uses off-page family time unless filtered, and lets newer live updates win', () => {
+  const peer = row('peer', { updatedAt: middle });
+  const parent = row('parent', { groupSortAt: fresh });
+  expect(orderSessionFamilies([peer, parent])[0]!.sessionId).toBe('parent');
+  expect(orderSessionFamilies([peer, parent], 'updatedAt', true)[0]).toBe(peer);
+  const live = row('live', { updatedAt: fresh, groupSortAt: middle });
+  expect(sessionSortStamp(orderSessionFamilies([live])[0]!)).toBe(fresh);
+  expect(sessionSortStamp(parent, 'createdAt')).toBe(old);
+  expect(sessionSortStamp({ ...parent, isArchived: true })).toBe(old);
+});
+
+it('ignores archived, missing and foreign links and terminates on cycles', () => {
+  const parent = row('parent');
+  const rows = orderSessionFamilies([
+    parent,
+    row('archived', {
+      isArchived: true,
+      updatedAt: fresh,
+      parentSessionId: 'parent',
+    }),
+    row('foreign', {
+      workspaceCwd: '/b',
+      updatedAt: fresh,
+      parentSessionId: 'parent',
+    }),
+    row('standalone', {
+      sourceType: 'standalone',
+      updatedAt: fresh,
+      parentSessionId: 'parent',
+    }),
+    row('orphan', { updatedAt: fresh, parentSessionId: 'missing' }),
+    row('a', { parentSessionId: 'b' }),
+    row('b', { parentSessionId: 'a', updatedAt: middle }),
+  ]);
+  expect(sessionSortStamp(rows.find((s) => s.sessionId === 'parent')!)).toBe(
+    old,
+  );
+  expect(rows.find((s) => s.sessionId === 'a')!.groupSortAt).toBe(middle);
+});
+
+it('merges recent families before hiding children and keeps workspace scopes distinct', () => {
+  const entries = sortRecentSessions([
+    { workspaceCwd: '/a', session: row('parent') },
+    { workspaceCwd: '/b', session: row('parent') },
+    { workspaceCwd: '/a', session: row('peer', { updatedAt: middle }) },
+    {
+      workspaceCwd: '/b',
+      session: row('child', { updatedAt: fresh, parentSessionId: 'parent' }),
+    },
+  ]);
+  expect(entries.map((e) => [e.workspaceCwd, e.session.sessionId])).toEqual([
+    ['/b', 'parent'],
+    ['/a', 'peer'],
+    ['/a', 'parent'],
+  ]);
+  expect(sessionSortStamp(entries[0]!.session)).toBe(fresh);
+});
+
+it('isolates grouped and ungrouped catalog pages', () => {
+  const query = {
+    routeKind: 'qualified' as const,
+    workspaceCwd: '/a',
+    options: {},
+  };
+  expect(getSessionCatalogQueryKey(query)).not.toBe(
+    getSessionCatalogQueryKey({ ...query, options: { groupByParent: true } }),
+  );
+});

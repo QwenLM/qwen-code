@@ -48,6 +48,7 @@ import {
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
+import { orderSessionFamilies } from './session-family-time';
 import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
 
@@ -175,8 +176,20 @@ export function StandaloneRecents({
   const openGenerationRef = useRef(0);
   const openingSessionIdRef = useRef<string | undefined>(undefined);
   const { t } = useI18n();
-  const [sessions, setSessions] = useState<DaemonStandaloneSessionSummary[]>(
-    [],
+  const [loadedSessions, setSessions] = useState<
+    DaemonStandaloneSessionSummary[]
+  >([]);
+  const [loadedSort, setLoadedSort] = useState(sortBy);
+  const sessions = useMemo(
+    () =>
+      withoutChildren(
+        archiveState === 'active' &&
+          loadedSort !== 'archivedAt' &&
+          loadedSort !== 'alphabetical'
+          ? orderSessionFamilies(loadedSessions, loadedSort)
+          : loadedSessions,
+      ),
+    [archiveState, loadedSessions, loadedSort],
   );
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
@@ -190,7 +203,6 @@ export function StandaloneRecents({
   const [visibleCount, setVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
-  const [loadedSort, setLoadedSort] = useState(sortBy);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<{ cursor?: string }>();
@@ -225,24 +237,29 @@ export function StandaloneRecents({
         const targetCount = preservePages ? sessionsRef.current.length : 0;
         let page = await workspace.client.listStandaloneSessionsPage({
           archiveState,
+          ...(archiveState === 'active' ? { groupByParent: true } : {}),
           ...(sortBy !== undefined ? { sortBy } : {}),
           pageSize: PAGE_SIZE,
         });
         if (loadGenerationRef.current !== generation) return;
-        let loaded = withoutChildren(page.sessions);
-        while (page.nextCursor && loaded.length < targetCount) {
+        let loaded = page.sessions;
+        while (
+          page.nextCursor &&
+          withoutChildren(loaded).length < targetCount
+        ) {
           page = await workspace.client.listStandaloneSessionsPage({
             archiveState,
+            ...(archiveState === 'active' ? { groupByParent: true } : {}),
             ...(sortBy !== undefined ? { sortBy } : {}),
             cursor: page.nextCursor,
             pageSize: PAGE_SIZE,
           });
           if (loadGenerationRef.current !== generation) return;
-          loaded = appendUnique(loaded, withoutChildren(page.sessions));
+          loaded = appendUnique(loaded, page.sessions);
         }
         loadedRef.current = true;
         setLoadedSort(sortBy);
-        rememberSessionDisplayNames(workspace.client, loaded);
+        rememberSessionDisplayNames(workspace.client, withoutChildren(loaded));
         setSessions(loaded);
         setCursor(page.nextCursor);
         setLoadError(undefined);
@@ -350,6 +367,7 @@ export function StandaloneRecents({
     try {
       const page = await workspace.client.listStandaloneSessionsPage({
         archiveState,
+        ...(archiveState === 'active' ? { groupByParent: true } : {}),
         ...(sortBy !== undefined ? { sortBy } : {}),
         cursor,
         pageSize: PAGE_SIZE,
@@ -357,7 +375,7 @@ export function StandaloneRecents({
       if (loadGenerationRef.current !== generation) return;
       const appended = withoutChildren(page.sessions);
       rememberSessionDisplayNames(workspace.client, appended);
-      setSessions((current) => appendUnique(current, appended));
+      setSessions((current) => appendUnique(current, page.sessions));
       // A fetched page must stay visible in full: reveal the already-loaded
       // catalog plus the appended page, rather than adding the page length to
       // a count that may still trail the catalog (e.g. the five-row preview).

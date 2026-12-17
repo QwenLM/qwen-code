@@ -81,6 +81,42 @@ describe('groupActivityDateSessions', () => {
     expect(groups[3]!.entries).toHaveLength(27);
   });
 
+  it('moves only the matching workspace parent into the descendant date bucket', () => {
+    const groups = groupActivityDateSessions(
+      [
+        entry('parent', '/one', on(-40)),
+        entry('parent', '/two', on(-40)),
+        entry('child', '/one', on(-40), {
+          parentSessionId: 'parent',
+          recencyAt: on(0),
+        }),
+      ],
+      'recencyAt',
+      NOW.getTime(),
+    );
+    expect(
+      groups.map(({ id, entries }) => [id, entries.map((item) => item.key)]),
+    ).toEqual([
+      ['today', ['["/one","child"]', '["/one","parent"]']],
+      ['older', ['["/two","parent"]']],
+    ]);
+    expect(groups[0]!.entries[1]!.session.groupSortAt).toBe(on(0));
+  });
+
+  it('buckets a promoted parent by the family prompt rather than an unrelated update', () => {
+    const groups = groupActivityDateSessions(
+      [
+        entry('parent', '/one', on(0), {
+          lastUserPromptAt: on(-40),
+          groupSortAt: on(-2),
+        }),
+      ],
+      'lastUserPromptAt',
+      NOW.getTime(),
+    );
+    expect(groups.map((group) => group.id)).toEqual(['thisWeek']);
+  });
+
   it('keeps future activity timestamps in Today', () => {
     const groups = groupActivityDateSessions(
       [entry('future', '/one', on(2))],

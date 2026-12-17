@@ -238,6 +238,9 @@ describe('sidebar brand', () => {
           options.archiveState === 'active' && options.group !== 'pinned',
       );
       expect(active.length).toBeGreaterThan(0);
+      expect(active.every(([options]) => options.groupByParent === true)).toBe(
+        true,
+      );
       expect(active.every(([options]) => options.sortBy === expected)).toBe(
         true,
       );
