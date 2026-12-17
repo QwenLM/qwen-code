@@ -19,6 +19,13 @@
   --accent-orange: #ff8a2a;
   --accent-yellow: #f6c431;
   --accent-green: #69c987;
+  --session-approval-color: color-mix(in srgb, #fa5700 50%, var(--foreground));
+  --session-question-color: color-mix(in srgb, #efb300 35%, var(--foreground));
+  --session-background-color: color-mix(
+    in srgb,
+    #00a49e 45%,
+    var(--foreground)
+  );
   /* Execution-status palette — one mapping shared by the plan graph, the
      workflow inspector, and the cockpit header so a status reads the same
      colour wherever it appears. Derived from the per-theme tokens above, so a
