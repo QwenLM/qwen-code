@@ -58,13 +58,23 @@ const disposableDirs = [
   ...DISPOSABLE_IGNORED_SUBPATHS,
 ].map((dir) => `/${dir}`);
 
+export function isBuildCandidate(entry: string): boolean {
+  // A collapsed child directory can hide work even under node_modules/**.
+  if (entry.endsWith('/')) return false;
+  const relative = `/${entry}`;
+  return disposableDirs.some((dir) => relative.includes(`${dir}/`));
+}
+
 // Both **/dist/** and *.csv can produce a file-level ignored record. Ask Git
 // for the winning rule in one batch before waiving nested build output.
-async function matchesBuildIgnoreRules(
+export async function getDisposableBuildEntries(
   worktreePath: string,
   entries: string[],
-  agentCompletion: boolean,
-): Promise<boolean> {
+  agentCompletion = false,
+): Promise<string[]> {
+  if (!entries.length) return [];
+  // A leading colon would otherwise introduce pathspec magic.
+  const paths = entries.map((entry) => `./${entry}`);
   const check = execFileAsync(
     'git',
     [
@@ -84,33 +94,32 @@ async function matchesBuildIgnoreRules(
   );
   const [{ stdout, stderr }] = await Promise.all([
     check,
-    pipeline([`${entries.join('\0')}\0`], check.child.stdin!),
+    pipeline([`${paths.join('\0')}\0`], check.child.stdin!),
   ]);
   // -v -z emits source, line, pattern and pathname for each match.
   const fields = stdout.split('\0');
-  if (stderr.trim() || fields.length !== entries.length * 4 + 1) return false;
-  return entries.every((entry, i) => {
+  if (stderr.trim() || fields.length !== entries.length * 4 + 1) return [];
+  return entries.filter((_, i) => {
+    const entry = paths[i];
     const pattern = fields[i * 4 + 2];
     if (fields[i * 4 + 3] !== entry || pattern.startsWith('!')) return false;
     const rule = pattern.startsWith('/') ? pattern : `/${pattern}`;
     // Git has already matched the path relative to the rule's source.
     // Accept build globs at package roots and below **, but never a
     // directory like dist/app.js/ or a report selected by coverage/*.csv.
-    if (!entry.endsWith('/')) {
-      const dir = path.posix.dirname(rule).replace(/(?:\/\*\*)+$/, '');
-      const glob = path.posix.basename(rule);
-      if (dir.endsWith('/dist') && ['*.js', '*.ts', '*.map'].includes(glob)) {
-        return true;
-      }
-      if (dir.endsWith('/coverage') && glob === '*.json') return true;
-      // Only the stale sweep has a documented exception for dist archives.
-      if (
-        !agentCompletion &&
-        pattern === '*.zip' &&
-        path.posix.dirname(entry) === './dist'
-      ) {
-        return true;
-      }
+    const dir = path.posix.dirname(rule).replace(/(?:\/\*\*)+$/, '');
+    const glob = path.posix.basename(rule);
+    if (dir.endsWith('/dist') && ['*.js', '*.ts', '*.map'].includes(glob)) {
+      return true;
+    }
+    if (dir.endsWith('/coverage') && glob === '*.json') return true;
+    // Only the stale sweep has a documented exception for dist archives.
+    if (
+      !agentCompletion &&
+      pattern === '*.zip' &&
+      path.posix.dirname(entry) === './dist'
+    ) {
+      return true;
     }
     // Strip only whole wildcard components. A rule like coverage/*.csv
     // selects reports, even when the directory also holds build output.
@@ -130,6 +139,27 @@ async function matchesBuildIgnoreRules(
           (rule.endsWith(dir) && !entry.endsWith(dir))),
     );
   });
+}
+
+export async function hasNonBuildEntries(
+  worktreePath: string,
+  candidates: string[],
+  agentCompletion = false,
+): Promise<boolean> {
+  const outputs = await getDisposableBuildEntries(
+    worktreePath,
+    candidates,
+    agentCompletion,
+  );
+  if (outputs.length !== candidates.length) return true;
+  if (!agentCompletion) {
+    for (const entry of outputs) {
+      debugLogger.debug(
+        `worktreeHasWork: waiving !! ${entry} (disposable-output) at ${worktreePath}`,
+      );
+    }
+  }
+  return false;
 }
 
 export async function hasWorktreeStatusChanges(
@@ -184,14 +214,9 @@ export async function hasWorktreeStatusChanges(
         if (status === '??' && !sessionMarker && !sourceRepoPath) return true;
         agentWaivers++;
       }
-      if (status === '!!') {
-        // Check contents in bulk, before any per-file filesystem probes.
-        const relative = `/${entry.replace(/\/$/, '')}`;
-        if (disposableDirs.some((dir) => relative.includes(`${dir}/`))) {
-          // A leading colon would otherwise introduce pathspec magic.
-          buildCandidates.push(`./${entry}`);
-          continue;
-        }
+      if (status === '!!' && isBuildCandidate(entry)) {
+        buildCandidates.push(entry);
+        continue;
       }
       let waived: string | null = null;
       if (sessionMarker) {
@@ -230,21 +255,9 @@ export async function hasWorktreeStatusChanges(
       );
     }
     if (
-      buildCandidates.length &&
-      !(await matchesBuildIgnoreRules(
-        worktreePath,
-        buildCandidates,
-        agentCompletion,
-      ))
+      await hasNonBuildEntries(worktreePath, buildCandidates, agentCompletion)
     ) {
       return true;
-    }
-    if (!agentCompletion) {
-      for (const candidate of buildCandidates) {
-        debugLogger.debug(
-          `worktreeHasWork: waiving !! ${candidate.slice(2)} (disposable-output) at ${worktreePath}`,
-        );
-      }
     }
     if (agentWaivers) {
       debugLogger.debug(

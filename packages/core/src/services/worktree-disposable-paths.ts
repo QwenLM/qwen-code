@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { isPathInsideWorktreeRoot } from '../utils/worktree-root.js';
 
 /**
  * Top-level (or nested directory) ignored directory names that hold purely
@@ -45,6 +46,17 @@ export const DISPOSABLE_IGNORED_SUBPATHS: readonly string[] = [
   'target/release',
 ];
 
+// The configured root belongs to the parent repository. Inside one of
+// its checkouts, the same relative path can hold ordinary user files.
+export function disposableWorktreeRoot(
+  worktreePath: string,
+  root?: string,
+): string | undefined {
+  return root && isPathInsideWorktreeRoot(worktreePath, root)
+    ? undefined
+    : root;
+}
+
 function normalizeDisposableSubpath(
   rawPath: string | undefined,
 ): string | undefined {
@@ -81,19 +93,17 @@ export function isDisposableIgnoredEntry(
   const isDir = entry.endsWith('/');
   const trimmed = entry.replace(/\/+$/, '');
   if (trimmed.length === 0) return false;
-  const segments = trimmed.split('/');
-  if (DISPOSABLE_IGNORED_ROOTS.has(segments[0] ?? '')) return true;
-  if (
-    isDir &&
-    DISPOSABLE_IGNORED_ROOTS.has(segments[segments.length - 1] ?? '')
-  ) {
+  // A child listed separately by Git needs its own ignore-rule check.
+  if (DISPOSABLE_IGNORED_ROOTS.has(trimmed)) return true;
+  if (isDir && DISPOSABLE_IGNORED_ROOTS.has(path.posix.basename(trimmed))) {
     return true;
   }
   // The configured root is repository-relative. Only built-ins match at depth.
   const custom = normalizeDisposableSubpath(worktreeRoot);
-  if (custom && entry.startsWith(`${custom}/`)) return true;
+  if (isDir && trimmed === custom) return true;
   for (const sub of DISPOSABLE_IGNORED_SUBPATHS) {
-    if (trimmed === sub || trimmed.startsWith(`${sub}/`)) return true;
+    if (trimmed === sub || (isDir && trimmed.startsWith(`${sub}/`)))
+      return true;
     if (isDir && trimmed.endsWith(`/${sub}`)) return true;
   }
   return false;

@@ -33,18 +33,21 @@ import {
   type ParsedWorktreeRoot,
 } from '../utils/worktree-root.js';
 import {
-  DISPOSABLE_IGNORED_ROOTS,
-  DISPOSABLE_IGNORED_SUBPATHS,
-  disposableSubpathsUnderIgnoredDir,
-  isCollapsedIgnoredDirOnlyDisposable,
-  isDisposableIgnoredEntry,
-} from './worktree-disposable-paths.js';
-import {
+  hasNonBuildEntries,
   hasWorktreeStatusChanges,
+  isBuildCandidate,
   isSymlinkEntry,
   WORKTREE_SESSION_FILE,
   WORKTREE_SESSION_TMP_PATTERN,
 } from './worktree-status.js';
+import {
+  DISPOSABLE_IGNORED_ROOTS,
+  DISPOSABLE_IGNORED_SUBPATHS,
+  disposableSubpathsUnderIgnoredDir,
+  disposableWorktreeRoot,
+  isCollapsedIgnoredDirOnlyDisposable,
+  isDisposableIgnoredEntry,
+} from './worktree-disposable-paths.js';
 
 export {
   WORKTREE_SESSION_FILE,
@@ -753,8 +756,8 @@ export async function worktreeHasPopulatedGitlink(
 
 /**
  * Agent and Workflow completion share the pre-status checks with the CLI
- * startup sweep and the daemon's orphan reaper. Only the daemon's orphan
- * reaper supplies carried files and the configured worktree root.
+ * startup sweep, orphan reaper and retention eviction. Only the orphan
+ * reaper supplies carried files.
  *
  * Runs `git status --porcelain --untracked-files=normal
  * --ignored=matching`: tracked, untracked and ignored entries all count
@@ -795,7 +798,6 @@ export async function worktreeHasWork(
     sourceRepoPath?: string;
   },
 ): Promise<boolean> {
-  const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
   // worktree changes from `git status`, so a session edit under such a bit
   // would read clean and be deleted bare. Refuse on any hidden bit before
@@ -820,6 +822,10 @@ export async function worktreeHasWork(
       options.sourceRepoPath,
     );
   }
+  const worktreeRoot = disposableWorktreeRoot(
+    worktreePath,
+    options?.worktreeRoot,
+  );
   // With a recorded carried overlay, exempt exactly those paths whose
   // current state still matches the carry-time identity, so a checkout
   // whose only content is the pristine carried copy reads clean (R9-6).
@@ -941,6 +947,7 @@ async function hasNonCarriedWork(
       );
       return true;
     }
+    const buildCandidates: string[] = [];
     for (const record of stdout.split('\0')) {
       if (record.length === 0) continue;
       const status = record.slice(0, 2);
@@ -956,6 +963,9 @@ async function hasNonCarriedWork(
           return true;
         }
         waived = 'carried-overlay';
+      } else if (status === '!!' && isBuildCandidate(entry)) {
+        buildCandidates.push(entry);
+        continue;
       } else if (
         (status === '!!' || status === '??') &&
         (entry === WORKTREE_SESSION_FILE ||
@@ -984,7 +994,7 @@ async function hasNonCarriedWork(
         `worktreeHasWork: waiving ${status} ${entry} (${waived}) at ${worktreePath}`,
       );
     }
-    return false;
+    return await hasNonBuildEntries(worktreePath, buildCandidates);
   } catch (error) {
     debugLogger.debug(
       `worktreeHasWork: carried probe at ${worktreePath} failed, treating as work: ${error}`,

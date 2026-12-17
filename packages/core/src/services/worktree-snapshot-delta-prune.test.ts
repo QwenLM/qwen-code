@@ -10,7 +10,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { worktreeHasWork } from './gitWorktreeService.js';
+import {
+  computeCarriedIdentities,
+  worktreeHasWork,
+} from './gitWorktreeService.js';
 
 const unlinkControl = vi.hoisted(() => ({
   enoentPath: undefined as string | undefined,
@@ -432,6 +435,63 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
       }),
     ).toBe(true);
   });
+
+  it.each(['dist/report.csv', 'reports/report.csv'])(
+    'keeps %s alongside a pristine carry and ignored build output',
+    async (report) => {
+      await fs.writeFile(
+        path.join(repo, '.gitignore'),
+        'dist/*.js\n*.csv\nreports/\n',
+      );
+      git(repo, 'add', '.gitignore');
+      git(repo, 'commit', '-qm', 'ignore build files and reports');
+      const worktreeRoot = 'reports';
+      const worktreePath = path.join(repo, worktreeRoot, 'agent');
+      git(repo, 'worktree', 'add', '--detach', worktreePath, 'HEAD');
+      await fs.writeFile(path.join(worktreePath, 'carry.txt'), 'unchanged');
+      const carried = await computeCarriedIdentities(worktreePath, [
+        'carry.txt',
+      ]);
+      await fs.mkdir(path.join(worktreePath, 'dist'));
+      await fs.writeFile(path.join(worktreePath, 'dist/bundle.js'), 'build');
+      expect(
+        await worktreeHasWork(worktreePath, carried, { worktreeRoot }),
+      ).toBe(false);
+
+      const file = path.join(worktreePath, report);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, 'result\n');
+      expect(
+        await worktreeHasWork(worktreePath, carried, { worktreeRoot }),
+      ).toBe(true);
+
+      const meta = await buildWorktreeSnapshotMeta(worktreePath, {
+        sessionId: 'sess-report',
+        slug: 'agent',
+        baseCommit: git(repo, 'rev-parse', 'HEAD'),
+      });
+      const snap = await captureWorktreeSnapshot({
+        worktreePath,
+        worktreeRoot,
+        snapshotDir,
+        meta,
+      });
+      expect(snap.checkoutMatchesCapture).toBe(true);
+      const members = await listArchiveMembers(snap.snapshotPath);
+      expect(members).toContain(report);
+      expect(members).not.toContain('dist/bundle.js');
+
+      await fs.writeFile(file, 'changed\n');
+      expect(
+        await verifyRestoredWorktreeSnapshot({
+          worktreePath,
+          worktreeRoot,
+          snapshotPath: snap.snapshotPath,
+          meta: await readWorktreeSnapshotMeta(snap.metaPath),
+        }),
+      ).toBe(false);
+    },
+  );
 
   it('waives and excludes an ignored custom worktreeRoot passed via options', async () => {
     await fs.writeFile(path.join(repo, '.gitignore'), '.custom-wt/\n');
