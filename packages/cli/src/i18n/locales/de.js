@@ -8,6 +8,13 @@
 // Deutsche Übersetzungen für Qwen Code CLI
 
 export default {
+  Usage: 'Verbrauch',
+  Account: 'Konto',
+  'Subscription plan': 'Abonnement',
+  'Remaining credits': 'Verbleibendes Guthaben',
+  'Credits exhausted': 'Guthaben aufgebraucht',
+  'Estimated weekly reset': 'Voraussichtlicher Reset',
+  'Weekly reset': 'Wöchentlicher Reset',
   user: 'Benutzer',
   assistant: 'Assistent',
   thinking: 'Überlegung',

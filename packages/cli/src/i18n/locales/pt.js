@@ -7,6 +7,13 @@
 // Portuguese translations for Qwen Code CLI (pt-BR)
 
 export default {
+  Usage: 'Uso',
+  Account: 'Conta',
+  'Subscription plan': 'Plano de assinatura',
+  'Remaining credits': 'Créditos restantes',
+  'Credits exhausted': 'Créditos esgotados',
+  'Estimated weekly reset': 'Renovação semanal prevista',
+  'Weekly reset': 'Renovação semanal',
   user: 'usuário',
   assistant: 'assistente',
   thinking: 'raciocínio',

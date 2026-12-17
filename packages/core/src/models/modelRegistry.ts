@@ -584,9 +584,14 @@ export class ModelRegistry {
     const metadataById = new Map(
       this.subscriptionMetadata?.map((entry) => [entry.id, entry]),
     );
+    const defaults = new Map<
+      string,
+      SubscriptionModelMetadata['defaultEffort']
+    >();
     const configs = new Map<string, ModelConfig>();
     for (const id of this.subscriptionModels ?? []) {
       const metadata = metadataById.get(id);
+      if (metadata?.thinkingStrength) defaults.set(id, metadata.defaultEffort);
       configs.set(id, {
         id,
         name: metadata?.name,
@@ -624,7 +629,6 @@ export class ModelRegistry {
             id: model.id,
             name: model.display_name,
             description: model.description,
-            thinkingStrength: model.thinking_strength,
             baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
             subscriptionChatModel: false,
             subscriptionScenes: [],
@@ -641,19 +645,28 @@ export class ModelRegistry {
         config.subscriptionScenes = scenes;
         config.name ??= model.display_name;
         config.description ??= model.description;
-        config.thinkingStrength ??= model.thinking_strength;
+        if (!config.thinkingStrength && model.thinking_strength) {
+          config.thinkingStrength = model.thinking_strength;
+          defaults.set(model.id, model.default_effort);
+        }
         if (scene === 'image') config.supportsImageGeneration = true;
       }
     }
     for (const config of configs.values()) {
       if (config.thinkingStrength?.length) {
         const efforts = config.thinkingStrength.map(({ level }) => level);
+        const preferred = defaults.get(config.id);
         config.capabilities = {
           reasoning: {
             thinking: true,
             disableField: 'enable_thinking',
             efforts,
-            defaultEffort: efforts.includes('medium') ? 'medium' : efforts[0],
+            defaultEffort:
+              preferred && efforts.includes(preferred)
+                ? preferred
+                : efforts.includes('medium')
+                  ? 'medium'
+                  : efforts[0],
           },
         };
       }

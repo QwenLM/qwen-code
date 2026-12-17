@@ -65,7 +65,7 @@ import { getDialogMaxHeight } from '../utils/layoutUtils.js';
 import { STATUS_LINE_COMPOSER_ROWS } from '../status-line-model.js';
 import { isStatusLineDialogActive } from '../status-line-dialog-active.js';
 import {
-  getReasoningEffortsForConfig,
+  getConfiguredModelReasoning,
   getThinkingStrengthForConfig,
   getReasoningEffortForDisplay,
 } from '../../acp-integration/model-configuration.js';
@@ -393,7 +393,7 @@ export const DialogManager = ({
       <Box flexDirection="column">
         <EffortDialog
           currentEffort={getReasoningEffortForDisplay(config)}
-          efforts={getReasoningEffortsForConfig(config)}
+          reasoning={getConfiguredModelReasoning(config)}
           thinkingStrength={getThinkingStrengthForConfig(config)}
           onSelect={uiActions.handleEffortSelect}
         />

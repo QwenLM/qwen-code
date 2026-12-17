@@ -24,6 +24,13 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  Usage: 'الاستخدام',
+  Account: 'الحساب',
+  'Subscription plan': 'خطة الاشتراك',
+  'Remaining credits': 'الرصيد المتبقي',
+  'Credits exhausted': 'نفد الرصيد',
+  'Estimated weekly reset': 'التجديد الأسبوعي المتوقع',
+  'Weekly reset': 'التجديد الأسبوعي',
   user: 'مستخدم',
   assistant: 'مساعد',
   thinking: 'تفكير',

@@ -21,7 +21,7 @@ describe('EffortDialog', () => {
     const { lastFrame } = renderWithProviders(
       <EffortDialog
         onSelect={vi.fn()}
-        efforts={['medium', 'low']}
+        reasoning={{ thinking: true, efforts: ['medium', 'low'] }}
         thinkingStrength={[
           { level: 'medium', budget_tokens: 16384 },
           { level: 'low', budget_tokens: 4096 },
@@ -45,10 +45,29 @@ describe('EffortDialog', () => {
 
     const frame = lastFrame() ?? '';
     expect(frame).toContain('Reasoning Effort');
+    expect(frame).not.toContain('Default —');
     for (const tier of ['low', 'medium', 'high', 'xhigh', 'max']) {
       expect(frame).toContain(tier);
     }
     expect(frame).toContain('Use Enter to select, Esc to cancel');
+  });
+
+  it('marks the model default independently of the selected tier', () => {
+    const { lastFrame } = renderWithProviders(
+      <EffortDialog
+        onSelect={vi.fn()}
+        currentEffort="high"
+        reasoning={{
+          thinking: true,
+          efforts: ['high', 'xhigh'],
+          defaultEffort: 'xhigh',
+        }}
+      />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('high — Strong reasoning for hard tasks.');
+    expect(frame).toContain('xhigh — Default — Extended reasoning');
+    expect(frame.match(/Default —/g)).toHaveLength(1);
   });
 
   it('shows the "no effort configured" hint when currentEffort is unset', () => {
@@ -71,7 +90,10 @@ describe('EffortDialog', () => {
 
   it('lists only the tiers the resolved model exposes', () => {
     const { lastFrame } = renderWithProviders(
-      <EffortDialog onSelect={vi.fn()} efforts={['high', 'max']} />,
+      <EffortDialog
+        onSelect={vi.fn()}
+        reasoning={{ thinking: true, efforts: ['high', 'max'] }}
+      />,
     );
 
     const frame = lastFrame() ?? '';
@@ -90,7 +112,7 @@ describe('EffortDialog', () => {
       <EffortDialog
         onSelect={vi.fn()}
         currentEffort="low"
-        efforts={['high', 'max']}
+        reasoning={{ thinking: true, efforts: ['high', 'max'] }}
       />,
     );
 

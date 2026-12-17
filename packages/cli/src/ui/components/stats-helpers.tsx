@@ -11,13 +11,19 @@ import { t } from '../../i18n/index.js';
 import type { HeatmapIntensity } from '../utils/asciiCharts.js';
 import type { TimeRange } from '@qwen-code/qwen-code-core';
 
-export type StatsTab = 'session' | 'activity' | 'efficiency';
+export type StatsTab = 'session' | 'usage' | 'activity' | 'efficiency';
 
-export const TAB_DEFS: Array<{ tab: StatsTab; label: () => string }> = [
+const TAB_DEFS: Array<{ tab: StatsTab; label: () => string }> = [
   { tab: 'session', label: () => t('Session') },
+  { tab: 'usage', label: () => t('Usage') },
   { tab: 'activity', label: () => t('Activity') },
   { tab: 'efficiency', label: () => t('Efficiency') },
 ];
+
+const BASE_TABS = TAB_DEFS.filter(({ tab }) => tab !== 'usage');
+export function statsTabs(showUsage: boolean) {
+  return showUsage ? TAB_DEFS : BASE_TABS;
+}
 
 export const RANGE_CYCLE: TimeRange[] = ['all', 'month', 'week', 'today'];
 

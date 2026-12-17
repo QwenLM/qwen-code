@@ -7,6 +7,13 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  Usage: '用量',
+  Account: '账号',
+  'Subscription plan': '套餐类型',
+  'Remaining credits': '剩余额度',
+  'Credits exhausted': '额度已耗尽',
+  'Estimated weekly reset': '预计周额度重置时间',
+  'Weekly reset': '周额度重置时间',
   user: '用户',
   assistant: '助手',
   thinking: '思考',
