@@ -288,6 +288,102 @@ describe('ComposerUsageStats', () => {
     expect(container.textContent).toContain('2 turns');
   });
 
+  it('keeps the bar visible while a refresh is in flight and applies the new reading when it arrives', async () => {
+    vi.useFakeTimers();
+    const fresh = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(fresh.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    expect(container.textContent).toContain('2 turns');
+
+    update({ refreshSignal: 1 });
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(2);
+    expect(
+      container.querySelector('[data-web-shell-composer-usage]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('2 turns');
+
+    fresh.resolve(stats({ sessionId: 's-1', promptCount: 4 }));
+    await flush();
+    expect(container.textContent).toContain('4 turns');
+  });
+
+  it('keeps the last reading across a remount while the fresh stats are in flight', async () => {
+    const fresh = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(fresh.promise);
+    const first = render({ loadStats });
+    await flush();
+    expect(first.container.textContent).toContain('2 turns');
+    const entry = mounted.pop()!;
+    act(() => entry.root.unmount());
+    entry.container.remove();
+
+    const second = render({ loadStats });
+    expect(second.container.textContent).toContain('2 turns');
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(2);
+    expect(second.container.textContent).toContain('2 turns');
+
+    fresh.resolve(stats({ sessionId: 's-1', promptCount: 5 }));
+    await flush();
+    expect(second.container.textContent).toContain('5 turns');
+  });
+
+  it('paints the cached reading at once when switching back to a session', async () => {
+    const second = deferredStats();
+    const third = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    expect(container.textContent).toContain('2 turns');
+
+    update({ sessionId: 's-2' });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    update({ sessionId: 's-1' });
+    expect(container.textContent).toContain('2 turns');
+    await flush();
+    expect(loadStats).toHaveBeenCalledTimes(3);
+
+    third.resolve(stats({ sessionId: 's-1', promptCount: 9 }));
+    await flush();
+    expect(container.textContent).toContain('9 turns');
+  });
+
+  it('does not reuse another session reading from the cache', async () => {
+    const other = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 's-1' }))
+      .mockReturnValueOnce(other.promise);
+    render({ loadStats });
+    await flush();
+    const entry = mounted.pop()!;
+    act(() => entry.root.unmount());
+    entry.container.remove();
+
+    const second = render({ loadStats, sessionId: 's-2' });
+    expect(second.container.innerHTML).toBe('');
+    other.resolve(stats({ sessionId: 's-2', promptCount: 7 }));
+    await flush();
+    expect(second.container.textContent).toContain('7 turns');
+  });
+
   it('refreshes when usage changes, at most once a second', async () => {
     vi.useFakeTimers();
     const { loadStats, update } = render();

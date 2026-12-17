@@ -44,6 +44,47 @@ interface ComposerUsageStatsProps {
   onOpen?: () => void;
 }
 
+type LoadStats = NonNullable<ComposerUsageStatsProps['loadStats']>;
+
+const MAX_CACHED_SESSIONS = 16;
+/**
+ * Last reading per loader and session. A remount or a switch back paints it
+ * immediately while the fresh stats are read, so the bar never collapses
+ * during a refresh; new data replaces it only once it arrives.
+ */
+const lastReadings = new WeakMap<
+  LoadStats,
+  Map<string, SessionUsageStatsSnapshot>
+>();
+
+function readCachedReading(
+  loadStats: LoadStats | undefined,
+  sessionId: string | undefined,
+): SessionUsageStatsSnapshot | undefined {
+  if (!loadStats || !sessionId) return undefined;
+  const reading = lastReadings.get(loadStats)?.get(sessionId);
+  return reading?.sessionId === sessionId ? reading : undefined;
+}
+
+function cacheReading(
+  loadStats: LoadStats | undefined,
+  reading: SessionUsageStatsSnapshot,
+): void {
+  if (!loadStats) return;
+  let bySession = lastReadings.get(loadStats);
+  if (!bySession) {
+    bySession = new Map();
+    lastReadings.set(loadStats, bySession);
+  }
+  bySession.delete(reading.sessionId);
+  bySession.set(reading.sessionId, reading);
+  while (bySession.size > MAX_CACHED_SESSIONS) {
+    const oldest = bySession.keys().next().value;
+    if (oldest === undefined) break;
+    bySession.delete(oldest);
+  }
+}
+
 /**
  * Integer percent while rounding stays below 100, else the fewest decimals
  * that do; only a full hit reads 100.
@@ -81,7 +122,9 @@ export function ComposerUsageStats({
   onOpen,
 }: ComposerUsageStatsProps) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<SessionUsageStatsSnapshot | null>(null);
+  const [status, setStatus] = useState<SessionUsageStatsSnapshot | null>(
+    () => readCachedReading(loadStats, sessionId) ?? null,
+  );
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   const loadStatsRef = useRef(loadStats);
@@ -129,6 +172,7 @@ export function ComposerUsageStats({
           snapshot.sessionId !== id
         )
           return;
+        cacheReading(load, snapshot);
         setStatus(snapshot);
       })
       // A background reading keeps its last value; the panel reports errors.
@@ -144,10 +188,8 @@ export function ComposerUsageStats({
       });
   }, []);
 
-  // Declared before the refresh effect so a new session starts empty and
-  // reads at once.
+  // Declared before the refresh effect so a new session reads at once.
   useEffect(() => {
-    setStatus(null);
     lastStartRef.current = 0;
     return () => {
       abortRef.current?.abort();
@@ -188,22 +230,30 @@ export function ComposerUsageStats({
     return () => document.removeEventListener('visibilitychange', refresh);
   }, [active, refresh]);
 
-  if (!status || status.sessionId !== sessionId) return null;
-  const totals = summarizeSessionUsage(status);
+  const displayed =
+    status?.sessionId === sessionId
+      ? status
+      : readCachedReading(loadStats, sessionId);
+  if (!displayed || displayed.sessionId !== sessionId) return null;
+  const totals = summarizeSessionUsage(displayed);
   if (totals.total <= 0) return null;
 
-  const speedReading = resolvePrimaryOutputSpeed(status, totals, currentModel);
+  const speedReading = resolvePrimaryOutputSpeed(
+    displayed,
+    totals,
+    currentModel,
+  );
   const speed = speedReading?.speed;
   const speedText =
     speed !== undefined
       ? t('tokenUsage.tokensPerSecond', { rate: formatSpeed(speed) })
       : undefined;
   const turnsText =
-    status.promptCount > 0
-      ? t('tokenUsage.bar.turns', { count: status.promptCount })
+    displayed.promptCount > 0
+      ? t('tokenUsage.bar.turns', { count: displayed.promptCount })
       : undefined;
   const cacheHitUnknown =
-    status.cacheHitUnknown === true ||
+    displayed.cacheHitUnknown === true ||
     (totals.hasUnknownCacheBucket &&
       (totals.cachedKnownPrompt === 0 ||
         totals.cachedKnownPrompt < totals.prompt));
