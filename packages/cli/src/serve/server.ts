@@ -32,7 +32,7 @@ import { WebTerminalRegistry } from '@qwen-code/qwen-code-core/services/web-term
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import type { DaemonLogger } from './daemon-logger.js';
-import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
+import type { DaemonTrustPolicySnapshot } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import { resolveDaemonExportChannel } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import type {
   DaemonMetricsBucket,
@@ -71,7 +71,12 @@ import {
   LocalControlService,
 } from './local-control/index.js';
 import { registerWorkspaceLocalControlRoutes } from './routes/workspace-local-control.js';
-import { registerWebShellPairingRoutes } from './routes/web-shell-pairing.js';
+import {
+  mountAuthGateAndHealth,
+  mountPreAuthHealthRoute,
+  registerRemoteOAuthSessionRoutes,
+  type RemoteOAuthRuntime,
+} from './server/auth-mount.js';
 import type {
   DeviceFlowProvider,
   DeviceFlowRegistry,
@@ -120,12 +125,17 @@ import {
   mountWebShellSpaFallback,
 } from './web-shell-static.js';
 import {
+  forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
+  isManagedAcpUpgradePath,
+  isManagedAcpUpgradeRequest,
   isManagedTerminalUpgradePath,
   mountManagedLocalWeb,
   parseManagedLocalJavaUrl,
   type ManagedLocalWebOptions,
 } from './managed-local-web.js';
+import { mountManagedLocalForkRoutes } from './managed-local-fork.js';
+import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
 import {
   mountWorkspaceMemoryRoutes,
   mountWorkspaceQualifiedMemoryRoutes,
@@ -135,8 +145,8 @@ import {
   mountWorkspaceQualifiedMemoryRememberRoutes,
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
-import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
-import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
+import { registerDaemonControlRoutes } from './daemon-maintenance.js';
+import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -244,6 +254,8 @@ import {
   withSessionWorkflowWriteLock,
 } from './routes/workspace-settings.js';
 import { registerWorkspaceDirectoriesRoutes } from './routes/workspace-directories.js';
+import { registerWorkspaceHooksRoutes } from './routes/workspace-hooks.js';
+import { createSettingsBroadcaster } from './settings-broadcast.js';
 import { registerUserLanguageRoutes } from './routes/user-language.js';
 import {
   getActiveSseCount,
@@ -274,7 +286,7 @@ import {
   type SendBridgeError,
 } from './server/error-response.js';
 import { resolveBridgeFsFactory } from './server/fs-factory.js';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   createBuildWorkspaceCtx,
   parseAndValidateWorkspaceClientId,
@@ -321,6 +333,7 @@ import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
+  withWorkspaceSnapshotConsumers,
 } from './workspace-runtime-storage.js';
 import {
   isScratchRootCompatible,
@@ -372,6 +385,11 @@ import {
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
 } from './routes/autofix-pr-watches.js';
+import {
+  registerAutofixPrFleetRoutes,
+  type AutofixPrFleetAuditRouteHooks,
+} from './routes/autofix-pr-fleet.js';
+import type { AutofixPrFleetController } from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
@@ -409,10 +427,16 @@ import {
   type parseChannelWebhookConfig,
 } from '../commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
-import { writeStderrLine, writeStderrLineSafe } from '../utils/stdioHelpers.js';
-import { loadSettings, SettingScope } from '../config/settings.js';
+import {
+  writeStderrLine,
+  writeStderrLineSafe,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { getModelProvidersOwnerScope } from '../config/modelProvidersScope.js';
+import { getModelProvidersOwnerScope } from '@qwen-code/settings/config/modelProvidersScope.js';
 import { registerLiveRoutes } from './routes/live.js';
 import { registerLiveSetupRoutes } from './routes/live-setup.js';
 import { LiveHostCoordinator } from './live/live-host-coordinator.js';
@@ -596,6 +620,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    * are unaffected.
    */
   webShellDir?: string;
+  remoteOAuth?: RemoteOAuthRuntime;
   /**
    * Qwen Code version advertised to web/SDK clients. Production passes the
    * resolved CLI package version; tests/direct embeds may omit it.
@@ -738,25 +763,21 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   persistUserSkillsActivation?: (
     workspace: string,
     skillNames: readonly string[],
-    activation: import('../config/skill-settings.js').UserSkillActivation,
+    activation: import('@qwen-code/serve/support/config/skill-settings.js').UserSkillActivation,
     assertGenerationOpen?: () => void,
   ) => Promise<
     import('./workspace-service/types.js').PersistUserSkillsActivationResult
   >;
   contextFilename?: string;
-  persistSetting?: (
-    workspace: string,
-    scope: import('../config/settings.js').SettingScope,
-    key: string,
-    value: unknown,
-    assertGenerationOpen?: () => void,
-  ) => Promise<void | import('../config/settings.js').LoadedSettings>;
+  persistSetting?: DaemonWorkspaceServiceDeps['persistSetting'];
   persistSettings?: (
     workspace: string,
     writes: import('./workspace-service/types.js').WorkspaceSettingsWrites,
     assertGenerationOpen?: () => void,
     snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
   ) => Promise<void>;
+  /** Monotonic invalidation version bumped on daemon-wide settings/env changes. */
+  getVoiceCacheVersion?: () => number;
   updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
   /**
@@ -830,6 +851,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   validateLiveProviderCredential?: (
     credential: LiveProviderCredential,
   ) => Promise<void>;
+  autofixFleet?: AutofixPrFleetController;
+  getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
 }
 
 /**
@@ -946,14 +969,15 @@ export function createServeApp(
   }
   const tokenConfigured =
     typeof opts.token === 'string' && opts.token.length > 0;
-  if (opts.requireAuth === true && !tokenConfigured) {
+  const authConfigured = tokenConfigured || deps.remoteOAuth !== undefined;
+  if (opts.requireAuth === true && !authConfigured) {
     throw new Error(
       'createServeApp: requireAuth requires a non-empty bearer token.',
     );
   }
   const trustedLoopbackMode = isTrustedLoopbackMode({
     loopbackBind: isLoopbackBind(opts.hostname),
-    tokenConfigured,
+    tokenConfigured: authConfigured,
     requireAuth: opts.requireAuth === true,
   });
   // Unified admission caps for every long-lived stream surface
@@ -1092,8 +1116,7 @@ export function createServeApp(
       trusted: false,
     });
   const sessionShellCommandEnabled =
-    opts.enableSessionShell === true &&
-    (tokenConfigured || trustedLoopbackMode);
+    opts.enableSessionShell === true && (authConfigured || trustedLoopbackMode);
   // Reverse tool channel (issue #5626, Phase 2). Process-scoped registry that
   // bridges the daemon WS (per-connection `ClientMcpRegistrar`) and the ACP
   // child's `client_mcp/message` ext-method. Prefer the registry `runQwenServe`
@@ -1163,6 +1186,9 @@ export function createServeApp(
     webTerminalRegistry.releaseWorkspace(workspaceCwd);
   const acpHttpEnabledAtBoot =
     opts.profile !== 'hosted-harness' && resolveAcpHttpEnabled(daemonEnvAtBoot);
+  if (deps.managedLocalWeb && opts.profile === 'hosted-harness') {
+    throw new Error('Managed local WebShell requires an authenticated daemon.');
+  }
   if (deps.managedLocalWeb && !acpHttpEnabledAtBoot) {
     throw new Error(
       'Managed local Web Terminal requires the ACP WebSocket dispatcher; unset QWEN_SERVE_ACP_HTTP=0.',
@@ -1218,7 +1244,7 @@ export function createServeApp(
   const gitWorkspaceCloneAvailable =
     deps.createWorkspaceRuntime !== undefined &&
     (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
-  const { languageCodes, currentServeFeatures, invalidateServeFeaturesCache } =
+  const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
       boundWorkspace,
@@ -1397,11 +1423,24 @@ export function createServeApp(
           ? { env: primaryEffectiveEnv }
           : {}),
     });
+  let serveSettingsVersion = 0;
+  const invalidateServeFeaturesCache = () => {
+    serveSettingsVersion += 1;
+    serveFeatures.invalidateServeFeaturesCache();
+  };
+  const getVoiceCacheVersion = () =>
+    serveSettingsVersion + (deps.getVoiceCacheVersion?.() ?? 0);
   (
     app.locals as {
       invalidateServeFeaturesCache?: () => void;
+      getVoiceCacheVersion?: () => number;
     }
   ).invalidateServeFeaturesCache = invalidateServeFeaturesCache;
+  (
+    app.locals as {
+      getVoiceCacheVersion?: () => number;
+    }
+  ).getVoiceCacheVersion = () => serveSettingsVersion;
   const statusProvider =
     deps.statusProvider ??
     createDaemonStatusProvider(
@@ -1444,14 +1483,12 @@ export function createServeApp(
     );
   }
   if (deps.managedLocalWeb) {
-    if (
-      opts.hostname !== '127.0.0.1' ||
-      !opts.requireAuth ||
-      !opts.token ||
-      opts.profile === 'hosted-harness'
-    ) {
+    if (deps.remoteOAuth !== undefined) {
+      throw new Error('Managed local WebShell does not support remote OAuth.');
+    }
+    if (!opts.requireAuth || !opts.token) {
       throw new Error(
-        'Managed local WebShell requires an authenticated loopback daemon.',
+        'Managed local WebShell requires an authenticated daemon.',
       );
     }
   }
@@ -1464,6 +1501,7 @@ export function createServeApp(
     deps,
     app.locals,
     boundWorkspace,
+    opts.daemonMemoryBudget,
   );
   const totalSessionAdmission =
     !deps.bridge && !injectedWorkspaceRegistry
@@ -1606,7 +1644,15 @@ export function createServeApp(
   if (!injectedWorkspaceRegistry && !deps.bridge) {
     defaultBridgeForAdmission = bridge;
   }
-  const archiveCoordinator = new SessionArchiveCoordinator();
+  const archiveCoordinator = new SessionArchiveCoordinator(
+    (repoDir, operation, resolvedRepoCommonDir) =>
+      withWorkspaceSnapshotConsumers(
+        workspaceRegistry,
+        repoDir,
+        operation,
+        resolvedRepoCommonDir,
+      ),
+  );
   const conversationRuntimeActivity =
     deps.liveConversationWorkspace ||
     injectedWorkspaceRegistry?.listAll().some(isInternalWorkspaceRuntime)
@@ -1632,6 +1678,7 @@ export function createServeApp(
         service: createWorkspaceRuntimeSessionService(runtime),
         bridge: runtime.bridge,
         coordinator: archiveCoordinator,
+        runtimeWorkspaceCwd: runtime.workspaceCwd,
       }),
     );
 
@@ -1731,6 +1778,7 @@ export function createServeApp(
       ...(deps.persistSettings
         ? { persistSettings: deps.persistSettings }
         : {}),
+      getVoiceCacheVersion,
       publishWorkspaceEvent: (event) => {
         if (
           event.type === 'settings_changed' ||
@@ -2439,7 +2487,10 @@ export function createServeApp(
   // disable. Re-registering middleware at that point is not an option:
   // Express fixes middleware order when the app is built.
   const originAllowlist = new MutableOriginAllowlist(parsedAllowOrigins);
-  const credentials = new CredentialStore(opts.token);
+  const credentials = new CredentialStore(
+    opts.token,
+    deps.remoteOAuth?.authenticator,
+  );
   const authenticate = bearerAuth(credentials);
   const rateLimiter = installRateLimiter(app, opts, daemonLog, {
     mount: false,
@@ -2476,7 +2527,7 @@ export function createServeApp(
   installRemoteSelfOriginMiddleware(
     app,
     opts.hostname,
-    opts.token ? credentials : undefined,
+    authConfigured ? credentials : undefined,
   );
   app.use(
     allowOriginCors(
@@ -2513,16 +2564,12 @@ export function createServeApp(
     sseAdmissionCaps,
     getRateLimiter: () => rateLimiter,
   });
-  if (healthRoutes.exposeHealthPreAuth) {
-    app.use('/health', (req, res, next) => {
-      if (listenerIdentityOf(req).kind !== 'primary') {
-        authenticate(req, res, next);
-        return;
-      }
-      next();
-    });
-    healthRoutes.register(app);
-  }
+  const exposeHealthPreAuth = mountPreAuthHealthRoute(
+    app,
+    healthRoutes,
+    authenticate,
+    deps.remoteOAuth,
+  );
 
   // Serve the Web Shell static assets (/ and /assets) BEFORE bearerAuth. The
   // static shell carries no secrets and a browser cannot attach an
@@ -2723,32 +2770,30 @@ export function createServeApp(
     });
   }
 
-  // Credentials are a listener-scoped set, not one token: while Local Control
-  // is on, the LAN listener accepts a revocable pairing token and rejects the
-  // runtime token, and the primary listener does the reverse. With no Local
-  // Control session this behaves exactly as `bearerAuth(opts.token)` did.
-  if (webShellDir) {
-    registerWebShellPairingRoutes(app, credentials, opts.hostname, rateLimiter);
-  }
-  app.use(authenticate);
-
-  // Rate limiter: after auth (only count authenticated requests), except
-  // webhook and pairing routes which mount their limiter before returning.
-  if (rateLimiter) {
-    app.use(rateLimiter.middleware);
-  }
-
-  if (!healthRoutes.exposeHealthPreAuth) {
-    // Non-loopback OR loopback with `--require-auth`: register
-    // `/health` AFTER `bearerAuth` so probes must carry the token.
-    // Otherwise unauthenticated callers can ping any reachable
-    // address:port to confirm a daemon exists.
-    healthRoutes.register(app);
-  }
+  mountAuthGateAndHealth({
+    app,
+    webShellDir,
+    credentials,
+    hostname: opts.hostname,
+    rateLimiter,
+    remoteOAuth: deps.remoteOAuth,
+    daemonLog,
+    authenticate,
+    exposeHealthPreAuth,
+    healthRoutes,
+  });
 
   if (deps.managedLocalWeb) {
     app.use(
-      ['/managed/boot', '/managed/acp', '/api/agent', '/v1/agents'],
+      [
+        '/managed/boot',
+        '/managed/acp',
+        '/managed/local',
+        '/managed/local/ops',
+        '/managed/local-assets',
+        '/api/agent',
+        '/v1/agents',
+      ],
       (req, res, next) => {
         if (listenerIdentityOf(req).kind !== 'primary') {
           res.status(403).json({ error: 'primary_listener_required' });
@@ -2757,7 +2802,18 @@ export function createServeApp(
         next();
       },
     );
-    mountManagedLocalWeb(app, deps.managedLocalWeb);
+    mountManagedLocalWeb(app, {
+      ...deps.managedLocalWeb,
+      resolveTrustedWorkspaceCwd: (cwd) => {
+        const entry = workspaceRegistry.getEntryByWorkspaceCwd(
+          path.resolve(cwd),
+        );
+        return entry?.state === 'active' && entry.current?.runtime.trusted
+          ? entry.current.runtime.workspaceCwd
+          : null;
+      },
+    });
+    mountManagedLocalDiagnostics(app, deps.managedLocalWeb);
   }
 
   installJsonBodyParser(app);
@@ -2769,6 +2825,14 @@ export function createServeApp(
   // transcript JSON — the wrapper compresses those while leaving SSE, static
   // assets, and attachment downloads untouched (see gzip-response.ts).
   app.use(gzipJsonResponses());
+
+  if (deps.managedLocalWeb) {
+    mountManagedLocalForkRoutes(app, {
+      managedLocalWeb: deps.managedLocalWeb,
+      workspaceRegistry,
+      isPrimaryWorkspaceTrusted,
+    });
+  }
 
   const hostedHarness =
     opts.profile === 'hosted-harness'
@@ -2867,9 +2931,12 @@ export function createServeApp(
   // Mutation-route gate factory. Trusted primary loopback requests have
   // operator authority; strict routes otherwise require verified credentials.
   const mutate = createMutationGate({
-    tokenConfigured,
+    tokenConfigured: authConfigured,
     requireAuth: opts.requireAuth === true,
     trustedLoopbackMode,
+  });
+  registerRemoteOAuthSessionRoutes(app, deps.remoteOAuth, {
+    strictMutationGate: mutate({ strict: true }),
   });
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
@@ -2883,6 +2950,7 @@ export function createServeApp(
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !trusted,
       workspaceTrusted: trusted,
+      preserveInvalidWorkspaceSettings: true,
     });
     const scope =
       writeScope ?? getModelProvidersOwnerScope(settings) ?? SettingScope.User;
@@ -2935,14 +3003,12 @@ export function createServeApp(
   const cdpTunnelRegistry =
     opts.cdpTunnelOverWs === true ? new CdpTunnelRegistry() : undefined;
 
-  registerDaemonUpdateRoutes(app, {
-    currentVersion: deps.qwenCodeVersion,
-    runtimeToken: opts.token,
+  registerDaemonControlRoutes(app, {
+    hostedHarness: Boolean(hostedHarness),
+    isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
     mutate,
-  });
-
-  registerDaemonStatusRoutes(app, {
+    serveAppLifecycle,
     opts,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
@@ -2959,6 +3025,7 @@ export function createServeApp(
     getSupportedDeviceFlowProviders,
     deviceFlowRegistry,
     sessionShellCommandEnabled,
+    oauthEnabled: deps.remoteOAuth !== undefined,
     getChannelWorkerSnapshot: deps.getChannelWorkerSnapshot,
     getChannelWorkerSnapshots: deps.getChannelWorkerSnapshots,
     getChannelRestoreFailures: deps.getChannelRestoreFailures,
@@ -2969,6 +3036,7 @@ export function createServeApp(
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
@@ -3020,6 +3088,11 @@ export function createServeApp(
       (await import('./routes/brand.js')).registerBrandRoutes(r, {
         boundWorkspace: primaryBoundWorkspace,
       }),
+  });
+  mountLazyRoutes(app, {
+    match: (req) => /^\/image-proxy\/?$/i.test(req.path),
+    register: async (r) =>
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
   });
 
   if (liveVoiceSurfaceAvailable) {
@@ -3219,7 +3292,7 @@ export function createServeApp(
   });
   mountLazyRoutes(app, {
     match: (req) =>
-      /^\/workspaces\/[^/]+\/github\/(?:prs(?:\/|$)|default-branch\/?$)/i.test(
+      /^\/workspaces\/[^/]+\/github\/(?:prs(?:\/|$)|default-branch\/?$|pr-template\/?$)/i.test(
         req.path,
       ),
     register: async (r) =>
@@ -3383,17 +3456,25 @@ export function createServeApp(
       }),
   });
 
+  const hooksWriteAvailable = Boolean(
+    deps.persistSetting &&
+      deps.persistSettings &&
+      !opts.experimentalPairedEngines,
+  );
   registerWorkspaceDiagnosticStatusRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
     workspace: primaryWorkspace,
     mutate,
     sendBridgeError,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
+    hooksWriteAvailable,
   });
   registerWorkspaceQualifiedDiagnosticStatusRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
+    hooksWriteAvailable,
   });
 
   serveAppLifecycle.addAppDrain(
@@ -3532,43 +3613,12 @@ export function createServeApp(
     }
   ).workspaceRuntimeRemoval = deps.workspaceRuntimeRemoval;
 
-  const broadcastSettingsChanged = (
-    key: string,
-    value: unknown,
-    scope: string,
-    clientId: string | undefined,
-  ) => {
-    invalidateServeFeaturesCache();
-    const event = {
-      type: 'settings_changed',
-      data: { key, value, scope },
-    } as const;
-    const publish = (
-      bridge: AcpSessionBridge,
-      workspace: string,
-      originatorClientId?: string,
-    ) => {
-      try {
-        bridge.publishWorkspaceEvent({
-          ...event,
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
-      } catch (err) {
-        writeStderrLine(
-          `qwen serve: settings_changed broadcast to workspace ${workspace} failed: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    };
-
-    publish(primaryBridge, primaryBoundWorkspace, clientId);
-    if (scope !== 'user') return;
-    for (const runtime of workspaceRegistry.listAll()) {
-      if (runtime.primary) continue;
-      publish(runtime.bridge, runtime.workspaceCwd);
-    }
-  };
+  const broadcastSettingsChanged = createSettingsBroadcaster({
+    primaryBridge,
+    primaryBoundWorkspace,
+    workspaceRegistry,
+    invalidateServeFeaturesCache,
+  });
 
   if (deps.persistSetting) {
     const persist = deps.persistSetting;
@@ -3579,6 +3629,14 @@ export function createServeApp(
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      policyEnvAvailable: () => {
+        const runtime = workspaceRegistry.primary;
+        return (
+          !runtime.routeFileSystemFactory?.sshWorkspace &&
+          runtime.provenance !== 'live-conversation' &&
+          runtime.env?.effectiveEnv !== undefined
+        );
+      },
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,
@@ -3643,6 +3701,18 @@ export function createServeApp(
       persistSettings: deps.persistSettings,
       invalidateServeFeaturesCache,
     });
+    if (deps.persistSettings && !opts.experimentalPairedEngines) {
+      registerWorkspaceHooksRoutes(app, {
+        boundWorkspace: primaryBoundWorkspace,
+        isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+        primaryBridge,
+        workspaceRegistry,
+        mutate,
+        safeBody,
+        persistSettings: deps.persistSettings,
+        captureGenerationAssertion: capturePrimaryGenerationAssertion,
+      });
+    }
     // Experimental paired engines put managed sessions on a second ACP child
     // this workspace-scoped mutation cannot reach; omit the route (and the
     // capability below) rather than apply it to one engine only.
@@ -3716,6 +3786,7 @@ export function createServeApp(
       acquireVoiceLease: acquirePrimaryVoiceLease,
       ...primaryRuntimeTrustOptions,
       broadcastSettingsChanged,
+      getCacheVersion: getVoiceCacheVersion,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
     },
@@ -3730,6 +3801,7 @@ export function createServeApp(
       parseAndValidateClientId: (req, res, runtime) =>
         parseAndValidateWorkspaceClientId(req, res, runtime.bridge),
       invalidateServeFeaturesCache,
+      getCacheVersion: getVoiceCacheVersion,
     },
   );
   if (deps.persistSettings) {
@@ -3860,6 +3932,14 @@ export function createServeApp(
   const liveConversationWorkspaceForRoutes = deps.liveConversationWorkspace;
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
+  registerAutofixPrSessionStartRoutes(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+    promptDeadlineMs: opts.promptDeadlineMs,
+  });
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     sessionArtifactsPersistenceAvailable:
       deps.sessionArtifactsPersistenceAvailable !== false,
@@ -4195,6 +4275,14 @@ export function createServeApp(
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });
+  if (deps.autofixFleet) {
+    registerAutofixPrFleetRoutes(app, {
+      fleet: deps.autofixFleet,
+      ...(deps.getAutofixFleetAuditHooks
+        ? { getAuditHooks: deps.getAutofixFleetAuditHooks }
+        : {}),
+    });
+  }
 
   // Being joined as a runtime (`hosts/service`, `hosts/connect`) needs only
   // the bearer gate, a trusted workspace and the mutation gate — not the
@@ -4600,20 +4688,36 @@ export function createServeApp(
     ...(managedLocalJava
       ? {
           managedTerminalUpgrade: {
-            matches: isManagedTerminalUpgradePath,
+            matches: (rawPath: string) =>
+              isManagedTerminalUpgradePath(rawPath) ||
+              isManagedAcpUpgradePath(rawPath, false),
             forward: (
               req: IncomingMessage,
               socket: Duplex,
               head: Buffer,
               tracked: Set<Duplex>,
-            ) =>
-              forwardManagedTerminalUpgrade(
-                managedLocalJava,
-                req,
-                socket,
-                head,
-                tracked,
-              ),
+            ) => {
+              const rawPath = (req.url ?? '').split('?')[0] ?? '';
+              if (isManagedTerminalUpgradePath(rawPath)) {
+                forwardManagedTerminalUpgrade(
+                  managedLocalJava,
+                  req,
+                  socket,
+                  head,
+                  tracked,
+                );
+              } else if (isManagedAcpUpgradeRequest(req, false)) {
+                forwardManagedAcpUpgrade(
+                  managedLocalJava,
+                  req,
+                  socket,
+                  head,
+                  tracked,
+                );
+              } else {
+                socket.destroy();
+              }
+            },
           },
         }
       : {}),
@@ -4833,7 +4937,11 @@ export function createServeApp(
     ]);
   };
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
-  if (healthMonitors.loadAdmission || healthMonitors.diskSpace) {
+  if (
+    healthMonitors.loadAdmission ||
+    healthMonitors.diskSpace ||
+    healthMonitors.hostMemory
+  ) {
     serveAppLifecycle.addAppDrain(async () => {
       healthMonitors.dispose();
     });
@@ -4869,7 +4977,7 @@ export function createServeApp(
     }
   });
   if (!deps.serveAppLifecycle)
-    serveAppLifecycle.setAppDrain(async () => {
+    serveAppLifecycle.addAppDrain(async () => {
       if (appDrainComplete) return;
       const pendingDrains = [
         (app.locals['cleanupDaemonUpdate'] as () => Promise<void>)(),
@@ -4899,7 +5007,6 @@ export function createServeApp(
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
-      stopAppResource(locals.stopScheduledTaskKeepalive);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);
@@ -4915,22 +5022,18 @@ export function createServeApp(
           .stopAgentHostRestore,
       );
       stopAppResource(() => webTerminalRegistry.dispose());
-      pendingDrains.push(...retentionStops);
       const drains = await Promise.allSettled(pendingDrains);
       stopAppResource(() => acpHandleRef.current?.dispose());
-      const bridgeDrains = await Promise.allSettled(
-        workspaceRegistry
-          .listManaged()
-          .map((runtime) => runtime.bridge.shutdown()),
-      );
+      const drainFailures = await workspaceManagementHandle.finishDrain?.();
       const errors = [
         ...cleanupErrors,
-        ...[...drains, ...bridgeDrains]
+        ...[...drains]
           .filter(
             (result): result is PromiseRejectedResult =>
               result.status === 'rejected',
           )
           .map((result) => result.reason as unknown),
+        ...(drainFailures ?? []),
       ];
       if (errors.length > 0) {
         throw new AggregateError(errors, 'Serve app drain is incomplete.');

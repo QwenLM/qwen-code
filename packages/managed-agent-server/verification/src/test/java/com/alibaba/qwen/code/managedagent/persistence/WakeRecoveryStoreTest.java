@@ -38,13 +38,13 @@ public class WakeRecoveryStoreTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:wake-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         store = new JdbcWakeRecoveryStore(jdbc);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create,"
@@ -187,6 +187,17 @@ public class WakeRecoveryStoreTest {
         jdbc.update("UPDATE ma_session_head SET writer_lease_until = 1");
         jdbc.update("UPDATE ma_session SET status = 'CLOSING'");
         assertThat(store.claim(sealed)).isFalse();
+    }
+
+    @Test
+    void aWriterWhoseBootLapsedStopsHoldingItsSessionFromRecovery() {
+        jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch, gmt_create,"
+                + " gmt_modified) VALUES ('boot-a', 'pod-a', ?, 1, 1, 1)", Long.MAX_VALUE);
+        jdbc.update("UPDATE ma_session_head SET writer_id = 'boot-a', writer_boot_epoch = 1, writer_lease_until = ?",
+                Long.MAX_VALUE);
+        assertThat(store.findPending("workspace", 8)).isEmpty();
+        jdbc.update("UPDATE ma_harness_boot SET lease_until = 1");
+        assertThat(store.findPending("workspace", 8)).hasSize(1);
     }
 
     @Test

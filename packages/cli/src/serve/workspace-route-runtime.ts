@@ -16,7 +16,7 @@ import {
   assertWorktreeRootContainment,
   parseWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   canonicalizeWorkspace,
   canonicalizeWorkspaceAsync,
@@ -426,9 +426,19 @@ export function sendWorkspaceRuntimeUnavailable(
   });
 }
 
-// Shared bounds of the plural batch routes (`POST /sessions/catalog`,
-// `POST /sessions/live-state`).
+// Shared bounds of the disk-scanning plural batch routes, with a higher bound
+// for `POST /sessions/catalog`.
 export const MAX_BATCH_WORKSPACES = 20;
+export const MAX_CATALOG_BATCH_WORKSPACES = 64;
+
+/**
+ * Maximum workspace selectors accepted by `POST /sessions/live-state`.
+ * Unlike disk-scanning batch routes (`POST /sessions/catalog`,
+ * `POST /sessions/restart-recovery`), `POST /sessions/live-state` reads only
+ * in-memory bridge state, so matching `MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES`
+ * eliminates split-chunk duplicate POSTs on multi-workspace (>20) daemons.
+ */
+export const MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES = 100;
 export const MAX_SELECTOR_CHARS = 4096;
 export const MAX_MEMBER_BYTES = 512 * 1024;
 

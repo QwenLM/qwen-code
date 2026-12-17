@@ -52,6 +52,16 @@ import {
   type GateProbeStateCount,
 } from './gate-probe.js';
 import {
+  computeCommentRevision,
+  DEFAULT_TRUSTED_BOT_REPORT_MARKERS,
+  isActionableTrustedBotReportComment,
+  isNewOrUpdatedComment,
+  isTrackedReportComment,
+  mergeGateCommentRevisions,
+} from './bot-report-comments.js';
+import { pruneNeedsHumanIfChanged } from './needs-human-dedup.js';
+import { loadWatchProfile } from './watch-profile.js';
+import {
   GATE_OUTPUT_BUDGET_BYTES,
   jsonBytes,
 } from '../review/lib/gate-budget.js';
@@ -195,7 +205,7 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
       comments(last: 100) {
         pageInfo { hasPreviousPage }
         totalCount
-        nodes { id author { __typename login } authorAssociation body url }
+        nodes { id author { __typename login } authorAssociation body url updatedAt }
       }
     }
   }
@@ -270,11 +280,12 @@ const PR_REPLY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
       }
       comments(last: 100) {
         pageInfo { hasPreviousPage }
-        nodes { id author { __typename login } authorAssociation body url }
+        nodes { id author { __typename login } authorAssociation body url updatedAt }
       }
     }
   }
 }`;
+const PR_REPLY_QUERY_LEGACY = PR_REPLY_QUERY.replace(' updatedAt', '');
 
 // Pagination past page 1 (>100 suites) never feeds Stage 1 fingerprinting, so
 // it stays on the legacy field set for full older-GHES compatibility.
@@ -347,6 +358,7 @@ export interface CommentNode {
   authorAssociation: string;
   body: string;
   url: string;
+  updatedAt?: string;
   state?: string;
   /** Thread comments: the comment this one answers, when it is a reply. */
   replyTo?: { id: string } | null;
@@ -487,6 +499,10 @@ export type SnapshotEvent =
       check: string;
       url: string | null;
       runId: number | null;
+      /** Actions job id (`CheckRun.databaseId`), when the check is a GitHub
+       * Actions job: lets `ci-log --job-ids` fetch its log directly without
+       * paginating every job of the run. */
+      jobId?: number;
       /** Prepared mode only: the attempt's key, which `reply` records for a
        * failure handled without a push. */
       key?: string;
@@ -574,10 +590,14 @@ export function classify(
   node: CommentNode,
   kind: 'review' | 'thread' | 'issue_comment',
   prAuthor: string,
+  trustedBotReportMarkers?: readonly string[],
 ): Trust | 'untrusted' | 'ignore' {
   if (!node.author) return 'untrusted';
   if (node.author.__typename === 'Bot') {
-    return kind === 'issue_comment' ? 'ignore' : 'bot';
+    return kind !== 'issue_comment' ||
+      isActionableTrustedBotReportComment(node.body, trustedBotReportMarkers)
+      ? 'bot'
+      : 'ignore';
   }
   const association = TRUSTED_ASSOCIATIONS[node.authorAssociation];
   if (association) return association;
@@ -766,16 +786,22 @@ export function checkEvents(
     if (ctx.__typename === 'CheckRun') {
       if (ctx.status !== 'COMPLETED') pending.push(ctx.name);
       else if (ctx.conclusion && FAILED_CONCLUSIONS.has(ctx.conclusion)) {
+        const runId = runIdFrom(
+          ctx.detailsUrl,
+          runsPrefix,
+          Boolean(ctx.checkSuite?.workflowRun),
+        );
         failed.push({
           event: {
             type: 'ci_failed',
             check: ctx.name,
             url: ctx.detailsUrl,
-            runId: runIdFrom(
-              ctx.detailsUrl,
-              runsPrefix,
-              Boolean(ctx.checkSuite?.workflowRun),
-            ),
+            runId,
+            ...(runId !== null &&
+            Number.isSafeInteger(ctx.databaseId) &&
+            ctx.databaseId > 0
+              ? { jobId: ctx.databaseId }
+              : {}),
           },
           attempt: checkRunAttempt(ctx, pr.headRefOid, rerun),
           identity: checkIdentity(ctx),
@@ -1403,10 +1429,12 @@ export function approvalHasDeferredChecklist(body: string): boolean {
 function commentEvents(
   pr: PrData,
   prAuthor: string,
-  isNew: (node: CommentNode) => boolean,
+  isNew: (node: CommentNode, isTrackedReport?: boolean) => boolean,
+  trustedBotReportMarkers?: readonly string[],
 ): {
   events: SnapshotEvent[];
   ids: string[];
+  reportRevisions: Map<string, string>;
   /** Bot replies, which are never requests: the gate keeps them as seen. */
   skipped: string[];
   truncated: string[];
@@ -1426,6 +1454,7 @@ function commentEvents(
   });
   const events: SnapshotEvent[] = [];
   const ids: string[] = [];
+  const reportRevisions = new Map<string, string>();
   const skipped: string[] = [];
   const truncated: string[] = [];
 
@@ -1501,18 +1530,32 @@ function commentEvents(
   }
 
   for (const node of pr.comments.nodes) {
-    if (!isNew(node)) continue;
-    const trust = classify(node, 'issue_comment', prAuthor);
+    const trust = classify(
+      node,
+      'issue_comment',
+      prAuthor,
+      trustedBotReportMarkers,
+    );
     if (trust === 'ignore') continue;
+    const tracked = isTrackedReportComment(
+      node.body,
+      trust,
+      trustedBotReportMarkers,
+    );
+    if (!isNew(node, tracked)) continue;
     ids.push(node.id);
-    if (trust === 'untrusted') events.push(untrusted(node));
-    else events.push({ type: 'issue_comment', ...ref(node, trust) });
+    if (tracked) reportRevisions.set(node.id, computeCommentRevision(node));
+    events.push(
+      trust === 'untrusted'
+        ? untrusted(node)
+        : { type: 'issue_comment', ...ref(node, trust) },
+    );
   }
 
   if (pr.reviewThreads.pageInfo.hasNextPage) truncated.push('reviewThreads');
   if (pr.reviews.pageInfo.hasPreviousPage) truncated.push('reviews');
   if (pr.comments.pageInfo.hasPreviousPage) truncated.push('comments');
-  return { events, ids, skipped, truncated };
+  return { events, ids, reportRevisions, skipped, truncated };
 }
 
 /** The id of every comment, review and thread comment the query returned. */
@@ -1542,7 +1585,11 @@ function isActionable(event: SnapshotEvent): boolean {
  */
 export function isOwnReply(node: CommentNode, viewer: string): boolean {
   return (
-    node.author?.login === viewer && node.body.trimEnd().endsWith(REPLY_MARKER)
+    // `stateDefect` does not require `viewer`, so an absent one must read as
+    // "not own" rather than throw here.
+    node.author?.login?.toLowerCase() ===
+      (typeof viewer === 'string' ? viewer : '').toLowerCase() &&
+    node.body.trimEnd().endsWith(REPLY_MARKER)
   );
 }
 
@@ -1559,10 +1606,12 @@ export function buildSnapshot(
   pr: PrData,
   state: AutofixPrState,
   branchHead?: string | null,
+  trustedBotReportMarkers: readonly string[] = DEFAULT_TRUSTED_BOT_REPORT_MARKERS,
 ): Snapshot {
   const seen = new Set([...state.handledCommentIds, ...state.postedCommentIds]);
-  const isNew = (node: CommentNode) =>
-    !seen.has(node.id) && !isOwnReply(node, state.viewer);
+  const isNew = (node: CommentNode, isTrackedReport = false) =>
+    !isOwnReply(node, state.viewer) &&
+    isNewOrUpdatedComment(node, seen, isTrackedReport, state.commentRevisions);
 
   const known = state.lastKnownHeadSha;
   const lagging =
@@ -1641,7 +1690,12 @@ export function buildSnapshot(
 
   // The author GitHub names now, as the gate asks: a login can change
   // hands after a rename.
-  const comments = commentEvents(pr, pr.author?.login ?? state.prAuthor, isNew);
+  const comments = commentEvents(
+    pr,
+    pr.author?.login ?? state.prAuthor,
+    isNew,
+    trustedBotReportMarkers,
+  );
   events.push(...comments.events);
   truncated.push(...comments.truncated);
 
@@ -1703,6 +1757,10 @@ export interface GateWatch {
   /** Runs a round wanted re-run while they were still in progress: their
    * failures are reported once more when the run has ended. */
   deferredRuns?: number[];
+  /** Revision watermarks of trusted bot reports already handled by the watch. */
+  commentRevisions?: Record<string, string>;
+  /** Extra user-configured trusted bot report markers. */
+  trustedBotReportMarkers?: readonly string[];
 }
 
 /**
@@ -1884,12 +1942,21 @@ export function buildGateSnapshot(
     ...next.reportedCommentIds,
     ...watch.seenCommentIds,
   ]);
+  const trustedMarkers =
+    watch.trustedBotReportMarkers ?? DEFAULT_TRUSTED_BOT_REPORT_MARKERS;
   // The viewer's own comments count as the round counts them (Section 8):
   // the viewer is often the PR author, answering a "Needs a human decision"
   // or asking for more; only the tool's own replies are left out.
-  const isNew = (node: CommentNode) =>
-    !reportedComments.has(node.id) && !isOwnReply(node, cursor.viewer);
-  const comments = commentEvents(pr, cursor.prAuthor, isNew);
+  const isNew = (node: CommentNode, tracked = false) =>
+    !isOwnReply(node, cursor.viewer) &&
+    isNewOrUpdatedComment(
+      node,
+      reportedComments,
+      tracked,
+      next.commentRevisions,
+      watch.commentRevisions,
+    );
+  const comments = commentEvents(pr, cursor.prAuthor, isNew, trustedMarkers);
   candidates.push(...comments.events.map(withShortBodies));
   truncated.push(...comments.truncated);
 
@@ -1933,16 +2000,25 @@ export function buildGateSnapshot(
   const adopted = new Set(
     watch.seenCommentIds.filter((id) => onPage.has(id) && !known.has(id)),
   );
-  const printed = new Set(printedIds);
   next.reportedCommentIds = [
-    ...gone.slice(-MAX_OFF_PAGE_COMMENT_IDS),
-    ...kept,
-    ...adopted,
-    ...printedIds,
-    ...comments.skipped.filter(
-      (id) => !known.has(id) && !adopted.has(id) && !printed.has(id),
-    ),
+    ...new Set([
+      ...gone.slice(-MAX_OFF_PAGE_COMMENT_IDS),
+      ...kept,
+      ...adopted,
+      ...printedIds,
+      ...comments.skipped,
+    ]),
   ];
+  const nextRevisions = mergeGateCommentRevisions({
+    cursorRevisions: next.commentRevisions,
+    watchRevisions: watch.commentRevisions,
+    liveComments: pr.comments.nodes,
+    printedIds,
+    reportRevisions: comments.reportRevisions,
+    onPageIds: onPage,
+  });
+  next.commentRevisions = nextRevisions;
+  if (!nextRevisions) delete next.commentRevisions;
 
   // A cut that hides what a later poll will not see is a transition itself:
   // reported when it appears, quiet while it lasts. Only connections read
@@ -2114,6 +2190,10 @@ export interface ReplyCheck {
   /** Where the answers are kept: one never changes, so each comment is
    * asked about once. */
   cachePath: string;
+  /** The absolute time this check must stop asking. A composite helper
+   * shares one call with other stages, so it caps this one by what the call
+   * has left instead of by a budget sized for a call of its own. */
+  deadlineMs?: number;
 }
 
 function readReplyCache(path: string): Record<string, string | null> {
@@ -2159,9 +2239,10 @@ function markOrphanReplies(
       NO_FOLLOW,
     );
   };
-  const deadline = check.strict
-    ? Date.now() + ROUND_REPLY_CHECK_BUDGET_MS
-    : gateDeadline;
+  const deadline = Math.min(
+    check.deadlineMs ?? Infinity,
+    check.strict ? Date.now() + ROUND_REPLY_CHECK_BUDGET_MS : gateDeadline,
+  );
   let asked = 0;
   let failed = false;
   for (const thread of pr.reviewThreads.nodes) {
@@ -2263,29 +2344,31 @@ export function fetchPrData(
 } {
   const includeChecks = options?.includeChecks !== false;
   let legacySchema = options?.legacySchema === true;
-  const primaryQuery = !includeChecks
-    ? PR_REPLY_QUERY
-    : legacySchema
+  const primaryQuery = includeChecks
+    ? legacySchema
       ? PR_QUERY_LEGACY
-      : PR_QUERY;
+      : PR_QUERY
+    : legacySchema
+      ? PR_REPLY_QUERY_LEGACY
+      : PR_REPLY_QUERY;
+  const fallbackQuery = includeChecks ? PR_QUERY_LEGACY : PR_REPLY_QUERY_LEGACY;
   let data: PrQueryPayload;
   try {
     data = graphql(primaryQuery, target, []) as PrQueryPayload;
     if (
-      includeChecks &&
       !legacySchema &&
       !data.data?.repository?.pullRequest &&
       hasUnsupportedFieldGraphQlErrors(data)
     ) {
       legacySchema = true;
-      data = graphql(PR_QUERY_LEGACY, target, []) as PrQueryPayload;
+      data = graphql(fallbackQuery, target, []) as PrQueryPayload;
     }
   } catch (err) {
-    if (!includeChecks || legacySchema || !isUnsupportedProbeFieldError(err)) {
+    if (legacySchema || !isUnsupportedProbeFieldError(err)) {
       throw err;
     }
     legacySchema = true;
-    data = graphql(PR_QUERY_LEGACY, target, []) as PrQueryPayload;
+    data = graphql(fallbackQuery, target, []) as PrQueryPayload;
   }
   const pr = data.data?.repository?.pullRequest;
   if (!pr) {
@@ -2473,6 +2556,9 @@ export interface SnapshotArgs {
   /** The task, as `schedule` minted it: with `--gate`, the task whose gate
    * this is; without, the task that woke the round. */
   task?: string;
+  /** The absolute time this snapshot must finish by, when a composite
+   * helper shares one call with other stages. */
+  deadlineMs?: number;
 }
 
 /** Creates or touches `path`; a link is not followed. */
@@ -2587,6 +2673,9 @@ function runGate(args: SnapshotArgs): void {
           deferredRuns: state.deferredRuns ?? [],
           rerunChecks: state.rerunChecks ?? [],
           heldChecks: state.heldChecks ?? [],
+          ...(state.commentRevisions
+            ? { commentRevisions: state.commentRevisions }
+            : {}),
         }
       : { knownHeads: [], seenCommentIds: [] };
 
@@ -2762,6 +2851,7 @@ function runGate(args: SnapshotArgs): void {
   };
   const result = buildGateSnapshot(pr, cursor, {
     ...watch,
+    trustedBotReportMarkers: loadWatchProfile().trustedBotReportMarkers,
     ...(partial ? { partial } : {}),
   });
   // A take-over while GitHub was asked: what this gate saw is the new
@@ -2899,11 +2989,31 @@ export function withAbandonedFix(
   };
 }
 
-export function runSnapshot(args: SnapshotArgs): void {
-  if (args.gate) {
-    runGate(args);
-    return;
-  }
+export interface SnapshotSummary {
+  headSha: string;
+  isDraft: boolean;
+  url: string;
+  title?: string;
+  action: Snapshot['action'];
+  baseBehind?: boolean;
+  lagging?: boolean;
+  truncated: string[];
+  events: number;
+  eventTypes: Array<SnapshotEvent['type']>;
+  snapshot: string;
+  roundId: string;
+}
+
+export interface SnapshotTakeResult {
+  snapshot: Snapshot;
+  snapshotPath: string;
+  roundId: string;
+  summary: SnapshotSummary;
+}
+
+export function takeSnapshot(
+  args: Omit<SnapshotArgs, 'gate'>,
+): SnapshotTakeResult {
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   const state = requireState(paths.statePath, args.pr);
   assertWatching(state, args.task);
@@ -2914,7 +3024,10 @@ export function runSnapshot(args: SnapshotArgs): void {
   // When this snapshot began to read the PR: the gate's runs that read it
   // later may have reported what it does not hold (`fix-start`).
   const readAt = new Date().toISOString();
-  const { pr } = fetchPrData(state, roundReplyCheck(state));
+  const { pr } = fetchPrData(
+    state,
+    roundReplyCheck(state, true, args.deadlineMs),
+  );
   // Asked only when the API disagrees with the watch: whether the branch
   // moved, or the API has yet to see the head `sync` or `push` recorded.
   let branchHead: string | null | undefined;
@@ -2952,22 +3065,33 @@ export function runSnapshot(args: SnapshotArgs): void {
   };
   // Most reads change no record (a merged PR, a head read before, a green
   // one): those leave the lock to the other helpers, as before.
-  const current =
-    !known(state) || unchanged(state, trackFailingChecks(pr, state, resultsOn))
-      ? state
-      : withWatchLock(paths, args.pr, () => {
-          const fresh = requireState(paths.statePath, args.pr);
-          if (!known(fresh)) return fresh;
-          const failingChecks = trackFailingChecks(pr, fresh, resultsOn);
-          if (unchanged(fresh, failingChecks)) return fresh;
-          const next = { ...fresh, failingChecks };
-          writeState(paths.statePath, next);
-          return next;
-        });
+  const shouldUpdate =
+    (known(state) &&
+      !unchanged(state, trackFailingChecks(pr, state, resultsOn))) ||
+    pruneNeedsHumanIfChanged(pr, state, branchHead) !== null;
+  const current = !shouldUpdate
+    ? state
+    : withWatchLock(paths, args.pr, () => {
+        const fresh = requireState(paths.statePath, args.pr);
+        const failing = known(fresh)
+          ? trackFailingChecks(pr, fresh, resultsOn)
+          : null;
+        const checksChanged = failing !== null && !unchanged(fresh, failing);
+        const pruned = pruneNeedsHumanIfChanged(pr, fresh, branchHead);
+        if (!checksChanged && pruned === null) return fresh;
+        const next: AutofixPrState = {
+          ...fresh,
+          ...(checksChanged ? { failingChecks: failing } : {}),
+          ...(pruned !== null ? { needsHuman: pruned } : {}),
+        };
+        writeState(paths.statePath, next);
+        return next;
+      });
   // The comments' bodies run past what a line of tool output shows on a PR
   // with any history: the snapshot goes to a file the round reads, and the
   // line says what to do and where it is.
-  const built = buildSnapshot(pr, current, branchHead);
+  const markers = loadWatchProfile().trustedBotReportMarkers;
+  const built = buildSnapshot(pr, current, branchHead, markers);
   // A failed check on a branch behind its base may be the base's fault:
   // one lazy compare tells the brief to merge the base first. A workflow
   // that never started has no log to blame on the base, a check left for a
@@ -2987,6 +3111,11 @@ export function runSnapshot(args: SnapshotArgs): void {
   // With the task whose round took it: only that round's fix may run in
   // the background (`fix-start`).
   const roundId = randomUUID();
+  const roundCommentRevisions = Object.fromEntries(
+    pr.comments.nodes
+      .filter((c) => isActionableTrustedBotReportComment(c.body, markers))
+      .map((c) => [c.id, computeCommentRevision(c)]),
+  );
   atomicWriteFileSync(
     paths.snapshotPath,
     `${JSON.stringify(
@@ -2994,6 +3123,9 @@ export function runSnapshot(args: SnapshotArgs): void {
         ...snapshot,
         roundId,
         readAt,
+        ...(Object.keys(roundCommentRevisions).length > 0
+          ? { commentRevisions: roundCommentRevisions }
+          : {}),
         ...(args.task === undefined ? {} : { task: args.task }),
       },
       (key, value: unknown) =>
@@ -3003,15 +3135,23 @@ export function runSnapshot(args: SnapshotArgs): void {
     NO_FOLLOW,
   );
   const { events, ...rest } = snapshot;
-  writeStdoutLine(
-    JSON.stringify({
-      ...rest,
-      events: events.length,
-      eventTypes: [...new Set(events.map((event) => event.type))],
-      snapshot: paths.snapshotPath,
-      roundId,
-    }),
-  );
+  const summary: SnapshotSummary = {
+    ...rest,
+    events: events.length,
+    eventTypes: [...new Set(events.map((event) => event.type))],
+    snapshot: paths.snapshotPath,
+    roundId,
+  };
+  return { snapshot, snapshotPath: paths.snapshotPath, roundId, summary };
+}
+
+export function runSnapshot(args: SnapshotArgs): void {
+  if (args.gate) {
+    runGate(args);
+    return;
+  }
+  const taken = takeSnapshot(args);
+  writeStdoutLine(JSON.stringify(taken.summary));
 }
 
 /** The longest line a body keeps in the snapshot file; longer ones fold. */
@@ -3038,6 +3178,7 @@ export function bodyLines(body: string): Array<string | string[]> {
 export function roundReplyCheck(
   state: AutofixPrState,
   strict = true,
+  deadlineMs?: number,
 ): ReplyCheck {
   const seen = new Set([...state.handledCommentIds, ...state.postedCommentIds]);
   return {
@@ -3045,6 +3186,7 @@ export function roundReplyCheck(
     strict,
     cachePath: autofixPrPaths(resolveWatchRoot(state.prNumber), state.prNumber)
       .repliesPath,
+    ...(deadlineMs === undefined ? {} : { deadlineMs }),
   };
 }
 

@@ -1316,7 +1316,7 @@ try {
     'aggregate-token-ledger must return fallback on FIFO without blocking',
   );
 
-  // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 parity
+  // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 / default-threads parity
   const prCmdFile = path.join(tmp, 'pr-cmd.jsonl');
   fs.writeFileSync(
     prCmdFile,
@@ -1468,6 +1468,26 @@ try {
     parsePrFrames(prRebuilt4),
     prByIdx,
     'rebuilt scan-pr-commands --threads 4 diverges from --threads 1',
+  );
+  const prCommittedDefault = runHelper(
+    committed,
+    ['scan-pr-commands', '--files-stdin'],
+    { input: prStdin, encoding: 'utf8', timeout: helperTimeout },
+  );
+  const prRebuiltDefault = runHelper(
+    rebuilt,
+    ['scan-pr-commands', '--files-stdin'],
+    { input: prStdin, encoding: 'utf8', timeout: helperTimeout },
+  );
+  assert.deepEqual(
+    parsePrFrames(prCommittedDefault),
+    prByIdx,
+    'committed scan-pr-commands default threads diverges from --threads 1',
+  );
+  assert.deepEqual(
+    parsePrFrames(prRebuiltDefault),
+    prByIdx,
+    'rebuilt scan-pr-commands default threads diverges from --threads 1',
   );
 
   // project-export parity: active-chain projection, internal-system exclusion
@@ -2671,25 +2691,31 @@ try {
     ['dir-fingerprint', w10Dir, '--threads', '2'],
     { encoding: 'utf8', timeout: helperTimeout },
   );
-  const fpParsed = JSON.parse(fpCommitted);
-  const fpRebuiltParsed = JSON.parse(fpRebuilt);
-  assert.equal(fpParsed.version, 1);
-  assert.equal(fpParsed.kind, 'fingerprinted');
+  // dir-fingerprint is NDJSON: a header line plus one tuple per line.
+  const parseFingerprint = (text) => {
+    const lines = text.split('\n').filter((l) => l.trim() !== '');
+    const header = JSON.parse(lines[0]);
+    const entries = lines.slice(1).map((l) => JSON.parse(l));
+    assert.equal(
+      entries.length,
+      header.entryCount,
+      'dir-fingerprint entryCount does not match the emitted tuple lines',
+    );
+    return { header, entries };
+  };
+  const fpParsed = parseFingerprint(fpCommitted);
+  const fpRebuiltParsed = parseFingerprint(fpRebuilt);
+  assert.equal(fpParsed.header.version, 1);
+  assert.equal(fpParsed.header.kind, 'fingerprinted');
   assert.deepEqual(
     [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
     [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
     'committed and rebuilt dir-fingerprint entries differ',
   );
-  const fpNames = fpParsed.entries.map((e) => e[0]).sort();
-  assert.deepEqual(
-    fpNames,
-    [
-      `${w10None}.jsonl`,
-      `${w10None}.title.json`,
-      `${w10All}.jsonl`,
-      `${w10Snap}.jsonl`,
-    ].sort(),
-  );
+  // This lane has no built TS, so it must not grow a third hand-synced copy of
+  // the relevance predicate. Rust against the live exported JS predicate over a
+  // generated filename matrix is pinned by the TS suite instead.
+  assert.ok(fpParsed.entries.length > 0, 'dir-fingerprint emitted no entries');
 
   // select-restore & select-transcript-page parity across rebuilt/committed and 1T/4T
   const selSize = Buffer.byteLength(ptMtContent);

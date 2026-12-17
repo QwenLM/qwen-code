@@ -129,7 +129,9 @@ export function dispatchSettingsSubDialog(
     reloadModelConfigurations: () => Promise<unknown>;
     reloadProviders: () => Promise<unknown>;
     setModelSettingScope: (scope: SettingsScope) => void;
-    setModelDialogMode: (mode: 'advisor' | 'image' | 'fast' | 'vision') => void;
+    setModelDialogMode: (
+      mode: 'advisor' | 'compaction' | 'image' | 'fast' | 'vision',
+    ) => void;
     openVoiceModelPicker: (
       scope: SettingsScope,
       source: 'settings',
@@ -158,6 +160,9 @@ export function dispatchSettingsSubDialog(
   } else if (key === 'fastModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('fast');
+  } else if (key === 'compactionModel') {
+    deps.setModelSettingScope(scope);
+    deps.setModelDialogMode('compaction');
   } else if (key === 'visionModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('vision');
@@ -268,6 +273,11 @@ export function useSettingsPanelNavigation({
     openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
   }, [openPanel, settingsInitialScope]);
 
+  const handleOpenCompactionSettings = useCallback(() => {
+    setSettingsInitialCategory('Context');
+    openPanel('settings', { category: 'Context' });
+  }, [openPanel]);
+
   const handleOpenDaemonStatus = useCallback(() => {
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
@@ -283,6 +293,7 @@ export function useSettingsPanelNavigation({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenCompactionSettings,
     handleOpenDaemonStatus,
   };
 }

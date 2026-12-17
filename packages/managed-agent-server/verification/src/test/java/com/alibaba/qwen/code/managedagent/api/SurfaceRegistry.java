@@ -818,6 +818,12 @@ public enum SurfaceRegistry {
     INTERNAL_SNAPSHOT_PAGES(Method.GET,
             "/internal/managed-session-store/v1/sessions/{sessionId}/journal-snapshots/{snapshotId}/pages",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER, EnumSet.of(Capability.STORE_SNAPSHOT_PAGES)),
+    INTERNAL_RECOVERY_IMAGE_PUBLISH(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}/recovery-images:publish",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER, EnumSet.of(Capability.STORE_RECOVERY_IMAGE_PUBLISH)),
+    INTERNAL_RECOVERY_IMAGE_GET(Method.GET,
+            "/internal/managed-session-store/v1/sessions/{sessionId}/recovery-images/{imageId}",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER, EnumSet.of(Capability.STORE_RECOVERY_IMAGE_GET)),
     // ToolPublicationController: internal publication routes.
     INTERNAL_PUB_GRANT(Method.POST,
             "/internal/managed-tool-publications/v1/sessions/{sessionId}"
@@ -1093,6 +1099,8 @@ public enum SurfaceRegistry {
         STORE_SNAPSHOT_PUBLISH,
         STORE_SNAPSHOT_GET,
         STORE_SNAPSHOT_PAGES,
+        STORE_RECOVERY_IMAGE_PUBLISH,
+        STORE_RECOVERY_IMAGE_GET,
         STORE_RESOURCE_GET,
         STORE_RESOURCE_ALLOCATE,
         STORE_RESOURCE_UPLOAD,

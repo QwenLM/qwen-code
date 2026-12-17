@@ -8,7 +8,7 @@ function cx(...classes: Array<string | false | null | undefined>) {
 
 export interface SessionRowMetaProps {
   useActionSheet: boolean;
-  details?: { activity: string; branch?: string };
+  details?: { activity: { full: string; short?: string }; branch?: string };
   reserveActionsWidth: boolean;
   actionsWidthPx: number;
   hasPrBadge: boolean;
@@ -22,13 +22,16 @@ export interface SessionRowMetaProps {
   continuationShortLabel: string;
   running: boolean;
   leftShowsRunningStatus: boolean;
-  backgroundTasks: boolean;
-  backgroundRunning: boolean;
-  liveStarting: boolean;
   busyLabel: string;
-  backgroundRunningLabel: string;
   gitIcon: ReactNode;
   worktreeLabel?: string;
+  /**
+   * Compact stack-position pill for a stacked child row. Desktop keeps it in
+   * the title line beside the tree toggle; touch puts it on the secondary meta
+   * line, and only when that line already exists — a stack marker alone must
+   * not turn a single-line phone row into two.
+   */
+  stackMarker?: ReactNode;
   actionsContent: ReactNode;
 }
 
@@ -69,36 +72,20 @@ export function SessionRowMeta({
   continuationShortLabel,
   running,
   leftShowsRunningStatus,
-  backgroundTasks,
-  backgroundRunning,
-  liveStarting,
   busyLabel,
-  backgroundRunningLabel,
   gitIcon,
   worktreeLabel,
+  stackMarker,
   actionsContent,
 }: SessionRowMetaProps) {
-  const showRightSpinner =
-    running && (!useActionSheet || !leftShowsRunningStatus);
-
-  const loadingSpinner = showRightSpinner ? (
-    <span
-      className={cx(
-        styles.sessionLoading,
-        backgroundTasks && styles.sessionLoadingBackground,
-      )}
-      // Stay unnamed only while the status dot is actually rendered to carry
-      // the name: repeating it would make the row announce it twice, and a
-      // live-starting row swaps the dot for its own spinner, leaving this as
-      // the carrier.
-      aria-label={backgroundRunning && !liveStarting ? undefined : busyLabel}
-      title={
-        backgroundTasks && !backgroundRunning
-          ? `${busyLabel} · ${backgroundRunningLabel}`
-          : undefined
-      }
-    />
-  ) : null;
+  const loadingSpinner =
+    running && !leftShowsRunningStatus ? (
+      <span
+        className={styles.sessionLoading}
+        role="img"
+        aria-label={busyLabel}
+      />
+    ) : null;
 
   const attentionNode = attention ? (
     <span
@@ -136,6 +123,7 @@ export function SessionRowMeta({
   if (!useActionSheet && !details) {
     return (
       <>
+        {stackMarker}
         {prBadge}
         {goalMarker}
         <div
@@ -156,16 +144,20 @@ export function SessionRowMeta({
   }
 
   const branchLabel = worktreeLabel || details?.branch;
-  const showSecondary =
-    details ||
-    hasMobileSecondaryMeta({
-      hasPrBadge,
-      goalMarker,
-      scheduledTaskMarker,
-      attention,
-      needsContinuation,
-      worktreeLabel,
-    });
+  const prefix =
+    details && branchLabel?.match(/^[a-zA-Z0-9_-]{1,8}\/(?=.)/)?.[0];
+  const activity = details?.activity;
+  const hasSecondaryMeta = hasMobileSecondaryMeta({
+    hasPrBadge,
+    goalMarker,
+    scheduledTaskMarker,
+    attention,
+    needsContinuation,
+    worktreeLabel: branchLabel,
+  });
+  const shortTime =
+    hasSecondaryMeta || Boolean(stackMarker) ? activity?.short : undefined;
+  const showSecondary = Boolean(details) || hasSecondaryMeta;
 
   return (
     <>
@@ -184,6 +176,7 @@ export function SessionRowMeta({
           className={styles.sessionSecondaryMeta}
           data-web-shell-session-secondary-meta=""
         >
+          {stackMarker}
           {prBadge}
           {branchLabel && (
             <span
@@ -193,7 +186,18 @@ export function SessionRowMeta({
             >
               <GitBranchIcon aria-hidden="true" />
               <span className={styles.sessionWorktreeBadgeText}>
-                {branchLabel}
+                {details ? (
+                  <bdi dir="ltr">
+                    {prefix}
+                    <span className={styles.branchTail}>
+                      <bdi dir="ltr">
+                        {branchLabel.slice(prefix?.length ?? 0)}
+                      </bdi>
+                    </span>
+                  </bdi>
+                ) : (
+                  branchLabel
+                )}
               </span>
             </span>
           )}
@@ -201,7 +205,14 @@ export function SessionRowMeta({
           {scheduledTaskMarker}
           {attentionNode}
           {continuationNode}
-          {details?.activity && <time>{details.activity}</time>}
+          {activity?.full && (
+            <time
+              title={shortTime ? activity.full : undefined}
+              aria-label={shortTime ? activity.full : undefined}
+            >
+              {shortTime ?? activity.full}
+            </time>
+          )}
         </div>
       )}
     </>

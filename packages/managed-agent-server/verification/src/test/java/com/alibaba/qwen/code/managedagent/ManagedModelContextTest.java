@@ -54,7 +54,6 @@ class ManagedModelContextTest {
     @BeforeEach
     void setUp() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         var counted = new DelegatingDataSource(source) {
             @Override
             public java.sql.Connection getConnection() throws java.sql.SQLException {
@@ -83,6 +82,7 @@ class ManagedModelContextTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:model-context-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
         return source;
     }
 

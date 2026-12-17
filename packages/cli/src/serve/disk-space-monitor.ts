@@ -7,7 +7,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { getGlobalQwenDirLite } from '../config/storage-paths-lite.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 
@@ -48,8 +48,14 @@ export interface DiskSpaceMountSnapshot {
   readonly probePath: string;
   readonly paths: readonly string[];
   readonly roles: readonly DiskSpaceTargetRole[];
-  /** Epoch ms when this mount was genuinely read (not carried forward). */
+  /** Epoch ms when this mount's byte figures were genuinely read. */
   readonly sampledAtMs?: number;
+  /**
+   * Epoch ms when the inode figures were genuinely read. Differs from
+   * `sampledAtMs` on a tick that re-read bytes but carried inode figures, so a
+   * stale inode count is never presented as a live one.
+   */
+  readonly inodesSampledAtMs?: number;
   readonly level: DiskSpaceLevel;
   readonly reason: DiskSpaceReason | null;
   readonly freeBytes: number;
@@ -68,12 +74,136 @@ export interface DiskSpaceMountSnapshot {
   readonly critExitInodes: number | null;
 }
 
+export interface DiskHeadroomSummary {
+  readonly minFreeBytes: number;
+  readonly minFreeTotalBytes: number;
+  readonly minFreeRatio: number;
+  readonly minFreeInodeRatio?: number;
+  readonly minFreeInodes?: number;
+}
+
 export interface DiskSpaceSnapshot {
   readonly enabled: boolean;
   readonly level: DiskSpaceLevel;
   /** Epoch ms of the last fully completed sample; 0 until then. */
   readonly sampledAtMs: number;
+  /**
+   * Epoch ms of the latest sampling attempt, whether or not it read anything.
+   * Consumers compare it against the mount readings to tell a tick that carried
+   * every device apart from a genuinely fresh complete sample.
+   */
+  readonly tickSampledAtMs?: number;
   readonly mounts: readonly DiskSpaceMountSnapshot[];
+  /** Compact worst-mount headroom summary kept even when healthy. */
+  readonly headroom?: DiskHeadroomSummary;
+}
+
+function diskLevelRank(level: DiskSpaceLevel): number {
+  if (level === 'critical') return 2;
+  if (level === 'warning') return 1;
+  return 0;
+}
+
+function mountByteSeverityRank(
+  mount: DiskSpaceMountSnapshot,
+  byteLevel?: DiskSpaceLevel,
+): number {
+  if (byteLevel !== undefined) return diskLevelRank(byteLevel);
+  if (mount.reason === 'bytes') return diskLevelRank(mount.level);
+  if (mount.reason === 'both') {
+    return mount.freeBytes < mount.critExitBytes ? 2 : 1;
+  }
+  return 0;
+}
+
+function isTighterByteMount(
+  candidate: DiskSpaceMountSnapshot,
+  current: DiskSpaceMountSnapshot,
+  byteLevels?: ReadonlyMap<string, DiskSpaceLevel>,
+): boolean {
+  const rankDiff =
+    mountByteSeverityRank(candidate, byteLevels?.get(candidate.deviceKey)) -
+    mountByteSeverityRank(current, byteLevels?.get(current.deviceKey));
+  if (rankDiff !== 0) return rankDiff > 0;
+  const candidateMargin =
+    candidate.warnEnterBytes > 0
+      ? candidate.freeBytes / candidate.warnEnterBytes
+      : candidate.freeRatio;
+  const currentMargin =
+    current.warnEnterBytes > 0
+      ? current.freeBytes / current.warnEnterBytes
+      : current.freeRatio;
+  if (candidateMargin !== currentMargin) {
+    return candidateMargin < currentMargin;
+  }
+  return candidate.freeBytes < current.freeBytes;
+}
+
+function inodeHeadroomMargin(
+  mount: DiskSpaceMountSnapshot,
+): number | undefined {
+  if (mount.freeInodes === null || mount.freeInodeRatio === null) {
+    return undefined;
+  }
+  return mount.warnEnterInodes !== null && mount.warnEnterInodes > 0
+    ? mount.freeInodes / mount.warnEnterInodes
+    : mount.freeInodeRatio;
+}
+
+function isTighterInodeMount(
+  candidate: DiskSpaceMountSnapshot,
+  current: DiskSpaceMountSnapshot,
+  candidateMargin: number,
+  currentMargin: number,
+): boolean {
+  if (candidateMargin !== currentMargin) {
+    return candidateMargin < currentMargin;
+  }
+  return candidate.freeInodes! < current.freeInodes!;
+}
+
+export function summarizeDiskHeadroom(
+  mounts: readonly DiskSpaceMountSnapshot[],
+  byteLevels?: ReadonlyMap<string, DiskSpaceLevel>,
+): DiskHeadroomSummary | undefined {
+  if (mounts.length === 0) return undefined;
+  let worstBytesMount = mounts[0]!;
+  let worstInodeMount: DiskSpaceMountSnapshot | undefined;
+  let worstInodeMargin: number | undefined;
+  for (const mount of mounts) {
+    if (isTighterByteMount(mount, worstBytesMount, byteLevels)) {
+      worstBytesMount = mount;
+    }
+    const inodeMargin = inodeHeadroomMargin(mount);
+    if (inodeMargin !== undefined) {
+      if (
+        worstInodeMount === undefined ||
+        isTighterInodeMount(
+          mount,
+          worstInodeMount,
+          inodeMargin,
+          worstInodeMargin!,
+        )
+      ) {
+        worstInodeMount = mount;
+        worstInodeMargin = inodeMargin;
+      }
+    }
+  }
+  const roundRatio = (value: number): number => Number(value.toFixed(4));
+  return {
+    minFreeBytes: worstBytesMount.freeBytes,
+    minFreeTotalBytes: worstBytesMount.totalBytes,
+    minFreeRatio: roundRatio(worstBytesMount.freeRatio),
+    ...(worstInodeMount &&
+    worstInodeMount.freeInodeRatio !== null &&
+    worstInodeMount.freeInodes !== null
+      ? {
+          minFreeInodeRatio: roundRatio(worstInodeMount.freeInodeRatio),
+          minFreeInodes: worstInodeMount.freeInodes,
+        }
+      : {}),
+  };
 }
 
 export const DISABLED_DISK_SPACE_SNAPSHOT: DiskSpaceSnapshot = {
@@ -278,6 +408,10 @@ export function createDiskSpaceMonitor(
   // transiently (EIO/EPERM on a network mount), and without this memory such a
   // path would look departed and its hysteresis would be pruned.
   const lastDeviceByPath = new Map<string, string>();
+  // Last path `stat()` actually succeeded on for each target. `resolveStatTarget`
+  // ascends past a missing leaf, so the probe path can differ from the target;
+  // both the sampled and the carried builder must name that same resolved path.
+  const probePathByPath = new Map<string, string>();
   // Last mounted reading per device, carried into a tick whose probe fails so a
   // still-monitored device stays visible at its retained level.
   const lastMounts = new Map<string, DiskSpaceMountSnapshot>();
@@ -306,8 +440,11 @@ export function createDiskSpaceMonitor(
 
     const attemptedDevices = new Set<string>();
     const targetedPaths = new Set<string>();
+    const unresolvedPaths: string[] = [];
     let unresolvedTargets = 0;
-    const rolesByPath = new Map<string, DiskSpaceTargetRole>();
+    // One path can be targeted under several roles (`--workspace /tmp`), so keep
+    // every role: a carried tick must not narrow the attribution.
+    const rolesByPath = new Map<string, Set<DiskSpaceTargetRole>>();
 
     for (const target of rawTargets) {
       if (disposed) return latest;
@@ -315,15 +452,19 @@ export function createDiskSpaceMonitor(
       if (!trimmed) continue;
       const normalized = path.resolve(trimmed);
       targetedPaths.add(normalized);
-      rolesByPath.set(normalized, target.role);
+      const pathRoles = rolesByPath.get(normalized) ?? new Set();
+      pathRoles.add(target.role);
+      rolesByPath.set(normalized, pathRoles);
       const resolved = await resolveStatTarget(normalized, statFn);
       if (!resolved) {
         unresolvedTargets += 1;
+        unresolvedPaths.push(normalized);
         const remembered = lastDeviceByPath.get(normalized);
         if (remembered !== undefined) attemptedDevices.add(remembered);
         continue;
       }
       lastDeviceByPath.set(normalized, resolved.deviceKey);
+      probePathByPath.set(normalized, resolved.probePath);
       let group = groups.get(resolved.deviceKey);
       if (!group) {
         group = {
@@ -339,6 +480,22 @@ export function createDiskSpaceMonitor(
         group.paths.push(normalized);
       }
       group.roles.add(target.role);
+    }
+
+    // A target whose own stat() failed is still monitored. When its remembered
+    // device was read through a sibling this tick, keep that path and its roles
+    // on the fresh mount instead of dropping them until the next failure.
+    for (const normalized of unresolvedPaths) {
+      const remembered = lastDeviceByPath.get(normalized);
+      if (remembered === undefined) continue;
+      const group = groups.get(remembered);
+      if (!group) continue;
+      if (!group.seenPaths.has(normalized)) {
+        group.seenPaths.add(normalized);
+        group.paths.push(normalized);
+      }
+      for (const role of rolesByPath.get(normalized) ?? [])
+        group.roles.add(role);
     }
 
     const mounts: DiskSpaceMountSnapshot[] = [];
@@ -435,6 +592,11 @@ export function createDiskSpaceMonitor(
         level,
         reason,
         sampledAtMs: tickSampledAtMs,
+        inodesSampledAtMs: hasInodes
+          ? tickSampledAtMs
+          : carryInodes
+            ? (prevMount.inodesSampledAtMs ?? prevMount.sampledAtMs)
+            : undefined,
         freeBytes,
         totalBytes,
         freeRatio,
@@ -505,6 +667,11 @@ export function createDiskSpaceMonitor(
         lastDeviceByPath.delete(key);
       }
     }
+    for (const key of probePathByPath.keys()) {
+      if (!targetedPaths.has(key)) {
+        probePathByPath.delete(key);
+      }
+    }
     for (const key of lastMounts.keys()) {
       if (!attemptedDevices.has(key)) {
         lastMounts.delete(key);
@@ -524,13 +691,24 @@ export function createDiskSpaceMonitor(
       for (const normalized of targetedPaths) {
         if (lastDeviceByPath.get(normalized) !== key) continue;
         paths.push(normalized);
-        const role = rolesByPath.get(normalized);
-        if (role) roles.add(role);
+        for (const role of rolesByPath.get(normalized) ?? []) roles.add(role);
       }
-      // Retain the level, byte/inode figures AND the actual reading time, but
+      // Retain the level, byte/inode figures AND the actual reading times, but
       // rebuild target attribution so a departed path is not still advertised.
+      // `probePath` is what issue text and copied diagnostics print: name the
+      // resolved probe of a path this tick still monitors, so the alert does not
+      // flip between the raw target and the resolved parent across ticks.
+      const survivingProbes = paths
+        .map((p) => probePathByPath.get(p))
+        .filter((p): p is string => p !== undefined);
+      // Keep the name the previous mount used while a monitored path still
+      // resolves to it: picking the first surviving probe instead would flip
+      // the alert between siblings whenever one target's own stat() fails.
       mounts.push({
         ...carried,
+        probePath: survivingProbes.includes(carried.probePath)
+          ? carried.probePath
+          : (survivingProbes[0] ?? carried.probePath),
         paths: paths.length > 0 ? paths : carried.paths,
         roles:
           roles.size > 0
@@ -545,11 +723,18 @@ export function createDiskSpaceMonitor(
       aggregateLevel = highestLevel(aggregateLevel, mount.level);
     }
 
+    const byteLevels = new Map<string, DiskSpaceLevel>();
+    for (const [key, state] of deviceStates) {
+      byteLevels.set(key, state.bytes);
+    }
+    const headroom = summarizeDiskHeadroom(mounts, byteLevels);
     latest = {
       enabled: true,
       level: aggregateLevel,
       sampledAtMs: completeSample ? tickSampledAtMs : latest.sampledAtMs,
+      tickSampledAtMs,
       mounts,
+      ...(headroom ? { headroom } : {}),
     };
     return latest;
   };
@@ -714,12 +899,35 @@ export function buildDiskSpaceIssue(
   }
   const extraCount = alerts.length - 1;
   const extraSuffix = extraCount > 0 ? ` (+${extraCount} more)` : '';
-  const detail =
+  const inodeDetail =
     primary.reason === 'inodes' &&
     primary.freeInodes !== null &&
     primary.totalInodes !== null
       ? `${primary.freeInodes} of ${primary.totalInodes} inodes free`
-      : `${formatBytesSummary(primary.freeBytes)} free of ${formatBytesSummary(primary.totalBytes)}`;
+      : undefined;
+  // Clients that only read this message must see the same age the copied
+  // diagnostics print: carried inode counts are not a live reading.
+  const inodeAge =
+    inodeDetail !== undefined &&
+    primary.inodesSampledAtMs !== undefined &&
+    primary.sampledAtMs !== undefined &&
+    primary.inodesSampledAtMs < primary.sampledAtMs
+      ? `, inodes last read ${new Date(primary.inodesSampledAtMs).toISOString()}`
+      : '';
+  // A tick that carried the whole mount leaves both figures at the previous
+  // reading time, so the differential above stays silent and the message would
+  // be byte-identical to a live alert. Name that age with the same wording the
+  // card and the diagnostics export use.
+  const carriedAge =
+    primary.sampledAtMs !== undefined &&
+    snapshot.tickSampledAtMs !== undefined &&
+    primary.sampledAtMs < snapshot.tickSampledAtMs
+      ? `, last real reading ${new Date(primary.sampledAtMs).toISOString()}`
+      : '';
+  const detail =
+    inodeDetail !== undefined
+      ? `${inodeDetail}${inodeAge}${carriedAge}`
+      : `${formatBytesSummary(primary.freeBytes)} free of ${formatBytesSummary(primary.totalBytes)}${carriedAge}`;
   return {
     code,
     severity,

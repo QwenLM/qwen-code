@@ -755,6 +755,20 @@ describe('useComposerCore history and drafts', () => {
     expect(latest!.slashMenu).toBeNull();
   });
 
+  it('lets Tab leave the editor when no completion or cycle-mode owns it', async () => {
+    const onCycleMode = vi.fn();
+    await mount({ onCycleMode });
+    const event = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      code: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => container!.querySelector('.cm-content')!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(false);
+    expect(onCycleMode).not.toHaveBeenCalled();
+  });
+
   it.each(['/skills ', '/skills rev'])(
     'opens an unloaded skill catalog for pasted %s',
     async (text) => {
@@ -1650,6 +1664,26 @@ describe('useComposerCore history and drafts', () => {
       value: originalVisibility,
       configurable: true,
     });
+  });
+
+  it('clears history browsing when editShellCommand replaces a recalled entry', async () => {
+    const workspaceCwd = '/workspace/shell-edit-browse';
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspaceCwd),
+      JSON.stringify(['recalled']),
+    );
+    await mount({
+      sessionId: 'shell-edit-browse',
+      atWorkspaceCwd: workspaceCwd,
+    });
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.restoreSearchMatch!('recalled'));
+    act(() => latest!.searchState.closeSearch(false));
+    act(() => latest!.handle.editShellCommand('make test'));
+    act(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    expect(localStorage.getItem(getSessionDraftKey('shell-edit-browse'))).toBe(
+      'make test',
+    );
   });
 });
 
@@ -2979,6 +3013,7 @@ describe('useComposerCore paste', () => {
     await act(async () => Promise.resolve());
     expect(latest!.pendingImageBatchCount).toBe(1);
     expect(DeferredFileReader.instances).toHaveLength(1);
+    expect(latest!.handle.getContinuationInput?.()).toBeUndefined();
 
     mounted.switchSession('session-b', '/workspace/b');
     expect(DeferredFileReader.instances[0]!.abort).toHaveBeenCalledOnce();
@@ -3066,6 +3101,29 @@ describe('useComposerCore paste', () => {
 });
 
 describe('useComposerCore tags', () => {
+  it('copies portable references into a continuation without changing the source', async () => {
+    await mount({ sessionId: 'source', persistFileReferences: true });
+    const file = {
+      id: 'file:index.ts',
+      kind: 'file' as const,
+      value: 'index.ts',
+      serialized: '@index.ts',
+    };
+    act(() => {
+      latest!.setText('Check the tests');
+      latest!.addTags([file], { placement: 'inline', position: 'end' });
+    });
+    const input = latest!.handle.getContinuationInput?.();
+    expect(input?.text.trim()).toBe('Check the tests');
+    expect(input?.files).toEqual([file]);
+    expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([file]);
+    act(() =>
+      latest!.addTags([
+        { id: 'session:other', kind: 'session', value: 'other' },
+      ]),
+    );
+    expect(latest!.handle.getContinuationInput?.()).toBeUndefined();
+  });
   it('makes only inline file tags previewable with the file click handler', async () => {
     const onFileTagClick = vi.fn();
     await mount({
@@ -5560,16 +5618,12 @@ describe('composer draft attachment races', () => {
   });
 });
 
-function pressEnter() {
-  container!.querySelector('.cm-content')!.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key: 'Enter',
-      code: 'Enter',
-      bubbles: true,
-      cancelable: true,
-    }),
-  );
+function pressEditorKey(key: string, isComposing = false) {
+  const init = { key, code: key, isComposing, bubbles: true, cancelable: true };
+  const editor = container!.querySelector('.cm-content')!;
+  editor.dispatchEvent(new KeyboardEvent('keydown', init));
 }
+const pressEnter = () => pressEditorKey('Enter');
 
 describe('useComposerCore follow-up submission', () => {
   const followupState = {
@@ -5577,6 +5631,39 @@ describe('useComposerCore follow-up submission', () => {
     shownAt: 0,
     suggestion: 'inspect the orders table',
   };
+
+  it.each(['Tab', 'ArrowRight'])(
+    '%s accepts only a visible remainder',
+    async (key) => {
+      const onAcceptFollowup = vi.fn();
+      const suggestion = '/review changes';
+      await mount({
+        followupState: { ...followupState, suggestion },
+        onAcceptFollowup,
+        commands: [],
+        allowEmptySlashMenu: true,
+      });
+      const view = latest!.viewRef.current!;
+      const press = (ime = false) => act(() => pressEditorKey(key, ime));
+      act(() => latest!.insertText('/review'));
+      expect(latest!.slashMenu).not.toBeNull();
+      press();
+      act(() => latest!.closeSlashMenu());
+      press(true);
+      for (const head of [2, 7]) {
+        act(() => view.dispatch({ selection: { anchor: 2, head } }));
+        press();
+        expect(view.state.doc.toString()).toBe('/review');
+      }
+      act(() => latest!.setText(suggestion));
+      press();
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+      act(() => latest!.setText(''));
+      press();
+      expect(onAcceptFollowup).toHaveBeenCalledOnce();
+      expect(view.state.doc.toString()).toBe(suggestion);
+    },
+  );
 
   it.each([
     { name: 'photo.png', type: 'image/png', text: '', method: 'Enter' },
@@ -5626,17 +5713,39 @@ describe('useComposerCore follow-up submission', () => {
     await waitForImageIngestion();
   });
 
-  it('accepts and submits a visible suggestion with Enter in an empty draft', async () => {
-    const onAcceptFollowup = vi.fn();
-    const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+  it.each(['Enter', 'Send'])(
+    '%s ignores an empty hint and sends only a typed prefix',
+    async (method) => {
+      const onAcceptFollowup = vi.fn();
+      const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+      const send = () =>
+        method === 'Enter' ? pressEnter() : latest!.submitText();
+      expect(latest!.hasContent).toBe(false);
+      act(send);
+      expect(onSubmit).not.toHaveBeenCalled();
+      act(() => latest!.setText('inspect'));
+      expect(container!.querySelector('.cm-followup-ghost')?.textContent).toBe(
+        ' the orders table',
+      );
+      act(send);
+      expect(onSubmit).toHaveBeenCalledOnce();
+      expect(onSubmit.mock.calls[0]![0]).toBe('inspect');
+      expect(latest!.hasContent).toBe(false);
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+    },
+  );
 
-    act(() => pressEnter());
-
-    expect(onSubmit).toHaveBeenCalledOnce();
-    expect(onSubmit.mock.calls[0]![0]).toBe(followupState.suggestion);
-    expect(onAcceptFollowup).toHaveBeenCalledExactlyOnceWith('enter', {
-      skipOnAccept: true,
+  it('sends a tag without adding predicted text', async () => {
+    const { onSubmit } = await mount({
+      followupState,
+      composerInput: {
+        tags: [{ id: 'file:notes', kind: 'file', value: 'notes.txt' }],
+      },
     });
+    expect(latest!.hasContent).toBe(true);
+    act(() => latest!.submitText());
+    expect(onSubmit.mock.calls[0][0]).toContain('notes.txt');
+    expect(onSubmit.mock.calls[0][0]).not.toContain(followupState.suggestion);
   });
 });
 
@@ -5738,7 +5847,7 @@ describe('useComposerCore prepareSubmit gate', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('keeps a desktop slash followup on the normal submit path', async () => {
+  it('never executes an empty desktop slash suggestion', async () => {
     const { onSubmit } = await mount({
       followupState: {
         isVisible: true,
@@ -5749,11 +5858,12 @@ describe('useComposerCore prepareSubmit gate', () => {
 
     act(() => latest!.submitText());
 
-    expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit.mock.calls[0][0]).toBe('/clear');
+    act(() => pressEnter());
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(latest!.getText()).toBe('');
   });
 
-  it('recomputes the follow-up completion after preparation inserts text', async () => {
+  it('sends only the dictated prefix after preparation', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -5766,7 +5876,7 @@ describe('useComposerCore prepareSubmit gate', () => {
       followupState: {
         isVisible: true,
         shownAt: 0,
-        suggestion: 'suggested prompt',
+        suggestion: 'dictated prompt',
       },
     });
 

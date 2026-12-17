@@ -18,16 +18,15 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatRecord, WorktreeSession } from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
-  APPROVAL_MODES,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  SessionService,
-  createWorktreeSessionMarkerExclusive,
   writeWorktreeSession,
   readWorktreeSessionStrict,
-  type ChatRecord,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,

@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WorkspaceFileDownloadFrame } from './WorkspaceFileDownloadBar';
 
+const { mockGetDocument } = vi.hoisted(() => ({
+  mockGetDocument: vi.fn(),
+}));
+
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   PDFDataRangeTransport: class MockRangeTransport {
     length: number;
@@ -16,16 +20,18 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
     abort() {}
   },
   PDFWorker: class MockPdfWorker {
+    static create() {
+      return new MockPdfWorker();
+    }
     destroy() {}
   },
-  getDocument: vi.fn(() => ({
-    promise: new Promise(() => {}),
-    destroy: vi.fn().mockResolvedValue(undefined),
-  })),
+  getDocument: mockGetDocument,
 }));
 
 vi.mock('./pdf-preview.worker?worker&inline', () => ({
   default: class MockWorker {
+    addEventListener() {}
+    removeEventListener() {}
     terminate() {}
   },
 }));
@@ -51,6 +57,11 @@ const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(
 
 beforeEach(() => {
   createdBlobs.length = 0;
+  mockGetDocument.mockReset();
+  mockGetDocument.mockImplementation(() => ({
+    promise: new Promise(() => {}),
+    destroy: vi.fn().mockResolvedValue(undefined),
+  }));
   Object.defineProperty(URL, 'createObjectURL', {
     configurable: true,
     value: vi.fn((blob: Blob) => {
@@ -254,6 +265,60 @@ describe('WorkspaceFileDownloadFrame', () => {
     });
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it('displays the workspace path in the header bar and shows a transient download confirmation', async () => {
+    vi.useFakeTimers();
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const actions = createActions('hello');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WorkspaceFileDownloadFrame
+              workspacePath="reports/q4/summary.md"
+              workspaceActions={actions}
+              mimeType="text/markdown"
+            >
+              <div>body</div>
+            </WorkspaceFileDownloadFrame>
+          </I18nProvider>,
+        );
+      });
+
+      const pathLabel = container.querySelector<HTMLElement>(
+        '[title="reports/q4/summary.md"]',
+      );
+      expect(pathLabel?.textContent).toBe('reports/q4/summary.md');
+
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Download summary.md"]',
+      )!;
+      expect(button.dataset.downloaded).toBeUndefined();
+
+      await act(async () => {
+        button.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(button.dataset.downloaded).toBe('true');
+
+      act(() => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(button.dataset.downloaded).toBeUndefined();
+    } finally {
+      anchorClick.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('WorkspacePdfRangePreview download action', () => {
@@ -301,5 +366,88 @@ describe('WorkspacePdfRangePreview download action', () => {
     expect(downloads).toEqual(['manual.pdf']);
     expect(createdBlobs[0]?.type).toBe('application/pdf');
     anchorClick.mockRestore();
+  });
+
+  it('omits pagination arrows for single-page PDFs and renders compact icon buttons with aria-labels for multi-page PDFs', async () => {
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({} as unknown as CanvasRenderingContext2D);
+    const mockPage = {
+      getViewport: () => ({ width: 100, height: 100 }),
+      render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+      cleanup: vi.fn(),
+    };
+    const makeDoc = (numPages: number) => ({
+      numPages,
+      getPage: vi.fn().mockResolvedValue(mockPage),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const actions = createActions('%PDF-1.7');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    try {
+      mockGetDocument.mockReturnValueOnce({
+        promise: Promise.resolve(makeDoc(1)),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      });
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WorkspacePdfRangePreview
+              workspacePath="docs/one-page.pdf"
+              workspaceActions={actions}
+              initialStat={{ sizeBytes: 5 * 1024 * 1024, modifiedMs: 1 }}
+              onOpenFull={() => {}}
+            />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('1 / 1');
+      expect(
+        container.querySelector('button[aria-label="Previous page"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Next page"]'),
+      ).toBeNull();
+
+      mockGetDocument.mockReturnValueOnce({
+        promise: Promise.resolve(makeDoc(4)),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      });
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WorkspacePdfRangePreview
+              workspacePath="docs/four-pages.pdf"
+              workspaceActions={actions}
+              initialStat={{ sizeBytes: 5 * 1024 * 1024, modifiedMs: 2 }}
+              onOpenFull={() => {}}
+            />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('1 / 4');
+      const prevBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Previous page"]',
+      );
+      const nextBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Next page"]',
+      );
+      expect(prevBtn).not.toBeNull();
+      expect(nextBtn).not.toBeNull();
+      // Icon-only pagination keeps toolbar compact on narrow viewports.
+      expect(prevBtn?.textContent?.trim()).toBe('');
+      expect(nextBtn?.textContent?.trim()).toBe('');
+    } finally {
+      getContextSpy.mockRestore();
+    }
   });
 });

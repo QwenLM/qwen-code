@@ -3,7 +3,17 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -19,6 +29,14 @@ const routes = [
   ['release-chrome-extension', 'build'],
   ['release-chrome-extension', 'publish'],
   ['build-and-publish-image', 'build-and-push-to-ghcr'],
+];
+// OSS sync/publish jobs execute the pinned linux-amd64 ossutil binary, so they
+// opt in to the reserved x64 release slot rather than the arch-free label.
+const x64Routes = [
+  ['sync-release-to-oss', 'sync'],
+  ['sync-desktop-to-oss', 'sync'],
+  ['sync-live-host-to-oss', 'sync'],
+  ['release-managed-runtime', 'publish'],
 ];
 const canonicalPreflightBootstrap = `set -euo pipefail
 bootstrap=$(mktemp -d "\${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
@@ -108,6 +126,55 @@ describe('downstream release pool', () => {
     },
   );
 
+  it.each(x64Routes)(
+    '%s / %s opts in to the reserved x64 release slot with job-local ossutil and a hosted fallback',
+    (file, id) => {
+      const text = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
+      expect(text).toContain('linux-amd64.zip');
+      const job = workflow(file).jobs[id];
+      const route = (enabled, repository = 'QwenLM/qwen-code') =>
+        Function(
+          'github',
+          'vars',
+          'fromJSON',
+          `return (${job['runs-on'].slice(3, -2)})`,
+        )(
+          { repository },
+          { ECS_RELEASE_HOST_RUNNER_ENABLED: enabled },
+          JSON.parse,
+        );
+      expect(route('true')).toEqual([
+        'self-hosted',
+        'linux',
+        'x64',
+        'ecs-qwen-release-host',
+      ]);
+      expect([route(''), route('false'), route('true', 'fork/repo')]).toEqual([
+        ['ubuntu-latest'],
+        ['ubuntu-latest'],
+        ['ubuntu-latest'],
+      ]);
+      expect(job.steps.findIndex(isInlinePreflight)).toBe(0);
+      const install = job.steps.find(
+        (s) =>
+          typeof s.run === 'string' &&
+          s.run.includes('ossutil') &&
+          s.run.includes('install -m 0755'),
+      );
+      expect(install, `${file}/${id} ossutil install`).toBeDefined();
+      expect(install.run).toMatch(/\$\{?RUNNER_TEMP\}?\/ossutil-bin\/ossutil/);
+      expect(install.run).toMatch(
+        /\$\{?RUNNER_TEMP\}?\/ossutil-bin['"]?\s*>>\s*['"]?\$\{?GITHUB_PATH\}?/,
+      );
+      expect(install.run).not.toMatch(/\$\{?HOME\}?\/\.local\/bin/);
+      for (const setup of job.steps.filter((s) =>
+        s.uses?.startsWith('actions/setup-node@'),
+      )) {
+        expect(setup.if).toContain("runner.environment != 'self-hosted'");
+      }
+    },
+  );
+
   // The preflight wipes the workspace before actions/checkout, so it cannot
   // use a './' local action (which resolves against GITHUB_WORKSPACE and would
   // need a checkout first) and must not use a '$/' self-repository action
@@ -117,6 +184,8 @@ describe('downstream release pool', () => {
   it('runs the shared inline preflight from the running commit, before checkout', () => {
     for (const [file, id] of [
       ...routes,
+      ...x64Routes,
+      ['sync-release-to-oss', 'prepare'],
       ['release-sdk', 'build-sdk'],
       ['audio-capture-prebuilds', 'build'],
       ['audio-capture-prebuilds', 'collect'],
@@ -133,9 +202,18 @@ describe('downstream release pool', () => {
         expect(String(step.uses ?? ''), `${file}/${id}`).not.toMatch(/^\$\//);
       }
     }
+    const prepareSetupNodes = workflow(
+      'sync-release-to-oss',
+    ).jobs.prepare.steps.filter((s) =>
+      s.uses?.startsWith('actions/setup-node@'),
+    );
+    expect(prepareSetupNodes.length).toBeGreaterThan(0);
+    for (const setup of prepareSetupNodes) {
+      expect(setup.if).toContain("runner.environment != 'self-hosted'");
+    }
   });
 
-  it('keeps incompatible native builds and npm provenance publishers hosted', () => {
+  it('keeps incompatible native builds, Maven/Python/GPG release lanes, and npm provenance publishers hosted', () => {
     expect(workflow('desktop-release').jobs.build['runs-on']).toBe(
       '${{ matrix.os }}',
     );
@@ -145,19 +223,15 @@ describe('downstream release pool', () => {
     expect(workflow('live-host-release').jobs.publish['runs-on']).toBe(
       'ubuntu-latest',
     );
-    // These execute a hardcoded linux-amd64 ossutil, so they cannot ride the
-    // architecture-free routes. Their migration to the reserved x64 slot is
-    // separate from this change.
-    for (const [file, id] of [
-      ['sync-release-to-oss', 'sync'],
-      ['sync-desktop-to-oss', 'sync'],
-      ['sync-live-host-to-oss', 'sync'],
-      ['release-managed-runtime', 'release'],
-    ]) {
-      const text = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
-      expect(text).toContain('linux-amd64.zip');
-      expect(workflow(file).jobs[id]['runs-on']).toBe('ubuntu-latest');
-    }
+    expect(workflow('release-managed-runtime').jobs.release['runs-on']).toBe(
+      'ubuntu-latest',
+    );
+    expect(workflow('release-sdk-java').jobs.release['runs-on']).toBe(
+      'ubuntu-latest',
+    );
+    expect(
+      workflow('release-sdk-python').jobs['release-sdk-python']['runs-on'],
+    ).toBe('ubuntu-latest');
   });
 
   it('isolates persistent tool and credential state', () => {
@@ -303,6 +377,9 @@ describe('audio release slots', () => {
     const steps = audio.jobs.build.steps;
     const container = steps.find((s) => s.name === 'Build Linux prebuild');
     expect(container.if).toBe("${{ startsWith(matrix.os, 'ubuntu') }}");
+    expect(container.env).toEqual({
+      RUNNER_ENVIRONMENT: '${{ runner.environment }}',
+    });
     expect(container.run).toContain('node:22.22.3-bookworm');
     expect(container['working-directory']).toBe('.');
     expect(container.run).toContain('--frozen-lockfile --ignore-scripts');
@@ -314,4 +391,255 @@ describe('audio release slots', () => {
       );
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'pulls the digest-pinned Linux build image via mirrors with retry and runner-aware order',
+    () => {
+      const digest =
+        'sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3';
+      const gcr = `mirror.gcr.io/library/node:22.22.3-bookworm@${digest}`;
+      const ecr = `public.ecr.aws/docker/library/node:22.22.3-bookworm@${digest}`;
+      const hub = `node:22.22.3-bookworm@${digest}`;
+      const container = audio.jobs.build.steps.find(
+        (s) => s.name === 'Build Linux prebuild',
+      );
+
+      const runStep = ({
+        runnerEnv = 'github-hosted',
+        cached = [],
+        failPulls = [],
+        failPassOne = false,
+        hangInspect = false,
+        hangPulls = [],
+      }) => {
+        const dir = mkdtempSync(join(tmpdir(), 'audio-prebuild-step-'));
+        try {
+          const binDir = join(dir, 'bin');
+          const logFile = join(dir, 'calls.log');
+          const stateFile = join(dir, 'pulls.count');
+          const cachedFile = join(dir, 'cached.txt');
+          const failPullsFile = join(dir, 'fail-pulls.txt');
+          const hangPullsFile = join(dir, 'hang-pulls.txt');
+          mkdirSync(binDir, { recursive: true });
+          writeFileSync(logFile, '');
+          writeFileSync(stateFile, '0');
+          writeFileSync(
+            cachedFile,
+            cached.join('\n') + (cached.length ? '\n' : ''),
+          );
+          writeFileSync(
+            failPullsFile,
+            failPulls.join('\n') + (failPulls.length ? '\n' : ''),
+          );
+          writeFileSync(
+            hangPullsFile,
+            hangPulls.join('\n') + (hangPulls.length ? '\n' : ''),
+          );
+          // Minimal bash stubs for timeout, docker, and sleep to exercise the exact step script.
+          const timeoutStub = `#!/usr/bin/env bash
+set -euo pipefail
+bound="$1"
+shift
+STUB_TIMEOUT_SECS="$bound" exec "$@"
+`;
+          const dockerStub = `#!/usr/bin/env bash
+set -euo pipefail
+log=${JSON.stringify(logFile)}
+state=${JSON.stringify(stateFile)}
+cached_file=${JSON.stringify(cachedFile)}
+fail_file=${JSON.stringify(failPullsFile)}
+hang_file=${JSON.stringify(hangPullsFile)}
+fail_pass_one=${failPassOne ? '1' : '0'}
+hang_inspect=${hangInspect ? '1' : '0'}
+case "\${1:-}" in
+  image)
+    printf 'inspect %s\\n' "$3" >> "$log"
+    if [ "$hang_inspect" = '1' ]; then
+      if [ "\${STUB_TIMEOUT_SECS:-}" = '60' ]; then
+        exit 124
+      fi
+      /bin/sleep 30
+    fi
+    grep -Fxq -- "$3" "$cached_file"
+    ;;
+  pull)
+    printf 'pull %s\\n' "$2" >> "$log"
+    count=$(( $(cat "$state") + 1 ))
+    printf '%s' "$count" > "$state"
+    if grep -Fxq -- "$2" "$hang_file"; then
+      if [ "\${STUB_TIMEOUT_SECS:-}" = '300' ]; then
+        exit 124
+      fi
+      /bin/sleep 30
+    fi
+    if [ "$fail_pass_one" = '1' ] && [ "$count" -le 3 ]; then
+      echo "429 Too Many Requests" >&2
+      exit 125
+    fi
+    if grep -Fxq -- "$2" "$fail_file"; then
+      echo "registry error for $2" >&2
+      exit 125
+    fi
+    exit 0
+    ;;
+  run)
+    printf 'run %s\\n' "$*" >> "$log"
+    exit 0
+    ;;
+  *)
+    printf 'unexpected %s\\n' "$*" >> "$log"
+    exit 2
+    ;;
+esac
+`;
+          const sleepStub = `#!/usr/bin/env bash
+printf 'sleep %s\\n' "$*" >> ${JSON.stringify(logFile)}
+`;
+          writeFileSync(join(binDir, 'timeout'), timeoutStub);
+          writeFileSync(join(binDir, 'docker'), dockerStub);
+          writeFileSync(join(binDir, 'sleep'), sleepStub);
+          chmodSync(join(binDir, 'timeout'), 0o755);
+          chmodSync(join(binDir, 'docker'), 0o755);
+          chmodSync(join(binDir, 'sleep'), 0o755);
+
+          const result = spawnSync('bash', ['-c', container.run], {
+            cwd: dir,
+            env: {
+              ...process.env,
+              PATH: [binDir, process.env.PATH].filter(Boolean).join(delimiter),
+              RUNNER_ENVIRONMENT: runnerEnv,
+            },
+            encoding: 'utf8',
+            timeout: 5000,
+          });
+          const calls = readFileSync(logFile, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean);
+          return { ...result, calls };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+
+      // Hosted runners try mirror.gcr.io first, falling back to public.ecr.aws, then Docker Hub.
+      const hostedMirror = runStep({ runnerEnv: 'github-hosted' });
+      expect(hostedMirror.status).toBe(0);
+      expect(hostedMirror.calls.filter((c) => c.startsWith('pull '))).toEqual([
+        `pull ${gcr}`,
+      ]);
+      expect(hostedMirror.calls.find((c) => c.startsWith('run '))).toContain(
+        gcr,
+      );
+
+      const hostedEcrFallback = runStep({
+        runnerEnv: 'github-hosted',
+        failPulls: [gcr],
+      });
+      expect(hostedEcrFallback.status).toBe(0);
+      expect(
+        hostedEcrFallback.calls.filter((c) => c.startsWith('pull ')),
+      ).toEqual([`pull ${gcr}`, `pull ${ecr}`]);
+      expect(
+        hostedEcrFallback.calls.find((c) => c.startsWith('run ')),
+      ).toContain(ecr);
+
+      const hostedHubFallback = runStep({
+        runnerEnv: 'github-hosted',
+        failPulls: [gcr, ecr],
+      });
+      expect(hostedHubFallback.status).toBe(0);
+      expect(
+        hostedHubFallback.calls.filter((c) => c.startsWith('pull ')),
+      ).toEqual([`pull ${gcr}`, `pull ${ecr}`, `pull ${hub}`]);
+      expect(
+        hostedHubFallback.calls.find((c) => c.startsWith('run ')),
+      ).toContain(hub);
+
+      // Self-hosted runners prefer Docker Hub first (for daemon mirrors/proxies) and reuse local cache.
+      const selfHostedCold = runStep({ runnerEnv: 'self-hosted' });
+      expect(selfHostedCold.status).toBe(0);
+      expect(selfHostedCold.calls.filter((c) => c.startsWith('pull '))).toEqual(
+        [`pull ${hub}`],
+      );
+      expect(selfHostedCold.calls.find((c) => c.startsWith('run '))).toContain(
+        hub,
+      );
+
+      const selfHostedFallback = runStep({
+        runnerEnv: 'self-hosted',
+        failPulls: [hub, ecr],
+      });
+      expect(selfHostedFallback.status).toBe(0);
+      expect(
+        selfHostedFallback.calls.filter((c) => c.startsWith('pull ')),
+      ).toEqual([`pull ${hub}`, `pull ${ecr}`, `pull ${gcr}`]);
+      expect(
+        selfHostedFallback.calls.find((c) => c.startsWith('run ')),
+      ).toContain(gcr);
+
+      const selfHostedWarm = runStep({
+        runnerEnv: 'self-hosted',
+        cached: [hub],
+      });
+      expect(selfHostedWarm.status).toBe(0);
+      expect(selfHostedWarm.calls.filter((c) => c.startsWith('pull '))).toEqual(
+        [],
+      );
+      expect(selfHostedWarm.calls.find((c) => c.startsWith('run '))).toContain(
+        hub,
+      );
+
+      // Transient failure across all candidates on pass 1 retries after backoff and succeeds.
+      const transientRetry = runStep({
+        runnerEnv: 'github-hosted',
+        failPassOne: true,
+      });
+      expect(transientRetry.status).toBe(0);
+      expect(
+        transientRetry.calls.filter((c) => c.startsWith('sleep ')),
+      ).toEqual(['sleep 5']);
+      expect(transientRetry.calls.filter((c) => c.startsWith('pull '))).toEqual(
+        [`pull ${gcr}`, `pull ${ecr}`, `pull ${hub}`, `pull ${gcr}`],
+      );
+
+      // Exhausting all registries across both attempts fails loudly without invoking docker run.
+      const allFail = runStep({
+        runnerEnv: 'github-hosted',
+        failPulls: [gcr, ecr, hub],
+      });
+      expect(allFail.status).not.toBe(0);
+      expect(allFail.stdout).toContain('::error::');
+      expect(allFail.calls.filter((c) => c.startsWith('run '))).toEqual([]);
+
+      // A hung mirror pull times out after 300s and fails over to the next mirror.
+      const hungMirrorPull = runStep({
+        runnerEnv: 'github-hosted',
+        hangPulls: [gcr],
+      });
+      expect(hungMirrorPull.status).toBe(0);
+      expect(hungMirrorPull.calls.filter((c) => c.startsWith('pull '))).toEqual(
+        [`pull ${gcr}`, `pull ${ecr}`],
+      );
+      expect(hungMirrorPull.calls.find((c) => c.startsWith('run '))).toContain(
+        ecr,
+      );
+
+      // A wedged Docker daemon during inspect fails fast on exit 124 without pulling or running.
+      const wedgedDaemon = runStep({
+        runnerEnv: 'self-hosted',
+        hangInspect: true,
+      });
+      expect(wedgedDaemon.status).toBe(1);
+      expect(wedgedDaemon.stdout).toContain(
+        '::error::docker image inspect timed out after 60s',
+      );
+      expect(wedgedDaemon.calls.filter((c) => c.startsWith('pull '))).toEqual(
+        [],
+      );
+      expect(wedgedDaemon.calls.filter((c) => c.startsWith('run '))).toEqual(
+        [],
+      );
+    },
+  );
 });

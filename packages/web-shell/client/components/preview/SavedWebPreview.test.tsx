@@ -221,11 +221,15 @@ describe('SavedWebPreview', () => {
         ),
       );
 
+      const buttons = Array.from(container.querySelectorAll('button'));
+      expect(buttons[0]?.dataset.variant).toBe('ghost');
       const downloadButton = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Download Q4 - Report- Summary.html"]',
       );
       expect(downloadButton).not.toBeNull();
+      expect(downloadButton?.dataset.variant).toBe('outline');
       act(() => downloadButton!.click());
+      expect(downloadButton?.dataset.downloaded).toBe('true');
 
       expect(downloads).toEqual(['Q4 - Report- Summary.html']);
       expect(createdBlobs).toHaveLength(1);

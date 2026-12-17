@@ -15,6 +15,7 @@ import {
 import {
   STANDALONE_SESSIONS_CAPABILITY,
   type DaemonSessionArchiveState,
+  type DaemonSessionListPageOptions,
   type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
@@ -27,6 +28,7 @@ import {
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
 } from '../../constants/sessions';
+import { rememberSessionDisplayNames } from '../../session-catalog/session-catalog-store';
 import {
   getDaemonErrorCode,
   isSessionWriterBlockedCode,
@@ -48,10 +50,9 @@ import {
 import { SessionList } from './SessionList';
 import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
-import type { SessionSort } from './SessionSortMenu';
 
 interface StandaloneRecentsProps {
-  sortBy?: SessionSort;
+  sortBy?: DaemonSessionListPageOptions['sortBy'];
   clientSort?: ArchivedSessionSort;
   archiveState: DaemonSessionArchiveState;
   currentSessionId?: string;
@@ -241,6 +242,7 @@ export function StandaloneRecents({
         }
         loadedRef.current = true;
         setLoadedSort(sortBy);
+        rememberSessionDisplayNames(workspace.client, loaded);
         setSessions(loaded);
         setCursor(page.nextCursor);
         setLoadError(undefined);
@@ -309,14 +311,15 @@ export function StandaloneRecents({
       : sessions;
     if (
       archiveState === 'archived' &&
-      (clientSort === 'createdAt' || clientSort === 'alphabetical')
+      (clientSort === 'createdAt' || clientSort === 'alphabetical') &&
+      sortBy !== clientSort
     ) {
       return [...filtered].sort((a, b) =>
         compareArchivedSessions(a, b, clientSort),
       );
     }
     return filtered;
-  }, [archiveState, clientSort, query, sessions]);
+  }, [archiveState, clientSort, query, sessions, sortBy]);
 
   const hasMore = Boolean(cursor);
   useEffect(() => {
@@ -353,6 +356,7 @@ export function StandaloneRecents({
       });
       if (loadGenerationRef.current !== generation) return;
       const appended = withoutChildren(page.sessions);
+      rememberSessionDisplayNames(workspace.client, appended);
       setSessions((current) => appendUnique(current, appended));
       // A fetched page must stay visible in full: reveal the already-loaded
       // catalog plus the appended page, rather than adding the page length to

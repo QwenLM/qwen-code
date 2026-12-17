@@ -27,6 +27,31 @@ describe('autofix-pr watch workspace actions', () => {
     vi.unstubAllGlobals();
   });
 
+  it('reads links and channel history only for the requested workspace', async () => {
+    const workspaceByCwd = vi.fn().mockReturnValue({
+      workspaceChannelEvents: vi.fn().mockRejectedValue(new Error('offline')),
+    });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => ({ workspaceByCwd }) as never,
+      getWorkspaceCwd: () => '/primary',
+      baseUrl: '',
+    });
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ links: [], partial: false }),
+      })
+      .mockResolvedValueOnce({ ok: false });
+    expect(await actions.listPrLinks!('/other')).toMatchObject({
+      links: [],
+      partial: true,
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe('/workspaces/%2Fother/pr-links');
+    expect(workspaceByCwd).toHaveBeenCalledWith('/other');
+    await expect(actions.listPrLinks!('/denied')).rejects.toThrow();
+    expect(workspaceByCwd).toHaveBeenCalledTimes(1);
+  });
+
   it('reads the primary by its own route and another workspace by its id', async () => {
     fetchMock.mockResolvedValue({
       ok: true,
@@ -345,6 +370,33 @@ describe('autofix-pr watch workspace actions', () => {
     expect(result.get('ws-200')).toMatchObject({
       ok: true,
       list: { available: true, root: '/repo/chunk3' },
+    });
+  });
+
+  it('does not flag listPrLinks as partial solely because workspace channel history is truncated (R1-23)', async () => {
+    const workspaceByCwd = vi.fn().mockReturnValue({
+      workspaceChannelEvents: vi.fn().mockResolvedValue({
+        events: [],
+        truncated: true,
+        channelLinkMeta: {},
+      }),
+    });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => ({ workspaceByCwd }) as never,
+      getWorkspaceCwd: () => '/primary',
+      baseUrl: '',
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ links: [], partial: false }),
+    });
+
+    const result = await actions.listPrLinks!('/primary');
+    expect(result).toEqual({
+      links: [],
+      partial: false,
+      journal: { events: [], truncated: true, channelLinkMeta: {} },
     });
   });
 });

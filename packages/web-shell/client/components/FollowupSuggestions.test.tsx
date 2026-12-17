@@ -67,7 +67,7 @@ describe('FollowupSuggestions', () => {
       onSelect,
     });
     const group = el.querySelector('[data-web-shell-followup-chips]');
-    expect(group?.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(group?.getAttribute('aria-label')).toBe('You might also ask');
 
     const chips = el.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
@@ -131,16 +131,6 @@ describe('FollowupSuggestions', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it('labels the group by its visible heading without a duplicate aria-label', () => {
-    const el = renderSuggestions({ suggestions: ['Show totals'] });
-    const group = el.querySelector('[data-web-shell-followup-chips]')!;
-    expect(group.getAttribute('aria-label')).toBeNull();
-    const headingId = group.getAttribute('aria-labelledby')!;
-    expect(el.querySelector(`[id="${headingId}"]`)?.textContent).toBe(
-      'You might also ask',
-    );
-  });
-
   it('drops empty and duplicate-normalized suggestions', () => {
     const el = renderSuggestions({
       suggestions: ['Show totals', 'Show   totals', '   ', 'Compare costs'],
@@ -166,16 +156,15 @@ describe('FollowupSuggestions', () => {
     expect(onSelect).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps directional icons readable in RTL and sized above Button defaults', () => {
+  it('shows only the suggestion and a trailing arrow that mirrors in RTL', () => {
     const el = renderSuggestions({ suggestions: ['Show totals'] });
+    expect(el.textContent).toBe('Show totals');
     const chip = el.querySelector('[data-web-shell-followup-chip]')!;
-    const icons = chip.querySelectorAll('svg');
-    expect(icons).toHaveLength(2);
-    for (const icon of icons) {
-      expect(icon.getAttribute('class')).toContain('size-3.5');
-      expect(icon.getAttribute('class')).toContain('rtl:-scale-x-100');
-    }
-    expect(chip.getAttribute('class')).toContain('dark:hover:bg-accent/65');
+    expect(chip.querySelectorAll('svg')).toHaveLength(1);
+    const arrow = chip.querySelector('svg');
+    expect(arrow).toBe(chip.lastElementChild);
+    expect(arrow?.getAttribute('aria-hidden')).toBe('true');
+    expect(arrow?.classList.contains('rtl:-scale-x-100')).toBe(true);
   });
 });
 
@@ -297,6 +286,75 @@ describe('useFollowupTranscriptTail', () => {
     act(() => chip.click());
     expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
     expect(editor.focus).not.toHaveBeenCalled();
+  });
+
+  it('edits the full prompt separately, rejects blank input and retries a guarded send', async () => {
+    const prompt = 'First line\n' + 'Long detail '.repeat(50);
+    const suggestions = [prompt, 'B'];
+    const rerender = mount({ suggestions });
+    const trigger = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-edit]',
+    )!;
+    expect(trigger.closest('button button')).toBeNull();
+    act(() => trigger.click());
+    const area = document.querySelector('textarea')!;
+    expect(area.value).toBe(prompt);
+    const send = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Send',
+    )!;
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )!.set!.call(area, value);
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('  \n ');
+    expect(send.disabled).toBe(true);
+    act(() => send.click());
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+    type('改写\n第二行');
+    rerender({ suggestions, unrelated: 1 });
+    editor.selectFollowupChip.mockReturnValueOnce(false);
+    await act(async () => send.click());
+    rerender({ suggestions, disabled: true });
+    expect(send.disabled).toBe(true);
+    expect(area.readOnly).toBe(true);
+    rerender({ suggestions });
+    expect(area.isConnected).toBe(true);
+    expect(area.value).toBe('改写\n第二行');
+    expect(commit).not.toHaveBeenCalled();
+    act(() => {
+      send.click();
+      send.click();
+    });
+    expect(editor.selectFollowupChip).toHaveBeenCalledTimes(2);
+    expect(editor.selectFollowupChip).toHaveBeenLastCalledWith(
+      '改写\n第二行',
+      commit,
+    );
+    expect(area.isConnected).toBe(false);
+  });
+
+  it('discards an edit on replacement even for identical text or removal', () => {
+    const suggestions = ['A', 'B'];
+    const rerender = mount({ suggestions });
+    for (const next of [
+      { suggestions: [...suggestions] },
+      { suggestions, hidden: true },
+    ]) {
+      rerender({ suggestions });
+      act(() =>
+        container!
+          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
+          .click(),
+      );
+      expect(document.querySelector('textarea')).not.toBeNull();
+      rerender(next);
+      expect(document.querySelector('textarea')).toBeNull();
+    }
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
   });
 
   it('updates tailContent when only leadingTail or only suggestions changes', () => {

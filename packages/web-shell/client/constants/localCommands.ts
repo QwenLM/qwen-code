@@ -16,6 +16,7 @@ export function getLocalCommands(
     subscriptionAvailable?: boolean;
     /** The daemon accepts `/send` (`session_sub_session_send`). */
     sendAvailable?: boolean;
+    sendDaemonAvailable?: boolean;
   } = {},
 ): CommandInfo[] {
   const commands: CommandInfo[] = [
@@ -70,7 +71,7 @@ export function getLocalCommands(
     {
       name: 'model',
       description: t('local.model'),
-      argumentHint: '[--fast|--voice|--vision] [<model>]',
+      argumentHint: '[--fast|--compaction|--voice|--vision] [<model>]',
     },
     {
       name: 'mcp',
@@ -110,7 +111,9 @@ export function getLocalCommands(
           {
             name: 'send',
             description: t('local.send'),
-            argumentHint: '[--workspace <name>] [--session-id <id>] <message>',
+            argumentHint: options.sendDaemonAvailable
+              ? '[[--daemon <link>] --workspace <path|id>] [--session-id <id>] <message>'
+              : '[--workspace <name>] [--session-id <id>] <message>',
           },
         ]
       : []),
@@ -194,6 +197,10 @@ const BUILTIN_COMMAND_DESCRIPTION_KEYS: Record<string, string> = {
   workflows: 'local.workflows',
 };
 
+const BUILTIN_COMMAND_ARGUMENT_HINT_KEYS: Record<string, string> = {
+  compress: 'local.compressArgumentHint',
+};
+
 /**
  * Skills whose author-written descriptions ship in English — the Qwen Code
  * bundled skills plus this repo's `.qwen/skills` project skills. We re-localize
@@ -254,11 +261,20 @@ export function skillDescriptionKey(name: string): string | undefined {
 export function localizeBuiltinDescriptions(
   commands: CommandInfo[],
   t: Translate,
+  options: { allowCompressInstructions?: boolean } = {},
 ): CommandInfo[] {
+  const allowCompressInstructions = options.allowCompressInstructions ?? true;
   return commands.map((command) => {
     const key = BUILTIN_COMMAND_DESCRIPTION_KEYS[command.name];
     if (!key) return command;
     if (command.source && command.source !== 'builtin-command') return command;
-    return { ...command, description: t(key) };
+    const hintKey = allowCompressInstructions
+      ? BUILTIN_COMMAND_ARGUMENT_HINT_KEYS[command.name]
+      : undefined;
+    return {
+      ...command,
+      description: t(key),
+      ...(hintKey ? { argumentHint: t(hintKey), autoSubmit: false } : {}),
+    };
   });
 }

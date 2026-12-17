@@ -83,7 +83,12 @@ it('shows the retention notice only while the refreshed timeline is truncated', 
   expect(el.textContent).not.toContain(notice);
   render(spans, true);
   expect(el.textContent).toContain(notice);
-  expect(el.querySelector('summary')?.textContent).toBe('Execution timeline');
+  expect(el.querySelector('summary h3')?.textContent).toBe(
+    'Execution timeline',
+  );
+  expect(
+    el.querySelector('details[data-testid="token-usage-timeline"]'),
+  ).not.toBeNull();
   render(spans, false);
   expect(el.textContent).not.toContain(notice);
   expect(el.textContent).toContain('Elapsed: 100 ms');
@@ -156,4 +161,56 @@ it('compares a half-open gap and drops stale ranges on retention', ({
   expect(totals()).toContain('Elapsed: 20 ms');
   render([]);
   expect(el.textContent).toBe('empty');
+});
+
+it('groups background auto-memory tracks into a collapsed subgroup', ({
+  onTestFinished,
+}) => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const bgSpans = [
+    ...spans,
+    {
+      id: 'bg-agent',
+      kind: 'agent' as const,
+      startMs: 110,
+      endMs: 180,
+      agentId: 'managed-auto-memory-extractor-86c6bba5',
+    },
+    {
+      id: 'bg-model',
+      kind: 'model' as const,
+      startMs: 112,
+      endMs: 175,
+      agentId: 'managed-auto-memory-extractor-86c6bba5',
+      label: 'qwen-plus',
+    },
+  ];
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <UsageTimeline
+          status={{ sessionId: 's', executionSpans: bgSpans }}
+          fallback="empty"
+        />
+      </I18nProvider>,
+    );
+  });
+  onTestFinished(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+  expect(host.textContent).toContain('Background memory · 1 runs · 2 spans');
+  const bgDetails = host.querySelector<HTMLDetailsElement>(
+    '[data-testid="token-usage-timeline"] details',
+  )!;
+  expect(bgDetails.open).toBe(false);
+  act(() => {
+    bgDetails.open = true;
+    bgDetails.dispatchEvent(new Event('toggle'));
+  });
+  expect(bgDetails.textContent).toContain(
+    'managed-auto-memory-extractor · 86c6bba5',
+  );
 });

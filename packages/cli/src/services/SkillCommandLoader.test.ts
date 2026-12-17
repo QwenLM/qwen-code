@@ -21,10 +21,21 @@ import {
 } from '@qwen-code/qwen-code-core';
 
 const recordAutoSkillUsageMock = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  recordAutoSkillUsage: recordAutoSkillUsageMock,
-}));
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { applySkillSideEffects, buildSkillLlmContent } = await import(
+    '@qwen-code/qwen-code-core/tools/skill-utils.js'
+  );
+  return {
+    ...(await import('@qwen-code/qwen-code-core/utils/partUtils.js')),
+    applySkillSideEffects,
+    buildSkillLlmContent,
+    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+    ...(await import(
+      '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js'
+    )),
+    recordAutoSkillUsage: recordAutoSkillUsageMock,
+  };
+});
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
   return {

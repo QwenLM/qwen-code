@@ -355,7 +355,7 @@ async function runSpeculativeLoop(
   const modelSelector =
     modelOverride ?? config.getFastModel() ?? cacheSafe.model;
   return runWithForkedChatModel(config, modelSelector, async (model) => {
-    const chat = createForkedChat(config, cacheSafe);
+    const chat = createForkedChat(config, cacheSafe, { modelSelector });
     const approvalMode = config.getApprovalMode();
     const messages: Content[] = [];
 

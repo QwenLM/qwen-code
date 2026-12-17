@@ -11,7 +11,7 @@ import {
   isSoftwareNetwork,
   listLanCandidates,
 } from './local-control/lan-interfaces.js';
-import { writeStdoutLineSafe } from '../utils/stdioHelpers.js';
+import { writeStdoutLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 /** RFC 4291 unique-local addresses (fc00::/7) — the IPv6 private space. */
 function isUlaIpv6(address: string): boolean {

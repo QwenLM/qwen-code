@@ -199,7 +199,7 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   消费，与读取结果无关——本 feed 中已完成的调用不会被良构流再次完成，跨失败
   读取保留起点会为每个调用泄漏一条记录。
 - feed 链接调用方的 `request.signal`：中止它会中止 SSE 订阅并结束 feed；已
-  中止的 signal 直接拒绝订阅。`onAlive` 原样转发给 `subscribeEvents`。并发
+  中止的 signal 直接拒绝订阅。并发
   `next()` 调用合法（FIFO 等待队列保证每个调用者都被唤醒）。
 - `stream_gap` → `state_resync_required`（live store 失效；S3 重载转录并按
   `coveredSequence` 续传）。provider 也把 `stream.reconciled`（Harness 恢复
@@ -211,58 +211,3 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   （`lastEventId = coveredSequence`），并用自己的 epoch `ingest` feed 帧；
   序列去重走 store 现有的 `event.id` 门。
 - 不发请求生命周期帧（见上文边界）。
-
-### 会话级覆盖读取
-
-```ts
-readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<ManagedTrajectoryToolCoverage | undefined>
-```
-
-- 工具覆盖以 `limit: 1` 的有界读取返回活动包络的覆盖字段（`availability`、
-  `coverageReasons`、`coverageStartSequence`、`coveredThroughSequence`、
-  `startedAt`），供 S3 点名计时列未覆盖的范围。provider 无活动列表、读取
-  失败或应答不是 tools 页时返回 `undefined`——与兄弟读取同一降级语义；
-  覆盖读取失败绝不拖垮面板。
-- 会话级模型统计刻意不在本契约内承载。它是不带轮次身份的会话聚合，无法归因
-  到轨迹行；用量面板自行读取 `diagnostics.getStatistics`。
-
-## 安全与隔离
-
-- 所有读取走 `ManagedAgentProvider` 的已鉴权传输；租户/操作者鉴权留在服务端
-  （每条路由的 `requireReadableSession`）。适配器不新增路由、不处理凭据。
-- 工具事件经服务端白名单：标量外加有界的 `todoSnapshot` 例外（已提交的
-  `todo_write`、≤16 KiB 模型自写文本）。适配器的帧只复制 `toolCallId`、
-  `toolName`、`title` 与状态——不携带原始工具参数、结果或 todo 快照。所携带
-  内容仍经过 SDK normalizer 现有脱敏边界。
-- 统计与活动读取是服务端有界投影（≤20 样本、每页 ≤100 条、字节预算）；适配器
-  在其上再加自己的页预算。
-
-## 受影响文件
-
-- `packages/web-shell/client/components/managed/managed-trajectory.ts`（新增）
-- `packages/web-shell/client/components/managed/managed-trajectory.test.ts`（新增）
-- `packages/web-shell/client/components/managed/managed-trajectory.real-link.test.ts`（新增）
-- `docs/design/2026-12-12-managed-trajectory-data-layer{.md,.zh-CN.md}`（新增）
-
-E2E 测试计划/结果（`.qwen/e2e-tests/`）是 git 忽略的工作产物，在 PR 验证
-评论中报告。
-
-无 Java 改动：现有路由已供出契约携带的每个字段。无 UI 改动。
-
-## 验证
-
-- 适配器定向 vitest 套件（分页、映射、计时连接、实时落定、错误映射、能力门控、
-  降级）。
-- 提交的真实链路测试（`managed-trajectory.real-link.test.ts`）：真实
-  `JavaManagedAgentClient` + provider 走真实回环 HTTP，对契约忠实服务器驱动
-  真实 SDK reducer、轨迹投影与真实 live store（链路无 mock）。
-- 仓库根 `npm run build && npm run typecheck`。
-- 完整 hosted-harness E2E 与 Java 套件仍归 CI（SDK Java fast/full 车道）；本切片
-  未改 Java 源码。
-
-## 开放问题
-
-- 协调者是否要为逐请求历史另开跟进切片（摄入保留或日志读取 API）。S2 上报
-  边界，不推测性建设。
-- S3 可把 live feed 与 `use-managed-session.ts` 拥有的聊天订阅多路复用；契约
-  保持 feed 自包含，两种接线都成立。
