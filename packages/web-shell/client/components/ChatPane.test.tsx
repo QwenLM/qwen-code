@@ -868,8 +868,15 @@ describe('ChatPane', () => {
   });
 
   it('delegates /compress to the host handler in a pane instead of prompting', async () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
     const onCompress = vi.fn().mockResolvedValue({ outcome: 'compressed' });
     render({}, { backendCapabilities: { compressContext: onCompress } });
+    const compress = latestChatEditorProps.commands.find(
+      (c: { name: string }) => c.name === 'compress',
+    );
+    expect(compress.argumentHint).toBeUndefined();
     await act(async () => {
       expect(latestOnSubmit!('/compress')).toBe(true);
     });
@@ -1040,7 +1047,7 @@ describe('ChatPane', () => {
     const onBeforeContextCompress = vi.fn();
     sendPrompt.mockReturnValue(command.promise);
     render({ registerContextUsageControls, onBeforeContextCompress });
-    let pending!: Promise<void>;
+    let pending!: Promise<unknown>;
     act(() => {
       pending = registerContextUsageControls.mock.calls.at(-1)![0].compress();
     });
