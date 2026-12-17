@@ -11,7 +11,7 @@ import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import { createWorkspaceGenerationGuard } from './workspace-registry.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   type AgentHostRestoreRuntime,
   agentHostConnectionsPath,
@@ -33,7 +33,9 @@ vi.mock('./agent-host-client.js', () => ({
   isAgentHostConnectionRunning: isRunning,
   startAgentHostConnection: startConnection,
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 // Passed through; individual cases step in between a write's steps.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();

@@ -21,13 +21,27 @@
  * comments, `rc:<id>` for inline pull-request review comments.
  */
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { stat } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
+import {
+  createSessionScanInactivityWatchdog,
+  recordSessionScannerOutcome,
+  resolveSessionScanner,
+  retireSessionScannerBinary,
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+} from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
 import { getSessionTranscriptMaxLineBytes } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   SHELL_OUTPUT_UNTRUSTED_FRAMING,
   SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX,
 } from '@qwen-code/qwen-code-core/tools/shell-output-framing.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 /** Canonical identifier for a conversation (issue) comment. */
 export function issueCommentKey(id: string | number): string {
@@ -1082,6 +1096,27 @@ interface TranscriptScanCache {
 
 const scanCache = new Map<string, TranscriptScanCache>();
 
+const debugLogger = createDebugLogger('POSTED_COMMENT_ATTRIBUTION');
+const PERMANENT_SPAWN_ERROR_CODES = new Set([
+  'ENOENT',
+  'EACCES',
+  'ENOEXEC',
+  'EPERM',
+]);
+
+export type PostedCommentRustSpawn = typeof spawn;
+let rustSpawnImpl: PostedCommentRustSpawn = spawn;
+let rustInactivityTimeoutMs = SESSION_SCAN_INACTIVITY_TIMEOUT_MS;
+
+export function setPostedCommentRustScanTestHooksForTesting(hooks?: {
+  spawn?: PostedCommentRustSpawn;
+  inactivityTimeoutMs?: number;
+}): void {
+  rustSpawnImpl = hooks?.spawn ?? spawn;
+  rustInactivityTimeoutMs =
+    hooks?.inactivityTimeoutMs ?? SESSION_SCAN_INACTIVITY_TIMEOUT_MS;
+}
+
 /**
  * Bound the cache like the worker's wake-cwd cache: each entry retains a full
  * id set for the life of the process, so an unbounded map would grow with every
@@ -1120,6 +1155,391 @@ const ATTRIBUTION_LINE_MARKERS: readonly Buffer[] = [
   Buffer.from('\\u'),
 ];
 
+interface PostedCommentRustParser {
+  pushText(text: string): void;
+  finish(): void;
+  readonly invalid: boolean;
+  readonly sawHeader: boolean;
+  readonly sawDone: boolean;
+  readonly consumed: number | undefined;
+}
+
+function createPostedCommentRustParser(
+  rangeLength: number,
+  maxFrameChars: number,
+  onLine: (text: string) => void,
+  onViolation: (reason: string) => void,
+): PostedCommentRustParser {
+  let pending = '';
+  let invalid = false;
+  let sawHeader = false;
+  let sawDone = false;
+  let consumed: number | undefined;
+
+  const violate = (reason: string): void => {
+    if (invalid) return;
+    invalid = true;
+    onViolation(reason);
+  };
+
+  const handleFrame = (line: string): void => {
+    if (invalid) return;
+    if (line.length === 0) {
+      violate('empty frame');
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      violate('malformed frame');
+      return;
+    }
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      violate('non-object frame');
+      return;
+    }
+    const frame = parsed as Record<string, unknown>;
+    if (!sawHeader) {
+      if (frame['version'] !== 1 || frame['type'] !== 'header') {
+        violate('first frame is not header');
+        return;
+      }
+      sawHeader = true;
+      return;
+    }
+    const type = frame['type'];
+    if (type === 'line') {
+      if (sawDone) {
+        violate('line after done');
+        return;
+      }
+      const text = frame['text'];
+      if (typeof text !== 'string') {
+        violate('line text is not a string');
+        return;
+      }
+      onLine(text);
+      return;
+    }
+    if (type === 'done') {
+      if (sawDone) {
+        violate('duplicate done frame');
+        return;
+      }
+      const value = frame['consumed'];
+      if (
+        typeof value !== 'number' ||
+        !Number.isSafeInteger(value) ||
+        value < 0 ||
+        value > rangeLength
+      ) {
+        violate('invalid consumed count');
+        return;
+      }
+      consumed = value;
+      sawDone = true;
+      return;
+    }
+    violate('unexpected frame type');
+  };
+
+  return {
+    pushText(text: string): void {
+      if (invalid) return;
+      let offset = 0;
+      while (offset < text.length && !invalid) {
+        const nl = text.indexOf('\n', offset);
+        if (nl === -1) {
+          const tail = text.slice(offset);
+          if (pending.length + tail.length > maxFrameChars) {
+            violate('unterminated frame exceeded cap');
+            return;
+          }
+          pending += tail;
+          return;
+        }
+        const segment = text.slice(offset, nl);
+        if (pending.length + segment.length > maxFrameChars) {
+          violate('frame exceeded cap');
+          return;
+        }
+        const line = pending ? pending + segment : segment;
+        pending = '';
+        handleFrame(line);
+        offset = nl + 1;
+      }
+    },
+    finish(): void {
+      if (invalid) return;
+      if (pending.length > 0) {
+        violate('unterminated frame');
+        return;
+      }
+      if (!sawHeader) {
+        violate('missing header frame');
+        return;
+      }
+      if (!sawDone || consumed === undefined) {
+        violate('missing done frame');
+      }
+    },
+    get invalid(): boolean {
+      return invalid;
+    },
+    get sawHeader(): boolean {
+      return sawHeader;
+    },
+    get sawDone(): boolean {
+      return sawDone;
+    },
+    get consumed(): number | undefined {
+      return consumed;
+    },
+  };
+}
+
+async function scanTranscriptLinesWithRust(
+  path: string,
+  start: number,
+  end: number,
+  maxLineBytes: number,
+  onLine: (line: string) => void,
+): Promise<number | undefined> {
+  const binary = resolveSessionScanner();
+  if (!binary) return undefined;
+  const rangeLength = end - start;
+  const args = [
+    'scan-posted-comments',
+    path,
+    '--offset',
+    String(start),
+    '--max-line-bytes',
+    String(maxLineBytes),
+  ];
+  const maxFrameChars =
+    maxLineBytes > Math.floor((Number.MAX_SAFE_INTEGER - 1024) / 6)
+      ? Number.MAX_SAFE_INTEGER
+      : maxLineBytes * 6 + 1024;
+
+  if (rustSpawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    const abortController = new AbortController();
+    let protocolViolation = false;
+    let workerEmittedAny = false;
+    const parser = createPostedCommentRustParser(
+      rangeLength,
+      maxFrameChars,
+      (text) => {
+        workerEmittedAny = true;
+        onLine(text);
+      },
+      () => {
+        protocolViolation = true;
+        abortController.abort();
+      },
+    );
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'scan-posted-comments',
+      args: args.slice(1),
+      stream: true,
+      timeoutMs: rustInactivityTimeoutMs,
+      signal: abortController.signal,
+      onChunk: (text) => parser.pushText(text),
+    });
+    parser.finish();
+    if (
+      workerResult.kind === 'ok' &&
+      !parser.invalid &&
+      parser.sawHeader &&
+      parser.sawDone &&
+      parser.consumed !== undefined
+    ) {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return parser.consumed;
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retireSessionScannerBinary(
+          binary,
+          `exit code 2: ${workerResult.message}`,
+        );
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
+    }
+    if (
+      protocolViolation ||
+      parser.invalid ||
+      workerResult.kind === 'aborted' ||
+      (workerResult.kind === 'fallback' && workerResult.reason === 'timeout')
+    ) {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
+    }
+    if (workerEmittedAny) {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
+    }
+    // Worker unavailable / unsupported / busy: fall through to one-shot spawn.
+  }
+
+  return await new Promise<number | undefined>((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let sawStdout = false;
+    let child: ReturnType<PostedCommentRustSpawn>;
+    try {
+      child = rustSpawnImpl(binary, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code && PERMANENT_SPAWN_ERROR_CODES.has(code)) {
+        retireSessionScannerBinary(binary, `spawn error ${code}`);
+      } else {
+        debugLogger.debug(
+          `Rust scan-posted-comments spawn error: ${(err as Error).message}`,
+        );
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      resolve(undefined);
+      return;
+    }
+
+    const stderrChunks: string[] = [];
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderrChunks.length < 8) stderrChunks.push(chunk);
+    });
+
+    const finish = (value: number | undefined): void => {
+      if (settled) return;
+      settled = true;
+      watchdog.clear();
+      resolve(value);
+    };
+
+    const failProtocol = (reason: string): void => {
+      if (settled) return;
+      recordSessionScannerOutcome(binary, 'healthy');
+      const stderrText = stderrChunks.join('').trim();
+      debugLogger.debug(
+        `Rust scan-posted-comments protocol abort (${reason})${stderrText ? `: ${stderrText}` : ''}; falling back to JS.`,
+      );
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Child may already have exited.
+      }
+      finish(undefined);
+    };
+
+    const watchdog = createSessionScanInactivityWatchdog(
+      'scan-posted-comments',
+      child,
+      () => {
+        timedOut = true;
+        recordSessionScannerOutcome(binary, 'healthy');
+        finish(undefined);
+      },
+      debugLogger,
+      rustInactivityTimeoutMs,
+    );
+
+    const parser = createPostedCommentRustParser(
+      rangeLength,
+      maxFrameChars,
+      onLine,
+      failProtocol,
+    );
+    const decoder = new StringDecoder('utf8');
+    child.stdout?.on('data', (rawChunk: Buffer | string) => {
+      if (settled || parser.invalid) return;
+      if (rawChunk.length > 0) {
+        sawStdout = true;
+        watchdog.reset();
+      }
+      const text =
+        typeof rawChunk === 'string' ? rawChunk : decoder.write(rawChunk);
+      parser.pushText(text);
+    });
+    child.stdout?.on('end', () => {
+      if (settled || parser.invalid) return;
+      const tail = decoder.end();
+      if (tail) parser.pushText(tail);
+    });
+
+    child.once('error', (err: NodeJS.ErrnoException) => {
+      if (settled) return;
+      const code = err.code;
+      if (code && PERMANENT_SPAWN_ERROR_CODES.has(code)) {
+        retireSessionScannerBinary(binary, `spawn error ${code}`);
+      } else {
+        debugLogger.debug(
+          `Rust scan-posted-comments spawn error: ${err.message}`,
+        );
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      finish(undefined);
+    });
+
+    child.once('close', (code, signal) => {
+      if (settled || timedOut || parser.invalid) {
+        finish(undefined);
+        return;
+      }
+      if (code === 2 || code === 126 || code === 127) {
+        retireSessionScannerBinary(
+          binary,
+          `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
+        );
+        recordSessionScannerOutcome(binary, 'healthy');
+        finish(undefined);
+        return;
+      }
+      if (signal === 'SIGKILL' && !sawStdout) {
+        recordSessionScannerOutcome(
+          binary,
+          'sigkill-empty',
+          'scan-posted-comments',
+        );
+        debugLogger.debug(
+          `Rust scan-posted-comments fallback (code=${code}, signal=${signal}, done=${parser.sawDone})`,
+        );
+        finish(undefined);
+        return;
+      }
+      parser.finish();
+      if (settled || parser.invalid) {
+        finish(undefined);
+        return;
+      }
+      if (
+        code !== 0 ||
+        signal !== null ||
+        !parser.sawHeader ||
+        !parser.sawDone ||
+        parser.consumed === undefined
+      ) {
+        recordSessionScannerOutcome(binary, 'healthy');
+        debugLogger.debug(
+          `Rust scan-posted-comments fallback (code=${code}, signal=${signal}, done=${parser.sawDone})`,
+        );
+        finish(undefined);
+        return;
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      finish(parser.consumed);
+    });
+  });
+}
+
 /**
  * Scan the complete newline-terminated lines of [start, end), passing each
  * marker-carrying line's decoded text to `onLine`, and return the bytes
@@ -1132,14 +1552,28 @@ const ATTRIBUTION_LINE_MARKERS: readonly Buffer[] = [
  * bytes as consumed, so one oversized record never stalls attribution of later
  * lines.
  */
-async function scanTranscriptLines(
+export async function scanTranscriptLines(
   path: string,
   start: number,
   end: number,
   onLine: (line: string) => void,
+  onRestart?: () => void,
 ): Promise<number> {
   if (end <= start) return 0;
   const maxLineBytes = getSessionTranscriptMaxLineBytes();
+  let rustEmitted = false;
+  const rustConsumed = await scanTranscriptLinesWithRust(
+    path,
+    start,
+    end,
+    maxLineBytes,
+    (line) => {
+      rustEmitted = true;
+      onLine(line);
+    },
+  );
+  if (rustConsumed !== undefined) return rustConsumed;
+  if (rustEmitted) onRestart?.();
   let consumed = 0;
   let lineBytes = 0;
   const fragments: Buffer[] = [];
@@ -1229,6 +1663,8 @@ export async function postedCommentIdsForTranscript(
     pendingShellCommands = new Map(cached.pendingShellCommands);
   }
 
+  const initialIds = new Set(ids);
+  const initialPendingShellCommands = new Map(pendingShellCommands);
   let consumedBytes: number;
   try {
     consumedBytes = await scanTranscriptLines(
@@ -1245,6 +1681,14 @@ export async function postedCommentIdsForTranscript(
         indexShellCalls(entry, pendingShellCommands);
         for (const id of extractPostedCommentIds(entry, pendingShellCommands))
           ids.add(id);
+      },
+      () => {
+        ids.clear();
+        for (const id of initialIds) ids.add(id);
+        pendingShellCommands.clear();
+        for (const [id, command] of initialPendingShellCommands) {
+          pendingShellCommands.set(id, command);
+        }
       },
     );
   } catch {

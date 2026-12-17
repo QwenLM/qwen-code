@@ -1754,6 +1754,7 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
     setSessionTranscriptMaxLineBytesForTest(undefined);
     clearPostedCommentScanCache();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     if (dir) await rm(dir, { recursive: true, force: true });
     dir = undefined;
   });
@@ -2045,6 +2046,7 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
   });
 
   it('preserves cached ids on read failure (sync throw and mid-stream error) and recovers on the next scan', async () => {
+    vi.stubEnv('QWEN_SESSION_SCAN_DISABLE', '1');
     dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
     const path = join(dir, 'session.jsonl');
     const line10 = JSON.stringify(
@@ -2142,6 +2144,7 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
   });
 
   it('does not open a read stream for an empty file or unchanged cached file', async () => {
+    vi.stubEnv('QWEN_SESSION_SCAN_DISABLE', '1');
     dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
     const path = join(dir, 'session.jsonl');
     await writeFile(path, '');

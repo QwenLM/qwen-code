@@ -390,7 +390,10 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
   const running = page.locator('[data-web-shell-session-running]');
   await expect(running).toBeVisible();
   const activeRow = running.locator('xpath=ancestor::*[@role="button"][1]');
-  await expect(activeRow.locator('[aria-label="Running"]')).toBeVisible();
+  await expect(
+    activeRow.locator('[aria-label="Running · Background tasks running"]'),
+  ).toBeVisible();
+  await expect(activeRow.locator('[class*="sessionLoading"]')).toHaveCount(0);
 
   hasActivePrompt = false;
   hasRunningBackgroundTasks = false;

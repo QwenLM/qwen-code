@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   useUsageDashboard,
   type DaemonUsageRange,
@@ -12,8 +12,10 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { formatMegaTokens } from '../../utils/formatTokenCount';
+import { HourlyUsage } from './HourlyUsage';
 import { TokenHeatmap } from './TokenHeatmap';
 import { SvgLineChart } from './SvgLineChart';
+import { usageDashboardMessages } from './usage-dashboard-messages';
 import styles from './UsageDashboardTab.module.css';
 
 // The heatmap window as one semantic constant: the sub-label uses the month
@@ -54,6 +56,12 @@ const RANK_COLORS = [
   '#06b6d4',
   '#ec4899',
 ];
+
+function shiftDay(key: string, offset: number): string {
+  const date = new Date(key);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
 
 function dayMs(dateKey: string): number {
   return new Date(`${dateKey}T00:00:00`).getTime();
@@ -198,39 +206,108 @@ function MiniBars({
  */
 export function UsageDashboardTab() {
   const { t, language } = useI18n();
+  const labels = usageDashboardMessages[language];
   const [range, setRange] = useState<DaemonUsageRange>('today');
+  const [date, setDate] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  const [lastToday, setLastToday] = useState<string>();
+  const toolbar = useRef<HTMLDivElement>(null);
   const { dashboard, loading, error, reload } = useUsageDashboard({
     range,
+    date,
     heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
     autoLoad: true,
   });
 
+  // Keep the daemon's calendar available while the next query loads or fails.
+  const today = dashboard ? dashboard.recentDaily?.at(-1)?.date : lastToday;
+  if (today !== lastToday) setLastToday(today);
+  const yesterday = today && shiftDay(today, -1);
+  const current = date === 'yesterday' ? yesterday : (date ?? today);
+  const earliest = today && shiftDay(today, -365);
+
+  function selectDay(day: string) {
+    setDate(day);
+    setRange('today');
+  }
+
   const periodToggle = (
-    <div
-      className={styles.segmented}
-      role="group"
-      aria-label={t('daemon.usage.rangeGroup')}
-    >
-      {RANGES.map((r) => (
-        <button
-          key={r}
-          type="button"
-          className={`${styles.segment} ${
-            r === range ? styles.segmentActive : ''
-          }`}
-          aria-pressed={r === range}
-          onClick={() => setRange(r)}
-        >
-          {t(PERIOD_LABEL_KEY[r])}
-        </button>
-      ))}
+    <div className={styles.toolbar} ref={toolbar}>
+      {today && current && yesterday && (
+        <div className={styles.dayControls}>
+          <button
+            type="button"
+            className={styles.refresh}
+            aria-pressed={current === yesterday}
+            onClick={() =>
+              date === 'yesterday'
+                ? void reload({ refresh: false })
+                : selectDay('yesterday')
+            }
+          >
+            {labels.yesterday}
+          </button>
+          <button
+            type="button"
+            className={styles.refresh}
+            aria-label={labels.previousDay}
+            disabled={current === earliest}
+            onClick={() =>
+              selectDay(date ? shiftDay(current, -1) : 'yesterday')
+            }
+          >
+            ‹
+          </button>
+          <input
+            type="date"
+            aria-label={labels.date}
+            value={range === 'today' ? current : ''}
+            min={earliest}
+            max={today}
+            onChange={({ currentTarget }) => {
+              if (currentTarget.value && currentTarget.validity.valid) {
+                selectDay(currentTarget.value);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className={styles.refresh}
+            aria-label={labels.nextDay}
+            disabled={current === today}
+            onClick={() => selectDay(shiftDay(current, 1))}
+          >
+            ›
+          </button>
+        </div>
+      )}
+      <div
+        className={styles.segmented}
+        role="group"
+        aria-label={t('daemon.usage.rangeGroup')}
+      >
+        {RANGES.map((r) => (
+          <button
+            key={r}
+            type="button"
+            className={styles.segment}
+            aria-pressed={!date && r === range}
+            onClick={() => {
+              setDate(undefined);
+              setRange(r);
+            }}
+          >
+            {t(PERIOD_LABEL_KEY[r])}
+          </button>
+        ))}
+      </div>
     </div>
   );
 
-  if (!dashboard) {
+  if (!dashboard || error) {
     return (
       <div className={styles.usage}>
-        <div className={styles.toolbar}>{periodToggle}</div>
+        {periodToggle}
         {loading ? (
           <div className={styles.state}>{t('daemon.usage.loading')}</div>
         ) : error ? (
@@ -257,18 +334,98 @@ export function UsageDashboardTab() {
   const { summary, models, skills, daily, heatmap, heatmapDays } = dashboard;
   const changes = summary.linesAdded + summary.linesRemoved;
   const hasHeatmap = summary.totalTokens > 0 || Object.keys(heatmap).length > 0;
-  const rangeWord = t(RANGE_WORD_KEY[dashboard.range]);
+  const rangeWord = dashboard.date ?? t(RANGE_WORD_KEY[dashboard.range]);
+  const rows = dashboard.recentDaily?.slice(expanded ? -30 : -7).reverse();
+  const peak = Math.max(1, ...(rows ?? []).map((row) => row.tokens));
+  const history = rows && rows.length > 0 && (
+    <section className={styles.section} aria-label={labels.history}>
+      <div className={styles.historyHeading}>
+        <h4 className={styles.sectionTitle}>{labels.history}</h4>
+        <span dir="ltr" className={styles.sectionSub}>
+          {rows.at(-1)!.date.slice(5)} – {rows[0]!.date.slice(5)}
+        </span>
+        <button
+          type="button"
+          className={styles.refresh}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {t(expanded ? 'common.collapse' : 'common.expand')}
+        </button>
+      </div>
+      <div className={styles.dayRow}>
+        <span>{labels.date}</span>
+        <span>{t('daemon.usage.dailyTokensTitle')}</span>
+        <span>{t('daemon.usage.sessions')}</span>
+        <span>{labels.cache}</span>
+      </div>
+      {rows.map((row) => {
+        const cache = heatmap[row.date]?.cacheReadRate;
+        return (
+          <button
+            key={row.date}
+            type="button"
+            className={styles.dayRow}
+            aria-pressed={
+              dashboard.range === 'today' &&
+              row.date === (dashboard.date ?? today)
+            }
+            onClick={() => {
+              selectDay(row.date);
+              toolbar.current?.scrollIntoView?.({ block: 'start' });
+            }}
+          >
+            <span
+              aria-hidden="true"
+              className={styles.dayFill}
+              style={{ width: `${(row.tokens / peak) * 100}%` }}
+            />
+            <time dateTime={row.date} dir="ltr">
+              {row.date.slice(5)}
+            </time>
+            <span>{formatMegaTokens(row.tokens)}</span>
+            <span>{row.sessions.toLocaleString()}</span>
+            <span>{cache == null ? '—' : `${Math.round(cache * 100)}%`}</span>
+          </button>
+        );
+      })}
+    </section>
+  );
+  const timeline = (
+    <>
+      {history}
+      <section className={styles.section}>
+        <h4 className={styles.sectionTitle}>
+          {t('daemon.usage.heatmapTitle')}
+        </h4>
+        <div className={styles.sectionSub}>
+          {t('daemon.usage.heatmapSub', { months: HEATMAP_MONTHS })}
+        </div>
+        {hasHeatmap ? (
+          <TokenHeatmap heatmap={heatmap} days={heatmapDays} />
+        ) : (
+          <div className={styles.state}>{t('daemon.usage.empty')}</div>
+        )}
+      </section>
+    </>
+  );
 
   return (
     <div className={styles.usage} aria-busy={loading}>
-      <div className={styles.toolbar}>{periodToggle}</div>
+      {periodToggle}
 
       <header className={styles.hero}>
         <div className={styles.heroMain}>
           {/* Label the window the numbers actually cover (server echo), so it
               stays consistent with the totals during an in-flight switch. */}
           <div className={styles.heroLabel}>
-            {t(HERO_LABEL_KEY[dashboard.range])}
+            {dashboard.date ?? t(HERO_LABEL_KEY[dashboard.range])}
+            {daily.length > 1 && (
+              <span dir="ltr">
+                {' '}
+                · {daily[0]!.date.slice(5)} – {daily.at(-1)!.date.slice(5)}
+              </span>
+            )}
           </div>
           <div className={styles.heroNumber}>
             {formatMegaTokens(summary.totalTokens)}
@@ -315,24 +472,16 @@ export function UsageDashboardTab() {
             accent="cache"
             value={`${Math.round(summary.cacheReadRate * 100)}%`}
             label={t('daemon.usage.cacheRead')}
-            hint={t('daemon.usage.cacheHint')}
+            hint={`${formatMegaTokens(summary.cachedTokens)} · ${t('daemon.usage.cacheHint')}`}
           />
         </div>
       </section>
 
-      <section className={styles.section}>
-        <h4 className={styles.sectionTitle}>
-          {t('daemon.usage.heatmapTitle')}
-        </h4>
-        <div className={styles.sectionSub}>
-          {t('daemon.usage.heatmapSub', { months: HEATMAP_MONTHS })}
-        </div>
-        {hasHeatmap ? (
-          <TokenHeatmap heatmap={heatmap} days={heatmapDays} />
-        ) : (
-          <div className={styles.state}>{t('daemon.usage.empty')}</div>
-        )}
-      </section>
+      {dashboard.range === 'today' && dashboard.hourly && (
+        <HourlyUsage key={dashboard.hourly.date} hourly={dashboard.hourly} />
+      )}
+
+      {!dashboard.date && timeline}
 
       {models.length > 0 && (
         <section className={styles.section}>
@@ -379,6 +528,8 @@ export function UsageDashboardTab() {
           </table>
         </section>
       )}
+
+      {dashboard.date && timeline}
 
       {daily.length > 1 && (
         <section className={styles.section}>

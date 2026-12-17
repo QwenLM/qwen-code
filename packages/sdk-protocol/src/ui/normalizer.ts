@@ -303,10 +303,12 @@ export function normalizeDaemonEvent(
       return normalizeSessionBranched(event, base);
 
     case 'prompt_cancelled': {
-      // Forward the optional `reason` (e.g. `'forward_failed'` from the
-      // bridge's C3 compensating broadcast) so consumers can distinguish a
-      // user cancel from a forward failure.
-      const reason = stringField(event.data, 'reason');
+      // Forward the optional cancellation reason (`reason` or `cancelReason`)
+      // so consumers can distinguish user-initiated stops, interaction
+      // timeouts, and forward failures.
+      const reason =
+        stringField(event.data, 'reason') ??
+        stringField(event.data, 'cancelReason');
       return [
         { ...base, type: 'prompt.cancelled', ...(reason ? { reason } : {}) },
       ];
@@ -317,6 +319,8 @@ export function normalizeDaemonEvent(
         ? normalizePromptCancellation(
             isRecord(event.data) ? event.data['promptCancelled'] : undefined,
             base,
+            stringField(event.data, 'reason') ??
+              stringField(event.data, 'cancelReason'),
           )
         : [];
 
@@ -343,19 +347,48 @@ export function normalizeDaemonEvent(
               command,
               ...(cwd ? { cwd } : {}),
             },
-            { ...base, type: 'user.text.delta', text: `$ ${command}` },
           ]
         : [];
     }
     case 'user_shell_result': {
-      const exitCode = numberField(event.data, 'exitCode');
-      const aborted =
-        isRecord(event.data) &&
-        (event.data as Record<string, unknown>)['aborted'] === true;
-      const text = aborted
-        ? 'Shell command was aborted'
-        : `Shell command exited with code ${exitCode ?? 'unknown'}`;
-      return [{ ...base, type: 'status', text }];
+      const rawExitCode = isRecord(event.data)
+        ? event.data['exitCode']
+        : undefined;
+      const exitCode =
+        typeof rawExitCode === 'number' && Number.isFinite(rawExitCode)
+          ? rawExitCode
+          : rawExitCode === null
+            ? null
+            : undefined;
+      const rawSignal = isRecord(event.data) ? event.data['signal'] : undefined;
+      const signal =
+        typeof rawSignal === 'number' && Number.isFinite(rawSignal)
+          ? rawSignal
+          : typeof rawSignal === 'string'
+            ? rawSignal
+            : rawSignal === null
+              ? null
+              : undefined;
+      const rawAborted = isRecord(event.data)
+        ? event.data['aborted']
+        : undefined;
+      const rawTimedOut = isRecord(event.data)
+        ? event.data['timedOut']
+        : undefined;
+      const error = stringField(event.data, 'error');
+      return [
+        {
+          ...base,
+          type: 'user.shell.result',
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+          ...(typeof rawAborted === 'boolean' ? { aborted: rawAborted } : {}),
+          ...(typeof rawTimedOut === 'boolean'
+            ? { timedOut: rawTimedOut }
+            : {}),
+          ...(error ? { error } : {}),
+        },
+      ];
     }
 
     case 'mod_log': {
@@ -806,6 +839,9 @@ function createBase(
     event.promptId ??
     getString(update?.['_meta'], 'promptId') ??
     backgroundTurn?.turnId;
+  const shellExecutionId =
+    (isRecord(event.data) ? getString(event.data, 'executionId') : undefined) ??
+    getString(update?.['_meta'], 'executionId');
   return {
     ...(event.id !== undefined ? { eventId: event.id } : {}),
     ...(serverTimestamp !== undefined ? { serverTimestamp } : {}),
@@ -817,6 +853,7 @@ function createBase(
     ...(event.originatorClientId
       ? { originatorClientId: event.originatorClientId }
       : {}),
+    ...(shellExecutionId ? { shellExecutionId } : {}),
     ...(opts.includeRawEvent
       ? { rawEvent: { ...event, data: redactSensitiveFields(event.data) } }
       : {}),
@@ -2474,24 +2511,25 @@ function normalizeAuthDeviceFlowCancelled(
 function normalizePromptCancellation(
   value: unknown,
   base: NormalizedEventBase,
+  fallbackReason?: string,
 ): DaemonUiEvent[] {
   const elapsedMs = numberField(value, 'elapsedMs');
   const cancelledAt = numberField(value, 'cancelledAt');
   const promptId = stringField(value, 'promptId') ?? base.promptId;
-  if (
-    !promptId ||
-    elapsedMs === undefined ||
-    elapsedMs < 0 ||
-    cancelledAt === undefined
-  )
-    return [];
+  const reason =
+    stringField(value, 'reason') ??
+    stringField(value, 'cancelReason') ??
+    fallbackReason;
+  const hasTiming =
+    elapsedMs !== undefined && elapsedMs >= 0 && cancelledAt !== undefined;
+  if (!promptId || (!hasTiming && !reason)) return [];
   return [
     {
       ...base,
       type: 'prompt.cancelled',
       promptId,
-      elapsedMs,
-      serverTimestamp: cancelledAt,
+      ...(hasTiming ? { elapsedMs, serverTimestamp: cancelledAt } : {}),
+      ...(reason ? { reason } : {}),
     },
   ];
 }

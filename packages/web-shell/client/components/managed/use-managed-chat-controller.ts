@@ -395,13 +395,6 @@ export function useManagedChatController({
     detail.events,
   );
   const truncatedLabel = t('managed.truncated');
-  const userShellLabels = useMemo(
-    () => ({
-      timedOut: t('managed.userShell.timedOut'),
-      exitCode: (code: number) => t('managed.userShell.exitCode', { code }),
-    }),
-    [t],
-  );
   const [optimisticMessage, setOptimisticMessage] = useState<
     OptimisticManagedMessage | undefined
   >(undefined);
@@ -420,8 +413,8 @@ export function useManagedChatController({
     }
   }, [optimisticMessage, sessionId, detail.events]);
   const projectedMessages = useMemo(
-    () => owner.projectMessages(detail.events, truncatedLabel, userShellLabels),
-    [owner, detail.events, truncatedLabel, userShellLabels],
+    () => owner.projectMessages(detail.events, truncatedLabel),
+    [owner, detail.events, truncatedLabel],
   );
   const messages = useMemo(
     () =>
