@@ -1491,6 +1491,14 @@ export function setupSessionTests() {
       mockConfig,
       mockClient,
       mockSettings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true, // The fixture emulates the daemon bridge with structured questions.
     );
   });
 

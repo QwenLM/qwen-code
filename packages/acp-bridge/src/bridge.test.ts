@@ -1024,6 +1024,7 @@ describe('createAcpSessionBridge', () => {
       ).toEqual({
         'qwen.goalProposals': true,
         'qwen.asyncUserQuestions': true,
+        'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
         'qwen.modRows': ['AssistantMessage', 'Thinking'],
       });

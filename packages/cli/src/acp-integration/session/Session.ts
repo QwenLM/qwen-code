@@ -2513,7 +2513,7 @@ export class Session implements SessionContext {
    * queue makes unrelated sessions inherit the wait behind a question nobody
    * is going to answer. Mirrors `promptQueue`, which is per session bridge-side.
    */
-  private permissionQueue = new SessionPermissionQueue();
+  private readonly permissionQueue: SessionPermissionQueue;
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -2548,7 +2548,9 @@ export class Session implements SessionContext {
     private readonly setCommandReasoningEffort?: (
       effort: ReasoningEffort,
     ) => Promise<void>,
+    structuredQuestions = false,
   ) {
+    this.permissionQueue = new SessionPermissionQueue(structuredQuestions);
     this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
     this.requestLifecycleSessionId = id;

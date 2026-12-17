@@ -379,6 +379,7 @@ export class AcpConnection {
       wiredConnection.initialize({
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: {
+          _meta: { 'qwen.structuredQuestions': true },
           fs: {
             readTextFile: true,
             writeTextFile: true,

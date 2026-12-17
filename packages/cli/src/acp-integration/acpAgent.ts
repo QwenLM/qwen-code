@@ -18713,6 +18713,7 @@ class QwenAgent implements Agent {
             });
           }
         : undefined,
+      this.clientCapabilities?._meta?.['qwen.structuredQuestions'] === true,
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();

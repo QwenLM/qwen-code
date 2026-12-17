@@ -1915,6 +1915,35 @@ describe('Session', () => {
       );
     }
 
+    it('confirms and records the same answer from a standard ACP choice', async () => {
+      recreateStandaloneSession();
+      const tool = new AskUserQuestionTool();
+      mockToolRegistry.getTool.mockReturnValue(tool);
+      const { onConfirm } = await tool.build().getConfirmationDetails();
+      vi.mocked(mockClient.requestPermission).mockImplementation(
+        async ({ options }) => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: options.find(
+              (option: PermissionOption) => option.name === 'No',
+            )!.optionId,
+          },
+        }),
+      );
+
+      await runAskUserQuestion();
+
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+        core.ToolConfirmationOutcome.ProceedOnce,
+        { answers: { '0': 'No' } },
+      );
+      expect(
+        mockLlmClient.recordTrustedUserAnswers,
+      ).toHaveBeenCalledExactlyOnceWith('call-auq', trustedAnswerQuestions, {
+        '0': 'No',
+      });
+    });
+
     it('records an accepted built-in ask_user_question host answer', async () => {
       useBuiltinAskUserQuestionTool();
       vi.mocked(mockClient.requestPermission).mockResolvedValue({
