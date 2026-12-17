@@ -1,0 +1,372 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  buildHostResourceIssues,
+  countInotifyWatchesFromFdInfo,
+  createHostResourceLimitsMonitor,
+  evaluateResourceLevel,
+  parseMaxOpenFilesSoftLimit,
+  type HostResourceLimitsSnapshot,
+} from './host-resource-limits.js';
+
+function makeSnapshot(
+  overrides: Partial<HostResourceLimitsSnapshot> = {},
+): HostResourceLimitsSnapshot {
+  return {
+    enabled: true,
+    sampledAtMs: 1_000,
+    fd: { open: 10, softLimit: 100, ratio: 0.1, level: 'ok' },
+    inotify: {
+      daemonWatches: 10,
+      userWatches: 20,
+      maxUserWatches: 100,
+      ratio: 0.2,
+      level: 'ok',
+    },
+    processTree: {
+      processCount: 5,
+      totalRssBytes: 100,
+      availableBytes: 1_000,
+      ratio: 0.1,
+      level: 'ok',
+    },
+    acpControlRpc: {
+      windowMs: 60_000,
+      total: 10,
+      timeouts: 0,
+      timeoutRatio: 0,
+      level: 'ok',
+    },
+    ...overrides,
+  };
+}
+
+describe('host resource limit parsing', () => {
+  it('parses the Max open files soft limit and treats unlimited as unknown', () => {
+    expect(
+      parseMaxOpenFilesSoftLimit(
+        'Max open files            1024                 4096                 files\n',
+      ),
+    ).toBe(1024);
+    expect(
+      parseMaxOpenFilesSoftLimit(
+        'Max open files            unlimited            unlimited            files\n',
+      ),
+    ).toBeNull();
+    expect(parseMaxOpenFilesSoftLimit('')).toBeNull();
+  });
+
+  it('counts inotify watch lines in fdinfo', () => {
+    const fdinfo = [
+      'pos:\t0',
+      'flags:\t02000000',
+      'inotify wd:1 ino:123 sdev:4 mask:fff ignored_mask:0 fhandle-bytes:8',
+      'inotify wd:2 ino:456 sdev:4 mask:fff ignored_mask:0 fhandle-bytes:8',
+    ].join('\n');
+    expect(countInotifyWatchesFromFdInfo(fdinfo)).toBe(2);
+    expect(countInotifyWatchesFromFdInfo('pos:\t0\nflags:\t0\n')).toBe(0);
+  });
+});
+
+describe('evaluateResourceLevel hysteresis', () => {
+  it('enters warning and critical at their thresholds with exit hysteresis', () => {
+    const thresholds = {
+      warnEnter: 0.75,
+      warnExit: 0.65,
+      critEnter: 0.9,
+      critExit: 0.8,
+    };
+    expect(evaluateResourceLevel('ok', 0.74, thresholds)).toBe('ok');
+    expect(evaluateResourceLevel('ok', 0.75, thresholds)).toBe('warning');
+    expect(evaluateResourceLevel('warning', 0.7, thresholds)).toBe('warning');
+    expect(evaluateResourceLevel('warning', 0.65, thresholds)).toBe('ok');
+    expect(evaluateResourceLevel('warning', 0.9, thresholds)).toBe('critical');
+    expect(evaluateResourceLevel('critical', 0.85, thresholds)).toBe(
+      'critical',
+    );
+    expect(evaluateResourceLevel('critical', 0.75, thresholds)).toBe('warning');
+    expect(evaluateResourceLevel('critical', 0.6, thresholds)).toBe('ok');
+  });
+});
+
+describe('createHostResourceLimitsMonitor', () => {
+  it('samples fd, inotify, and process tree usage on Linux', async () => {
+    const dirs = new Map<string, string[]>([
+      ['/proc/self/fd', ['0', '1', '2', '3', '4', '5', '6']],
+    ]);
+    const files = new Map<string, string>([
+      [
+        '/proc/self/limits',
+        'Max open files            8                 16                 files\n',
+      ],
+      ['/proc/sys/fs/inotify/max_user_watches', '100\n'],
+      [
+        '/proc/self/fdinfo/1',
+        'pos:\t0\ninotify wd:1 ino:1 sdev:1 mask:fff\ninotify wd:2 ino:2 sdev:1 mask:fff\n',
+      ],
+    ]);
+    let userWatches = 80;
+    let rssBytes = 720;
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      now: () => 1_234,
+      readDir: async (dir) => dirs.get(dir) ?? [],
+      readFile: async (file) => {
+        const value = files.get(file);
+        if (value === undefined) throw new Error('ENOENT');
+        return value;
+      },
+      getUserInotifyWatches: () => userWatches,
+      readProcessTree: () => ({ processCount: 452, totalRssBytes: rssBytes }),
+      getAvailableMemoryBytes: () => 1_000,
+    });
+
+    const snapshot = await monitor.refresh();
+    expect(snapshot.enabled).toBe(true);
+    expect(snapshot.sampledAtMs).toBe(1_234);
+    expect(snapshot.fd).toEqual({
+      open: 7,
+      softLimit: 8,
+      ratio: 0.875,
+      level: 'warning',
+    });
+    expect(snapshot.inotify).toEqual({
+      daemonWatches: 2,
+      userWatches: 80,
+      maxUserWatches: 100,
+      ratio: 0.8,
+      level: 'warning',
+    });
+    expect(snapshot.processTree).toEqual({
+      processCount: 452,
+      totalRssBytes: 720,
+      availableBytes: 1_000,
+      ratio: 0.72,
+      level: 'warning',
+    });
+
+    dirs.set('/proc/self/fd', ['0', '1', '2', '3']);
+    userWatches = 60;
+    rssBytes = 500;
+    const recovered = await monitor.refresh();
+    expect(recovered.fd.level).toBe('ok');
+    expect(recovered.inotify.level).toBe('ok');
+    expect(recovered.processTree.level).toBe('ok');
+
+    dirs.set('/proc/self/fd', ['0', '1', '2', '3', '4', '5', '6', '7']);
+    userWatches = 95;
+    rssBytes = 900;
+    const critical = await monitor.refresh();
+    expect(critical.fd.level).toBe('critical');
+    expect(critical.inotify.level).toBe('critical');
+    expect(critical.processTree.level).toBe('critical');
+  });
+
+  it('degrades to ok/null on non-Linux platforms without touching procfs', async () => {
+    let readAttempts = 0;
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'darwin',
+      now: () => 50,
+      readDir: async () => {
+        readAttempts += 1;
+        return [];
+      },
+      readFile: async () => {
+        readAttempts += 1;
+        return '';
+      },
+    });
+
+    const snapshot = await monitor.refresh();
+    expect(readAttempts).toBe(0);
+    expect(snapshot).toMatchObject({
+      enabled: true,
+      sampledAtMs: 50,
+      fd: { open: 0, softLimit: null, ratio: null, level: 'ok' },
+      inotify: {
+        daemonWatches: 0,
+        userWatches: null,
+        maxUserWatches: null,
+        ratio: null,
+        level: 'ok',
+      },
+      processTree: {
+        processCount: null,
+        totalRssBytes: null,
+        availableBytes: null,
+        ratio: null,
+        level: 'ok',
+      },
+    });
+  });
+
+  it('retains the previous reading when procfs reads fail transiently', async () => {
+    let failReads = false;
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      now: () => 1_000,
+      readDir: async () => ['0', '1', '2', '3', '4', '5', '6'],
+      readFile: async (file) => {
+        if (failReads) throw new Error('EIO');
+        if (file === '/proc/self/limits') {
+          return 'Max open files            8                 16                 files\n';
+        }
+        if (file === '/proc/sys/fs/inotify/max_user_watches') return '100\n';
+        return '';
+      },
+      getUserInotifyWatches: () => 80,
+      readProcessTree: () => ({ processCount: 10, totalRssBytes: 720 }),
+      getAvailableMemoryBytes: () => (failReads ? null : 1_000),
+    });
+
+    const initial = await monitor.refresh();
+    expect(initial.fd.level).toBe('warning');
+    expect(initial.inotify.level).toBe('warning');
+    expect(initial.processTree.level).toBe('warning');
+
+    failReads = true;
+    const retained = await monitor.refresh();
+    expect(retained.fd).toEqual(initial.fd);
+    expect(retained.inotify).toEqual(initial.inotify);
+    expect(retained.processTree).toEqual(initial.processTree);
+  });
+
+  it('records ACP control-plane RPC outcomes in a sliding window', () => {
+    let clock = 1_000_000;
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      now: () => clock,
+      rpcWindowMs: 60_000,
+      minRpcSamples: 5,
+    });
+
+    for (let i = 0; i < 4; i += 1) {
+      monitor.recordAcpControlRpcOutcome({ timedOut: true });
+    }
+    expect(monitor.snapshot().acpControlRpc).toMatchObject({
+      total: 4,
+      timeouts: 4,
+      timeoutRatio: 1,
+      level: 'ok',
+    });
+
+    monitor.recordAcpControlRpcOutcome({ timedOut: false });
+    expect(monitor.snapshot().acpControlRpc).toMatchObject({
+      total: 5,
+      timeouts: 4,
+      timeoutRatio: 0.8,
+      level: 'critical',
+    });
+
+    clock += 60_001;
+    expect(monitor.snapshot().acpControlRpc).toMatchObject({
+      total: 0,
+      timeouts: 0,
+      timeoutRatio: 0,
+      level: 'ok',
+    });
+
+    for (let i = 0; i < 4; i += 1) {
+      monitor.recordAcpControlRpcOutcome({ timedOut: false });
+    }
+    monitor.recordAcpControlRpcOutcome({ timedOut: true });
+    expect(monitor.snapshot().acpControlRpc).toMatchObject({
+      total: 5,
+      timeouts: 1,
+      timeoutRatio: 0.2,
+      level: 'warning',
+    });
+  });
+});
+
+describe('buildHostResourceIssues', () => {
+  it('returns no issues for disabled or healthy snapshots', () => {
+    expect(
+      buildHostResourceIssues({ ...makeSnapshot(), enabled: false }),
+    ).toEqual([]);
+    expect(buildHostResourceIssues(makeSnapshot())).toEqual([]);
+    expect(buildHostResourceIssues(undefined)).toEqual([]);
+  });
+
+  it('maps warning and critical levels to structured issues', () => {
+    const warning = makeSnapshot({
+      fd: { open: 80, softLimit: 100, ratio: 0.8, level: 'warning' },
+      inotify: {
+        daemonWatches: 247,
+        userWatches: 7_260,
+        maxUserWatches: 8_192,
+        ratio: 0.8862,
+        level: 'warning',
+      },
+      processTree: {
+        processCount: 452,
+        totalRssBytes: 720,
+        availableBytes: 1_000,
+        ratio: 0.72,
+        level: 'warning',
+      },
+      acpControlRpc: {
+        windowMs: 60_000,
+        total: 10,
+        timeouts: 3,
+        timeoutRatio: 0.3,
+        level: 'warning',
+      },
+    });
+    expect(
+      buildHostResourceIssues(warning).map(({ code, severity }) => ({
+        code,
+        severity,
+      })),
+    ).toEqual([
+      { code: 'daemon_fd_high', severity: 'warning' },
+      { code: 'daemon_inotify_high', severity: 'warning' },
+      { code: 'daemon_process_tree_memory_high', severity: 'warning' },
+      { code: 'daemon_acp_rpc_timeouts_high', severity: 'warning' },
+    ]);
+
+    const critical = makeSnapshot({
+      fd: { open: 95, softLimit: 100, ratio: 0.95, level: 'critical' },
+      inotify: {
+        daemonWatches: 247,
+        userWatches: 7_800,
+        maxUserWatches: 8_192,
+        ratio: 0.9521,
+        level: 'critical',
+      },
+      processTree: {
+        processCount: 452,
+        totalRssBytes: 900,
+        availableBytes: 1_000,
+        ratio: 0.9,
+        level: 'critical',
+      },
+      acpControlRpc: {
+        windowMs: 60_000,
+        total: 10,
+        timeouts: 5,
+        timeoutRatio: 0.5,
+        level: 'critical',
+      },
+    });
+    expect(
+      buildHostResourceIssues(critical).map(({ code, severity }) => ({
+        code,
+        severity,
+      })),
+    ).toEqual([
+      { code: 'daemon_fd_critical', severity: 'error' },
+      { code: 'daemon_inotify_critical', severity: 'error' },
+      { code: 'daemon_process_tree_memory_critical', severity: 'error' },
+      { code: 'daemon_acp_rpc_timeouts_high', severity: 'error' },
+    ]);
+  });
+});
