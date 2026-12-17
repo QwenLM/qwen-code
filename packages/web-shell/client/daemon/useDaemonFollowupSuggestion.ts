@@ -25,6 +25,7 @@ import {
   clearSidechannelFollowupSuggestion,
   followupGroup,
   ignoreSidechannelFollowupSuggestion,
+  isIgnoredFollowupTurn,
   rememberGroup,
   NON_FOREGROUND_USER_SOURCES,
   getSidechannelFollowupSuggestion,
@@ -545,7 +546,15 @@ export function useDaemonFollowupSuggestion(
   const activeFollowupSuggestion =
     sidechannelFollowupSuggestion?.sessionId === sessionId
       ? sidechannelFollowupSuggestion
-      : lastFollowupSuggestion;
+      : owner &&
+          lastFollowupSuggestion &&
+          isIgnoredFollowupTurn(
+            owner,
+            lastFollowupSuggestion.daemonPromptId ??
+              lastFollowupSuggestion.promptId,
+          )
+        ? undefined
+        : lastFollowupSuggestion;
 
   const controller = useMemo(
     () =>
@@ -679,17 +688,25 @@ export function useDaemonFollowupSuggestion(
       ? (activeFollowupSuggestion?.suggestion ?? null)
       : null;
   const ghostSuggestion = groupPrimary ?? singleSuggestion;
+  const singleTurnId =
+    activeFollowupSuggestion?.daemonPromptId ??
+    activeFollowupSuggestion?.promptId;
   const ghostKey = groupPrimary
     ? `group:${owner ?? ''}:${liveTurn?.promptId ?? ''}`
     : followupSuggestions.length > 0
       ? undefined
-      : activeFollowupSuggestion?.promptId;
+      : singleTurnId;
   groupPrimaryRef.current = groupPrimary;
-  ignoreIdsRef.current = [
-    liveTurn?.promptId,
-    activeFollowupSuggestion?.promptId,
-    activeFollowupSuggestion?.daemonPromptId,
-  ];
+  // The latest frame can already belong to the next turn while the verified
+  // group is still visible. Ignore only the IDs of the displayed suggestion.
+  ignoreIdsRef.current = followupSuggestions.length
+    ? [
+        liveTurn?.promptId,
+        activeFollowupSuggestion?.daemonPromptId === liveTurn?.promptId
+          ? activeFollowupSuggestion?.promptId
+          : undefined,
+      ]
+    : [singleTurnId, activeFollowupSuggestion?.promptId];
 
   useEffect(() => {
     if (ghostKey === lastPushedPromptIdRef.current) return;

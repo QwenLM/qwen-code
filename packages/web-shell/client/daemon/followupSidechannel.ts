@@ -50,6 +50,7 @@ export function invalidateFollowupOnPrompt(
 }
 
 const STORAGE_KEY = 'qwen:followup:v1';
+const IGNORED_KEY = 'qwen:followup:ignored:v1';
 const TTL = 30 * 60_000;
 const MAX_TEXT = 4096;
 interface Group {
@@ -62,24 +63,28 @@ interface Group {
 const ignoredFollowupTurns = new Map<string, number>();
 
 function ignoredTurnKey(owner: string, id: string): string {
-  return JSON.stringify([owner, id]);
+  return bytesToHex(sha256(JSON.stringify([owner, id])));
 }
 
-function isIgnoredFollowupTurn(
-  owner: string,
-  ids: readonly (string | undefined)[],
-): boolean {
-  let ignored = false;
-  const now = Date.now();
-  for (const id of ids) {
-    if (!id) continue;
-    const key = ignoredTurnKey(owner, id);
-    const expires = ignoredFollowupTurns.get(key);
-    if (expires === undefined) continue;
-    if (expires <= now) ignoredFollowupTurns.delete(key);
-    else ignored = true;
+export function isIgnoredFollowupTurn(owner: string, id: string): boolean {
+  groups ??= loadGroups();
+  if (!ignoredFollowupTurns.size) return false;
+  return (
+    (ignoredFollowupTurns.get(ignoredTurnKey(owner, id)) ?? 0) > Date.now()
+  );
+}
+
+function persistIgnoredTurns() {
+  try {
+    sessionStorage.removeItem(IGNORED_KEY);
+    if (ignoredFollowupTurns.size)
+      sessionStorage.setItem(
+        IGNORED_KEY,
+        JSON.stringify([...ignoredFollowupTurns]),
+      );
+  } catch {
+    /* Keep in-memory navigation working. */
   }
-  return ignored;
 }
 
 function rememberIgnoredFollowupTurns(
@@ -101,6 +106,15 @@ function rememberIgnoredFollowupTurns(
   }
 }
 
+function loadRows(key: string): unknown[] {
+  try {
+    const rows: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
 function loadGroups() {
   const groups = new Map<string, Group>();
   try {
@@ -110,31 +124,41 @@ function loadGroups() {
       | undefined;
     if (navigation?.type !== 'reload') {
       sessionStorage.removeItem(STORAGE_KEY);
+      sessionStorage.removeItem(IGNORED_KEY);
       return groups;
     }
-    const rows: unknown = JSON.parse(
-      sessionStorage.getItem(STORAGE_KEY) ?? '[]',
-    );
-    if (Array.isArray(rows))
-      for (const row of rows.slice(-64)) {
-        if (!Array.isArray(row) || typeof row[0] !== 'string') continue;
-        const item = row[1] as Group | undefined;
-        if (
-          item &&
-          typeof item.promptId === 'string' &&
-          item.promptId &&
-          typeof item.answer === 'string' &&
-          typeof item.expires === 'number' &&
-          item.expires > Date.now() &&
-          item.expires <= Date.now() + TTL &&
-          Array.isArray(item.suggestions) &&
-          item.suggestions.length <= 3 &&
-          item.suggestions.every(
-            (s) => typeof s === 'string' && s.length <= MAX_TEXT,
-          )
+    const ignored = loadRows(IGNORED_KEY);
+    for (const row of ignored.slice(-128)) {
+      if (!Array.isArray(row)) continue;
+      const [key, expires] = row;
+      if (
+        typeof key === 'string' &&
+        /^[a-f0-9]{64}$/.test(key) &&
+        typeof expires === 'number' &&
+        expires > Date.now() &&
+        expires <= Date.now() + TTL
+      )
+        ignoredFollowupTurns.set(key, expires);
+    }
+    for (const row of loadRows(STORAGE_KEY).slice(-64)) {
+      if (!Array.isArray(row) || typeof row[0] !== 'string') continue;
+      const item = row[1] as Group | undefined;
+      if (
+        item &&
+        typeof item.promptId === 'string' &&
+        item.promptId &&
+        typeof item.answer === 'string' &&
+        typeof item.expires === 'number' &&
+        item.expires > Date.now() &&
+        item.expires <= Date.now() + TTL &&
+        Array.isArray(item.suggestions) &&
+        item.suggestions.length <= 3 &&
+        item.suggestions.every(
+          (s) => typeof s === 'string' && s.length <= MAX_TEXT,
         )
-          groups.set(row[0], item);
-      }
+      )
+        groups.set(row[0], item);
+    }
   } catch {
     /* Storage may be unavailable. */
   }
@@ -168,7 +192,7 @@ export function rememberGroup(
   suggestions: string[],
 ) {
   if (
-    isIgnoredFollowupTurn(owner, [promptId]) ||
+    isIgnoredFollowupTurn(owner, promptId) ||
     followupGroup(owner)?.promptId === promptId ||
     suggestions.some((s) => s.length > MAX_TEXT)
   )
@@ -218,10 +242,10 @@ export function publishSidechannelFollowupSuggestion(
   sessionId = suggestion.sessionId,
 ): void {
   if (
-    isIgnoredFollowupTurn(sessionId, [
-      suggestion.promptId,
-      suggestion.daemonPromptId,
-    ])
+    isIgnoredFollowupTurn(
+      sessionId,
+      suggestion.daemonPromptId ?? suggestion.promptId,
+    )
   )
     return;
   if (replayed && !suggestion.suggestion) return;
@@ -252,8 +276,20 @@ export function ignoreSidechannelFollowupSuggestion(
   sessionId: string,
   turnIds: readonly (string | undefined)[],
 ): void {
+  const group = followupGroup(sessionId);
   rememberIgnoredFollowupTurns(sessionId, turnIds);
-  clearSidechannelFollowupSuggestion(sessionId);
+  if (group && turnIds.includes(group.promptId)) {
+    groups!.delete(sessionId);
+    persist();
+  }
+  persistIgnoredTurns();
+  const latest = suggestionsBySession.get(sessionId);
+  if (latest && turnIds.includes(latest.daemonPromptId ?? latest.promptId))
+    suggestionsBySession.delete(sessionId);
+  for (const id of turnIds) {
+    if (id) rankedByTurn.delete(JSON.stringify([sessionId, id]));
+  }
+  notifySidechannelFollowupListeners();
 }
 
 export function clearSidechannelFollowupSuggestion(sessionId?: string): void {
@@ -263,6 +299,7 @@ export function clearSidechannelFollowupSuggestion(sessionId?: string): void {
   if (sessionId === undefined) {
     groups.clear();
     ignoredFollowupTurns.clear();
+    persistIgnoredTurns();
   }
   if (changed) persist();
   if (sessionId === undefined) {

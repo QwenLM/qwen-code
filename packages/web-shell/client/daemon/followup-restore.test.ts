@@ -14,6 +14,7 @@ import {
   clearSidechannelFollowupSuggestion,
   followupGroup,
   followupOwner,
+  ignoreSidechannelFollowupSuggestion,
   invalidateFollowupOnPrompt,
   publishSidechannelFollowupSuggestion,
   rememberGroup,
@@ -302,6 +303,100 @@ it('ignores a single suggestion ghost without reviving it on a duplicate frame',
     vi.advanceTimersByTime(300);
   });
   expect(result.followupState.isVisible).toBe(false);
+});
+
+it('keeps a different ranked frame received before dismissal of the displayed group', () => {
+  live();
+  push(false, 'next');
+  expect(result.followupSuggestions).toEqual(suggestions);
+  act(() => result.onDismissFollowup());
+  expect(result.followupSuggestions).toEqual([]);
+  render([
+    { ...user, promptId: 'next' },
+    { ...answer, promptId: 'next' },
+  ]);
+  act(() => settle({ ...completed, promptId: 'next' }));
+  expect(result.followupSuggestions).toEqual(suggestions);
+  expect(followupGroup(owner)?.promptId).toBe('next');
+});
+
+it('filters ignored transcript replay without suppressing another turn', () => {
+  vi.useFakeTimers();
+  const frame = {
+    promptId: 'history',
+    daemonPromptId: 'p',
+    suggestion: 'Only',
+  };
+  const snapshot = vi.spyOn(store, 'getSnapshot');
+  try {
+    snapshot.mockReturnValue({ lastFollowupSuggestion: frame });
+    render();
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(result.followupState.suggestion).toBe('Only');
+    act(() => result.onDismissFollowup());
+    snapshot.mockReturnValue({});
+    render();
+    snapshot.mockReturnValue({ lastFollowupSuggestion: { ...frame } });
+    render();
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(result.followupState.isVisible).toBe(false);
+    snapshot.mockReturnValue({
+      lastFollowupSuggestion: {
+        ...frame,
+        daemonPromptId: 'q',
+        suggestion: 'Fresh',
+      },
+    });
+    render();
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(result.followupState.suggestion).toBe('Fresh');
+  } finally {
+    snapshot.mockRestore();
+  }
+});
+
+it('restores only scoped ignore digests on reload before the first replay frame', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('performance', {
+    getEntriesByType: () => [{ type: 'reload' }],
+  });
+  try {
+    const frame = {
+      sessionId: 's',
+      promptId: 'history-single',
+      daemonPromptId: 'admitted-single',
+      suggestion: 'Secret suggestion',
+    };
+    publishSidechannelFollowupSuggestion(frame, false, owner);
+    ignoreSidechannelFollowupSuggestion(owner, [
+      frame.daemonPromptId,
+      frame.promptId,
+    ]);
+    const stored = JSON.stringify(sessionStorage);
+    expect(stored).not.toContain(frame.daemonPromptId);
+    expect(stored).not.toContain(frame.promptId);
+    expect(stored).not.toContain(frame.suggestion);
+    vi.resetModules();
+    const cache = await import('./followupSidechannel');
+    cache.publishSidechannelFollowupSuggestion(frame, true, owner);
+    expect(cache.getSidechannelFollowupSuggestion(owner)).toBeUndefined();
+    cache.rememberGroup(owner, frame.daemonPromptId, 'digest', suggestions);
+    expect(cache.followupGroup(owner)).toBeUndefined();
+    cache.publishSidechannelFollowupSuggestion(frame, true, 'other');
+    expect(cache.getSidechannelFollowupSuggestion('other')).toEqual(frame);
+    vi.advanceTimersByTime(1800000);
+    cache.publishSidechannelFollowupSuggestion(frame, true, owner);
+    expect(cache.getSidechannelFollowupSuggestion(owner)).toEqual(frame);
+  } finally {
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
+  }
 });
 
 it('bounds cache by count, text size and age', () => {

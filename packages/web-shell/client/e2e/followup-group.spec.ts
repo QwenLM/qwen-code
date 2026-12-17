@@ -130,6 +130,47 @@ test('desktop multi options complete from the first ghost and keep it on mismatc
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
+test('a replayed single ghost survives reload only until explicitly dismissed @smoke', async ({
+  page,
+}, testInfo) => {
+  // Three full page loads: the first replay proves the frame reaches the editor.
+  test.slow();
+  const { daemon, scenario, history, sessionId, promptId, answer, ready } =
+    await setup(page, testInfo);
+  const frame = {
+    v: 1 as const,
+    id: 4,
+    type: 'followup_suggestion' as const,
+    data: {
+      sessionId,
+      promptId: 'history',
+      daemonPromptId: promptId,
+      suggestion: 'Run tests',
+    },
+  };
+  scenario.events = [...history, frame];
+  const ghost = page.locator(
+    '[data-web-shell-composer-editor] .cm-followup-ghost',
+  );
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const reload = async () => {
+    await page.reload();
+    await ready();
+    await expect(page.getByText(answer, { exact: true }).first()).toBeVisible();
+    await editor.click();
+  };
+  await reload();
+  await expect(ghost).toHaveText(frame.data.suggestion);
+  await editor.press('Escape');
+  await expect(ghost).toHaveCount(0);
+  await reload();
+  // A negative assertion before the ghost's 300 ms debounce would pass even on replay.
+  await page.waitForTimeout(600);
+  await expect(ghost).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(0);
+  expect(daemon.modelRequests()).toHaveLength(0);
+});
+
 test('Escape ignores a suggestion group after menus and same-tab restore does not revive it @smoke', async ({
   page,
 }, testInfo) => {
@@ -176,7 +217,21 @@ test('Escape ignores a suggestion group after menus and same-tab restore does no
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(daemon.modelRequests()).toHaveLength(0);
 
-  scenario.events = history;
+  scenario.events = [
+    ...history,
+    {
+      v: 1,
+      id: 4,
+      type: 'followup_suggestion',
+      data: {
+        sessionId,
+        promptId: 'history',
+        daemonPromptId: promptId,
+        suggestion: '',
+        suggestions,
+      },
+    },
+  ];
   await page.reload();
   await ready();
   await expect(page.getByText(answer, { exact: true }).first()).toBeVisible();
