@@ -188,7 +188,7 @@ Drive a real isolated `qwen serve` with the built CLI over a large multi-line tr
 ### S2 test results
 
 - Rust: `cargo test --release --frozen` — **167 passed** (including 8 new `posted_comments` unit tests plus a worker-op parity test).
-- TypeScript CLI: `posted-comment-attribution.test.ts` + `posted-comment-attribution-rust.test.ts` — **198 passed** (185 existing + 13 new dual-track tests covering the parity matrix, failure fallbacks, worker path and native-spawn evidence).
+- TypeScript CLI: `posted-comment-attribution.test.ts` + `posted-comment-attribution-rust.test.ts` — **201 passed** (185 existing + 16 new dual-track tests covering the parity matrix, failure fallbacks, worker path, native-spawn evidence, and no-stdout exit 2/126/127, consecutive empty SIGKILL, and persistent-worker exit 2 retirement).
 - Committed-vs-rebuilt helper parity script passes locally on the rebuilt `x64-linux` binary (`verify-session-scan-helper-parity.cjs`, including the new `scan-posted-comments` battery).
 - Windows `not(unix)` check passes (`cargo check --target x86_64-pc-windows-msvc`).
 

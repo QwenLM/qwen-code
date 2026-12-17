@@ -188,7 +188,7 @@ PR #19611 删除 `packages/core/vendor/session-scan/src/qwen-session-scan.rs`（
 ### S2 测试结果
 
 - Rust：`cargo test --release --frozen` —— **167 passed**（含 8 条新增 `posted_comments` 单测与 1 条 Worker op 对拍）。
-- TypeScript CLI：`posted-comment-attribution.test.ts` + `posted-comment-attribution-rust.test.ts` —— **198 passed**（既有 185 条 + 新增 13 条双轨用例，覆盖 parity 矩阵、失败回退、Worker 路径与原生 spawn 证据）。
+- TypeScript CLI：`posted-comment-attribution.test.ts` + `posted-comment-attribution-rust.test.ts` —— **201 passed**（既有 185 条 + 新增 16 条双轨用例，覆盖 parity 矩阵、失败回退、Worker 路径、原生 spawn 证据，以及无 stdout 的 exit 2/126/127、连续空输出 SIGKILL 与持久 Worker exit 2 退役）。
 - 提交件对重编件的 helper 对拍脚本在本机重编的 `x64-linux` 二进制上通过（`verify-session-scan-helper-parity.cjs`，含新增 `scan-posted-comments` 用例组）。
 - Windows `not(unix)` 编译检查通过（`cargo check --target x86_64-pc-windows-msvc`）。
 
