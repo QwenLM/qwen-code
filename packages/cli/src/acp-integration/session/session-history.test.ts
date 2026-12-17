@@ -3278,6 +3278,35 @@ describe('Session', () => {
       expect(session.isTurnIdle()).toBe(true);
     });
 
+    it('does not duplicate a stored startup prelude when installing deleted history', async () => {
+      const text =
+        '<system-reminder>\nstored startup context\n</system-reminder>';
+      const prelude: Content = { role: 'user', parts: [{ text }] };
+      const kept: Content = { role: 'user', parts: [{ text: 'keep me' }] };
+      vi.mocked(mockChat.getHistoryShallow).mockReturnValue([prelude, kept]);
+      mockChatRecordingService.deleteMessageGroups.mockResolvedValue({
+        deletedGroupIds: ['group'],
+        deletedPromptIds: ['prompt'],
+        removedApiPromptIds: [],
+      });
+      mockChatRecordingService.readActiveTranscriptChain.mockResolvedValue([
+        {
+          type: 'system',
+          subtype: 'startup_context',
+          uuid: 'p',
+          message: prelude,
+        },
+        { type: 'user', uuid: 'u1', parentUuid: 'p', message: kept },
+      ]);
+      await session.deleteMessageGroups({
+        snapshot: 'v1',
+        groupIds: ['group'],
+      });
+      expect(
+        vi.mocked(mockLlmClient.setHistory).mock.lastCall![0],
+      ).toMatchObject([prelude, kept]);
+    });
+
     it('can remove the only turn and keeps a fully compressed deletion context unchanged', async () => {
       const user: Content = { role: 'user', parts: [{ text: 'only turn' }] };
       markApiHistoryPrompt(user, 'only');

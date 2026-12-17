@@ -202,6 +202,8 @@ import {
   getDirectoryContextString,
   getInitialChatHistory,
   getStartupContextLength,
+  parseAvailableSkillsFromPrelude,
+  parseStoredMcpReminders,
   wrapSystemReminder,
   type AgentAvailabilityEntry,
 } from './environmentContext.js';
@@ -210,6 +212,12 @@ import {
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
 import type { DeferredToolSummary } from '../tools/tool-registry.js';
+import {
+  generatedStartupPrelude,
+  rebuildMcpReminderDedup,
+  startsWithStoredPrelude,
+  takeStoredMcpInstructions,
+} from './client-startup-prelude.js';
 import { replayUiTelemetryFromConversation } from '../services/sessionService.js';
 import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 import { markApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
@@ -837,6 +845,11 @@ export class LlmClient {
   private pendingRemovedMcpToolNames = new Set<string>();
   private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
+  // Reminders a stored startup prelude already replayed. Progressive discovery
+  // fills the live registry only after `startChat`, so these are promoted to
+  // the announced sets in the first `setTools()` that sees the server/tool.
+  private storedMcpInstructionBodies: string[] = [];
+  private storedAnnouncedMcpToolNames = new Set<string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
   // Dedup state for the per-turn skill/command "now available" delta reminders
@@ -870,6 +883,29 @@ export class LlmClient {
       snapshotEntries.map(LlmClient.skillEntryKey),
     );
     this.skillRemindersInitialized = true;
+  }
+
+  private seedSkillReminderDedupFromPrelude(prelude: Content): void {
+    this.seedSkillReminderDedupFromSnapshot(
+      parseAvailableSkillsFromPrelude(prelude),
+    );
+  }
+
+  private resetMcpReminderDedupFromPrelude(prelude: Content | undefined): void {
+    const next = rebuildMcpReminderDedup(
+      prelude,
+      this.config.getToolRegistry(),
+      this.announcedMcpToolNames,
+      this.pendingRemovedMcpToolNames,
+    );
+    this.storedMcpInstructionBodies = [];
+    this.storedAnnouncedMcpToolNames.clear();
+    this.pendingAddedMcpTools.clear();
+    this.pendingMcpServerInstructions.clear();
+    this.announcedMcpServerInstructions = next.announcedServerInstructions;
+    this.announcedMcpToolNames = next.announcedToolNames;
+    this.announcedDeferredToolNames = next.announcedDeferredToolNames;
+    this.pendingRemovedMcpToolNames = next.pendingRemovedToolNames;
   }
 
   private async seedAgentReminderDedupFromCurrent(): Promise<void> {
@@ -966,6 +1002,7 @@ export class LlmClient {
         restoreRuntime.apiHistory,
         sessionStartSource ?? SessionStartSource.Resume,
         signal,
+        restoreRuntime.hasStartupContext,
       );
       await this.restoreLoadedSkillsFromHistory(restoreRuntime.apiHistory);
       const chat = this.getChat();
@@ -996,6 +1033,7 @@ export class LlmClient {
         resumedHistory,
         sessionStartSource ?? SessionStartSource.Resume,
         signal,
+        restored.hasStartupContext,
       );
       await this.restoreLoadedSkillsFromHistory(resumedHistory);
       const chat = this.getChat();
@@ -2486,7 +2524,13 @@ export class LlmClient {
       },
     );
     this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
+    this.resetMcpReminderDedupFromPrelude(startupContext);
     await this.seedAgentReminderDedupFromCurrent();
+    if (startupContext) {
+      this.config
+        .getChatRecordingService()
+        ?.recordStartupContext?.(startupContext);
+    }
     this.getChat().setHistory(
       startupContext ? [startupContext, ...remaining] : remaining,
       this.getChat().getCompletedToolCallIds(),
@@ -2527,8 +2571,12 @@ export class LlmClient {
       { gitStatus: this.getCachedGitStatus(), announcedDate: null },
     );
     this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
+    this.resetMcpReminderDedupFromPrelude(startupContext);
     await this.seedAgentReminderDedupFromCurrent();
     if (startupContext) {
+      this.config
+        .getChatRecordingService()
+        ?.recordStartupContext?.(startupContext);
       this.getChat().setHistory(
         [startupContext, ...currentHistory],
         this.getChat().getCompletedToolCallIds(),
@@ -2782,19 +2830,37 @@ export class LlmClient {
     instructions: ReadonlyMap<string, string>,
   ): void {
     this.pendingMcpServerInstructions.clear();
+    for (const [serverName, text] of takeStoredMcpInstructions(
+      this.storedMcpInstructionBodies,
+      instructions,
+    )) {
+      this.announcedMcpServerInstructions.set(serverName, text);
+    }
     for (const serverName of this.announcedMcpServerInstructions.keys()) {
       if (!instructions.has(serverName)) {
         this.announcedMcpServerInstructions.delete(serverName);
       }
     }
     for (const [serverName, text] of instructions) {
+      const normalized = text.trim();
       if (
-        text.trim().length > 0 &&
-        this.announcedMcpServerInstructions.get(serverName) !== text
+        normalized.length > 0 &&
+        this.announcedMcpServerInstructions.get(serverName)?.trim() !==
+          normalized
       ) {
         this.pendingMcpServerInstructions.set(serverName, text);
       }
     }
+  }
+
+  /**
+   * Appends a mid-session context reminder and records it, so a resumed
+   * session replays it where the model first saw it.
+   */
+  private addContextReminder(text: string): void {
+    const content: Content = { role: 'user', parts: [{ text }] };
+    this.getChat().addHistory(content);
+    this.config.getChatRecordingService()?.recordContextReminder?.(content);
   }
 
   private drainPendingMcpServerInstructionsReminder(): void {
@@ -2807,10 +2873,7 @@ export class LlmClient {
     if (!reminder) {
       return;
     }
-    this.getChat().addHistory({
-      role: 'user',
-      parts: [{ text: reminder }],
-    });
+    this.addContextReminder(reminder);
     for (const [serverName, text] of this.pendingMcpServerInstructions) {
       this.announcedMcpServerInstructions.set(serverName, text);
     }
@@ -2846,6 +2909,16 @@ export class LlmClient {
     for (const name of this.announcedDeferredToolNames) {
       if (!currentDeferredNames.has(name)) {
         this.announcedDeferredToolNames.delete(name);
+      }
+    }
+    // Promote replayed tool names once discovery registers them, before the
+    // removal pass below can mistake "not registered yet" for "removed".
+    for (const name of this.storedAnnouncedMcpToolNames) {
+      if (currentMcpToolNames.has(name) || toolRegistry.getTool(name)) {
+        this.announcedMcpToolNames.add(name);
+        this.announcedDeferredToolNames.add(name);
+        this.pendingAddedMcpTools.delete(name);
+        this.storedAnnouncedMcpToolNames.delete(name);
       }
     }
     for (const name of this.announcedMcpToolNames) {
@@ -2893,10 +2966,7 @@ export class LlmClient {
       return;
     }
 
-    this.getChat().addHistory({
-      role: 'user',
-      parts: [{ text: reminder }],
-    });
+    this.addContextReminder(reminder);
 
     for (const name of removedMcpToolNames) {
       this.announcedMcpToolNames.delete(name);
@@ -3020,10 +3090,7 @@ export class LlmClient {
     if (!reminder) {
       return;
     }
-    this.getChat().addHistory({
-      role: 'user',
-      parts: [{ text: reminder }],
-    });
+    this.addContextReminder(reminder);
   }
 
   private async drainAgentReminders(): Promise<void> {
@@ -3069,10 +3136,7 @@ export class LlmClient {
     if (!reminder) {
       return;
     }
-    this.getChat().addHistory({
-      role: 'user',
-      parts: [{ text: reminder }],
-    });
+    this.addContextReminder(reminder);
 
     for (const name of removedAgentNames) {
       this.announcedAgentReminderNames.delete(name);
@@ -3125,6 +3189,7 @@ export class LlmClient {
       ? SessionStartSource.Resume
       : SessionStartSource.Startup,
     signal?: AbortSignal,
+    hasStartupContext?: boolean,
   ): Promise<LlmChat> {
     signal?.throwIfAborted();
     this.lastDeliveredMemoryTreeRevision = undefined;
@@ -3224,20 +3289,50 @@ export class LlmClient {
           (isDeferredToolBridgeAvailable(toolRegistry) &&
             deferredSummary.some(({ name }) => name === ToolNames.AGENT)),
       );
+      this.storedMcpInstructionBodies = [];
+      this.storedAnnouncedMcpToolNames.clear();
+      const storedPrelude = startsWithStoredPrelude(
+        extraHistory,
+        hasStartupContext,
+      );
       [history, snapshotEntries] = await profiler.time(
         'initial_chat_history',
         async () =>
           getInitialChatHistory(this.config, extraHistory, {
             gitStatus: await this.gitStatusState.getAsync(this.config),
+            hasStartupContext: storedPrelude,
           }),
       );
+      const generatedPrelude = storedPrelude
+        ? undefined
+        : generatedStartupPrelude(history, extraHistory);
+      if (storedPrelude) {
+        const stored = parseStoredMcpReminders(history);
+        this.storedMcpInstructionBodies = stored.instructionBodies;
+        this.storedAnnouncedMcpToolNames = stored.toolNames;
+      } else if (generatedPrelude) {
+        try {
+          this.config
+            .getChatRecordingService()
+            ?.recordStartupContext?.(generatedPrelude);
+        } catch (error) {
+          debugLogger.warn('Failed to record startup context', error);
+        }
+      }
       this.config
         .getMemoryManager()
         .restoreMemoryBodiesPresentInHistory(
           collectResidentMemoryBodies(history),
         );
       profiler.timeSync('skill_reminder_seed', () => {
-        this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
+        // A replayed prelude is the listing the model actually saw; seed from
+        // that block rather than re-announcing every currently available
+        // skill/command on the first turn.
+        if (storedPrelude && extraHistory?.[0]) {
+          this.seedSkillReminderDedupFromPrelude(extraHistory[0]);
+        } else {
+          this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
+        }
       });
       await profiler.time('agent_reminder_seed', () =>
         this.seedAgentReminderDedupFromCurrent(),

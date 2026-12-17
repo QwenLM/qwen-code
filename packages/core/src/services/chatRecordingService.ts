@@ -506,6 +506,8 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'chat_compression'
     | 'microcompaction'
     | 'memory_catalog_snapshot'
+    | 'startup_context'
+    | 'context_reminder'
     | 'permission_context_snapshot'
     | 'slash_command'
     | 'session_clear'
@@ -1474,6 +1476,7 @@ export class ChatRecordingService {
   private bytesSinceTitleAnchor = 0;
   private hasNonTitleContentSinceTitleAnchor = false;
   private bytesSinceSourceAnchor = 0;
+  private pendingStartupContext?: ChatRecord;
 
   constructor(
     config: Config,
@@ -2987,6 +2990,7 @@ export class ChatRecordingService {
       );
       return;
     }
+    this.flushPendingStartupContext(record);
     if (this.topologyFence) {
       this.topologyFence.buffered.push({ record, options });
       return;
@@ -3027,6 +3031,7 @@ export class ChatRecordingService {
     if (this.refusesManagedRecord(record)) {
       throw new ManagedSessionRecordRefusedError(record);
     }
+    this.flushPendingStartupContext(record);
     if (this.topologyFence) {
       await new Promise<void>((resolve, reject) => {
         this.topologyFence!.buffered.push({
@@ -4905,6 +4910,56 @@ export class ChatRecordingService {
     } catch (error) {
       debugLogger.error('Error saving microcompaction record:', error);
     }
+  }
+
+  /**
+   * Persists the exact startup prelude the model saw so a resumed session
+   * replays the same prefix instead of rebuilding it. The latest one wins.
+   */
+  recordStartupContext(message: Content): void {
+    this.recordContextMessage('startup_context', message);
+  }
+
+  /**
+   * Persists a mid-session context reminder where the model saw it, so a
+   * resumed session replays it in place instead of re-announcing it later.
+   */
+  recordContextReminder(message: Content): void {
+    this.recordContextMessage('context_reminder', message);
+  }
+
+  private recordContextMessage(
+    subtype: 'startup_context' | 'context_reminder',
+    message: Content,
+  ): void {
+    try {
+      const record: ChatRecord = {
+        ...this.createBaseRecord('system'),
+        type: 'system',
+        subtype,
+        message: { ...message, parts: message.parts?.map((p) => ({ ...p })) },
+      };
+      // Writing a prelude before the first real record would create a
+      // transcript for a session that never sent a turn; hold it until then.
+      if (subtype === 'startup_context' && this.lastRecordUuid === null) {
+        this.pendingStartupContext = record;
+      } else {
+        this.appendRecord(record);
+      }
+    } catch (error) {
+      debugLogger.error(`Error saving ${subtype} record:`, error);
+    }
+  }
+
+  /** Writes a held prelude ahead of `next`, keeping one transcript chain. */
+  private flushPendingStartupContext(next: ChatRecord): void {
+    const held = this.pendingStartupContext;
+    if (!held) return;
+    this.pendingStartupContext = undefined;
+    const parent = this.lastRecordUuid;
+    held.parentUuid = parent;
+    this.appendRecord(held);
+    if (next.parentUuid === parent) next.parentUuid = this.lastRecordUuid;
   }
 
   /**

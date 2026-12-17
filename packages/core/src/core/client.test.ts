@@ -159,6 +159,7 @@ import { AUTO_MEMORY_RECALL_METADATA } from '../memory/request-context.js';
 import { collectAvailableSkillEntries } from '../tools/skill-utils.js';
 import type { AvailableSkillEntry } from '../tools/skill-utils.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { MCPDiscoveryState } from '../tools/mcp-client.js';
 import {
   DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
@@ -929,6 +930,11 @@ describe('Gemini Client (client.ts)', () => {
       isPermissionDeferred: vi.fn().mockReturnValue(false),
       getTool: vi.fn().mockReturnValue(null),
       getMcpServerInstructions: vi.fn().mockReturnValue(new Map()),
+      getMcpClientManager: vi.fn().mockReturnValue({
+        getDiscoveryState: vi
+          .fn()
+          .mockReturnValue(MCPDiscoveryState.NOT_STARTED),
+      }),
     };
     // Keep getAllToolNames consistent with the per-test getTool stub: a real
     // ToolRegistry that returns a tool from getTool always lists that name,
@@ -4555,6 +4561,16 @@ describe('Gemini Client (client.ts)', () => {
         .spyOn(client.getChat(), 'setSystemInstruction')
         .mockImplementation(() => {});
       const addHistorySpy = quietChat();
+      const recorderMethods: Record<
+        string | symbol,
+        ReturnType<typeof vi.fn>
+      > = {};
+      const recorder = new Proxy(recorderMethods, {
+        get: (methods, name) => (methods[name] ??= vi.fn()),
+      });
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+        recorder as unknown as ReturnType<Config['getChatRecordingService']>,
+      );
       vi.mocked(getCoreSystemPrompt).mockClear();
 
       await client.setTools();
@@ -4571,6 +4587,10 @@ describe('Gemini Client (client.ts)', () => {
         [],
       );
       expect(addHistorySpy).toHaveBeenCalledWith(
+        mcpReminder('mcp__addition-server__add', ''),
+      );
+      // Recorded too, so a resumed session replays it in place.
+      expect(recorderMethods['recordContextReminder']).toHaveBeenCalledWith(
         mcpReminder('mcp__addition-server__add', ''),
       );
     });
@@ -5354,7 +5374,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(getInitialChatHistory).toHaveBeenLastCalledWith(
         expect.anything(),
         undefined,
-        { gitStatus: 'Git snapshot A' },
+        { gitStatus: 'Git snapshot A', hasStartupContext: false },
       );
 
       await client.addWorkingDirectoryChangedContext(
@@ -5396,7 +5416,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(getInitialChatHistory).toHaveBeenLastCalledWith(
         expect.anything(),
         undefined,
-        { gitStatus: 'Git snapshot B' },
+        { gitStatus: 'Git snapshot B', hasStartupContext: false },
       );
       expect(client['getCachedGitStatus']()).toBe('Git snapshot B');
       expect(getRecentGitStatus).toHaveBeenCalledTimes(2);

@@ -83,6 +83,7 @@ function restoreProjection(
     lastUpdated: new Date(0).toISOString(),
     runtime: {
       apiHistory: [],
+      hasStartupContext: false,
       uiTelemetryEvents: [],
       recording: { lastCompletedUuid: 'leaf', turnParentUuids: [] },
       goalRecords: [],

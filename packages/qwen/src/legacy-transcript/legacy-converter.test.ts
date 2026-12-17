@@ -421,6 +421,44 @@ describe('legacy-converter', () => {
     ]);
   });
 
+  it.each(['startup_context', 'context_reminder'] as const)(
+    'keeps a %s record as an attachment',
+    (subtype) => {
+      const sessionId = '55555555-5555-5555-5555-555555555555';
+      const message = {
+        role: 'user',
+        parts: [{ text: '<system-reminder>context</system-reminder>' }],
+      };
+      const entries = convertLegacySession(
+        {
+          sessionId,
+          cwd: '/Users/dev/project',
+          activeChain: [
+            {
+              uuid: 'ctx1',
+              parentUuid: null,
+              sessionId,
+              timestamp: '2026-11-30T10:00:00.000Z',
+              type: 'system',
+              subtype,
+              message,
+            },
+          ],
+          endedAtRewind: false,
+          fileHistorySnapshots: [],
+        },
+        { fallbackCwd: '/Users/dev/project' },
+      );
+
+      const entry = entries.find((e) => 'uuid' in e && e.uuid === 'ctx1');
+      expect(entry).toMatchObject({
+        type: 'attachment',
+        attachment: { type: subtype, message },
+      });
+      expect(decodeTranscriptLine(JSON.stringify(entry)).kind).toBe('entry');
+    },
+  );
+
   it('self-heals missing subagent transcripts on subsequent skipped-exists calls (R1-15)', () => {
     const sessionId = '55555555-5555-5555-5555-555555555555';
     const chatsDir = path.join(tmpDir, 'chats');

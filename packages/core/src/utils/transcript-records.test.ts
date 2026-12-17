@@ -465,6 +465,8 @@ describe('validateTranscriptRecord', () => {
     chat_compression: true,
     microcompaction: true,
     memory_catalog_snapshot: true,
+    startup_context: true,
+    context_reminder: true,
     permission_context_snapshot: true,
     slash_command: true,
     session_clear: true,

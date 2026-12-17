@@ -11539,6 +11539,33 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('skips the post-activation prelude refresh for a restored standalone session', async () => {
+    const { innerConfig } = await setupSourceMocks(
+      '11111111-1111-4111-8111-111111111111',
+    );
+    innerConfig.getSessionSourceType = vi.fn().mockReturnValue('standalone');
+    Object.assign(innerConfig, { getSessionRestoreRuntime: () => ({}) });
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings(),
+      'trusted-capability',
+    );
+    await agent.newSession({
+      cwd: '/tmp',
+      mcpServers: [],
+      _meta: {
+        [SESSION_SOURCE_META_KEY]: {
+          sourceType: 'standalone',
+          [DAEMON_OWNED_STANDALONE_CREATION_KEY]: true,
+        },
+      },
+    });
+    await lastSessionMock!.installManagedConversationActivation.mock.calls[0]![0]();
+    const llm = innerConfig.getLlmClient();
+    expect(llm.refreshStartupContextReminder).not.toHaveBeenCalled();
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   it('keeps source identity on the bound workspace after a live cwd change', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
     const { innerConfig } = await setupSourceMocks(sessionId);

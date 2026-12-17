@@ -1765,8 +1765,11 @@ export async function tryReadRestoreProjectionWithRustSelect(
   const resolvedStartTime = raw.startTime ?? lastUpdated;
   const restoreStartTime = raw.firstRecordTimestamp ?? resolvedStartTime;
 
+  const { apiHistory: restoredApiHistory, hasStartupContext } =
+    apiHistory.finishSession();
   const runtime: SessionRuntimeResumeState = {
-    apiHistory: apiHistory.finish(),
+    apiHistory: restoredApiHistory,
+    hasStartupContext,
     ...(completedToolCallIds.length > 0 ? { completedToolCallIds } : {}),
     ...(restoredTokenCounts ? { resumeTokenCounts: restoredTokenCounts } : {}),
     uiTelemetryEvents,

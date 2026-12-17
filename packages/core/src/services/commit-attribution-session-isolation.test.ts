@@ -170,6 +170,7 @@ describe('CommitAttributionService session isolation', () => {
       lastUpdated: new Date(0).toISOString(),
       runtime: {
         apiHistory: [],
+        hasStartupContext: false,
         uiTelemetryEvents: [],
         recording: { lastCompletedUuid: 'u-1', turnParentUuids: [] },
         goalRecords: [],

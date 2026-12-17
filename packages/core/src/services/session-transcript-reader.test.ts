@@ -1261,6 +1261,34 @@ describe('SessionTranscriptReader', () => {
     },
   );
 
+  it.each([
+    ['startup_context', true],
+    ['context_reminder', false],
+  ] as const)(
+    'replays a leading %s record and reports hasStartupContext=%s',
+    async (subtype, saved) => {
+      const message = {
+        role: 'user' as const,
+        parts: [{ text: '<system-reminder>\nprelude\n</system-reminder>' }],
+      };
+      const first = { ...record('p1', null, ''), type: 'system' as const };
+      const hello = record('u1', 'p1', 'hello');
+      await writeRecords([{ ...first, subtype, message }, hello]);
+      const service = svc();
+      const loaded = await service.loadSession(sessionId);
+      const legacy = buildApiHistoryFromConversation(loaded!.conversation);
+      expect(legacy).toMatchObject([message, hello.message!]);
+      for (const options of [NONE, all(false)]) {
+        const projection = await service.readRestoreProjection(
+          sessionId,
+          options,
+        );
+        expect(projection?.runtime.apiHistory).toMatchObject(legacy);
+        expect(projection?.runtime.hasStartupContext).toBe(saved);
+      }
+    },
+  );
+
   describe('last user prompt timestamp', () => {
     it('uses the effective main branch and ignores later non-user activity', async () => {
       const [u1, a1, u2, a2] = chain(...TWO_TURNS);
