@@ -34,6 +34,11 @@ import {
   WORKSPACE_RESTRICTED_SETTING_KEYS,
   WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '@qwen-code/settings/config/settingsUtils.js';
+import {
+  isSessionModelPolicy,
+  policyOptions,
+  validPolicyWrite,
+} from '../session-model-policy.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
@@ -106,6 +111,8 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
 const WEB_SHELL_SETTINGS = new Set([
+  'serve.newSessionModel',
+  'serve.subSessionModel',
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
@@ -354,6 +361,7 @@ function buildSettingsResponse(
   keys: ReadonlySet<string>,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted = true,
+  policyEnvAvailable = true,
 ): SettingsResponse {
   const loaded = readSettingsSnapshot(boundWorkspace, {
     environment,
@@ -364,6 +372,40 @@ function buildSettingsResponse(
   for (const key of keys) {
     const def = getSettingDefinition(key);
     if (!def) continue;
+    if (isSessionModelPolicy(key)) {
+      if (!workspaceTrusted || !policyEnvAvailable) continue;
+      const options = policyOptions(loaded, key, environment);
+      const saved = getNestedProperty(
+        loaded.workspace.settings as Record<string, unknown>,
+        key,
+      );
+      const effective =
+        saved === undefined
+          ? 'default'
+          : (options.find((option) => option.value === saved)?.value ??
+            'unavailable');
+      if (effective === 'unavailable')
+        options.push({
+          value: effective,
+          label: 'Channel unavailable — select another',
+        });
+      settings.push({
+        key,
+        type: 'enum',
+        label: def.label,
+        description: def.description,
+        category: def.category,
+        requiresRestart: false,
+        default: def.default,
+        options,
+        writableScopes: ['workspace'],
+        values: {
+          effective,
+          ...(saved !== undefined ? { workspace: effective } : {}),
+        },
+      });
+      continue;
+    }
 
     const mergedEffective = getNestedProperty(
       loaded.merged as Record<string, unknown>,
@@ -732,6 +774,8 @@ export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
+  /** Whether the primary runtime exposes an effective env for policy rows. */
+  policyEnvAvailable?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -858,6 +902,7 @@ export function registerWorkspaceSettingsRoutes(
         readableKeys,
         deps.env,
         deps.isWorkspaceTrusted?.() ?? true,
+        deps.policyEnvAvailable?.() ?? true,
       );
       res.status(200).json(response);
     } catch (err) {
@@ -973,6 +1018,22 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
+    if (
+      (isSessionModelPolicy(key) && deps.policyEnvAvailable?.() === false) ||
+      !validPolicyWrite(
+        boundWorkspace,
+        deps.env,
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
+    }
     const tightenOnlyWrite =
       mode === 'set'
         ? decideWorkspaceTightenOnlyWrite(
@@ -1225,10 +1286,17 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     // the Phase 3 core-route trust gate.
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     try {
+      const modelPolicyEnv = runtime.env?.effectiveEnv;
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
-        readableKeys,
-        runtime.env.effectiveEnv ?? {},
+        runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv
+          ? new Set(
+              [...readableKeys].filter((key) => !isSessionModelPolicy(key)),
+            )
+          : readableKeys,
+        modelPolicyEnv ?? {},
       );
       res.status(200).json(response);
     } catch (err) {
@@ -1332,6 +1400,26 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
     }
+    const modelPolicyEnv = runtime.env?.effectiveEnv;
+    if (
+      (isSessionModelPolicy(key) &&
+        (runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv)) ||
+      !validPolicyWrite(
+        runtime.workspaceCwd,
+        modelPolicyEnv ?? {},
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
+    }
     const tightenOnlyWrite =
       mode === 'set'
         ? decideWorkspaceTightenOnlyWrite(
@@ -1340,7 +1428,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             key,
             value,
             runtime.workspaceCwd,
-            runtime.env.effectiveEnv ?? {},
+            runtime.env?.effectiveEnv ?? {},
             runtime.trusted !== false,
             routeLabel,
           )
