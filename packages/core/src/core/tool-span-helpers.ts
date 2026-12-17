@@ -11,6 +11,7 @@ import { ToolErrorType, thrownToolErrorType } from '../tools/tool-error.js';
 import {
   ToolConfirmationOutcome,
   type AnyDeclarativeTool,
+  type ToolConfirmationPayload,
 } from '../tools/tools.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE } from './plan-mode-entry-policy.js';
@@ -20,6 +21,7 @@ import {
   TOOL_FAILURE_KIND_CANCELLED,
   TOOL_FAILURE_KIND_PERMISSION_DENIED,
   TOOL_FAILURE_KIND_PLAN_MODE_BLOCKED,
+  TOOL_FAILURE_KIND_TIMEOUT,
   TOOL_FAILURE_KIND_TOOL_EXCEPTION,
   type ToolFailureKind,
 } from '../telemetry/constants.js';
@@ -29,6 +31,7 @@ import {
   type ToolApprovalOutcome,
   type ToolApprovalSource,
   type ToolBlockedDecision,
+  type ToolBlockedSource,
 } from '../telemetry/session-tracing.js';
 
 export const TOOL_SPAN_STATUS_PRE_HOOK_BLOCKED =
@@ -134,6 +137,26 @@ export function mapConfirmationOutcomeToBlockedDecision(
     : 'proceed_always';
 }
 
+/**
+ * The decision and source for a call cancelled while it awaited approval.
+ * An explicit Cancel takes precedence over a concurrent global abort, so
+ * dashboards counting `decision: 'aborted'` aren't polluted by benign user
+ * actions that race with shutdown. A Cancel the user did not choose is
+ * recorded by its reason, from the system.
+ */
+export function mapCancelToBlockedDecision(
+  outcome: ToolConfirmationOutcome,
+  cancelReason: ToolConfirmationPayload['cancelReason'],
+  source: ToolBlockedSource,
+): { decision: ToolBlockedDecision; source: ToolBlockedSource } {
+  if (outcome !== ToolConfirmationOutcome.Cancel) {
+    return { decision: 'aborted', source: 'system' };
+  }
+  return cancelReason
+    ? { decision: cancelReason, source: 'system' }
+    : { decision: 'cancel', source };
+}
+
 export function buildSchedulerToolSpanAttrs(
   config: Config,
   reqInfo: ToolCallRequestInfo,
@@ -234,4 +257,33 @@ export function applyApprovalErrorToolSpanStatus(
     TOOL_FAILURE_KIND_TOOL_EXCEPTION,
     message,
   );
+}
+
+/**
+ * Finalizes status for a call whose execution threw, keeping the approval it
+ * already recorded: a structured denial or timeout keeps its own failure kind.
+ */
+export function applyExecutionErrorToolSpanStatus(
+  span: Span,
+  errorType: ToolErrorType,
+): void {
+  if (errorType === ToolErrorType.EXECUTION_DENIED) {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_PERMISSION_DENIED,
+      TOOL_SPAN_STATUS_PERMISSION_DENIED,
+    );
+  } else if (errorType === ToolErrorType.EXECUTION_TIMEOUT) {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_TIMEOUT,
+      TOOL_SPAN_STATUS_TOOL_TIMEOUT,
+    );
+  } else {
+    setToolSpanFailure(
+      span,
+      TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+      TOOL_SPAN_STATUS_TOOL_EXCEPTION,
+    );
+  }
 }
