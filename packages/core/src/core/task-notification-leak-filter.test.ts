@@ -90,6 +90,16 @@ describe('TaskNotificationLeakFilter', () => {
     });
   });
 
+  it('strips the echoed user role with the notification after a blank line', () => {
+    const text =
+      'Still working.\n\nuser<task-notification>\n<task-id>example</task-id>\n' +
+      '<kind>shell</kind>\n<status>completed</status>\n' +
+      '<summary>Example finished.</summary>\n</task-notification>';
+    const expected = { output: 'Still working.\n', stripped: true };
+    expect(run([text])).toEqual(expected);
+    expect(run(byChar(text))).toEqual(expected);
+  });
+
   it('preserves prose and indentation continuing after a stripped block', () => {
     const mid =
       'The check finished.\n<task-notification>\n<status>completed</status>\n' +
@@ -136,6 +146,9 @@ describe('TaskNotificationLeakFilter', () => {
 
   it('preserves fenced code blocks, inline code spans, indented code blocks, and blockquotes', () => {
     const preserved = [
+      'user<task-notification> is an opening tag.',
+      'user data\nuser',
+      '```xml\nuser<task-notification>\n</task-notification>\n```',
       '```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
       '~~~xml\n</status>\n<summary>Done.</summary>\n</task-notification>\n~~~',
       'Literal `snippet\n<task-notification>\n<status>completed</status>\n</task-notification>\n` end.',

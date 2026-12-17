@@ -18,7 +18,7 @@ const MAX_LINE_HEAD_CHARS = 128;
 
 // ponytail: only match 0-3 leading spaces so 4-space CommonMark indented code
 // blocks and blockquote (`>`) examples are preserved without a Markdown parser.
-const FULL_OPEN_RE = /^ {0,3}<task-notification(?:\s[^>]*)?>/i;
+const FULL_OPEN_RE = /^ {0,3}(?:user)?<task-notification(?:\s[^>]*)?>/i;
 const ORPHAN_START_RE =
   /^ {0,3}<(\/?)(task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective)(?:\s[^>]*)?>/i;
 const CLOSE_TAG_RE = /<\/task-notification>[ \t]*(?:\r?\n|$)/i;
@@ -405,14 +405,15 @@ export class TaskNotificationLeakFilter {
       }
 
       if (!this.fenceChar && this.openTicks === 0) {
-        if (/^ {0,3}$/.test(combined)) {
+        // The echoed user role can arrive one character at a time.
+        if (/^ {0,3}(?:u|us|use|user)?$/i.test(combined)) {
           this.lineHead = combined;
           queue = rest;
           continue;
         }
         if (
           nl === -1 &&
-          /^ {0,3}<[^\n>]*$/.test(combined) &&
+          /^ {0,3}(?:user)?<[^\n>]*$/i.test(combined) &&
           combined.length < MAX_LINE_HEAD_CHARS
         ) {
           this.lineHead = combined;
