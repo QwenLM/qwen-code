@@ -289,7 +289,11 @@ describe('BaseLlmClient', () => {
           { color: 'cyan' },
           { maxAttempts: 1, boundedRetries: true },
         );
-        expectRetriedWith({ maxAttempts: 1, persistentMode: false });
+        expectRetriedWith({
+          maxAttempts: 1,
+          persistentMode: false,
+          boundedRetries: true,
+        });
         vi.mocked(retryWithBackoff).mockClear();
         await generateJsonWith({ color: 'blue' });
         expectRetriedWith({ persistentMode: true });
@@ -610,6 +614,23 @@ describe('BaseLlmClient', () => {
         authType: AuthType.USE_OPENAI,
       });
 
+    it('keeps explicitly bounded text requests out of persistent retries', async () => {
+      vi.mocked(isUnattendedMode).mockReturnValue(true);
+      try {
+        await summarize({ maxAttempts: 3, boundedRetries: true });
+        expectRetriedWith({
+          maxAttempts: 3,
+          persistentMode: false,
+          boundedRetries: true,
+        });
+        vi.mocked(retryWithBackoff).mockClear();
+        await summarize({ maxAttempts: 3 });
+        expectRetriedWith({ maxAttempts: 3, persistentMode: true });
+      } finally {
+        vi.mocked(isUnattendedMode).mockReturnValue(false);
+      }
+    });
+
     it('routes through generateContentStream, concatenates deltas, trims once, and captures final-chunk usage', async () => {
       const usage = {
         promptTokenCount: 11,
@@ -671,6 +692,15 @@ describe('BaseLlmClient', () => {
 
       expect(mockGenerateContentStream).toHaveBeenCalledWith(
         expect.objectContaining({ promptCacheSharing: true }),
+        '',
+      );
+    });
+
+    it('forwards the system-only cache marker to the provider request', async () => {
+      await summarize({ promptCacheSystemOnly: true });
+
+      expect(mockGenerateContentStream).toHaveBeenCalledWith(
+        expect.objectContaining({ promptCacheSystemOnly: true }),
         '',
       );
     });

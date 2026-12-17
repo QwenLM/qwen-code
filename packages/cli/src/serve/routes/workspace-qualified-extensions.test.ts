@@ -11,12 +11,12 @@ import { promises as fsp } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
-import {
-  ExtensionManager,
-  hashDaemonWorkspace,
-  type Extension,
-  type ExtensionStoreSnapshot,
+import type {
+  Extension,
+  ExtensionStoreSnapshot,
 } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { createServeApp } from '../server.js';
 import { ClientMcpSenderRegistry } from '../acp-http/client-mcp-sender-registry.js';
 import {
@@ -31,7 +31,7 @@ import {
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { ConversationWorkspace } from '../conversations/conversation-workspace.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import * as settingsModule from '../../config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 
 const extensionId = 'a'.repeat(64);
 const secondExtensionId = 'b'.repeat(64);
@@ -820,6 +820,7 @@ describe('extension management v2 REST', () => {
       });
       expect(loadSettings).toHaveBeenCalledWith(h.secondary.workspaceCwd, {
         consumeCorruptionEnvVars: false,
+        preserveInvalidWorkspaceSettings: true,
         skipLoadEnvironment: true,
         skipWorkspaceSettings: false,
         workspaceTrusted: true,

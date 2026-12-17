@@ -5,7 +5,6 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,23 +19,17 @@ import {
   isGitHubRateLimitMessage,
   parseGhPrView,
 } from './github-prs.js';
+import {
+  batchPrUrls,
+  extractAliasedNumbers,
+  fakeGhOnPath,
+  getFieldArg,
+  graphqlOk,
+  makeGhBatchTmpDir,
+  type GhExecCallback,
+} from '../test-utils/github-prs-batch-fixtures.js';
 
 const mockExecFile = vi.mocked(execFile);
-
-type ExecCallback = (err: Error | null, stdout: string, stderr: string) => void;
-
-function makeTmpDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'github-prs-batch-test-'));
-}
-
-function fakeGhOnPath(dir: string): Record<string, string> {
-  const bin = path.join(dir, 'bin');
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 0\n', {
-    mode: 0o755,
-  });
-  return { PATH: bin };
-}
 
 function checkRun(
   name: string,
@@ -62,6 +55,8 @@ function graphqlPrNode(
     url: string;
     title: string;
     headRefOid: string;
+    headRefName: string;
+    baseRefName: string;
     state: string;
     isDraft: boolean;
     mergeable: string;
@@ -78,6 +73,12 @@ function graphqlPrNode(
     url: overrides.url ?? `https://github.com/o/r/pull/${number}`,
     title: overrides.title ?? `PR #${number}`,
     headRefOid,
+    ...(overrides.headRefName !== undefined
+      ? { headRefName: overrides.headRefName }
+      : {}),
+    ...(overrides.baseRefName !== undefined
+      ? { baseRefName: overrides.baseRefName }
+      : {}),
     state: overrides.state ?? 'OPEN',
     isDraft: overrides.isDraft ?? false,
     mergeable: overrides.mergeable ?? 'MERGEABLE',
@@ -136,32 +137,6 @@ function ghPrViewJson(number: number, overrides: Record<string, unknown> = {}) {
   });
 }
 
-function extractAliasedNumbers(query: string): Array<[string, number]> {
-  const matches: Array<[string, number]> = [];
-  for (const m of query.matchAll(
-    /\b(pr\d+):\s*pullRequest\(number:\s*(\d+)\)/g,
-  )) {
-    matches.push([m[1]!, Number(m[2]!)]);
-  }
-  return matches;
-}
-
-function getFieldArg(args: string[], key: string): string | undefined {
-  const field = args.find((arg) => arg.startsWith(`${key}=`));
-  return field?.slice(key.length + 1);
-}
-
-function graphqlOk(repoObj: Record<string, unknown>): string {
-  return JSON.stringify({ data: { repository: repoObj } });
-}
-
-function prUrls(
-  count: number,
-  base = 'https://github.com/o/r/pull/',
-): string[] {
-  return Array.from({ length: count }, (_, i) => `${base}${i + 1}`);
-}
-
 function buildRepoObj(
   query: string,
   urlPrefix = 'https://github.com/o/r/pull/',
@@ -176,7 +151,7 @@ function buildRepoObj(
 function mockGraphqlAllOk(urlPrefix = 'https://github.com/o/r/pull/'): void {
   mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
     const query = getFieldArg(rawArgs as string[], 'query')!;
-    (cb as ExecCallback)(null, graphqlOk(buildRepoObj(query, urlPrefix)), '');
+    (cb as GhExecCallback)(null, graphqlOk(buildRepoObj(query, urlPrefix)), '');
     return {} as ReturnType<typeof execFile>;
   });
 }
@@ -186,7 +161,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
   let baseEnv: Record<string, string>;
 
   beforeEach(() => {
-    tmpDir = makeTmpDir();
+    tmpDir = makeGhBatchTmpDir('github-prs-batch-test-');
     baseEnv = fakeGhOnPath(tmpDir);
     mockExecFile.mockReset();
   });
@@ -198,7 +173,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
 
   it('retains a complete sibling despite rate limit stderr and stops before fallback', async () => {
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         Object.assign(new Error('exit'), { code: 1 }),
         JSON.stringify({
           data: { repository: { pr0: null, pr1: graphqlPrNode(2) } },
@@ -208,7 +183,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
       );
       return {} as ReturnType<typeof execFile>;
     });
-    const urls = prUrls(2);
+    const urls = batchPrUrls(2);
     const result = await fetchGitHubPullRequestViewsBatch(
       urls,
       tmpDir,
@@ -224,7 +199,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
 
   it('checks permission to start again before the next page', async () => {
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         graphqlOk({
           pr0: graphqlPrNode(1, { hasNextPage: true, endCursor: 'more' }),
@@ -234,7 +209,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
       );
       return {} as ReturnType<typeof execFile>;
     });
-    const urls = prUrls(2);
+    const urls = batchPrUrls(2);
     const result = await fetchGitHubPullRequestViewsBatch(
       urls,
       tmpDir,
@@ -274,7 +249,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
   });
 
   it('batches 20 same-repo PRs into 1 gh api graphql spawn, strips GH_REPO, and never queries rollup.state', async () => {
-    const urls = prUrls(
+    const urls = batchPrUrls(
       GITHUB_PR_VIEW_BATCH_SIZE,
       'https://github.com/QwenLM/qwen-code/pull/',
     );
@@ -311,17 +286,56 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     });
   });
 
+  it('requests both branch refs in the fragment and carries them into the view', async () => {
+    const urls = batchPrUrls(2);
+    mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
+      const args = rawArgs as string[];
+      const query = getFieldArg(args, 'query')!;
+      const repoObj: Record<string, unknown> = {};
+      for (const [alias, num] of extractAliasedNumbers(query)) {
+        repoObj[alias] = graphqlPrNode(num, {
+          url: `https://github.com/o/r/pull/${num}`,
+          headRefName: `feat/${num}`,
+          baseRefName: num === 1 ? 'main' : 'feat/1',
+        });
+      }
+      (cb as GhExecCallback)(null, graphqlOk(repoObj), '');
+      return {} as ReturnType<typeof execFile>;
+    });
+
+    const results = await fetchGitHubPullRequestViewsBatch(
+      urls,
+      tmpDir,
+      baseEnv,
+    );
+
+    const query = getFieldArg(
+      mockExecFile.mock.calls[0]![1] as string[],
+      'query',
+    )!;
+    expect(query).toMatch(
+      /fragment PrViewFields on PullRequest \{[^}]*\bheadRefName\b/,
+    );
+    expect(query).toMatch(
+      /fragment PrViewFields on PullRequest \{[^}]*\bbaseRefName\b/,
+    );
+    expect(results.get(urls[1]!)).toMatchObject({
+      kind: 'ok',
+      view: { headRefName: 'feat/2', baseRefName: 'feat/1' },
+    });
+  });
+
   it('splits >20 PRs into bounded chunks and delegates single-PR tails/groups to gh pr view', async () => {
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       if (args[0] === 'api' && args[1] === 'graphql') {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           graphqlOk(buildRepoObj(getFieldArg(args, 'query')!)),
           '',
         );
       } else {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           ghPrViewJson(Number(args[2]!.split('/').pop())),
           '',
@@ -330,7 +344,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
       return {} as ReturnType<typeof execFile>;
     });
 
-    const urls21 = prUrls(21);
+    const urls21 = batchPrUrls(21);
     const res21 = await fetchGitHubPullRequestViewsBatch(
       urls21,
       tmpDir,
@@ -349,7 +363,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     expect(res21.size).toBe(21);
 
     mockExecFile.mockClear();
-    const urls45 = prUrls(45);
+    const urls45 = batchPrUrls(45);
     const res45 = await fetchGitHubPullRequestViewsBatch(
       urls45,
       tmpDir,
@@ -390,7 +404,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
         const repo = getFieldArg(args, 'repo')!;
         const hostIdx = args.indexOf('--hostname');
         const host = hostIdx >= 0 ? args[hostIdx + 1]! : env['GH_HOST']!;
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           graphqlOk(
             buildRepoObj(
@@ -403,7 +417,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
       } else {
         const viewUrl = args[2]!;
         const num = Number(viewUrl.split('/').pop());
-        (cb as ExecCallback)(null, ghPrViewJson(num, { url: viewUrl }), '');
+        (cb as GhExecCallback)(null, ghPrViewJson(num, { url: viewUrl }), '');
       }
       return {} as ReturnType<typeof execFile>;
     });
@@ -558,7 +572,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     );
 
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         graphqlOk({
           pr0: graphqlPrNode(1, {
@@ -605,7 +619,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       if (args[0] === 'pr' && args[1] === 'view') {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           ghPrViewJson(4, { title: 'Subfield Fallback' }),
           '',
@@ -613,7 +627,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
         return {} as ReturnType<typeof execFile>;
       }
       const exitErr = Object.assign(new Error('exit 1'), { code: 1 });
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         exitErr,
         JSON.stringify({
           data: {
@@ -671,7 +685,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     // Repository-level NOT_FOUND fails the whole chunk without per-PR retries.
     mockExecFile.mockReset();
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         Object.assign(new Error('exit 1'), { code: 1 }),
         JSON.stringify({
           data: { repository: null },
@@ -707,15 +721,15 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
 
   it('short-circuits same-host chunks and sibling repos on rate limit without falling back, keeping other hosts alive', async () => {
     const githubUrls = [
-      ...prUrls(25, 'https://github.com/o/repo-a/pull/'),
-      ...prUrls(2, 'https://github.com/o/repo-b/pull/'),
+      ...batchPrUrls(25, 'https://github.com/o/repo-a/pull/'),
+      ...batchPrUrls(2, 'https://github.com/o/repo-b/pull/'),
     ];
-    const gheUrls = prUrls(2, 'https://ghe.example.com/team/app/pull/');
+    const gheUrls = batchPrUrls(2, 'https://ghe.example.com/team/app/pull/');
 
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       if (args[args.indexOf('--hostname') + 1] === 'github.com') {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           Object.assign(new Error('exit 1'), { code: 1 }),
           JSON.stringify({
             errors: [
@@ -729,7 +743,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
         );
         return {} as ReturnType<typeof execFile>;
       }
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         graphqlOk(
           buildRepoObj(
@@ -762,7 +776,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       if (args[0] === 'api' && args[1] === 'graphql') {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           Object.assign(new Error('exit 1'), { code: 1 }),
           JSON.stringify({
             errors: [
@@ -776,7 +790,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
         );
       } else {
         const num = Number(args[2]!.split('/').pop());
-        (cb as ExecCallback)(null, ghPrViewJson(num), '');
+        (cb as GhExecCallback)(null, ghPrViewJson(num), '');
       }
       return {} as ReturnType<typeof execFile>;
     });
@@ -793,7 +807,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     // Batch timeout followed by 1st single-PR timeout -> short-circuits remaining PRs.
     mockExecFile.mockReset();
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         Object.assign(new Error('killed'), {
           killed: true,
           code: null,
@@ -806,7 +820,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     });
 
     const timedOut = await fetchGitHubPullRequestViewsBatch(
-      prUrls(3),
+      batchPrUrls(3),
       tmpDir,
       baseEnv,
     );
@@ -821,7 +835,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     // ENOENT short-circuits all groups.
     mockExecFile.mockReset();
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }),
         '',
         '',
@@ -830,8 +844,8 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     });
     const unavailable = await fetchGitHubPullRequestViewsBatch(
       [
-        ...prUrls(2, 'https://github.com/o/a/pull/'),
-        ...prUrls(2, 'https://ghe.example.com/o/b/pull/'),
+        ...batchPrUrls(2, 'https://github.com/o/a/pull/'),
+        ...batchPrUrls(2, 'https://ghe.example.com/o/b/pull/'),
       ],
       tmpDir,
       baseEnv,
@@ -847,14 +861,14 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     const controller = new AbortController();
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       controller.abort();
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         graphqlOk(buildRepoObj(getFieldArg(rawArgs as string[], 'query')!)),
         '',
       );
       return {} as ReturnType<typeof execFile>;
     });
-    await fetchGitHubPullRequestViewsBatch(prUrls(25), tmpDir, baseEnv, {
+    await fetchGitHubPullRequestViewsBatch(batchPrUrls(25), tmpDir, baseEnv, {
       signal: controller.signal,
     });
     expect(mockExecFile).toHaveBeenCalledTimes(1);

@@ -28,11 +28,15 @@ import {
   claimPrWatchOwnership,
   defaultPrWatchDir,
   deletePrWatchState,
+  parsePrWatchAuditState,
   parsePrWatchState,
+  PR_WATCH_AUDIT_MODEL_ID_MAX_LENGTH,
+  PR_WATCH_AUDIT_SUMMARY_MAX_LENGTH,
   PR_WATCH_CI_FIRED_CAP,
   PR_WATCH_DELIVERED_CAP,
   PR_WATCH_PENDING_CAP,
   prWatchFileKey,
+  updatePrWatchAuditState,
   prWatchFilePath,
   prWatchOwnerPath,
   readPrWatchState,
@@ -89,6 +93,34 @@ describe('pr-watch-store', () => {
     expect(parsePrWatchState({ pr: { ...identity, number: 0 } })).toBeNull();
   });
 
+  it('round-trips the branch refs a stacked PR needs outside the listing window', () => {
+    const rich = minimalState({
+      state: 'open',
+      headRefName: 'feat/down',
+      baseRefName: 'feat/up',
+    });
+
+    expect(parsePrWatchState(rich, identity)).toEqual(rich);
+  });
+
+  it.each([
+    ['an over-long head ref', { headRefName: 'x'.repeat(256) }],
+    ['an over-long base ref', { baseRefName: 'x'.repeat(256) }],
+    ['a control character in the head ref', { headRefName: 'feat/a\nb' }],
+    ['a control character in the base ref', { baseRefName: 'feat/a\u0000b' }],
+    ['a non-string head ref', { headRefName: 42 }],
+    ['a non-string base ref', { baseRefName: false }],
+    ['an empty head ref', { headRefName: '' }],
+  ] as ReadonlyArray<readonly [string, Record<string, unknown>]>)(
+    'refuses %s',
+    (_label, patch) => {
+      // Deliberately malformed: the validator reads untrusted JSON off disk.
+      expect(
+        parsePrWatchState(minimalState(patch as never), identity),
+      ).toBeNull();
+    },
+  );
+
   it('round-trips the UI activity snapshot fields', () => {
     const rich = minimalState({
       observedAt: '2026-12-01T10:01:00Z',
@@ -108,6 +140,9 @@ describe('pr-watch-store', () => {
       },
     });
     expect(parsePrWatchState(rich, identity)).toEqual(rich);
+    expect(
+      parsePrWatchState(minimalState({ commentsChangedAt: 'invalid' })),
+    ).toBeNull();
     expect(
       parsePrWatchState(
         minimalState({ latestComment: { id: 'x', createdAt: 'invalid' } }),
@@ -884,6 +919,100 @@ describe('pr-watch-store', () => {
       expect(
         parsePrWatchState(minimalState({ approvedByTotal: badTotal })),
       ).toBeNull();
+    }
+  });
+
+  it('validates, persists, preserves on omitted writes, and clears optional audit state', async () => {
+    const validAudit = {
+      phase: 'clean' as const,
+      targetHeadSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      auditedHeadSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      openEndedCleanRounds: 2,
+      totalRounds: 3,
+      lastVerdict: 'clean' as const,
+      lastModelServiceId: 'deepseek-v4.1-flash-1217(openai)',
+      lastReasoningEffort: 'max',
+      lastSummary: 'No defects found.',
+      updatedAt: '2026-12-15T12:00:00.000Z',
+    };
+    const withAudit = minimalState({ audit: validAudit });
+    expect(parsePrWatchState(withAudit)).toEqual(withAudit);
+
+    // Rejects invalid phases, out-of-range rounds, control chars, and oversized strings.
+    expect(
+      parsePrWatchAuditState({
+        phase: 'unknown',
+        openEndedCleanRounds: 0,
+        totalRounds: 0,
+      }),
+    ).toBeNull();
+    expect(
+      parsePrWatchAuditState({
+        phase: 'open_ended',
+        openEndedCleanRounds: -1,
+        totalRounds: 0,
+      }),
+    ).toBeNull();
+    expect(
+      parsePrWatchAuditState({
+        phase: 'open_ended',
+        openEndedCleanRounds: 0,
+        totalRounds: 1,
+        lastSummary: 'x'.repeat(PR_WATCH_AUDIT_SUMMARY_MAX_LENGTH + 1),
+      }),
+    ).toBeNull();
+    expect(
+      parsePrWatchAuditState({
+        phase: 'open_ended',
+        openEndedCleanRounds: 0,
+        totalRounds: 1,
+        lastModelServiceId: 'm'.repeat(PR_WATCH_AUDIT_MODEL_ID_MAX_LENGTH + 1),
+      }),
+    ).toBeNull();
+    expect(
+      parsePrWatchAuditState({
+        phase: 'open_ended',
+        openEndedCleanRounds: 0,
+        totalRounds: 1,
+        lastSummary: 'line1\nline2',
+      }),
+    ).toBeNull();
+
+    // Round-trip on disk and verify omitting `audit` preserves existing on-disk `audit`.
+    await writePrWatchState(dir, identity, withAudit);
+    await writePrWatchState(
+      dir,
+      identity,
+      minimalState({ headSha: 'new-head' }),
+    );
+    const preserved = await readPrWatchState(dir, identity);
+    expect(preserved.kind).toBe('state');
+    if (preserved.kind === 'state') {
+      expect(preserved.state.headSha).toBe('new-head');
+      expect(preserved.state.audit).toEqual(validAudit);
+    }
+
+    // updatePrWatchAuditState updates or explicitly clears `audit`.
+    const updated = await updatePrWatchAuditState(dir, identity, {
+      phase: 'needs_human',
+      targetHeadSha: 'new-head',
+      openEndedCleanRounds: 0,
+      totalRounds: 5,
+      lastVerdict: 'findings',
+      lastSummary: 'Escalated after cap.',
+    });
+    expect(updated).toBe(true);
+    const afterUpdate = await readPrWatchState(dir, identity);
+    expect(afterUpdate.kind).toBe('state');
+    if (afterUpdate.kind === 'state') {
+      expect(afterUpdate.state.audit?.phase).toBe('needs_human');
+    }
+
+    expect(await updatePrWatchAuditState(dir, identity, undefined)).toBe(true);
+    const afterClear = await readPrWatchState(dir, identity);
+    expect(afterClear.kind).toBe('state');
+    if (afterClear.kind === 'state') {
+      expect(afterClear.state.audit).toBeUndefined();
     }
   });
 });

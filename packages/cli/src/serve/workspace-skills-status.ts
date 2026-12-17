@@ -50,11 +50,11 @@ import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
 import * as fs from 'node:fs/promises';
 import { watch, type FSWatcher } from 'chokidar';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { resolveLanguage, resolveLanguageSetting } from '../i18n/index.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
-import { mapSkillConfigToStatus } from '../runtime/workspace-skills-mapping.js';
-import { resolveSkillSettings } from '../config/skill-settings.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { mapSkillConfigToStatus } from '@qwen-code/serve/support/runtime/workspace-skills-mapping.js';
+import { resolveSkillSettings } from '@qwen-code/serve/support/config/skill-settings.js';
 import {
   WORKSPACE_SKILLS_REVALIDATE_INTERVAL_MS,
   WORKSPACE_SKILLS_REVALIDATE_TIMEOUT_MS,
@@ -446,6 +446,7 @@ async function buildWorkspaceSkillsStatus(
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !workspaceTrusted,
       workspaceTrusted,
+      preserveInvalidWorkspaceSettings: true,
     });
     const rawLanguage = settings.merged.general?.language;
     const locale = resolveLanguage(

@@ -55,6 +55,8 @@ import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 interface MessageItemProps {
   hookTurn?: HookStatisticsTurn;
   message: Message;
+  /** Owning transcript key that qualifies read-aloud playback identity. */
+  sessionKey?: string;
   pendingApproval?: PermissionRequest | null;
   /** Run /context detail, exactly like typing it (context-usage panels). */
   onShowContextDetail?: () => void;
@@ -117,6 +119,7 @@ interface MessageItemProps {
 
 export const MessageItem = memo(function MessageItem({
   message,
+  sessionKey,
   pendingApproval,
   onShowContextDetail,
   onOpenMemoryFile,
@@ -251,6 +254,8 @@ export const MessageItem = memo(function MessageItem({
         return (
           <AssistantMessageRow
             messageId={message.id}
+            sessionKey={sessionKey}
+            sourceRecordIds={message.sourceRecordIds}
             hookTurn={hookTurn}
             content={message.content}
             author={message.author}
@@ -304,6 +309,7 @@ export const MessageItem = memo(function MessageItem({
         return (
           <ToolGroup
             tools={message.tools}
+            sourceRecordIds={message.sourceRecordIds}
             onTurnOutputOpen={onTurnOutputOpen}
             onToolResultOpen={onToolResultOpen}
             thoughts={message.thoughts}
@@ -659,6 +665,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
     case 'assistant':
       return (
         next.role === 'assistant' &&
+        stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         prev.content === next.content &&
         prev.isStreaming === next.isStreaming &&
         agentMessagesEqual(prev.agentMessage, next.agentMessage)

@@ -127,6 +127,8 @@ export interface HostedSession {
     digest: string;
     abort: AbortController;
     settling?: Promise<void>;
+    /** Non-abortable operation borrowing `active` for mutual exclusion. */
+    nonAbortable?: 'file_rewind';
     /** Foreground child results the Turn waits for; while any, it takes no Turn slot. */
     childWaits?: number;
   };

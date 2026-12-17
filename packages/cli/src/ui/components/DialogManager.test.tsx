@@ -6,7 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
-import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
 import { parseRule } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import { SettingScope } from '../../config/settings.js';
 import { renderWithProviders, withProviders } from '../../test-utils/render.js';

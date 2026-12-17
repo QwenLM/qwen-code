@@ -249,7 +249,10 @@ function budgetOutputTokensForWindow(
     contentGeneratorConfig?.contextWindowSize,
   ].find((v): v is number => typeof v === 'number' && v > 0);
   const room =
-    (declaredWindow ?? tokenLimit(model, 'input')) -
+    (declaredWindow ??
+      tokenLimit(model, 'input', {
+        baseUrl: contentGeneratorConfig?.baseUrl,
+      })) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
@@ -367,6 +370,11 @@ export interface GenerateTextOptions {
    */
   maxAttempts?: number;
   /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
+  boundedRetries?: boolean;
+  /**
    * Stream the response instead of awaiting the whole non-streaming body.
    * Defaults to `false` (unchanged non-streaming behavior). Opt in to keep the
    * HTTP connection alive against BFF gateways whose `proxy_read_timeout` would
@@ -380,6 +388,11 @@ export interface GenerateTextOptions {
    * the adapter deliberately excludes the final message from cache marking.
    */
   promptCacheSharing?: boolean;
+  /**
+   * Mark only the system prompt for prompt caching, for a request whose
+   * conversation no later request resends.
+   */
+  promptCacheSystemOnly?: boolean;
   /**
    * When true, throw instead of silently falling back to the main generator if
    * a distinct generator for `model` can't be created (model not registered, or
@@ -506,6 +519,10 @@ export interface GenerateJsonOptions {
    * The maximum number of attempts for the request.
    */
   maxAttempts?: number;
+  /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
   boundedRetries?: boolean;
 }
 
@@ -615,6 +632,7 @@ export class BaseLlmClient {
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -746,6 +764,7 @@ export class BaseLlmClient {
         config: budgetedConfig,
         contents: requestContents,
         ...(options.promptCacheSharing && { promptCacheSharing: true }),
+        ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
       };
 
       // Both branches resolve to the same `{ text, usage }` shape so a single
@@ -791,7 +810,8 @@ export class BaseLlmClient {
         ...(isolatedRequest && { singleAttempt: true }),
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
-        persistentMode: isUnattendedMode(),
+        persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -981,7 +1001,9 @@ export class BaseLlmClient {
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
         : (contentGeneratorConfig?.contextWindowSize ??
-          knownTokenLimit(effectiveModel, 'input')),
+          knownTokenLimit(effectiveModel, 'input', {
+            baseUrl: contentGeneratorConfig?.baseUrl,
+          })),
     };
   }
 

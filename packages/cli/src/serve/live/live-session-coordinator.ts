@@ -7,11 +7,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  escapeXml,
-  stripTerminalControlSequences,
-  type SessionListItem,
-} from '@qwen-code/qwen-code-core';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
+import { escapeXml } from '@qwen-code/qwen-code-core/utils/xml.js';
+import type { SessionListItem } from '@qwen-code/qwen-code-core';
 import type {
   AcpSessionBridge,
   BridgeSession,
@@ -54,7 +52,7 @@ import {
   LIVE_SESSION_SOURCE_PREFIX,
 } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import { getErrorMessage } from '../../utils/errors.js';
+import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 
 export { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 
@@ -1915,6 +1913,7 @@ export class LiveSessionCoordinator {
               locator.sessionId,
               {
                 sessionId: locator.sessionId,
+                _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
                 prompt: [{ type: 'text', text: prompt }],
               },
               signal,

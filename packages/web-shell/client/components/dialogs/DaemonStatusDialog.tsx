@@ -19,7 +19,28 @@ import {
   type DaemonSlowRouteSummary,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
+  type DaemonStatusReportSession,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
+import {
+  ChannelRecoveryAction,
+  type ChannelRecoveryFeedback,
+} from './daemon-ops/ChannelRecoveryAction';
+import opsStyles from './daemon-ops/DaemonOps.module.css';
+import {
+  cancelDiagnosticsSession,
+  formatActionError,
+  releaseDiagnosticsSession,
+  restartWorkspaceChannels,
+  type DaemonOpsClient,
+} from './daemon-ops/daemon-ops-actions';
+import {
+  isChannelWorkerUnhealthy,
+  resolveRecoverableChannelIssue,
+  resolveRestartTargetChannels,
+  type ChannelRecoveryTarget,
+} from './daemon-ops/daemon-ops-model';
 import {
   getAllowedDaemonOrigin,
   getDaemonToken,
@@ -41,7 +62,10 @@ import {
 } from '../../utils/clipboard';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
+import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
+import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
+import { hasManagedAppMarker } from '../../ManagedStandaloneApp';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -53,7 +77,10 @@ import {
   type ChartInteractionMode,
   type ChartSeries,
 } from './SvgLineChart';
-import { UsageDashboardTab } from './UsageDashboardTab';
+import {
+  USAGE_DASHBOARD_HEATMAP_DAYS,
+  UsageDashboardTab,
+} from './UsageDashboardTab';
 import {
   formatOverloadDiagnosticsText,
   getDaemonOverloadCopy,
@@ -62,6 +89,10 @@ import {
 } from './daemon-overload-copy';
 import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
 import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
+import {
+  DaemonCleanupSection,
+  type DaemonCleanupClient,
+} from './DaemonCleanupSection';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   DAEMON_HEALTH_POLL_INTERVAL_MS,
@@ -127,6 +158,8 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'channel_restore_failed',
   'daemon_log_degraded',
   'daemon_memory_pressure',
+  'daemon_host_memory_high',
+  'daemon_host_memory_critical',
   'daemon_disk_low',
   'daemon_disk_critical',
   'native_scanner_unavailable',
@@ -905,6 +938,10 @@ function DaemonStatusDialogInner({
   onSummarySync,
   onPollingActiveChange,
   onOpenDaemonSettings,
+  onOpenSession,
+  onOpenWorktrees,
+  currentSessionId,
+  managedLocalOpsEnabled = hasManagedAppMarker(),
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -916,6 +953,10 @@ function DaemonStatusDialogInner({
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onOpenWorktrees?: () => void;
+  currentSessionId?: string;
+  managedLocalOpsEnabled?: boolean;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -1001,6 +1042,7 @@ function DaemonStatusDialogInner({
   const summary = useStatusReport({
     autoLoad: !connectionsOnly,
     detail: 'summary',
+    incrementalMetrics: true,
   });
   const full = useStatusReport({
     autoLoad: !connectionsOnly,
@@ -1075,10 +1117,151 @@ function DaemonStatusDialogInner({
     };
   }, [connectionsOnly, autoRefreshPaused]);
 
+  const [managedOpsRefreshKey, setManagedOpsRefreshKey] = useState(0);
   const refreshAll = useCallback(() => {
     void summaryReload();
     void fullReload();
+    setManagedOpsRefreshKey((count) => count + 1);
   }, [summaryReload, fullReload]);
+
+  const opsClient = (workspace as { client?: DaemonOpsClient }).client;
+  const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    // Reset on mount: StrictMode replays mount→unmount→mount and the ref
+    // survives the replay, so without this the flag sticks at false and every
+    // channel restart result is dropped.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const [channelRecoveryState, setChannelRecoveryState] = useState<
+    Record<string, ChannelRecoveryFeedback>
+  >({});
+  const channelBusyRef = useRef<Map<string, symbol>>(new Map());
+  const prevBaseUrlRef = useRef(workspace.baseUrl);
+  useEffect(() => {
+    if (prevBaseUrlRef.current === workspace.baseUrl) return;
+    prevBaseUrlRef.current = workspace.baseUrl;
+    channelBusyRef.current.clear();
+    setChannelRecoveryState((prev) =>
+      Object.keys(prev).length === 0 ? prev : {},
+    );
+  }, [workspace.baseUrl]);
+
+  const handleCancelSession = useMemo(() => {
+    if (!opsClient || typeof opsClient.cancel !== 'function') return undefined;
+    return async (session: DaemonStatusReportSession) => {
+      await cancelDiagnosticsSession(opsClient, session);
+      refreshAll();
+    };
+  }, [opsClient, refreshAll]);
+
+  const handleReleaseSession = useMemo(() => {
+    if (!opsClient || typeof opsClient.closeSession !== 'function') {
+      return undefined;
+    }
+    return async (session: DaemonStatusReportSession) => {
+      await releaseDiagnosticsSession(opsClient, session, {
+        invalidateWorkspace: (cwd) => {
+          getSessionCatalogStore(opsClient as DaemonClient).invalidateWorkspace(
+            cwd,
+          );
+        },
+      });
+      refreshAll();
+    };
+  }, [opsClient, refreshAll]);
+
+  const handleRestartChannelTarget = useMemo(() => {
+    if (!opsClient || typeof opsClient.workspaceByCwd !== 'function') {
+      return undefined;
+    }
+    return (target: ChannelRecoveryTarget) => {
+      if (channelBusyRef.current.has(target.key)) return;
+      const requestToken = Symbol(target.key);
+      channelBusyRef.current.set(target.key, requestToken);
+      const isCurrentRequest = () =>
+        mountedRef.current &&
+        channelBusyRef.current.get(target.key) === requestToken;
+      setChannelRecoveryState((prev) => ({
+        ...prev,
+        [target.key]: { status: 'busy' },
+      }));
+      void restartWorkspaceChannels(opsClient, target)
+        .then((outcome) => {
+          if (!isCurrentRequest()) return;
+          if (outcome.noneConfigured) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'empty',
+                message: t('daemonOps.channel.noneConfigured'),
+              },
+            }));
+            return;
+          }
+          if (outcome.failed.length === 0) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'ok',
+                message: t('daemonOps.channel.restarted', {
+                  channels: outcome.succeeded.join(', '),
+                }),
+              },
+            }));
+            refreshAll();
+            return;
+          }
+          if (outcome.succeeded.length > 0) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'partial',
+                message: t('daemonOps.channel.partialFailure', {
+                  ok: outcome.succeeded.length,
+                  failed: outcome.failed
+                    .map((item) => `${item.channel} (${item.error})`)
+                    .join(', '),
+                }),
+              },
+            }));
+            refreshAll();
+            return;
+          }
+          setChannelRecoveryState((prev) => ({
+            ...prev,
+            [target.key]: {
+              status: 'error',
+              message: t('daemonOps.channel.failed', {
+                error: outcome.failed
+                  .map((item) => `${item.channel}: ${item.error}`)
+                  .join('; '),
+              }),
+            },
+          }));
+        })
+        .catch((err: unknown) => {
+          if (!isCurrentRequest()) return;
+          setChannelRecoveryState((prev) => ({
+            ...prev,
+            [target.key]: {
+              status: 'error',
+              message: t('daemonOps.channel.failed', {
+                error: formatActionError(err),
+              }),
+            },
+          }));
+        })
+        .finally(() => {
+          if (channelBusyRef.current.get(target.key) === requestToken) {
+            channelBusyRef.current.delete(target.key);
+          }
+        });
+    };
+  }, [opsClient, refreshAll, t]);
 
   // Prefer the continuously-refreshed summary for the top cards; fall back to
   // the full report so the dashboard still renders if only that has landed.
@@ -1154,7 +1337,10 @@ function DaemonStatusDialogInner({
       return;
     }
     void workspaceActions
-      .loadUsageDashboard({ range: 'today' })
+      .loadUsageDashboard({
+        range: 'today',
+        heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
+      })
       .catch(() => {});
   }, [
     connectionsOnly,
@@ -1488,6 +1674,7 @@ function DaemonStatusDialogInner({
     return (
       <div className={styles.dialog}>
         <RemoteAccessSettingsCard />
+        <OAuthSessionCard />
         {connectionCard}
       </div>
     );
@@ -1525,6 +1712,14 @@ function DaemonStatusDialogInner({
   const { daemon, runtime, security, limits, capabilities } = report;
   const resolvedOverloadReport = overloadReport ?? report;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
+  const liveCleanup = resolvedOverloadReport.runtime.cleanup;
+  const freshDaemon = resolvedOverloadReport.daemon;
+  const logsDaemon =
+    freshDaemon.logHealth !== undefined ||
+    freshDaemon.logMode !== undefined ||
+    freshDaemon.startup !== undefined
+      ? freshDaemon
+      : (fullReport?.daemon ?? freshDaemon);
   const diskCopy = getDaemonDiskCopy(language);
   const showOverloadCard =
     liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
@@ -1540,10 +1735,45 @@ function DaemonStatusDialogInner({
     (Number.isFinite(summaryTs) &&
       Number.isFinite(rollupTs) &&
       (summaryStrictlyFresher || (!summary.error && summaryTs >= rollupTs)));
-  const liveDiskUnsampled =
-    liveDiskSpace?.enabled === true && liveDiskSpace.sampledAtMs === 0;
   const liveLoadUnsampled =
     liveLoadAdmission?.enabled === true && liveLoadAdmission.sampledAtMs === 0;
+  // "Complete" must mean THIS tick, not "a sample once completed": the sentinel
+  // stays at the last complete tick forever, so a later carried tick would
+  // otherwise read as re-verification. Older daemons omit the attempt clock.
+  const diskSentinelComplete =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.sampledAtMs > 0 &&
+    (liveDiskSpace.tickSampledAtMs === undefined ||
+      liveDiskSpace.tickSampledAtMs === liveDiskSpace.sampledAtMs);
+  // The aggregate sentinel also needs every *target* to resolve, so one path
+  // that can never resolve (EACCES/ELOOP/ESTALE) would freeze it forever and
+  // strand a cached alert even after the alerting device was re-read healthy.
+  // A tick that freshly stamped every mount is re-verification too; a carried
+  // mount must still fail this, which is what keeps the R1-8 hole closed.
+  const diskTickFresh =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.tickSampledAtMs !== undefined &&
+    liveDiskSpace.tickSampledAtMs > 0 &&
+    liveDiskSpace.mounts.length > 0 &&
+    liveDiskSpace.mounts.every(
+      (mount) =>
+        mount.sampledAtMs === liveDiskSpace.tickSampledAtMs &&
+        (mount.freeInodes === null ||
+          mount.inodesSampledAtMs === liveDiskSpace.tickSampledAtMs),
+    );
+  const diskSampleComplete = diskSentinelComplete || diskTickFresh;
+  const liveDiskUnsampled =
+    liveDiskSpace?.enabled === true && !diskSampleComplete;
+  const liveDiskSeverity =
+    liveDiskSpace?.enabled !== true
+      ? 0
+      : liveDiskSpace.level === 'critical'
+        ? 2
+        : liveDiskSpace.level === 'warning'
+          ? 1
+          : 0;
+  const diskIssueSeverity = (severity: string) =>
+    severity === 'error' ? 2 : 1;
   const hadStaleOverloadIssue =
     liveLoadAdmission?.overloaded === false &&
     // Same rule as disk below: a monitor that has not completed its first tick
@@ -1556,12 +1786,22 @@ function DaemonStatusDialogInner({
   const hadStaleDiskIssue =
     liveDiskSpace?.enabled === true &&
     liveDiskSpace.level === 'ok' &&
-    // Before its first completed tick the monitor reports enabled/level ok
-    // with sampledAtMs 0, which is not recovery evidence: retain the cached
-    // full-report disk rows until a real sample says healthy.
-    liveDiskSpace.sampledAtMs > 0 &&
+    // An incomplete tick reports level ok from carried readings, which is not
+    // recovery evidence: retain the cached full-report disk rows until a
+    // complete sample says healthy.
+    diskSampleComplete &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => isDiskIssueCode(issue.code));
+  // A complete sample re-derives every disk row, so the live card accounts for
+  // all of them. An incomplete one only read some devices: it may displace a
+  // cached row it is at least as severe as, never a critical alert it did not
+  // re-verify.
+  const diskRowAccountedFor = (issue: { code: string; severity: string }) =>
+    isDiskIssueCode(issue.code) &&
+    (hadStaleDiskIssue ||
+      (showDiskSpaceCard &&
+        (diskSampleComplete ||
+          liveDiskSeverity >= diskIssueSeverity(issue.severity))));
   // Suppress the duplicate raw English `system_overloaded` and `daemon_disk_*`
   // rows whenever either recovery made them stale or their localized diagnostic
   // cards already account for them directly above (R2-13). When the fresher
@@ -1576,14 +1816,37 @@ function DaemonStatusDialogInner({
     ) {
       return false;
     }
-    if (
-      (hadStaleDiskIssue || showDiskSpaceCard) &&
-      isDiskIssueCode(issue.code)
-    ) {
+    if (diskRowAccountedFor(issue)) {
       return false;
     }
     return true;
   });
+  const isHostMemoryIssueCode = (code: string) =>
+    code === 'daemon_host_memory_high' ||
+    code === 'daemon_host_memory_critical';
+  const summaryIssueKeys = new Set(
+    resolvedOverloadReport.issues.map(
+      (issue) => `${issue.code}\0${issue.section ?? ''}`,
+    ),
+  );
+  const liveHostMemory = resolvedOverloadReport.runtime.hostMemory;
+  // A host-memory snapshot re-verifies an alert only when the monitor sampled
+  // host/cgroup memory: bootstrap restarts publish enabled-but-unsampled
+  // snapshots (`sampledAtMs: 0`), and transient Linux read failures fall back
+  // to `daemon_tree` (which never raises host alerts). Neither proves recovery,
+  // so a cached full-report host-memory row must stay visible until a real
+  // host/cgroup sample says healthy.
+  const hostMemoryRevalidated =
+    liveHostMemory?.enabled === true &&
+    liveHostMemory.sampledAtMs > 0 &&
+    liveHostMemory.scope !== 'daemon_tree';
+  const retainsCachedHostMemoryIssue = (issue: {
+    code: string;
+    section?: string;
+  }) =>
+    isHostMemoryIssueCode(issue.code) &&
+    !hostMemoryRevalidated &&
+    !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`);
   const displayedIssues = (() => {
     // An empty fresher summary means every runtime issue resolved, so the
     // replacement still has to run — returning the rollup rows here would
@@ -1597,7 +1860,8 @@ function DaemonStatusDialogInner({
         // A fresh summary before the first disk sample is not evidence that
         // recovery happened, so unlike other runtime rows these disk rows
         // must stay visible alongside the stale full report.
-        return liveDiskUnsampled && isDiskIssueCode(issue.code);
+        if (liveDiskUnsampled && isDiskIssueCode(issue.code)) return true;
+        return retainsCachedHostMemoryIssue(issue);
       }),
       ...resolvedOverloadReport.issues.filter(
         (issue) =>
@@ -1619,16 +1883,25 @@ function DaemonStatusDialogInner({
     if (resolvedOverloadReport === rollupReport) {
       return rollupReport.issues;
     }
-    const summaryIssueKeys = new Set(
-      resolvedOverloadReport.issues.map(
-        (issue) => `${issue.code}\0${issue.section ?? ''}`,
-      ),
+    // One predicate for both halves below, so the retained row and the dropped
+    // duplicate can never drift apart.
+    const retainsCachedDiskIssue = (issue: {
+      code: string;
+      severity: string;
+      section?: string;
+    }) =>
+      isDiskIssueCode(issue.code) &&
+      !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`) &&
+      liveDiskUnsampled &&
+      liveDiskSeverity < diskIssueSeverity(issue.severity);
+    const retainedCachedDiskRow = rollupReport.issues.some(
+      retainsCachedDiskIssue,
     );
     return [
       // `system_overloaded` is not summary-rederived, so it needs its own drop;
-      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES. Retain a
-      // cached full-report disk/overload issue while the fresher summary has
-      // not completed its first sample and is not already carrying a live alert.
+      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES. A cached
+      // full-report disk row survives an incomplete tick that is less severe
+      // than it, because nothing re-verified that alert.
       ...rollupReport.issues.filter((issue) => {
         if (summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`)) {
           return false;
@@ -1638,14 +1911,17 @@ function DaemonStatusDialogInner({
         }
         if (SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) {
           return (
-            liveDiskUnsampled &&
-            !showDiskSpaceCard &&
-            isDiskIssueCode(issue.code)
+            retainsCachedDiskIssue(issue) || retainsCachedHostMemoryIssue(issue)
           );
         }
         return true;
       }),
-      ...resolvedOverloadReport.issues,
+      // The retained cached row already speaks for that filesystem: appending
+      // the summary's weaker disk row would make one paste contradict itself,
+      // which the on-screen list avoids by dropping it behind the card.
+      ...resolvedOverloadReport.issues.filter(
+        (issue) => !(retainedCachedDiskRow && isDiskIssueCode(issue.code)),
+      ),
     ];
   })();
   const liveDiskCritical = Boolean(
@@ -1784,27 +2060,44 @@ function DaemonStatusDialogInner({
           diskSpace={liveDiskSpace}
           language={language}
           copy={diskCopy}
+          cleanup={liveCleanup ?? runtime.cleanup}
+          onOpenWorktrees={onOpenWorktrees}
         />
       )}
 
       {displayedIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
-          {displayedIssues.map((issue, index) => (
-            <div key={`${issue.code}-${index}`} className={styles.issueRow}>
-              <span
-                className={`${styles.badge} ${
-                  issue.severity === 'error'
-                    ? styles.levelError
-                    : styles.levelWarning
-                }`}
-              >
-                {issue.severity === 'error'
-                  ? t('daemon.level.error')
-                  : t('daemon.level.warning')}
-              </span>
-              <span className={styles.issueMessage}>{issue.message}</span>
-            </div>
-          ))}
+          {displayedIssues.map((issue, index) => {
+            const recoveryTarget = handleRestartChannelTarget
+              ? resolveRecoverableChannelIssue(issue, resolvedOverloadReport)
+              : null;
+            return (
+              <div key={`${issue.code}-${index}`} className={styles.issueRow}>
+                <span
+                  className={`${styles.badge} ${
+                    issue.severity === 'error'
+                      ? styles.levelError
+                      : styles.levelWarning
+                  }`}
+                >
+                  {issue.severity === 'error'
+                    ? t('daemon.level.error')
+                    : t('daemon.level.warning')}
+                </span>
+                <div className={opsStyles.issueBody}>
+                  <span className={styles.issueMessage}>{issue.message}</span>
+                  {recoveryTarget && handleRestartChannelTarget && (
+                    <ChannelRecoveryAction
+                      target={recoveryTarget}
+                      variant="retry"
+                      feedback={channelRecoveryState[recoveryTarget.key]}
+                      onTrigger={handleRestartChannelTarget}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </Card>
       )}
 
@@ -1928,6 +2221,26 @@ function DaemonStatusDialogInner({
                         value={runtime.channelWorker.restartCount}
                       />
                     )}
+                    {handleRestartChannelTarget &&
+                      daemon.workspaceCwd &&
+                      isChannelWorkerUnhealthy(runtime.channelWorker) && (
+                        <ChannelRecoveryAction
+                          target={{
+                            key: `runtime-worker:${daemon.workspaceCwd}`,
+                            workspaceCwd: daemon.workspaceCwd,
+                            channelNames: resolveRestartTargetChannels(
+                              runtime.channelWorker,
+                            ),
+                          }}
+                          variant="retry"
+                          feedback={
+                            channelRecoveryState[
+                              `runtime-worker:${daemon.workspaceCwd}`
+                            ]
+                          }
+                          onTrigger={handleRestartChannelTarget}
+                        />
+                      )}
                   </>
                 )}
               <NativeScannerRow nativeScanner={runtime.nativeScanner} />
@@ -1963,9 +2276,16 @@ function DaemonStatusDialogInner({
               )}
             </Card>
 
+            <DaemonCleanupSection
+              cleanup={liveCleanup ?? runtime.cleanup}
+              client={cleanupClient}
+              onCleanupComplete={refreshAll}
+            />
+
             <MemoryPressureCard
               processMemory={runtime.process}
               runtimeMemory={runtime.memory}
+              hostMemory={runtime.hostMemory}
               memoryLimits={limits.memory}
             />
 
@@ -2057,10 +2377,29 @@ function DaemonStatusDialogInner({
 
             <WorkspacesCard workspaces={report.workspaces} />
 
-            <ChannelWorkersCard workers={runtime.channelWorkers} />
+            <ChannelWorkersCard
+              workers={runtime.channelWorkers}
+              channelRecoveryState={channelRecoveryState}
+              onRestartChannelTarget={handleRestartChannelTarget}
+            />
+
+            {security.oauthEnabled === true && <OAuthSessionCard />}
 
             {connectionCard}
           </div>
+
+          {managedLocalOpsEnabled && (
+            <ErrorBoundary
+              label="managed-local-ops"
+              fallback={
+                <div className={styles.empty}>
+                  {t('managedLocalOps.loadFailed')}
+                </div>
+              }
+            >
+              <ManagedLocalOpsCard refreshKey={managedOpsRefreshKey} />
+            </ErrorBoundary>
+          )}
 
           <StaticConfigCollapsibleSection
             security={security}
@@ -2144,9 +2483,18 @@ function DaemonStatusDialogInner({
                   the operator at "Failed to load diagnostics" after the summary
                   issue told them to inspect full status. Full-only rows keep
                   their own undefined guards. */}
-              <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
+              <LogsAndStartupCard
+                daemon={logsDaemon}
+                detailDaemon={fullReport?.daemon}
+              />
               {fullReport?.full ? (
-                <DaemonStatusDiagnosticsDetail report={fullReport} />
+                <DaemonStatusDiagnosticsDetail
+                  report={fullReport}
+                  currentSessionId={currentSessionId}
+                  onOpenSession={onOpenSession}
+                  onCancelSession={handleCancelSession}
+                  onReleaseSession={handleReleaseSession}
+                />
               ) : full.loading ? (
                 <div className={styles.empty}>
                   {t('daemon.details.loading')}
@@ -2183,6 +2531,10 @@ export function DaemonStatusDialog({
   onSummarySync,
   onPollingActiveChange,
   onOpenDaemonSettings,
+  onOpenSession,
+  onOpenWorktrees,
+  currentSessionId,
+  managedLocalOpsEnabled,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
@@ -2192,6 +2544,10 @@ export function DaemonStatusDialog({
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onOpenWorktrees?: () => void;
+  currentSessionId?: string;
+  managedLocalOpsEnabled?: boolean;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -2214,6 +2570,10 @@ export function DaemonStatusDialog({
         onSummarySync={onSummarySync}
         onPollingActiveChange={onPollingActiveChange}
         onOpenDaemonSettings={onOpenDaemonSettings}
+        onOpenSession={onOpenSession}
+        onOpenWorktrees={onOpenWorktrees}
+        currentSessionId={currentSessionId}
+        managedLocalOpsEnabled={managedLocalOpsEnabled}
       />
     </ErrorBoundary>
   );

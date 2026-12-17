@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useTranscriptStore } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonTranscriptBlock } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { getTranslator } from '../i18n';
@@ -19,7 +19,6 @@ import {
  * it. `/rewind` clears the target so the dialog opens without a selection.
  */
 export function useRewindToUserMessage(
-  blocks: readonly DaemonTranscriptBlock[],
   requireActiveSession: () => boolean,
   pushToast: (tone: 'error', message: string) => void,
   setShowDialog: (show: boolean) => void,
@@ -43,10 +42,22 @@ export function useRewindToUserMessage(
     },
     [pushToast, requireActiveSession, setShowDialog, store, t],
   );
-  const rewindableIds = useMemo(() => rewindableUserBlockIds(blocks), [blocks]);
+  // Read the transcript when a row asks instead of subscribing here, so the
+  // host does not re-render on every transcript change; the rewindable set is
+  // rebuilt once per snapshot and each row lookup stays O(1).
+  const rewindable = useRef<
+    | { blocks: readonly DaemonTranscriptBlock[]; ids: ReadonlySet<string> }
+    | undefined
+  >(undefined);
   const canOpen = useCallback(
-    (messageId: string) => rewindableIds.has(messageId),
-    [rewindableIds],
+    (messageId: string) => {
+      const blocks = store.getSnapshot().blocks;
+      if (rewindable.current?.blocks !== blocks) {
+        rewindable.current = { blocks, ids: rewindableUserBlockIds(blocks) };
+      }
+      return rewindable.current.ids.has(messageId);
+    },
+    [store],
   );
   const clearTarget = useCallback(() => setTargetPromptId(undefined), []);
   return { targetPromptId, clearTarget, open, canOpen };

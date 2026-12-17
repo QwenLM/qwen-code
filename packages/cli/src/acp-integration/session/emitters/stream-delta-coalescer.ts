@@ -172,6 +172,16 @@ export class StreamDeltaCoalescer {
   }
 
   /**
+   * Returns and clears a latched background-flush failure, if any, so a caller
+   * tearing down without an intervening {@link flush} can still surface it.
+   */
+  consumeDeferredError(): { error: unknown } | undefined {
+    const latched = this.deferredError;
+    this.deferredError = undefined;
+    return latched;
+  }
+
+  /**
    * Clears the timer and suppresses chunks queued before disposal, but delivers
    * the batch this call drains from the buffer so already-generated text is not
    * lost when a delivery is in flight. Returns that delivery (best-effort) for

@@ -67,7 +67,7 @@ describe('FollowupSuggestions', () => {
       onSelect,
     });
     const group = el.querySelector('[data-web-shell-followup-chips]');
-    expect(group?.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(group?.getAttribute('aria-label')).toBe('You might also ask');
 
     const chips = el.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
@@ -131,16 +131,6 @@ describe('FollowupSuggestions', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it('labels the group by its visible heading without a duplicate aria-label', () => {
-    const el = renderSuggestions({ suggestions: ['Show totals'] });
-    const group = el.querySelector('[data-web-shell-followup-chips]')!;
-    expect(group.getAttribute('aria-label')).toBeNull();
-    const headingId = group.getAttribute('aria-labelledby')!;
-    expect(el.querySelector(`[id="${headingId}"]`)?.textContent).toBe(
-      'You might also ask',
-    );
-  });
-
   it('drops empty and duplicate-normalized suggestions', () => {
     const el = renderSuggestions({
       suggestions: ['Show totals', 'Show   totals', '   ', 'Compare costs'],
@@ -166,16 +156,15 @@ describe('FollowupSuggestions', () => {
     expect(onSelect).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps directional icons readable in RTL and sized above Button defaults', () => {
+  it('shows only the suggestion and a trailing arrow that mirrors in RTL', () => {
     const el = renderSuggestions({ suggestions: ['Show totals'] });
+    expect(el.textContent).toBe('Show totals');
     const chip = el.querySelector('[data-web-shell-followup-chip]')!;
-    const icons = chip.querySelectorAll('svg');
-    expect(icons).toHaveLength(2);
-    for (const icon of icons) {
-      expect(icon.getAttribute('class')).toContain('size-3.5');
-      expect(icon.getAttribute('class')).toContain('rtl:-scale-x-100');
-    }
-    expect(chip.getAttribute('class')).toContain('dark:hover:bg-accent/65');
+    expect(chip.querySelectorAll('svg')).toHaveLength(1);
+    const arrow = chip.querySelector('svg');
+    expect(arrow).toBe(chip.lastElementChild);
+    expect(arrow?.getAttribute('aria-hidden')).toBe('true');
+    expect(arrow?.classList.contains('rtl:-scale-x-100')).toBe(true);
   });
 });
 

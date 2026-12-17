@@ -11,6 +11,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type {
   DaemonAvailableCommand,
+  DaemonClient,
   DaemonEvent,
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
@@ -20,6 +21,7 @@ import type {
   GoalSnapshotV2,
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
+import { peekKnownSessionDisplayName } from '../../session-catalog/session-catalog-store.js';
 import type {
   DaemonCommandInfo,
   DaemonConnectionState,
@@ -83,10 +85,15 @@ export function mapProviderStatus(
       if (seen.has(modelKey)) continue;
       seen.add(modelKey);
       const reasoningPreview = mapReasoningControls(model.configOptions);
+      const description =
+        typeof model.description === 'string' && model.description.trim()
+          ? model.description.trim()
+          : undefined;
       models.push({
         id: model.modelId,
         baseModelId: model.baseModelId,
         label: model.name || model.modelId,
+        ...(description ? { description } : {}),
         authType: provider.authType,
         ...(model.contextLimit !== undefined
           ? { contextWindow: model.contextLimit }
@@ -156,6 +163,10 @@ export function mapSessionContextModels(
       ) {
         contextWindow = modelContextWindow;
       }
+      const description = getString(model, 'description')?.trim();
+      const reasoningPreview = mapReasoningControls(
+        meta?.['configOptions'] ?? model?.['configOptions'],
+      );
       models.push({
         id: modelId,
         baseModelId:
@@ -163,6 +174,7 @@ export function mapSessionContextModels(
           getString(model, 'baseModelId') ??
           stripAcpAuthSuffix(modelId),
         label: getString(model, 'name') ?? getString(model, 'label') ?? modelId,
+        ...(description ? { description } : {}),
         ...(getString(meta, 'authType') !== undefined
           ? { authType: getString(meta, 'authType') }
           : {}),
@@ -179,6 +191,7 @@ export function mapSessionContextModels(
         ...(typeof meta?.['isRuntime'] === 'boolean'
           ? { isRuntime: meta['isRuntime'] }
           : {}),
+        ...(reasoningPreview ? { reasoningPreview } : {}),
       });
     }
   }
@@ -324,20 +337,84 @@ export function applyConfigOptions(
   };
 }
 
+export function mergeModelMetadata(
+  models: DaemonModelInfo[],
+  fallbackModels: readonly DaemonModelInfo[] | undefined,
+): DaemonModelInfo[] {
+  if (models.length === 0 || !fallbackModels || fallbackModels.length === 0) {
+    return models;
+  }
+  const byId = new Map<string, DaemonModelInfo>();
+  for (const candidate of fallbackModels) {
+    if (!candidate.reasoningPreview && !candidate.description) continue;
+    const existing = byId.get(candidate.id);
+    if (!existing) {
+      byId.set(candidate.id, candidate);
+      continue;
+    }
+    if (!existing.reasoningPreview && candidate.reasoningPreview) {
+      byId.set(candidate.id, {
+        ...existing,
+        reasoningPreview: candidate.reasoningPreview,
+      });
+    }
+    if (!existing.description && candidate.description) {
+      byId.set(candidate.id, {
+        ...byId.get(candidate.id)!,
+        description: candidate.description,
+      });
+    }
+  }
+  if (byId.size === 0) return models;
+  return models.map((model) => {
+    const fallback = byId.get(model.id);
+    if (!fallback) return model;
+    const description = model.description ?? fallback.description;
+    const reasoningPreview =
+      model.reasoningPreview ?? fallback.reasoningPreview;
+    if (
+      description === model.description &&
+      reasoningPreview === model.reasoningPreview
+    ) {
+      return model;
+    }
+    return {
+      ...model,
+      ...(description ? { description } : {}),
+      ...(reasoningPreview ? { reasoningPreview } : {}),
+    };
+  });
+}
+
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
+  modelsAtReadStart: DaemonConnectionState['models'],
 ): DaemonConnectionState {
-  const models = mapSessionContextModels(context);
+  const models =
+    current.models === modelsAtReadStart
+      ? mapSessionContextModels(context)
+      : undefined;
+  const fallbackModels =
+    models && models.models.length > 0
+      ? [
+          ...(current.providers
+            ? mapProviderStatus(current.providers).models
+            : []),
+          ...(current.models ?? []),
+        ]
+      : undefined;
+  const mergedModels =
+    models &&
+    (models.models.length > 0 ||
+      Array.isArray(getRecord(context.state.models)?.['availableModels']))
+      ? mergeModelMetadata(models.models, fallbackModels)
+      : undefined;
   const mode = getCurrentMode(context);
   return applyConfigOptions(
     {
       ...current,
-      ...(models &&
-      (models.models.length > 0 ||
-        Array.isArray(getRecord(context.state.models)?.['availableModels']))
-        ? { models: models.models }
-        : {}),
+      ...(mergedModels ? { models: mergedModels } : {}),
       currentModel: models?.currentModel ?? current.currentModel,
       currentMode: mode ?? current.currentMode,
       planExecutionMode:
@@ -605,6 +682,12 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           displayName,
+          ...(displayName
+            ? {
+                displayNameHint: undefined,
+                displayNameHintSessionId: undefined,
+              }
+            : {}),
           titleSource:
             displayName && (titleSource === 'manual' || titleSource === 'auto')
               ? titleSource
@@ -953,9 +1036,75 @@ function getGoalState(
 
 export function getSessionDisplayName(
   state: Record<string, unknown> | undefined,
+  session?: { displayName?: string },
 ): string | undefined {
-  const displayName = getString(state, 'displayName');
-  return displayName?.trim() ? displayName : undefined;
+  const stateName = getString(state, 'displayName');
+  if (stateName?.trim()) return stateName;
+  const sessionName =
+    typeof session?.displayName === 'string' ? session.displayName : undefined;
+  return sessionName?.trim() ? sessionName : undefined;
+}
+
+export function getActiveSessionDisplayName(activeSession: {
+  state?: Record<string, unknown>;
+  session?: { displayName?: string };
+}): string | undefined {
+  return getSessionDisplayName(activeSession.state, activeSession.session);
+}
+
+export function resolveSwitchDisplayNameHint(
+  client: DaemonClient | undefined,
+  sessionId: string,
+  targetWorkspaceCwd: string | undefined,
+  explicitHint?: string,
+  restoredDisplayName?: string,
+): Pick<DaemonConnectionState, 'displayNameHint' | 'displayNameHintSessionId'> {
+  const displayNameHint = explicitHint?.trim()
+    ? explicitHint
+    : restoredDisplayName?.trim()
+      ? restoredDisplayName
+      : client
+        ? peekKnownSessionDisplayName(client, sessionId, targetWorkspaceCwd)
+        : undefined;
+  return {
+    displayNameHint,
+    displayNameHintSessionId:
+      displayNameHint !== undefined ? sessionId : undefined,
+  };
+}
+
+export function getConnectedDisplayNameFields(
+  current: DaemonConnectionState,
+  activeSession: {
+    sessionId: string;
+    state?: Record<string, unknown>;
+    session?: { displayName?: string };
+  },
+): Pick<
+  DaemonConnectionState,
+  'displayName' | 'displayNameHint' | 'displayNameHintSessionId'
+> {
+  const displayName =
+    getSessionDisplayName(activeSession.state, activeSession.session) ??
+    (current.sessionId === activeSession.sessionId
+      ? current.displayName
+      : undefined);
+  if (
+    displayName ||
+    current.displayNameHintSessionId !== activeSession.sessionId ||
+    !current.displayNameHint
+  ) {
+    return {
+      displayName,
+      displayNameHint: undefined,
+      displayNameHintSessionId: undefined,
+    };
+  }
+  return {
+    displayName,
+    displayNameHint: current.displayNameHint,
+    displayNameHintSessionId: current.displayNameHintSessionId,
+  };
 }
 
 export function getCurrentMode(

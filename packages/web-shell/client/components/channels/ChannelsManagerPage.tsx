@@ -184,6 +184,7 @@ export function ChannelsManagerPage({
   });
   const hasOperatorAuthority =
     bearerConfigured ||
+    statusReport?.security.oauthEnabled === true ||
     (statusReport?.security.loopbackBind === true &&
       statusReport.security.tokenConfigured === false &&
       statusReport.security.requireAuth === false);

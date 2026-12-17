@@ -17,8 +17,11 @@ import {
 export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
+  | 'fontSize'
+  | 'careMode'
   | 'arrowKeyHistory'
-  | 'browserNotifications';
+  | 'browserNotifications'
+  | 'readAloud';
 export type SectionCardKey = 'live' | 'local-control';
 
 type TranslateFn = (
@@ -72,6 +75,16 @@ export function isSettingVisibleInScope(
   scope: SettingsScope,
   workspaceSettingsWritable: boolean,
 ): boolean {
+  if (
+    setting.key === 'serve.newSessionModel' ||
+    setting.key === 'serve.subSessionModel'
+  ) {
+    return (
+      scope === 'workspace' &&
+      workspaceSettingsWritable &&
+      isSettingWritableInScope(setting, scope)
+    );
+  }
   if (setting.key === 'general.displayLanguage' && scope !== 'user') {
     return false;
   }
@@ -167,6 +180,31 @@ export function matchesLocalSettingQuery(
   t: TranslateFn,
 ): boolean {
   if (!normalizedQuery) return true;
+  if (localKey === 'careMode') {
+    const terms = [
+      'ui.careMode',
+      'builtin:care-mode',
+      'care mode',
+      '关怀模式',
+      '關懷模式',
+      '老年',
+      '长辈',
+      '适老',
+      '大字',
+      '高对比',
+      'accessibility',
+      'senior',
+      'elderly',
+      'high contrast',
+      t('careMode.title'),
+      t('careMode.description'),
+      t('careMode.feature.largeText'),
+      t('careMode.feature.highContrast'),
+      t('careMode.feature.largeTargets'),
+      t('careMode.feature.visibleActions'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
   if (localKey === 'chatWidth') {
     const terms = [
       'ui.chatWidth',
@@ -177,11 +215,44 @@ export function matchesLocalSettingQuery(
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }
+  if (localKey === 'fontSize') {
+    const terms = [
+      'ui.fontSize',
+      'font size',
+      'font scale',
+      'text size',
+      '字号',
+      '字体',
+      t('settings.label.ui.fontSize'),
+      t('settings.description.ui.fontSize'),
+      t('fontScale.option.system'),
+      t('fontScale.option.standard'),
+      t('fontScale.option.large'),
+      t('fontScale.option.xlarge'),
+      t('fontScale.option.xxlarge'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
   if (localKey === 'arrowKeyHistory') {
     const terms = [
       'ui.arrowKeyHistory',
       t('settings.arrowKeyHistory.label'),
       t('settings.arrowKeyHistory.description'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  if (localKey === 'readAloud') {
+    const terms = [
+      'ui.readAloud',
+      'tts',
+      'speech',
+      t('readAloud.settings.title'),
+      t('readAloud.settings.description'),
+      t('readAloud.settings.localOnly'),
+      t('readAloud.settings.localOnlyHint'),
+      t('readAloud.settings.voice'),
+      t('readAloud.settings.voiceAuto'),
+      t('readAloud.settings.rate'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }

@@ -485,6 +485,8 @@ function rerenderMessages(
     catchingUp?: boolean;
     isResponding?: boolean;
     hasOlderHistory?: boolean;
+    historyBoundary?: string;
+    loadingOlderHistory?: boolean;
     onLoadOlderHistory?: (options?: { force?: boolean }) => Promise<void>;
     sessionKey?: string;
   } = {},
@@ -504,6 +506,8 @@ function rerenderMessages(
                 catchingUp={opts.catchingUp}
                 isResponding={opts.isResponding}
                 hasOlderHistory={opts.hasOlderHistory}
+                historyBoundary={opts.historyBoundary}
+                loadingOlderHistory={opts.loadingOlderHistory}
                 onLoadOlderHistory={opts.onLoadOlderHistory}
                 sessionKey={opts.sessionKey}
               />
@@ -4730,8 +4734,10 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(execution.textContent).toBe('1 file read');
     expect(execution.parentElement!.textContent).not.toContain('1 tool call');
     expect(execution.parentElement!.title).toContain('1 tool call');
-    expect(text).toContain('Processed');
-    expect(text).toContain('13s');
+    expect(execution.parentElement!.title).toContain('13s');
+    expect(toggleRow(c, 'u1').firstElementChild).toBe(queryToggle(c, 'u1'));
+    expect(text).not.toContain('Processed');
+    expect(text).toContain('1 file read · 13s · ↑3.1k');
     expect(text).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
     expect(text).not.toContain('1 tool call');
     expect(text).toContain('1 thought');
@@ -5748,7 +5754,22 @@ describe('MessageList — turn collapse (DOM)', () => {
     ).not.toBeNull();
   });
 
-  it('does not show the transcript skeleton outside transcript loading', () => {
+  it('keeps the skeleton until older history supplies the first visible row', () => {
+    const c = mount([], undefined, { loadingTranscript: true });
+    const skeleton = c.querySelector(
+      '[data-testid="message-list-loading-skeleton"]',
+    );
+    const pending = { hasOlderHistory: true, loadingOlderHistory: true };
+
+    rerenderMessages(c, [], pending);
+    expect(c.contains(skeleton)).toBe(true);
+    expect(c.querySelectorAll('[role="status"]')).toHaveLength(1);
+
+    rerenderMessages(c, [userMsg('u1')], pending);
+    expect(c.contains(skeleton)).toBe(false);
+  });
+
+  it('does not show the transcript skeleton for an idle empty session', () => {
     const idle = mount([]);
 
     expect(
@@ -6410,6 +6431,33 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
   });
 
+  it('bounds automatic reads of advancing history with no new rows per session', async () => {
+    const messages = [userMsg('u1')];
+    const container = mount(messages);
+    const list = container.querySelector('[data-web-shell-message-list]')!;
+    Object.defineProperties(list, {
+      scrollHeight: { value: 600 },
+      clientHeight: { value: 600 },
+    });
+    const onLoadOlderHistory = vi.fn().mockResolvedValue(undefined);
+    const render = async (historyBoundary: string, sessionKey = 'a') => {
+      rerenderMessages(container, messages, {
+        sessionKey,
+        hasOlderHistory: true,
+        historyBoundary,
+        onLoadOlderHistory,
+      });
+      await nextFrame();
+    };
+    await render('6');
+    await render('6');
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+    for (const id of ['5', '4', '3', '2', '1']) await render(id);
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(5);
+    await render('1', 'b');
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(6);
+  });
+
   it('does not auto-load again when an underfill page adds no content', async () => {
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
@@ -6684,9 +6732,10 @@ describe('MessageList — turn collapse (DOM)', () => {
       '[data-web-shell-message-list]',
     )!;
     let scrollTop = 600;
-    const readHeight = vi.fn(() => 1500);
+    let scrollHeight = 1500;
+    const readHeight = vi.fn(() => scrollHeight);
     const writeScrollTop = vi.fn((top: number) => {
-      scrollTop = Math.min(top, 900);
+      scrollTop = Math.min(top, scrollHeight - 600);
     });
     Object.defineProperties(list, {
       scrollHeight: { get: readHeight },
@@ -6698,6 +6747,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     readHeight.mockClear();
     writeScrollTop.mockClear();
 
+    // The initial settle already parked the viewport at the bottom, so the
+    // transcript has to grow for the passive follow to have work left to do.
+    scrollHeight = 1800;
     rerenderMessages(
       container,
       [user, { ...asstMsg('a1'), content: 'a longer reply' }],
@@ -6710,7 +6762,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     act(triggerResizeObservers);
     await nextFrame();
 
-    expect(scrollTop).toBe(900);
+    expect(scrollTop).toBe(1200);
     expect(writeScrollTop).toHaveBeenCalledTimes(1);
   });
 

@@ -46,6 +46,7 @@
 import type { CommandModule } from 'yargs';
 import { roundModelIdFrom } from './lib/round-model.js';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { isValidGitSha } from '@qwen-code/qwen-code-core/utils/gitDirect.js';
 import { readFileSync } from 'node:fs';
 import {
   writeStdoutLine,
@@ -56,6 +57,8 @@ import { getCliVersion } from '../../utils/version.js';
 import { operatorReviewSettings } from './lib/review-settings.js';
 import {
   currentUser,
+  ghApi,
+  ghRaw,
   ghWithInput,
   HOSTNAME_RE,
   isOwnerRepo,
@@ -70,6 +73,7 @@ import {
 } from './lib/receipt.js';
 import {
   ENTRY_FENCE_DELIMITER_RE,
+  collapseToLine,
   composeReview,
   normalizeSeverityFloor,
   tryIngestBodyCriticals,
@@ -89,7 +93,17 @@ import {
   postReviewReply,
   resolveReviewThread,
   stampCarriedId,
+  type ReviewThread,
 } from './lib/thread-lifecycle.js';
+import {
+  dismissPullRequestReview,
+  fetchPullRequestReviews,
+  findOwnOpenCriticalThreads,
+  formatStaleDismissalMessage,
+  isEligibleForStaleReviewDismissal,
+  selectStaleOwnReviewsToDismiss,
+  trailingReviewLedger,
+} from './lib/stale-review-dismissal.js';
 import {
   recordedSeverityFloor,
   reviewWriteAuthorization,
@@ -112,10 +126,16 @@ import {
   SUGGESTION_PREFIX,
   carriedClaimLine,
   countInlineFindings,
+  markerStrippedBody,
   readClaimHead,
   severityOf,
 } from './lib/inline-counts.js';
-import { validateNewSideAnchors } from './lib/anchors.js';
+import {
+  validateGitHubAnchors,
+  validateNewSideAnchors,
+  type GitHubAnchorCounts,
+  type GitHubAnchorStatus,
+} from './lib/anchors.js';
 import { parseLedger, type Ledger } from './lib/ledger.js';
 import {
   commentMarker,
@@ -217,14 +237,58 @@ function isDiffLine(n: unknown): n is number {
   return typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
 }
 
+/** A line that is nothing but a label introducing the block beneath it. */
+const BARE_LABEL_RE = /^.{1,40}[:：]$/;
+
 /**
- * The body-Critical entry an Aone-unanchorable comment relocates as:
- * `path:line — <claim>` — the attribution the inline anchor carried, kept.
- * Single-line by construction (the claim is one line, and the path guard
- * below keeps the prefix one), so compose-review's one-line entry
- * ingestion carries it as-is.
+ * A comment body's prose with every fenced code block dropped — the shape
+ * the 422 recovery's body-Critical entry carries. `ingestEntryList` refuses
+ * an entry holding a fence delimiter, and the fenced witness output and
+ * suggestion code are not a body entry's to carry; the prose around them is
+ * exactly what posting.md requires the entry to keep. A bare label line
+ * introducing a dropped block (`Witness:`) goes with it, or it dangles in
+ * front of the prose that follows. An unclosed fence drops the rest of the
+ * body — the safe direction, since no code reaches the posted line.
  */
-function relocatedAoneCriticalEntry(c: ReviewComment): string {
+function withoutFencedBlocks(text: string): string {
+  const kept: string[] = [];
+  let fenced = false;
+  for (const line of text.split(/\r\n?|\n/)) {
+    // `.trim()` mirrors the fence refusal this exists to satisfy.
+    if (!ENTRY_FENCE_DELIMITER_RE.test(line.trim())) {
+      if (!fenced) kept.push(line);
+      continue;
+    }
+    if (!fenced && BARE_LABEL_RE.test(kept.at(-1)?.trim() ?? '')) {
+      kept.pop();
+    }
+    fenced = !fenced;
+  }
+  return kept.join('\n');
+}
+
+/**
+ * The body-Critical entry an unanchorable comment relocates as:
+ * `<claim> — path:line` — the attribution the inline anchor carried, kept.
+ * Single-line by construction (the path guard below keeps the attribution
+ * one, and the recovery prose is folded), so compose-review's one-line
+ * entry ingestion carries it as-is.
+ *
+ * Two channels, which posting.md separates. An Aone target performs no
+ * server-side anchor validation, so `submit` validates the anchors itself
+ * and rebuilds the entry from the claim line alone — a channel structurally
+ * too narrow for the finding's fix-side sentences. The 422 recovery
+ * (`recovered422`) re-composes a GitHub post whose inline anchor GitHub
+ * refused, and there this entry is the finding's SOLE published copy, so it
+ * carries the whole marker-stripped prose instead: the description
+ * continuation and the fix-constraint and fix-witness sentences survive.
+ * bodyCriticals is the one entry channel compose quotes as-is and leaves
+ * unbounded, so the length needs no cap of its own.
+ */
+function relocatedCriticalEntry(
+  c: ReviewComment,
+  recovered422 = false,
+): string {
   // The body arrives footer-appended — strip the canonical footer FIRST,
   // or an empty claim line lets the extraction fall THROUGH into the
   // footer text and post it as the claim (the separator strip eats the
@@ -247,6 +311,18 @@ function relocatedAoneCriticalEntry(c: ReviewComment): string {
   // instead of posting dangling or raw.
   const visible =
     claim !== null && !ENTRY_FENCE_DELIMITER_RE.test(claim) ? claim : null;
+  // The recovery channel's fuller copy of the finding, folded onto the same
+  // one line. `claim === ''` is a body opening as an indented code block —
+  // prose the fold would flatten into a meaningless run, so that shape keeps
+  // the placeholder fallback it has always had. The footer strip runs again
+  // AFTER the fold: the folded line is the shape that posts, and a fold can
+  // expose a trailing footer the multi-line strip kept.
+  const prose =
+    body === null || !recovered422 || claim === ''
+      ? ''
+      : stripReviewFooterLine(
+          collapseToLine(withoutFencedBlocks(markerStrippedBody(body) ?? '')),
+        );
   // The shape gate admits ANY non-empty string path, and the one-line
   // channel cannot carry a hostile one: a newline collapses into a
   // garbled attribution, a line-leading fence delimiter trips compose's
@@ -267,7 +343,14 @@ function relocatedAoneCriticalEntry(c: ReviewComment): string {
   // a `path:line — ` prefix there would silently strip the id and
   // renumber a carried finding as new. The attribution rides behind the
   // claim instead.
-  let entry = `${visible || 'finding'} — ${path}:${c.line}`;
+  const location = recovered422
+    ? `${path}:${
+        c.start_line !== undefined && c.start_line !== c.line
+          ? `${c.start_line}-${c.line}`
+          : c.line
+      }${c.side === 'LEFT' ? ' (old side)' : ''}`
+    : `${path}:${c.line}`;
+  let entry = `${prose || visible || 'finding'} — ${location}`;
   // The guards above enumerate the hostile shapes this builder knows, but
   // the entrance space is unbounded model text. Compose's own ingestion
   // is the AUTHORITY on what the one-line channel carries — validate the
@@ -334,9 +417,146 @@ interface ReviewComment {
   path?: string;
   line?: number;
   start_line?: number;
-  side?: string;
+  side?: string | null;
   start_side?: string;
   body?: string;
+}
+
+interface GitHubPrSnapshot {
+  state?: unknown;
+  base?: { sha?: unknown } | null;
+  head?: { sha?: unknown } | null;
+  changed_files?: unknown;
+  additions?: unknown;
+  deletions?: unknown;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isGitHub422Error(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const stderr =
+    'stderr' in err && typeof (err as { stderr?: unknown }).stderr === 'string'
+      ? (err as { stderr: string }).stderr
+      : '';
+  return /^gh: .*\(HTTP 422\)\s*$/m.test(stderr);
+}
+
+function hasMalformedCommentSide(comments: readonly ReviewComment[]): boolean {
+  return comments.some(
+    ({ side, start_side }) =>
+      (side !== undefined &&
+        side !== null &&
+        side !== 'LEFT' &&
+        side !== 'RIGHT') ||
+      (start_side !== undefined &&
+        start_side !== 'LEFT' &&
+        start_side !== 'RIGHT'),
+  );
+}
+
+function classifyGitHubAnchorsForRecovery(
+  repo: string,
+  pr: number,
+  reviewedCommit: string | undefined,
+  comments: readonly ReviewComment[],
+): { statuses: GitHubAnchorStatus[] } | { declined: string } {
+  if (typeof reviewedCommit !== 'string' || !isValidGitSha(reviewedCommit)) {
+    return { declined: 'commit_id is not a valid git SHA' };
+  }
+  const prPath = `repos/${repo}/pulls/${pr}`;
+  let before: GitHubPrSnapshot | null;
+  try {
+    before = ghApi(prPath) as GitHubPrSnapshot | null;
+  } catch {
+    return { declined: 'could not fetch pull request metadata' };
+  }
+  const base = before?.base?.sha;
+  if (before?.state !== 'open') {
+    return { declined: 'pull request is no longer open' };
+  }
+  if (typeof base !== 'string' || !isValidGitSha(base)) {
+    return { declined: 'pull request base SHA is unavailable' };
+  }
+
+  let diff: string;
+  try {
+    diff = Buffer.from(
+      ghRaw(
+        'api',
+        '-H',
+        'Accept: application/vnd.github.diff',
+        `repos/${repo}/compare/${base}...${reviewedCommit}`,
+      ),
+      'latin1',
+    ).toString('utf8');
+  } catch {
+    return { declined: 'could not fetch pinned base...commit diff' };
+  }
+
+  // Whole-diff counts prove absent files are truly outside the PR diff only
+  // when the PR head still matches reviewedCommit and did not move across the
+  // compare read. When the head has moved (salvage mode), pass undefined so
+  // files present in the compare diff with complete hunks are still classified
+  // while absent files fail closed as `unknown`.
+  let counts: GitHubAnchorCounts | undefined;
+  if (
+    before.head?.sha === reviewedCommit &&
+    isNonNegativeInt(before.changed_files) &&
+    isNonNegativeInt(before.additions) &&
+    isNonNegativeInt(before.deletions)
+  ) {
+    try {
+      const after = ghApi(prPath) as GitHubPrSnapshot | null;
+      if (
+        after?.state === 'open' &&
+        after.base?.sha === base &&
+        after.head?.sha === reviewedCommit &&
+        after.changed_files === before.changed_files &&
+        after.additions === before.additions &&
+        after.deletions === before.deletions
+      ) {
+        counts = {
+          changed_files: before.changed_files,
+          additions: before.additions,
+          deletions: before.deletions,
+        };
+      }
+    } catch {
+      // Leave counts undefined: per-file classification still works safely.
+    }
+  }
+
+  const statuses = validateGitHubAnchors(
+    diff,
+    comments.map((comment) => ({
+      path: comment.path ?? '',
+      line: comment.line ?? 0,
+      startLine: comment.start_line,
+      side: comment.side,
+      startSide: comment.start_side,
+    })),
+    counts,
+  );
+  return { statuses };
+}
+
+function applyAttributionToComments(
+  comments: readonly ReviewComment[],
+  attribution: boolean,
+): ReviewComment[] {
+  if (attribution) return [...comments];
+  return comments.map((c) => {
+    if (typeof c.body !== 'string') return c;
+    const sev = severityOf(c);
+    if (sev === null) return c;
+    return {
+      ...c,
+      body: `${stripReviewFooter(stripForUnattributedPost(c.body))}\n\n${commentMarker(sev)}`,
+    };
+  });
 }
 
 /**
@@ -454,8 +674,11 @@ function compose(
   trustedLedger?: { prNumber: number; prevLedger?: Ledger },
 ): {
   event: string;
+  baseEvent: string;
   body: string;
   cappedBy: string[];
+  scopeUnproven: boolean;
+  dimensionGapsAreDepthOnly: boolean;
   /**
    * Indices of drafted comments compose-review's floor enforcement moved
    * into the body's deferral list — the caller removes exactly these from
@@ -556,8 +779,11 @@ function compose(
   );
   return {
     event: r.event,
+    baseEvent: r.baseEvent,
     body: r.body,
     cappedBy: r.cappedBy,
+    scopeUnproven: r.scopeUnproven ?? true,
+    dimensionGapsAreDepthOnly: r.dimensionGapsAreDepthOnly ?? false,
     floorEnforced: r.floorEnforced,
     floorEnforcedEntries: r.floorEnforcedEntries ?? [],
     bodyWithoutInlineClause: r.bodyWithoutInlineClause,
@@ -1423,7 +1649,7 @@ function submit(
         }
         const at = `${c.path}:${c.line}`;
         if (sev === 'critical') {
-          relocated.push(relocatedAoneCriticalEntry(c));
+          relocated.push(relocatedCriticalEntry(c));
           disclosures.push(
             `  relocated into the summary body: ${at} — ` +
               `${verdicts[i]?.reason ?? 'unanchorable'}`,
@@ -1569,14 +1795,19 @@ function submit(
 
   // The verdict, computed here. It was never in the payload.
   let event: string;
+  let baseEvent: string;
   let body: string;
   let cappedBy: string[];
+  let scopeUnproven: boolean;
+  let dimensionGapsAreDepthOnly: boolean;
   let floorEnforced: number[];
   let floorEnforcedEntries: DeferredEntry[];
   let bodyWithoutInlineClause: string | undefined;
   let fixedFindings: FixedFinding[];
   let draftedIds: Array<string | undefined> | undefined;
   let mintedIds: string[] | undefined;
+  const preComposePayload = payload;
+  let floorKeptIndices = (preComposePayload.comments ?? []).map((_, i) => i);
   const trustedLedger =
     !aoneWrite && commentOnly && typeof payload.state?.planPath !== 'string'
       ? {
@@ -1587,8 +1818,11 @@ function submit(
   try {
     ({
       event,
+      baseEvent,
       body,
       cappedBy,
+      scopeUnproven,
+      dimensionGapsAreDepthOnly,
       floorEnforced,
       floorEnforcedEntries,
       bodyWithoutInlineClause,
@@ -1640,6 +1874,7 @@ function submit(
       ...payload,
       comments: comments.filter((_, i) => !drop.has(i)),
     };
+    floorKeptIndices = floorKeptIndices.filter((_, i) => !drop.has(i));
     authoredIndices = base.filter((_, i) => !drop.has(i));
     // By severity: a moved Critical (#10291 — fails-closed on new surface)
     // is the move an operator would not expect from a floor, so the line
@@ -1756,23 +1991,10 @@ function submit(
   // Pre-existing marker strings are stripped first — the shape is public,
   // and a reviewed file can quote it into a comment body; only the
   // canonical trailing marker may survive.
-  const finalComments = attribution
-    ? (payload.comments ?? [])
-    : (payload.comments ?? []).map((c) => {
-        if (typeof c.body !== 'string') return c;
-        // The gate above refuses unmarked bodies, so the severity is
-        // always known here.
-        const sev = severityOf(c);
-        if (sev === null) return c;
-        return {
-          ...c,
-          // Exactly the body the gate above validated: a forged footer
-          // the fixpoint chain exposes at the tail survives the
-          // anywhere-strips' caps, and only the trailing strip removes
-          // it — posting the gate's view is how the two cannot drift.
-          body: `${stripReviewFooter(stripForUnattributedPost(c.body))}\n\n${commentMarker(sev)}`,
-        };
-      });
+  const finalComments = applyAttributionToComments(
+    payload.comments ?? [],
+    attribution,
+  );
 
   if (commentOnly) {
     if (!args.userAuthorized || aoneWrite) {
@@ -1849,6 +2071,8 @@ function submit(
     commentId: number;
     body: string;
   }> = [];
+  let fetchedThreads: ReviewThread[] | undefined;
+  let resolvedLogin: string | undefined;
   // The DRAFTED bodies, at the same indices `finalComments` maps —
   // the projection the ledger builder and `stampCarriedId` read, so
   // this agrees with the id a comment is actually posted under. Reading
@@ -1861,6 +2085,8 @@ function submit(
   // an id the post no longer claims (#9940 review, round 30).
   // Computed for both lanes: the skipped lanes still name how many of
   // these post as NEW threads instead of replies.
+  const mintedSet = new Set(mintedIds ?? []);
+  const prevLedgerRound = trustedLedger?.prevLedger?.round;
   const carried = (payload.comments ?? [])
     .map((c, index) => ({
       index,
@@ -1869,7 +2095,9 @@ function submit(
     // A stamped-fresh id was minted THIS round; no existing thread can
     // carry it, so it is no carry candidate — left in, it would pay the
     // thread read on every round with new findings for a match that
-    // cannot exist, and cost a first round its short-circuit.
+    // cannot exist, and cost a first round its short-circuit. Exclude ids
+    // `buildLedger` already minted fresh (e.g. a model that pre-prefixed
+    // current-round `R<round>-<n>` onto new comments) for the same reason.
     .filter((x) => !stampedFresh.has(x.index))
     .filter(
       (
@@ -1877,7 +2105,17 @@ function submit(
       ): x is {
         index: number;
         finding: { id: string; fixInduced: boolean };
-      } => x.finding !== null && !x.finding.fixInduced,
+      } => {
+        if (x.finding === null || x.finding.fixInduced) return false;
+        if (mintedSet.has(x.finding.id)) return false;
+        if (prevLedgerRound !== undefined) {
+          const idRound = Number(x.finding.id.slice(1).split('-')[0]);
+          if (Number.isSafeInteger(idRound) && idRound > prevLedgerRound) {
+            return false;
+          }
+        }
+        return true;
+      },
     );
   if (aoneWrite || commentOnly) {
     if (fixedFindings.length > 0) {
@@ -1902,10 +2140,11 @@ function submit(
   } else {
     // (commentOnly never reaches here: the gate above refused it.)
     if (carried.length > 0 || fixedFindings.length > 0) {
-      const threads = fetchReviewThreads(args.repo, args.pr);
+      fetchedThreads = fetchReviewThreads(args.repo, args.pr);
+      resolvedLogin = currentUser();
       const plan = planThreadActions(
-        threads,
-        currentUser(),
+        fetchedThreads,
+        resolvedLogin,
         carried.map(({ index, finding }) => ({ index, id: finding.id })),
         fixedFindings,
       );
@@ -2036,6 +2275,36 @@ function submit(
     body,
     comments: reviewComments,
   };
+
+  // On the commentOnly lane, carried-reply thread diversion only runs in the
+  // non-commentOnly branch above, so `post.comments` stays 1:1 with
+  // `floorKeptIndices` (the pre-compose indices remaining after floor
+  // enforcement). HTTP 422 anchor recovery maps invalid post indices back to
+  // `preComposePayload.comments` through `floorKeptIndices`; assert that
+  // bijection here so any future pre-recovery diversion fails loudly instead
+  // of silently shifting indices.
+  if (commentOnly) {
+    const preComments = preComposePayload.comments ?? [];
+    if (
+      post.comments.length !== floorKeptIndices.length ||
+      floorKeptIndices.some((preIndex, postIndex) => {
+        const preComment = preComments[preIndex];
+        const postComment = post.comments[postIndex];
+        return (
+          preComment === undefined ||
+          postComment === undefined ||
+          preComment.path !== postComment.path ||
+          !Object.is(preComment.line, postComment.line)
+        );
+      })
+    ) {
+      throw new Error(
+        `COMMENT-only post.comments (${post.comments.length}) diverged from ` +
+          `floorKeptIndices (${floorKeptIndices.length}); HTTP 422 anchor ` +
+          `recovery requires a 1:1 index mapping.`,
+      );
+    }
+  }
 
   const target = aoneWrite
     ? `a1 repo mr comment create --mr ${args.pr} --repo ${args.repo}` +
@@ -2329,13 +2598,159 @@ function submit(
   // GitHub would receive a payload that never passed the gate. `--input -` posts
   // exactly the object we parsed and checked. (Still `--input`, never `-f body=`,
   // so the body's newlines reach GitHub as newlines.)
-  const response = ghWithInput(
-    JSON.stringify(post),
-    'api',
-    target,
-    '--input',
-    '-',
-  );
+  const postReview = () =>
+    ghWithInput(JSON.stringify(post), 'api', target, '--input', '-');
+  let response: string;
+  try {
+    response = postReview();
+  } catch (err) {
+    if (
+      !commentOnly ||
+      post.comments.length === 0 ||
+      !isGitHub422Error(err) ||
+      hasMalformedCommentSide(post.comments)
+    ) {
+      throw err;
+    }
+    const classification = classifyGitHubAnchorsForRecovery(
+      args.repo,
+      args.pr,
+      post.commit_id,
+      post.comments,
+    );
+    if ('declined' in classification) {
+      writeStderrLineSafe(
+        `COMMENT-only 422 anchor recovery skipped: ${classification.declined}.`,
+      );
+      throw err;
+    }
+    const invalidPostIndices = classification.statuses
+      .map((status, index) => (status === 'invalid' ? index : -1))
+      .filter((index) => index >= 0);
+    if (invalidPostIndices.length === 0) {
+      writeStderrLineSafe(
+        'COMMENT-only 422 anchor recovery skipped: no inline comment was proven outside the diff.',
+      );
+      throw err;
+    }
+
+    const preComments = preComposePayload.comments ?? [];
+    const invalidPreIndices = new Set<number>();
+    const relocatedCriticals: string[] = [];
+    let discardedSuggestions = 0;
+    for (const postIndex of invalidPostIndices) {
+      const preIndex = floorKeptIndices[postIndex];
+      const comment =
+        preIndex === undefined ? undefined : preComments[preIndex];
+      if (preIndex === undefined || comment === undefined) {
+        throw new Error(
+          `COMMENT-only 422 anchor recovery lost 1:1 index mapping at ` +
+            `postIndex=${postIndex} (preIndex=${String(preIndex)}).`,
+        );
+      }
+      invalidPreIndices.add(preIndex);
+      if (severityOf(comment) === 'critical') {
+        relocatedCriticals.push(relocatedCriticalEntry(comment, true));
+      } else {
+        discardedSuggestions++;
+      }
+    }
+
+    const prevState = preComposePayload.state ?? ({} as ComposeReviewInput);
+    const existingBodyCriticals = tryIngestBodyCriticals(
+      prevState.bodyCriticals,
+    );
+    const existingDiscarded = tryToCount(prevState.suggestionsDiscarded);
+    if (
+      existingBodyCriticals === undefined ||
+      existingDiscarded === undefined
+    ) {
+      writeStderrLineSafe(
+        'COMMENT-only 422 anchor recovery skipped: compose state cannot accept relocated findings.',
+      );
+      throw err;
+    }
+
+    const retryPayload: ReviewPayload = {
+      ...preComposePayload,
+      comments: preComments.filter((_, i) => !invalidPreIndices.has(i)),
+      state: {
+        ...prevState,
+        ...(relocatedCriticals.length > 0
+          ? {
+              bodyCriticals: [
+                ...(Array.isArray(prevState.bodyCriticals)
+                  ? prevState.bodyCriticals
+                  : []),
+                ...relocatedCriticals,
+              ],
+            }
+          : {}),
+        ...(discardedSuggestions > 0
+          ? {
+              suggestionsDiscarded: existingDiscarded + discardedSuggestions,
+            }
+          : {}),
+      },
+    };
+
+    let retryComposed: ReturnType<typeof compose>;
+    try {
+      retryComposed = compose(
+        retryPayload,
+        cliVersion,
+        attribution,
+        roundModelIdFrom(process.env),
+        trustedLedger,
+      );
+    } catch (composeErr) {
+      writeStderrLineSafe(
+        `COMMENT-only 422 anchor recovery skipped: re-compose failed (${(composeErr as Error).message}).`,
+      );
+      throw err;
+    }
+    let retryKeptComments = retryPayload.comments ?? [];
+    if (retryComposed.floorEnforced.length > 0) {
+      const retryDrop = new Set(retryComposed.floorEnforced);
+      retryKeptComments = retryKeptComments.filter((_, i) => !retryDrop.has(i));
+    }
+    const retryStampedComments =
+      retryComposed.draftedIds === undefined
+        ? retryKeptComments
+        : retryKeptComments.map((c, i) => {
+            const id = retryComposed.draftedIds?.[i];
+            if (id === undefined || typeof c.body !== 'string') return c;
+            const stamped = stampCarriedId(c.body, id);
+            return stamped === c.body ? c : { ...c, body: stamped };
+          });
+    const retryFinalComments = applyAttributionToComments(
+      retryStampedComments,
+      attribution,
+    ).map((comment) =>
+      comment.side === null ? { ...comment, side: undefined } : comment,
+    );
+
+    post.body = retryComposed.body;
+    post.comments = retryFinalComments;
+    cappedBy = retryComposed.cappedBy;
+    floorEnforced = retryComposed.floorEnforced;
+    anchorsRelocated = relocatedCriticals.length;
+    anchorsDiscarded = discardedSuggestions;
+
+    try {
+      response = postReview();
+    } catch (retryErr) {
+      writeStderrLineSafe(
+        'COMMENT-only publication retry failed after HTTP 422 anchor recovery.',
+      );
+      throw retryErr;
+    }
+    writeStderrLineSafe(
+      `COMMENT-only publication recovered from HTTP 422: relocated ${anchorsRelocated} ` +
+        `Critical finding(s) into the review body and discarded ${anchorsDiscarded} ` +
+        `unanchorable Suggestion(s).`,
+    );
+  }
   // GitHub's answer, read best-effort: `id` feeds the bypass-audit receipt
   // below; `html_url` is the deep link to the review just created, surfaced in
   // both output channels so the summary the user reads can carry it — without
@@ -2417,6 +2832,7 @@ function submit(
   let carriedRepliesPosted = 0;
   let threadsResolved = 0;
   let threadActionFailures = 0;
+  const resolvedThreadIds = new Set<string>();
   for (const reply of carriedReplies) {
     try {
       postReviewReply(args.repo, args.pr, reply.commentId, reply.body);
@@ -2446,6 +2862,7 @@ function submit(
     }
     try {
       resolveReviewThread(resolve.threadId);
+      resolvedThreadIds.add(resolve.threadId);
       threadsResolved++;
     } catch (err) {
       threadActionFailures++;
@@ -2453,6 +2870,78 @@ function submit(
         `WARNING: resolveReviewThread(${resolve.threadId}) failed: ` +
           `${(err as Error).message} — the reply landed; resolve the ` +
           `thread by hand.`,
+      );
+    }
+  }
+  let staleReviewsDismissed = 0;
+  let staleReviewDismissalFailures = 0;
+  if (
+    isEligibleForStaleReviewDismissal({
+      event,
+      baseEvent,
+      cappedBy,
+      scopeUnproven,
+      dimensionGapsAreDepthOnly,
+      aoneWrite,
+      commentOnly,
+    })
+  ) {
+    try {
+      const login = resolvedLogin ?? currentUser();
+      const currentRound = trailingReviewLedger(body)?.round;
+      const reviews = fetchPullRequestReviews(args.repo, args.pr);
+      const stale = selectStaleOwnReviewsToDismiss(reviews, login, {
+        excludeReviewId: reviewId,
+        currentRound,
+      });
+      if (stale.length > 0) {
+        const threads =
+          fetchedThreads ?? fetchReviewThreads(args.repo, args.pr);
+        const openCriticals = findOwnOpenCriticalThreads(
+          threads,
+          login,
+          resolvedThreadIds,
+        );
+        if (openCriticals.length > 0) {
+          writeStderrLine(
+            `Stale review dismissal skipped: ${openCriticals.length} ` +
+              `unresolved Critical thread(s) opened by ${login} still remain ` +
+              `open on ${args.repo}#${args.pr}.`,
+          );
+        } else {
+          const message = formatStaleDismissalMessage(
+            payload.commit_id as string,
+            currentRound,
+          );
+          const dismissedIds: number[] = [];
+          for (const review of stale) {
+            try {
+              dismissPullRequestReview(args.repo, args.pr, review.id, message);
+              staleReviewsDismissed++;
+              dismissedIds.push(review.id);
+            } catch (err) {
+              staleReviewDismissalFailures++;
+              writeStderrLine(
+                `WARNING: dismissing superseded review ${review.id} failed: ` +
+                  `${(err as Error).message} — dismiss it by hand if it still ` +
+                  `blocks the PR.`,
+              );
+            }
+          }
+          if (dismissedIds.length > 0) {
+            writeStderrLine(
+              `Dismissed ${dismissedIds.length} superseded /review ` +
+                `CHANGES_REQUESTED review(s): ${dismissedIds.join(', ')}.`,
+            );
+          }
+        }
+      }
+    } catch (err) {
+      staleReviewDismissalFailures++;
+      writeStderrLine(
+        `WARNING: stale CHANGES_REQUESTED review check failed: ` +
+          `${(err as Error).message} — superseded blocking reviews (if any) ` +
+          `were left untouched.`,
       );
     }
   }
@@ -2464,11 +2953,18 @@ function submit(
         cappedBy,
         inlineComments: post.comments.length,
         floorEnforced: floorEnforced.length,
+        ...(anchorsRelocated > 0 || anchorsDiscarded > 0
+          ? { anchorsRelocated, anchorsDiscarded }
+          : {}),
         ...(carriedRepliesPosted > 0
           ? { carriedReplies: carriedRepliesPosted }
           : {}),
         ...(threadsResolved > 0 ? { threadsResolved } : {}),
         ...(threadActionFailures > 0 ? { threadActionFailures } : {}),
+        ...(staleReviewsDismissed > 0 ? { staleReviewsDismissed } : {}),
+        ...(staleReviewDismissalFailures > 0
+          ? { staleReviewDismissalFailures }
+          : {}),
         ...(reviewUrl ? { url: reviewUrl } : {}),
       },
       null,

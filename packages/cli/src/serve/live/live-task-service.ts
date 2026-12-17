@@ -5,12 +5,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import {
-  partToString,
-  stripTerminalControlSequences,
-  type ChatRecord,
-  type SessionService,
-} from '@qwen-code/qwen-code-core';
+import { partToString } from '@qwen-code/qwen-code-core/utils/partUtils.js';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
+import type { ChatRecord, SessionService } from '@qwen-code/qwen-code-core';
 import {
   SessionArchivedError,
   SessionNotFoundError,
@@ -1117,7 +1114,11 @@ export class LiveTaskService {
       () =>
         bridge.sendPrompt(
           sessionId,
-          { sessionId, prompt: [{ type: 'text', text: prompt }] },
+          {
+            sessionId,
+            _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+            prompt: [{ type: 'text', text: prompt }],
+          },
           undefined,
           {
             promptId: randomUUID(),

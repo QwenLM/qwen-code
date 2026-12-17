@@ -77,6 +77,7 @@ export function isActivityEligible(
     session.hasTurnError === true;
   return (
     !session.isArchived &&
+    !session.scheduledTaskPending &&
     session.sourceType !== 'qwen-live' &&
     !session.sourceId?.startsWith('realtime_voice:') &&
     (includeChildren ||
