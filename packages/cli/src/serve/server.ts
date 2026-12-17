@@ -294,7 +294,7 @@ import {
   type SendBridgeError,
 } from './server/error-response.js';
 import { resolveBridgeFsFactory } from './server/fs-factory.js';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   createBuildWorkspaceCtx,
   parseAndValidateWorkspaceClientId,

@@ -14,6 +14,15 @@ function ruLatest(count: string | number | undefined): string {
   return ruPlural(count, 'Последний', 'Последние', 'Последние');
 }
 
+function ruTokenCount(count: string | number | undefined): string {
+  return ruPlural(
+    String(count ?? '').replace(/\D/g, ''),
+    'токен',
+    'токена',
+    'токенов',
+  );
+}
+
 function arMainRequests(count: string | number | undefined): string {
   return arPlural(
     count,
@@ -31,6 +40,11 @@ type TokenUsageMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `${v?.used} of ${v?.total} tokens used`,
+  'contextUsage.compactionSettings': 'Compaction settings',
+  'contextUsage.viewInConversation':
+    'Click to view the breakdown in the conversation.',
   'tokenUsage.total': 'Total tokens',
   'tokenUsage.avgLatency': 'Avg latency',
   'tokenUsage.firstToken': 'First token',
@@ -204,6 +218,9 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
+  'contextUsage.compactionSettings': '压缩设置',
+  'contextUsage.viewInConversation': '点击在对话中查看上下文组成。',
   'tokenUsage.total': '总 Token',
   'tokenUsage.avgLatency': '平均延迟',
   'tokenUsage.firstToken': '首 token',
@@ -367,6 +384,11 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `Использовано ${v?.used} из ${v?.total} ${ruTokenCount(v?.total)}`,
+  'contextUsage.compactionSettings': 'Настройки сжатия',
+  'contextUsage.viewInConversation':
+    'Нажмите, чтобы открыть разбивку в разговоре.',
   'timeline.title': 'Хронология выполнения',
   'timeline.start': 'Начало',
   'timeline.end': 'Конец',
@@ -541,6 +563,10 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
+  'contextUsage.compactionSettings': 'إعدادات الضغط',
+  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'timeline.title': 'المخطط الزمني للتنفيذ',
   'timeline.start': 'البداية',
   'timeline.end': 'النهاية',

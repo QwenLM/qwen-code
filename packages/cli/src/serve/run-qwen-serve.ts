@@ -16,7 +16,10 @@ import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { stopSubSessionLaunchers } from './runtime-app-shutdown.js';
+import {
+  createSingleFlightDisposer,
+  stopSubSessionLaunchers,
+} from './runtime-app-shutdown.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
@@ -32,7 +35,6 @@ import express, {
   type Response,
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
-import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import {
   writeStderrLine,
   writeStdoutLine,
@@ -58,11 +60,12 @@ import { loadServingTlsFiles } from './serving-tls-options.js';
 import {
   assertServeHostnameNotPortSyntax,
   normalizeServeListenHostname,
+  validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
   validateServeTuningBounds,
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   acquireSessionScannerWorkerMode,
   isSessionScannerWorkerEnabled,
@@ -272,7 +275,7 @@ import type {
   CurrentSessionScheduledTaskCreateHandler,
   ExternalToolGuardHandler,
 } from '@qwen-code/acp-bridge/bridgeOptions';
-import { getCliVersion } from '../utils/version.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
 import {
   disposeRateLimiters,
   getRateLimitRejectedTotal,
@@ -376,7 +379,7 @@ import {
 import type {
   ServiceInfo,
   ServiceInfoWorker,
-} from '../commands/channel/pidfile.js';
+} from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import {
@@ -1728,9 +1731,9 @@ let channelWorkerRuntimePromise: Promise<ChannelWorkerRuntime> | undefined;
 async function loadChannelWorkerRuntime(): Promise<ChannelWorkerRuntime> {
   channelWorkerRuntimePromise ??= Promise.all([
     import('./channel-worker-supervisor.js'),
-    import('../commands/channel/pidfile.js'),
+    import('@qwen-code/serve/support/commands/channel/pidfile.js'),
     import('../commands/channel/runtime.js'),
-    import('../commands/channel/cli-entry-path.js'),
+    import('@qwen-code/serve/support/commands/channel/cli-entry-path.js'),
     import('./channel-worker-group.js'),
     import('./channel-worker-manager.js'),
   ])
@@ -3062,18 +3065,14 @@ async function loadOptionalWorkspaceWorktreeRoot(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted: boolean,
-): Promise<string | undefined> {
-  const { readWorkspaceWorktreeRoot } = await import(
+): Promise<string> {
+  const { resolveWorkspaceWorktreeRootSetting } = await import(
     './server/worktree-root.js'
   );
-  try {
-    return readWorkspaceWorktreeRoot(workspaceCwd, {
-      environment,
-      workspaceTrusted,
-    }).normalized;
-  } catch {
-    return undefined;
-  }
+  return resolveWorkspaceWorktreeRootSetting(workspaceCwd, {
+    environment,
+    workspaceTrusted,
+  });
 }
 
 let brokenPipeGuardInstalled = false;
@@ -3628,37 +3627,9 @@ async function runQwenServeImpl(
 
   // Keep duplicate/nested rejection after realpath canonicalization so symlink
   // aliases cannot create two runtimes for one physical workspace.
-  const seenCanonicalWorkspaces = new Set<string>();
-  for (const workspace of workspaceInputs) {
-    if (seenCanonicalWorkspaces.has(workspace.cwd)) {
-      throw new Error(
-        `Duplicate --workspace value resolves to ${JSON.stringify(
-          workspace.cwd,
-        )}.`,
-      );
-    }
-    seenCanonicalWorkspaces.add(workspace.cwd);
-  }
-  for (let i = 0; i < workspaceInputs.length; i++) {
-    for (let j = i + 1; j < workspaceInputs.length; j++) {
-      const first = workspaceInputs[i]!.cwd;
-      const second = workspaceInputs[j]!.cwd;
-      const firstRel = path.relative(first, second);
-      const secondRel = path.relative(second, first);
-      if (firstRel && isContainedRelative(firstRel)) {
-        throw new Error(
-          `Nested --workspace values are not supported: ` +
-            `${JSON.stringify(second)} is inside ${JSON.stringify(first)}.`,
-        );
-      }
-      if (secondRel && isContainedRelative(secondRel)) {
-        throw new Error(
-          `Nested --workspace values are not supported: ` +
-            `${JSON.stringify(first)} is inside ${JSON.stringify(second)}.`,
-        );
-      }
-    }
-  }
+  validateDistinctNonNestedWorkspaces(
+    workspaceInputs.map((workspace) => workspace.cwd),
+  );
   if (workspaceInputs.length > opts.maxRegisteredWorkspaces!) {
     throw new Error(
       `At most ${opts.maxRegisteredWorkspaces} --workspace values may be registered.`,
@@ -4342,7 +4313,7 @@ async function runQwenServeImpl(
       : undefined,
   };
 
-  const cliVersionPromise = getCliVersion();
+  const cliVersionPromise = getServeHost().getVersion();
   let cliVersion: string | undefined;
 
   const diagnosticSink = (line: string, level?: 'info' | 'warn' | 'error') =>
@@ -4801,7 +4772,6 @@ async function runQwenServeImpl(
       () => runtimeStartupError,
     );
   const shutdownBridges = new WeakSet<AcpSessionBridge>();
-  const disposedRuntimeApps = new WeakMap<Application, Promise<void>>();
   const stoppedExtensionReconcilers = new WeakSet<Application>();
   const stoppedTrustPolicyMonitors = new WeakSet<Application>();
   const stopTrustPolicyMonitor = (app: Application | undefined): void => {
@@ -4884,16 +4854,9 @@ async function runQwenServeImpl(
       daemonLog.warn(message),
     );
   };
-  const disposeRuntimeAppResources = (
-    app: Application | undefined,
-  ): Promise<void> => {
-    if (!app) return Promise.resolve();
-    const existing = disposedRuntimeApps.get(app);
-    if (existing) return existing;
-    const pending = disposeRuntimeAppResourcesImpl(app);
-    disposedRuntimeApps.set(app, pending);
-    return pending;
-  };
+  const disposeRuntimeAppResources = createSingleFlightDisposer(
+    (app: Application) => disposeRuntimeAppResourcesImpl(app),
+  );
   const disposeRuntimeAppResourcesImpl = async (
     app: Application,
   ): Promise<void> => {
@@ -6148,20 +6111,23 @@ async function runQwenServeImpl(
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
       scheduledTaskRoutes,
+      { createSubSessionWorktreeRestorerFactory },
     ] = await Promise.all([
       import('./create-sub-session.js'),
       import('./routes/scheduled-tasks.js'),
+      import('./server/session-restore.js'),
     ]);
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
       () => workspaceRegistryForPersistence.current,
     );
-    const getSubSessionArchiveCoordinator = () =>
-      (
-        (runtimeApp ?? runtimeAppForCleanup)?.locals as
-          | { sessionArchiveCoordinator?: SessionArchiveCoordinator }
-          | undefined
-      )?.sessionArchiveCoordinator;
+    const {
+      getArchiveCoordinator: getSubSessionArchiveCoordinator,
+      createRestorer: restorerFor,
+    } = createSubSessionWorktreeRestorerFactory({
+      getApp: () => runtimeApp ?? runtimeAppForCleanup,
+      daemonLog,
+    });
     const { sessionAttachmentsRoots } = await import(
       './session-attachments-root.js'
     );
@@ -6214,12 +6180,14 @@ async function runQwenServeImpl(
     // Late-binds the bridge (constructed just below) via `() => bridgeRef`. Only
     // wired on the daemon-created bridge — an injected `deps.bridge` (embed/test)
     // brings its own options.
+    const primaryRef: { current?: WorkspaceRuntime } = {};
     const subSessionLauncher = createSubSessionLauncher({
       modelPolicyEnv: readSshWorkspace(boundWorkspace)
         ? undefined
         : runtimeEffectiveEnv,
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
+      restoreColdWorktreeSession: restorerFor(() => primaryRef.current),
       boundWorkspace,
       workspaceId: daemonWorkspaceHash,
       runtimeBaseDir: primarySessionRuntimeBaseDir,
@@ -6586,6 +6554,7 @@ async function runQwenServeImpl(
         trustMaterialization: primaryTrustMaterialization,
       },
     ];
+    primaryRef.current = workspaceRuntimes[0];
     if (trustedWorkspace && opts.profile !== 'hosted-harness') {
       try {
         const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
@@ -6894,12 +6863,14 @@ async function runQwenServeImpl(
       let secondaryBridgeRef:
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
+      const secondaryRef: { current?: WorkspaceRuntime } = {};
       const secondarySubSessionLauncher = createSubSessionLauncher({
         modelPolicyEnv: readSshWorkspace(workspaceInput.cwd)
           ? undefined
           : secondaryEnv.effectiveEnv,
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
+        restoreColdWorktreeSession: restorerFor(() => secondaryRef.current),
         boundWorkspace: workspaceInput.cwd,
         workspaceId: secondaryWorkspaceHash,
         runtimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
@@ -7246,6 +7217,7 @@ async function runQwenServeImpl(
           boundWorkspaces: [workspaceInput.cwd],
         }),
       };
+      secondaryRef.current = secondaryRuntime;
       subSessionWorkspaces.register(
         secondaryRuntime,
         secondarySubSessionLauncher,
@@ -7632,6 +7604,7 @@ async function runQwenServeImpl(
       let wsBridgeRef:
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
+      const wsRef: { current?: WorkspaceRuntime } = {};
       const wsSubSessionLauncher = createSubSessionLauncher({
         modelPolicyEnv:
           provenance === 'live-conversation' || readSshWorkspace(cwd)
@@ -7639,6 +7612,7 @@ async function runQwenServeImpl(
             : wsEnv.effectiveEnv,
         getBridge: () => wsBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
+        restoreColdWorktreeSession: restorerFor(() => wsRef.current),
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
         boundWorkspace: cwd,
@@ -8054,6 +8028,7 @@ async function runQwenServeImpl(
             boundWorkspaces: [...runtimeBoundWorkspaces].sort(),
           }),
       };
+      wsRef.current = wsRuntime;
       subSessionWorkspaces.register(wsRuntime, wsSubSessionLauncher);
       if (provenance === 'existing' && !buildOptions?.snapshot) {
         const latest = await trustPolicy.readDaemonTrustPolicySnapshot();

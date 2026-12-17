@@ -17,6 +17,7 @@ import type {
   WebShellModelPickerOptions,
 } from '../model-picker';
 import type { WebShellUnavailableModelTooltipMount } from '../unavailableModels';
+import { resolveModelVendor } from '../utils/modelVendor';
 import { ModelPickerContent } from './ModelPickerContent';
 import {
   formatModelHealthMetric,
@@ -24,6 +25,7 @@ import {
 } from './model-health';
 import { buildModelRowTitle, ModelHealthMetaRow } from './ModelHealthBadge';
 import type { ModelShortcutItem } from './model-shortcuts';
+import { ModelVendorIcon } from './ModelVendorIcon';
 import { UnavailableModelTooltip } from './UnavailableModelTooltip';
 import type { ToolbarDropdownItem } from './toolbarDropdown';
 import styles from './ChatEditor.module.css';
@@ -100,6 +102,9 @@ export interface DropdownItem extends ToolbarDropdownItem, ModelShortcutItem {
   disabled?: boolean;
   tooltip?: string;
   danger?: boolean;
+  authType?: string;
+  baseUrl?: string;
+  envKey?: string;
 }
 
 export type ModelPickerContext = Omit<
@@ -156,6 +161,7 @@ export function ToolbarDropdownRow({
   const activeHealthSummary = activeHealth
     ? formatModelHealthMetric(activeHealth, language)
     : '';
+  const vendor = pickerContext ? resolveModelVendor(item) : undefined;
   const entries = modelPicker?.displayContentByModelId;
   const mount =
     entries && Object.hasOwn(entries, item.id) ? entries[item.id] : undefined;
@@ -257,7 +263,13 @@ export function ToolbarDropdownRow({
     >
       {pickerContext && (
         <span className={styles.modelIndicator}>
-          {selected ? <CheckIcon /> : <ModelIcon />}
+          {selected ? (
+            <CheckIcon />
+          ) : vendor ? (
+            <ModelVendorIcon vendor={vendor} />
+          ) : (
+            <ModelIcon />
+          )}
         </span>
       )}
       {context && (mount || customActive) ? (
