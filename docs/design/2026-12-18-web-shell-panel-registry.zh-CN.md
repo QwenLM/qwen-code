@@ -2,10 +2,10 @@
 
 [English](2026-12-18-web-shell-panel-registry.md) | [简体中文](2026-12-18-web-shell-panel-registry.zh-CN.md)
 
-- **状态：** S1 已实现；S2–S5 规划中
+- **状态：** S1–S2 已实现；S3–S5 规划中
 - **日期：** 2026-12-18
 - **代码基线：** `origin/main` @ `a644f4695a81`
-- **范围：** `packages/web-shell`（主区页面面板元数据注册表、Shadow DOM 插件面板判定与 `App.tsx` 接线）；后续切片还将涉及 `packages/cli/src/serve/web-shell-preauth.ts` 路由契约对齐与可选的沙箱化扩展面板。
+- **范围：** `packages/web-shell`（主区页面面板元数据注册表、`InlinePanelHost` 宿主壳抽离、`LiveSettingsPanel`、Shadow DOM 插件面板判定与 `App.tsx` 接线）；后续切片还将涉及 `packages/cli/src/serve/web-shell-preauth.ts` 路由契约对齐与可选的沙箱化扩展面板。
 
 ## 问题陈述
 
@@ -84,13 +84,13 @@ Web Shell 的面板天然分为两种不同生命周期：
 
 ### 4. 分阶段演进计划（S1–S5）
 
-| 切片   | 优先级 | 范围                                                                                                                                                 | 状态                                 |
-| ------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| **S1** | P0     | 单源 `page-panel-registry.ts` + 完整单测；改造 `shadowDom.ts` 与 `App.tsx` 中的手工元数据判断链；修复 `channel-events` Shadow DOM 漂移               | **本 PR 已实现**                     |
-| **S2** | P0     | 从 `App.tsx` 抽离约 580 行 `InlinePanelHost.tsx`，并将 `CustomSidebarPageKey` 接入同一宿主壳                                                         | 规划中                               |
-| **S3** | P1     | 新增跨包契约测试钉死 `WEB_SHELL_PAGES` 与 `packages/cli/src/serve/web-shell-preauth.ts`（`WEB_SHELL_PAGE_PATHS`）一致，并收拢 `App.tsx` URL 路由守卫 | 规划中                               |
-| **S4** | P1     | 在 `components/right-panel/` 下抽离 `right-panel-registry.ts`，与 `RightPanelShell` 对齐管理右栏页签元数据与持久化编解码                             | 规划中                               |
-| **S5** | P2     | 在 `ExtensionConfig` 增加可选声明式 `panels`（仅 `surface: 'in-place' \| 'right-panel'`），严格复用现有 `McpApp` iframe 沙箱与 `postMessage` 桥      | 规划中（待首个真实官方扩展需求触发） |
+| 切片   | 优先级 | 范围                                                                                                                                                                                                     | 状态                                 |
+| ------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| **S1** | P0     | 单源 `page-panel-registry.ts` + 完整单测；改造 `shadowDom.ts` 与 `App.tsx` 中的手工元数据判断链；修复 `channel-events` Shadow DOM 漂移                                                                   | **已实现**                           |
+| **S2** | P0     | 抽离 `InlinePanelHost.tsx`（可见性门控、焦点生命周期、共享头部/返回、`ShadowDomBoundary`、`CustomSidebarPageKey` + `ErrorBoundary`）与 `LiveSettingsPanel.tsx`；用编译期穷举 `switch` 取代 14 层嵌套三元 | **已实现**                           |
+| **S3** | P1     | 新增跨包契约测试钉死 `WEB_SHELL_PAGES` 与 `packages/cli/src/serve/web-shell-preauth.ts`（`WEB_SHELL_PAGE_PATHS`）一致，并收拢 `App.tsx` URL 路由守卫                                                     | 规划中                               |
+| **S4** | P1     | 在 `components/right-panel/` 下抽离 `right-panel-registry.ts`，与 `RightPanelShell` 对齐管理右栏页签元数据与持久化编解码                                                                                 | 规划中                               |
+| **S5** | P2     | 在 `ExtensionConfig` 增加可选声明式 `panels`（仅 `surface: 'in-place' \| 'right-panel'`），严格复用现有 `McpApp` iframe 沙箱与 `postMessage` 桥                                                          | 规划中（待首个真实官方扩展需求触发） |
 
 ## 约束与风险
 
@@ -99,7 +99,7 @@ Web Shell 的面板天然分为两种不同生命周期：
 - **零循环依赖**：`page-panel-registry.ts` 对 `useMobileComposerCollapse`、`navigationUrl`、`WebShellSidebar` 全部采用 `import type`，与 `shadowDom.ts` 和 `App.tsx` 之间无运行时循环引用。
 - **测试文件体积门禁**：新增的 App 级回归测试落入独立精简测试文件（`AppPanels.registry.test.tsx`），不向既有超大测试文件追加体积。
 
-## 验证计划与验收标准（S1）
+## 验证计划与验收标准（S1–S2）
 
 1. **注册表契约测试（`page-panel-registry.test.ts`）**：
    - 校验 14 个 `INLINE_PAGE_PANELS` 与 6 个 `MAIN_VIEW_PAGE_PANELS` 的 key / `id` / `mount` 一致性。
@@ -108,10 +108,13 @@ Web Shell 的面板天然分为两种不同生命周期：
    - 校验同 `hubGroup` 面板具有一致的 `shadowDom` 与 `getInlinePanelMountKey`。
    - 校验原型键名（`__proto__`、`toString`）、`CustomSidebarPageKey`、`null` 安全行为。
    - 完整矩阵覆盖 `resolveSidebarPageForInlinePanel` 与 `getVisibleNavigationPage`。
-2. **Shadow DOM 回归测试（`shadowDom.test.ts` 与 `AppPanels.registry.test.tsx`）**：
+2. **内联宿主壳测试（`InlinePanelHost.test.tsx`）**：
+   - 校验 `canRenderInlinePanel` 对 `status`、`settings`、`projectFeaturesAvailable` 与自定义面板的门控矩阵。
+   - 校验共享头部/返回与 `ownHeader` 隐藏逻辑、`channels` ↔ `channel-events` 共享挂载保留、焦点恢复（含 `approvalOverlayActive` 延后恢复）及自定义面板焦点/关闭/`ErrorBoundary` 隔离。
+3. **Shadow DOM 回归测试（`shadowDom.test.ts` 与 `AppPanels.registry.test.tsx`）**：
    - `isPluginShadowPanel('channel-events')` 返回 `true`，与 `'channels'` 一致。
    - 在 `shadowDom: { plugins: true, portals: false }` 下，从 Channels 配置（`channels`）切到运行日志（`channel-events`）时，`ChannelsHubPage` 保持在同一个 ShadowRoot 内的同一 DOM 节点上不卸载、不逃逸到 light DOM；冷启动直访 `/channel-events` 同样渲染在 ShadowRoot 内，而 `/settings` 保持在 ShadowRoot 之外。
-3. **回归与静态门禁**：
+4. **回归与静态门禁**：
    - `packages/web-shell` 既有面板、导航、命令、自定义侧栏测试全部通过。
    - `packages/web-shell` 构建、类型检查、lint 以及仓库 TS 文件体积棘轮检查通过，且 `App.tsx` 为净减行。
 

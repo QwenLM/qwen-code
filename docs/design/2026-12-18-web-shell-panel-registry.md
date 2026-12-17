@@ -2,10 +2,10 @@
 
 [English](2026-12-18-web-shell-panel-registry.md) | [简体中文](2026-12-18-web-shell-panel-registry.zh-CN.md)
 
-- **Status:** S1 implemented; S2–S5 proposed
+- **Status:** S1–S2 implemented; S3–S5 proposed
 - **Date:** 2026-12-18
 - **Code baseline:** `origin/main` @ `a644f4695a81`
-- **Scope:** `packages/web-shell` (main-area panel metadata registry, Shadow DOM plugin panel lookup, and `App.tsx` wiring); follow-up slices also cover `packages/cli/src/serve/web-shell-preauth.ts` route-contract parity and optional sandboxed extension panels.
+- **Scope:** `packages/web-shell` (main-area panel metadata registry, `InlinePanelHost` shell extraction, `LiveSettingsPanel`, Shadow DOM plugin panel lookup, and `App.tsx` wiring); follow-up slices also cover `packages/cli/src/serve/web-shell-preauth.ts` route-contract parity and optional sandboxed extension panels.
 
 ## Problem statement
 
@@ -84,13 +84,13 @@ Panels sharing a `hubGroup` (currently `'channels'` and `'channel-events'`) moun
 
 ### 4. Phased rollout plan (S1–S5)
 
-| Slice  | Priority | Scope                                                                                                                                                                                          | Status                                                 |
-| ------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| **S1** | P0       | Single-source `page-panel-registry.ts` + tests; migrate `shadowDom.ts` and the handwritten metadata switches in `App.tsx`; fix `channel-events` Shadow DOM drift                               | **Implemented in this PR**                             |
-| **S2** | P0       | Extract `InlinePanelHost.tsx` out of `App.tsx` (~580 lines) and route `CustomSidebarPageKey` through the same host shell                                                                       | Proposed                                               |
-| **S3** | P1       | Pin `WEB_SHELL_PAGES` against `packages/cli/src/serve/web-shell-preauth.ts` (`WEB_SHELL_PAGE_PATHS`) via a cross-package contract test and consolidate URL route guards in `App.tsx`           | Proposed                                               |
-| **S4** | P1       | Extract `components/right-panel/right-panel-registry.ts` for right-panel tab metadata and persistence codecs alongside `RightPanelShell`                                                       | Proposed                                               |
-| **S5** | P2       | Optional declarative `panels` contribution on `ExtensionConfig` (`surface: 'in-place' \| 'right-panel'`), rendered strictly inside the existing `McpApp` iframe sandbox + `postMessage` bridge | Proposed (gated on a real official extension consumer) |
+| Slice  | Priority | Scope                                                                                                                                                                                                                                        | Status                                                 |
+| ------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| **S1** | P0       | Single-source `page-panel-registry.ts` + tests; migrate `shadowDom.ts` and the handwritten metadata switches in `App.tsx`; fix `channel-events` Shadow DOM drift                                                                             | **Implemented**                                        |
+| **S2** | P0       | Extract `InlinePanelHost.tsx` (availability gate, focus lifecycle, shared header/back, `ShadowDomBoundary`, `CustomSidebarPageKey` + `ErrorBoundary`) and `LiveSettingsPanel.tsx`; replace the 14-branch ternary with an exhaustive `switch` | **Implemented**                                        |
+| **S3** | P1       | Pin `WEB_SHELL_PAGES` against `packages/cli/src/serve/web-shell-preauth.ts` (`WEB_SHELL_PAGE_PATHS`) via a cross-package contract test and consolidate URL route guards in `App.tsx`                                                         | Proposed                                               |
+| **S4** | P1       | Extract `components/right-panel/right-panel-registry.ts` for right-panel tab metadata and persistence codecs alongside `RightPanelShell`                                                                                                     | Proposed                                               |
+| **S5** | P2       | Optional declarative `panels` contribution on `ExtensionConfig` (`surface: 'in-place' \| 'right-panel'`), rendered strictly inside the existing `McpApp` iframe sandbox + `postMessage` bridge                                               | Proposed (gated on a real official extension consumer) |
 
 ## Constraints and risks
 
@@ -99,7 +99,7 @@ Panels sharing a `hubGroup` (currently `'channels'` and `'channel-events'`) moun
 - **No circular imports:** `page-panel-registry.ts` uses only `import type` references to `useMobileComposerCollapse`, `navigationUrl`, and `WebShellSidebar`, keeping zero runtime circular dependencies with `shadowDom.ts` or `App.tsx`.
 - **Test-file size gate:** New App-level regression tests live in a dedicated small file (`AppPanels.registry.test.tsx`) rather than appending to large legacy test files.
 
-## Validation plan and acceptance criteria (S1)
+## Validation plan and acceptance criteria (S1–S2)
 
 1. **Registry contract tests (`page-panel-registry.test.ts`):**
    - Exhaustive key/id/mount checks for all 14 `INLINE_PAGE_PANELS` and 6 `MAIN_VIEW_PAGE_PANELS`.
@@ -108,10 +108,13 @@ Panels sharing a `hubGroup` (currently `'channels'` and `'channel-events'`) moun
    - All panels sharing a `hubGroup` share identical `shadowDom` and `getInlinePanelMountKey` values.
    - Prototype-key safety (`__proto__`, `toString`), `CustomSidebarPageKey`, and `null` handling.
    - Full matrix coverage for `resolveSidebarPageForInlinePanel` and `getVisibleNavigationPage`.
-2. **Shadow DOM tests (`shadowDom.test.ts` & `AppPanels.registry.test.tsx`):**
+2. **Inline host shell tests (`InlinePanelHost.test.tsx`):**
+   - `canRenderInlinePanel` gate matrix for `status`, `settings`, `projectFeaturesAvailable`, and custom host panels.
+   - Shared header/back rendering vs `ownHeader` suppression, shared hub mount-key retention across `channels` ↔ `channel-events`, focus restoration (including deferred restoration across `approvalOverlayActive`), and custom-panel focus/close/`ErrorBoundary` isolation.
+3. **Shadow DOM tests (`shadowDom.test.ts` & `AppPanels.registry.test.tsx`):**
    - `isPluginShadowPanel('channel-events')` returns `true`, matching `'channels'`.
    - Under `shadowDom: { plugins: true, portals: false }`, switching from Channels Configuration (`channels`) to Activity logs (`channel-events`) keeps `ChannelsHubPage` mounted on the same DOM node inside the shadow root rather than remounting into light DOM; cold navigation to `/channel-events` also renders inside the shadow root while `/settings` stays outside it.
-3. **Regression & static checks:**
+4. **Regression & static checks:**
    - Existing `packages/web-shell` panel/navigation/command/custom-sidebar tests pass.
    - `packages/web-shell` build, typecheck, lint, and repository TS file-size ratchet check pass with a net line reduction in `App.tsx`.
 

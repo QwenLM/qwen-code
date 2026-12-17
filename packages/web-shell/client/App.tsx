@@ -299,7 +299,6 @@ import {
 import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
-import { LiveVoiceSettingsCard } from './live/LiveVoiceSettingsCard';
 import type {
   Admission,
   PendingApproval,
@@ -486,7 +485,6 @@ import {
 } from './components/messages/manual-recap';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import { CollapsedComposerBar } from './components/composer/CollapsedComposerBar';
-import { ChevronLeftIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -507,13 +505,17 @@ import {
 } from './components/panels/panel-item-defaults';
 import {
   getInlinePagePanel,
-  getInlinePanelMountKey,
   getPagePanelByUrlPage,
   getVisibleNavigationPage,
   isChannelsHubPanel,
   resolveSidebarPageForInlinePanel,
   type BuiltinActivePanel,
 } from './components/panels/page-panel-registry';
+import {
+  InlinePanelHost,
+  type InlinePanelFocusRefs,
+} from './components/panels/InlinePanelHost';
+import { LiveSettingsPanel } from './components/panels/LiveSettingsPanel';
 import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
@@ -591,7 +593,6 @@ import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
 } from './utils/pr-command';
-import { ShadowDomBoundary } from './components/ShadowDomBoundary';
 import {
   McpAppHostContext,
   McpAppMessagesContext,
@@ -667,7 +668,6 @@ import {
 import { Button } from './components/ui/button';
 import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
 import {
-  isPluginShadowPanel,
   installWebShellShadowStyles,
   resolveWebShellShadowDom,
   type WebShellShadowDom,
@@ -690,8 +690,6 @@ import {
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
-import { ErrorBoundary } from './components/ErrorBoundary';
-import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
 import {
   mobileDrawerBlocksTouchScroll,
@@ -3618,18 +3616,6 @@ function isVisionBridgeSetting(
   return key === 'visionModel' || key === 'visionBridgeTimeoutMs';
 }
 
-function CustomSidebarPanelContent({
-  renderContent,
-  close,
-  compact,
-}: {
-  renderContent: NonNullable<WebShellSidebarCustomItem['renderContent']>;
-  close: () => void;
-  compact: boolean;
-}) {
-  return <>{renderContent({ close, compact })}</>;
-}
-
 export function App({
   onRefreshModels,
   askUserFreeTextLabel,
@@ -4485,7 +4471,6 @@ export function App({
   const [activePanel, setActivePanel] = useState<
     BuiltinActivePanel | CustomSidebarPageKey | null
   >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
-  const activeInlinePanelMeta = getInlinePagePanel(activePanel);
   const { appLiveStateEnabled, appLiveStateWorkspaceCwds } =
     useAppWorkspaceLiveState(workspace.client, {
       connection,
@@ -12978,64 +12963,6 @@ export function App({
     focusComposerAfterSplitCloseRef.current = false;
     if (!activePanel && !approvalOverlayActive) focusChatAfterNavigation();
   }, [mainView, activePanel, approvalOverlayActive, focusChatAfterNavigation]);
-  // The Settings / Daemon Status panel is a view, not a modal, so it lacks
-  // DialogShell's focus trap/restore. Move focus into a panel when it opens (or
-  // when switching directly between panels) and back to the chat when it
-  // closes, so keyboard users aren't stranded on an element that is hidden.
-  const panelBackRef = useRef<HTMLButtonElement | null>(null);
-  const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
-  const pluginTabRef = useRef<HTMLButtonElement | null>(null);
-  const panelHasOwnHeader = Boolean(
-    activeInlinePanelMeta?.ownHeader || isCustomSidebarPageKey(activePanel),
-  );
-  const panelInitialFocusRef =
-    activeInlinePanelMeta?.initialFocus === 'plugin-tab'
-      ? pluginTabRef
-      : activeInlinePanelMeta?.initialFocus === 'heading'
-        ? panelHeadingRef
-        : undefined;
-  const customPanelRef = useRef<HTMLDivElement | null>(null);
-  const prevActivePanelRef = useRef(activePanel);
-  const prevApprovalOverlayRef = useRef(approvalOverlayActive);
-  useEffect(() => {
-    const prev = prevActivePanelRef.current;
-    const wasApprovalActive = prevApprovalOverlayRef.current;
-    prevActivePanelRef.current = activePanel;
-    prevApprovalOverlayRef.current = approvalOverlayActive;
-    if (activePanel) {
-      if (isCustomSidebarPageKey(activePanel)) {
-        customPanelRef.current?.focus();
-        return;
-      }
-      // Panels with their own header take focus when their content mounts.
-      if (panelInitialFocusRef) return;
-      // Covers null→panel and panel→panel: the Back button lives outside the
-      // keyed panel body so it survives a switch, but refocus explicitly rather
-      // than depending on that DOM coincidence.
-      panelBackRef.current?.focus();
-    } else if (prev) {
-      // Panel just closed. Return focus to the chat — unless an approval
-      // overlay is what forced it closed (see the effect below): that overlay
-      // drives its own keyboard handling and ToolApproval ignores keys from
-      // editable targets, so focusing the composer here would swallow its
-      // shortcuts and leave the user unable to respond by keyboard.
-      if (!approvalOverlayActive) {
-        focusChatAfterNavigation();
-      }
-    } else if (wasApprovalActive && !approvalOverlayActive) {
-      // The panel was auto-closed for an approval (prev was consumed to null on
-      // that render, editor focus skipped). Now the approval has resolved with
-      // no panel to return to, so restore chat focus here. (useComposerCore's
-      // dialogOpen effect also refocuses on this transition; this keeps the
-      // panel focus effect self-contained instead of relying on that.)
-      focusChatAfterNavigation();
-    }
-  }, [
-    activePanel,
-    approvalOverlayActive,
-    focusChatAfterNavigation,
-    panelInitialFocusRef,
-  ]);
   // A pending approval (a gated tool call or an AskUserQuestion) renders its
   // overlay in the chat footer, which is hidden (display:none) while a panel is
   // shown. Left alone, the turn would hang behind Settings/Status with no
@@ -27581,6 +27508,459 @@ export function App({
     approvalOverlayActive;
   const regenerateDisabled = isDisabled || composerDisabled;
 
+  const handleInlinePanelBack = () => {
+    if (activePanel !== 'sessions') {
+      returnToChat();
+      return;
+    }
+    if (!workspaceContextActive) {
+      closePanel();
+      return;
+    }
+    // Explicit navigation cancels any pending shrink-fold split restore.
+    splitFoldedByShrinkRef.current = false;
+    const current = connectionRef.current;
+    const currentSessionId = current.sessionId;
+    if (overloadPausedRef.current && !managedModeRef.current) {
+      closePanel();
+      return;
+    }
+    const currentWorkspaceCwd =
+      current.workspaceCwd ||
+      lockedWorkspaceCwd ||
+      workspacesRef.current.find((entry) => entry.primary)?.cwd;
+    if (!currentWorkspaceCwd) {
+      closePanel();
+      return;
+    }
+    const creation = createNewSession({
+      kind: 'workspace',
+      cwd: currentWorkspaceCwd,
+    });
+    const openInvocation = sessionOpenInvocationRef.current;
+    void creation.then((created) => {
+      const latest = connectionRef.current;
+      const latestWorkspaceCwd =
+        latest.workspaceCwd ||
+        lockedWorkspaceCwd ||
+        workspacesRef.current.find((entry) => entry.primary)?.cwd;
+      if (
+        created &&
+        sessionOpenInvocationRef.current === openInvocation &&
+        (latest.sessionId === undefined ||
+          (latest.sessionId === currentSessionId &&
+            latestWorkspaceCwd === currentWorkspaceCwd))
+      ) {
+        onSessionIdChange?.(undefined);
+      }
+    });
+  };
+
+  const renderBuiltinInlinePanel = (
+    panel: BuiltinActivePanel,
+    focusRefs: InlinePanelFocusRefs,
+  ): React.ReactNode => {
+    switch (panel) {
+      case 'settings': {
+        const renderSettingsPanel = (
+          panelSettingsState: SettingsMessageSettingsState,
+        ) => (
+          <SettingsMessage
+            settingsState={panelSettingsState}
+            presentation={settingsPresentation}
+            embedded
+            initialCategory={settingsInitialCategory}
+            initialScope={settingsInitialScope}
+            onNavigationChange={handleSettingsNavigationChange}
+            onOpenDaemonStatus={
+              canOpenDaemonStatus ? handleOpenDaemonStatus : undefined
+            }
+            onLanguageChange={(nextLanguage, scope) =>
+              handleSettingsLanguageChange(
+                nextLanguage,
+                scope,
+                secondarySettingsWorkspaceCwd,
+              )
+            }
+            onOutputLanguageChange={handleSettingsOutputLanguageChange}
+            workspaceSettingsWritable={!sessionIsStandalone}
+            onThemeChange={handleThemeChange}
+            chatWidthMode={chatWidthMode}
+            onChatWidthModeChange={handleChatWidthModeChange}
+            connections={
+              standalone ? (
+                <DaemonConnectionsSettings
+                  onOpenDaemonSettings={
+                    canOpenLocalControlSettings
+                      ? handleOpenLocalControlSettings
+                      : undefined
+                  }
+                />
+              ) : undefined
+            }
+            archivedSessions={
+              archiveManagementAvailable ? (
+                <div
+                  ref={setArchivedSessionsTarget}
+                  data-web-shell-archived-sessions
+                />
+              ) : undefined
+            }
+            workspaceControl={
+              !sessionIsStandalone && ordinaryWorkspaces.length > 1 ? (
+                <SettingsWorkspaceSelector
+                  value={
+                    secondarySettingsWorkspaceCwd ?? uiLanguageWorkspaceCwd
+                  }
+                  onValueChange={setSettingsWorkspaceCwd}
+                  ariaLabel={t('sidebar.workspaceSelectLabel')}
+                  workspaces={ordinaryWorkspaces}
+                  getLabel={workspaceLabel}
+                />
+              ) : undefined
+            }
+            workspaceDirectoriesSection={
+              workspaceDirectoriesSupported ? (
+                <WorkspaceDirectoriesSection
+                  workspaceCwd={
+                    secondarySettingsWorkspaceCwd ?? uiLanguageWorkspaceCwd
+                  }
+                />
+              ) : undefined
+            }
+            desktopConversationsSection={
+              isDesktopShell() ? <DesktopConversationsSection /> : undefined
+            }
+            modelPreferencesWorkspaceCwd={modelPreferencesWorkspaceCwd}
+            modelManagementSectionProps={buildSettingsModelManagementProps({
+              enabled: projectFeaturesAvailable,
+              policy: modelManagementPolicy,
+              providersState,
+              modelConfigurations,
+              connection,
+              onUpdateContextWindow: handleModelContextWindowUpdate,
+              currentModel,
+              busy: modelActionBusy,
+              onSelectModel: handleModelSelect,
+              onDeleteModel: handleDeleteModel,
+              allowAddRef: modelManagementRef,
+              settingsPresentation,
+              settingsDialogKeyRef,
+              setShowAuthDialog,
+            })}
+            onSubDialog={(key, scope) =>
+              dispatchSettingsSubDialog(key, scope, {
+                presentation: settingsPresentation,
+                settingsDialogKeyRef,
+                reloadModelConfigurations,
+                reloadProviders,
+                setModelSettingScope,
+                setModelDialogMode,
+                openVoiceModelPicker,
+                setShowFallbacksDialog,
+                setModelSettingWorkspaceCwd,
+                settingsWorkspaceCwd: secondarySettingsWorkspaceCwd,
+              })
+            }
+          />
+        );
+        return secondarySettingsWorkspaceCwd && projectFeaturesAvailable ? (
+          <SecondaryWorkspaceSettingsBridge
+            key={secondarySettingsWorkspaceCwd}
+            workspaceCwd={secondarySettingsWorkspaceCwd}
+            reloadRef={secondarySettingsReloadRef}
+            liveSetup={liveSidebarEnabled ? undefined : liveSetup}
+            onSettingsChange={setSecondarySettingsSnapshot}
+            render={renderSettingsPanel}
+          />
+        ) : (
+          renderSettingsPanel(targetedWorkspaceSettingsState)
+        );
+      }
+      case 'status':
+        return (
+          <DaemonStatusDialog
+            initialTab={daemonStatusTabRequest.tab}
+            tabRequestKey={daemonStatusTabRequest.key}
+            overloadHint={
+              overloadPaused && !managedMode ? overloadDetail : undefined
+            }
+            overloadHintSource={
+              overloadPaused && !managedMode ? overloadHintSource : undefined
+            }
+            onSummarySync={syncDaemonSummary}
+            onPollingActiveChange={setStatusDialogPolling}
+            onOpenDaemonSettings={
+              canOpenLocalControlSettings
+                ? handleOpenLocalControlSettings
+                : undefined
+            }
+            onOpenSession={handleOpenSessionFromOverview}
+            onOpenWorktrees={
+              gitDiffWorkspaceCwd && gitWorktreesSupported
+                ? handleOpenWorktrees
+                : undefined
+            }
+            currentSessionId={connection.sessionId ?? undefined}
+            managedLocalOpsEnabled={
+              managedAgentProvider !== undefined || undefined
+            }
+          />
+        );
+      case 'extensions':
+        return (
+          <ExtensionsManagerPage
+            managed={
+              managedMode && managedAgentProvider
+                ? {
+                    provider: managedAgentProvider,
+                    workspaceId: managedWorkspaceId ?? undefined,
+                    sessionId: managedSessionId,
+                  }
+                : undefined
+            }
+            onClose={closePanel}
+            initialFocusRef={focusRefs.headingRef}
+          />
+        );
+      case 'mcp':
+        if (managedMode && managedAgentProvider) {
+          return (
+            <ManagedMcpManagerPage
+              provider={managedAgentProvider}
+              sessionId={managedSessionId}
+              workspaceId={managedWorkspaceId ?? undefined}
+              onClose={closePanel}
+            />
+          );
+        }
+        return mcpDialogMessage ? (
+          <McpManagerPage
+            message={mcpDialogMessage}
+            onClose={() => {
+              setMcpDialogMessage(null);
+              closePanel();
+            }}
+          />
+        ) : null;
+      case 'skills':
+        return (
+          <SkillsManagerPage onClose={closePanel} onUseSkill={handleUseSkill} />
+        );
+      case 'agents':
+        return (
+          <AgentsManagerPage
+            key={agentsNav.request}
+            workspaceCwd={legacyWorkspaceContextCwd}
+            initialAgentView={agentsNav.view}
+            onClose={() => {
+              setAgentsCreateScope(null);
+              closePanel();
+            }}
+            initialCreateScope={agentsCreateScope}
+            onMentionAgent={(name) => {
+              // Agents answer inside the chat: "Mention in chat"
+              // starts the @ there.
+              setAgentsCreateScope(null);
+              closePanel();
+              expandMobileComposerIfCollapsed();
+              window.setTimeout(() => {
+                editorRef.current?.setText(`@${name} `);
+                editorRef.current?.focus();
+              }, 0);
+            }}
+          />
+        );
+      case 'plugins':
+        return (
+          <PluginManagerPage
+            onClose={returnToChat}
+            onUseSkill={handleUseSkill}
+            showBackButton={!navigationRailVisible}
+            initialFocusRef={focusRefs.pluginTabRef}
+            initialTab={pluginInitialTab}
+            initialWorkspaceCwd={pluginWorkspaceCwd}
+            navigationRequest={pluginNavigationRequest}
+            skillsWorkspaceCwd={skillsSourceCwd}
+            onSkillsWorkspaceChange={selectSkillsWorkspace}
+            managedSkills={managedAgentProvider !== undefined}
+            managedExtensions={
+              managedMode && managedAgentProvider
+                ? {
+                    provider: managedAgentProvider,
+                    sessionId: managedSessionId,
+                    workspaceId: managedWorkspaceId ?? undefined,
+                  }
+                : undefined
+            }
+            managedMcp={
+              managedMode && managedAgentProvider
+                ? {
+                    provider: managedAgentProvider,
+                    sessionId: managedSessionId,
+                    workspaceId: managedWorkspaceId ?? undefined,
+                  }
+                : undefined
+            }
+          />
+        );
+      case 'channels':
+      case 'channel-events':
+        return (
+          <ChannelsHubPage
+            channelSetupTypes={channelSetupTypes}
+            activeTab={panel === 'channel-events' ? 'logs' : 'settings'}
+            onTabChange={(tab) =>
+              openPanel(tab === 'logs' ? 'channel-events' : 'channels')
+            }
+            onClose={
+              (channelSidebarEnabled || channelNavigationEnabled) &&
+              navigationRailVisible
+                ? undefined
+                : returnToChat
+            }
+            initialFocusRef={focusRefs.headingRef}
+            initialWorkspaceCwd={channelsWorkspaceCwd}
+            navigationRequest={channelsNavigationRequest}
+          />
+        );
+      case 'live':
+        return (
+          <LiveSettingsPanel
+            navigationRailVisible={navigationRailVisible}
+            onReturnToChat={returnToChat}
+            headingRef={focusRefs.headingRef}
+            liveVoicePageSlotRef={setLiveVoicePageSlot}
+            liveSetup={liveSetup}
+            settingsLoading={workspaceSettingsState.loading}
+            settingsErrorMessage={workspaceSettingsState.error?.message}
+          />
+        );
+      case 'workspaces':
+        return (
+          <WorkspacesOverviewPanel
+            onClose={closePanel}
+            // A new draft replaces the panel with the chat view;
+            // createNewSession's default (no keepPanel) does that.
+            onNewSession={handlePanelNewSession}
+            onAddWorkspace={
+              dynamicWorkspaceRegistrationSupported ||
+              hasRemoteWorkspaceLocation
+                ? handleOpenExistingWorkspace
+                : undefined
+            }
+            onError={reportError}
+            onWarning={(message) => pushToast('warning', message)}
+            initialFocusRef={focusRefs.headingRef}
+          />
+        );
+      case 'monitor':
+        return (
+          <LiveMonitorGrid
+            onOpenSession={handleOpenSessionFromOverview}
+            onOpenSplit={isLargeScreen ? openSplitView : undefined}
+            workspaceCwd={lockedWorkspaceCwd}
+          />
+        );
+      case 'event-inbox':
+        return (
+          <EventInboxPanel
+            onClose={navigationRailVisible ? undefined : returnToChat}
+            onOpenSession={handleOpenSessionFromOverview}
+            onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onOpenDaemonStatus={handleOpenDaemonStatus}
+            includeOtherWorkspaces={!lockedWorkspaceCwd}
+            workspaceCwd={lockedWorkspaceCwd}
+            onLiveStateWorkspaceCwdsChange={
+              reportOverviewLiveStateWorkspaceCwds
+            }
+            hostLiveStateWorkspaceCwds={
+              appLiveStateEnabled ? appLiveStateWorkspaceCwds : undefined
+            }
+            sideSessionHost={{
+              ...embeddedChatPaneProps,
+              customization,
+              mcpAppsVisible: !artifactPanelFullscreen,
+            }}
+            initialFocusRef={focusRefs.headingRef}
+          />
+        );
+      case 'sessions':
+        return (
+          <SessionOverviewPanel
+            onOpenSession={handleOpenSessionFromOverview}
+            onOpenSessionInPanel={openSubSessionInPanel}
+            // Split view cannot exist below the breakpoint; the
+            // panel hides the action when the prop is absent.
+            onOpenSplit={isLargeScreen ? openSplitView : undefined}
+            onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            includeOtherWorkspaces={!lockedWorkspaceCwd}
+            workspaceCwd={lockedWorkspaceCwd}
+            manageLiveState={false}
+            onLiveStateWorkspaceCwdsChange={
+              reportOverviewLiveStateWorkspaceCwds
+            }
+            hostLiveStateWorkspaceCwds={
+              appLiveStateEnabled ? appLiveStateWorkspaceCwds : undefined
+            }
+            sideSessionHost={{
+              customization,
+              mcpAppsVisible: !artifactPanelFullscreen,
+              onError: reportError,
+              onImageIngestionNotice: pushToast,
+              onSlashCommand,
+              modelManagement,
+              unavailableModels,
+              mountUnavailableModelTooltip,
+              onOpenGoals: openGoals,
+              onRightPanelOpen: handleTurnOutputOpen,
+              onOpenMonitor: openMonitorPanel,
+              onPaneArtifactsChange: handlePaneArtifactsChange,
+              registerContextUsageControls,
+              onBeforeContextCompress: preparePaneContextCompression,
+              onOpenContextUsage: openPaneContextUsagePanel,
+              messageTurnOutputs,
+              restartSseOnPrompt,
+              historyPageSize,
+              sessionWorkflowEnabled,
+              showResponseTokensPerSecond,
+              planControlVisible:
+                visibleComposerToolbarActions.includes('plan'),
+              onAssistantTurnSettled,
+            }}
+            managedFleet={
+              managedAgentProvider
+                ? {
+                    provider: managedAgentProvider,
+                    workspaces:
+                      managedWorkspaceCatalog &&
+                      managedWorkspaceCatalog.providerKey === managedProviderKey
+                        ? managedWorkspaceCatalog.workspaces
+                        : undefined,
+                    currentSessionId: managedMode
+                      ? managedSessionId
+                      : undefined,
+                    onOpenSession: handleOpenManagedSessionFromOverview,
+                  }
+                : undefined
+            }
+            resourceHealth={activeResourceHealth}
+            onInspectDaemonResource={(tab) => {
+              setDaemonStatusTabRequest((p) => ({
+                tab,
+                key: p.key + 1,
+              }));
+              openPanel('status');
+            }}
+          />
+        );
+      default: {
+        const _exhaustive: never = panel;
+        return _exhaustive;
+      }
+    }
+  };
+
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
   // same reason WebShellPortalRootContext below carries one.
@@ -29021,576 +29401,21 @@ export function App({
                     {mobileMenuAlertDot}
                   </button>
                 )}
-              {activePanel &&
-                (Boolean(activeCustomPanel) ||
-                  projectFeaturesAvailable ||
-                  activePanel === 'status' ||
-                  (activePanel === 'settings' && settingsAvailable)) && (
-                <section
-                  className={styles.panelHost}
-                  role="region"
-                  data-testid="inline-panel"
-                  aria-label={
-                    activeCustomPanel
-                      ? activeCustomPanel.label
-                      : activeInlinePanelMeta
-                        ? t(activeInlinePanelMeta.titleKey)
-                        : undefined
-                  }
-                >
-                  {!panelHasOwnHeader && (
-                    <div className={styles.panelHeader}>
-                    <button
-                      ref={panelBackRef}
-                      type="button"
-                      className={styles.panelBack}
-                      data-testid="panel-back"
-                      onClick={() => {
-                        if (activePanel !== 'sessions') {
-                          returnToChat();
-                          return;
-                        }
-                        if (!workspaceContextActive) {
-                          closePanel();
-                          return;
-                        }
-                        // Explicit navigation cancels any pending shrink-fold
-                        // split restore.
-                        splitFoldedByShrinkRef.current = false;
-                        const current = connectionRef.current;
-                        const currentSessionId = current.sessionId;
-                        if (
-                          overloadPausedRef.current &&
-                          !managedModeRef.current
-                        ) {
-                          closePanel();
-                          return;
-                        }
-                        const currentWorkspaceCwd =
-                          current.workspaceCwd ||
-                          lockedWorkspaceCwd ||
-                          workspacesRef.current.find(
-                            (entry) => entry.primary,
-                          )?.cwd;
-                        if (!currentWorkspaceCwd) {
-                          closePanel();
-                          return;
-                        }
-                        const creation = createNewSession({
-                          kind: 'workspace',
-                          cwd: currentWorkspaceCwd,
-                        });
-                        const openInvocation = sessionOpenInvocationRef.current;
-                        void creation.then(
-                          (created) => {
-                            const latest = connectionRef.current;
-                            const latestWorkspaceCwd =
-                              latest.workspaceCwd ||
-                              lockedWorkspaceCwd ||
-                              workspacesRef.current.find(
-                                (entry) => entry.primary,
-                              )?.cwd;
-                            if (
-                              created &&
-                              sessionOpenInvocationRef.current ===
-                                openInvocation &&
-                              (latest.sessionId === undefined ||
-                                (latest.sessionId === currentSessionId &&
-                                  latestWorkspaceCwd === currentWorkspaceCwd))
-                            ) {
-                              onSessionIdChange?.(undefined);
-                            }
-                          },
-                        );
-                      }}
-                      aria-label={t('common.back')}
-                      title={t('common.back')}
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        aria-hidden="true"
-                        className="rtl:-scale-x-100"
-                      >
-                        <path
-                          d="M15 5l-7 7 7 7"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    </button>
-                    <div className={styles.panelTitle}>
-                      {activeInlinePanelMeta
-                        ? t(activeInlinePanelMeta.titleKey)
-                        : null}
-                    </div>
-                    </div>
-                  )}
-                  <div
-                    ref={activeCustomPanel ? customPanelRef : undefined}
-                    tabIndex={activeCustomPanel ? -1 : undefined}
-                    data-web-shell-custom-panel={activeCustomPanel?.id}
-                    className={
-                      activeCustomPanel
-                        ? styles.customPanelBody
-                        : styles.panelBody
-                    }
-                    key={
-                      activeCustomPanel?.panelKey ??
-                      (activeInlinePanelMeta
-                        ? getInlinePanelMountKey(activeInlinePanelMeta.id)
-                        : activePanel)
-                    }
-                  >
-                    <ShadowDomBoundary
-                      enabled={
-                        shadowDomOptions.plugins &&
-                        isPluginShadowPanel(activePanel)
-                      }
-                      language={selectedLanguage}
-                      themeClassName={[
-                        selectedTheme === WebShellThemeId.Light
-                          ? styles.themeLight
-                          : styles.themeDark,
-                        selectedTheme === WebShellThemeId.Dark
-                          ? 'dark'
-                          : undefined,
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                      styles={shadowDomOptions.styles}
-                      initialFocusRef={panelInitialFocusRef}
-                      onBack={panelHasOwnHeader ? returnToChat : undefined}
-                    >
-                      {activePanel === 'settings' ? (
-                      (() => {
-                        const renderSettingsPanel = (
-                          panelSettingsState: SettingsMessageSettingsState,
-                        ) => (
-                          <SettingsMessage
-                            settingsState={panelSettingsState}
-                            presentation={settingsPresentation}
-                            embedded
-                            initialCategory={settingsInitialCategory}
-                            initialScope={settingsInitialScope}
-                            onNavigationChange={handleSettingsNavigationChange}
-                            onOpenDaemonStatus={
-                              canOpenDaemonStatus
-                                ? handleOpenDaemonStatus
-                                : undefined
-                            }
-                            onLanguageChange={(nextLanguage, scope) =>
-                              handleSettingsLanguageChange(
-                                nextLanguage,
-                                scope,
-                                secondarySettingsWorkspaceCwd,
-                              )
-                            }
-                            onOutputLanguageChange={
-                              handleSettingsOutputLanguageChange
-                            }
-                            workspaceSettingsWritable={!sessionIsStandalone}
-                            onThemeChange={handleThemeChange}
-                            chatWidthMode={chatWidthMode}
-                            onChatWidthModeChange={handleChatWidthModeChange}
-                            connections={
-                              standalone ? (
-                                <DaemonConnectionsSettings
-                                  onOpenDaemonSettings={
-                                    canOpenLocalControlSettings
-                                      ? handleOpenLocalControlSettings
-                                      : undefined
-                                  }
-                                />
-                              ) : undefined
-                            }
-                            archivedSessions={
-                              archiveManagementAvailable ? (
-                                <div
-                                  ref={setArchivedSessionsTarget}
-                                  data-web-shell-archived-sessions
-                                />
-                              ) : undefined
-                            }
-                            workspaceControl={
-                              !sessionIsStandalone &&
-                              ordinaryWorkspaces.length > 1 ? (
-                                <SettingsWorkspaceSelector
-                                  value={
-                                    secondarySettingsWorkspaceCwd ??
-                                    uiLanguageWorkspaceCwd
-                                  }
-                                  onValueChange={setSettingsWorkspaceCwd}
-                                  ariaLabel={t('sidebar.workspaceSelectLabel')}
-                                  workspaces={ordinaryWorkspaces}
-                                  getLabel={workspaceLabel}
-                                />
-                              ) : undefined
-                            }
-                            workspaceDirectoriesSection={
-                              workspaceDirectoriesSupported ? (
-                                <WorkspaceDirectoriesSection
-                                  workspaceCwd={
-                                    secondarySettingsWorkspaceCwd ??
-                                    uiLanguageWorkspaceCwd
-                                  }
-                                />
-                              ) : undefined
-                            }
-                            desktopConversationsSection={
-                              isDesktopShell() ? (
-                                <DesktopConversationsSection />
-                              ) : undefined
-                            }
-                            modelPreferencesWorkspaceCwd={
-                              modelPreferencesWorkspaceCwd
-                            }
-                            modelManagementSectionProps={buildSettingsModelManagementProps(
-                              {
-                                enabled: projectFeaturesAvailable,
-                                policy: modelManagementPolicy,
-                                providersState,
-                                modelConfigurations,
-                                connection,
-                                onUpdateContextWindow:
-                                  handleModelContextWindowUpdate,
-                                currentModel,
-                                busy: modelActionBusy,
-                                onSelectModel: handleModelSelect,
-                                onDeleteModel: handleDeleteModel,
-                                allowAddRef: modelManagementRef,
-                                settingsPresentation,
-                                settingsDialogKeyRef,
-                                setShowAuthDialog,
-                              },
-                            )}
-                            onSubDialog={(key, scope) =>
-                              dispatchSettingsSubDialog(key, scope, {
-                                presentation: settingsPresentation,
-                                settingsDialogKeyRef,
-                                reloadModelConfigurations,
-                                reloadProviders,
-                                setModelSettingScope,
-                                setModelDialogMode,
-                                openVoiceModelPicker,
-                                setShowFallbacksDialog,
-                                setModelSettingWorkspaceCwd,
-                                settingsWorkspaceCwd:
-                                  secondarySettingsWorkspaceCwd,
-                              })
-                            }
-                          />
-                        );
-                        return secondarySettingsWorkspaceCwd &&
-                          projectFeaturesAvailable ? (
-                          <SecondaryWorkspaceSettingsBridge
-                            key={secondarySettingsWorkspaceCwd}
-                            workspaceCwd={secondarySettingsWorkspaceCwd}
-                            reloadRef={secondarySettingsReloadRef}
-                            liveSetup={liveSidebarEnabled ? undefined : liveSetup}
-                            onSettingsChange={setSecondarySettingsSnapshot}
-                            render={renderSettingsPanel}
-                          />
-                        ) : (
-                          renderSettingsPanel(targetedWorkspaceSettingsState)
-                        );
-                      })()
-                    ) : activePanel === 'status' ? (
-                      <DaemonStatusDialog
-                        initialTab={daemonStatusTabRequest.tab}
-                        tabRequestKey={daemonStatusTabRequest.key}
-                        overloadHint={
-                          overloadPaused && !managedMode
-                            ? overloadDetail
-                            : undefined
-                        }
-                        overloadHintSource={
-                          overloadPaused && !managedMode
-                            ? overloadHintSource
-                            : undefined
-                        }
-                        onSummarySync={syncDaemonSummary}
-                        onPollingActiveChange={setStatusDialogPolling}
-                        onOpenDaemonSettings={
-                          canOpenLocalControlSettings
-                            ? handleOpenLocalControlSettings
-                            : undefined
-                        }
-                        onOpenSession={handleOpenSessionFromOverview}
-                        onOpenWorktrees={gitDiffWorkspaceCwd && gitWorktreesSupported ? handleOpenWorktrees : undefined}
-                        currentSessionId={connection.sessionId ?? undefined}
-                        managedLocalOpsEnabled={
-                          managedAgentProvider !== undefined || undefined
-                        }
-                      />
-                    ) : activePanel === 'extensions' ? (
-                      <ExtensionsManagerPage
-                        managed={managedMode && managedAgentProvider ? { provider: managedAgentProvider, workspaceId: managedWorkspaceId ?? undefined, sessionId: managedSessionId } : undefined}
-                        onClose={closePanel}
-                        initialFocusRef={panelHeadingRef}
-                      />
-                    ) : activePanel === 'mcp' && managedMode && managedAgentProvider ? (
-                      <ManagedMcpManagerPage
-                        provider={managedAgentProvider}
-                        sessionId={managedSessionId}
-                        workspaceId={managedWorkspaceId ?? undefined}
-                        onClose={closePanel}
-                      />
-                    ) : activePanel === 'mcp' && mcpDialogMessage ? (
-                      <McpManagerPage
-                        message={mcpDialogMessage}
-                        onClose={() => {
-                          setMcpDialogMessage(null);
-                          closePanel();
-                        }}
-                      />
-                    ) : activePanel === 'skills' ? (
-                      <SkillsManagerPage
-                        onClose={closePanel}
-                        onUseSkill={handleUseSkill}
-                      />
-                    ) : activePanel === 'agents' ? (
-                      <AgentsManagerPage
-                        key={agentsNav.request}
-                        workspaceCwd={legacyWorkspaceContextCwd}
-                        initialAgentView={agentsNav.view}
-                        onClose={() => {
-                          setAgentsCreateScope(null);
-                          closePanel();
-                        }}
-                        initialCreateScope={agentsCreateScope}
-                        onMentionAgent={(name) => {
-                          // Agents answer inside the chat: "Mention in chat"
-                          // starts the @ there.
-                          setAgentsCreateScope(null);
-                          closePanel();
-                          expandMobileComposerIfCollapsed();
-                          window.setTimeout(() => {
-                            editorRef.current?.setText(`@${name} `);
-                            editorRef.current?.focus();
-                          }, 0);
-                        }}
-                      />
-                    ) : activePanel === 'plugins' ? (
-                      <PluginManagerPage
-                        onClose={returnToChat}
-                        onUseSkill={handleUseSkill}
-                        showBackButton={!navigationRailVisible}
-                        initialFocusRef={pluginTabRef}
-                        initialTab={pluginInitialTab}
-                        initialWorkspaceCwd={pluginWorkspaceCwd}
-                        navigationRequest={pluginNavigationRequest}
-                        skillsWorkspaceCwd={skillsSourceCwd}
-                        onSkillsWorkspaceChange={selectSkillsWorkspace}
-                        managedSkills={managedAgentProvider !== undefined}
-                        managedExtensions={managedMode && managedAgentProvider ? {
-                          provider: managedAgentProvider,
-                          sessionId: managedSessionId,
-                          workspaceId: managedWorkspaceId ?? undefined,
-                        } : undefined}
-                        managedMcp={managedMode && managedAgentProvider ? {
-                          provider: managedAgentProvider,
-                          sessionId: managedSessionId,
-                          workspaceId: managedWorkspaceId ?? undefined,
-                        } : undefined}
-                      />
-                    ) : channelsHubActive ? (
-                      <ChannelsHubPage
-                        channelSetupTypes={channelSetupTypes}
-                        activeTab={
-                          activePanel === 'channel-events' ? 'logs' : 'settings'
-                        }
-                        onTabChange={(tab) =>
-                          openPanel(tab === 'logs' ? 'channel-events' : 'channels')
-                        }
-                        onClose={
-                          (channelSidebarEnabled || channelNavigationEnabled) &&
-                          navigationRailVisible
-                            ? undefined
-                            : returnToChat
-                        }
-                        initialFocusRef={panelHeadingRef}
-                        initialWorkspaceCwd={channelsWorkspaceCwd}
-                        navigationRequest={channelsNavigationRequest}
-                      />
-                    ) : activePanel === 'live' ? (
-                      <div className="-mx-5 -mt-4" data-testid="live-settings-page">
-                        <div className={styles.fullPageHeader}>
-                          {!navigationRailVisible && (
-                            <button
-                              type="button"
-                              className={styles.fullPageBack}
-                              onClick={returnToChat}
-                              aria-label={t('common.back')}
-                            >
-                              <ChevronLeftIcon
-                                size={18}
-                                className="rtl:-scale-x-100"
-                              />
-                            </button>
-                          )}
-                          <h1
-                            ref={panelHeadingRef}
-                            tabIndex={-1}
-                            className={`${styles.fullPageTitle} outline-none`}
-                          >
-                            {t('sidebar.liveSettings')}
-                          </h1>
-                          <div
-                            ref={setLiveVoicePageSlot}
-                            className={styles.liveVoicePageSlot}
-                            data-live-voice-page-slot
-                          />
-                        </div>
-                        {liveSetup.supported ? (
-                          <LiveVoiceSettingsCard setup={liveSetup} />
-                        ) : (
-                          <p className="p-5 text-sm text-muted-foreground" role="status">
-                            {workspaceSettingsState.loading
-                              ? t('common.loading')
-                              : workspaceSettingsState.error?.message ||
-                                t('sidebar.liveSettingsUnavailable')}
-                          </p>
-                        )}
-                      </div>
-                    ) : activePanel === 'workspaces' ? (
-                      <WorkspacesOverviewPanel
-                        onClose={closePanel}
-                        // A new draft replaces the panel with the chat view;
-                        // createNewSession's default (no keepPanel) does that.
-                        onNewSession={handlePanelNewSession}
-                        onAddWorkspace={
-                          dynamicWorkspaceRegistrationSupported ||
-                          hasRemoteWorkspaceLocation
-                            ? handleOpenExistingWorkspace
-                            : undefined
-                        }
-                        onError={reportError}
-                        onWarning={(message) => pushToast('warning', message)}
-                        initialFocusRef={panelHeadingRef}
-                      />
-                    ) : activeCustomPanel?.renderContent ? (
-                      <ErrorBoundary
-                        label={`custom-sidebar-panel:${activeCustomPanel.panelKey ?? activeCustomPanel.id}`}
-                        resetKeys={
-                          activeCustomPanel.panelKey
-                            ? [activeCustomPanel.panelKey]
-                            : [
-                                activeCustomPanel.id,
-                                activeCustomPanel.renderContent,
-                              ]
-                        }
-                        fallback={(error, reset) => (
-                          <RootErrorFallback
-                            error={error}
-                            onRetry={reset}
-                            language={selectedLanguage}
-                          />
-                        )}
-                      >
-                        <CustomSidebarPanelContent
-                          renderContent={activeCustomPanel.renderContent}
-                          close={returnToChat}
-                          compact={compactShell}
-                        />
-                      </ErrorBoundary>
-                    ) : activePanel === 'monitor' ? (
-                      <LiveMonitorGrid
-                        onOpenSession={handleOpenSessionFromOverview}
-                        onOpenSplit={isLargeScreen ? openSplitView : undefined}
-                        workspaceCwd={lockedWorkspaceCwd}
-                      />
-                    ) : activePanel === 'event-inbox' ? (
-                      <EventInboxPanel
-                        onClose={navigationRailVisible ? undefined : returnToChat}
-                        onOpenSession={handleOpenSessionFromOverview}
-                        onCurrentSessionRemoved={handleCurrentSessionRemoved}
-                        onOpenDaemonStatus={handleOpenDaemonStatus}
-                        includeOtherWorkspaces={!lockedWorkspaceCwd}
-                        workspaceCwd={lockedWorkspaceCwd}
-                        onLiveStateWorkspaceCwdsChange={reportOverviewLiveStateWorkspaceCwds}
-                        hostLiveStateWorkspaceCwds={appLiveStateEnabled ? appLiveStateWorkspaceCwds : undefined}
-                        sideSessionHost={{ ...embeddedChatPaneProps, customization, mcpAppsVisible: !artifactPanelFullscreen }}
-                        initialFocusRef={panelHeadingRef}
-                      />
-                    ) : (
-                      <SessionOverviewPanel
-                        onOpenSession={handleOpenSessionFromOverview}
-                        onOpenSessionInPanel={openSubSessionInPanel}
-                        // Split view cannot exist below the breakpoint; the
-                        // panel hides the action when the prop is absent.
-                        onOpenSplit={isLargeScreen ? openSplitView : undefined}
-                        onCurrentSessionRemoved={handleCurrentSessionRemoved}
-                        includeOtherWorkspaces={!lockedWorkspaceCwd}
-                        workspaceCwd={lockedWorkspaceCwd}
-                        manageLiveState={false}
-                        onLiveStateWorkspaceCwdsChange={
-                          reportOverviewLiveStateWorkspaceCwds
-                        }
-                        hostLiveStateWorkspaceCwds={
-                          appLiveStateEnabled
-                            ? appLiveStateWorkspaceCwds
-                            : undefined
-                        }
-                        sideSessionHost={{
-                          customization,
-                          mcpAppsVisible: !artifactPanelFullscreen,
-                          onError: reportError,
-                          onImageIngestionNotice: pushToast,
-                          onSlashCommand,
-                          modelManagement,
-                          unavailableModels,
-                          mountUnavailableModelTooltip,
-                          onOpenGoals: openGoals,
-                          onRightPanelOpen: handleTurnOutputOpen,
-                          onOpenMonitor: openMonitorPanel,
-                          onPaneArtifactsChange: handlePaneArtifactsChange,
-                          registerContextUsageControls,
-                          onBeforeContextCompress: preparePaneContextCompression,
-                          onOpenContextUsage: openPaneContextUsagePanel,
-                          messageTurnOutputs,
-                          restartSseOnPrompt,
-                          historyPageSize,
-                          sessionWorkflowEnabled,
-                          showResponseTokensPerSecond,
-                          planControlVisible:
-                            visibleComposerToolbarActions.includes('plan'),
-                          onAssistantTurnSettled,
-                        }}
-                        managedFleet={
-                          managedAgentProvider
-                            ? {
-                                provider: managedAgentProvider,
-                                workspaces:
-                                  managedWorkspaceCatalog &&
-                                  managedWorkspaceCatalog.providerKey ===
-                                    managedProviderKey
-                                    ? managedWorkspaceCatalog.workspaces
-                                    : undefined,
-                                currentSessionId: managedMode
-                                  ? managedSessionId
-                                  : undefined,
-                                onOpenSession:
-                                  handleOpenManagedSessionFromOverview,
-                              }
-                            : undefined
-                        }
-                        resourceHealth={activeResourceHealth}
-                        onInspectDaemonResource={(tab) => {
-                          setDaemonStatusTabRequest((p) => ({
-                            tab,
-                            key: p.key + 1,
-                          }));
-                          openPanel('status');
-                        }}
-                      />
-                    )}
-                    </ShadowDomBoundary>
-                  </div>
-                </section>
-              )}
+              <InlinePanelHost
+                activePanel={activePanel}
+                activeCustomPanel={activeCustomPanel}
+                projectFeaturesAvailable={projectFeaturesAvailable}
+                settingsAvailable={settingsAvailable}
+                shadowDomOptions={shadowDomOptions}
+                selectedLanguage={selectedLanguage}
+                selectedTheme={selectedTheme}
+                compactShell={compactShell}
+                approvalOverlayActive={approvalOverlayActive}
+                onReturnToChat={returnToChat}
+                onBack={handleInlinePanelBack}
+                onFocusChatAfterNavigation={focusChatAfterNavigation}
+                renderBuiltin={renderBuiltinInlinePanel}
+              />
               {projectFeaturesAvailable && mainView === 'scheduledTasks' && (
                 <div
                   className={styles.fullPage}
