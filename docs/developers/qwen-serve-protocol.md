@@ -1057,6 +1057,14 @@ minutes cannot have its payload pulled out from under it.
 Clicking the button in the ready state explicitly restarts the entire daemon
 and interrupts its active sessions.
 
+### `GET /daemon/inbox`
+
+Process-global, primary listener only, regular daemon (not hosted harness). Uses the daemon authentication policy and primary runtime credential (`401` for missing/invalid authentication when required, `403 inbox_connection_unsupported` for unsupported connections). No parameters. Raw REST only, no capability tag.
+
+`200 { events: InboxEvent[] }` returns at most 1000 current events, newest observation first, with `Cache-Control: no-store`. Each event has opaque string `id` and `version`, string `kind` and bounded redacted `summary`, Unix millisecond `occurredAt`, and, for session events, `workspaceId` and `sessionId`. Kinds: `permission_requested`, `question_asked`, `turn_errored`, `sub_session_failed`, `turn_completed`, `sub_session_completed`, `pr_attention`, `pr_ready_to_merge`, `pr_merged_cleanup`, `daemon_issue`.
+
+Only active trusted public workspaces are visible. This sampled snapshot can miss short turns and retain last-known signals for unloaded sessions or unavailable sources. PR observations follow existing refreshes. At capacity a new identity is omitted until a slot opens or the oldest event reaches 24 hours. Storage is best effort; absence is not proof of resolution. Revalidate before acting.
+
 ### `GET /daemon/cleanup` and `POST /daemon/cleanup`
 
 Authenticated operator control of the daemon's background disk reclaim,
@@ -1124,6 +1132,14 @@ by `--port`), verifies the listener identity, and sends the same POST with the
 sidecar runtime token. It exits `1` when the report carries errors or when every
 requested category was skipped, and prints `Daemon cleanup incomplete (every
 category was skipped)` in that case rather than claiming a completed reclaim.
+
+### `GET /daemon/inbox/agent` and `POST /daemon/inbox/agent`
+
+Process-global, primary daemon operator only. Both methods require the runtime credential (or trusted primary loopback in open mode). Responses are `no-store`. GET returns `{ models: { id: string, label: string }[], messages: { role: 'user' | 'assistant', text: string }[] }` without contacting a model. Dialogue is volatile and shared by clients of this operator, not workspace session history.
+
+POST only on explicit user request. Send JSON `{ modelServiceId: string, question?: string }` (configured ID up to 256 UTF-16 units, question up to 2000). The daemon supplies current authorized events; clients cannot supply events, history or actions. Analysis sends event summaries and follow-up context to the selected model without tools. Changing model or losing evidence invalidates context. Success returns `{ answer: string, groups: { title: string, reason: string, disposition: 'human' | 'watch' | 'info', eventIds: string[] }[], events: InboxEvent[], reset: boolean }`. `reset` is true when the answer started a fresh dialogue (first turn, model switch, expiry or evidence change), so clients replace their local turns instead of appending. Each event has string `id`, `version`, `kind`, `summary`, optional string `workspaceId`, `sessionId`, and numeric `occurredAt` (Unix milliseconds). Treat groups as advice, not commands.
+
+Only explicitly configured OpenAI-compatible chat models with a dedicated environment credential and HTTPS or loopback HTTP endpoint are listed. At most 24 events are sent per request. Overflow remains manual. A failed provider or malformed reply can return 200 with conservative local groups and an incomplete answer, not saved in the six-turn, 30-minute context; a failed or timed-out follow-up keeps the last validated dialogue. Invalid input or model returns 400, stale evidence 409, concurrent analysis 429, analysis failure 502, unavailable state 503 and deadline expiry (60 seconds) 504. Retry manually with a fresh snapshot; the ordinary inbox remains available independently.
 
 ### `GET /daemon/status`
 

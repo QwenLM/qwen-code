@@ -102,6 +102,7 @@ export interface WatchStatus {
   inPlace: boolean;
   /** `prepare --autonomous`: set when autonomous execution is active. */
   autonomous?: true;
+  strict?: boolean;
   /** Every git directory a command in the worktree reads — its own and
    * each checked-out submodule's — is one the clone keeps, outside the
    * worktree; read from the files (Section 6.12 of the design). */
@@ -411,6 +412,7 @@ export function runStatus(args: {
         worktreeExists: existsSync(watchPaths.worktreePath),
         inPlace: state.inPlace === true,
         ...(state.autonomous === true ? { autonomous: true as const } : {}),
+        ...(state.strict === true ? { strict: true } : {}),
         // Trust is anchored to the genuine clone recorded for the watch, never
         // to a discovered worktree whose `.git` a round's code could rewrite.
         // Only asked when git checks run — the daemon's `git: false` listing
@@ -652,6 +654,7 @@ export async function runStatusAsync(args: {
         worktreeExists,
         inPlace: state.inPlace === true,
         ...(state.autonomous === true ? { autonomous: true as const } : {}),
+        ...(state.strict === true ? { strict: true } : {}),
         gitTrusted: false,
         worktreeWork: null,
         fix: fixMarker

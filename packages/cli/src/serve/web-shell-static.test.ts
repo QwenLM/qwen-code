@@ -442,6 +442,7 @@ describe('public PWA HTTP routes', () => {
     '/live',
     '/scheduled-tasks',
     '/pr-watches',
+    '/event-inbox',
     '/goals',
     '/artifacts',
     '/settings',
