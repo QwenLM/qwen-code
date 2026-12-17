@@ -138,6 +138,14 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | `read-revalidation-interval` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL` | 时长 | `5s` | 进行中的交付产物内容下载重新校验调用方 Session 读取权限的间隔；`PT0S` 表示每个数据块前都校验。不带单位的数字按秒解析。 |
 | `read-timeout` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT` | 时长 | `2m` | 单次交付产物内容下载允许的总时长；响应头提交前超出返回 `503 deliverable_content_unavailable`，流式传输中超出则中止。不带单位的数字按秒解析。 |
 
+## `qwen.managed-agent.diagnostics`
+
+只读 Session 诊断接口控制项，包括是否在 Turn 与 Tool 诊断响应中暴露持久化的 W3C trace ID。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | 布尔 | `true` | 只读 Turn 与 Tool 阶段耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`。设为 false 时 `traceId` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。 |
+
 ## `qwen.managed-agent.dispatch`
 
 控制面交给 Hosted Harness 执行的工作（如 Turn、Session 生命周期操作和 Action 应答）所用的租约、重试退避与重试预算。

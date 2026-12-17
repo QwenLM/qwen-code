@@ -154,6 +154,8 @@ qwen:
       max-concurrent-reads: '${QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONCURRENT_READS:4}'
       read-timeout: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT:2m}'
       read-revalidation-interval: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL:5s}'
+    diagnostics:
+      expose-trace-id: '${QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID:true}'
     automation:
       enabled: '${QWEN_MANAGED_AGENT_AUTOMATION_ENABLED:true}'
       scan-delay: '${QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY:10s}'

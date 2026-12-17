@@ -2,7 +2,7 @@
 
 > Language: English | [简体中文](./2026-12-17-managed-trajectory-phase-timings.zh-CN.md)
 
-- **Status:** In progress — Slice **S2** (Java sanitized phase timing model, `V7__add_phase_timings.sql` migration, persistence read/write, and Control-Plane / Adapters / Broker capture wiring) implemented in this slice; **S1** (P0), **S3** (`@qwen-code/sdk-protocol`), **S4** (read-only diagnostics API + OpenAPI + TypeScript provider), and **S5** (Web Shell segmented timeline bars & `traceId` drill-down) tracked as sibling slices.
+- **Status:** In progress — Slices **S1** (P0), **S2** (Java sanitized phase timing model & `V7__add_phase_timings.sql`), and **S3** (`@qwen-code/sdk-protocol`) are merged; Slice **S4** (read-only diagnostics API + OpenAPI + `capability-parity` + Web Shell provider/client) is implemented in this slice; **S5** (Web Shell segmented timeline bars & `traceId` drill-down) follows next.
 - **Date:** 2026-12-17
 - **Related designs:**
   - [Managed Agent Trace Phase Timings](./2026-12-14-managed-agent-trace-phase-timings.md)
@@ -41,13 +41,13 @@ Every slice (S1–S5) must uphold the following hard boundaries:
 
 ## 3. End-to-End Slice Plan (P0 + P1: S1–S5)
 
-| Slice       | Scope                                                                                                                                                                  | Primary Packages / Modules                                                                                                 | Delivery Status                                    |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| **S1 (P0)** | Surface existing wall-clock/request/Worker `executionDurationMs` gaps clearly in Trajectory without new backend persistence                                            | `packages/web-shell`                                                                                                       | Sibling slice                                      |
-| **S2 (P1)** | Java sanitized timing models, `TraceContext.extractTraceId`, `V7__add_phase_timings.sql`, persistence read/write, and Control-Plane / Adapters / Broker capture wiring | `packages/managed-agent-server/{contracts,persistence,adapters,control-plane,runtime-broker,verification}`, `docs/design/` | **Implemented in this slice**                      |
-| **S3 (P1)** | Shared TypeScript protocol types and schemas for Turn/Tool phase timings and optional `traceId`                                                                        | `packages/sdk-protocol`                                                                                                    | Sibling slice                                      |
-| **S4 (P1)** | Read-only Managed diagnostics HTTP endpoints, OpenAPI specification, capability parity, and TypeScript SDK provider wiring                                             | `packages/managed-agent-server/server`, `contracts/openapi`, `packages/sdk-typescript`                                     | Sibling slice (consumes S2 contracts/repositories) |
-| **S5 (P1)** | Web Shell Trajectory segmented phase timing bars, breakdown tooltip/details, and optional `traceId` copy/drill-down                                                    | `packages/web-shell`                                                                                                       | Sibling slice (consumes S3 + S4)                   |
+| Slice       | Scope                                                                                                                                                                  | Primary Packages / Modules                                                                                                 | Delivery Status                    |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| **S1 (P0)** | Surface existing wall-clock/request/Worker `executionDurationMs` gaps clearly in Trajectory without new backend persistence                                            | `packages/web-shell`                                                                                                       | Merged                             |
+| **S2 (P1)** | Java sanitized timing models, `TraceContext.extractTraceId`, `V7__add_phase_timings.sql`, persistence read/write, and Control-Plane / Adapters / Broker capture wiring | `packages/managed-agent-server/{contracts,persistence,adapters,control-plane,runtime-broker,verification}`, `docs/design/` | Merged                             |
+| **S3 (P1)** | Shared TypeScript protocol types and schemas for Turn/Tool phase timings and optional `traceId`                                                                        | `packages/sdk-protocol`                                                                                                    | Merged                             |
+| **S4 (P1)** | Read-only Managed diagnostics HTTP endpoints, OpenAPI specification, capability parity, and Web Shell provider/client wiring                                           | `packages/managed-agent-server/{contracts,control-plane,server,verification}`, `packages/cli`, `packages/web-shell`        | **Implemented in this slice**      |
+| **S5 (P1)** | Web Shell Trajectory segmented phase timing bars, breakdown tooltip/details, and optional `traceId` copy/drill-down                                                    | `packages/web-shell`                                                                                                       | Follow-up slice (consumes S3 + S4) |
 
 ## 4. Detailed Contracts
 
@@ -114,11 +114,21 @@ ALTER TABLE ma_tool_execution
 - Adds optional, backwards-compatible TypeScript definitions in `packages/sdk-protocol` mirroring the exact camelCase field names of `TurnPhaseTimings` and `ToolPhaseTimings`, plus optional `traceId?: string` (32-char lowercase hex).
 - All timing fields remain optional so older servers or partial captures decode cleanly without fabricating `0`.
 
-### 4.4 Read-Only Diagnostics API, OpenAPI & TypeScript Provider (S4 — Planned)
+### 4.4 Read-Only Diagnostics API, OpenAPI & Web Shell Provider (S4 — Implemented in This Slice)
 
-- Exposes read-only Managed session/turn/tool phase diagnostics endpoints under `packages/managed-agent-server/server`, backed directly by S2's `SessionQueryStore` and `ToolExecutionRepository` read methods.
-- Updates `managed-agent-public-api.openapi.json` and `capability-parity` declarations in the same slice so clients feature-detect availability cleanly.
-- Wires `packages/sdk-typescript` to fetch phase diagnostics alongside Trajectory history pages (never blocking primary transcript rendering when unavailable or disabled).
+- **Configuration toggle (`qwen.managed-agent.diagnostics.expose-trace-id`, default `true`):**
+  - Declared in `ManagedAgentSettings.Diagnostics`, `ManagedAgentProperties.Diagnostics`, and `application.yml`, synchronized with `packages/managed-agent-server/configuration-descriptions.json` and the generated EN/ZH configuration references.
+  - When `false`, both Turn and Tool diagnostic responses return `traceId: null`. When `true`, only a non-zero 32-char lowercase hex `traceId` validated via `TraceContext.normalizeTraceId` is emitted; `tracestate` and `spanId` are never exposed.
+- **Dual-surface read-only Turn phase timings endpoints (`Cache-Control: private, no-store`, strictly gated by `sessions.requireReadableSession` with uniform 404 for cross-tenant/unauthorized actors):**
+  - Public: `GET /v1/agents/sessions/{sessionId}/turn-timings` (optional `turn_id` single-turn filter, or subject-bound `cursor` + `limit` in `1..100`, default `20`).
+  - WebShell: `POST /api/agent/web-shell/v1/session-turn-timings/query` (`WebShellTurnTimingsQueryRequest`: required `sessionId`, optional `turnIds` up to 100 items, `cursor`, `limit` in `1..100`, unknown fields rejected).
+  - Response `ManagedDiagnosticTurnTimingsPage`: `{ schemaVersion: 1, sessionId, availability: "available" | "partial" | "not_recorded" | "unsupported", items: [{ turnId, promptId, phaseTimings, traceId }], hasMore, nextCursor }`.
+- **Incremental `session-activity/query` (`kind=tools`) enrichment:**
+  - `ManagedSessionActivityService` optionally injects `ToolExecutionRepository` and batches lookups by `session.sessionId()` (`ma_tool_execution.harness_session_id`), matching by `executionCallId` first and unambiguously by `functionCallId` (excluding `:process` child rows) second, gracefully degrading to `null` when the repository is not wired. Appends optional `phaseTimings` and toggle-gated `traceId` without modifying existing `measurements.executionDurationMs` or any other legacy fields.
+- **OpenAPI, `SurfaceRegistry`, `capability-parity`, and Web Shell TS Provider/Client:**
+  - Updated `managed-agent-public-api.openapi.json`, `SurfaceRegistry` (`SESSION_TURN_TIMINGS`), `SurfaceAdmissionAcceptanceTest`, `ManagedAgentApiContractTest`, `managed-surface.txt`, and `packages/cli/src/serve/capability-parity.ts`, and regenerated `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`.
+  - Exported `ManagedTurnPhaseTimings`, `ManagedToolPhaseTimings`, `ManagedDiagnosticTurnTimingItem`, `ManagedDiagnosticTurnTimingsPage`, `ManagedDiagnosticToolActivity`, `ManagedDiagnosticTurnTimingsQuery`, and `ManagedAgentDiagnosticsProvider` from `managed-agent-provider.ts`, adding optional `listTurnTimings?(sessionId, options?)` on `ManagedDiagnosticsProvider`.
+  - Wired `/api/agent/web-shell/v1/session-turn-timings/query` in `java-managed-agent-client.ts` and `java-managed-agent-provider.ts` with `enableTurnTimings?: boolean` capability gating, `requireDiagnosticSnapshot` identity verification, and backwards compatibility with legacy servers lacking the new fields.
 
 ### 4.5 Web Shell Trajectory Segmented Bars & Trace Drill-Down (S5 — Planned)
 
@@ -137,9 +147,16 @@ ALTER TABLE ma_tool_execution
 6. Control-Plane (`HarnessCoordinator`), Adapters (`HarnessPoolConnector`, `HarnessRequestChannel`), Persistence (`JdbcManagedActionStore`, `JdbcToolExecutionPhaseTimings`), and Broker (`RuntimeExecutionDispatcher`) capture real observed durations without altering existing OTel spans or Micrometer histograms, and gracefully ignore storage failures.
 7. `ModuleArchitectureTest`, `ClassSizeRatchetTest`, both Checkstyle profiles (`checkstyle:check` and `checkstyle:check@runtime-broker-checkstyle`), and SpotBugs (`compile spotbugs:check`) pass. MySQL 8.4 upgrade, migration, phase-timing merge/read and lock-timeout integration gates are verified locally against MySQL 8.4 (`PhaseTimingsMySqlIT`) and in CI.
 
-### S1 / S3 / S4 / S5 Acceptance Criteria (Follow-up Slices)
+### S4 Acceptance Criteria (This Slice)
+
+1. `qwen.managed-agent.diagnostics.expose-trace-id` defaults to `true`, forces `traceId: null` across Turn and Tool diagnostics when `false`, and passes `generate-managed-agent-configuration-reference.mjs --check` with synchronized `configuration-descriptions.json` and EN/ZH reference docs.
+2. `GET /v1/agents/sessions/{sessionId}/turn-timings` and `POST /api/agent/web-shell/v1/session-turn-timings/query` return identical `ManagedDiagnosticTurnTimingsPage` payloads with `Cache-Control: private, no-store`, enforce uniform 404 on cross-tenant/unauthorized access, and validate `turnIds`/`limit`/`cursor` bounds.
+3. `session-activity/query` (`kind=tools`) merges tool `phaseTimings` and `traceId` without altering existing `measurements.executionDurationMs`, degrades cleanly to `null` when `ToolExecutionRepository` is absent, and leaves `kind=files|skills` unchanged.
+4. `ManagedAgentApiContractTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ModuleArchitectureTest`, `ClassSizeRatchetTest`, both Checkstyle profiles, SpotBugs, and `packages/cli` `capability-parity.test.ts` all pass.
+5. `packages/web-shell` regenerates `managed-agent-api.ts` with zero drift, passes focused provider/client/boundary tests plus package typecheck/build, and remains compatible with legacy servers omitting the new fields.
+
+### S1 / S3 / S5 Acceptance Criteria (Other Slices)
 
 1. **S1:** Trajectory accurately distinguishes measured execution durations from unattributed wall-clock gaps without adding backend schema changes.
 2. **S3:** `@qwen-code/sdk-protocol` schemas validate the exact S2 camelCase keys and optional 32-char hex `traceId` with backwards-compatible optionality.
-3. **S4:** Managed HTTP diagnostics endpoint, OpenAPI contract, capability flag, and TypeScript SDK provider return sanitized phase timings and `traceId` scoped strictly by tenant/session authorization, leaking zero topology metadata.
-4. **S5:** Web Shell renders segmented phase bars and `traceId` drill-down without regressing live SSE rendering, local daemon Trajectory, or `managed-host` zero-daemon isolation.
+3. **S5:** Web Shell renders segmented phase bars and `traceId` drill-down without regressing live SSE rendering, local daemon Trajectory, or `managed-host` zero-daemon isolation.

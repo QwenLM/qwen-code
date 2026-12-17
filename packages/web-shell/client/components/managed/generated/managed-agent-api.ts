@@ -1406,6 +1406,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/session-turn-timings/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Persisted sanitized Turn phase timings and optional W3C traceId. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access. */
+        post: operations["querySessionDiagnosticTurnTimings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspace-extensions/imports": {
         parameters: {
             query?: never;
@@ -3820,6 +3837,42 @@ export interface components {
             cursor?: string | null;
             limit?: number | null;
         };
+        WebShellTurnTimingsQueryRequest: {
+            /** Format: uuid */
+            sessionId: string;
+            turnIds?: string[] | null;
+            cursor?: string | null;
+            limit?: number | null;
+        };
+        ManagedTurnPhaseTimings: {
+            claimWaitMs?: number;
+            harnessQueueWaitMs?: number;
+            harnessExecutionMs?: number;
+            environmentProvisionMs?: number;
+            dispatchAttempts?: number;
+        };
+        ManagedToolPhaseTimings: {
+            approvalWaitMs?: number;
+            runtimeWaitMs?: number;
+            brokerDispatchMs?: number;
+            deliveryMs?: number;
+        };
+        ManagedDiagnosticTurnTimingItem: {
+            turnId: string;
+            promptId: string | null;
+            phaseTimings: components["schemas"]["ManagedTurnPhaseTimings"] | null;
+            traceId: string | null;
+        };
+        ManagedDiagnosticTurnTimingsPage: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            items: components["schemas"]["ManagedDiagnosticTurnTimingItem"][];
+            hasMore: boolean;
+            nextCursor: string | null;
+        };
         ManagedDiagnosticDecimalCounter: string;
         ManagedActivityTimingTotals: {
             executionDurationMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
@@ -3897,6 +3950,8 @@ export interface components {
             taskState?: string;
             taskRuntimeState?: string | null;
             measurements?: components["schemas"]["ManagedActivityMeasurement"];
+            phaseTimings?: components["schemas"]["ManagedToolPhaseTimings"] | null;
+            traceId?: string | null;
         };
         ManagedActivityStatistics: {
             tools: components["schemas"]["ManagedActivityMetrics"];
@@ -7257,6 +7312,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManagedDiagnosticActivityPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    querySessionDiagnosticTurnTimings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellTurnTimingsQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Bounded Turn phase timing diagnostics. */
+            200: {
+                headers: {
+                    /** @description private, no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedDiagnosticTurnTimingsPage"];
                 };
             };
             400: components["responses"]["BadRequest"];

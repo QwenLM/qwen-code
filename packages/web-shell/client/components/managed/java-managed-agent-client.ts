@@ -591,6 +591,17 @@ export class JavaManagedAgentClient {
     );
   }
 
+  listDiagnosticTurnTimings(
+    request: Schemas['WebShellTurnTimingsQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['ManagedDiagnosticTurnTimingsPage']>(
+      '/session-turn-timings/query',
+      request,
+      signal,
+    );
+  }
+
   getSessionMcp(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['PublicMcpCatalog']>(
       '/session-mcp/query',

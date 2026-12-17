@@ -2,7 +2,7 @@
 
 > 语言：[English](./2026-12-17-managed-trajectory-phase-timings.md) | 简体中文
 
-- **状态：** 进行中 —— 切片 **S2**（Java 后端脱敏阶段耗时模型、`V7__add_phase_timings.sql` 迁移、持久化读写及 Control-Plane / Adapters / Broker 真实采集接线）已在本切片落地；**S1**（P0）、**S3**（`@qwen-code/sdk-protocol`）、**S4**（只读诊断 API + OpenAPI + TypeScript Provider）与 **S5**（Web Shell 分段条与 `traceId` 钻取）作为兄弟切片跟进。
+- **状态：** 进行中 —— 切片 **S1**（P0）、**S2**（Java 后端脱敏阶段耗时模型与 `V7__add_phase_timings.sql`）与 **S3**（`@qwen-code/sdk-protocol`）已合入；切片 **S4**（只读诊断 API + OpenAPI + `capability-parity` + Web Shell Provider/Client）已在本切片落地；**S5**（Web Shell 分段条与 `traceId` 钻取）作为后续切片跟进。
 - **日期：** 2026-12-17
 - **相关设计：**
   - [Managed Agent Trace 阶段耗时设计](./2026-12-14-managed-agent-trace-phase-timings.zh-CN.md)
@@ -41,13 +41,13 @@
 
 ## 3. 端到端切片规划（P0 + P1：S1–S5）
 
-| 切片        | 范围                                                                                                                                       | 主要包 / 模块                                                                                                              | 交付状态                                 |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| **S1 (P0)** | 在不新增后端持久化的前提下，在 Trajectory 中清晰呈现既有墙钟/请求/Worker `executionDurationMs` 空白耗时                                    | `packages/web-shell`                                                                                                       | 兄弟切片                                 |
-| **S2 (P1)** | Java 脱敏耗时模型、`TraceContext.extractTraceId`、`V7__add_phase_timings.sql`、持久化读写及 Control-Plane / Adapters / Broker 真实采集接线 | `packages/managed-agent-server/{contracts,persistence,adapters,control-plane,runtime-broker,verification}`、`docs/design/` | **本切片已落地**                         |
-| **S3 (P1)** | Turn/Tool 阶段耗时与可选 `traceId` 的共享 TypeScript 协议类型与 Schema                                                                     | `packages/sdk-protocol`                                                                                                    | 兄弟切片                                 |
-| **S4 (P1)** | 只读 Managed 诊断 HTTP 接口、OpenAPI 规范、能力对齐声明与 TypeScript SDK Provider 接线                                                     | `packages/managed-agent-server/server`、`contracts/openapi`、`packages/sdk-typescript`                                     | 兄弟切片（消费 S2 contracts/repository） |
-| **S5 (P1)** | Web Shell Trajectory 分段阶段耗时条、悬浮/展开明细及可选 `traceId` 复制/钻取                                                               | `packages/web-shell`                                                                                                       | 兄弟切片（消费 S3 + S4）                 |
+| 切片        | 范围                                                                                                                                       | 主要包 / 模块                                                                                                              | 交付状态                 |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| **S1 (P0)** | 在不新增后端持久化的前提下，在 Trajectory 中清晰呈现既有墙钟/请求/Worker `executionDurationMs` 空白耗时                                    | `packages/web-shell`                                                                                                       | 已合入                   |
+| **S2 (P1)** | Java 脱敏耗时模型、`TraceContext.extractTraceId`、`V7__add_phase_timings.sql`、持久化读写及 Control-Plane / Adapters / Broker 真实采集接线 | `packages/managed-agent-server/{contracts,persistence,adapters,control-plane,runtime-broker,verification}`、`docs/design/` | 已合入                   |
+| **S3 (P1)** | Turn/Tool 阶段耗时与可选 `traceId` 的共享 TypeScript 协议类型与 Schema                                                                     | `packages/sdk-protocol`                                                                                                    | 已合入                   |
+| **S4 (P1)** | 只读 Managed 诊断 HTTP 接口、OpenAPI 规范、能力对齐声明与 Web Shell Provider/Client 接线                                                   | `packages/managed-agent-server/{contracts,control-plane,server,verification}`、`packages/cli`、`packages/web-shell`        | **本切片已落地**         |
+| **S5 (P1)** | Web Shell Trajectory 分段阶段耗时条、悬浮/展开明细及可选 `traceId` 复制/钻取                                                               | `packages/web-shell`                                                                                                       | 后续切片（消费 S3 + S4） |
 
 ## 4. 详细契约
 
@@ -114,11 +114,21 @@ ALTER TABLE ma_tool_execution
 - 在 `packages/sdk-protocol` 中新增向后兼容的可选 TypeScript 类型定义，精确镜像 `TurnPhaseTimings` 与 `ToolPhaseTimings` 的 camelCase 字段名以及可选 `traceId?: string`（32 位小写十六进制）。
 - 所有阶段字段均保持可选，确保旧版服务端或部分采集场景平滑解码而不伪造 `0`。
 
-### 4.4 只读诊断 API、OpenAPI 与 TypeScript Provider（S4 —— 规划中）
+### 4.4 只读诊断 API、OpenAPI 与 Web Shell Provider（S4 —— 本切片已落地）
 
-- 在 `packages/managed-agent-server/server` 中暴露只读 Managed 会话/Turn/Tool 阶段诊断接口，直接消费 S2 提供的 `SessionQueryStore` 与 `ToolExecutionRepository` 读取接口。
-- 同切片同步更新 `managed-agent-public-api.openapi.json` 与 `capability-parity` 声明，使客户端可按能力位优雅探测。
-- 在 `packages/sdk-typescript` 中对接该接口，随 Trajectory 历史页按需读取阶段诊断（不可用或未开启时不阻塞主转录渲染）。
+- **配置开关（`qwen.managed-agent.diagnostics.expose-trace-id`，默认 `true`）：**
+  - 在 `ManagedAgentSettings.Diagnostics`、`ManagedAgentProperties.Diagnostics` 与 `application.yml` 中声明；同时同步 `packages/managed-agent-server/configuration-descriptions.json` 与中英文配置参考文档。
+  - 为 `false` 时，Turn 与 Tool 诊断响应中的 `traceId` 一律返回 `null`；为 `true` 时仅返回通过 `TraceContext.normalizeTraceId` 校验的非全零 32 位小写十六进制 `traceId`，永不返回 `tracestate` 或 `spanId`。
+- **双面 Turn 阶段耗时只读接口（`Cache-Control: private, no-store`，复用 `sessions.requireReadableSession` 强隔离，跨租户/越权统一 404）：**
+  - Public：`GET /v1/agents/sessions/{sessionId}/turn-timings`（支持可选 `turn_id` 单值过滤，或 subject-bound `cursor` + `limit`（1..100，默认 20）分页）。
+  - WebShell：`POST /api/agent/web-shell/v1/session-turn-timings/query`（`WebShellTurnTimingsQueryRequest`：`sessionId` 必填，可选 `turnIds`（最多 100 条）、`cursor`、`limit`（1..100），拒绝未知字段）。
+  - 响应体 `ManagedDiagnosticTurnTimingsPage`：`{ schemaVersion: 1, sessionId, availability: "available" | "partial" | "not_recorded" | "unsupported", items: [{ turnId, promptId, phaseTimings, traceId }], hasMore, nextCursor }`。
+- **增量扩展 `session-activity/query`（`kind=tools`）：**
+  - 在 `ManagedSessionActivityService` 中通过可选注入的 `ToolExecutionRepository` 批量读取工具阶段诊断（以 `session.sessionId()` 对应 `ma_tool_execution.harness_session_id`，优先按 `executionCallId` 匹配，其次按 `functionCallId` 唯一匹配且排除 `:process` 后台子行，未注入或无记录时平滑降级为 `null`），在不修改既有 `measurements.executionDurationMs` 与其它任何字段的前提下追加可选 `phaseTimings` 与受开关门控的 `traceId`。
+- **OpenAPI、`SurfaceRegistry`、`capability-parity` 与 Web Shell TS Provider/Client：**
+  - 更新 `managed-agent-public-api.openapi.json`、`SurfaceRegistry`（`SESSION_TURN_TIMINGS`）、`SurfaceAdmissionAcceptanceTest`、`ManagedAgentApiContractTest`、`managed-surface.txt` 与 `packages/cli/src/serve/capability-parity.ts`，并重生成 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`。
+  - 在 `managed-agent-provider.ts` 导出 `ManagedTurnPhaseTimings`、`ManagedToolPhaseTimings`、`ManagedDiagnosticTurnTimingItem`、`ManagedDiagnosticTurnTimingsPage`、`ManagedDiagnosticToolActivity`、`ManagedDiagnosticTurnTimingsQuery` 与 `ManagedAgentDiagnosticsProvider`；在 `ManagedDiagnosticsProvider` 新增可选 `listTurnTimings?(sessionId, options?)`。
+  - 在 `java-managed-agent-client.ts` 与 `java-managed-agent-provider.ts` 接线 `/api/agent/web-shell/v1/session-turn-timings/query`、支持 `enableTurnTimings?: boolean` 能力位门控与 `requireDiagnosticSnapshot` 身份校验，并向后兼容旧服务端（缺省新字段返回 `undefined`/`null`）。
 
 ### 4.5 Web Shell Trajectory 分段条与 Trace 钻取（S5 —— 规划中）
 
@@ -137,9 +147,16 @@ ALTER TABLE ma_tool_execution
 6. 控制面（`HarnessCoordinator`）、适配器（`HarnessPoolConnector`、`HarnessRequestChannel`）、持久层（`JdbcManagedActionStore`、`JdbcToolExecutionPhaseTimings`）与 Broker（`RuntimeExecutionDispatcher`）采集真实观测耗时，既有 OTel Span 与 Micrometer 直方图行为保持不变，落盘异常优雅降级不阻塞主链路。
 7. `ModuleArchitectureTest`、`ClassSizeRatchetTest`、双套 Checkstyle（`checkstyle:check` 与 `checkstyle:check@runtime-broker-checkstyle`）以及 SpotBugs（`compile spotbugs:check`）全部通过；MySQL 8.4 升级、迁移、阶段耗时合并/读取及锁超时集成门禁已在本地对 MySQL 8.4 实际验证（`PhaseTimingsMySqlIT`）并在 CI 中验证。
 
-### S1 / S3 / S4 / S5 验收标准（后续切片）
+### S4 验收标准（本切片）
+
+1. `qwen.managed-agent.diagnostics.expose-trace-id` 默认为 `true`，设为 `false` 时 Turn 与 Tool 诊断响应中的 `traceId` 一律返回 `null`；中英文配置参考文档与 `configuration-descriptions.json` 通过 `--check` 校验。
+2. `GET /v1/agents/sessions/{sessionId}/turn-timings` 与 `POST /api/agent/web-shell/v1/session-turn-timings/query` 双面返回完全一致的 `ManagedDiagnosticTurnTimingsPage` 与 `Cache-Control: private, no-store`，越权/跨租户统一返回 404，`turnIds`/`limit`/`cursor` 边界严格校验。
+3. `session-activity/query`（`kind=tools`）精确合并工具 `phaseTimings` 与 `traceId`，不破坏既有 `measurements.executionDurationMs`，无 `ToolExecutionRepository` 时优雅降级为 `null`，`kind=files|skills` 零变更。
+4. `ManagedAgentApiContractTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ModuleArchitectureTest`、`ClassSizeRatchetTest`、双套 Checkstyle、SpotBugs 与 `packages/cli` `capability-parity.test.ts` 全部通过。
+5. `packages/web-shell` 重生成 `managed-agent-api.ts` 无漂移，Provider/Client 导出契约与聚焦单测、typecheck/build 通过，且旧服务端无新字段时平滑兼容。
+
+### S1 / S3 / S5 验收标准（其他切片）
 
 1. **S1：** Trajectory 在不改后端表结构的前提下准确区分实测执行耗时与未归因墙钟空白。
 2. **S3：** `@qwen-code/sdk-protocol` Schema 精确校验与 S2 一致的 camelCase 字段名及可选 32 位十六进制 `traceId`，保持向后兼容可选性。
-3. **S4：** Managed 只读 HTTP 诊断接口、OpenAPI 契约、能力标志与 TypeScript SDK Provider 严格按租户/会话鉴权返回脱敏阶段耗时与 `traceId`，零拓扑元数据泄漏。
-4. **S5：** Web Shell 渲染阶段耗时分段条与 `traceId` 钻取，且不回归实时 SSE 渲染、本地 daemon Trajectory 或 `managed-host` 零 daemon 隔离。
+3. **S5：** Web Shell 渲染阶段耗时分段条与 `traceId` 钻取，且不回归实时 SSE 渲染、本地 daemon Trajectory 或 `managed-host` 零 daemon 隔离。

@@ -46,6 +46,14 @@ public interface ManagedAgentSettings {
     public Automation getAutomation();
     public Channels getChannels();
     public EventTransport getEventTransport();
+
+    default Diagnostics getDiagnostics() {
+        return () -> true;
+    }
+
+    public interface Diagnostics {
+        boolean isExposeTraceId();
+    }
     public SessionStore getSessionStore();
     public ClientFiles getClientFiles();
     public ToolPublication getToolPublication();
