@@ -30,7 +30,6 @@ import { openableSessionPrs } from '../SessionPrBadge';
 import { statusLifetime } from './actions';
 
 export interface PrSuggestionOptions {
-  language: WebShellLanguage;
   watch: AutofixPrContextValue | null;
   compact: boolean;
   preparing?: boolean;
@@ -40,6 +39,7 @@ export interface PrSuggestionOptions {
 
 export function usePrSuggestions(
   session: DaemonSessionSummary | undefined,
+  language: WebShellLanguage,
   options: PrSuggestionOptions | undefined,
 ) {
   const [handled, setHandled] = useState(new Map<string, string>());
@@ -61,7 +61,7 @@ export function usePrSuggestions(
     }
   }, [eligible, session?.sessionId, session?.prs]);
   if (!eligible) return;
-  const { language, watch, compact, submit, clear } = options;
+  const { watch, compact, submit, clear } = options;
   const text = prMessages[language];
   if (watch && !isAutofixWatchStateReady(watch, session.workspaceCwd)) return;
   const now = Date.now();

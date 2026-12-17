@@ -363,6 +363,7 @@ import {
 import { activityKey, useActivityCatalog } from './use-activity-catalog';
 import { SidebarSectionHeader } from './SidebarSectionHeader';
 import { comparePinnedSectionSessions } from './pinned-session-order';
+import { orderSessionFamilies } from './session-family-time';
 import {
   ArchivedSessionsPanel,
   type ArchivedEmptyState,
@@ -1580,6 +1581,10 @@ export function WebShellSidebar({
     connection.capabilities?.features,
     sortPreference.host === sortHost ? sortPreference.value : undefined,
   );
+  const groupByParent =
+    connection.capabilities?.features?.includes(
+      'session_parent_activity_sort',
+    ) === true;
   const changeSessionSort = (value: SessionSort) => {
     writeSessionSort(sortHost, value);
     setSortPreference({ host: sortHost, value });
@@ -2006,6 +2011,7 @@ export function WebShellSidebar({
     enabled: includePrimaryWorkspaceSessions,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
+    ...(groupByParent ? { groupByParent: true } : {}),
     ...(requestSort ? { sortBy: requestSort } : {}),
     ...(selectedSessionSource ? { sourceType: selectedSessionSource } : {}),
     ...(organizationEnabled
@@ -2020,7 +2026,7 @@ export function WebShellSidebar({
     firstPageNextCursor: primaryFirstPageNextCursor,
     firstPageLoading: loading || Boolean(primaryFirstPageStale),
     enabled: includePrimaryWorkspaceSessions,
-    scopeKey: `${primaryWorkspaceCwd ?? ''}\0${requestSort ?? ''}\0${selectedSessionSource ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
+    scopeKey: `${primaryWorkspaceCwd ?? ''}\0${groupByParent}\0${requestSort ?? ''}\0${selectedSessionSource ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
     reloadToken: workspaceSessionsReloadToken,
     hidePinned: selectedSessionSource !== 'channel',
     groupedReveal: {
@@ -2089,6 +2095,8 @@ export function WebShellSidebar({
       enabled: loadPinnedSessions && includePrimaryWorkspaceSessions,
       pageSize: SESSION_LIST_PAGE_SIZE,
       archiveState: 'active',
+      ...(groupByParent ? { groupByParent: true } : {}),
+      sortBy: requestSort,
       ...(selectedSessionSource ? { sourceType: selectedSessionSource } : {}),
       view: 'organized',
       group: 'pinned',
@@ -2759,7 +2767,10 @@ export function WebShellSidebar({
     enabled: activityEnabled,
     open: activityOpen || activityDateMode,
     liveStateEnabled: workspaceSessionLiveStateEnabled,
-    sortBy: activityDateMode && !activityOpen ? catalogSort : recencySort,
+    sortBy: activityDateMode && !activityOpen ? requestSort : recencySort,
+    groupByParent: groupByParent && activityDateMode && !activityOpen,
+    sourceType:
+      activityDateMode && !activityOpen ? selectedSessionSource : undefined,
     currentKey: activityCurrentKey,
     onArchivedCurrent: (entry) =>
       onSessionArchived?.(entry.session.sessionId, entry.session.workspaceCwd),
@@ -2927,9 +2938,11 @@ export function WebShellSidebar({
             : {}),
           view: 'organized',
           group: 'pinned',
+          ...(groupByParent ? { groupByParent: true } : {}),
+          sortBy: requestSort,
         },
       })),
-    [secondaryWorkspaceCwds, selectedSessionSource],
+    [secondaryWorkspaceCwds, selectedSessionSource, requestSort, groupByParent],
   );
   const secondaryPinnedSnapshots = useSessionCatalogQueries(
     workspace.client,
@@ -3263,6 +3276,16 @@ export function WebShellSidebar({
       return next;
     });
   }, [getIdentityForSession, optimisticPins, pinCatalogPages]);
+  const primaryFamilies = useMemo(
+    () =>
+      orderSessionFamilies(
+        sessions.filter((session) =>
+          matchesSessionSource(session, selectedSessionSource),
+        ),
+        sessionSort,
+      ),
+    [sessions, selectedSessionSource, sessionSort],
+  );
   const pinnedSessions = useMemo(() => {
     const byId = new Map<string, DaemonSessionSummary>();
     const addCandidate = (
@@ -3291,7 +3314,7 @@ export function WebShellSidebar({
     }
     // The all-sessions page carries optimistic pins before the pinned page
     // refetch lands.
-    for (const rawSession of sessions) {
+    for (const rawSession of primaryFamilies) {
       addCandidate(applyOptimisticPin(rawSession), { requirePinned: true });
     }
     // A row pinned from a workspace section that no loaded page carries yet
@@ -3310,7 +3333,7 @@ export function WebShellSidebar({
     primaryPinnedSessions,
     selectedSessionSource,
     secondaryPinnedSessions,
-    sessions,
+    primaryFamilies,
     workspaceFilter,
   ]);
   // Track actual Pinned membership so duplicate rows share one rename form.
@@ -6295,18 +6318,13 @@ export function WebShellSidebar({
     includePrimaryWorkspaceSessions ? creations : undefined,
     primaryWorkspaceCwd,
     selectedSessionSource,
-    sessions,
+    primaryFamilies,
     detailed,
     useActionSheet,
   );
   const sourceScopedSessions = useMemo(
-    () =>
-      rows
-        .map(applyOptimisticPin)
-        .filter((session) =>
-          matchesSessionSource(session, selectedSessionSource),
-        ),
-    [applyOptimisticPin, selectedSessionSource, rows],
+    () => rows.map(applyOptimisticPin),
+    [applyOptimisticPin, rows],
   );
   const { stackSessions, stacksById } = useMemo(
     () =>
@@ -6328,7 +6346,14 @@ export function WebShellSidebar({
         ? sourceScopedSessions
         : sourceScopedSessions.filter((session) => !session.isPinned);
     const nextSessions = unpinnedSessions.slice();
-    if (organizationEnabled || sessionSort !== 'updatedAt') {
+    if (
+      organizationEnabled ||
+      groupByParent ||
+      sessionSort !== 'updatedAt' ||
+      sourceScopedSessions.some(
+        (session) => session.parentSessionId || session.groupSortAt,
+      )
+    ) {
       return nextSessions;
     }
     const createdTimeById = new Map(
@@ -6345,6 +6370,7 @@ export function WebShellSidebar({
   }, [
     sessionSort,
     organizationEnabled,
+    groupByParent,
     sourceScopedSessions,
     selectedSessionSource,
   ]);
@@ -8309,6 +8335,7 @@ export function WebShellSidebar({
     workspaceQualifiedRestCoreEnabled && (
       <RecentSessions
         sortBy={requestSort}
+        groupByParent={groupByParent}
         client={workspace.client}
         onVisibleRowsChange={setVisibleRecentRows}
         onNewSession={() => handleNewSession(undefined, true)}
@@ -10426,6 +10453,7 @@ export function WebShellSidebar({
                 liveWorkspaces.map((ws) => (
                   <WorkspaceSection
                     sortBy={requestSort}
+                    groupByParent={groupByParent}
                     key={ws.id}
                     workspace={ws}
                     hideHeader={liveView}
@@ -10760,6 +10788,7 @@ export function WebShellSidebar({
                         >
                           <WorkspaceSection
                             sortBy={requestSort}
+                            groupByParent={groupByParent}
                             activeSessionId={activeSessionIdFor(ws.cwd)}
                             isSessionUnread={isSessionUnread}
                             workspace={ws}

@@ -10,6 +10,8 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 
+import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
+
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
 export interface SessionCatalogQuery {
@@ -134,6 +136,7 @@ export function getSessionCatalogQueryKey(query: SessionCatalogQuery): string {
     query.routeKind,
     query.workspaceCwd,
     options?.sortBy ?? 'updatedAt',
+    options?.groupByParent ?? false,
     options?.pageSize ?? null,
     options?.cursor ?? null,
     options?.archiveState ?? null,
@@ -169,7 +172,7 @@ function compareSessionsByActivity(
   organized: boolean,
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
-  sortBy?: DaemonSessionListPageOptions['sortBy'],
+  sortBy?: 'updatedAt' | 'recencyAt',
 ): number {
   if (organized) {
     const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
@@ -1234,7 +1237,7 @@ export class SessionCatalogStore {
       const acceptsActivity = ownsActivityReorder(entry);
       let changed = false;
       let activityAdvanced = false;
-      const sessions = entry.snapshot.page.sessions.map((session) => {
+      let sessions = entry.snapshot.page.sessions.map((session) => {
         // A page can hold sessions from another workspace (the daemon merges
         // live runtime state); a workspace-scoped live-state response cannot
         // list them, so applying it would zero their volatile state.
@@ -1322,21 +1325,34 @@ export class SessionCatalogStore {
         };
       });
       if (!changed) continue;
+      const { groupByParent, sortBy, view } = entry.query.options;
       if (
         activityAdvanced &&
-        entry.query.options.sortBy !== 'lastUserPromptAt' &&
-        entry.query.options.sortBy !== 'createdAt' &&
-        entry.query.options.sortBy !== 'archivedAt' &&
-        entry.query.options.sortBy !== 'alphabetical'
+        (sortBy === undefined ||
+          sortBy === 'updatedAt' ||
+          sortBy === 'recencyAt')
       ) {
-        sessions.sort((a, b) =>
-          compareSessionsByActivity(
-            entry.query.options.view === 'organized',
-            a,
-            b,
-            entry.query.options.sortBy,
-          ),
-        );
+        if (groupByParent) {
+          sessions = sessionFamilyEntries(sessions, sortBy)
+            .sort((a, b) => {
+              if (view === 'organized') {
+                const byPinned =
+                  Number(b.session.isPinned === true) -
+                  Number(a.session.isPinned === true);
+                if (byPinned !== 0) return byPinned;
+              }
+              return (
+                b.time - a.time ||
+                b.height - a.height ||
+                a.session.sessionId.localeCompare(b.session.sessionId)
+              );
+            })
+            .map((entry) => entry.session);
+        } else {
+          sessions.sort((a, b) =>
+            compareSessionsByActivity(view === 'organized', a, b, sortBy),
+          );
+        }
       }
       this.setSnapshot(entry, {
         ...entry.snapshot,
@@ -2159,6 +2175,8 @@ export class SessionCatalogStore {
     if ((candidate.group ?? null) !== (options.group ?? null)) return false;
     if ((candidate.view ?? null) !== (options.view ?? null)) return false;
     if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
+    if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
+      return false;
     if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
       return false;
     }
