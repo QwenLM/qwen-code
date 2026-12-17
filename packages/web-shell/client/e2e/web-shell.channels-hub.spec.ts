@@ -138,6 +138,9 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     await expect(page).toHaveURL(/\/channels$/);
     await expect(page.getByTestId('channels-hub-page')).toBeVisible();
     await expect(
+      page.getByRole('heading', { name: 'Channels', level: 1 }),
+    ).toBeVisible();
+    await expect(
       page.getByRole('tab', { name: 'Configuration', selected: true }),
     ).toBeVisible();
     await expect(
