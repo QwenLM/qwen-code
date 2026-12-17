@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { CARE_MODE_MIN_FONT_SCALE } from '../care-mode/care-mode';
+
 export const FONT_SCALE_STORAGE_KEY = 'qwen-code-web-shell-font-scale';
 
 export const FONT_SCALE_PREFERENCES = [
@@ -125,15 +127,17 @@ export function readSystemRootFontScale(): number {
 
 export function resolveFontScale(
   preference: FontScalePreference,
-  options?: { standalone?: boolean },
+  options?: { standalone?: boolean; careMode?: boolean },
 ): number {
-  if (preference === 'system') {
-    if (!options?.standalone) {
-      return FONT_SCALE_MIN;
-    }
-    return readSystemRootFontScale();
-  }
-  return FIXED_FONT_SCALE_VALUES[preference];
+  const baseScale =
+    preference === 'system'
+      ? options?.standalone
+        ? readSystemRootFontScale()
+        : FONT_SCALE_MIN
+      : FIXED_FONT_SCALE_VALUES[preference];
+  return options?.careMode
+    ? clampFontScale(Math.max(baseScale, CARE_MODE_MIN_FONT_SCALE))
+    : baseScale;
 }
 
 export function computeTypographyTokens(scale: number): TypographyTokens {
@@ -289,8 +293,10 @@ export function stepFontScalePreference(
   current: FontScalePreference,
   direction: -1 | 1,
   resolvedScale?: number,
+  minScale = FONT_SCALE_MIN,
 ): FixedFontScalePreference {
-  if (current !== 'system') {
+  const floor = clampFontScale(minScale);
+  if (current !== 'system' && floor <= FONT_SCALE_MIN + SCALE_EPSILON) {
     const idx = FONT_SCALE_PRESET_ORDER.indexOf(current);
     const nextIdx = Math.min(
       FONT_SCALE_PRESET_ORDER.length - 1,
@@ -298,59 +304,99 @@ export function stepFontScalePreference(
     );
     return FONT_SCALE_PRESET_ORDER[nextIdx]!;
   }
-  const scale = clampFontScale(resolvedScale ?? FONT_SCALE_MIN);
+  const effectiveScale = clampFontScale(
+    Math.max(
+      resolvedScale ??
+        (current === 'system'
+          ? FONT_SCALE_MIN
+          : FIXED_FONT_SCALE_VALUES[current]),
+      floor,
+    ),
+  );
   if (direction > 0) {
     const next = FONT_SCALE_PRESET_ORDER.find(
-      (preset) => FIXED_FONT_SCALE_VALUES[preset] > scale + SCALE_EPSILON,
+      (preset) =>
+        FIXED_FONT_SCALE_VALUES[preset] > effectiveScale + SCALE_EPSILON,
     );
     return next ?? FONT_SCALE_PRESET_ORDER[FONT_SCALE_PRESET_ORDER.length - 1]!;
   }
   for (let i = FONT_SCALE_PRESET_ORDER.length - 1; i >= 0; i -= 1) {
     const preset = FONT_SCALE_PRESET_ORDER[i]!;
-    if (FIXED_FONT_SCALE_VALUES[preset] < scale - SCALE_EPSILON) {
+    if (
+      FIXED_FONT_SCALE_VALUES[preset] < effectiveScale - SCALE_EPSILON &&
+      FIXED_FONT_SCALE_VALUES[preset] >= floor - SCALE_EPSILON
+    ) {
       return preset;
     }
   }
-  return FONT_SCALE_PRESET_ORDER[0];
+  const floorPreset = FONT_SCALE_PRESET_ORDER.find(
+    (preset) => FIXED_FONT_SCALE_VALUES[preset] >= floor - SCALE_EPSILON,
+  );
+  return floorPreset ?? FONT_SCALE_PRESET_ORDER[0];
 }
 
 export function canStepFontScale(
   current: FontScalePreference,
   direction: -1 | 1,
   resolvedScale?: number,
+  minScale = FONT_SCALE_MIN,
 ): boolean {
-  if (current !== 'system') {
+  const floor = clampFontScale(minScale);
+  if (current !== 'system' && floor <= FONT_SCALE_MIN + SCALE_EPSILON) {
     const idx = FONT_SCALE_PRESET_ORDER.indexOf(current);
     return direction < 0 ? idx > 0 : idx < FONT_SCALE_PRESET_ORDER.length - 1;
   }
-  const scale = clampFontScale(resolvedScale ?? FONT_SCALE_MIN);
+  const effectiveScale = clampFontScale(
+    Math.max(
+      resolvedScale ??
+        (current === 'system'
+          ? FONT_SCALE_MIN
+          : FIXED_FONT_SCALE_VALUES[current]),
+      floor,
+    ),
+  );
   if (direction > 0) {
     return (
-      scale <
+      effectiveScale <
       FIXED_FONT_SCALE_VALUES[
         FONT_SCALE_PRESET_ORDER[FONT_SCALE_PRESET_ORDER.length - 1]!
       ] -
         SCALE_EPSILON
     );
   }
-  return (
-    scale > FIXED_FONT_SCALE_VALUES[FONT_SCALE_PRESET_ORDER[0]] + SCALE_EPSILON
-  );
+  return effectiveScale > floor + SCALE_EPSILON;
 }
 
 export function cycleFontScalePreference(
   current: FontScalePreference,
   resolvedScale?: number,
+  minScale = FONT_SCALE_MIN,
 ): FixedFontScalePreference {
-  if (current !== 'system') {
+  const floor = clampFontScale(minScale);
+  if (current !== 'system' && floor <= FONT_SCALE_MIN + SCALE_EPSILON) {
     const idx = FONT_SCALE_PRESET_ORDER.indexOf(current);
     return FONT_SCALE_PRESET_ORDER[(idx + 1) % FONT_SCALE_PRESET_ORDER.length]!;
   }
-  const scale = clampFontScale(resolvedScale ?? FONT_SCALE_MIN);
-  const next = FONT_SCALE_PRESET_ORDER.find(
-    (preset) => FIXED_FONT_SCALE_VALUES[preset] > scale + SCALE_EPSILON,
+  const effectiveScale = clampFontScale(
+    Math.max(
+      resolvedScale ??
+        (current === 'system'
+          ? FONT_SCALE_MIN
+          : FIXED_FONT_SCALE_VALUES[current]),
+      floor,
+    ),
   );
-  return next ?? FONT_SCALE_PRESET_ORDER[0];
+  const next = FONT_SCALE_PRESET_ORDER.find(
+    (preset) =>
+      FIXED_FONT_SCALE_VALUES[preset] > effectiveScale + SCALE_EPSILON,
+  );
+  if (next) {
+    return next;
+  }
+  const floorPreset = FONT_SCALE_PRESET_ORDER.find(
+    (preset) => FIXED_FONT_SCALE_VALUES[preset] >= floor - SCALE_EPSILON,
+  );
+  return floorPreset ?? FONT_SCALE_PRESET_ORDER[0];
 }
 
 export function formatFontScalePercent(scale: number): string {

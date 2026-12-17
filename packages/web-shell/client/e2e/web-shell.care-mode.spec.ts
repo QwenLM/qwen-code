@@ -429,6 +429,22 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       .first();
     await expect(headerQuickToggle).toBeVisible();
 
+    // Expand the collapsed turn summary so the thinking toggle button is
+    // genuinely mounted and asserted (never silently skipped).
+    const collapsedTurnRow = page
+      .locator(
+        '[data-web-shell-message-row] [role="button"][aria-expanded="false"]',
+      )
+      .first();
+    await expect(collapsedTurnRow).toBeVisible({ timeout: 10_000 });
+    await collapsedTurnRow.click();
+    await expect(
+      page
+        .locator('[data-web-shell-message-row] button[aria-expanded]')
+        .first(),
+    ).toBeVisible({ timeout: 10_000 });
+    await page.mouse.move(4, 4);
+
     const afterMetrics = await page.evaluate(() => {
       const p = document.querySelector<HTMLElement>(
         '[data-markdown-source="assistant"] p',
@@ -461,11 +477,29 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       const rootEl = document.querySelector<HTMLElement>(
         '[data-web-shell-root][data-web-shell-shadcn]',
       )!;
+      const portalEl = document.querySelector<HTMLElement>(
+        '[data-web-shell-portal-root]',
+      )!;
+      const rootStyle = getComputedStyle(rootEl);
+      const portalStyle = getComputedStyle(portalEl);
       const pStyle = getComputedStyle(p);
       const footerStyle = getComputedStyle(footer);
       return {
         fontSize: parseFloat(pStyle.fontSize),
         lineHeight: parseFloat(pStyle.lineHeight),
+        rootFontScale: parseFloat(
+          rootStyle.getPropertyValue('--web-shell-font-scale').trim(),
+        ),
+        portalFontScale: parseFloat(
+          portalStyle.getPropertyValue('--web-shell-font-scale').trim(),
+        ),
+        rootTextBase: parseFloat(
+          rootStyle.getPropertyValue('--web-shell-text-base').trim(),
+        ),
+        rootFontScalePref: rootEl.getAttribute('data-web-shell-font-scale'),
+        storedFontScalePref: window.localStorage.getItem(
+          'qwen-code-web-shell-font-scale',
+        ),
         composerFontSize: cmContent
           ? parseFloat(getComputedStyle(cmContent).fontSize)
           : null,
@@ -486,10 +520,8 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
           document.documentElement.scrollWidth -
           document.documentElement.clientWidth,
         rootOverflow: rootEl.scrollWidth - rootEl.clientWidth,
-        mutedFg: getComputedStyle(rootEl)
-          .getPropertyValue('--muted-foreground')
-          .trim(),
-        border: getComputedStyle(rootEl).getPropertyValue('--border').trim(),
+        mutedFg: rootStyle.getPropertyValue('--muted-foreground').trim(),
+        border: rootStyle.getPropertyValue('--border').trim(),
       };
     });
 
@@ -497,6 +529,11 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     console.log('CARE_MODE_AFTER_METRICS', JSON.stringify(afterMetrics));
 
     expect(afterMetrics.fontSize).toBeGreaterThanOrEqual(17.5);
+    expect(afterMetrics.rootFontScale).toBeGreaterThanOrEqual(1.29);
+    expect(afterMetrics.portalFontScale).toBeGreaterThanOrEqual(1.29);
+    expect(afterMetrics.rootTextBase).toBeGreaterThanOrEqual(18);
+    expect(afterMetrics.rootFontScalePref).toBe('standard');
+    expect(afterMetrics.storedFontScalePref).toBeNull();
     expect(
       afterMetrics.lineHeight / afterMetrics.fontSize,
     ).toBeGreaterThanOrEqual(1.7);
@@ -506,9 +543,8 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     expect(afterMetrics.footerPointerEvents).not.toBe('none');
     expect(afterMetrics.copyBtnHeight).toBeGreaterThanOrEqual(43.5);
     expect(afterMetrics.copyBtnWidth).toBeGreaterThanOrEqual(43.5);
-    if (afterMetrics.thinkingBtnHeight !== null) {
-      expect(afterMetrics.thinkingBtnHeight).toBeGreaterThanOrEqual(43.5);
-    }
+    expect(afterMetrics.thinkingBtnHeight).not.toBeNull();
+    expect(afterMetrics.thinkingBtnHeight!).toBeGreaterThanOrEqual(43.5);
     expect(afterMetrics.submitHeight).toBeGreaterThanOrEqual(43.5);
     expect(afterMetrics.submitWidth).toBeGreaterThanOrEqual(43.5);
     expect(afterMetrics.voiceHeight).not.toBeNull();
@@ -717,24 +753,44 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       const p = document.querySelector<HTMLElement>(
         '[data-markdown-source="assistant"] p',
       )!;
+      const previousInlineScale = rootEl.style.getPropertyValue(
+        '--web-shell-font-scale',
+      );
       rootEl.style.setProperty('--web-shell-font-scale', '1.5');
       const result = parseFloat(getComputedStyle(p).fontSize);
-      rootEl.style.removeProperty('--web-shell-font-scale');
+      if (previousInlineScale) {
+        rootEl.style.setProperty('--web-shell-font-scale', previousInlineScale);
+      } else {
+        rootEl.style.removeProperty('--web-shell-font-scale');
+      }
       return result;
     });
     console.log('CARE_MODE_SLICE1_SYNERGY_1_5X_PX', scaledFontSize);
     expect(scaledFontSize).toBeGreaterThanOrEqual(20.5);
     expect(scaledFontSize).toBeLessThanOrEqual(21.5);
 
-    // Reload and verify Care Mode persists on both root and portal-root.
+    // Reload and verify Care Mode persists on both root and portal-root,
+    // keeping --web-shell-font-scale >= 1.29 while preference stays standard.
     await page.reload();
     await expect(root).toHaveAttribute('data-web-shell-care-mode', 'true');
     await expect(portalRoot).toHaveAttribute(
       'data-web-shell-care-mode',
       'true',
     );
+    const reloadedScale = await page.evaluate(() => {
+      const rootEl = document.querySelector<HTMLElement>(
+        '[data-web-shell-root][data-web-shell-shadcn]',
+      )!;
+      return parseFloat(
+        getComputedStyle(rootEl)
+          .getPropertyValue('--web-shell-font-scale')
+          .trim(),
+      );
+    });
+    expect(reloadedScale).toBeGreaterThanOrEqual(1.29);
 
-    // Turn off via the chat header quick toggle and verify clean teardown.
+    // Turn off via the chat header quick toggle and verify clean teardown,
+    // including restoring --web-shell-font-scale to 1.0 (14px).
     await page
       .locator('[data-web-shell-care-mode-quick-toggle]')
       .first()
@@ -749,6 +805,22 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
         window.localStorage.getItem('qwen-code-web-shell-care-mode'),
       ),
     ).toBeNull();
+    const teardownScale = await page.evaluate(() => {
+      const rootEl = document.querySelector<HTMLElement>(
+        '[data-web-shell-root][data-web-shell-shadcn]',
+      )!;
+      const rootStyle = getComputedStyle(rootEl);
+      return {
+        scale: parseFloat(
+          rootStyle.getPropertyValue('--web-shell-font-scale').trim(),
+        ),
+        textBase: parseFloat(
+          rootStyle.getPropertyValue('--web-shell-text-base').trim(),
+        ),
+      };
+    });
+    expect(teardownScale.scale).toBeCloseTo(1, 2);
+    expect(teardownScale.textBase).toBeCloseTo(14, 1);
     await expect(submitButton).toBeVisible();
   });
 
@@ -827,6 +899,10 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
         viewportWidth: window.innerWidth,
         borderWidth: style.borderTopWidth,
         borderColor: style.borderTopColor,
+        fontScale: parseFloat(
+          style.getPropertyValue('--web-shell-font-scale').trim(),
+        ),
+        descriptionFontSize: parseFloat(getComputedStyle(desc).fontSize),
         mutedFg: style.getPropertyValue('--muted-foreground').trim(),
         borderToken: style.getPropertyValue('--border').trim(),
         descriptionColor: getComputedStyle(desc).color,
@@ -839,6 +915,8 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     expect(metrics.width).toBeLessThanOrEqual(440);
     expect(metrics.width).toBeLessThan(metrics.viewportWidth - 100);
     expect(metrics.borderWidth).toBe('2px');
+    expect(metrics.fontScale).toBeGreaterThanOrEqual(1.29);
+    expect(metrics.descriptionFontSize).toBeGreaterThanOrEqual(15);
     // The dialog's own .themeLight token block must not hide the Care tokens.
     expect(metrics.borderColor).toBe('rgb(82, 89, 105)');
     expect(metrics.mutedFg).toBe('#2b313d');

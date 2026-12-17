@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -309,7 +315,7 @@ describe('care-mode build artifact scoping and transcript stub checks', () => {
       /:scope\.dark\[data-web-shell-care-mode=(?:['"])?true(?:['"])?\]/,
     );
     expect(indexBundle).toMatch(
-      /--web-shell-care-font-scale:\s*max\(var\(--web-shell-font-scale,\s*1\),\s*1\.2857\)/,
+      /--web-shell-care-font-scale:\s*max\(var\(--web-shell-font-scale,\s*1\),\s*1\.3\)/,
     );
 
     // Stable attribute hooks replaced the hashed-name coupling for message
