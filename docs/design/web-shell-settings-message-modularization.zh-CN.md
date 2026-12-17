@@ -27,12 +27,12 @@
 - `settings-formatting.ts`：设置/作用域类型、隐藏/实时/子对话框 key 集合、本地项 ID、分类展示辅助、标签/描述/选项/取值格式化、作用域辅助、全局告警解析，以及页面 item/category 类型。
 - `settings-categories.ts`：分类构建、搜索/已修改筛选、已修改计数，以及当前分类行选择（`activeRows`、`auxiliaryRows`、`advancedRows` 与各卡片可见标志）。
 - `SettingsRow.tsx`：`CategoryIcon` 与 `SettingsRow`。
-- `SettingInput.tsx`：`SettingInput` 与 `applyCommitResult`。
+- `SettingInput.tsx`：`SettingInput`、`PercentThresholdInput`（合并 main 时移植的自动压缩阈值百分比输入）与 `applyCommitResult`。
 - `SettingsCategoryNav.tsx`：桌面/移动端分类导航、溢出测量（`ResizeObserver` + scroll 监听）与当前分类 `scrollIntoView`。
 - `SettingsFilterToolbar.tsx`：作用域标签页、工作区选择器、重启提示、搜索框、「仅看已修改」开关与 Care Mode 快捷开关。
 - `SettingsPageRowItem.tsx`：单行分发器（`SettingsPageRowItem`、`settingsPageItemKey`），覆盖本地行、卡片、设置行、设置控件分发与重置按钮。
 
-`SettingsMessage.tsx` 只保留 props、状态/副作用、作用域切换与整体布局，重新导出 `formatSettingLabel`，行数从 2,470 降至 998。所有既有 `SettingsMessage*.test.tsx` 套件使用同一公开入口与未变导出。
+`SettingsMessage.tsx` 只保留 props、状态/副作用、作用域切换与整体布局，重新导出 `formatSettingLabel`，行数从 2,470 降至 998。所有既有 `SettingsMessage*.test.tsx` 套件使用同一公开入口与未变导出；上游 `context.autoCompactThreshold` 百分比控件及其默认值格式化也完整保留在拆出的模块中。
 
 上面记录的死设置文案核查（P2-2b）结论是 4 个 key 均有效，因此不删除任何 alias 或翻译。
 

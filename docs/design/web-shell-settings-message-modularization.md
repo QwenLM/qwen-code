@@ -27,12 +27,12 @@ Behavior-equivalent extraction under `packages/web-shell/client/components/messa
 - `settings-formatting.ts`: setting/scope types, hidden/live/sub-dialog key sets, local item IDs, category display helpers, label/description/option/value formatters, scope helpers, global alert resolution, and page item/category types.
 - `settings-categories.ts`: category construction, search/modified filtering, modified count, and active category row selection (`activeRows`, `auxiliaryRows`, `advancedRows`, card visibility flags).
 - `SettingsRow.tsx`: `CategoryIcon` and `SettingsRow`.
-- `SettingInput.tsx`: `SettingInput` and `applyCommitResult`.
+- `SettingInput.tsx`: `SettingInput`, `PercentThresholdInput` (the auto-compaction threshold percentage input ported during the main merge), and `applyCommitResult`.
 - `SettingsCategoryNav.tsx`: desktop/mobile category navigation, overflow measurement (`ResizeObserver` + scroll listener), and active category `scrollIntoView`.
 - `SettingsFilterToolbar.tsx`: scope tabs, workspace control, restart notice, search box, modified-only toggle, and Care Mode quick toggle.
 - `SettingsPageRowItem.tsx`: single-row dispatcher (`SettingsPageRowItem`, `settingsPageItemKey`) covering local rows, cards, setting rows, setting control selection, and reset action.
 
-`SettingsMessage.tsx` keeps props, state/effects, scope handling, and the overall layout, re-exports `formatSettingLabel`, and drops from 2,470 to 998 lines. All existing `SettingsMessage*.test.tsx` suites use the same public entry point and unchanged exports.
+`SettingsMessage.tsx` keeps props, state/effects, scope handling, and the overall layout, re-exports `formatSettingLabel`, and drops from 2,470 to 998 lines. All existing `SettingsMessage*.test.tsx` suites use the same public entry point and unchanged exports; the upstream `context.autoCompactThreshold` percentage control and its default-value formatting are preserved in the extracted modules.
 
 The dead setting copy audit (P2-2b) is recorded above: the four flagged keys remain live, so no alias or translation is removed.
 
