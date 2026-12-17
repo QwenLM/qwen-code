@@ -1761,6 +1761,8 @@ export default {
     'تعذّر ضغط سجل المحادثة لأن حجمه يتجاوز نافذة السياق.',
   'Could not compress chat history due to an API error.':
     'تعذر ضغط سجل المحادثة بسبب خطأ في واجهة API.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'تعذر ضغط سجل المحادثة بسبب خطأ في واجهة API: {{detail}}.',
 
   // ============================================================================
   // Commands - Directory
