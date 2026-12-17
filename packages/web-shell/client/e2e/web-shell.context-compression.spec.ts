@@ -20,7 +20,7 @@ for (const theme of ['light', 'dark']) {
             type: 'number',
             label: 'Auto-compaction threshold',
             category: 'Context',
-            requiresRestart: false,
+            requiresRestart: true,
             default: 0.85,
             values: { effective: 0.85 },
           },
