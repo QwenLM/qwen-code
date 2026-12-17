@@ -4129,7 +4129,7 @@ export class AcpDispatcher {
             return;
           }
           const [githubSvc, githubRoute] = await Promise.all([
-            import('../../services/setup-github.js'),
+            import('@qwen-code/serve/support/services/setup-github.js'),
             import('../routes/workspace-setup-github.js'),
           ]);
           try {

@@ -598,6 +598,24 @@ describe('ChatEditor model hover card and mobile slider', () => {
             efforts: [],
           },
         },
+        {
+          id: 'off-effort',
+          label: 'Off Effort',
+          reasoningPreview: {
+            enabled: false,
+            effort: 'medium',
+            efforts: ['low', 'medium', 'high'],
+          },
+        },
+        {
+          id: 'off-toggle',
+          label: 'Off Toggle',
+          reasoningPreview: {
+            enabled: false,
+            effort: 'default',
+            efforts: [],
+          },
+        },
         { id: 'plain-model', label: 'Plain Model' },
       ],
       modelPickerScope: scope,
@@ -635,6 +653,12 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(
       row('plain-model').querySelector('[data-web-shell-model-row-effort]'),
     ).toBeNull();
+    expect(
+      row('off-effort').querySelector('[data-web-shell-model-row-effort]'),
+    ).toBeNull();
+    expect(
+      row('off-toggle').querySelector('[data-web-shell-model-row-effort]'),
+    ).toBeNull();
 
     // Updates live when effort changes to disabled and when language changes.
     rerenderChatEditor(container, {
@@ -642,8 +666,9 @@ describe('ChatEditor model hover card and mobile slider', () => {
       language: 'zh-CN',
       reasoning: { enabled: false, effort: 'none', efforts: ['low', 'high'] },
     });
-    expect(lastUpdatedContext?.reasoningLabel).toBe('关闭');
-    expect(row(modelA.id).textContent).toContain('Shared Model:关闭');
+    expect(lastUpdatedContext?.reasoningLabel).toBeUndefined();
+    expect(row(modelA.id).textContent).toContain('Shared Model');
+    expect(row(modelA.id).textContent).not.toContain('关闭');
     expect(
       row('non-active-effort').querySelector(
         '[data-web-shell-model-row-effort]',
@@ -654,5 +679,15 @@ describe('ChatEditor model hover card and mobile slider', () => {
         '[data-web-shell-model-row-effort]',
       )?.textContent,
     ).toBe('深度思考');
+
+    rerenderChatEditor(container, {
+      ...props,
+      language: 'zh-CN',
+      reasoning: { enabled: false, effort: 'none', efforts: ['low', 'high'] },
+      customization: {},
+    });
+    expect(
+      row(modelA.id).querySelector('[data-web-shell-model-row-effort]'),
+    ).toBeNull();
   });
 });

@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  createsThreadSession,
+  isWebShellSessionSource,
+  resolveSessionModelPolicy,
+} from '../session-model-policy.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import { forwardSessionTaskRuntimeRead } from './shell-task-runtime-route.js';
 import {
@@ -74,7 +79,10 @@ import type {
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
-import type { SubSessionLauncher } from '../create-sub-session.js';
+import {
+  SubSessionLaunchRefusal,
+  type SubSessionLauncher,
+} from '../create-sub-session.js';
 import { DaemonLinkError } from '../daemon-link-client.js';
 import {
   normalizeSessionArtifactListFilter,
@@ -184,6 +192,7 @@ import {
   HiddenRestartRecoverySessionError,
   mapRestartRecoveryContinueError,
 } from './session-restart-recovery-continue-error.js';
+import { registerRestartRecoveryDismissRoute } from './session-restart-recovery-dismiss.js';
 import {
   RecoveryContinuePermanentFailureCache,
   RESTART_RECOVERY_CONTINUE_CONCURRENCY,
@@ -2523,10 +2532,14 @@ export function registerSessionRoutes(
       sendBridgeError(res, error, { route: 'POST /session' });
       return;
     }
-    const modelServiceId =
+    let modelServiceId =
       typeof body['modelServiceId'] === 'string'
         ? (body['modelServiceId'] as string)
         : undefined;
+    const explicitModelServiceId = modelServiceId?.trim()
+      ? modelServiceId
+      : undefined;
+    if (!explicitModelServiceId) modelServiceId = undefined;
     // Per-request `sessionScope` override. Validate at the route
     // boundary so a 400 surfaces before touching the bridge.
     const rawSessionScope = body['sessionScope'];
@@ -2648,6 +2661,23 @@ export function registerSessionRoutes(
       // this block. Re-check the captured runtime before any branch, worktree,
       // or bridge side effect in case its generation changed during the scan.
       assertRuntimeGenerationOpen?.();
+      const modelPolicyEnv = runtime.env?.effectiveEnv;
+      if (
+        !startupConfig &&
+        !explicitModelServiceId &&
+        createsThreadSession(sessionScope, body, requestedSessionId) &&
+        isWebShellSessionSource(source.sourceType) &&
+        runtime.trusted &&
+        !runtime.routeFileSystemFactory.sshWorkspace &&
+        modelPolicyEnv
+      ) {
+        startupConfig = await resolveSessionModelPolicy(
+          workspaceCwd,
+          modelPolicyEnv,
+        );
+        if (startupConfig) modelServiceId = undefined;
+        assertRuntimeGenerationOpen?.();
+      }
       const rawBranch = body['branch'];
       if (rawBranch !== undefined && rawBranch !== null) {
         if (body['worktree'] !== undefined && body['worktree'] !== null) {
@@ -4866,6 +4896,7 @@ export function registerSessionRoutes(
         } catch (error) {
           if (
             !(error instanceof DaemonLinkError) &&
+            !(error instanceof SubSessionLaunchRefusal) &&
             (!(error instanceof Error) || error.constructor !== Error)
           ) {
             throw error;
@@ -9717,6 +9748,16 @@ export function registerSessionRoutes(
       }
     },
   );
+
+  registerRestartRecoveryDismissRoute(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    daemonLog,
+    isSessionNotFoundError,
+    logSessionRoutingFailure,
+    inspectRestartRecoverySession,
+  });
 
   const workspaceSessionInfoHandler =
     (paramName: 'id' | 'workspace'): RequestHandler =>

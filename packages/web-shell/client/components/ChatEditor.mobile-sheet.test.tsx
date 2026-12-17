@@ -976,7 +976,7 @@ describe('ChatEditor mobile sheet and context placement', () => {
     }
   });
 
-  it('closes slash and at menus when a model shortcut selects', () => {
+  it('keeps pinned models in the picker without a composer strip', () => {
     const key = 'qwen:model-shortcuts:test';
     const onSelectModel = vi.fn();
     const container = renderChatEditor({
@@ -997,19 +997,17 @@ describe('ChatEditor mobile sheet and context placement', () => {
         '[data-model-favorite]',
       )!;
     act(() => star.click());
-    composerCoreState.closeSlashMenu.mockClear();
-    composerCoreState.closeAtMenu.mockClear();
+    expect(star.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-model-shortcuts]')).toBeNull();
     act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-model-shortcuts] button')!
+      document
+        .querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!
         .click(),
     );
-    expect(onSelectModel).toHaveBeenCalledWith('model-b');
-    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
-    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+    expect(onSelectModel).toHaveBeenCalledExactlyOnceWith('model-b');
   });
 
-  it('disables model shortcuts while legacy busy without a pending intent', () => {
+  it('keeps pinned models blocked while legacy busy without a pending intent', () => {
     const props: ChatEditorRenderProps = {
       visibleToolbarActions: ['model'],
       currentModel: 'model-a',
@@ -1032,10 +1030,11 @@ describe('ChatEditor mobile sheet and context placement', () => {
         .click(),
     );
     rerenderChatEditor(container, { ...props, modelScope: { busy: true } });
-    expect(
-      container.querySelector<HTMLButtonElement>(
-        '[data-model-shortcuts] button',
-      )!.disabled,
-    ).toBe(true);
+    const pinned = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="model-b"]',
+    )!;
+    expect(pinned.getAttribute('aria-disabled')).toBe('true');
+    act(() => pinned.click());
+    expect(props.onSelectModel).not.toHaveBeenCalled();
   });
 });

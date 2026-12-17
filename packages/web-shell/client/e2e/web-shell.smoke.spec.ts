@@ -473,7 +473,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   await modelButton.click();
   await page
     .locator('[data-web-shell-toolbar-popover]:visible')
-    .getByRole('button', { name: 'qwen3.8-max', exact: true })
+    .locator('[data-model-id="qwen3.8-max"]')
     .hover();
   await expect(page.locator('[data-web-shell-effort="xhigh"]')).toHaveAttribute(
     'aria-pressed',
@@ -723,7 +723,7 @@ test('keeps the target welcome preference when switching away and back @smoke', 
   await modelButton.click();
   await page
     .locator('[data-web-shell-toolbar-popover]:visible')
-    .getByRole('button', { name: 'qwen3.8-max', exact: true })
+    .locator('[data-model-id="qwen3.8-max"]')
     .click();
   await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
