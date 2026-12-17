@@ -25,6 +25,13 @@ export interface ParsedPromptLink {
   readonly removed: number;
 }
 
+export function promptLinkWorkspaceId(
+  workspaces: readonly { id: string; cwd: string }[],
+  cwd: string | undefined,
+): string | undefined {
+  return cwd ? workspaces.find((entry) => entry.cwd === cwd)?.id : undefined;
+}
+
 function isAllowedEmojiPresentation(
   char: string,
   offset: number,

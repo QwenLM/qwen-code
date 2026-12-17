@@ -633,6 +633,7 @@ import { WorkspaceExecutionSelect } from './components/workspaces/WorkspaceExecu
 import { WorkspaceAddStatusDialog } from './components/dialogs/WorkspaceAddStatusDialog';
 import { StandaloneContext } from './config/standalone';
 import { PromptLinkDialog } from './components/PromptLinkDialog';
+import { promptLinkWorkspaceId } from './utils/prompt-link';
 import {
   WorkspaceHostsEnabled,
   rememberWorkspaceHost,
@@ -27701,13 +27702,10 @@ export function App({
               editor={editorRef}
               sessionId={connection.sessionId}
               cwd={composerWorkspaceCwd}
-              workspaceId={
-                composerWorkspaceCwd
-                  ? ordinaryWorkspaces.find(
-                      (entry) => entry.cwd === composerWorkspaceCwd,
-                    )?.id
-                  : undefined
-              }
+              workspaceId={promptLinkWorkspaceId(
+                ordinaryWorkspaces,
+                composerWorkspaceCwd,
+              )}
               version={composerSourceVersionRef.current}
               getCurrentSourceVersion={() => composerSourceVersionRef.current}
               ready={

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   listenForPromptLinks,
   parsePromptLink,
+  promptLinkWorkspaceId,
   takePromptLink,
   type ParsedPromptLink,
 } from './prompt-link';
@@ -147,6 +148,19 @@ describe('parsePromptLink', () => {
     ]) {
       expect(parsePromptLink(new URL(bad))).toBeUndefined();
     }
+  });
+});
+
+describe('promptLinkWorkspaceId', () => {
+  const workspaces = [
+    { id: 'ws-1', cwd: '/one' },
+    { id: 'ws-2', cwd: '/two' },
+  ];
+
+  it('resolves the composer cwd to its workspace id', () => {
+    expect(promptLinkWorkspaceId(workspaces, '/two')).toBe('ws-2');
+    expect(promptLinkWorkspaceId(workspaces, '/missing')).toBeUndefined();
+    expect(promptLinkWorkspaceId(workspaces, undefined)).toBeUndefined();
   });
 });
 
