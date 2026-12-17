@@ -1,4 +1,5 @@
 import { pierreResources } from './pierre-build';
+import { webShellThemes } from './theme-build';
 import { exceljsBrowser } from './exceljs-build';
 import { createConnection } from 'node:net';
 import { resolve } from 'node:path';
@@ -241,6 +242,7 @@ export default defineConfig(({ command }) => ({
     ],
   },
   plugins: [
+    webShellThemes(),
     pierreResources(),
     exceljsBrowser(),
     react(),
@@ -342,9 +344,12 @@ export default defineConfig(({ command }) => ({
       // parsing in dev.
       '/daemon/status': daemonProxy,
       '/daemon/cleanup': daemonProxy,
+      '/daemon/inbox/agent': daemonProxy,
       '/remote-access': daemonProxy,
       '/standalone/sessions': daemonProxy,
       '/session': daemonProxy,
+      // Multiplexed SSE used by session-scoped management views.
+      '/events': daemonProxy,
       '/permission': daemonProxy,
       '^/workspaces/[^/]+/agent(?:/|$)': daemonProxy,
       '/agent-hosts': daemonProxy,

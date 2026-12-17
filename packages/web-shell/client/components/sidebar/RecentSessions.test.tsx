@@ -65,6 +65,7 @@ async function render(
   },
   extra?: {
     batchCatalogEnabled?: boolean;
+    groupByParent?: boolean;
     liveStateEnabled?: boolean;
     liveStateWorkspaceCwds?: readonly string[];
     refreshKey?: number;
@@ -97,6 +98,7 @@ async function render(
         includeStandalone={scope?.includeStandalone ?? true}
         sourceMetadataEnabled
         organizationEnabled
+        groupByParent={extra?.groupByParent}
         batchCatalogEnabled={extra?.batchCatalogEnabled}
         liveStateEnabled={extra?.liveStateEnabled}
         liveStateWorkspaceCwds={extra?.liveStateWorkspaceCwds}
@@ -295,6 +297,36 @@ describe('recent sessions', () => {
     expect(buttons()[0].textContent).toBe('next-chat');
   });
 
+  it('shows zero in the expanded heading only after an empty load succeeds', async () => {
+    const pending = Promise.withResolvers<never>();
+    listStandaloneSessionsPage.mockReturnValueOnce(pending.promise);
+    await render();
+    const toggle = container.querySelector('button')!;
+    expect(container.textContent).toContain('common.loading');
+    expect(toggle.textContent).not.toContain('0');
+
+    await act(async () => pending.reject(new Error('unavailable')));
+    expect(container.textContent).toContain('sidebar.loadFailed');
+    expect(toggle.textContent).not.toContain('0');
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'sidebar.loadFailed',
+      )!,
+    );
+    expect(toggle.textContent).toContain('0');
+    expect(toggle.getAttribute('aria-description')).toBe('sidebar.noSessions');
+    expect(container.textContent).not.toContain('sidebar.noSessions');
+    await click(toggle);
+    expect(toggle.textContent).not.toContain('0');
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('chat', '2026-10-20', { sourceType: 'standalone' })],
+    });
+    await click(toggle);
+    expect(buttons()[0].textContent).toBe('chat');
+    expect(toggle.textContent).not.toContain('0');
+    expect(toggle.hasAttribute('aria-description')).toBe(false);
+  });
+
   it('persists an expanded-to-collapsed-to-expanded round trip across remounts', async () => {
     const key = 'qwen.web-shell.sidebar.workspace-expanded:recent-sessions';
     window.localStorage.setItem(key, 'true');
@@ -491,58 +523,65 @@ describe('recent sessions', () => {
     expect(expand()).toBeUndefined();
   });
 
-  it('batches multi-workspace reads through POST /sessions/catalog when session_catalog_batch is advertised', async () => {
-    vi.useFakeTimers();
-    listSessionsCatalog.mockResolvedValue({
-      v: 1,
-      workspaces: [
-        {
-          workspace: '/project',
-          cwd: '/project',
-          sessions: [session('p1', '2026-10-20T10:00:00Z')],
-        },
-        {
-          workspace: '/other',
-          cwd: '/other',
-          sessions: [session('o1', '2026-10-20T12:00:00Z')],
-        },
-      ],
-    });
-    listStandaloneSessionsPage.mockResolvedValue({
-      sessions: [
-        session('s1', '2026-10-20T11:00:00Z', { sourceType: 'standalone' }),
-      ],
-    });
+  it.each([false, true])(
+    'batches multi-workspace reads with parent sorting enabled: %s',
+    async (groupByParent) => {
+      vi.useFakeTimers();
+      listSessionsCatalog.mockResolvedValue({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            cwd: '/project',
+            sessions: [session('p1', '2026-10-20T10:00:00Z')],
+          },
+          {
+            workspace: '/other',
+            cwd: '/other',
+            sessions: [session('o1', '2026-10-20T12:00:00Z')],
+          },
+        ],
+      });
+      listStandaloneSessionsPage.mockResolvedValue({
+        sessions: [
+          session('s1', '2026-10-20T11:00:00Z', { sourceType: 'standalone' }),
+        ],
+      });
 
-    await render(undefined, false, undefined, undefined, undefined, {
-      batchCatalogEnabled: true,
-    });
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
-    expect(listSessionsCatalog).toHaveBeenCalledWith(
-      {
-        workspaces: [{ workspace: '/project' }, { workspace: '/other' }],
-        options: {
-          archiveState: 'active',
-          view: 'organized',
-          group: 'all',
-          pageSize: 50,
-          sourceType: 'default',
+      await render(undefined, false, undefined, undefined, undefined, {
+        batchCatalogEnabled: true,
+        groupByParent,
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+      expect(listSessionsCatalog).toHaveBeenCalledWith(
+        {
+          workspaces: [{ workspace: '/project' }, { workspace: '/other' }],
+          options: {
+            archiveState: 'active',
+            ...(groupByParent ? { groupByParent: true } : {}),
+            view: 'organized',
+            group: 'all',
+            pageSize: 50,
+            sourceType: 'default',
+          },
         },
-      },
-      { signal: expect.any(AbortSignal) },
-    );
-    expect(listSessionsCatalog.mock.calls[0]?.[1]?.signal.aborted).toBe(false);
-    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
-    expect(buttons().map((button) => button.title)).toEqual([
-      'o1 · other',
-      's1 · sidebar.noWorkspace',
-      'p1 · project',
-    ]);
+        { signal: expect.any(AbortSignal) },
+      );
+      expect(listSessionsCatalog.mock.calls[0]?.[1]?.signal.aborted).toBe(
+        false,
+      );
+      expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(buttons().map((button) => button.title)).toEqual([
+        'o1 · other',
+        's1 · sidebar.noWorkspace',
+        'p1 · project',
+      ]);
 
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
-    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
-  });
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+      expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
+    },
+  );
 
   it('reuses unchanged member pages and merges changed members on the next conditional refresh', async () => {
     vi.useFakeTimers();

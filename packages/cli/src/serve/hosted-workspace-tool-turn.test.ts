@@ -89,7 +89,7 @@ import {
   type HostedApprovalMode,
   type HostedApprovalSettings,
 } from './hosted-tool-approval.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { monitorUnitNameOf } from '@qwen-code/qwen-code-core/managed-runtime/managed-monitor-protocol.js';
 import {
   HOSTED_SKILL_APPROVAL_REFUSAL,
@@ -10065,6 +10065,8 @@ it.each([false, true])(
       ]);
       expect(seenExecuteInputs[0].input['tool_response']).toEqual({
         output: skills.response({ skill: 'large-skill' }),
+        llmContent: skills.response({ skill: 'large-skill' }),
+        returnDisplay: '',
       });
       expect(
         (

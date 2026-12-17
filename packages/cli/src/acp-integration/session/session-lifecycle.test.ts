@@ -62,15 +62,15 @@ import { AsyncHookRegistry } from '@qwen-code/qwen-code-core/hooks/asyncHookRegi
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 
-import { SettingScope } from '../../config/settings.js';
-import * as settingsModule from '../../config/settings.js';
+import { SettingScope } from '@qwen-code/settings/config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 import type {
   AgentSideConnection,
   RequestPermissionResponse,
   SessionNotification,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 import {
   CHANNEL_PROMPT_META_KEY,
@@ -3700,6 +3700,19 @@ describe('Session', () => {
       expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit),
     );
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+  });
+
+  it('publishes summary counts without changing the session title', () => {
+    const notify = mockChatRecordingService.setSummaryCountChangedCallback.mock
+      .calls[0][0] as (count: number) => void;
+    notify(10);
+    expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+      sessionId: session.getId(),
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: { contextSummaryCount: 10 },
+      },
+    });
   });
 
   it('attributes a delayed title notification to the persisted record session', () => {

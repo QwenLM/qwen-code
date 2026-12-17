@@ -63,6 +63,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/sessions/recovery/dismiss',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery/dismiss',
+  },
+  {
+    method: 'POST',
     path: '/sessions/catalog',
     attribution: 'handler_resolved',
     route: 'POST /sessions/catalog',
@@ -174,6 +180,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/turn-index',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/turn-index',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/compact',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/compact',
   },
   {
     method: 'POST',
@@ -435,6 +447,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/external-records',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/external-records',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/generate',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/generate',
@@ -558,6 +576,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/mid-turn-messages/send-now',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/mid-turn-messages/send-now',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mid-turn-messages/reorder',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mid-turn-messages/reorder',
   },
   {
     method: 'DELETE',
@@ -1247,9 +1271,19 @@ function computeDaemonTelemetryRoute(
   if (method === 'POST' && /^\/autofix-pr\/fleet\/resume$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/resume' };
   }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/audit$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/audit' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
+  const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
+  if (method === 'PATCH' && normalized === '/workspace/hooks/state') {
+    return { route: 'PATCH /workspace/hooks/state' };
+  }
+  if (method === 'DELETE' && normalized === '/workspace/hooks') {
+    return { route: 'DELETE /workspace/hooks' };
+  }
   if (pluralWorkspacePrefix.test(path)) {
-    const suffix = path.replace(pluralWorkspacePrefix, '/workspace');
+    const suffix = normalized;
     if (method === 'POST' && suffix === '/workspace/language') {
       return { route: 'POST /workspaces/:workspace/language' };
     }

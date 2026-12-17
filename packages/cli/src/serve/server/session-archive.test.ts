@@ -56,7 +56,6 @@ import {
   DaemonDrainingError,
 } from './session-archive.js';
 import { createScheduledTaskWithExistingSession } from '../routes/scheduled-tasks.js';
-import { Session } from '../../acp-integration/session/Session.js';
 import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
 import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
@@ -914,7 +913,7 @@ describe('archiveDaemonSessions', () => {
     expect(byId['other']!.enabled).toBeUndefined(); // unrelated — untouched
   });
 
-  it('archives an idle live session whose scheduler lists an enabled bound durable task', async () => {
+  it('archives an idle session with an enabled bound durable task when idle is required', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440059';
     writeSessionFile(workspaceDir, sessionId, 'active');
     await updateCronTasks(workspaceDir, () => [
@@ -929,59 +928,7 @@ describe('archiveDaemonSessions', () => {
         sessionId,
       },
     ]);
-
-    const liveSessionLike = Object.create(Session.prototype) as Session;
-    Object.assign(liveSessionLike, {
-      sessionId,
-      disposed: false,
-      disposedActiveWorkHolds: [],
-      mcpAppCalls: new Map(),
-      cwdRestorePending: false,
-      historyMutationActive: false,
-      goalProcessing: false,
-      cronProcessing: false,
-      pendingCronChildren: 0,
-      cronAbortController: null,
-      cronCompletion: null,
-      cronQueue: [],
-      notificationQueue: [],
-      activeNotificationAcceptances: new Set(),
-      notificationCompletion: null,
-      currentAgentNotificationTaskId: null,
-      currentWorkflowNotificationTaskId: null,
-      currentShellNotificationActive: false,
-      config: {
-        getBackgroundTaskRegistry: () => ({
-          listUnfinalizedBackgroundAgentIds: () => [],
-        }),
-        getBackgroundShellRegistry: () => ({
-          hasRunningEntries: () => false,
-        }),
-        getWorkflowRunRegistry: () => ({
-          listStartingRunIds: () => [],
-          list: () => [],
-        }),
-        isCronEnabled: () => true,
-        getCronScheduler: () => ({
-          disabled: false,
-          list: () => [{ durable: true, boundSessionId: sessionId }],
-          hasGatesInFlight: () => false,
-        }),
-      },
-    });
-
-    const closeSession = vi.fn(
-      async (id: string, _ctx?: unknown, opts?: { requireIdle?: boolean }) => {
-        if (opts?.requireIdle) {
-          const holds = liveSessionLike.collectActiveWorkHolds({
-            includeScheduledTasks: true,
-          });
-          if (holds.length > 0) {
-            throw new SessionBusyError(id);
-          }
-        }
-      },
-    );
+    const closeSession = vi.fn().mockResolvedValue(undefined);
 
     const result = await archiveDaemonSessions({
       sessionIds: [sessionId],
@@ -993,6 +940,10 @@ describe('archiveDaemonSessions', () => {
 
     expect(result.errors).toEqual([]);
     expect(result.archived).toEqual([sessionId]);
+    expect(closeSession).toHaveBeenCalledWith(sessionId, undefined, {
+      requireAgentClose: true,
+      requireIdle: true,
+    });
     const tasks = await readCronTasks(workspaceDir);
     expect(tasks[0]?.enabled).toBe(false);
   });

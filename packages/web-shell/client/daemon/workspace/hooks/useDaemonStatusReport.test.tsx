@@ -167,7 +167,9 @@ describe('useDaemonStatusReport', () => {
     await act(async () => {
       root.render((<Incremental />) as ReactNode);
     });
-    expect(loadDaemonStatus).toHaveBeenNthCalledWith(1, 'summary');
+    expect(loadDaemonStatus).toHaveBeenNthCalledWith(1, 'summary', {
+      metricsSince: 0,
+    });
     expect(latest?.report?.runtime.metrics?.series.map((b) => b.t)).toEqual([
       10_000, 15_000,
     ]);
@@ -188,7 +190,9 @@ describe('useDaemonStatusReport', () => {
     expect(loadDaemonStatus).toHaveBeenNthCalledWith(3, 'summary', {
       metricsSince: 20_000,
     });
-    expect(loadDaemonStatus).toHaveBeenNthCalledWith(4, 'summary');
+    expect(loadDaemonStatus).toHaveBeenNthCalledWith(4, 'summary', {
+      metricsSince: 0,
+    });
     expect(latest?.report?.runtime.metrics?.series.map((b) => b.t)).toEqual([
       25_000, 30_000,
     ]);

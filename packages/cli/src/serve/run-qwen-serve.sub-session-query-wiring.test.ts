@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as acpBridge from '@qwen-code/acp-bridge/bridge';
 import type {
@@ -18,8 +19,10 @@ import * as qwenCore from '@qwen-code/qwen-code-core';
 import { runQwenServe } from './run-qwen-serve.js';
 import * as createSubSessionModule from './create-sub-session.js';
 import type { SubSessionLauncher } from './create-sub-session.js';
-import * as settingsRuntime from '../config/settings.js';
-import * as trustedFoldersRuntime from '../config/trustedFolders.js';
+import * as serverModule from './server.js';
+import { INVALID_WORKTREE_ROOT_SENTINEL } from './server/worktree-root.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
+import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
 
 // Topic sibling of run-qwen-serve.test.ts: pins all three onQuerySubSessions
@@ -108,6 +111,11 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
     for (const cwd of [primary, secondary, tertiary]) {
       fs.mkdirSync(cwd, { recursive: true });
     }
+    fs.mkdirSync(path.join(primary, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(primary, '.qwen', 'settings.json'),
+      JSON.stringify({ worktree: { root: '../escape' } }),
+    );
     vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
@@ -121,6 +129,10 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
     // Wrap the real factory so each launcher keeps production behavior while
     // the test can match it to the bridge options by bound workspace.
     const launchers = new Map<string, SubSessionLauncher>();
+    const launcherOptions = new Map<
+      string,
+      Parameters<typeof createSubSessionModule.createSubSessionLauncher>[0]
+    >();
     const realCreateLauncher = createSubSessionModule.createSubSessionLauncher;
     vi.spyOn(
       createSubSessionModule,
@@ -128,6 +140,7 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
     ).mockImplementation((options) => {
       const launcher = realCreateLauncher(options);
       launchers.set(options.boundWorkspace, launcher);
+      launcherOptions.set(options.boundWorkspace, options);
       return launcher;
     });
     const querierFor = (cwd: string) => {
@@ -187,8 +200,81 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
       expect([...launchers.keys()].sort()).toEqual(
         [primary, secondary, tertiary].map(canonicalizeWorkspace).sort(),
       );
+      for (const cwd of [primary, secondary, tertiary]) {
+        const options = launcherOptions.get(canonicalizeWorkspace(cwd));
+        expect(typeof options?.restoreColdWorktreeSession).toBe('function');
+      }
+      await expect(
+        launcherOptions
+          .get(canonicalizeWorkspace(primary))
+          ?.getWorktreeRoot?.(),
+      ).resolves.toBe(INVALID_WORKTREE_ROOT_SENTINEL);
     } finally {
       await handle.close();
+    }
+  }, 45_000);
+
+  it('waits for runtime app disposal before close resolves', async () => {
+    const root = tmpDir!;
+    const primary = path.join(root, 'ws-primary');
+    fs.mkdirSync(primary, { recursive: true });
+    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+      enabled: false,
+      sensitiveSpanAttributeMaxLength: 1024 * 1024,
+    });
+    vi.spyOn(trustedFoldersRuntime, 'getWorkspaceTrustStatus').mockReturnValue({
+      effective: { state: 'trusted' },
+    } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() =>
+      makeFakeBridge(),
+    );
+    let runtimeApp: express.Express | undefined;
+    vi.spyOn(serverModule, 'createServeApp').mockImplementation(() => {
+      runtimeApp = express();
+      return runtimeApp;
+    });
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: primary,
+        token: 'shutdown-wiring-token',
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        daemonLogBaseDir: path.join(root, 'debug'),
+      },
+    );
+    let releaseStopper: (() => void) | undefined;
+    try {
+      expect(runtimeApp).toBeDefined();
+      const stoppers = runtimeApp!.locals['subSessionStoppers'] as Array<
+        () => void | Promise<void>
+      >;
+      expect(Array.isArray(stoppers)).toBe(true);
+      stoppers.push(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseStopper = resolve;
+          }),
+      );
+      let closed = false;
+      const closePromise = handle.close().then(() => {
+        closed = true;
+      });
+      await vi.waitFor(() => expect(releaseStopper).toBeDefined(), {
+        timeout: 3000,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(closed).toBe(false);
+      releaseStopper!();
+      await closePromise;
+      expect(closed).toBe(true);
+    } finally {
+      releaseStopper?.();
+      await handle.close().catch(() => undefined);
     }
   }, 45_000);
 });

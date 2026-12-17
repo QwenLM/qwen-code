@@ -824,6 +824,13 @@ test('@smoke touch caret reuses one layout read while focused and re-measures on
 });
 
 async function openLayoutComposer(page: Page, baseURL: unknown) {
+  // The dev module graph can fill Chrome's default 250-entry Resource Timing
+  // buffer and evict early module URLs that the touch-caret helpers resolve.
+  await page.addInitScript(() => {
+    if (typeof performance.setResourceTimingBufferSize === 'function') {
+      performance.setResourceTimingBufferSize(2000);
+    }
+  });
   const scenario = createWebShellDaemonScenario();
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(baseURL),

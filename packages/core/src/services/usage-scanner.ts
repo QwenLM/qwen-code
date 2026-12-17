@@ -1114,6 +1114,7 @@ export function buildTranscriptSummaryFromRustData(
   projectKey: string | undefined,
   afterMs?: number,
   excludedRequestIds?: ReadonlySet<string>,
+  canonicalProject?: string,
 ): {
   sessionId: string;
   projectKey?: string;
@@ -1124,11 +1125,12 @@ export function buildTranscriptSummaryFromRustData(
   record: UsageSummaryRecord | null;
   supplements?: UsageSummaryRecord[];
 } {
+  const project = canonicalProject ?? data.cwd;
   const excludedRequestIdsKey =
     computeExcludedRequestIdsKey(excludedRequestIds);
   const supplements = buildSupplementsFromPostRunEvents(
     data.sessionId,
-    data.cwd,
+    project,
     data.postRunApiEvents,
     excludedRequestIds,
   );
@@ -1201,7 +1203,7 @@ export function buildTranscriptSummaryFromRustData(
     sessionId: data.sessionId,
     timestamp: endTime,
     startTime,
-    project: data.cwd,
+    project,
     durationMs: endTime - startTime,
     totalLatencyMs,
     models,
