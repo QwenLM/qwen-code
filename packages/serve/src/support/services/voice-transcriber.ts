@@ -35,6 +35,7 @@ const MIN_KEYTERM_SET_ECHO_RATIO = 0.3;
 const MIN_WRAPPED_ECHO_KEYSET_SIZE = 16;
 const MIN_WRAPPED_ECHO_UNIQUE_TOKENS = 12;
 const MIN_WRAPPED_ECHO_UNIQUE_RATIO = 0.45;
+const MIN_WRAPPED_ECHO_TRANSCRIPT_RATIO = 0.55;
 const WAV_HEADER_MIN_BYTES = 44;
 const MIN_SILENT_WAV_DATA_BYTES = 16_000;
 const SILENT_WAV_MAX_PEAK = 32;
@@ -778,7 +779,8 @@ export function isKeytermEcho(
   const isWrappedEcho =
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
     uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
-    uniqueKeytermRatio >= MIN_WRAPPED_ECHO_UNIQUE_RATIO;
+    uniqueKeytermRatio >= MIN_WRAPPED_ECHO_UNIQUE_RATIO &&
+    transcriptRatio >= MIN_WRAPPED_ECHO_TRANSCRIPT_RATIO;
   const isEcho = isDirectEcho || isWrappedEcho;
   if (isEcho) {
     const branch = isDirectEcho

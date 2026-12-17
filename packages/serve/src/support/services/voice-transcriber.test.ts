@@ -2002,6 +2002,27 @@ describe('voice-transcriber', () => {
     expect(dnsLookupMock).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects empty DNS results without caching and aborts before reusing a warm cache hit', async () => {
+    const cfg = {
+      model: 'qwen3-asr-flash',
+      baseUrl: 'https://empty-dns.example/v1',
+    };
+    dnsLookupMock.mockResolvedValueOnce([]);
+    await expect(assertVoiceBaseUrlNetworkAllowed(cfg)).rejects.toThrow(
+      /DNS lookup failed/,
+    );
+    // The empty result was not cached: a later public answer succeeds and
+    // caches, and a pre-aborted signal still rejects instead of using it.
+    dnsLookupMock.mockResolvedValueOnce([{ address: '8.8.8.8' }]);
+    await assertVoiceBaseUrlNetworkAllowed(cfg);
+    const controller = new AbortController();
+    controller.abort(new Error('aborted before cache hit'));
+    await expect(
+      assertVoiceBaseUrlNetworkAllowed(cfg, undefined, controller.signal),
+    ).rejects.toThrow('aborted before cache hit');
+    expect(dnsLookupMock).toHaveBeenCalledTimes(2);
+  });
+
   it('drops code-wrapped keyterm hallucinations while keeping normal technical speech', () => {
     const globalKeyterms = [
       'Qwen',
@@ -2081,6 +2102,28 @@ describe('voice-transcriber', () => {
     const belowRatio =
       'We updated grep regex json yaml oauth webhook grpc dotfiles subagent worktree stdout stderr async in the migration guide today.';
     expect(isKeytermEcho(belowRatio, globalKeyterms)).toBe(false);
+
+    // Genuine technical dictation mentioning many built-in terms must pass.
+    const denseTechnicalDictation =
+      'In this TypeScript codebase we use async await with JSON and YAML, npm and pnpm for dependencies, then commit and rebase before we refactor the API endpoint middleware schema and tokenizer.';
+    expect(isKeytermEcho(denseTechnicalDictation, globalKeyterms)).toBe(false);
+    const longTechnicalParagraph = `${denseTechnicalDictation} We spent the afternoon reviewing the deployment checklist, updating the runbook, assigning owners for each rollout step, and confirming that the customer migration window still starts on Monday morning.`;
+    expect(isKeytermEcho(longTechnicalParagraph, globalKeyterms)).toBe(false);
+
+    // 4. transcriptRatio < 0.55 floor (14/25 = 0.56 passes the floor;
+    //    14/26 = 0.538 drops below it).
+    const floorKeyset = Array.from({ length: 31 }, (_, i) => `term${i}`).join(
+      ' ',
+    );
+    const matched14 = Array.from({ length: 14 }, (_, i) => `term${i}`).join(
+      ' ',
+    );
+    const filler = (count: number) =>
+      Array.from({ length: count }, (_, i) => `fillerword${i}`).join(' ');
+    expect(isKeytermEcho(`${matched14} ${filler(11)}`, floorKeyset)).toBe(true);
+    expect(isKeytermEcho(`${matched14} ${filler(12)}`, floorKeyset)).toBe(
+      false,
+    );
   });
 
   it('short-circuits silent PCM 16-bit WAV audio >=0.5s without calling fetch', async () => {
@@ -2181,5 +2224,121 @@ describe('voice-transcriber', () => {
       await expect(transcribeVoiceAudio(audio, args)).resolves.toBe('spoken');
     }
     expect(fetchFn).toHaveBeenCalledTimes(cases.length);
+  });
+
+  it('validates WAV chunk bounds, odd sizes, padding, duplicate data chunks, and fmt presence before skipping', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi
+        .fn()
+        .mockResolvedValue({ choices: [{ message: { content: 'spoken' } }] }),
+    });
+    const args = {
+      config: createConfig([
+        {
+          id: 'qwen3-asr-flash',
+          label: 'Qwen ASR',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://dashscope.example/v1',
+          envKey: 'DASHSCOPE_API_KEY',
+        },
+      ]),
+      settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+      voiceModel: 'qwen3-asr-flash',
+      lookupHost: lookupPublicHost,
+      fetchFn,
+    };
+
+    const fmtData = new Uint8Array(16);
+    const fmtView = new DataView(fmtData.buffer);
+    fmtView.setUint16(0, 1, true); // PCM
+    fmtView.setUint16(2, 1, true); // mono
+    fmtView.setUint32(4, 16_000, true);
+    fmtView.setUint32(8, 32_000, true);
+    fmtView.setUint16(12, 2, true);
+    fmtView.setUint16(14, 16, true);
+
+    const buildWav = (
+      chunks: Array<{
+        id: string;
+        data: Uint8Array;
+        declaredSize?: number;
+        padByte?: number;
+      }>,
+    ): Uint8Array => {
+      const parts: number[] = [];
+      const fourCC = (value: string) => {
+        for (let i = 0; i < 4; i++) parts.push(value.charCodeAt(i));
+      };
+      const u32 = (value: number) => {
+        parts.push(
+          value & 0xff,
+          (value >>> 8) & 0xff,
+          (value >>> 16) & 0xff,
+          (value >>> 24) & 0xff,
+        );
+      };
+      fourCC('RIFF');
+      u32(0);
+      fourCC('WAVE');
+      for (const chunk of chunks) {
+        fourCC(chunk.id);
+        u32(chunk.declaredSize ?? chunk.data.length);
+        for (const byte of chunk.data) parts.push(byte);
+        if (chunk.padByte !== undefined) parts.push(chunk.padByte);
+      }
+      return Uint8Array.from(parts);
+    };
+
+    const silentData = new Uint8Array(16_000);
+    const skipped = buildWav([
+      { id: 'fmt ', data: fmtData },
+      { id: 'JUNK', data: new Uint8Array([1]), padByte: 0 },
+      { id: 'data', data: silentData },
+    ]);
+    await expect(
+      transcribeVoiceAudio({ data: skipped, mimeType: 'audio/wav' }, args),
+    ).resolves.toBe('');
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    const nonSkipped: Uint8Array[] = [
+      // Declared chunk size larger than the file.
+      buildWav([
+        {
+          id: 'fmt ',
+          data: fmtData,
+          declaredSize: silentData.length * 4,
+        },
+      ]),
+      // Odd data chunk size (16,001).
+      buildWav([
+        { id: 'fmt ', data: fmtData },
+        { id: 'data', data: new Uint8Array(16_001) },
+      ]),
+      // Short data chunk padded to >= 16,044 total bytes by a trailing chunk.
+      buildWav([
+        { id: 'fmt ', data: fmtData },
+        { id: 'data', data: new Uint8Array(15_000) },
+        { id: 'JUNK', data: new Uint8Array(2_000) },
+      ]),
+      // Missing fmt chunk.
+      buildWav([
+        { id: 'JUNK', data: new Uint8Array(100) },
+        { id: 'data', data: silentData },
+      ]),
+      // Duplicate data chunks.
+      buildWav([
+        { id: 'fmt ', data: fmtData },
+        { id: 'data', data: silentData },
+        { id: 'data', data: silentData },
+      ]),
+    ];
+
+    for (const audio of nonSkipped) {
+      await expect(
+        transcribeVoiceAudio({ data: audio, mimeType: 'audio/wav' }, args),
+      ).resolves.toBe('spoken');
+    }
+    expect(fetchFn).toHaveBeenCalledTimes(nonSkipped.length);
   });
 });
