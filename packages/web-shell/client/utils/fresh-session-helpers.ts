@@ -81,9 +81,9 @@ export function recordCreatedSessionInCatalog(
     ...(seedBranch ? { branch: seedBranch } : {}),
     ...(seedCreatedAt ? { createdAt: seedCreatedAt } : {}),
   };
-  controller.sessionCreated(
-    workspaceCwd,
-    sessionId,
-    Object.keys(metadata).length > 0 ? metadata : undefined,
-  );
+  if (Object.keys(metadata).length > 0) {
+    controller.sessionCreated(workspaceCwd, sessionId, metadata);
+  } else {
+    controller.sessionCreated(workspaceCwd, sessionId);
+  }
 }
