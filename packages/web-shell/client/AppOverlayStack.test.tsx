@@ -253,4 +253,47 @@ describe('App overlay stack layering and Escape boundaries', () => {
     expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
     expect(mockSessionActions.cancel).not.toHaveBeenCalled();
   });
+
+  it('disarms a half-armed two-press cancel when a Radix/vaul overlay consumes Escape in document capture', async () => {
+    const { rerender } = renderApp();
+    await flush();
+    mockSessionActions.cancel.mockClear();
+
+    testState.sessionHasActivePrompt = true;
+    rerender();
+    await flush();
+
+    const status = () =>
+      document.querySelector('[data-testid="streaming-status"]');
+    pressWindowEscape();
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
+
+    // Radix/vaul DismissableLayer prevents default during document capture,
+    // so the App's window listener observes a defaultPrevented Escape.
+    const consumeAtDocument = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') event.preventDefault();
+    };
+    document.addEventListener('keydown', consumeAtDocument, {
+      capture: true,
+    });
+    const consumed = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      document.body.dispatchEvent(consumed);
+    });
+    document.removeEventListener('keydown', consumeAtDocument, {
+      capture: true,
+    });
+    await flush();
+    expect(consumed.defaultPrevented).toBe(true);
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('false');
+
+    // Next Escape in chat must re-arm rather than immediately cancelling.
+    pressWindowEscape();
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
+    expect(mockSessionActions.cancel).not.toHaveBeenCalled();
+  });
 });

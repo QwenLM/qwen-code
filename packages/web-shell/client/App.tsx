@@ -25082,6 +25082,19 @@ export function App({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Radix/vaul overlays consume Escape in their document-capture handler
+      // and preventDefault before this window listener runs; disarm an armed
+      // two-press cancel on that path too.
+      if (
+        e.key === 'Escape' &&
+        !e.isComposing &&
+        e.keyCode !== 229 &&
+        !isWebTerminalTarget(e) &&
+        (e.defaultPrevented || hasOpenOverlay()) &&
+        escArmedActionRef.current !== null
+      ) {
+        resetEscapeState();
+      }
       // keyCode 229: WebKit marks IME-owned keys this way while isComposing
       // is still false; the IME owns them exactly like composing keys.
       if (

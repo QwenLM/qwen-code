@@ -828,6 +828,29 @@ describe('overlay-stack', () => {
     }
   });
 
+  it('removes an existing entry when the same id re-registers in a different band', () => {
+    const stack = createOverlayStack();
+    const unregisterPage = stack.register({
+      id: 'moving',
+      band: 'page',
+    });
+    const unregisterModal = stack.register({
+      id: 'moving',
+      band: 'modal',
+    });
+
+    try {
+      expect(stack.hasOpenOverlay('page')).toBe(false);
+      expect(stack.hasOpenOverlay('modal')).toBe(true);
+      expect(stack.getTopEntry()?.band).toBe('modal');
+    } finally {
+      unregisterModal();
+      unregisterPage();
+    }
+    expect(stack.hasOpenOverlay('page')).toBe(false);
+    expect(stack.hasOpenOverlay('modal')).toBe(false);
+  });
+
   it('resets dismissOnEscape and preserveImeEscape to defaults when explicitly patched with undefined', () => {
     const stack = createOverlayStack();
     const onEscape = vi.fn();
