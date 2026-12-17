@@ -472,15 +472,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // reasoning labels hidden) plus the S2 user-shell card fixes measures
 // 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
 // tracked with the same 713 / 1,713 margins.
-// Merging main d4c3f28a6c0e (the 2,167,514 row plus main's own growth since
-// 0556a31d3d8d, which measures 2,169,195 injected JS bytes on Node 26.12.1,
-// component CSS 2,007,909) with this PR's CJK-aware bare-URL boundary plugin
-// inlined into the managed-session export entry measures 2,172,298 injected
+// Rebased onto main f72a1b0d0158 (after #20961 and #21061) with desktop icon
+// turn headers and TurnSummaryTooltip stubbed out of transcript mode measures
+// 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
+// unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
+// margins.
+// Merging main 4db6d30716b5 (the 2,170,010 row plus main's own growth since
+// f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
+// component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
+// inlined into the managed-session export entry measures 2,173,789 injected
 // JS bytes on Node 26.12.1: +3,103 over that base, all first-party
-// (first-party pre-minify 2,193,339 -> 2,198,125), third-party mix unchanged
+// (first-party pre-minify 2,195,682 -> 2,200,468), third-party mix unchanged
 // and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_298;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_173_789;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

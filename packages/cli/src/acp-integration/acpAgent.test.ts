@@ -39755,6 +39755,33 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
+  it('revokes stored credentials on MCP clear-auth', async () => {
+    const { MCPOAuthProvider } = await import(
+      '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
+    );
+    const revoke = vi
+      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentials')
+      .mockResolvedValue(undefined);
+    const disconnectServer = vi.fn().mockResolvedValue(undefined);
+    const oauth = { enabled: true, clientId: 'cid' };
+    const url = 'https://mcp.example/mcp';
+    mockConfig = {
+      ...mockConfig,
+      getMcpServers: vi.fn().mockReturnValue({ docs: { httpUrl: url, oauth } }),
+      getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
+    } as unknown as Config;
+    const { agent, agentPromise } = await getAgent();
+    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+      serverName: 'docs',
+      action: 'clear-auth',
+    });
+    expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
+    expect(disconnectServer).toHaveBeenCalledWith('docs');
+    revoke.mockRestore();
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   it('runtime-remove forwards to manager and returns success result', async () => {
     mockManager.removeRuntimeMcpServer.mockResolvedValue({
       name: 'my-srv',
