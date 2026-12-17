@@ -381,6 +381,7 @@ function WorkspaceSessionProviderWorkspace({
     return (
       <div
         data-web-shell-root
+        data-web-shell-chrome
         data-web-shell-shadcn
         lang={resolvedLanguage}
         dir={resolvedDir}
@@ -417,6 +418,7 @@ function WorkspaceSessionProviderWorkspace({
     return (
       <div
         data-web-shell-root
+        data-web-shell-chrome
         data-web-shell-shadcn
         lang={resolvedLanguage}
         dir={resolvedDir}
@@ -693,6 +695,7 @@ function StandaloneSessionGate({
     return (
       <div
         data-web-shell-root
+        data-web-shell-chrome
         data-web-shell-shadcn
         lang={resolvedLanguage}
         dir={resolvedDir}
@@ -734,6 +737,7 @@ function StandaloneSessionGate({
     return (
       <div
         data-web-shell-root
+        data-web-shell-chrome
         data-web-shell-shadcn
         lang={resolvedLanguage}
         dir={resolvedDir}
