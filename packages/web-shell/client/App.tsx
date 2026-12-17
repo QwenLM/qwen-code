@@ -24495,6 +24495,33 @@ export function App({
     hasQueuedPrompts,
   ]);
 
+  const userShellActions = useMemo(
+    () => ({
+      ...(connection.clientId ? { clientId: connection.clientId } : {}),
+      onRerunCommand: (command: string) => {
+        handleSubmitRef.current(`!${command}`, undefined, undefined, () => {});
+      },
+      onEditCommand: (command: string) => {
+        expandMobileComposerIfCollapsed();
+        const editor = editorRef.current;
+        editor?.editShellCommand(command);
+        editor?.focus();
+      },
+      onCancelCommand: (command?: string, executionId?: string) =>
+        executionId !== undefined
+          ? sessionActions.cancelShellCommand?.(command, executionId)
+          : sessionActions.cancelShellCommand?.(command),
+      ...(webTerminalAvailable ? { onOpenTerminal: openTerminalTab } : {}),
+    }),
+    [
+      connection.clientId,
+      expandMobileComposerIfCollapsed,
+      openTerminalTab,
+      sessionActions,
+      webTerminalAvailable,
+    ],
+  );
+
   const handleFocusTaskChips = useCallback((): boolean => {
     if (interactionBlocked) return false;
     return composerTaskChipsRef.current?.focus() ?? false;
@@ -30464,6 +30491,7 @@ export function App({
                                 failedPromptMessageId={visibleFailedPromptBlock?.id}
                                 failedPromptStatus={visibleFailedPromptBlock ? failedPrompt?.reason : undefined}
                                 onRetryFailedPrompt={handleFailedPromptRetry}
+                                userShellActions={userShellActions}
                                 onEditUserMessage={
                                   userMessageEditing
                                     ? beginUserMessageEdit
