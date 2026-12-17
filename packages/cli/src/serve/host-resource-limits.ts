@@ -23,6 +23,7 @@ export const PROCESS_TREE_MEMORY_CRIT_EXIT_RATIO = 0.8;
 
 export const ACP_CONTROL_RPC_WINDOW_MS = 60_000;
 export const ACP_CONTROL_RPC_MIN_SAMPLES = 5;
+export const ACP_CONTROL_RPC_MAX_ENTRIES = 10_000;
 export const ACP_CONTROL_RPC_WARN_ENTER_RATIO = 0.2;
 export const ACP_CONTROL_RPC_WARN_EXIT_RATIO = 0.15;
 export const ACP_CONTROL_RPC_CRIT_ENTER_RATIO = 0.4;
@@ -140,6 +141,7 @@ export interface HostResourceLimitsMonitorOptions {
   readonly now?: () => number;
   readonly readFile?: (filePath: string) => Promise<string>;
   readonly readDir?: (dirPath: string) => Promise<string[]>;
+  readonly readLink?: (filePath: string) => Promise<string>;
   readonly getUid?: () => number;
   readonly getPid?: () => number;
   readonly getUserInotifyWatches?: () => number | null | Promise<number | null>;
@@ -154,6 +156,7 @@ export interface HostResourceLimitsMonitorOptions {
   readonly scanBudgetMs?: number;
   readonly rpcWindowMs?: number;
   readonly minRpcSamples?: number;
+  readonly maxRpcEntries?: number;
 }
 
 export interface HostResourceLimitsMonitor {
@@ -285,47 +288,43 @@ async function defaultReadAvailableMemoryBytes(
   readFile: (filePath: string) => Promise<string>,
   platform: NodeJS.Platform,
 ): Promise<number | null> {
-  if (platform !== 'linux') return os.freemem();
-  let hostAvailableBytes: number;
+  if (platform !== 'linux') return os.totalmem();
+  let hostTotalBytes: number;
   try {
     const raw = await readFile('/proc/meminfo');
-    const match = /^MemAvailable:\s+(\d+)\s+kB\s*$/m.exec(raw);
+    const match = /^MemTotal:\s+(\d+)\s+kB\s*$/m.exec(raw);
     const kb = match?.[1] ? parseNonNegativeInt(match[1]) : undefined;
     if (kb === undefined) return null;
-    hostAvailableBytes = kb * 1024;
+    hostTotalBytes = kb * 1024;
   } catch {
     return null;
   }
-  let cgroupAvailableBytes: number | null = null;
+  let cgroupLimitBytes: number | null = null;
   try {
     const maxRaw = (await readFile('/sys/fs/cgroup/memory.max')).trim();
     if (maxRaw !== 'max') {
       const limit = parseNonNegativeInt(maxRaw);
       if (limit !== undefined && limit >= MIN_CGROUP_MEMORY_LIMIT_BYTES) {
-        const current = parseNonNegativeInt(
-          await readFile('/sys/fs/cgroup/memory.current'),
-        );
-        if (current !== undefined) {
-          cgroupAvailableBytes = Math.max(0, limit - current);
-        }
+        cgroupLimitBytes = limit;
       }
     }
   } catch {
     // cgroup v2 files absent on bare-metal or v1 hosts.
   }
-  return cgroupAvailableBytes === null
-    ? hostAvailableBytes
-    : Math.min(hostAvailableBytes, cgroupAvailableBytes);
+  return cgroupLimitBytes === null
+    ? hostTotalBytes
+    : Math.min(hostTotalBytes, cgroupLimitBytes);
 }
 
 async function defaultReadUserInotifyWatches(params: {
   readonly readFile: (filePath: string) => Promise<string>;
   readonly readDir: (dirPath: string) => Promise<string[]>;
+  readonly readLink?: (filePath: string) => Promise<string>;
   readonly uid: number;
   readonly now: () => number;
   readonly deadlineMs: number;
 }): Promise<number | null> {
-  const { readFile, readDir, uid, now, deadlineMs } = params;
+  const { readFile, readDir, readLink, uid, now, deadlineMs } = params;
   let entries: string[];
   try {
     entries = await readDir('/proc');
@@ -353,6 +352,14 @@ async function defaultReadUserInotifyWatches(params: {
     for (const fd of fds) {
       if (!/^\d+$/.test(fd)) continue;
       if (now() > deadlineMs) return null;
+      if (readLink) {
+        try {
+          const target = await readLink(`/proc/${entry}/fd/${fd}`);
+          if (target !== 'anon_inode:inotify') continue;
+        } catch {
+          continue;
+        }
+      }
       try {
         total += countInotifyWatchesFromFdInfo(
           await readFile(`/proc/${entry}/fdinfo/${fd}`),
@@ -379,6 +386,11 @@ export function createHostResourceLimitsMonitor(
   const readFile =
     options.readFile ?? ((filePath: string) => fs.readFile(filePath, 'utf8'));
   const readDir = options.readDir ?? ((dirPath: string) => fs.readdir(dirPath));
+  const readLink =
+    options.readLink ??
+    (!options.readFile && !options.readDir
+      ? (filePath: string) => fs.readlink(filePath)
+      : undefined);
   const getUid = options.getUid ?? (() => process.getuid?.() ?? 0);
   const getPid = options.getPid ?? (() => process.pid);
   const scanBudgetMs = Math.max(
@@ -392,6 +404,10 @@ export function createHostResourceLimitsMonitor(
   const minRpcSamples = Math.max(
     1,
     options.minRpcSamples ?? ACP_CONTROL_RPC_MIN_SAMPLES,
+  );
+  const maxRpcEntries = Math.max(
+    minRpcSamples,
+    options.maxRpcEntries ?? ACP_CONTROL_RPC_MAX_ENTRIES,
   );
 
   let latestBase: Omit<HostResourceLimitsSnapshot, 'acpControlRpc'> = {
@@ -407,8 +423,15 @@ export function createHostResourceLimitsMonitor(
 
   const pruneRpcOutcomes = (atMs: number): void => {
     const cutoff = atMs - rpcWindowMs;
-    while (rpcOutcomes.length > 0 && rpcOutcomes[0]!.at < cutoff) {
-      rpcOutcomes.shift();
+    let drop = 0;
+    while (drop < rpcOutcomes.length && rpcOutcomes[drop]!.at < cutoff) {
+      drop += 1;
+    }
+    if (rpcOutcomes.length - drop > maxRpcEntries) {
+      drop = rpcOutcomes.length - maxRpcEntries;
+    }
+    if (drop > 0) {
+      rpcOutcomes.splice(0, drop);
     }
   };
 
@@ -522,6 +545,14 @@ export function createHostResourceLimitsMonitor(
           complete = false;
           break;
         }
+        if (readLink) {
+          try {
+            const target = await readLink(`/proc/self/fd/${entry}`);
+            if (target !== 'anon_inode:inotify') continue;
+          } catch {
+            continue;
+          }
+        }
         try {
           count += countInotifyWatchesFromFdInfo(
             await readFile(`/proc/self/fdinfo/${entry}`),
@@ -540,6 +571,7 @@ export function createHostResourceLimitsMonitor(
         : await defaultReadUserInotifyWatches({
             readFile,
             readDir,
+            readLink,
             uid: getUid(),
             now,
             deadlineMs: now() + scanBudgetMs,

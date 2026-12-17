@@ -152,4 +152,35 @@ describe('registerDaemonStorageInventoryRoute', () => {
       code: 'daemon_storage_inventory_failed',
     });
   });
+
+  it('aborts the scan signal cleanly when the client disconnects mid-request', async () => {
+    let observedAborted = false;
+    let markStarted!: () => void;
+    const collectorStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const { url } = await startApp({
+      collectInventory: vi.fn(
+        ({ signal }) =>
+          new Promise<DaemonStorageInventory>((resolve) => {
+            signal.addEventListener('abort', () => {
+              observedAborted = true;
+              resolve(makeInventory());
+            });
+            markStarted();
+          }),
+      ),
+    });
+
+    const controller = new AbortController();
+    const pending = fetch(`${url}/daemon/storage/inventory`, {
+      signal: controller.signal,
+    }).catch(() => undefined);
+    await collectorStarted;
+    controller.abort();
+    await pending;
+    await vi.waitFor(() => {
+      expect(observedAborted).toBe(true);
+    });
+  });
 });

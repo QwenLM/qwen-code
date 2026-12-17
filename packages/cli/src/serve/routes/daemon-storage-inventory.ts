@@ -129,8 +129,10 @@ export function registerDaemonStorageInventoryRoute(
         maxDurationMs: parsed.maxDurationMs,
         signal: abortController.signal,
       });
+      if (res.writableEnded || res.destroyed) return;
       res.status(200).json(inventory);
     } catch (error) {
+      if (res.writableEnded || res.destroyed) return;
       writeStderrLine(
         `qwen serve: /daemon/storage/inventory failed: ${error instanceof Error ? error.message : String(error)}`,
       );

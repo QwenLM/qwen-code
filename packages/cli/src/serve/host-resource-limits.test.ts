@@ -285,6 +285,132 @@ describe('createHostResourceLimitsMonitor', () => {
       level: 'warning',
     });
   });
+
+  it('uses total memory capacity (MemTotal / cgroup memory.max) rather than free memory as processTree denominator', async () => {
+    const dirs = new Map<string, string[]>([
+      ['/proc', ['100']],
+      ['/proc/self/fd', ['0']],
+    ]);
+    const files = new Map<string, string>([
+      [
+        '/proc/self/limits',
+        'Max open files            1024              1024               files\n',
+      ],
+      ['/proc/sys/fs/inotify/max_user_watches', '8192\n'],
+      [
+        '/proc/100/status',
+        'Name:\tnode\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t47185920 kB\n',
+      ],
+      [
+        '/proc/meminfo',
+        // 100 GiB total, 54 GiB available (46 GiB used by daemon tree alone).
+        // Dividing by MemAvailable would falsely compute 46/54 = 85.2% (critical).
+        'MemTotal:       104857600 kB\nMemAvailable:   56623104 kB\n',
+      ],
+    ]);
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      now: () => 2_000,
+      getPid: () => 100,
+      getUid: () => 1000,
+      readDir: async (dir) => dirs.get(dir) ?? [],
+      readFile: async (file) => {
+        const value = files.get(file);
+        if (value === undefined) throw new Error('ENOENT');
+        return value;
+      },
+      getUserInotifyWatches: () => 10,
+    });
+
+    const hostSnap = await monitor.refresh();
+    expect(hostSnap.processTree.availableBytes).toBe(104_857_600 * 1024);
+    expect(hostSnap.processTree.ratio).toBeCloseTo(0.45, 2);
+    expect(hostSnap.processTree.level).toBe('ok');
+
+    // When cgroup v2 memory.max is tighter (50 GiB), capacity is capped at 50 GiB
+    // (45 GiB / 50 GiB = 90% -> critical) regardless of memory.current.
+    files.set('/sys/fs/cgroup/memory.max', String(50 * 1024 ** 3));
+    const cgroupSnap = await monitor.refresh();
+    expect(cgroupSnap.processTree.availableBytes).toBe(50 * 1024 ** 3);
+    expect(cgroupSnap.processTree.ratio).toBeCloseTo(0.9, 2);
+    expect(cgroupSnap.processTree.level).toBe('critical');
+  });
+
+  it('pre-filters non-inotify descriptors via readLink before opening fdinfo', async () => {
+    const fdinfoReads: string[] = [];
+    const dirs = new Map<string, string[]>([
+      ['/proc', ['200']],
+      ['/proc/self/fd', ['0', '1', '2']],
+      ['/proc/200/fd', ['3', '4', '5']],
+    ]);
+    const links = new Map<string, string>([
+      ['/proc/self/fd/0', 'socket:[1]'],
+      ['/proc/self/fd/1', 'anon_inode:inotify'],
+      ['/proc/self/fd/2', '/dev/null'],
+      ['/proc/200/fd/3', 'pipe:[2]'],
+      ['/proc/200/fd/4', 'anon_inode:inotify'],
+      ['/proc/200/fd/5', 'socket:[3]'],
+    ]);
+    const files = new Map<string, string>([
+      [
+        '/proc/self/limits',
+        'Max open files            1024              1024               files\n',
+      ],
+      ['/proc/sys/fs/inotify/max_user_watches', '100\n'],
+      [
+        '/proc/200/status',
+        'PPid:\t1\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t1024 kB\n',
+      ],
+      ['/proc/self/fdinfo/1', 'inotify wd:1 ino:1\n'],
+      ['/proc/200/fdinfo/4', 'inotify wd:1 ino:2\ninotify wd:2 ino:3\n'],
+    ]);
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      platform: 'linux',
+      now: () => 3_000,
+      getPid: () => 200,
+      getUid: () => 1000,
+      readDir: async (dir) => dirs.get(dir) ?? [],
+      readLink: async (p) => {
+        const v = links.get(p);
+        if (v === undefined) throw new Error('ENOENT');
+        return v;
+      },
+      readFile: async (file) => {
+        if (file.includes('/fdinfo/')) fdinfoReads.push(file);
+        const value = files.get(file);
+        if (value === undefined) throw new Error('ENOENT');
+        return value;
+      },
+      readProcessTree: () => ({ processCount: 1, totalRssBytes: 1024 }),
+      getAvailableMemoryBytes: () => 1024 * 1024,
+    });
+
+    const snap = await monitor.refresh();
+    expect(snap.inotify.daemonWatches).toBe(1);
+    expect(snap.inotify.userWatches).toBe(2);
+    expect(fdinfoReads).toEqual(['/proc/self/fdinfo/1', '/proc/200/fdinfo/4']);
+  });
+
+  it('caps the ACP RPC sliding window buffer under high-QPS traffic', () => {
+    const monitor = createHostResourceLimitsMonitor({
+      autoStart: false,
+      now: () => 1_000,
+      rpcWindowMs: 60_000,
+      minRpcSamples: 5,
+      maxRpcEntries: 10,
+    });
+    for (let i = 0; i < 25; i += 1) {
+      monitor.recordAcpControlRpcOutcome({ timedOut: i >= 20 });
+    }
+    expect(monitor.snapshot().acpControlRpc).toMatchObject({
+      total: 10,
+      timeouts: 5,
+      timeoutRatio: 0.5,
+      level: 'critical',
+    });
+  });
 });
 
 describe('buildHostResourceIssues', () => {
