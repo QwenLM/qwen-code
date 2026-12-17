@@ -30,6 +30,8 @@ import {
 } from '../config/workspace-hosts';
 import type { WebShellLanguage } from '../i18n';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
+import { readCareMode } from '../care-mode/care-mode';
+import { resolvePreset, editStyle, type Appearance } from '../themes/presets';
 import { Button } from './ui/button';
 import {
   Card,
@@ -419,6 +421,7 @@ export function StandaloneAuth({
   initialAddress = baseUrl,
   language = 'en',
   theme = WebShellThemeId.Dark,
+  appearance,
   invalidTarget = false,
   unconfirmedTarget = false,
   pairingFailed = false,
@@ -435,6 +438,7 @@ export function StandaloneAuth({
   language?: WebShellLanguage;
   /** Selects the theme palette the app root will apply after mount. */
   theme?: WebShellTheme;
+  appearance?: Appearance;
   invalidTarget?: boolean;
   /** The daemon came from a link to an origin this browser has not used. */
   unconfirmedTarget?: boolean;
@@ -759,12 +763,23 @@ export function StandaloneAuth({
     !confirming &&
     !awaitingPairing &&
     Boolean(initialToken);
+  const presetId = resolvePreset(theme, appearance?.[theme]);
+  const careMode = readCareMode();
+  const gateStyle = editStyle(
+    presetId,
+    appearance?.overrides?.[presetId],
+    careMode,
+  );
   if (verifyingBootCredential) {
     return (
       <div
         data-web-shell-root
         data-web-shell-shadcn
         data-web-shell-gate
+        data-web-shell-preset={presetId}
+        data-web-shell-care-mode={careMode || undefined}
+        data-web-shell-ui-font={appearance?.overrides?.[presetId]?.font}
+        style={gateStyle}
         lang={language}
         dir={language === 'ar' ? 'rtl' : 'ltr'}
         className={`flex min-h-screen items-center justify-center bg-background p-6 text-foreground ${
@@ -802,6 +817,10 @@ export function StandaloneAuth({
       data-web-shell-root
       data-web-shell-shadcn
       data-web-shell-gate
+      data-web-shell-preset={presetId}
+      data-web-shell-care-mode={careMode || undefined}
+      data-web-shell-ui-font={appearance?.overrides?.[presetId]?.font}
+      style={gateStyle}
       lang={language}
       dir={language === 'ar' ? 'rtl' : 'ltr'}
       className={`flex min-h-screen items-center justify-center bg-background p-6 text-foreground ${

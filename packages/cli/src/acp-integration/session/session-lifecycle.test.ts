@@ -3702,6 +3702,19 @@ describe('Session', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
   });
 
+  it('publishes summary counts without changing the session title', () => {
+    const notify = mockChatRecordingService.setSummaryCountChangedCallback.mock
+      .calls[0][0] as (count: number) => void;
+    notify(10);
+    expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+      sessionId: session.getId(),
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: { contextSummaryCount: 10 },
+      },
+    });
+  });
+
   it('attributes a delayed title notification to the persisted record session', () => {
     const callback = mockChatRecordingService.setTitleRecordedCallback.mock
       .calls[0]?.[0] as
