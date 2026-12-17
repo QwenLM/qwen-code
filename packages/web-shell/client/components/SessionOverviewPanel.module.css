@@ -158,7 +158,10 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
   color: var(--muted-foreground);
-  font-size: var(--web-shell-text-3xs, 10px);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;

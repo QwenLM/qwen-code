@@ -173,7 +173,10 @@
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--foreground) 3%, var(--background));
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   color: var(--muted-foreground);
 }
@@ -211,7 +214,10 @@
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   white-space: nowrap;
   overflow: hidden;
@@ -256,7 +262,10 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--warning-color) 14%, transparent);
   color: var(--warning-color);
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.5;
 }
