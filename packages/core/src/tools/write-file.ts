@@ -59,7 +59,7 @@ import type {
 } from '../services/fileSystemService.js';
 import { makeRelative, shortenPath, unescapePath } from '../utils/paths.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
-import { createPatchSmart, getDiffStat } from './diffOptions.js';
+import { createPatchSmart, createPatchAndDiffStat } from './diffOptions.js';
 import { checkPriorRead, StructuredToolError } from './priorReadEnforcement.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type {
@@ -711,20 +711,14 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       // However, if it was unreadable, currentContentForDiff will be empty.
       const currentContentForDiff = originalContent;
 
-      const fileDiff = createPatchSmart(
-        fileName,
-        currentContentForDiff,
-        content,
-        'Original',
-        'Written',
-      );
-
       const originallyProposedContent = ai_proposed_content || content;
-      const diffStat = getDiffStat(
+      const { fileDiff, diffStat } = createPatchAndDiffStat(
         fileName,
         currentContentForDiff,
         originallyProposedContent,
         content,
+        'Original',
+        'Written',
       );
 
       const llmSuccessMessageParts = [
