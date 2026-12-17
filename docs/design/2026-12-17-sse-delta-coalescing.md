@@ -16,6 +16,8 @@ Both single-session SSE (`GET /session/:id/events`) and multiplexed SSE (`GET /e
 
 Although the ACP child emitter (`StreamDeltaCoalescer` in `packages/cli/src/acp-integration/session/emitters/stream-delta-coalescer.ts`) already micro-batches upstream chunks on ACP-emitted paths, the daemon SSE egress also serves direct `EventBus` publishers, hosted/virtual subagent streams, burst catch-up replay, and multiplexed multi-session streams. Adding an egress-side coalescer at the SSE route boundary reduces wire frame pressure uniformly across all SSE subscribers without altering `EventBus` ring storage, replay cursors, or wire protocol schemas.
 
+Because the ACP emitter batches at a 24 ms / 4 KiB cadence, the egress window (default 12 ms) usually sees at most one ACP batch per window: on that path it folds few frames and adds up to one window of hold latency. Egress coalescing therefore targets direct `EventBus` bursts, replay catch-up, and producers that do not pre-batch; operators can tune or disable the hold with `QWEN_SERVE_SSE_COALESCE_MS` (`0` disables coalescing).
+
 ### Non-Goals
 
 - Do not change the `BridgeEvent` JSON wire format or introduce a new SSE event type.
@@ -68,7 +70,8 @@ The coalescer only holds text deltas inside the short window (`default 12ms`). T
 
 - **`Last-Event-ID` monotonicity:** A coalesced batch retains `id = max(id_1, ..., id_k)`—the ID of its final folded source event. Reconnecting with `Last-Event-ID: id_k` resumes from `id_k + 1` with zero dropped or duplicated text.
 - **Wire `_meta.serverTimestamp`:** The emitted frame carries `latestServerTimestamp = max(ts_1, ..., ts_k)`, aligned with `id = maxId`.
-- **Lag telemetry accuracy:** Alongside the emitted `BridgeEvent`, `emit(event, meta)` passes `SseCoalescerEmitMeta` containing `{ coalescedCount, earliestServerTimestamp }`. `sse-events.ts` computes `maxLivePublishToWriteSettledMs` against `meta.earliestServerTimestamp ?? event._meta?.serverTimestamp`, ensuring the reported worst-case live publish-to-write-settled lag accurately includes any coalescing window wait rather than being masked by the batch's newest event timestamp.
+- **Lag telemetry accuracy:** Alongside the emitted `BridgeEvent`, `emit(event, meta)` passes `SseCoalescerEmitMeta` containing `{ earliestServerTimestamp }`. `sse-events.ts` computes `maxLivePublishToWriteSettledMs` against `meta.earliestServerTimestamp ?? event._meta?.serverTimestamp`, ensuring the reported worst-case live publish-to-write-settled lag accurately includes any coalescing window wait rather than being masked by the batch's newest event timestamp.
+- **Per-record `update._meta.timestamp`:** Two otherwise-compatible deltas may carry distinct per-record `update._meta.timestamp` values (for example virtual-subagent transcript messages); the timestamp is excluded from the compatibility check so they coalesce, and the merged frame keeps the base event's `update._meta`.
 - **Replay-to-live boundary:** Because `replay_complete` is a non-delta boundary, all replayed historical deltas flush and settle while `liveTimingEnabled === false`. Only after `replay_complete` settles does `liveTimingEnabled` flip to `true`, so historical replay timestamps never taint live lag telemetry.
 - **`eventFramesWriteSettled` & `lastEventIdWritten`:** Incremented/updated only after `writeWithBackpressure` resolves `'settled'`, matching actual wire frames written and the exact last ID delivered to the socket.
 

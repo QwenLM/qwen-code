@@ -17,8 +17,6 @@ export const DEFAULT_SSE_COALESCE_MAX_BYTES = 16 * 1024;
 export type SseCoalescerEmitOutcome = 'settled' | 'closed';
 
 export interface SseCoalescerEmitMeta {
-  /** Number of source events folded into this emitted frame (`1` if unmerged). */
-  readonly coalescedCount: number;
   /** Earliest valid `_meta.serverTimestamp` among source events in this batch. */
   readonly earliestServerTimestamp?: number;
 }
@@ -176,6 +174,23 @@ const EXCLUDE_UPDATE = new Set(['update']);
 const EXCLUDE_CONTENT = new Set(['content']);
 const EXCLUDE_TEXT = new Set(['text']);
 
+function normalizeUpdateMetaForMerge(
+  update: Record<string, unknown>,
+): Record<string, unknown> {
+  const updateMeta = update['_meta'];
+  if (!isPlainRecord(updateMeta) || !('timestamp' in updateMeta)) {
+    return update;
+  }
+  const { timestamp: _timestamp, ...rest } = updateMeta;
+  const normalized: Record<string, unknown> = { ...update };
+  if (Object.keys(rest).length === 0) {
+    delete normalized['_meta'];
+  } else {
+    normalized['_meta'] = rest;
+  }
+  return normalized;
+}
+
 function equalEnvelopeMeta(
   left: Record<string, unknown> | undefined,
   right: Record<string, unknown> | undefined,
@@ -233,8 +248,8 @@ export function canCoalesceDeltaEvents(
   if (prevParsed.sessionUpdate !== nextParsed.sessionUpdate) return false;
   if (
     !equalRecordsExcluding(
-      prevParsed.update,
-      nextParsed.update,
+      normalizeUpdateMetaForMerge(prevParsed.update),
+      normalizeUpdateMetaForMerge(nextParsed.update),
       EXCLUDE_CONTENT,
     )
   ) {
@@ -393,9 +408,7 @@ function resolveMaxCoalescedBytes(overrideBytes?: number): number {
 
 function buildSingleEventMeta(event: BridgeEvent): SseCoalescerEmitMeta {
   const ts = readFiniteNumber(event._meta?.['serverTimestamp']);
-  return ts !== undefined
-    ? { coalescedCount: 1, earliestServerTimestamp: ts }
-    : { coalescedCount: 1 };
+  return ts !== undefined ? { earliestServerTimestamp: ts } : {};
 }
 
 export function createSseDeltaCoalescer(
@@ -450,11 +463,8 @@ export function createSseDeltaCoalescer(
           );
     const meta: SseCoalescerEmitMeta =
       current.earliestServerTimestamp !== undefined
-        ? {
-            coalescedCount: current.texts.length,
-            earliestServerTimestamp: current.earliestServerTimestamp,
-          }
-        : { coalescedCount: current.texts.length };
+        ? { earliestServerTimestamp: current.earliestServerTimestamp }
+        : {};
     return { event, meta };
   };
 

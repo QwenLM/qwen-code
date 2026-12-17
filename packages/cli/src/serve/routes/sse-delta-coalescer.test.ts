@@ -268,10 +268,52 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(emitted[0]!.event.id).toBe(12);
     expect(emitted[0]!.event._meta?.['serverTimestamp']).toBe(1_011);
     expect(emitted[0]!.meta).toEqual({
-      coalescedCount: 3,
       earliestServerTimestamp: 1_000,
     });
     expect(extractText(emitted[0]!.event)).toBe('Hello world');
+  });
+
+  it('folds adjacent deltas carrying distinct per-record update timestamps', async () => {
+    vi.useFakeTimers();
+    const emitted: Array<{ event: BridgeEvent; meta: SseCoalescerEmitMeta }> =
+      [];
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event, meta) => {
+        emitted.push({ event, meta });
+        return 'settled';
+      },
+    });
+
+    await coalescer.push(
+      makeDeltaEvent({
+        id: 1,
+        sessionId: 's1',
+        text: 'a',
+        updateMeta: { timestamp: 100 },
+      }),
+    );
+    await coalescer.push(
+      makeDeltaEvent({
+        id: 2,
+        sessionId: 's1',
+        text: 'b',
+        updateMeta: { timestamp: 200 },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(12);
+    await coalescer.flush();
+
+    expect(emitted).toHaveLength(1);
+    expect(extractText(emitted[0]!.event)).toBe('ab');
+    expect(emitted[0]!.event.id).toBe(2);
+    expect(
+      (
+        emitted[0]!.event as unknown as {
+          data: { update: { _meta: unknown } };
+        }
+      ).data.update._meta,
+    ).toEqual({ timestamp: 100 });
   });
 
   it('flushes immediately (0ms) on non-delta boundary events and preserves strict ordering', async () => {
@@ -437,6 +479,53 @@ describe('sse-delta-coalescer unit contract', () => {
         }),
       ),
     ).toBe(true);
+
+    // Per-record update timestamps may differ while attribution stays equal.
+    expect(
+      canCoalesceDeltaEvents(
+        makeDeltaEvent({
+          ...baseOpts,
+          id: 1,
+          updateMeta: { timestamp: 100, agent: 'main' },
+        }),
+        makeDeltaEvent({
+          ...baseOpts,
+          id: 2,
+          text: 'b',
+          updateMeta: { timestamp: 200, agent: 'main' },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      canCoalesceDeltaEvents(
+        makeDeltaEvent({
+          ...baseOpts,
+          id: 1,
+          updateMeta: { timestamp: 100 },
+        }),
+        makeDeltaEvent({
+          ...baseOpts,
+          id: 2,
+          text: 'b',
+          updateMeta: { timestamp: 200 },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      canCoalesceDeltaEvents(
+        makeDeltaEvent({
+          ...baseOpts,
+          id: 1,
+          updateMeta: { timestamp: 100, agent: 'a' },
+        }),
+        makeDeltaEvent({
+          ...baseOpts,
+          id: 2,
+          text: 'b',
+          updateMeta: { timestamp: 200, agent: 'b' },
+        }),
+      ),
+    ).toBe(false);
 
     const incompatibleOverrides: Array<Parameters<typeof makeDeltaEvent>[0]> = [
       { ...baseOpts, id: 1, text: 'b' }, // equal id (not strictly monotonic)

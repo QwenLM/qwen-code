@@ -16,6 +16,8 @@
 
 尽管 ACP 子进程侧的 `StreamDeltaCoalescer`（`packages/cli/src/acp-integration/session/emitters/stream-delta-coalescer.ts`）已经对 ACP 路径做了微批合并，但 daemon SSE 出口还同时承接直接 `EventBus` 发布者、托管/虚拟子代理流、回放追赶与多会话复用流。在 SSE 路由出口增加短窗合批层，可以在不改动 `EventBus` 环形缓冲、不改动回放游标、不引入新线协议的前提下，为全部 SSE 订阅者统一削减写帧压力。
 
+由于 ACP 侧按 24 ms / 4 KiB 节奏合批，出口短窗（默认 12 ms）通常每个窗口最多收到一批 ACP 批量事件：在该路径上合批的帧数收益有限，并会引入最多一个窗口的暂存延迟。因此出口合批主要面向直接 `EventBus` 突发、回放追赶与未预合批的生产者；运维可用 `QWEN_SERVE_SSE_COALESCE_MS` 调节或关闭（`0` 关闭暂存）。
+
 ### 非目标
 
 - 不变更 `BridgeEvent` JSON 线格式，也不新增 SSE 事件类型。
@@ -68,7 +70,8 @@
 
 - **`Last-Event-ID` 单调连续性：** 合并帧的 `id` 恒取批次内最大序号 `max(id_1, ..., id_k)`（即最后一条被折叠事件的 ID）。客户端携 `Last-Event-ID: id_k` 断线重连后从 `id_k + 1` 续传，文本不丢不重。
 - **线上传输 `_meta.serverTimestamp`：** 合并帧携带 `latestServerTimestamp = max(ts_1, ..., ts_k)`，与 `id = maxId` 保持口径一致。
-- **实时延迟遥测准确性：** `emit(event, meta)` 同时传递 `SseCoalescerEmitMeta`（`{ coalescedCount, earliestServerTimestamp }`）。`sse-events.ts` 使用 `meta.earliestServerTimestamp ?? event._meta?.serverTimestamp` 计算 `maxLivePublishToWriteSettledMs`，确保最坏发布-到-写落定延迟如实包含合批等待耗时，而不会被批次尾条事件的新时间戳掩盖。
+- **实时延迟遥测准确性：** `emit(event, meta)` 同时传递 `SseCoalescerEmitMeta`（`{ earliestServerTimestamp }`）。`sse-events.ts` 使用 `meta.earliestServerTimestamp ?? event._meta?.serverTimestamp` 计算 `maxLivePublishToWriteSettledMs`，确保最坏发布-到-写落定延迟如实包含合批等待耗时，而不会被批次尾条事件的新时间戳掩盖。
+- **逐条 `update._meta.timestamp`：** 两个其余字段相容的增量允许携带不同的逐条 `update._meta.timestamp`（如虚拟子代理转录消息）；该时间戳不参与相容性比较，合并帧保留基础事件的 `update._meta`。
 - **回放切实时边界：** 由于 `replay_complete` 是非增量边界事件，所有历史回放 delta 必然在 `liveTimingEnabled === false` 时刷出落定；仅当 `replay_complete` 写落定后 `liveTimingEnabled` 才翻转为 `true`，避免历史回放时间戳污染实时延迟指标。
 - **`eventFramesWriteSettled` 与 `lastEventIdWritten`：** 仅在 `writeWithBackpressure` 返回 `'settled'` 后递增/更新，严格对应实际落盘到 socket 的线帧数量与最后确认写出的事件 ID。
 
