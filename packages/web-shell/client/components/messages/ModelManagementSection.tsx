@@ -72,6 +72,10 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
   onSelectModel: (modelId: string) => void;
   onDeleteModel: (target: ModelDeleteTarget) => void;
   onAddModel: () => void;
+  /** Allow setting the active session model from this list. Defaults to true. */
+  allowSelect?: boolean;
+  /** Explain that the catalog belongs to another workspace. */
+  otherWorkspaceNotice?: boolean;
   /** Per-model defaults, when the workspace can edit them. */
   defaults?: ModelDefaultsState;
 }
@@ -330,6 +334,8 @@ export function ModelManagementSection({
   onSelectModel,
   onDeleteModel,
   onAddModel,
+  allowSelect = true,
+  otherWorkspaceNotice = false,
   defaults: defaultsState,
 }: ModelManagementProps) {
   const { t, language } = useI18n();
@@ -405,6 +411,15 @@ export function ModelManagementSection({
         )}
       </div>
 
+      {otherWorkspaceNotice && (
+        <div
+          className={styles.hint}
+          data-testid="model-management-other-workspace"
+        >
+          <span role="note">{t('settings.models.otherWorkspaceNotice')}</span>
+        </div>
+      )}
+
       {showFilter && (
         <div className={styles.filter}>
           <Input
@@ -468,6 +483,7 @@ export function ModelManagementSection({
               defaults={defaultsState ? defaults : undefined}
               busy={busy}
               allowDelete={allowDelete}
+              allowSelect={allowSelect}
               onUpdateContextWindow={onUpdateContextWindow}
               onSelect={() => entry.model && onSelectModel(entry.model.modelId)}
               onDelete={() => {
@@ -541,6 +557,7 @@ function ModelRow({
   defaults,
   busy,
   allowDelete,
+  allowSelect,
   onUpdateContextWindow,
   onSelect,
   onDelete,
@@ -551,6 +568,7 @@ function ModelRow({
   defaults: ModelDefaults | undefined;
   busy: boolean;
   allowDelete: boolean;
+  allowSelect: boolean;
   onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
   onSelect: () => void;
   onDelete: () => void;
@@ -558,7 +576,7 @@ function ModelRow({
   const { t } = useI18n();
   const [hasOpened, setHasOpened] = useState(false);
   const { model, configuration } = entry;
-  const canSetCurrent = !entry.current && entry.canSelect;
+  const canSetCurrent = allowSelect && !entry.current && entry.canSelect;
   const canDelete = allowDelete && model !== undefined && !model.isRuntime;
   const capabilities = MODALITIES.filter(([key]) => model?.modalities?.[key]);
   const details = [

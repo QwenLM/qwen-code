@@ -1360,6 +1360,17 @@ const {
         | undefined,
       latestModelManagement: null as {
         busy?: boolean;
+        providers?: DaemonWorkspaceProviderStatus[];
+        configurations?: unknown[];
+        currentModelId?: string;
+        allowAdd?: boolean;
+        allowDelete?: boolean;
+        allowSelect?: boolean;
+        otherWorkspaceNotice?: boolean;
+        onUpdateContextWindow?: (
+          key: string,
+          size: number | null,
+        ) => Promise<unknown>;
         onAddModel?: () => void;
         onSelectModel?: (modelId: string) => void;
         onDeleteModel?: (target: {

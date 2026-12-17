@@ -174,6 +174,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.filter': 'Filter models',
   'settings.models.noMatches': 'No models match the filter.',
   'settings.models.actions': 'Model actions',
+  'settings.models.otherWorkspaceNotice':
+    'Showing the selected workspace’s models. Adding, deleting, selecting the current model, and editing provider window limits stay on the active workspace; per-model defaults below follow this workspace.',
   'settings.models.deleteTitle': (v) => `Delete ${v?.model ?? ''}?`,
   'settings.models.deleteDescription':
     'The model is removed from your configuration and can no longer be selected.',
@@ -362,6 +364,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.filter': '筛选模型',
   'settings.models.noMatches': '没有匹配的模型。',
   'settings.models.actions': '模型操作',
+  'settings.models.otherWorkspaceNotice':
+    '当前显示所选工作区的模型；添加、删除、设为当前以及修改供应商窗口上限仍只作用于当前活动工作区，下方的每模型默认参数跟随所选工作区。',
   'settings.models.deleteTitle': (v) => `删除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '该模型会从配置中移除，之后不能再选用。',
   'settings.models.on': '开',
@@ -889,6 +893,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.filter': 'Фильтр моделей',
   'settings.models.noMatches': 'Нет моделей, соответствующих фильтру.',
   'settings.models.actions': 'Действия с моделью',
+  'settings.models.otherWorkspaceNotice':
+    'Показаны модели выбранной рабочей области. Добавление, удаление, выбор текущей модели и изменение лимита окна провайдера остаются только для активной рабочей области; значения по умолчанию для моделей ниже относятся к выбранной рабочей области.',
   'settings.models.deleteTitle': (v) => `Удалить ${v?.model ?? ''}?`,
   'settings.models.deleteDescription':
     'Модель будет удалена из конфигурации и больше не будет доступна для выбора.',
@@ -1367,6 +1373,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.filter': 'تصفية النماذج',
   'settings.models.noMatches': 'لا توجد نماذج مطابقة للتصفية.',
   'settings.models.actions': 'إجراءات النموذج',
+  'settings.models.otherWorkspaceNotice':
+    'يُعرض هنا نماذج مساحة العمل المحددة. تبقى إضافة النماذج وحذفها واختيار النموذج الحالي وتعديل حد نافذة المزوّد مقتصرة على مساحة العمل النشطة؛ أما الإعدادات الافتراضية لكل نموذج أدناه فتتبع مساحة العمل المحددة.',
   'settings.models.deleteTitle': (v) => `حذف ${v?.model ?? ''}؟`,
   'settings.models.deleteDescription':
     'ستتم إزالة النموذج من الإعدادات ولن يعود متاحًا للاختيار.',

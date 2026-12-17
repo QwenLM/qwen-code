@@ -35,14 +35,14 @@ vi.mock('../daemon/session/DaemonSessionProvider', () => ({
 }));
 let root: Root | undefined;
 let result: ReturnType<typeof useModelConfigurations>;
-function Host({ enabled }: { enabled: boolean }) {
-  result = useModelConfigurations(enabled);
+function Host({ enabled, cwd }: { enabled: boolean; cwd?: string }) {
+  result = useModelConfigurations(enabled, cwd);
   return null;
 }
-async function render(enabled: boolean) {
+async function render(enabled: boolean, cwd?: string) {
   root ??= createRoot(document.createElement('div'));
   await act(async () => {
-    root!.render(<Host enabled={enabled} />);
+    root!.render(<Host enabled={enabled} cwd={cwd} />);
   });
 }
 afterEach(async () => {
@@ -57,6 +57,21 @@ it('reads the session catalog directly without targeting a workspace', async () 
   await render(true);
   expect(workspaceByCwd).not.toHaveBeenCalled();
   expect(result.models.map((m) => m.modelId)).toEqual(['session']);
+});
+
+it('reads the workspace-qualified catalog when a cwd is provided', async () => {
+  const scopedLoad = vi.fn().mockResolvedValue({ models: [{ modelId: 'b' }] });
+  clientHolder.current = {
+    modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
+    workspaceByCwd: vi.fn((cwd: string) => {
+      workspaceByCwd(cwd);
+      return { modelConfigurations: scopedLoad };
+    }),
+  };
+  await render(true, '/work/b');
+  expect(workspaceByCwd).toHaveBeenCalledWith('/work/b');
+  expect(scopedLoad).toHaveBeenCalledTimes(1);
+  expect(result.models.map((m) => m.modelId)).toEqual(['b']);
 });
 
 it('drops a retained session error and data when the workspace client is replaced', async () => {

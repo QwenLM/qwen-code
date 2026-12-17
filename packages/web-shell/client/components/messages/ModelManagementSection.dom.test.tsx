@@ -792,6 +792,31 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
     expect(actionsButton(container, 'coder-model')).toBeNull();
   });
 
+  it('renders the selected workspace notice and hides session-bound actions', () => {
+    const { container } = renderSection({
+      allowAdd: false,
+      allowDelete: false,
+      allowSelect: false,
+      otherWorkspaceNotice: true,
+      currentModelId: undefined,
+    });
+    expect(container.textContent).toContain(
+      'Showing the selected workspace’s models.',
+    );
+    expect(
+      container.querySelector(
+        '[data-testid="model-management-other-workspace"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Add model',
+      ),
+    ).toBe(false);
+    expect(menuItems(container, 'DeepSeek V4')).toEqual([]);
+    expect(menuItems(container, 'Runtime Model')).toEqual([]);
+  });
+
   it('keeps another provider’s model that is also called coder-model', () => {
     const openaiCoder = providers();
     openaiCoder[0].models.push({
