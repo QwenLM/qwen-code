@@ -275,7 +275,8 @@ export function summarizeManagedChildMemory(
     const snapshot = bridge.getChildResourceSnapshot?.();
     if (!snapshot) continue;
     const rss = usableNumerator(snapshot.rssBytes);
-    if (rss !== null) rssBytes += rss;
+    if (rss === null) continue;
+    rssBytes += rss;
     const reported = snapshot.children;
     const contributors =
       typeof reported === 'number' && Number.isFinite(reported)

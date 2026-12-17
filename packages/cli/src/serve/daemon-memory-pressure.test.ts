@@ -319,7 +319,7 @@ describe('summarizeManagedChildMemory', () => {
         { bridge: dormant },
         { bridge: invalid },
       ]),
-    ).toEqual({ rssBytes: 300, sampled: 3, activeAcpChildren: 4 });
+    ).toEqual({ rssBytes: 300, sampled: 2, activeAcpChildren: 4 });
   });
 
   it('treats a snapshot without children as one contributor', () => {

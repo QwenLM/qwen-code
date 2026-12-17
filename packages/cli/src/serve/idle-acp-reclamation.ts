@@ -90,13 +90,8 @@ export function createIdleAcpReclamation(
       Object.values(activity).every((count) => count === 0)
     );
   };
-  const eligibleOverflow = (
-    runtime: WorkspaceRuntime,
-    requesterWorkspaceId: string,
-  ): boolean =>
-    eligibleRuntime(runtime) &&
-    runtime.workspaceId !== requesterWorkspaceId &&
-    (runtime.bridge.liveChannelCount ?? 0) > 1;
+  const eligibleOverflow = (runtime: WorkspaceRuntime): boolean =>
+    eligibleRuntime(runtime) && (runtime.bridge.liveChannelCount ?? 0) > 1;
 
   const reclaim: IdleAcpReclaimer = async (requesterWorkspaceId, signal) => {
     const policy = options.policy.snapshot();
@@ -112,7 +107,7 @@ export function createIdleAcpReclamation(
     }
     const eligible = (runtime: WorkspaceRuntime, overflowOnly: boolean) =>
       overflowOnly
-        ? eligibleOverflow(runtime, requesterWorkspaceId)
+        ? eligibleOverflow(runtime)
         : eligibleIdle(runtime, requesterWorkspaceId);
     const pickCandidate = (overflowOnly: boolean) => {
       const candidates: Array<{
@@ -186,11 +181,15 @@ export function createIdleAcpReclamation(
       ) {
         continue;
       }
-      const ok = await selected.runtime.bridge.reclaimIdleChannel!(
-        current,
-        sweepOptions.signal,
-      );
-      if (ok) reclaimed += 1;
+      try {
+        const ok = await selected.runtime.bridge.reclaimIdleChannel!(
+          current,
+          sweepOptions.signal,
+        );
+        if (ok) reclaimed += 1;
+      } catch {
+        // Isolate per-candidate reclamation failures so later idle channels still run.
+      }
     }
     return reclaimed;
   };
