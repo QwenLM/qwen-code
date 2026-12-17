@@ -51,6 +51,7 @@ import { TeamCoordinationHarness } from './test-utils/coordination-harness.js';
 import { Storage } from '../../config/storage.js';
 import { AgentStatus } from '../runtime/agent-types.js';
 import { TeamEventType } from './team-events.js';
+import * as mailbox from './mailbox.js';
 import { getInboxesDir } from './teamHelpers.js';
 
 vi.mock('../../config/storage.js', async (importOriginal) => {
@@ -138,6 +139,7 @@ describe('host-class characterization of leader delivery and terminal state (#13
   let harness: TeamCoordinationHarness | undefined;
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     await harness?.cleanup();
     harness = undefined;
@@ -151,7 +153,7 @@ describe('host-class characterization of leader delivery and terminal state (#13
     }
   }
 
-  async function observe(host: HostClass): Promise<Observation> {
+  async function createHarness(): Promise<TeamCoordinationHarness> {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const h = await TeamCoordinationHarness.create();
     setMockDir(h.tmpDir);
@@ -160,6 +162,11 @@ describe('host-class characterization of leader delivery and terminal state (#13
     // stops flowing through the mocked static, fail here instead of
     // reading and draining a real ~/.qwen/teams inbox.
     expect(getInboxesDir(h.teamName).startsWith(h.tmpDir)).toBe(true);
+    return h;
+  }
+
+  async function observe(host: HostClass): Promise<Observation> {
+    const h = await createHarness();
     const manager = h.teamManager;
 
     const sinkCalls: Array<{ model: string; display: string }> = [];
@@ -211,9 +218,7 @@ describe('host-class characterization of leader delivery and terminal state (#13
       await manager.drainLeaderInbox();
     }
 
-    const pollArmed =
-      (manager as unknown as { pollingInterval: unknown }).pollingInterval !==
-      null;
+    const pollArmed = manager.isLeaderInboxPolling();
     // Draining here is the measurement of "left unread"; do it last.
     const unread = (await manager.getLeaderMessages()).length;
 
@@ -231,6 +236,64 @@ describe('host-class characterization of leader delivery and terminal state (#13
       pollArmed,
     };
   }
+
+  it('delivers a final report written after an empty read before releasing the poll', async () => {
+    const h = await createHarness();
+    const manager = h.teamManager;
+    const pollingAtTransitions: boolean[] = [];
+    const onTransition = () => {
+      pollingAtTransitions.push(manager.isLeaderInboxPolling());
+    };
+    manager.getEventEmitter().on(TeamEventType.TEAMMATE_JOINED, onTransition);
+    manager
+      .getEventEmitter()
+      .on(TeamEventType.ALL_TEAMMATES_TERMINATED, onTransition);
+    const worker = await h.spawnTeammate('worker');
+    worker.setStatus(AgentStatus.RUNNING);
+    const deliver = vi.fn();
+    manager.setLeaderMessageCallback(deliver);
+
+    const readInbox = mailbox.readInbox;
+    vi.spyOn(mailbox, 'readInbox').mockImplementationOnce(async (...args) => {
+      const empty = await readInbox(...args);
+      await manager.sendMessage('leader', 'final report', 'worker');
+      worker.setStatus(AgentStatus.COMPLETED);
+      return empty;
+    });
+    await manager.drainLeaderInbox();
+    expect(manager.isLeaderInboxPolling()).toBe(true);
+    expect(deliver).not.toHaveBeenCalled();
+
+    await manager.drainLeaderInbox();
+    expect(deliver.mock.calls[0]?.[0]).toContain('final report');
+    expect(manager.isLeaderInboxPolling()).toBe(true);
+
+    await manager.drainLeaderInbox();
+    expect(pollingAtTransitions).toEqual([true, false]);
+    expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps polling when a teammate joins during the terminal inbox read', async () => {
+    const h = await createHarness();
+    const manager = h.teamManager;
+    const worker = await h.spawnTeammate('worker');
+    worker.setStatus(AgentStatus.COMPLETED);
+    manager.setLeaderMessageCallback(() => {});
+    const terminated = vi.fn();
+    manager
+      .getEventEmitter()
+      .on(TeamEventType.ALL_TEAMMATES_TERMINATED, terminated);
+
+    const readInbox = mailbox.readInbox;
+    vi.spyOn(mailbox, 'readInbox').mockImplementationOnce(async (...args) => {
+      const empty = await readInbox(...args);
+      await h.spawnTeammate('worker2');
+      return empty;
+    });
+    await manager.drainLeaderInbox();
+    expect(manager.isLeaderInboxPolling()).toBe(true);
+    expect(terminated).not.toHaveBeenCalled();
+  });
 
   it.each(ROWS)('$host host matches today column', async ({ host, today }) => {
     expect(await observe(host)).toEqual(today);
