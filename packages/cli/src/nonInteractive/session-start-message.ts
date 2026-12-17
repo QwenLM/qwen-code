@@ -5,10 +5,12 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { runNonInteractive } from '../nonInteractiveCli.js';
 import type { ResultOptions } from './io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './io/JsonOutputAdapter.js';
+import { StreamJsonOutputAdapter } from './io/StreamJsonOutputAdapter.js';
 import { subscribeToHeadlessChatRecordingFailures } from './chat-recording-failure.js';
 
 /** The id of the turn after `promptId`, in the `<session>########<turn>` form. */
@@ -17,7 +19,7 @@ export function nextPromptId(promptId: string): string {
   return `${promptId.slice(0, separator)}${Number(promptId.slice(separator)) + 1}`;
 }
 
-// A run prints its last turn's answer; an earlier turn shows only a failure.
+// Text and JSON print the last turn's answer; an earlier turn shows only a failure.
 class EarlierTurnOutputAdapter extends JsonOutputAdapter {
   override emitResult(options: ResultOptions): void {
     if (options.isError) super.emitResult(options);
@@ -38,7 +40,10 @@ export async function runWithSessionStartMessage(
 ): Promise<number> {
   if (!input) return run(config, settings, message, promptId);
 
-  const adapter = new EarlierTurnOutputAdapter(config);
+  const adapter =
+    config.getOutputFormat() === OutputFormat.STREAM_JSON
+      ? new StreamJsonOutputAdapter(config, config.getIncludePartialMessages())
+      : new EarlierTurnOutputAdapter(config);
   const unsubscribe = subscribeToHeadlessChatRecordingFailures(config, adapter);
   let exitCode: number;
   try {

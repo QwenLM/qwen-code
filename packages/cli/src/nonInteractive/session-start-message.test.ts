@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { runNonInteractive } from '../nonInteractiveCli.js';
 import type { JsonOutputAdapterInterface } from './io/BaseJsonOutputAdapter.js';
@@ -18,6 +19,7 @@ const config = {
   getSessionId: () => 'session',
   getModel: () => 'model',
   getOutputFormat: () => 'text',
+  getIncludePartialMessages: () => false,
 } as unknown as Config;
 const settings = {} as LoadedSettings;
 
@@ -88,6 +90,27 @@ describe('runWithSessionStartMessage', () => {
     expect(run.mock.calls[1][4]).toBeUndefined();
     expect(process.stdout.write).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    'streams the hook result as one object (isError=%s)',
+    async (isError) => {
+      vi.spyOn(config, 'getOutputFormat').mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      emitFromFirstTurn(isError);
+      run.mockResolvedValueOnce(0);
+
+      await start('Prompt');
+
+      expect(run).toHaveBeenCalledTimes(isError ? 1 : 2);
+      expect(process.stdout.write).toHaveBeenCalledOnce();
+      const [frame] = vi.mocked(process.stdout.write).mock.calls[0];
+      expect(JSON.parse(frame.toString())).toMatchObject({
+        type: 'result',
+        is_error: isError,
+      });
+    },
+  );
 
   it('ends the run with the error of a failed hook turn', async () => {
     emitFromFirstTurn(true);
