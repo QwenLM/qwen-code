@@ -27,6 +27,13 @@ export interface MarkdownLiteralContextOptions {
    * `<think>` prefix for converter quarantine.
    */
   allowBareType6Eol?: boolean;
+  /**
+   * Whether a Type 6/7 block whose start line already contains the matching
+   * close tag (`<div>Done.</div>`) stays open until a blank line. Defaults to
+   * `true` per CommonMark §4.6; set to `false` when a self-contained element
+   * must not shield later lines from protocol-tag filtering.
+   */
+  keepSameLineClosedHtmlBlock?: boolean;
 }
 
 const MAX_LINE_PREFIX = 256;
@@ -54,6 +61,7 @@ const ATX_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const THEMATIC_BREAK_RE =
   /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
+const HTML_OPEN_TAG_NAME_RE = /^ {0,3}<([a-z][a-z0-9-]*)/i;
 
 const HTML_TYPE6_TAGS = new Set([
   'address',
@@ -126,6 +134,12 @@ export function applyTickRun(openTicks: number, run: number): number {
   return openTicks === run ? 0 : openTicks;
 }
 
+function closesHtmlBlockOnStartLine(line: string): boolean {
+  const open = HTML_OPEN_TAG_NAME_RE.exec(line);
+  if (!open) return false;
+  return line.toLowerCase().includes(`</${open[1]!.toLowerCase()}`);
+}
+
 export function measureLeadingIndent(line: string): number {
   let indent = 0;
   for (let i = 0; i < line.length && indent < 4; i++) {
@@ -174,6 +188,7 @@ function matchesHtmlEnd(kind: HtmlBlockKind, text: string): boolean {
 export class MarkdownLiteralContextTracker {
   private readonly excludeHtmlBlockTags?: ReadonlySet<string>;
   private readonly allowBareType6Eol: boolean;
+  private readonly keepSameLineClosedHtmlBlock: boolean;
 
   private fenceChar: '`' | '~' | null = null;
   private fenceLen = 0;
@@ -198,12 +213,15 @@ export class MarkdownLiteralContextTracker {
   constructor(options?: MarkdownLiteralContextOptions) {
     this.excludeHtmlBlockTags = options?.excludeHtmlBlockTags;
     this.allowBareType6Eol = options?.allowBareType6Eol ?? true;
+    this.keepSameLineClosedHtmlBlock =
+      options?.keepSameLineClosedHtmlBlock ?? true;
   }
 
   clone(): MarkdownLiteralContextTracker {
     const copy = new MarkdownLiteralContextTracker({
       excludeHtmlBlockTags: this.excludeHtmlBlockTags,
       allowBareType6Eol: this.allowBareType6Eol,
+      keepSameLineClosedHtmlBlock: this.keepSameLineClosedHtmlBlock,
     });
     copy.fenceChar = this.fenceChar;
     copy.fenceLen = this.fenceLen;
@@ -542,7 +560,10 @@ export class MarkdownLiteralContextTracker {
       lineHtmlStart ?? this.detectLineHtmlBlock(line, truncated);
     if (startedHtml !== null) {
       if (startedHtml === 'blank') {
-        this.htmlBlock = 'blank';
+        this.htmlBlock =
+          !this.keepSameLineClosedHtmlBlock && closesHtmlBlockOnStartLine(line)
+            ? null
+            : 'blank';
       } else {
         const closedOnStartLine =
           lineHtmlClosed || matchesHtmlEnd(startedHtml, line);

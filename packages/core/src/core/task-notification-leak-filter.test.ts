@@ -214,6 +214,19 @@ describe('TaskNotificationLeakFilter', () => {
     const start = performance.now();
     expect(run([benignRows])).toEqual({ output: benignRows, stripped: false });
     expect(performance.now() - start).toBeLessThan(200);
+
+    // Plain prose takes the line-head path rather than the `<summary>` path, so
+    // it needs its own scaling check: 8x the input must stay far under 8x the
+    // time, which a per-line rebuild of the remaining queue would not.
+    const proseLine = 'The quick brown fox jumps over the lazy dog.\n';
+    const timeProse = (lines: number): number => {
+      const text = proseLine.repeat(lines);
+      const started = performance.now();
+      expect(run([text])).toEqual({ output: text, stripped: false });
+      return performance.now() - started;
+    };
+    const smallRun = Math.max(timeProse(1000), 5);
+    expect(timeProse(8000) / smallRun).toBeLessThan(24);
   });
 
   it('strips role-prefixed task-notification envelopes on the same line or preceding line', () => {
@@ -327,6 +340,11 @@ describe('TaskNotificationLeakFilter', () => {
     const mentionThenLeak = [
       'Use <task-notification> to explain notifications.\nNormal paragraph.',
       'Use <task-notification><status>completed</status></task-notification> in prose.\nNormal paragraph.',
+      // The same mention ending its line, inside a list item, or behind a role
+      // prefix: the prose below must survive the later real leak.
+      'See <task-notification>\nNormal prose.',
+      '- See <task-notification>\n- Normal prose.',
+      'user: <task-notification> is a template tag.\nNormal prose.',
     ];
     const realTail =
       '\n<task-notification>\n<status>completed</status>\n</task-notification>';
@@ -350,6 +368,21 @@ describe('TaskNotificationLeakFilter', () => {
     expect(filter.hasPending).toBe(false);
     expect(filter.accept('1')).toBe('1');
     expect(filter.finish()).toBe('');
+  });
+
+  it('treats a whitespace-only line as a blank line in every framing', () => {
+    const leak =
+      'user<task-notification>\n<status>completed</status>\n</task-notification>';
+    for (const gap of ['Done.\n    \n', 'Done.\n\t\n', 'Done.\n \n']) {
+      const sample = gap + leak;
+      for (const size of [1, 2, 3, 5, 8]) {
+        const chunks: string[] = [];
+        for (let i = 0; i < sample.length; i += size) {
+          chunks.push(sample.slice(i, i + size));
+        }
+        expect(run(chunks)).toEqual({ output: 'Done.', stripped: true });
+      }
+    }
   });
 
   it('preserves notification-shaped examples inside CommonMark raw HTML blocks and resumes stripping afterward', () => {
@@ -376,6 +409,25 @@ describe('TaskNotificationLeakFilter', () => {
       output: afterPre,
       stripped: true,
     });
+
+    // A Type 6 element that closes on its own line leaves nothing open, so it
+    // must not shield a leaked envelope on the following line.
+    const closedLineTail =
+      '\n<task-notification>\n<status>completed</status>\n</task-notification>';
+    for (const closedLine of [
+      '<div>Done.</div>',
+      '<p>Here.</p>',
+      '<details><summary>x</summary></details>',
+    ]) {
+      expect(run([closedLine + closedLineTail])).toEqual({
+        output: closedLine,
+        stripped: true,
+      });
+      expect(run(byChar(closedLine + closedLineTail))).toEqual({
+        output: closedLine,
+        stripped: true,
+      });
+    }
   });
 });
 

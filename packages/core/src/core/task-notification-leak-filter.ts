@@ -27,9 +27,12 @@ const ROLE_WITH_SEP_RE = new RegExp(
 // Only match 0-3 leading spaces so 4-space CommonMark indented code blocks and
 // blockquote (`>`) examples are preserved. Allow an optional chat-template role
 // prefix (e.g. `user<task-notification>`, `user: <task-notification>`) emitted
-// when a model echoes across a stripped special-token turn boundary.
+// when a model echoes across a stripped special-token turn boundary. The opener
+// must be followed by a child tag, end of line, or end of input: trailing prose
+// on the same line is an inline mention, not a leaked envelope.
 const FULL_OPEN_RE = new RegExp(
-  `^ {0,3}(?:${ROLE_PREFIX_PATTERN}(?:[ \\t]*:[ \\t]*|[ \\t]*))?<task-notification(?:\\s[^>]*)?>`,
+  `^ {0,3}(?:${ROLE_PREFIX_PATTERN}(?:[ \\t]*:[ \\t]*|[ \\t]*))?` +
+    `<task-notification(?:\\s[^>]*)?>[ \\t]*(?:<|\\r?\\n|$)`,
   'i',
 );
 const MID_LINE_OPEN_RE = /^<task-notification(?:\s[^>]*)?>$/i;
@@ -42,8 +45,7 @@ const ORPHAN_START_RE =
 const CLOSE_TAG_RE = /<\/task-notification>[ \t]*(?:\r?\n|$)/i;
 const INLINE_CLOSED_WITH_PROSE_RE =
   /<\/task-notification>(?![ \t]*(?:\r?\n|$))/i;
-const MID_LINE_ENVELOPE_HEAD_RE =
-  /^<task-notification(?:\s[^>]*)?>[ \t]*(?:<|\r?\n|$)/i;
+const ENVELOPE_BODY_LINE_RE = /^ {0,3}</;
 const BLOCKQUOTE_START_RE = /^ {0,3}>/;
 
 // `<summary>` is both a notification child tag and an HTML5 tag (Type 6);
@@ -106,6 +108,9 @@ function dropTrailingNewline(gap: string): string {
 export class TaskNotificationLeakFilter {
   private readonly markdownContext = new MarkdownLiteralContextTracker({
     excludeHtmlBlockTags: EXCLUDED_HTML_BLOCK_TAGS,
+    // A self-contained element such as `<div>Done.</div>` leaves nothing open,
+    // so it must not shield a leaked envelope on the following line.
+    keepSameLineClosedHtmlBlock: false,
   });
 
   private emittedAny = false;
@@ -271,12 +276,21 @@ export class TaskNotificationLeakFilter {
         continue;
       }
 
-      // A mid-line opener followed by prose on the same line is an inline
-      // mention, so its closer must not commit a strip even at end of line.
+      // An opener whose own line turns out to carry trailing prose is an inline
+      // mention, so its closer must not commit a strip even at end of line. The
+      // line may have been incomplete when the hold started, so re-check it.
       const midLineMention =
-        this.holdingMidLine &&
+        this.holding === 'full' &&
         this.holdLineStart === 0 &&
-        !MID_LINE_ENVELOPE_HEAD_RE.test(line);
+        !FULL_OPEN_RE.test(line);
+
+      // A mid-line opener only starts a real envelope when the lines below it
+      // are child tags. Prose or a blank line means the opener was a mention,
+      // so release it instead of swallowing everything up to a later closer.
+      const midLineProseBody =
+        this.holdingMidLine &&
+        this.holdLineStart > 0 &&
+        !ENVELOPE_BODY_LINE_RE.test(line);
 
       const closeMatch = midLineMention ? null : CLOSE_TAG_RE.exec(line);
       if (closeMatch) {
@@ -307,7 +321,9 @@ export class TaskNotificationLeakFilter {
       // subsequent prose up to a later real notification.
       if (
         this.holding === 'full' &&
-        (INLINE_CLOSED_WITH_PROSE_RE.test(line) || midLineMention)
+        (INLINE_CLOSED_WITH_PROSE_RE.test(line) ||
+          midLineMention ||
+          midLineProseBody)
       ) {
         const remainder = this.holdBuf.slice(lineEnd);
         this.holdBuf = this.holdBuf.slice(0, lineEnd);
@@ -582,7 +598,13 @@ export class TaskNotificationLeakFilter {
 
       const inLiteral = this.markdownContext.inLiteralContext;
       if (!inLiteral) {
-        if (/^ {0,3}$/.test(combined)) {
+        // A whitespace-only line is blank at any indent, so keep buffering an
+        // unfinished one; bailing out at the 4th space would make the output
+        // depend on how the stream was chunked.
+        if (
+          combined.length < MAX_LINE_HEAD_CHARS &&
+          /^[ \t]*$/.test(combined)
+        ) {
           this.lineHead = combined;
           queue = rest;
           continue;
@@ -642,9 +664,12 @@ export class TaskNotificationLeakFilter {
         out += this.emitRaw(gap);
       }
       this.lineHead = null;
-      // Re-feed `combined` through pass-through so mid-line `<task-notification>`
-      // on the same line (e.g. `Done. <task-notification>`) is inspected uniformly.
-      queue = combined + rest;
+      // Re-feed only this line through pass-through so a mid-line
+      // `<task-notification>` (e.g. `Done. <task-notification>`) is inspected
+      // uniformly. Rebuilding the whole remaining queue per line is quadratic.
+      const pass = this.processPassThrough(combined);
+      out += pass.out;
+      queue = pass.remainder + rest;
     }
 
     return out;
