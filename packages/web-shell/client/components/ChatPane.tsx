@@ -945,29 +945,23 @@ export function ChatPane({
     readOnly || isResponding || sessionHasActivePrompt
       ? undefined
       : failedPromptBlock;
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const hidePredictions =
-    readOnly || approvalActive || !!visibleFailedPromptBlock;
+    composerShellMode ||
+    readOnly ||
+    approvalActive ||
+    !!visibleFailedPromptBlock;
   const visibleModelSuggestions = hidePredictions
     ? []
     : (followupSuggestions ?? []);
-  const {
-    suggestions: presentedFollowupSuggestions,
-    syncDraft: syncFollowupListDraft,
-  } = useFollowupListPresentation(
+  const followupList = useFollowupListPresentation(
     visibleModelSuggestions,
     composerTextRef,
     isTouchComposer,
   );
-  const handleComposerTextChange = useCallback(
-    (text: string) => {
-      composerTextRef.current = text;
-      syncFollowupListDraft(text);
-    },
-    [syncFollowupListDraft],
-  );
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
-      suggestions: presentedFollowupSuggestions,
+      suggestions: followupList.suggestions,
       hidden: hidePredictions,
       disabled: tailDisabled,
       editorRef,
@@ -3082,7 +3076,10 @@ export function ChatPane({
                       onAcceptFollowup,
                       onDismissFollowup,
                       hasFollowupGroup: visibleModelSuggestions.length > 0,
-                      onInputTextChange: handleComposerTextChange,
+                      onInputTextChange: followupList.syncDraft,
+                      onFollowupCursorChange:
+                        followupList.onFollowupCursorChange,
+                      onShellModeChange: setComposerShellMode,
                       onImageIngestionNotice,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,

@@ -135,6 +135,21 @@ for (const mobile of [false, true]) {
       });
       await expect(summary).toHaveCount(1);
       await expect(integration).toHaveCount(1);
+      if (!mobile) {
+        const editor = page.locator(
+          '[data-web-shell-composer-editor] .cm-content',
+        );
+        await editor.click();
+        await page.keyboard.type('!');
+        const shell = page
+          .locator('span[aria-hidden="true"]')
+          .filter({ hasText: /^!$/ });
+        await expect(shell).toBeVisible();
+        await expect(integration).toHaveCount(0);
+        await expect(summary).toHaveCount(0);
+        await editor.press('Escape');
+        await expect(integration).toBeVisible();
+      }
       if (mobile) await integration.tap();
       else await integration.click();
       await expect

@@ -466,6 +466,8 @@ interface ChatEditorProps {
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
   hasFollowupGroup?: boolean;
+  onFollowupCursorChange?: (atEnd: boolean) => void;
+  onShellModeChange?: (shellMode: boolean) => void;
   sessionId?: string;
   continuationDraft?: ContinuationDraft;
   sessionName?: string;
@@ -2006,6 +2008,7 @@ export const ChatEditor = memo(
       composerScopeKey,
       addMenuScopeKey,
       disableLegacyHistoryFallback,
+      onShellModeChange,
       shellModeEnabled = true,
       oneShotShellMode,
       workspaceFeaturesEnabled = true,
@@ -2021,6 +2024,7 @@ export const ChatEditor = memo(
       onAcceptFollowup,
       onDismissFollowup,
       hasFollowupGroup,
+      onFollowupCursorChange,
       sessionId,
       sessionName,
       composerInput,
@@ -2219,6 +2223,7 @@ export const ChatEditor = memo(
       onAcceptFollowup,
       onDismissFollowup,
       hasFollowupGroup,
+      onFollowupCursorChange,
       sessionId,
       sessionName,
       composerInput,
@@ -2247,6 +2252,10 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    useLayoutEffect(() => {
+      onShellModeChange?.(core.shellMode);
+    }, [core.shellMode, onShellModeChange]);
 
     const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
     const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);

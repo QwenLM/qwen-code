@@ -9589,6 +9589,7 @@ export function App({
   const isTouchComposer = useIsTouchComposer();
   const composerTextRef = useRef('');
   const followupListSyncRef = useRef<(text: string) => void>(() => {});
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const [hasComposerText, setHasComposerText] = useState(false);
   const effectiveComposerCollapsedRef = useRef(false);
   const mobileComposerCollapseState = useMobileComposerCollapseState({
@@ -26567,7 +26568,7 @@ export function App({
     showTasks: environmentPanelItems.includes('subSessions'),
     onTasks: subSessions.banner.onOpenPanel,
     onGit: handleOpenGitDiff,
-    empty: !hasComposerText && !hasComposerAttachments,
+    empty: !composerShellMode && !hasComposerText && !hasComposerAttachments,
     editorRef,
     expand: expandMobileComposerIfCollapsed,
   });
@@ -26601,18 +26602,22 @@ export function App({
   });
   visibleReminderRef.current = longSession?.dismiss;
   const hidePredictions =
+    composerShellMode ||
     hasStatusActions ||
     approvalOverlayActive ||
     showCurrentRetryHint ||
     !!visibleFailedPromptBlock;
   const followupState = hidePredictions ? undefined : modelFollowup;
   const visibleModelSuggestions = hidePredictions ? [] : modelSuggestions;
-  const { suggestions: followupSuggestions, syncDraft: syncFollowupListDraft } =
-    useFollowupListPresentation(
-      visibleModelSuggestions,
-      composerTextRef,
-      isTouchComposer,
-    );
+  const {
+    suggestions: followupSuggestions,
+    syncDraft: syncFollowupListDraft,
+    onFollowupCursorChange,
+  } = useFollowupListPresentation(
+    visibleModelSuggestions,
+    composerTextRef,
+    isTouchComposer,
+  );
   followupListSyncRef.current = syncFollowupListDraft;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
@@ -31413,6 +31418,8 @@ export function App({
                           onDismissFollowup,
                           hasFollowupGroup:
                             visibleModelSuggestions.length > 0,
+                          onFollowupCursorChange,
+                          onShellModeChange: setComposerShellMode,
                           composerInput,
                           composerInputVersion,
                           placeholderText: composerPlaceholderText,

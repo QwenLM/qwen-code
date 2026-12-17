@@ -69,6 +69,10 @@ import {
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
 import {
+  followupCursorAtEnd,
+  getFollowupCompletion,
+} from './useFollowupListPresentation';
+import {
   getImplicitTabCompletion,
   getMissingSlashPrefixCompletion,
   getSlashCommandCompletionResult,
@@ -803,16 +807,7 @@ export const editableCompartment = new Compartment();
 export const placeholderCompartment = new Compartment();
 export const followupGhostCompartment = new Compartment();
 
-export function getFollowupCompletion(
-  text: string,
-  suggestion: string | null | undefined,
-): string | null {
-  return suggestion &&
-    suggestion.length > text.length &&
-    suggestion.startsWith(text)
-    ? suggestion
-    : null;
-}
+export { getFollowupCompletion };
 
 function getFollowupRemainder(
   text: string,
@@ -946,13 +941,11 @@ function createFollowupGhostExtension(suggestion: string | null) {
       }
 
       private buildDecorations(view: EditorView): DecorationSet {
-        if (!suggestion) return Decoration.none;
-        const selection = view.state.selection.main;
+        if (!suggestion || !followupCursorAtEnd(view.state))
+          return Decoration.none;
         const text = view.state.doc.toString();
         const remainder = getFollowupRemainder(text, suggestion);
-        if (!remainder || !selection.empty || selection.head !== text.length) {
-          return Decoration.none;
-        }
+        if (!remainder) return Decoration.none;
         return Decoration.set([
           Decoration.widget({
             widget: new FollowupGhostWidget(remainder),
@@ -1051,6 +1044,7 @@ export interface UseComposerCoreOptions {
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
   /** A model suggestion list is currently visible and can be ignored by Esc. */
   hasFollowupGroup?: boolean;
+  onFollowupCursorChange?: (atEnd: boolean) => void;
   sessionId?: string;
   continuationDraft?: ContinuationDraft;
   sessionName?: string;
@@ -1560,7 +1554,6 @@ export function useComposerCore(
     currentMode = 'default',
     onFocusFooter,
     dialogOpen = false,
-    followupState,
     onAcceptFollowup,
     onDismissFollowup,
     hasFollowupGroup = false,
@@ -1846,6 +1839,10 @@ export function useComposerCore(
   queuedMessagesRef.current = queuedMessages;
   const onPopQueuedMessagesRef = useRef(onPopQueuedMessages);
   onPopQueuedMessagesRef.current = onPopQueuedMessages;
+  const [shellMode, setShellModeState] = useState(false);
+  const followupState = shellMode ? undefined : options.followupState;
+  const cursorChange = useRef(options.onFollowupCursorChange);
+  cursorChange.current = options.onFollowupCursorChange;
   const followupStateRef = useRef(followupState);
   followupStateRef.current = followupState;
   const onAcceptFollowupRef = useRef(onAcceptFollowup);
@@ -1974,7 +1971,6 @@ export function useComposerCore(
     },
     [],
   );
-  const [shellMode, setShellModeState] = useState(false);
   const shellModeEnabledRef = useRef(shellModeEnabled);
   shellModeEnabledRef.current = shellModeEnabled;
   const oneShotShellModeRef = useRef(oneShotShellMode);
@@ -2088,7 +2084,9 @@ export function useComposerCore(
   const acceptAtSelection = atMenu.accept;
   const dismissibleFollowup = useRef(onDismissFollowup);
   dismissibleFollowup.current =
-    !atMenu.state && (followupState?.isVisible || hasFollowupGroup)
+    !shellMode &&
+    !atMenu.state &&
+    (followupState?.isVisible || hasFollowupGroup)
       ? onDismissFollowup
       : undefined;
 
@@ -2121,9 +2119,6 @@ export function useComposerCore(
 
   const toggleShellMode = useCallback(() => {
     if (!shellModeEnabledRef.current) return;
-    if (followupStateRef.current?.isVisible) {
-      onDismissFollowupRef.current?.();
-    }
     setShellMode((value) => !value);
     viewRef.current?.focus();
   }, [setShellMode]);
@@ -2132,7 +2127,6 @@ export function useComposerCore(
       toggleShellMode();
       return;
     }
-    onDismissFollowupRef.current?.();
     setShellMode(true);
     viewRef.current?.focus();
   }, [setShellMode, toggleShellMode]);
@@ -4446,16 +4440,14 @@ export function useComposerCore(
   const acceptFollowupIntoEditor = useCallback(
     (view: EditorView, method: 'tab' | 'right') => {
       const followup = followupStateRef.current;
-      const { doc, selection } = view.state;
+      const { doc } = view.state;
       if (
         !followup?.isVisible ||
         followupBlockedRef.current ||
         slashMenuRef.current ||
         view.compositionStarted ||
         completionStatus(view.state) !== null ||
-        selection.ranges.length !== 1 ||
-        !selection.main.empty ||
-        selection.main.head !== doc.length
+        !followupCursorAtEnd(view.state)
       )
         return false;
       const completion = getFollowupCompletion(
@@ -4959,6 +4951,9 @@ export function useComposerCore(
         historyBrowseActiveRef.current = false;
       }
       if (update.docChanged || update.selectionSet) {
+        const atEnd = followupCursorAtEnd(update.state);
+        if (atEnd !== followupCursorAtEnd(update.startState))
+          cursorChange.current?.(atEnd);
         refreshSlashMenuForView(update.view);
         // Match slash command behavior: history-recalled text like "@foo"
         // should stay as plain recalled input until the user edits it.
@@ -5238,6 +5233,7 @@ export function useComposerCore(
     }
 
     // Initial check
+    cursorChange.current?.(followupCursorAtEnd(view.state));
     const initialTextValue = view.state.doc.toString();
     const initialText = initialTextValue.trim();
     if (initialTextValue) {
@@ -5759,7 +5755,11 @@ export function useComposerCore(
         event.keyCode !== 229 &&
         !isEditableTarget(event.target) &&
         !slashMenuRef.current &&
-        dismissibleFollowup.current
+        dismissibleFollowup.current &&
+        (isWithinContainer ||
+          (activeRegion?.contains(containerRef.current) &&
+            activeRegion.querySelectorAll('[data-web-shell-composer-editor]')
+              .length === 1))
       ) {
         dismissibleFollowup.current();
         event.preventDefault();

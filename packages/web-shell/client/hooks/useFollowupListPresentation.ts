@@ -4,7 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { EditorState } from '@codemirror/state';
 import { useCallback, useMemo, useRef, useState } from 'react';
+
+export function followupCursorAtEnd({ doc, selection }: EditorState): boolean {
+  return (
+    selection.ranges.length === 1 &&
+    selection.main.empty &&
+    selection.main.head === doc.length
+  );
+}
+
+export function getFollowupCompletion(
+  text: string,
+  suggestion: string | null | undefined,
+): string | null {
+  return suggestion &&
+    suggestion.length > text.length &&
+    suggestion.startsWith(text)
+    ? suggestion
+    : null;
+}
 
 /**
  * Desktop multi-option groups show the first candidate as inline ghost
@@ -17,11 +37,7 @@ export function followupPrimaryHiddenFromList(
   draft: string,
   isTouch: boolean,
 ): boolean {
-  return (
-    !isTouch &&
-    suggestions.length > 0 &&
-    (suggestions[0]?.startsWith(draft) ?? false)
-  );
+  return !isTouch && !!getFollowupCompletion(draft, suggestions[0]);
 }
 
 export function followupListForPresentation(
@@ -41,7 +57,9 @@ export function useFollowupListPresentation(
 ): {
   suggestions: readonly string[];
   syncDraft: (text: string) => void;
+  onFollowupCursorChange: (atEnd: boolean) => void;
 } {
+  const [atEnd, onFollowupCursorChange] = useState(true);
   const suggestionsRef = useRef(suggestions);
   suggestionsRef.current = suggestions;
   const hiddenRef = useRef(false);
@@ -54,6 +72,7 @@ export function useFollowupListPresentation(
   hiddenRef.current = hidden;
   const syncDraft = useCallback(
     (text: string) => {
+      draftRef.current = text;
       const next = followupPrimaryHiddenFromList(
         suggestionsRef.current,
         text,
@@ -64,14 +83,15 @@ export function useFollowupListPresentation(
         setRevision((value) => value + 1);
       }
     },
-    [isTouch],
+    [draftRef, isTouch],
   );
   const presented = useMemo(
-    () => (hidden ? suggestions.slice(1) : suggestions),
-    [hidden, suggestions],
+    () => (hidden && atEnd ? suggestions.slice(1) : suggestions),
+    [hidden, atEnd, suggestions],
   );
   return {
     suggestions: presented,
     syncDraft,
+    onFollowupCursorChange,
   };
 }
