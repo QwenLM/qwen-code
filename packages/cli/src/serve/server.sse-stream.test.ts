@@ -14,7 +14,7 @@ import {
   baseOpts,
   WS_BOUND,
 } from './__tests__/server-test-fixture.js';
-import { ServerResponse } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { trace, type Span } from '@opentelemetry/api';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';

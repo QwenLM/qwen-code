@@ -1690,7 +1690,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp session permission and turn controls', () => {
   describe('POST /session/:id/permission/:requestId', () => {
     it('200 when bridge accepts the scoped vote', async () => {
       const bridge = fakeBridge();

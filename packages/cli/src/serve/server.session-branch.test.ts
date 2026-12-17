@@ -901,7 +901,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp session branch worktree isolation', () => {
   describe('POST /session/:id/branch', () => {
     it('publishes and activates a branch inside a new managed worktree', async () => {
       const repo = await fsp.mkdtemp(

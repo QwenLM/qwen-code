@@ -1444,7 +1444,7 @@ it.each(['patch', 'delete', 'delete-workspace'] as const)(
   },
 );
 
-describe('createServeApp', () => {
+describe('createServeApp workspace permissions status routes', () => {
   describe('read-only status routes', () => {
     it('registers workspace permissions without settings persistence and requires a live session for writes', async () => {
       const wsRoot = await fsp.mkdtemp(

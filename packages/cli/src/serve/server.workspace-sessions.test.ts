@@ -755,7 +755,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp workspace session catalog scans', () => {
   describe('GET /workspace/:id/sessions', () => {
     useSessionRuntime('qwen-serve-sessions-');
 

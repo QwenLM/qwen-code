@@ -1079,7 +1079,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp session create worktree isolation', () => {
   describe('POST /session', () => {
     // ── Worktree isolation ──────────────────────────────────────────
 

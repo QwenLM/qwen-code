@@ -22,7 +22,7 @@ import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/sett
 import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import supertest from 'supertest';
-import { WebSocket } from 'ws';
+import type { WebSocket } from 'ws';
 import {
   SessionIdCaseConflictError,
   SessionService,

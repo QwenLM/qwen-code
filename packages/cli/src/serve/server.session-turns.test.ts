@@ -19,7 +19,7 @@ import {
   InvalidClientIdError,
   SessionNotFoundError,
 } from './acp-session-bridge.js';
-import { ServerResponse } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import {
   PromptDeadlineExceededError,
   resolvePromptDeadlineMs,

@@ -1077,7 +1077,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp extension operation states', () => {
   describe('read-only status routes', () => {
     it('reports queued and running extension operation states', async () => {
       let releaseInstall: (() => void) | undefined;

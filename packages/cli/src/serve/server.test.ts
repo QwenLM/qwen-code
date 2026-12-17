@@ -948,7 +948,7 @@ describe('createServeApp ServeAppDeps.fsFactory wiring (#4175 PR 18)', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp host allowlist and auth middleware', () => {
   describe('host allowlist (loopback bind)', () => {
     it('rejects requests with an unrelated Host header', async () => {
       const app = createServeApp(baseOpts);

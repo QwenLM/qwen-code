@@ -1329,7 +1329,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp parent-scoped session pagination', () => {
   describe('GET /workspace/:id/sessions', () => {
     useSessionRuntime('qwen-serve-sessions-');
 

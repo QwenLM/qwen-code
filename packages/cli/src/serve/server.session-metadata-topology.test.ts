@@ -1233,7 +1233,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp session side-task and fork topology', () => {
   describe('POST /session/:id/side-task (skill-detail redaction, #9234)', () => {
     it('redacts skill bodies from the side-task response replay arrays', async () => {
       const commandsEvent = {

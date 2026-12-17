@@ -939,7 +939,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp transcript owning-workspace routing', () => {
   describe('GET /session/:id/transcript', () => {
     useSessionRuntime('qwen-serve-session-transcript-');
 

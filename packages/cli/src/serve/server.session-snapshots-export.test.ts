@@ -1420,7 +1420,7 @@ describe('createServeApp', () => {
   });
 });
 
-describe('createServeApp', () => {
+describe('createServeApp session export', () => {
   describe('GET /session/:id/export', () => {
     let previousRuntimeDir: string | undefined;
     let runtimeDir: string;

@@ -12,12 +12,8 @@ import {
   baseOpts,
 } from './__tests__/server-test-fixture.js';
 import { promises as fsp } from 'node:fs';
-import {
-  createServer,
-  request as httpRequest,
-  ServerResponse,
-} from 'node:http';
-import type { Server } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
+import type { Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
