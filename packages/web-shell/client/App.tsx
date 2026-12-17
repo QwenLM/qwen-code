@@ -247,7 +247,10 @@ import {
   sessionTabId,
   type ComposerChipTask,
 } from './utils/composerTasks';
-import { useOpenRemoteSession } from './hooks/use-open-remote-session';
+import {
+  useOpenRemoteSession,
+  useOpenSubSessionInPanel,
+} from './hooks/use-open-remote-session';
 import { usePrWatchesNavigation } from './hooks/use-pr-watches-navigation';
 import {
   getScheduledTaskActivityKey,
@@ -9263,6 +9266,10 @@ export function App({
     },
     t,
   );
+  const openSubSessionInPanel = useOpenSubSessionInPanel(
+    openRemoteSession,
+    openSessionPanel,
+  );
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -10214,10 +10221,10 @@ export function App({
     useState(false);
   const creatingMissingSessionRef = useRef(false);
   const {
-    followupState,
+    followupState: modelFollowup,
     onAcceptFollowup,
     onDismissFollowup,
-    followupSuggestions,
+    followupSuggestions: modelSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
     getMessages: getLatestMessages,
@@ -25153,6 +25160,9 @@ export function App({
   );
   const latestUserBlock = transcriptSummary.latestUserBlockForFailedPrompt;
   const visibleFailedPromptBlock =
+    !isPreparingPrompt &&
+    streamingState === 'idle' &&
+    !sessionHasActivePrompt &&
     failedPrompt &&
     latestUserBlock &&
     matchesUserMessageIdentity(
@@ -26445,7 +26455,7 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
-  const { leadingTail, prDetails } = useStatusTail({
+  const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
     prOptions:
       sessionIsStandalone ||
       hasQueuedPrompts ||
@@ -26455,6 +26465,8 @@ export function App({
             language: selectedLanguage,
             watch: autofixPrContextValue,
             compact: compactShell,
+            preparing:
+              isPreparingPrompt && connected && !sessionHasActivePrompt,
             submit: (prompt, commit) =>
               editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
             clear: clearFollowup,
@@ -26477,11 +26489,17 @@ export function App({
     showTasks: environmentPanelItems.includes('subSessions'),
     onTasks: subSessions.banner.onOpenPanel,
     onGit: handleOpenGitDiff,
-    suggestions: followupSuggestions,
     empty: !hasComposerText && !hasComposerAttachments,
     editorRef,
     expand: expandMobileComposerIfCollapsed,
   });
+  const hidePredictions =
+    hasStatusActions ||
+    approvalOverlayActive ||
+    showCurrentRetryHint ||
+    !!visibleFailedPromptBlock;
+  const followupState = hidePredictions ? undefined : modelFollowup;
+  const followupSuggestions = hidePredictions ? [] : modelSuggestions;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: withModelRetry(
@@ -26491,7 +26509,6 @@ export function App({
         handleRetry,
       ),
       leadingTailKey: 'session-agent-runs',
-      hidden: !!prDetails,
       suggestions: followupSuggestions,
       disabled: tailDisabled,
       editorRef,
@@ -28083,6 +28100,11 @@ export function App({
                           'restart_recovery',
                         ) ?? false
                       }
+                      dismissSupported={
+                        connection.capabilities?.features?.includes(
+                          'restart_recovery_dismiss',
+                        ) ?? false
+                      }
                       workspaceCwds={recoveryWorkspaceCwds}
                       workspaceLabels={recoveryWorkspaceLabels}
                     />
@@ -29431,6 +29453,7 @@ export function App({
                     ) : (
                       <SessionOverviewPanel
                         onOpenSession={handleOpenSessionFromOverview}
+                        onOpenSessionInPanel={openSubSessionInPanel}
                         // Split view cannot exist below the breakpoint; the
                         // panel hides the action when the prop is absent.
                         onOpenSplit={isLargeScreen ? openSplitView : undefined}
@@ -30373,21 +30396,8 @@ export function App({
                                 }
                                 showRetryHint={showCurrentRetryHint}
                                 onRetryClick={handleRetry}
-                                failedPromptMessageId={
-                                  isPreparingPrompt ||
-                                  streamingState !== 'idle' ||
-                                  sessionHasActivePrompt
-                                    ? undefined
-                                    : visibleFailedPromptBlock?.id
-                                }
-                                failedPromptStatus={
-                                  isPreparingPrompt ||
-                                  streamingState !== 'idle' ||
-                                  sessionHasActivePrompt ||
-                                  !visibleFailedPromptBlock
-                                    ? undefined
-                                    : failedPrompt?.reason
-                                }
+                                failedPromptMessageId={visibleFailedPromptBlock?.id}
+                                failedPromptStatus={visibleFailedPromptBlock ? failedPrompt?.reason : undefined}
                                 onRetryFailedPrompt={handleFailedPromptRetry}
                                 onEditUserMessage={
                                   userMessageEditing

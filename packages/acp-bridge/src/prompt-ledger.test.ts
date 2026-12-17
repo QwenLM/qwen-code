@@ -5,8 +5,14 @@
  */
 
 import {
+  appendFileSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -21,8 +27,11 @@ import * as noFollowOpen from '@qwen-code/qwen-code-core/utils/no-follow-open.js
 import { UNVERIFIABLE_IDENTITY_CODE } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import {
   appendPromptLedgerRecord,
+  appendPromptLedgerRecoveryDismissed,
   danglingInFlightPromptIds,
+  isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
+  readPromptLedgerEntriesAsync,
   readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
   type PromptLedgerRecord,
@@ -637,6 +646,199 @@ describe('readPromptLedgerRecordsAsync safety and cancellation', () => {
       await expect(readFallback(filePath)).rejects.toMatchObject({
         code: 'ELOOP',
       });
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+});
+
+describe('appendPromptLedgerRecoveryDismissed + readPromptLedgerEntriesAsync', () => {
+  const ledgerPath = (name: string) =>
+    path.join(tmpRoot, `${name}.ledger.jsonl`);
+
+  it('appends a recovery_dismissed watermark invisible to prompt-record readers', async () => {
+    const filePath = ledgerPath('dismiss-roundtrip');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    appendPromptLedgerRecoveryDismissed(filePath, 2000);
+
+    const entries = await readPromptLedgerEntriesAsync(filePath);
+    expect(entries).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+      { v: 1, kind: 'recovery_dismissed', at: 2000 },
+    ]);
+    expect(isPromptLedgerRecoveryDismissedRecord(entries[1]!)).toBe(true);
+    expect(isPromptLedgerTerminalRecord(entries[1]!)).toBe(false);
+
+    // Prompt-record consumers must never mistake a dismissal for a prompt outcome.
+    const records = await readPromptLedgerRecordsAsync(filePath);
+    expect(records).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+    ]);
+    expect(danglingInFlightPromptIds(records)).toEqual(['p1']);
+    expect(recentPromptTerminalRecords(records)).toEqual([]);
+  });
+
+  it('seals a torn tail before appending a dismissal without losing it', async () => {
+    const filePath = ledgerPath('dismiss-torn-tail');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    appendFileSync(filePath, '{"v":1,"promptId":"p2","state":"in_fl', 'utf8');
+
+    appendPromptLedgerRecoveryDismissed(filePath, 2000);
+    const entries = await readPromptLedgerEntriesAsync(filePath);
+    expect(entries).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+      { v: 1, kind: 'recovery_dismissed', at: 2000 },
+    ]);
+  });
+
+  it('refuses to create a missing file or append to non-regular targets', () => {
+    const missingPath = ledgerPath('dismiss-missing');
+    expect(() =>
+      appendPromptLedgerRecoveryDismissed(missingPath, 2000),
+    ).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+    expect(existsSync(missingPath)).toBe(false);
+
+    expect(() =>
+      appendPromptLedgerRecoveryDismissed(missingPath, Number.NaN),
+    ).toThrow(RangeError);
+
+    const dirPath = path.join(tmpRoot, 'dismiss-dir');
+    mkdirSync(dirPath, { recursive: true });
+    expect(() => appendPromptLedgerRecoveryDismissed(dirPath, 2000)).toThrow(
+      expect.objectContaining({ code: 'EISDIR' }),
+    );
+
+    if (process.platform === 'win32') return;
+    const target = ledgerPath('dismiss-symlink-target');
+    appendPromptLedgerRecord(target, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    const beforeTarget = readFileSync(target, 'utf8');
+    const link = ledgerPath('dismiss-symlink');
+    symlinkSync(target, link);
+    expect(() => appendPromptLedgerRecoveryDismissed(link, 2000)).toThrow(
+      expect.objectContaining({ code: 'ELOOP' }),
+    );
+    expect(readFileSync(target, 'utf8')).toBe(beforeTarget);
+
+    const fifoPath = ledgerPath('dismiss-fifo');
+    execFileSync('mkfifo', [fifoPath]);
+    // Hold a non-blocking read end open so O_WRONLY|O_NONBLOCK succeeds and
+    // exercises the post-open `writeStat.isFile()` regular-file check (EINVAL).
+    const readerFd = openSync(
+      fifoPath,
+      fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
+    );
+    try {
+      expect(() => appendPromptLedgerRecoveryDismissed(fifoPath, 2000)).toThrow(
+        expect.objectContaining({ code: 'EINVAL' }),
+      );
+    } finally {
+      closeSync(readerFd);
+    }
+  });
+
+  it('enforces symlink, zero-inode, and swap-race checks on the non-O_NOFOLLOW fallback path', async () => {
+    const regularPath = ledgerPath('dismiss-fallback-regular');
+    appendPromptLedgerRecord(regularPath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    const symlinkTarget = ledgerPath('dismiss-fallback-link-target');
+    appendPromptLedgerRecord(symlinkTarget, {
+      v: 1,
+      promptId: 'p2',
+      state: 'in_flight',
+      at: 1000,
+    });
+    const beforeTarget = readFileSync(symlinkTarget, 'utf8');
+    const symlinkPath = ledgerPath('dismiss-fallback-link');
+    if (process.platform !== 'win32') {
+      symlinkSync(symlinkTarget, symlinkPath);
+    }
+
+    let mode: 'normal' | 'zero-ino' | 'swap-ino' = 'normal';
+    vi.resetModules();
+    vi.doMock('node:fs', async () => {
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const { O_NOFOLLOW: _omitted, ...restConstants } = actual.constants;
+      const modified = {
+        ...actual,
+        constants: restConstants,
+        lstatSync: ((
+          p: Parameters<typeof actual.lstatSync>[0],
+          opts?: Parameters<typeof actual.lstatSync>[1],
+        ) => {
+          const real = actual.lstatSync(
+            p,
+            opts as never,
+          ) as unknown as BigIntStats;
+          if (mode === 'normal') return real;
+          const patched = Object.create(Object.getPrototypeOf(real));
+          Object.assign(patched, real, {
+            ino:
+              mode === 'zero-ino'
+                ? typeof real.ino === 'bigint'
+                  ? 0n
+                  : 0
+                : typeof real.ino === 'bigint'
+                  ? real.ino + 1n
+                  : real.ino + 1,
+          });
+          return patched;
+        }) as typeof actual.lstatSync,
+      };
+      return { ...modified, default: modified };
+    });
+
+    try {
+      const mod = await import('./prompt-ledger.js');
+
+      // 1) Legitimate regular file appends cleanly via the lstat->open->fstat path.
+      mode = 'normal';
+      mod.appendPromptLedgerRecoveryDismissed(regularPath, 2000);
+      expect(await mod.readPromptLedgerEntriesAsync(regularPath)).toEqual([
+        { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+        { v: 1, kind: 'recovery_dismissed', at: 2000 },
+      ]);
+
+      // 2) Symlink refuses with ELOOP without touching target.
+      if (process.platform !== 'win32') {
+        expect(() =>
+          mod.appendPromptLedgerRecoveryDismissed(symlinkPath, 2500),
+        ).toThrow(expect.objectContaining({ code: 'ELOOP' }));
+        expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
+      }
+
+      // 3) Volume reporting ino === 0n fails closed with EUNVERIFIABLE without writing.
+      mode = 'zero-ino';
+      expect(() =>
+        mod.appendPromptLedgerRecoveryDismissed(symlinkTarget, 3000),
+      ).toThrow(expect.objectContaining({ code: UNVERIFIABLE_IDENTITY_CODE }));
+      expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
+
+      // 4) Path swapped between lstat and open fails closed with ELOOP without writing.
+      mode = 'swap-ino';
+      expect(() =>
+        mod.appendPromptLedgerRecoveryDismissed(symlinkTarget, 4000),
+      ).toThrow(expect.objectContaining({ code: 'ELOOP' }));
+      expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
     } finally {
       vi.doUnmock('node:fs');
       vi.resetModules();

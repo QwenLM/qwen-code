@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import {
   isValidMemoryBudgetMb,
   memoryBudgetRangeError,
@@ -16,6 +17,7 @@ import {
   normalizeMaxJournalEvents,
 } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 
 const MAX_EVENT_RING_SIZE = 1_000_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -361,4 +363,53 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
       );
     }
   }
+}
+
+export type WorkspaceConflict =
+  | { kind: 'duplicate'; workspace: string }
+  | { kind: 'nested'; parent: string; child: string };
+
+// Callers must canonicalize paths first (e.g. via realpath) so symlink aliases
+// resolve to one physical directory before duplicate/nesting checks.
+export function findWorkspaceConflict(
+  canonicalWorkspaces: readonly string[],
+): WorkspaceConflict | undefined {
+  const seenCanonicalWorkspaces = new Set<string>();
+  for (const workspace of canonicalWorkspaces) {
+    if (seenCanonicalWorkspaces.has(workspace)) {
+      return { kind: 'duplicate', workspace };
+    }
+    seenCanonicalWorkspaces.add(workspace);
+  }
+  for (let i = 0; i < canonicalWorkspaces.length; i++) {
+    for (let j = i + 1; j < canonicalWorkspaces.length; j++) {
+      const first = canonicalWorkspaces[i]!;
+      const second = canonicalWorkspaces[j]!;
+      const firstRel = path.relative(first, second);
+      const secondRel = path.relative(second, first);
+      if (isContainedRelative(firstRel)) {
+        return { kind: 'nested', parent: first, child: second };
+      }
+      if (isContainedRelative(secondRel)) {
+        return { kind: 'nested', parent: second, child: first };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function validateDistinctNonNestedWorkspaces(
+  canonicalWorkspaces: readonly string[],
+): void {
+  const conflict = findWorkspaceConflict(canonicalWorkspaces);
+  if (!conflict) return;
+  if (conflict.kind === 'duplicate') {
+    throw new Error(
+      `Duplicate --workspace value resolves to ${JSON.stringify(conflict.workspace)}.`,
+    );
+  }
+  throw new Error(
+    `Nested --workspace values are not supported: ` +
+      `${JSON.stringify(conflict.child)} is inside ${JSON.stringify(conflict.parent)}.`,
+  );
 }
