@@ -1177,6 +1177,59 @@ describe('useVoiceCapture', () => {
     ]);
     expect(capture?.status).toBe('transcribing');
   });
+
+  it('finalizes with stop when releaseHold runs after recording is active', async () => {
+    const result = await renderHookHost();
+    await act(async () => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+    await act(async () => {
+      ws.onopen?.();
+    });
+    expect(capture?.status).toBe('recording');
+
+    await act(async () => {
+      result.releaseHold();
+    });
+    expect(capture?.status).toBe('transcribing');
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(ws.sent).toEqual([
+      JSON.stringify({ type: 'start' }),
+      JSON.stringify({ type: 'stop' }),
+    ]);
+  });
+
+  it('does not arm a no-response timer when ready arrives before audio is ready', async () => {
+    vi.useFakeTimers();
+    const mic = deferGetUserMedia();
+    const result = await renderHookHost();
+    act(() => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+    await act(async () => {
+      ws.onopen?.();
+    });
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({ type: 'ready', streaming: false, model: 'm' }),
+      } as MessageEvent);
+    });
+    await act(async () => {
+      mic.resolve({ getTracks: () => [track] });
+      await Promise.resolve();
+    });
+    expect(capture?.status).toBe('recording');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(capture?.status).toBe('recording');
+  });
 });
 
 describe('useVoiceCapture flush', () => {
