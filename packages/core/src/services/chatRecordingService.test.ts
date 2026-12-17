@@ -1816,6 +1816,35 @@ describe('ChatRecordingService', () => {
   });
 
   describe('rewindRecording', () => {
+    it.each(['live', 'full restore'])(
+      'keeps rejected turns rewindable through %s',
+      async (mode) => {
+        user('keep', undefined, undefined, 'p1');
+        reply('answer');
+        const before = (await flushedAll()).at(-1)!;
+        for (const id of ['p2', 'p3']) {
+          user('blocked', undefined, undefined, id);
+          svc.recordInputRejection(id);
+        }
+        expect(svc.getRejectedPromptSuccessor('p2')).toBeNull();
+        user('later', undefined, undefined, 'p4');
+        if (mode === 'full restore')
+          svc.rebuildTurnBoundaries(await flushedAll());
+        expect(svc.getRejectedPromptSuccessor('p2')).toBe('p4');
+        expect(svc.getRejectedPromptSuccessor('p1')).toBeUndefined();
+        svc.rewindRecording(svc.getRewindTurnIndex('p2'), {
+          truncatedCount: 3,
+        });
+        expect(
+          (await flushedAll()).findLast((r) => r.subtype === 'rewind')
+            ?.parentUuid,
+        ).toBe(before.uuid);
+        user('replacement', undefined, undefined, 'p2');
+        expect(svc.getRejectedPromptSuccessor('p2')).toBeUndefined();
+        await svc.flush();
+      },
+    );
+
     it.each(['live', 'full restore', 'selective restore'])(
       'rewinds hooks recorded before the prompt through %s',
       async (mode) => {
