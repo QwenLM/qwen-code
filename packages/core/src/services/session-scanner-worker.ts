@@ -23,6 +23,7 @@ export type SessionScannerWorkerOp =
   | 'verify-prefix'
   | 'scan-prompt-time'
   | 'scan-pr-commands'
+  | 'scan-posted-comments'
   | 'scan-artifacts'
   | 'aggregate-token-ledger';
 

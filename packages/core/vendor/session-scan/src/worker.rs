@@ -19,6 +19,7 @@ use crate::catalog::{cmd_scan_catalog_to, cmd_scan_project_ids_to, DEFAULT_MAX_F
 use crate::dir_fingerprint::{cmd_dir_fingerprint_with_io, DEFAULT_DIR_FINGERPRINT_MAX_FILES};
 use crate::json::{write_json_str, JsonParser};
 use crate::ledger::cmd_aggregate_token_ledger_to;
+use crate::posted_comments::{cmd_scan_posted_comments_to, PostedCommentsError};
 use crate::pr_commands::cmd_scan_pr_commands_with_io;
 use crate::prompt_time::{
     cmd_scan_prompt_time_with_io, PromptTimeScanError, DEFAULT_MAX_INDEX_BYTES,
@@ -56,6 +57,7 @@ pub(crate) const WORKER_CAPABILITIES: &[&str] = &[
     "verify-prefix",
     "scan-prompt-time",
     "scan-pr-commands",
+    "scan-posted-comments",
     "scan-artifacts",
     "aggregate-token-ledger",
 ];
@@ -841,6 +843,23 @@ fn execute_worker_task<W: Write + Send>(
                 }
             })?;
         }
+        "scan-posted-comments" => {
+            let parsed = parse_scan_posted_comments_args(&req.args)?;
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            cmd_scan_posted_comments_to(
+                &parsed.file_path,
+                parsed.offset,
+                parsed.max_line_bytes,
+                &mut output_sink,
+                &cancel,
+            )
+            .map_err(|e| match e {
+                PostedCommentsError::Io(ioe) => WorkerError::io(ioe),
+            })?;
+        }
         "scan-artifacts" => {
             let parsed = parse_scan_artifacts_args(&req.args)?;
             let permit = runtime.acquire_task_threads(parsed.threads);
@@ -1335,6 +1354,53 @@ fn parse_scan_pr_commands_args(args: &[String]) -> Result<ScanPrCommandsArgs, Wo
     Ok(ScanPrCommandsArgs {
         threads,
         files_stdin,
+    })
+}
+
+struct ScanPostedCommentsArgs {
+    file_path: String,
+    offset: u64,
+    max_line_bytes: usize,
+}
+
+fn parse_scan_posted_comments_args(args: &[String]) -> Result<ScanPostedCommentsArgs, WorkerError> {
+    let Some(file_path) = args.first() else {
+        return Err(WorkerError::usage(
+            "scan-posted-comments requires a transcript path",
+        ));
+    };
+    let mut offset: Option<u64> = None;
+    let mut max_line_bytes: Option<usize> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--offset" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => offset = Some(v),
+                    None => return Err(WorkerError::usage("invalid --offset")),
+                }
+            }
+            "--max-line-bytes" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(v) => max_line_bytes = Some(v),
+                    None => return Err(WorkerError::usage("invalid --max-line-bytes")),
+                }
+            }
+            other => return Err(WorkerError::usage(format!("unknown option: {}", other))),
+        }
+        i += 1;
+    }
+    let (Some(offset), Some(max_line_bytes)) = (offset, max_line_bytes) else {
+        return Err(WorkerError::usage(
+            "scan-posted-comments requires --offset and --max-line-bytes",
+        ));
+    };
+    Ok(ScanPostedCommentsArgs {
+        file_path: file_path.clone(),
+        offset,
+        max_line_bytes,
     })
 }
 
@@ -2129,6 +2195,53 @@ mod tests {
         let mut out = Vec::new();
         write_json_str(&mut out, s).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn worker_scan_posted_comments_matches_oneshot() {
+        let tmp = TempDir::new("posted-comments");
+        let transcript = tmp.0.join("session.jsonl");
+        let body = concat!(
+            "{\"type\":\"ui_telemetry\",\"note\":\"plain\"}\n",
+            "{\"type\":\"assistant\",\"message\":{\"parts\":[{\"functionCall\":{\"id\":\"a\"}}]}}\n",
+            "{\"type\":\"user\",\"message\":{\"parts\":[{\"functionResponse\":{\"id\":\"a\"}}]}}\n",
+            "{\"type\":\"ui_telemetry\",\"x\":2}\n"
+        );
+        fs::write(&transcript, body).unwrap();
+        let path = transcript.to_str().unwrap();
+        let input = format!(
+            "{{\"id\":1,\"op\":\"scan-posted-comments\",\"args\":[{},\"--offset\",\"0\",\"--max-line-bytes\",\"4096\"],\"stream\":true}}\n",
+            json_escape_str(path)
+        );
+        let lines = run_session(&input, 2);
+        assert!(
+            lines[0].contains("\"scan-posted-comments\""),
+            "ready frame must advertise scan-posted-comments: {}",
+            lines[0]
+        );
+        let mut collected = String::new();
+        let mut saw_done = false;
+        for line in &lines {
+            if line.starts_with("{\"id\":1,\"type\":\"chunk\"") {
+                let idx = line.find("\"data\":").unwrap() + "\"data\":".len();
+                let end = line.rfind('}').unwrap();
+                let mut p = JsonParser::new(&line.as_bytes()[idx..end]);
+                collected.push_str(&p.parse_string().unwrap());
+            } else if line == "{\"id\":1,\"type\":\"done\"}" {
+                saw_done = true;
+            }
+        }
+        assert!(saw_done);
+        let mut direct = Vec::new();
+        cmd_scan_posted_comments_to(
+            path,
+            0,
+            4096,
+            &mut direct,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(collected, String::from_utf8(direct).unwrap());
     }
 
     // Enough entries that one catalog scan takes milliseconds, so a queued tail
