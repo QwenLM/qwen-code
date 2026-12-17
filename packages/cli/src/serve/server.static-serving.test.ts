@@ -267,6 +267,7 @@ describe('createServeApp', () => {
       '/plugins',
       '/channels',
       '/channel-events',
+      '/event-inbox',
       '/live',
       '/scheduled-tasks',
       '/pr-watches',
