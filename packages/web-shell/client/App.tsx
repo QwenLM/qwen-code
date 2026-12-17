@@ -23441,8 +23441,10 @@ export function App({
                 );
                 return false;
               }
-              runBackendCompressSlashCommand(controls, (key) =>
-                pushToast('info', t(key)),
+              runBackendCompressSlashCommand(
+                controls,
+                (key) => pushToast('info', t(key)),
+                text.slice(match[0].length).trim(),
               );
               return true;
             }

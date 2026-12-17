@@ -33,6 +33,25 @@ describe('App typed /compress', () => {
     expect(strip?.dataset['state']).toBe('compressing');
   });
 
+  it('forwards focus instructions typed after /compress', async () => {
+    mockConnection.commands = [
+      { name: 'compress', description: '', source: 'builtin-command' },
+    ];
+    mockSessionActions.sendPrompt.mockReturnValueOnce(new Promise(() => {}));
+    renderApp();
+    await flush();
+    await act(async () => {
+      expect(
+        testState.latestChatEditorProps!.onSubmit('/compress focus on API'),
+      ).toBe(true);
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledExactlyOnceWith(
+      '/compress focus on API',
+      { suppressInputHistory: true },
+    );
+  });
+
   it('does not refocus the editor after a strip action on coarse pointers', async () => {
     mockConnection.commands = [
       { name: 'compress', description: '', source: 'builtin-command' },

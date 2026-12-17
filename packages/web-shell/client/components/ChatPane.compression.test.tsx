@@ -431,6 +431,22 @@ describe('ChatPane compression controls', () => {
     expect(document.activeElement).toBe(editor);
   });
 
+  it('forwards focus instructions typed after /compress', async () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    sendPrompt.mockReturnValueOnce(new Promise(() => {}));
+    render();
+    await act(async () => {
+      expect(latestOnSubmit!('/compress focus on API')).toBe(true);
+      await Promise.resolve();
+    });
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(
+      '/compress focus on API',
+      { suppressInputHistory: true },
+    );
+  });
+
   it('mounts the compression strip for typed /compress without a context usage opener', async () => {
     connectionState.commands = [
       { name: 'compress', source: 'builtin-command' },

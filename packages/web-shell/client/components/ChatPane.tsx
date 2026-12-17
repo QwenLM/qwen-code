@@ -1287,9 +1287,8 @@ export function ChatPane({
         return true;
       }
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
-      const slashCommand = trimmed
-        .match(SLASH_COMMAND_PATTERN)?.[1]
-        ?.toLowerCase();
+      const slashMatch = trimmed.match(SLASH_COMMAND_PATTERN);
+      const slashCommand = slashMatch?.[1]?.toLowerCase();
       if (
         slashCommand &&
         isBackendSlashCommandBlocked(slashCommand, backendCaps)
@@ -1308,8 +1307,11 @@ export function ChatPane({
             reportError(new Error(message), message);
             return false;
           }
-          runBackendCompressSlashCommand(controls, (key) =>
-            reportError(new Error(t(key)), t('messageDelete.commandFailed')),
+          runBackendCompressSlashCommand(
+            controls,
+            (key) =>
+              reportError(new Error(t(key)), t('messageDelete.commandFailed')),
+            trimmed.slice(slashMatch?.[0].length ?? 0).trim(),
           );
           return true;
         }
