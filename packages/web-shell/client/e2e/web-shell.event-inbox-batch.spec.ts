@@ -147,3 +147,84 @@ test('Event Inbox confirms filtered cleanup and retries only failed sessions @sm
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
   expect(deletes).toEqual([{ sessionIds: ['match-two'], requireIdle: true }]);
 });
+
+test('merged review cleanup never includes an author via a visible error @smoke', async ({
+  page,
+}, testInfo) => {
+  const workspaceCwd = '/tmp/inbox-roles';
+  const sessions = (['fix', 'review', 'verify'] as const).map((role, i) => ({
+    workspaceCwd,
+    sessionId: role,
+    displayName: `worker-${role}`,
+    hasTurnError: role === 'fix',
+    hasActivePrompt: false,
+    clientCount: 1,
+    updatedAt: '2026-12-14T10:00:00.000Z',
+    prs: [
+      {
+        role,
+        number: i + 1,
+        url: `https://github.com/example/project/pull/${i + 1}`,
+        state: 'merged' as const,
+      },
+    ],
+  }));
+  await installMockDaemon(
+    page,
+    createWebShellDaemonScenario({
+      workspaceCwd,
+      sessionId: 'chat',
+      sessions,
+      capabilities: {
+        features: [
+          'session_events',
+          'session_source_metadata',
+          'workspace_session_live_state',
+          'workspace_session_metadata',
+          'session_archive',
+          'session_archive_idle_guard',
+        ],
+      },
+    }),
+    { baseURL: String(testInfo.project.use.baseURL) },
+  );
+  const calls: unknown[] = [];
+  await page.route('**/sessions/archive', async (route) => {
+    calls.push(route.request().postDataJSON());
+    await route.fulfill({
+      json: {
+        archived: ['review', 'verify'],
+        alreadyArchived: [],
+        notFound: [],
+        errors: [],
+      },
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/event-inbox');
+  const byId = (key: string) => page.getByTestId(`event-inbox-${key}`);
+  await expect(byId('card')).toHaveCount(4);
+  await byId('binding').selectOption('merged');
+  await expect(byId('card')).toHaveCount(3);
+  await byId('batch').click();
+  await byId('merged').click();
+  await expect(page.getByRole('alertdialog')).not.toContainText('worker-fix');
+  await byId('confirm').click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  expect(calls).toEqual([
+    {
+      sessionIds: expect.arrayContaining(['review', 'verify']),
+      requireIdle: true,
+    },
+  ]);
+  expect(calls[0]).toHaveProperty('sessionIds.length', 2);
+  await byId('batch').click();
+  await byId('select').click();
+  await expect(byId('check')).toHaveCount(2);
+  await byId('check').first().click();
+  await byId('batch').click();
+  await byId('selected-ack').click();
+  await expect(byId('card')).toHaveCount(2);
+  await byId('undo').click();
+  await expect(byId('card')).toHaveCount(3);
+});

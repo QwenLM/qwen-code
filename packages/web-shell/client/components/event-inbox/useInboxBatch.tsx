@@ -322,7 +322,8 @@ export function useInboxBatch(props: Props) {
       />
     ),
     checkbox: (item: EventInboxItem) =>
-      checked && (
+      checked &&
+      visible.get(item.entityKey)?.includes(item.id) && (
         <Checkbox
           data-testid="event-inbox-check"
           disabled={busy}

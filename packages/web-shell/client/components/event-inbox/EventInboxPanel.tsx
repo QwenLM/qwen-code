@@ -735,21 +735,26 @@ export function EventInboxPanel({
     [acknowledgeItems],
   );
 
-  const handleAckVisible = useCallback(() => {
-    const ackableVisible = visibleItems.filter((item) => item.ackable);
-    acknowledgeItems(ackableVisible, true, true);
-  }, [acknowledgeItems, visibleItems]);
+  // Non-PR alerts stay visible but must not bypass a binding filter in bulk actions.
+  const batchItems = useMemo(() => {
+    if (activeTab === 'resolved') return [];
+    return binding === 'all'
+      ? visibleItems
+      : visibleItems.filter((item) => matchesEventInboxFilter(item, 'pr'));
+  }, [activeTab, binding, visibleItems]);
+  const ackableVisible = batchItems.filter((item) => item.ackable);
+  const handleAckVisible = () => acknowledgeItems(ackableVisible, true, true);
 
   const batch = useInboxBatch({
     cards,
     sessions: sessionsByIdentity,
     primary: primaryCwd,
-    visible: activeTab === 'resolved' ? [] : visibleItems,
+    visible: batchItems,
     duplicate: duplicateLiveSessionIds,
     onOpenSession,
     onCurrentSessionRemoved,
     setError: setActionError,
-    acknowledge: (items) => acknowledgeItems(items, false),
+    acknowledge: (items) => acknowledgeItems(items, false, true),
     ready: (card) =>
       available &&
       (card.sourceType === 'standalone'
@@ -934,13 +939,7 @@ export function EventInboxPanel({
     [splitRatio],
   );
 
-  const ackableVisibleCount = useMemo(
-    () =>
-      activeTab === 'resolved'
-        ? 0
-        : visibleItems.filter((item) => item.ackable).length,
-    [activeTab, visibleItems],
-  );
+  const ackableVisibleCount = ackableVisible.length;
 
   const resolvedReasonById = useMemo(() => {
     const map = new Map<string, 'auto_resolved' | 'acked'>();

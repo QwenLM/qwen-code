@@ -8,7 +8,7 @@ A session may have several PRs. Filtering by any binding can misclassify the eve
 
 ## Design
 
-In `components/event-inbox`, filter PR events before chip counts and `visibleItems` in `EventInboxPanel`. Match the summary number and signal, using the last merged binding for cleanup. Explicit roles take precedence over legacy review provenance for review/verify presets. Exclusions preserve unknowns. Non-PR events pass through; combine with the PR chip to isolate merged reviews for downstream actions.
+In `components/event-inbox`, filter PR events before chip counts and `visibleItems` in `EventInboxPanel`. Match the summary number and signal, using the last merged binding for cleanup. Explicit roles take precedence over legacy review provenance for review/verify presets. Exclusions preserve unknowns. Non-PR alerts stay visible. With a binding filter active, only matching PR events participate in selection, bulk mutations and bulk Done. Both selected and filtered Done support undo.
 
 Keep the latest batch patch in memory. Undo compares the acknowledgement instance and current raw fingerprint. Resolved allows individual restoration of current acknowledgements, including after reload. Confirm clearing all local ignores independently of filters. Reconcile from current data only; retain natural history. Existing limits (500 ignores, 200 history rows) and best-effort browser storage apply; no cross-tab transaction.
 
