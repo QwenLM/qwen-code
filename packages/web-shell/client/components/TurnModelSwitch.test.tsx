@@ -52,8 +52,16 @@ vi.mock('./ui/dropdown-menu', () => ({
     <div data-dropdown-menu>{children}</div>
   ),
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => children,
-  DropdownMenuContent: ({ children }: { children: ReactNode }) => (
-    <div data-dropdown-content>{children}</div>
+  DropdownMenuContent: ({
+    children,
+    align,
+  }: {
+    children: ReactNode;
+    align?: string;
+  }) => (
+    <div data-dropdown-content data-align={align}>
+      {children}
+    </div>
   ),
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => (
     <div data-dropdown-label>{children}</div>
@@ -320,6 +328,11 @@ describe('session-only recovery', () => {
       '[data-testid="turn-model-switch-trigger"]',
     )!;
     expect(trigger.textContent).toBe('换模型重试');
+    expect(
+      document
+        .querySelector('[data-dropdown-content]')
+        ?.getAttribute('data-align'),
+    ).toBe('start');
     await act(async () => {
       item.click();
       item.click();
@@ -673,7 +686,15 @@ describe('session-only recovery', () => {
       '[data-testid="turn-model-switch-trigger"]',
     )!;
     expect(continueButton.className).toContain('rounded-e-none');
+    expect(continueButton.className).toContain('pointer-coarse:min-h-[44px]');
     expect(splitTrigger.className).toContain('rounded-s-none');
+    expect(splitTrigger.className).toContain('pointer-coarse:min-h-[44px]');
+    expect(splitTrigger.className).toContain('pointer-coarse:min-w-[44px]');
+    expect(
+      document
+        .querySelector('[data-dropdown-content]')
+        ?.getAttribute('data-align'),
+    ).toBe('end');
 
     state.currentModel = 'beta(openai)';
     act(() =>
