@@ -307,3 +307,40 @@ it('leaves a directly embedded shell on its original inline navigation', async (
   expect(host.querySelector('aside')).toBeNull();
   expect(host.querySelector('input[type="search"]')).not.toBeNull();
 });
+
+it('keeps font-size switching in the header instead of a persistent bottom card when expanded', async () => {
+  window.localStorage.removeItem('qwen-code-web-shell-font-scale');
+  try {
+    await boot();
+    const aside = host.querySelector('aside')!;
+    expect(
+      aside.querySelector('[data-web-shell-font-scale-switcher="full"]'),
+    ).toBeNull();
+    const headerSwitcher = aside.querySelector(
+      `.${styles.topRowActions} [data-web-shell-font-scale-switcher="compact"] button`,
+    ) as HTMLButtonElement | null;
+    expect(headerSwitcher).not.toBeNull();
+    expect(headerSwitcher?.textContent).toBe('Aa');
+
+    await act(async () => headerSwitcher!.click());
+    expect(window.localStorage.getItem('qwen-code-web-shell-font-scale')).toBe(
+      'large',
+    );
+
+    const toggle = aside.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    )!;
+    await act(async () => toggle.click());
+    expect(aside.classList.contains(styles.collapsed)).toBe(true);
+    expect(
+      aside.querySelector(
+        `.${styles.topRowActions} [data-web-shell-font-scale-switcher="compact"]`,
+      ),
+    ).toBeNull();
+    expect(
+      aside.querySelector('[data-web-shell-font-scale-switcher="compact"]'),
+    ).not.toBeNull();
+  } finally {
+    window.localStorage.removeItem('qwen-code-web-shell-font-scale');
+  }
+});

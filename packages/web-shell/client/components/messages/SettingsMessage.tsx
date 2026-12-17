@@ -52,9 +52,12 @@ import {
   LANGUAGE_SETTING_KEY,
   themeSettingToWebShellTheme,
   useTheme,
+  useThemePresets,
   webShellThemeToSettingValue,
   type WebShellTheme,
 } from '../../themeContext';
+import { AppearanceSettings } from '../../themes/AppearanceSettings';
+import { BrowserAppearanceContext } from '../../themes/useBrowserAppearance';
 import {
   ModelManagementSection,
   WorkspaceModelSettings,
@@ -66,6 +69,7 @@ import {
   isUserOnlySetting,
 } from './settings-scope-policy';
 import { OutputLanguageCombobox } from './OutputLanguageCombobox';
+import { ApprovalModeCheckboxes } from './ApprovalModeCheckboxes';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -206,17 +210,11 @@ const SUB_DIALOG_KEYS = new Set([
   'modelFallbacks',
 ]);
 const HIDDEN_SETTING_KEYS = new Set([
-  'ui.allowedApprovalModes',
-  'ui.hideTips',
   'ui.enableUserFeedback',
   // Compact behavior is fixed on in the web shell; the daemon schema still
   // carries the retired setting, so keep it hidden from the panel.
   'ui.compactMode',
   'mcpServers',
-  'model.reasoningEffort',
-  // Read by the composer to default new sessions to worktree mode; the
-  // configuration surface is settings.json, not a panel row.
-  'worktree.defaultForNewSessions',
 ]);
 const LIVE_SETTING_KEYS = new Set([
   'experimental.liveVoice.enabled',
@@ -246,7 +244,10 @@ function formatSettingCategory(category: string, t: Translator): string {
 export function formatSettingLabel(
   setting: DaemonSettingDescriptor,
   t: Translator,
+  appearance = false,
 ): string {
+  if (appearance && setting.key === THEME_SETTING_KEY)
+    return t('appearance.shared');
   return translateSettingText(
     t,
     `settings.label.${setting.key}`,
@@ -257,7 +258,10 @@ export function formatSettingLabel(
 function formatSettingDescription(
   setting: DaemonSettingDescriptor,
   t: Translator,
+  appearance = false,
 ): string | undefined {
+  if (appearance && setting.key === THEME_SETTING_KEY)
+    return t('appearance.sharedHint');
   if (!setting.description) return undefined;
   return translateSettingText(
     t,
@@ -355,6 +359,7 @@ interface CategoryGroup {
 }
 
 const LOCAL_SETTING_IDS = {
+  appearance: 'builtin:appearance',
   careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
   fontSize: 'builtin:font-size',
@@ -596,9 +601,30 @@ function SettingInput({
       return;
     }
     onClearError();
-    if (draft !== currentValue) {
-      applyCommitResult(onCommit(draft), () => setDraft(currentValue));
+    const nextValue =
+      name === 'ui.brand.name' && draft.length > 0 && !draft.trim()
+        ? ''
+        : draft;
+    if (nextValue === currentValue) {
+      if (draft !== currentValue) setDraft(currentValue);
+      return;
     }
+    // Keep in sync with MAX_BRAND_NAME_LENGTH and EDITABLE_LOGO in
+    // packages/cli/src/services/web-shell-brand.ts; the daemon re-validates.
+    if (name === 'ui.brand.name' && nextValue.length > 80) {
+      onValidationError(t('settings.invalidBrandName'));
+      return;
+    }
+    if (
+      name === 'ui.brand.logoPath' &&
+      nextValue &&
+      !/^brand\/[A-Za-z0-9][A-Za-z0-9_-]*\.svg$/.test(nextValue)
+    ) {
+      onValidationError(t('settings.invalidBrandLogoPath'));
+      return;
+    }
+    if (nextValue !== draft) setDraft(nextValue);
+    applyCommitResult(onCommit(nextValue), () => setDraft(currentValue));
   };
 
   return (
@@ -784,6 +810,10 @@ export function SettingsMessage({
   const settingsId = useId();
   const { language: selectedLanguage, t } = useI18n();
   const selectedTheme = useTheme();
+  const localAppearance = useContext(BrowserAppearanceContext) !== null;
+  const hasAppearance =
+    Boolean(useThemePresets().onThemePresetChange) &&
+    isItemVisible('builtin:appearance', presentation);
   const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
   const notifications = useBrowserNotificationSettings();
   const refreshNotificationPermission = notifications?.refreshPermission;
@@ -887,6 +917,8 @@ export function SettingsMessage({
         { type: 'local', localKey: 'chatWidth' },
         { type: 'local', localKey: 'fontSize' },
       ];
+      if (hasAppearance)
+        localItems.unshift({ type: 'local', localKey: 'appearance' });
       if (hasArrowKeyHistory) {
         localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
       }
@@ -1037,6 +1069,7 @@ export function SettingsMessage({
       liveSetup,
       settings,
       t,
+      hasAppearance,
       hasArrowKeyHistory,
       hasNotifications,
       hasModelManagement,
@@ -1370,7 +1403,11 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the override was already removed
           }
-          if (key === THEME_SETTING_KEY && scope === 'user') {
+          if (
+            !localAppearance &&
+            key === THEME_SETTING_KEY &&
+            scope === 'user'
+          ) {
             const effective = refreshed?.settings.find(
               (setting) => setting.key === THEME_SETTING_KEY,
             )?.values.effective;
@@ -1392,6 +1429,7 @@ export function SettingsMessage({
     [
       clearFieldError,
       finishKeyWork,
+      localAppearance,
       onThemeChange,
       reload,
       scope,
@@ -1458,8 +1496,9 @@ export function SettingsMessage({
               item.setting,
               normalizedQuery,
               t,
-              formatSettingLabel,
-              formatSettingDescription,
+              (setting, t) => formatSettingLabel(setting, t, hasAppearance),
+              (setting, t) =>
+                formatSettingDescription(setting, t, hasAppearance),
               formatSettingOption,
             )
           ) {
@@ -1490,6 +1529,7 @@ export function SettingsMessage({
     return matched;
   }, [
     categories,
+    hasAppearance,
     isFiltering,
     liveSetup,
     modifiedOnly,
@@ -1564,6 +1604,7 @@ export function SettingsMessage({
     options: Array<{ value: string; label: string }>,
     ariaLabel: string,
     disabled = false,
+    placeholder?: string,
   ) => (
     <Select value={value} disabled={disabled} onValueChange={onChange}>
       <SelectTrigger
@@ -1571,7 +1612,7 @@ export function SettingsMessage({
         aria-label={ariaLabel}
         className="w-[min(160px,50vw)] bg-background max-md:w-full"
       >
-        <SelectValue />
+        <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent position="popper" align="end">
         <SelectGroup>
@@ -1611,14 +1652,16 @@ export function SettingsMessage({
           handleSetValue(
             THEME_SETTING_KEY,
             webShellThemeToSettingValue(theme),
-            scope === 'user' ? () => onThemeChange(theme) : undefined,
+            !localAppearance && scope === 'user'
+              ? () => onThemeChange(theme)
+              : undefined,
           );
         },
         WEB_SHELL_THEMES.map((theme) => ({
           value: theme,
-          label: t(`theme.${theme}`),
+          label: hasAppearance ? t('appearance.' + theme) : t(`theme.${theme}`),
         })),
-        formatSettingLabel(setting, t),
+        formatSettingLabel(setting, t, hasAppearance),
         disabled,
       );
     }
@@ -1651,6 +1694,17 @@ export function SettingsMessage({
           placeholder={t('settings.placeholder.general.outputLanguage')}
           disabled={disabled}
           onCommit={(next) => onOutputLanguageChange(String(next ?? '').trim())}
+        />
+      );
+    }
+
+    if (setting.key === 'ui.allowedApprovalModes') {
+      return (
+        <ApprovalModeCheckboxes
+          label={formatSettingLabel(setting, t)}
+          value={value}
+          disabled={disabled || !isSettingWritableInScope(setting, scope)}
+          onChange={(next) => handleSetValue(setting.key, next)}
         />
       );
     }
@@ -1718,6 +1772,11 @@ export function SettingsMessage({
         })),
         formatSettingLabel(setting, t),
         disabled,
+        setting.key === 'model.reasoningEffort'
+          ? value === 'none'
+            ? t('reasoning.effort.none')
+            : String(value ?? t('settings.value.unset'))
+          : undefined,
       );
     }
 
@@ -1800,6 +1859,14 @@ export function SettingsMessage({
     const separator = index > 0 && (
       <Separator className="mx-5 w-auto max-md:mx-4" />
     );
+    if (item.type === 'local' && item.localKey === 'appearance') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <AppearanceSettings />
+        </div>
+      );
+    }
     if (item.type === 'local' && item.localKey === 'careMode') {
       return (
         <div key={item.localKey}>
@@ -2011,8 +2078,8 @@ export function SettingsMessage({
     }
 
     const setting = item.setting;
-    const label = formatSettingLabel(setting, t);
-    const description = formatSettingDescription(setting, t);
+    const label = formatSettingLabel(setting, t, hasAppearance);
+    const description = formatSettingDescription(setting, t, hasAppearance);
     const tightenHint =
       scope === 'workspace' && isTightenOnlySetting(setting)
         ? t('settings.tightenOnlyHint')
