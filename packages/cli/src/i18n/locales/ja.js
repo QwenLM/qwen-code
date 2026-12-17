@@ -1833,6 +1833,35 @@ export default {
   'Release tag:': 'リリースタグ:',
   'Enabled (User):': '有効 (ユーザー):',
   'Enabled (Workspace):': '有効 (ワークスペース):',
+  'Workspaces:': 'ワークスペース:',
+  'Include versioned extensions bound only to other workspaces.':
+    '他のワークスペースにのみ紐付けられたバージョン付き拡張機能も含めます。',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    'このワークスペースで有効な拡張機能はありません。すべてのインストール済みバージョンを見るには --all を使用してください。',
+  'Removes unreferenced versioned extensions.':
+    '参照されていないバージョン付き拡張機能を削除します。',
+  'Show what would be pruned without modifying disk or store state.':
+    'ディスクやストアの状態を変更せずに削除対象を表示します。',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    '削除前に、ディスク上に存在しないワークスペースディレクトリのバージョン紐付けを解除します。',
+  'No unused extension versions to prune.':
+    '削除対象の未使用拡張機能バージョンはありません。',
+  'Would prune {{count}} stale workspace reference(s).':
+    '{{count}} 件の古いワークスペース参照を削除予定です。',
+  'Pruned {{count}} stale workspace reference(s).':
+    '{{count}} 件の古いワークスペース参照を削除しました。',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    '{{directory}} の {{name}} ({{slot}}) を削除予定です',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    '{{directory}} の {{name}} ({{slot}}) を削除しました',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'extensions list --all に表示されるバージョンスロット、またはグローバルインストール用の "primary"。',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    'スロット "{{slot}}" に一致する拡張機能 "{{name}}" が見つかりません。',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    '"{{name}}" とスロット "{{slot}}" に一致する拡張機能が複数あります。拡張機能名を指定してください。',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    'このワークスペースを切り替えるには --scope workspace で "{{name}}" の新しいバージョンをインストールしてください。',
   'Context files:': 'コンテキストファイル:',
   'Skills:': 'スキル:',
   'Agents:': 'エージェント:',

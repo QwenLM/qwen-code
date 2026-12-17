@@ -23,6 +23,7 @@ import {
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
 import {
+  copyLedgerMonths,
   getTokenUsageExecutionRecords,
   getTokenUsageSessionIds,
   getTokenUsageUnidentifiedSessionIds,
@@ -44,6 +45,9 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { Storage } from '../config/storage.js';
 import { SessionService } from './sessionService.js';
 import { outputIncludesThoughts } from '../telemetry/gen-ai-usage.js';
+import { aggregateHourly, type UsageHourly } from './usage-hourly.js';
+
+export type { UsageHourly } from './usage-hourly.js';
 
 const debugLogger = createDebugLogger('USAGE_DASHBOARD');
 
@@ -145,6 +149,7 @@ export interface UsageDashboard {
   range: TimeRange;
   /** Explicit local day selected instead of the default today. */
   date?: string;
+  hourly?: UsageHourly;
   summary: UsageDashboardTotals;
   /** Per-model token share for the range, sorted by tokens desc. */
   models: UsageModelShare[];
@@ -1603,9 +1608,13 @@ export async function loadLedgerOrEmpty(
     debugLogger.warn(
       `usage ledger unreadable, falling back to session-record attribution: ${error}`,
     );
-    return new Map();
+    const empty: TokenUsageDailyByModel = new Map();
+    unreadableLedgers.add(empty);
+    return empty;
   }
 }
+
+const unreadableLedgers = new WeakSet<TokenUsageDailyByModel>();
 
 function collectLedgerRequiredExecutionIdSessions(
   ledgers: Iterable<TokenUsageDailyByModel>,
@@ -1966,6 +1975,9 @@ export async function loadUsageDashboardSources(
   }
   const deduplicatedScopes = deduplicateScopedLedgers(runtimeScopes);
   const ledgerDaily: TokenUsageDailyByModel = new Map();
+  if (runtimeScopes.some((scope) => unreadableLedgers.has(scope.ledgerDaily))) {
+    unreadableLedgers.add(ledgerDaily);
+  }
   for (const scope of deduplicatedScopes) {
     mergeTokenUsageSessionIds(ledgerDaily, scope.ledgerDaily);
     mergeLedgerExecutionEvidence(ledgerDaily, scope.ledgerDaily);
@@ -2005,6 +2017,20 @@ export async function loadUsageDashboardSources(
     ledgerDaily,
     runtimeScopes: deduplicatedScopes,
   };
+}
+
+export async function loadUsageHourly(
+  sources: UsageDashboardSources,
+  dashboard: UsageDashboard,
+): Promise<UsageHourly> {
+  const result = await aggregateHourly(
+    sources,
+    dashboard,
+    localDateKey,
+    scopedLedgerFingerprint,
+  );
+  if (unreadableLedgers.has(sources.ledgerDaily)) result.partial = true;
+  return result;
 }
 
 function scopedLedgerFingerprint(record: TokenUsageRecord): string | undefined {
@@ -2138,6 +2164,7 @@ function deduplicateScopedLedgers(
   return scopes.map((scope) => {
     const deduplicated: TokenUsageDailyByModel = new Map();
     mergeLedgerExecutionEvidence(deduplicated, scope.ledgerDaily);
+    copyLedgerMonths(scope.ledgerDaily, deduplicated);
     for (const [day, models] of scope.ledgerDaily) {
       const dayModels = new Map<string, TokenUsageDayModelTotals>();
       deduplicated.set(day, dayModels);

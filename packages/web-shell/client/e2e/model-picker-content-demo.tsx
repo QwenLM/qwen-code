@@ -28,6 +28,14 @@ const compactModels = params.has('compactModels');
 const alpha = 'model-alpha(openai)';
 const beta = 'model-beta(anthropic)';
 const gamma = 'model-gamma(openai)';
+// Provider-prefixed names as a multi-provider daemon reports them, plus one
+// dated snapshot long enough to exceed the picker's width cap.
+const longNames = [
+  '[OpenRouter] DeepSeek/deepseek-v4.1-flash',
+  '[DashScope] deepseek-v4.1-flash-1214',
+  '[Gateway] gemini-4-hydrogen-xhigh',
+  'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context',
+];
 const models = [
   { id: alpha, label: 'Example Alpha' },
   ...(compactModels
@@ -36,6 +44,21 @@ const models = [
         'qwen3.5-max-preview-thinking-2026-06-15-0930-extended-context',
         'qwen3.5-max-preview-thinking-2026-07-30-2215-extended-context',
       ].map((label) => ({ id: `${label}(openai)`, label }))
+    : []),
+  ...(params.has('longNames')
+    ? longNames.map((label) => ({
+        id: `${label}(openai)`,
+        label,
+        ...(params.get('reasoning') === '1'
+          ? {
+              reasoningPreview: {
+                enabled: true,
+                effort: 'xhigh',
+                efforts: ['low', 'medium', 'xhigh'],
+              },
+            }
+          : {}),
+      }))
     : []),
   ...(params.has('manyModels')
     ? Array.from({ length: 20 }, (_, index) => ({

@@ -1362,6 +1362,34 @@ describe('runNonInteractiveStreamJson', () => {
     ]);
   });
 
+  it.each([
+    {
+      frames: [createUserMessage('First'), createUserMessage('Second')],
+      runs: ['Hook message', 'First', 'Second'],
+    },
+    { frames: [createControlRequest('initialize')], runs: ['Hook message'] },
+  ])('runs a SessionStart first message before $runs', async (cases) => {
+    let releaseInit: () => void = () => {};
+    const started = new Promise<void>((resolve) => (releaseInit = resolve));
+    const hookSystem = {
+      takeInitialUserMessage: vi.fn().mockReturnValueOnce('Hook message'),
+    };
+    config = createConfig({
+      initialize: vi.fn(() => started),
+      getHookSystem: () => hookSystem,
+    });
+    mockInputReader.read = async function* () {
+      yield* cases.frames;
+      releaseInit();
+    };
+
+    await runNonInteractiveStreamJson(config, '');
+
+    expect(runNonInteractiveMock.mock.calls.map((call) => call[2])).toEqual(
+      cases.runs,
+    );
+  });
+
   it('mints the first direct-mode promptId after initialization resolves', async () => {
     // Resumed data only becomes authoritative once initialize() re-reads the
     // session file, so a promptId minted before that await restarts the

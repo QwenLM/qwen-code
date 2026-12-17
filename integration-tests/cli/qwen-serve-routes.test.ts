@@ -601,6 +601,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_session_live_state',
       'workspace_session_live_state_batch',
       'restart_recovery',
+      'restart_recovery_dismiss',
       'workspace_session_metadata',
       'session_pr_refresh',
       'session_pr_actions',
