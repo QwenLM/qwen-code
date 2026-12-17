@@ -1076,7 +1076,8 @@ export function planPrWatchRead(
     checksDue ||
     fingerprint.status !== stored.status ||
     stored.inFlight ||
-    fingerprint.inFlight;
+    fingerprint.inFlight ||
+    (fingerprint.state === 'open' && rereadDue);
 
   return { detail, comments };
 }
@@ -1653,7 +1654,10 @@ export async function observeWorkspacePrBindings(
       headMoved = prevHead !== undefined && prevHead !== viewData.headSha;
     }
     const checkUnfinished =
-      viewData.checks === 'none' || viewData.checks === 'pending' || headMoved;
+      viewData.isCrossRepository === true ||
+      viewData.checks === 'none' ||
+      viewData.checks === 'pending' ||
+      headMoved;
     if (!checkApprovals && !checkUnfinished) {
       return viewData;
     }

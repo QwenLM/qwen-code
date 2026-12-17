@@ -135,7 +135,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
       ).toEqual({ detail: false, comments: false });
     });
 
-    it('requests comments only when remarks fingerprint changes or 30m safety reread expires', () => {
+    it('requests comments when remarks change and both detail and comments when the 30m safety reread expires', () => {
       expect(
         planPrWatchRead(
           baseState,
@@ -152,7 +152,24 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           false,
           T0_MS + PR_WATCH_FINGERPRINT_REREAD_MS,
         ),
-      ).toEqual({ detail: false, comments: true });
+      ).toEqual({ detail: true, comments: true });
+    });
+
+    it('requests detail when the stored fingerprint is inFlight even if the fresh one is not', () => {
+      expect(
+        planPrWatchRead(
+          {
+            ...baseState,
+            watchFingerprint: {
+              ...baseState.watchFingerprint!,
+              inFlight: true,
+            },
+          },
+          sameFp,
+          false,
+          T0_MS + 5 * 60_000,
+        ),
+      ).toEqual({ detail: true, comments: false });
     });
 
     it('requests detail only when status changes, inFlight is true, or 15m no-checks timer expires', () => {
@@ -275,6 +292,107 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
     expect(viewBatch).not.toHaveBeenCalled();
     expect(commentBatch).not.toHaveBeenCalled();
     expect(statSync(file1).mtimeMs).toBe(mtimeBefore);
+  });
+
+  it('discovers a new approval-gated run on a quiet green cross-repo PR at the 30m safety reread', async () => {
+    const url = prUrl(21);
+    const sha = 'f'.repeat(40);
+    const view = makeView(21, {
+      headSha: sha,
+      checks: 'passing',
+      isCrossRepository: true,
+      headRepositoryOwner: 'contributor',
+      checkEntries: [{ name: 'ci', status: 'success', required: true }],
+    });
+    const viewBatch = vi.fn(
+      async () => new Map([[url, { kind: 'ok' as const, view }]]),
+    );
+    const commentBatch = vi.fn(
+      async () =>
+        new Map([
+          [
+            url,
+            {
+              kind: 'ok' as const,
+              unresolvedReviewThreads: 0,
+              approvedBy: [],
+            },
+          ],
+        ]),
+    );
+    const fpBatch = vi.fn(
+      async () =>
+        new Map([
+          [url, { kind: 'ok' as const, fingerprint: makeFingerprint(21) }],
+        ]),
+    );
+    const supplements = vi.fn(
+      async (): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
+        kind: 'ok',
+        supplements: {
+          approvalChecks: [],
+          unfinishedChecks: [],
+          approvalLookupFailed: false,
+        },
+      }),
+    );
+    let clock = T0_MS;
+    const deps = {
+      watchDir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      events: new Set<PrTransitionType>(['checks_awaiting_approval']),
+      viewPullRequestsBatch: viewBatch,
+      viewCommentActivitiesBatch: commentBatch,
+      viewWatchFingerprintsBatch: fpBatch,
+      viewWorkflowRunSupplements: supplements,
+      now: () => clock,
+    };
+
+    await observeWorkspacePrBindings([binding(21)], deps);
+    expect(supplements).toHaveBeenCalledTimes(1);
+    viewBatch.mockClear();
+    commentBatch.mockClear();
+    fpBatch.mockClear();
+    supplements.mockClear();
+
+    clock = T0_MS + 5 * 60_000;
+    await observeWorkspacePrBindings([binding(21)], deps);
+    expect(fpBatch).toHaveBeenCalledTimes(1);
+    expect(viewBatch).not.toHaveBeenCalled();
+    expect(commentBatch).not.toHaveBeenCalled();
+    expect(supplements).not.toHaveBeenCalled();
+
+    supplements.mockResolvedValueOnce({
+      kind: 'ok',
+      supplements: {
+        approvalChecks: [
+          {
+            name: 'deploy-preview',
+            status: 'action-required',
+            url: 'https://github.com/o/r/actions/runs/777',
+          },
+        ],
+        unfinishedChecks: [],
+        approvalLookupFailed: false,
+      },
+    });
+    clock = T0_MS + PR_WATCH_FINGERPRINT_REREAD_MS + 60_000;
+    await observeWorkspacePrBindings([binding(21)], deps);
+    expect(viewBatch).toHaveBeenCalledTimes(1);
+    expect(supplements).toHaveBeenCalledTimes(1);
+    const stored = await readPrWatchState(
+      watchDir,
+      prWatchIdentityFromUrl(url)!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.checks).toBe('pending');
+      expect(stored.state.awaitingApprovalChecks).toEqual(['deploy-preview']);
+      expect(stored.state.pending?.map((p) => p.type)).toEqual([
+        'checks_awaiting_approval',
+      ]);
+    }
   });
 
   it('does not let quiet fingerprint skips consume full-view slots or full-view unprobed targets', async () => {
