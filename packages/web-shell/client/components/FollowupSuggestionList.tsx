@@ -141,6 +141,11 @@ export function FollowupSuggestionList({
             prompt={prompt}
             disabled={disabled}
             source={editorSource}
+            onOpen={
+              collapsible && !coarsePointer
+                ? () => setExpandedSource(source)
+                : undefined
+            }
             onSend={(edited) => onSelect(text, edited)}
           />
           {canCollapse && index === 0 && (

@@ -141,13 +141,16 @@ it.each(['direct', 'history'])(
   },
 );
 
-it('clears a followup only once on accepted prompt submission', async () => {
-  await mount();
-  act(() => latest.setText('Run'));
-  act(() => latest.submitText());
-  expect(submit).toHaveBeenCalledOnce();
-  expect(dismiss).toHaveBeenCalledOnce();
-});
+it.each(['Run', '/help', '!pwd'])(
+  'does not mark submission of %s as explicit dismissal',
+  async (text) => {
+    await mount();
+    act(() => latest.setText(text));
+    act(() => latest.submitText());
+    expect(submit).toHaveBeenCalledOnce();
+    expect(dismiss).not.toHaveBeenCalled();
+  },
+);
 
 it.each(['Tab', 'ArrowRight'])(
   'only accepts %s in the focused pane when there are two editors',
@@ -186,6 +189,10 @@ it('uses the lone touch editor for body Escape only while its chip is visible', 
   act(() => latest.setText(''));
   act(() => textarea.blur());
   expect(document.activeElement).toBe(document.body);
+  textarea.checkVisibility = () => false;
+  press(document.body, 'Escape');
+  expect(dismiss).not.toHaveBeenCalled();
+  textarea.checkVisibility = () => true;
   press(document.body, 'Escape');
   expect(dismiss).toHaveBeenCalledOnce();
 });

@@ -184,6 +184,20 @@ describe('FollowupSuggestionList touch collapse', () => {
     expect(onParentClick).not.toHaveBeenCalled();
   });
 
+  it('keeps an open alternative editor mounted when the pointer changes', () => {
+    mockPointer(false);
+    const view = mount({ items: entries('First', 'Second') });
+    act(() => edits(view.container)[1]!.click());
+    const area = document.querySelector('textarea')!;
+    expect(area.value).toBe('Second prompt');
+    mockPointer(true);
+    view.rerender({});
+    expect(expandButton(view.container).getAttribute('aria-expanded')).toBe(
+      'true',
+    );
+    expect(document.querySelector('textarea')).toBe(area);
+  });
+
   it('keeps first-row direct send and pencil editing while collapsed', () => {
     mockPointer(true);
     const onSelect = vi.fn(() => true);

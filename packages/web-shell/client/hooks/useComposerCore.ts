@@ -1854,8 +1854,6 @@ export function useComposerCore(
   followupStateRef.current = followupState;
   const onAcceptFollowupRef = useRef(onAcceptFollowup);
   onAcceptFollowupRef.current = onAcceptFollowup;
-  const onDismissFollowupRef = useRef(onDismissFollowup);
-  onDismissFollowupRef.current = onDismissFollowup;
   const onImageIngestionNoticeRef = useRef(onImageIngestionNotice);
   onImageIngestionNoticeRef.current = onImageIngestionNotice;
   const onFocusFooterRef = useRef(onFocusFooter);
@@ -2089,14 +2087,17 @@ export function useComposerCore(
   const refreshAtMenuForTextarea = atMenu.refreshForTextarea;
   const moveAtSelection = atMenu.moveSelection;
   const acceptAtSelection = atMenu.accept;
-  const dismissFollowup = useRef(() => false);
+  const dismissFollowup = useRef<() => boolean>(() => false);
   dismissFollowup.current = () => {
     if (!onDismissFollowup || shellMode || atMenu.state || disabled)
       return false;
     if (!hasFollowupGroup) {
       if (!followupState?.isVisible || !followupState.suggestion) return false;
       const view = viewRef.current;
-      if (view ? !visibleGhost(view) : mobileTextareaRef.current?.value !== '')
+      const input = mobileTextareaRef.current;
+      if (view && !visibleGhost(view)) return false;
+      if (!view && input?.value !== '') return false;
+      if (input?.checkVisibility?.({ checkVisibilityCSS: true }) === false)
         return false;
     }
     onDismissFollowup();
@@ -4395,7 +4396,6 @@ export function useComposerCore(
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
       } else {
-        onDismissFollowupRef.current?.();
         historyActionsRef.current.push(text);
         historyActionsRef.current.reset();
         recordSlashHistory();

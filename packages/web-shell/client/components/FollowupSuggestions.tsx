@@ -27,6 +27,7 @@ export interface FollowupSuggestionsProps {
     | readonly { label: string; prompt: string }[];
   readonly disabled?: boolean;
   readonly onDismiss?: () => void;
+  readonly groupSource?: readonly string[];
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
@@ -39,6 +40,7 @@ export interface FollowupSuggestionsProps {
 export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
   disabled = false,
+  groupSource,
   onDismiss,
   onSelect,
 }: FollowupSuggestionsProps) {
@@ -62,11 +64,12 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
         key,
         text,
         prompt,
-        editorSource: typeof item === 'string' ? suggestions : prompt,
+        editorSource:
+          typeof item === 'string' ? (groupSource ?? suggestions) : prompt,
       });
     }
     return out;
-  }, [suggestions]);
+  }, [suggestions, groupSource]);
 
   function select(label: string, edited?: string) {
     if (disabled || firingRef.current) return false;
@@ -94,7 +97,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
     >
       <FollowupSuggestionList
         items={items}
-        source={suggestions}
+        source={groupSource ?? suggestions}
         collapsible={typeof suggestions[0] === 'string'}
         disabled={disabled}
         onDismiss={onDismiss}
@@ -111,6 +114,7 @@ export interface UseFollowupTranscriptTailOptions {
   readonly hidden?: boolean;
   readonly disabled?: boolean;
   readonly onDismiss?: () => void;
+  readonly groupSource?: readonly string[];
   readonly editorRef: RefObject<EditorHandle | null>;
   readonly onCommitFollowup: () => void;
 }
@@ -127,6 +131,7 @@ export function useFollowupTranscriptTail({
   suggestions,
   hidden = false,
   disabled = false,
+  groupSource,
   onDismiss,
   editorRef,
   onCommitFollowup,
@@ -158,6 +163,7 @@ export function useFollowupTranscriptTail({
         {leadingTail}
         <FollowupSuggestions
           suggestions={suggestions ?? []}
+          groupSource={groupSource}
           disabled={effectiveDisabled}
           onDismiss={onDismiss}
           onSelect={onSelect}
@@ -167,6 +173,7 @@ export function useFollowupTranscriptTail({
   }, [
     leadingTail,
     hasFollowups,
+    groupSource,
     suggestions,
     effectiveDisabled,
     onSelect,

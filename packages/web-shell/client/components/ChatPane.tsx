@@ -962,6 +962,7 @@ export function ChatPane({
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupList.suggestions,
+      groupSource: visibleModelSuggestions,
       hidden: hidePredictions,
       disabled: tailDisabled,
       editorRef,

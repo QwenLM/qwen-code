@@ -26660,6 +26660,7 @@ export function App({
       ),
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
+      groupSource: visibleModelSuggestions,
       disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
