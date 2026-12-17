@@ -123,19 +123,21 @@ jobs:
         shell: 'bash'
         run: |-
           set -euo pipefail
-          image_tag='node:22.22.3-bookworm'
+          image_label='node:22.22.3-bookworm'
           image_digest='sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3'
           if [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ]; then
             candidates=(
-              "${image_tag}@${image_digest}"
-              "public.ecr.aws/docker/library/${image_tag}@${image_digest}"
-              "mirror.gcr.io/library/${image_tag}@${image_digest}"
+              "node@${image_digest}"
+              "ghcr.io/qwenlm/qwen-code-mirror/node@${image_digest}"
+              "public.ecr.aws/docker/library/node@${image_digest}"
+              "mirror.gcr.io/library/node@${image_digest}"
             )
           else
             candidates=(
-              "mirror.gcr.io/library/${image_tag}@${image_digest}"
-              "public.ecr.aws/docker/library/${image_tag}@${image_digest}"
-              "${image_tag}@${image_digest}"
+              "ghcr.io/qwenlm/qwen-code-mirror/node@${image_digest}"
+              "mirror.gcr.io/library/node@${image_digest}"
+              "public.ecr.aws/docker/library/node@${image_digest}"
+              "node@${image_digest}"
             )
           fi
           image=''
@@ -165,7 +167,7 @@ jobs:
             done
           fi
           if [ -z "$image" ]; then
-            echo "::error::Failed to pull ${image_tag}@${image_digest} from all configured registries"
+            echo "::error::Failed to pull ${image_label}@${image_digest} from all configured registries"
             exit 1
           fi
           docker run --rm --user "$(id -u):$(id -g)" \

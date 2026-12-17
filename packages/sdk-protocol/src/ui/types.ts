@@ -28,6 +28,7 @@ export type DaemonUiEventType =
   | 'user.file.delta'
   | 'user.resource_link.delta'
   | 'user.shell.command'
+  | 'user.shell.result'
   | 'assistant.text.delta'
   | 'assistant.done'
   | 'assistant.usage'
@@ -106,6 +107,7 @@ export interface DaemonUiEventBase {
   /** Durable checkpoint UUID for branching from this Assistant response. */
   branchRecordId?: string;
   originatorClientId?: string;
+  shellExecutionId?: string;
   rawEvent?: DaemonEvent;
 }
 
@@ -221,6 +223,15 @@ export interface DaemonUiUserShellCommandEvent extends DaemonUiEventBase {
   type: 'user.shell.command';
   command: string;
   cwd?: string;
+}
+
+export interface DaemonUiUserShellResultEvent extends DaemonUiEventBase {
+  type: 'user.shell.result';
+  exitCode?: number | null;
+  signal?: number | string | null;
+  aborted?: boolean;
+  timedOut?: boolean;
+  error?: string;
 }
 
 export interface DaemonUiAssistantDoneEvent extends DaemonUiEventBase {
@@ -838,6 +849,7 @@ export type DaemonUiEvent =
   | DaemonUiUserFileEvent
   | DaemonUiUserResourceLinkEvent
   | DaemonUiUserShellCommandEvent
+  | DaemonUiUserShellResultEvent
   | DaemonUiAssistantDoneEvent
   | DaemonUiAssistantUsageEvent
   | DaemonUiToolUpdateEvent
@@ -1206,6 +1218,13 @@ export interface DaemonShellTranscriptBlock extends DaemonTranscriptBlockBase {
   stream?: 'stdout' | 'stderr';
 }
 
+export type DaemonUserShellStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'aborted'
+  | 'timed_out';
+
 export interface DaemonUserShellTranscriptBlock
   extends DaemonTranscriptBlockBase {
   kind: 'user_shell';
@@ -1213,6 +1232,18 @@ export interface DaemonUserShellTranscriptBlock
   command: string;
   cwd?: string;
   stream?: 'stdout' | 'stderr';
+  status?: DaemonUserShellStatus;
+  exitCode?: number | null;
+  signal?: number | string | null;
+  aborted?: boolean;
+  timedOut?: boolean;
+  truncated?: boolean;
+  error?: string;
+  startedAt?: number;
+  completedAt?: number;
+  durationMs?: number;
+  originatorClientId?: string;
+  executionId?: string;
 }
 
 export interface DaemonPermissionTranscriptBlock
@@ -1321,10 +1352,6 @@ export interface DaemonTranscriptSidechannelState {
    * `UNRECOGNIZED_DIAGNOSTICS_LIMIT`.
    */
   unrecognizedDiagnostics: readonly DaemonUnrecognizedDiagnostic[];
-  pendingUserShellCommand?: {
-    command: string;
-    cwd?: string;
-  };
 }
 
 export interface DaemonTranscriptState

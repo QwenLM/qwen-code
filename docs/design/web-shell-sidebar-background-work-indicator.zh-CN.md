@@ -2,7 +2,9 @@
 
 [English](web-shell-sidebar-background-work-indicator.md) | [简体中文](web-shell-sidebar-background-work-indicator.zh-CN.md)
 
-状态：已实现并在本地完成验证（浏览器级证据见下）。
+状态：已实现并在本地完成验证（浏览器级证据见下）；行内指示器已部分由[侧栏每个会话只显示一个活动标识](sidebar-single-status.zh-CN.md)取代。
+
+> **部分被取代：**[侧栏每个会话只显示一个活动标识](sidebar-single-status.zh-CN.md) 用单一左侧活动标识取代了本文中的行内后台工作转圈标记（`.sessionLoadingBackground`）与“仅在它是唯一载体时才命名”规则。后台工作现由青色慢呼吸状态点表示，回合运行时并行显示青色外圈。本文描述的取数路径、归档/删除守卫与详情提示命名仍然适用。
 
 ## 问题
 
