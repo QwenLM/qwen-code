@@ -9093,60 +9093,85 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('reconnects an MCP server in every live non-pooled runtime', async () => {
-    const server = { command: 'node', args: ['server.js'] };
-    const workspaceDiscover = vi.fn().mockResolvedValue(undefined);
-    const sessionDiscover = vi.fn().mockResolvedValue(undefined);
-    const makeManager = () => ({
-      isServerDiscovering: vi.fn().mockReturnValue(false),
-      getMcpClientAccounting: vi.fn().mockReturnValue({
-        total: 1,
-        reservedSlots: ['aone'],
-        refusedServerNames: [],
-      }),
-      getMcpClientBudget: vi.fn().mockReturnValue(undefined),
-      getMcpBudgetMode: vi.fn().mockReturnValue('off'),
-      getServerStatus: vi.fn().mockReturnValue(MCPServerStatus.CONNECTED),
-    });
-    mockConfig = {
-      ...mockConfig,
-      getMcpServers: vi.fn().mockReturnValue({ aone: server }),
-      isMcpServerDisabled: vi.fn().mockReturnValue(false),
-      setDisabledTools: vi.fn(),
-      getTargetDir: vi.fn().mockReturnValue('/tmp'),
-      getLlmClient: vi.fn().mockReturnValue({
-        isInitialized: vi.fn().mockReturnValue(false),
-        setTools: vi.fn().mockResolvedValue(undefined),
-      }),
-      getToolRegistry: vi.fn().mockReturnValue({
-        getMcpClientManager: vi.fn().mockReturnValue(makeManager()),
-        discoverToolsForServer: workspaceDiscover,
-      }),
-    } as unknown as Config;
-    const innerConfig = await setupSessionMocks('live-session');
-    Object.assign(innerConfig, {
-      getMcpServers: vi.fn().mockReturnValue({ aone: server }),
-      getToolRegistry: vi.fn().mockReturnValue({
-        getMcpClientManager: vi.fn().mockReturnValue(makeManager()),
-        discoverToolsForServer: sessionDiscover,
-      }),
-    });
-    const { agent, agentPromise } = await bootAcpAgent();
-    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-    vi.mocked(loadSettings).mockReturnValue(makeSessionSettings());
+  it.each(['non-pooled', 'pooled'])(
+    'reconnects an MCP server in every live %s runtime',
+    async (mode) => {
+      const getMcpServers = () => ({ aone: { command: 'node' } });
+      const makeRegistry = (restorePooledConnection = vi.fn()) => ({
+        getMcpClientManager: () => ({
+          isServerDiscovering: () => false,
+          getMcpClientAccounting: () => ({ reservedSlots: ['aone'] }),
+          getMcpClientBudget: () => undefined,
+          getMcpBudgetMode: () => 'off',
+          getServerStatus: () => MCPServerStatus.CONNECTED,
+          restorePooledConnection,
+        }),
+        discoverToolsForServer: vi.fn().mockResolvedValue(undefined),
+      });
+      const restore = vi.fn().mockResolvedValue(undefined);
+      const setTools = vi.fn();
+      const workspace = makeRegistry();
+      const session = makeRegistry(restore);
+      mockConfig = {
+        ...mockConfig,
+        getMcpServers,
+        isMcpServerDisabled: () => false,
+        setDisabledTools: vi.fn(),
+        getTargetDir: () => '/tmp',
+        getLlmClient: () => ({ isInitialized: () => false }),
+        getToolRegistry: () => workspace,
+      } as unknown as Config;
+      const innerConfig = await setupSessionMocks('live-session');
+      Object.assign(innerConfig, {
+        getMcpServers,
+        getToolRegistry: () => session,
+        getLlmClient: () => ({ isInitialized: () => true, setTools }),
+      });
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        vi.mocked(loadSettings).mockReturnValue(makeSessionSettings());
+        const restart = (entryIndex?: number) =>
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+            serverName: 'aone',
+            entryIndex,
+          });
+        if (mode === 'non-pooled') {
+          await expect(restart()).resolves.toMatchObject({
+            serverName: 'aone',
+            restarted: true,
+          });
+          expect(workspace.discoverToolsForServer).toHaveBeenCalledWith('aone');
+          expect(session.discoverToolsForServer).toHaveBeenCalledWith('aone');
+          return;
+        }
+        const pool = (agent as unknown as { mcpPool: McpTransportPool })
+          .mcpPool;
+        mockMcpPoolGetSnapshot.mockReturnValue({
+          byName: { aone: { entryCount: 1 } },
+        });
+        const entries = [{ entryIndex: 1, restarted: true }];
+        vi.mocked(pool.restartByName)
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([{ entryIndex: 1, restarted: false }])
+          .mockResolvedValue(entries);
+        await restart();
+        await restart();
+        await restart(1);
+        expect(restore).not.toHaveBeenCalled();
+        setTools.mockClear();
 
-    await expect(
-      agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
-        serverName: 'aone',
-      }),
-    ).resolves.toMatchObject({ serverName: 'aone', restarted: true });
-
-    expect(workspaceDiscover).toHaveBeenCalledWith('aone');
-    expect(sessionDiscover).toHaveBeenCalledWith('aone');
-
-    mockConnectionState.resolve();
-    await agentPromise;
-  });
+        await expect(restart()).resolves.toMatchObject({ entries });
+        expect(restore).toHaveBeenCalledWith('aone');
+        expect(restore).toHaveBeenCalledBefore(setTools);
+        restore.mockRejectedValueOnce(new Error('unreachable'));
+        await expect(restart()).rejects.toMatchObject({ code: -32099 });
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it('skips env when a fork copy bootstraps a config in a foreign workspace', async () => {
     // #19636: this is the call site whose two coordinates can actually diverge.
