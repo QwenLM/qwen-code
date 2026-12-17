@@ -92,4 +92,16 @@ describe('buildTeammatePromptAddendum', () => {
 
     expect(prompt).toContain('forwards it to the leader automatically');
   });
+
+  it('does not instruct read-only teammates to claim tasks from task_list (#20991)', () => {
+    const prompt = flatten(
+      buildTeammatePromptAddendum('reader', 'team', 'leader', {
+        readOnly: true,
+      }),
+    );
+
+    expect(prompt).toContain('do NOT poll task_list looking for work');
+    expect(prompt).not.toContain('CHECK TASKS FIRST');
+    expect(prompt).not.toContain('Claim a task by calling task_update');
+  });
 });
