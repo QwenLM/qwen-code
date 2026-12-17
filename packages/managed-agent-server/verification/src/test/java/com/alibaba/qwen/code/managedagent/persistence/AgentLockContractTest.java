@@ -18,6 +18,7 @@ import javax.sql.DataSource;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -139,6 +140,11 @@ class AgentLockContractTest extends RecoverySettlementFixture {
                 .noneMatch(event -> event.sql().contains("ma_event_stream"));
         assertThat(trace.successful(TENANT, sessionId).stream().filter(event -> event.sql().startsWith("update ma_turn ")))
                 .hasSize(1);
+        if (Set.of("renew", "release", "submission").contains(route)) {
+            assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+            assertThat(trace.successful(TENANT, sessionId)).singleElement()
+                    .satisfies(event -> assertThat(event.autoCommit()).isTrue());
+        }
     }
 
     @ParameterizedTest
