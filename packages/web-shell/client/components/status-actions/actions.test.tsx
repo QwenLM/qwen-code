@@ -165,7 +165,8 @@ it.each(WEB_SHELL_LANGUAGES)(
       tasks: [task],
     };
     function Probe({ props }: { props: Parameters<typeof useStatusTail>[0] }) {
-      return useStatusTail(props).leadingTail;
+      const { leadingTail, hasStatusActions } = useStatusTail(props);
+      return <div data-priority={hasStatusActions}>{leadingTail}</div>;
     }
     function render(overrides: Partial<Parameters<typeof useStatusTail>[0]>) {
       act(() =>
@@ -207,11 +208,24 @@ it.each(WEB_SHELL_LANGUAGES)(
           tasks: [],
         },
         { empty: false },
-        { suggestions: [`  ${text.prompt} `] },
+        { tasks: [{ ...task, status: 'running' as const }] },
+        { tasks: [], summary: { ...summary, workspaceCwd: '/other' } },
       ]) {
         render(blocked);
         expect(host.textContent).toBe('before');
+        expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+          'false',
+        );
       }
+      render({ tasks: [], summary });
+      expect(host.textContent).toContain(text.review);
+      expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+        'true',
+      );
+      render({});
+      expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+        'true',
+      );
       render({
         primary: false,
         workspaceSettingsState: { status: off },
@@ -303,6 +317,61 @@ it.each(WEB_SHELL_LANGUAGES)(
       render({ prOptions, summary });
       expect(chips()).toHaveLength(2);
       expect(chips()[0]!.textContent).toContain('#12');
+      const preview = () => {
+        act(() =>
+          host
+            .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
+            .click(),
+        );
+        const area = document.querySelector('textarea')!;
+        expect(area.value).toContain(pr.url);
+        expect(area.value).toContain(prMessages[language].push);
+        return area;
+      };
+      const original = preview();
+      render({
+        prOptions: { ...prOptions, preparing: true },
+        summary,
+        blocked: true,
+      });
+      expect(original.isConnected).toBe(true);
+      expect(original.readOnly).toBe(true);
+      expect(chips()[0]!.disabled).toBe(true);
+      render({ prOptions, summary: { ...summary } });
+      expect(original.readOnly).toBe(false);
+      expect(original.isConnected).toBe(true);
+      render({
+        prOptions,
+        summary: {
+          ...summary,
+          prs: [{ ...pr, activity: { ...activity, headSha: 'c'.repeat(40) } }],
+        },
+      });
+      expect(original.isConnected).toBe(false);
+      const replaced = preview();
+      const other = { ...owner, sessionId: 'other' };
+      render({
+        prOptions,
+        connection: other,
+        summary: {
+          ...summary,
+          ...other,
+          prs: [{ ...pr, activity: { ...activity, headSha: 'c'.repeat(40) } }],
+        },
+      });
+      expect(chips()).toHaveLength(2);
+      expect(replaced.isConnected).toBe(false);
+      const expired = preview();
+      vi.setSystemTime(now + 300000);
+      act(() =>
+        expired.nextElementSibling!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        ),
+      );
+      expect(submit).not.toHaveBeenCalled();
+      expect(prOptions.clear).not.toHaveBeenCalled();
+      vi.setSystemTime(now);
+      render({ prOptions, summary });
       act(() => chips()[0]!.click());
       expect(submit).toHaveBeenCalledOnce();
       expect(submit.mock.calls[0]![0]).toContain(pr.url);
