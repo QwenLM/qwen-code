@@ -1048,7 +1048,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.noActivity': '無活動',
   'timeline.sessionTimeline': '會話時間線',
   'timeline.outline': '會話目錄',
-  'turn.failedCalls': (v) => `失敗 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 輪`,
   'timeline.chapter': '會話章節',
   'timeline.chapterTurns': (v) => `${v?.count ?? 0} 輪`,

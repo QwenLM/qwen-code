@@ -4691,7 +4691,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     },
   );
 
-  it('summarizes completed calls separately from failures and cancellations', () => {
+  it('folds settled failed calls into categories and excludes cancellations', () => {
     const group = toolMsg('read');
     group.tools.push(
       { callId: 'a', toolName: 'edit', status: 'completed' },
@@ -4708,9 +4708,8 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const summaries = c.querySelectorAll('[data-turn-execution]');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0].textContent).toBe(
-      '1 failed call · 2 file edits · 1 file read',
-    );
+    expect(summaries[0].textContent).toBe('3 file edits · 1 file read');
+    expect(summaries[0].querySelector('.text-destructive')).toBeNull();
   });
 
   it('renders collapse metrics in the standalone turn row', () => {

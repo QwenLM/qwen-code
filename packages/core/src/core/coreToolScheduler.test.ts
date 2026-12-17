@@ -15586,6 +15586,9 @@ describe('CoreToolScheduler telemetry spans', () => {
     const completed = onAllToolCallsComplete.mock.calls[0][0];
     expect(completed[0].status).toBe('error');
     expect(completed[0].response.approvalRequired).toBe(true);
+    expect(completed[0].response.error?.message).toContain(
+      "was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.",
+    );
   });
 
   it('PermissionRequest hook deny path emits failure_kind=permission_hook_denied (#4321)', async () => {
