@@ -2280,6 +2280,7 @@ function DaemonStatusDialogInner({
               cleanup={liveCleanup ?? runtime.cleanup}
               client={cleanupClient}
               onCleanupComplete={refreshAll}
+              onOpenWorktrees={onOpenWorktrees}
             />
 
             <MemoryPressureCard

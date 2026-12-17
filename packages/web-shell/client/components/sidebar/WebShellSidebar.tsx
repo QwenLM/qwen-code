@@ -828,6 +828,7 @@ interface WebShellSidebarProps {
   /** Commit entry for the same picker; the row still opens without it. */
   onOpenCommit?: (workspaceCwd: string) => void;
   onOpenGitPrs?: (workspaceCwd: string) => void;
+  onOpenGitWorktrees?: (workspaceCwd: string) => void;
   /**
    * Opens the shared App-owned Add Workspace dialog. Omit this callback when
    * registration is unavailable; locked workspaces hide the action separately.
@@ -1337,6 +1338,7 @@ export function WebShellSidebar({
   onOpenGitDiff,
   onOpenCommit,
   onOpenGitPrs,
+  onOpenGitWorktrees,
   onOpenAddWorkspace,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
@@ -1809,6 +1811,12 @@ export function WebShellSidebar({
     (workspaceFeatures?.includes('workspace_github_prs') ||
       connection.capabilities?.features?.includes('workspace_github_prs'))
       ? onOpenGitPrs
+      : undefined;
+  const workspaceGitWorktrees =
+    projectFeaturesEnabled &&
+    (workspaceFeatures?.includes('workspace_git_worktrees') ||
+      connection.capabilities?.features?.includes('workspace_git_worktrees'))
+      ? onOpenGitWorktrees
       : undefined;
   const liveVoiceEnabled = Boolean(
     workspaceFeatures?.includes('realtime_voice') ||
@@ -10909,6 +10917,7 @@ export function WebShellSidebar({
                               projectFeaturesEnabled ? onOpenCommit : undefined
                             }
                             onOpenGitPrs={workspaceGitPrs}
+                            onOpenGitWorktrees={workspaceGitWorktrees}
                             expanded={ws.primary ? projectExpanded : undefined}
                             autoExpandKey={
                               autoExpandWorkspace?.id === ws.id
@@ -11024,7 +11033,9 @@ export function WebShellSidebar({
                               !sectionView &&
                               !lockedWorkspaceCwd &&
                               !overloadPaused &&
-                              (Boolean(onNewWorktreeSession) || isTouchActions)
+                              (Boolean(onNewWorktreeSession) ||
+                                Boolean(workspaceGitWorktrees) ||
+                                isTouchActions)
                             }
                             sessionStats={
                               ws.primary
@@ -11173,6 +11184,18 @@ export function WebShellSidebar({
                                             openPullRequests: () => {
                                               onMobileClose?.();
                                               workspaceGitPrs(ws.cwd);
+                                            },
+                                          }
+                                        : {}),
+                                      ...(workspaceGitWorktrees &&
+                                      ws.trusted &&
+                                      realPath &&
+                                      !ws.ssh &&
+                                      (gitBranch || gitStatus?.detached)
+                                        ? {
+                                            openWorktrees: () => {
+                                              onMobileClose?.();
+                                              workspaceGitWorktrees(ws.cwd);
                                             },
                                           }
                                         : {}),
