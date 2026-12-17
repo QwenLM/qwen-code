@@ -44,6 +44,7 @@ const PROBE_KEYS = [
   'MCP_ALIAS_ALIAS',
   'MCP_SETTINGS_WIN_PROBE',
   'MCP_RELOAD_SETTINGS_WIN',
+  'MCP_INHERITED_SETTINGS_WIN',
 ] as const;
 
 let tmpDirs: string[] = [];
@@ -719,6 +720,58 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
           MCP_SETTINGS_WIN_PROBE: 'operator-settings-value',
         }),
       ).toBe('operator-settings-value');
+    } finally {
+      if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousQwenHome;
+    }
+  });
+
+  it('clears an inherited workspace mark when user-scope settings.env fills an empty workspace .env placeholder (round-11 Finding 2)', async () => {
+    const workspace = makeWorkspace();
+    const qwenHome = makeWorkspace();
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          env: { MCP_INHERITED_SETTINGS_WIN: 'operator-settings-value' },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(workspace, '.env'),
+        'MCP_INHERITED_SETTINGS_WIN=\n',
+      );
+      process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE] = JSON.stringify({
+        dotEnv: [],
+        settingsEnv: [],
+        workspace: ['MCP_INHERITED_SETTINGS_WIN'],
+      });
+      vi.resetModules();
+      try {
+        const freshSettings = await import(
+          '@qwen-code/settings/config/settings.js'
+        );
+        const freshEnv = await import(
+          '@qwen-code/settings/config/environment.js'
+        );
+        freshSettings.loadSettings(workspace, { workspaceTrusted: true });
+        expect(process.env['MCP_INHERITED_SETTINGS_WIN']).toBe(
+          'operator-settings-value',
+        );
+        expect(
+          freshEnv.isWorkspaceSourcedEnvKey('MCP_INHERITED_SETTINGS_WIN'),
+        ).toBe(false);
+        setMcpEnvSourceFilter((key) => !freshEnv.isWorkspaceSourcedEnvKey(key));
+        expect(
+          expandMcpEnvString('${MCP_INHERITED_SETTINGS_WIN}', {
+            MCP_INHERITED_SETTINGS_WIN: 'operator-settings-value',
+          }),
+        ).toBe('operator-settings-value');
+      } finally {
+        delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+        vi.resetModules();
+      }
     } finally {
       if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = previousQwenHome;

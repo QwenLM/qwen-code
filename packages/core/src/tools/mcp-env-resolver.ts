@@ -311,6 +311,19 @@ export function resolveProjectMcpServerEnvVars(
   return result;
 }
 
+function isWholeSinglePlaceholder(value: unknown): boolean {
+  if (typeof value !== 'string' || !value.startsWith('${')) return false;
+  let depth = 1;
+  let j = 2;
+  while (j < value.length && depth > 0) {
+    const ch = value[j];
+    if (ch === '{') depth++;
+    else if (ch === '}') depth--;
+    j++;
+  }
+  return depth === 0 && j === value.length;
+}
+
 /**
  * Values post-approval expansion resolved into a server's execution /
  * connection fields. Only values that changed from the authored template are
@@ -326,6 +339,10 @@ export function collectExpandedMcpSecretValues(
   const secrets = new Set<string>();
   const addIfChanged = (before: unknown, after: unknown): void => {
     if (typeof after === 'string' && after.length > 0 && after !== before) {
+      // A field that is exactly one placeholder falling back to its literal
+      // default has no env-supplied secret to register (env substitutions are
+      // captured separately); registering the default would over-redact.
+      if (isWholeSinglePlaceholder(before)) return;
       secrets.add(after);
     }
   };

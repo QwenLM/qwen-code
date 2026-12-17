@@ -122,6 +122,22 @@ describe('mcp-status last-error carrier (issue #9944)', () => {
     );
   });
 
+  it('does not over-redact whole-placeholder literal defaults (round-11 Finding 1)', () => {
+    const raw: MCPServerConfig = {
+      scope: 'project',
+      command: '${BIN:-sh}',
+    };
+    const resolved = resolveProjectMcpServerEnvVars(raw, {});
+    setMCPServerExpandedSecrets(
+      serverName,
+      collectExpandedMcpSecretValues(raw, resolved),
+    );
+    recordMCPServerLastError(serverName, 'sh: failed to start server');
+    expect(getMCPServerLastError(serverName)).toBe(
+      'sh: failed to start server',
+    );
+  });
+
   it('drops scrub values when the server is removed', () => {
     setMCPServerExpandedSecrets(serverName, ['super-secret-token']);
     removeMCPServerStatus(serverName);

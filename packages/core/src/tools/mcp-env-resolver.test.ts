@@ -518,6 +518,35 @@ describe('resolveProjectMcpServerEnvVars', () => {
     expect(secrets).not.toContain('80');
   });
 
+  it('does not record whole-placeholder literal defaults as bare secrets (round-11 Finding 1)', () => {
+    const cases: MCPServerConfig[] = [
+      { scope: 'project', env: { PORT: '${PORT:-80}' } },
+      { scope: 'project', headers: { 'X-Port': '${PORT:-80}' } },
+      { scope: 'project', args: ['${PORT:-80}'] },
+      { scope: 'project', command: '${BIN:-sh}' },
+    ];
+    for (const raw of cases) {
+      const resolved = resolveProjectMcpServerEnvVars(raw, {});
+      expect(collectExpandedMcpSecretValues(raw, resolved)).toEqual([]);
+    }
+  });
+
+  it('keeps whole-field and env-supplied secrets around whole placeholders (round-11 Finding 1 edges)', () => {
+    const raw: MCPServerConfig = {
+      scope: 'project',
+      args: ['${A:-x}${B:-y}'],
+      env: { TOKEN: '${TOKEN}' },
+      headers: { 'X-Mix': '${HOST}:${PORT:-80}' },
+    };
+    const resolved = resolveProjectMcpServerEnvVars(raw, {
+      TOKEN: 'ghp_whole',
+      HOST: 'api',
+    });
+    expect(collectExpandedMcpSecretValues(raw, resolved)).toEqual(
+      expect.arrayContaining(['xy', 'ghp_whole', 'api', 'api:80']),
+    );
+  });
+
   it('collects no secrets when placeholders stay literal', () => {
     const raw: MCPServerConfig = {
       scope: 'project',

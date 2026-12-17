@@ -9623,7 +9623,11 @@ export class Config {
       throw new Error('Tool execution sandbox does not support MCP servers.');
     // Runtime additions are never loader-assigned project servers; strip a
     // caller-supplied scope so they cannot gain post-approval env expansion.
-    const { scope: _scope, ...runtimeConfig } = config;
+    let runtimeConfig = config;
+    if (Object.prototype.hasOwnProperty.call(config, 'scope')) {
+      const { scope: _scope, ...stripped } = config;
+      runtimeConfig = stripped;
+    }
     this.runtimeMcpServers.set(name, runtimeConfig);
     syncFirstPartyRuntimeMcpServer(
       this.firstPartyMcp,
