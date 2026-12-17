@@ -107,7 +107,11 @@ it('caps cache reads at 100% and keeps missing input distinct from zero', () => 
   const panel = render({
     ...hourly,
     hours: hourly.hours.map((h) =>
-      h.hour === 1 ? { ...h, cachedTokens: 120 } : h,
+      h.hour === 1
+        ? { ...h, cachedTokens: 120 }
+        : h.hour === 3
+          ? { ...h, cachedTokens: -10 }
+          : h,
     ),
   })!;
   act(() =>

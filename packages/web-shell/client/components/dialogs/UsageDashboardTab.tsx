@@ -385,7 +385,11 @@ export function UsageDashboardTab() {
             </time>
             <span>{formatMegaTokens(row.tokens)}</span>
             <span>{row.sessions.toLocaleString()}</span>
-            <span>{cache == null ? '—' : `${Math.round(cache * 100)}%`}</span>
+            <span>
+              {cache == null
+                ? '—'
+                : `${Math.round(Math.max(0, Math.min(1, cache)) * 100)}%`}
+            </span>
           </button>
         );
       })}
@@ -470,7 +474,7 @@ export function UsageDashboardTab() {
           />
           <Metric
             accent="cache"
-            value={`${Math.round(summary.cacheReadRate * 100)}%`}
+            value={`${Math.round(Math.max(0, Math.min(1, summary.cacheReadRate)) * 100)}%`}
             label={t('daemon.usage.cacheRead')}
             hint={`${formatMegaTokens(summary.cachedTokens)} · ${t('daemon.usage.cacheHint')}`}
           />

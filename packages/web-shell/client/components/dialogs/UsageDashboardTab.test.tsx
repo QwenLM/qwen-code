@@ -145,6 +145,26 @@ describe('UsageDashboardTab', () => {
     expect(grid!.querySelectorAll('div').length).toBeGreaterThan(150);
   });
 
+  it('caps the cache rate in the summary metric and daily history rows', () => {
+    const recentDaily = [{ date: '2026-06-30', tokens: 100, sessions: 1 }];
+    mockState = {
+      dashboard: makeDashboard({
+        summary: { ...makeDashboard().summary, cacheReadRate: 1.5 },
+        recentDaily,
+        daily: recentDaily,
+        heatmap: { '2026-06-30': { tokens: 100, cacheReadRate: 1.5 } },
+      }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    expect(digits()).toContain('100%');
+    expect(digits()).not.toContain('150%');
+    const row = container!.querySelector('button time')!.parentElement!;
+    expect(row.textContent).toContain('100%');
+  });
+
   it('shows the output tile without billing reasoning twice', () => {
     // The server already counted reasoning once in outputTokens; thoughtsTokens
     // is the raw subset of it. Adding the two would render 5.8M under a 746.7M

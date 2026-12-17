@@ -192,7 +192,7 @@ export function TokenHeatmap({ heatmap, days }: TokenHeatmapProps) {
       text: t('daemon.usage.cellTokens', {
         date,
         tokens: formatMegaTokens(tokens),
-        cache: Math.round(cache * 100),
+        cache: Math.round(Math.max(0, Math.min(1, cache)) * 100),
       }),
     });
   };
