@@ -70,9 +70,12 @@ function statSignature(filePath: string): { sig: string; error?: string } {
   try {
     const st = fs.statSync(filePath);
     if (!st.isFile()) {
-      return { sig: `nonfile:${st.mtimeMs}:${st.size}`, error: 'not a file' };
+      return {
+        sig: `nonfile:${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`,
+        error: 'not a file',
+      };
     }
-    return { sig: `${st.mtimeMs}:${st.size}` };
+    return { sig: `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}` };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -197,7 +200,7 @@ export function createSessionPrWatchConfigReloader(
         };
       }
 
-      let mergedRaw: unknown = undefined;
+      let mergedRaw: Record<string, unknown> | undefined = undefined;
       for (const filePath of paths) {
         const read = readRawSessionPrWatchFromFile(filePath);
         if (!read.ok) {
@@ -211,22 +214,30 @@ export function createSessionPrWatchConfigReloader(
           };
         }
         if (read.value !== undefined) {
-          mergedRaw = read.value;
+          if (!isPlainObject(read.value)) {
+            log(
+              `PR watch config hot reload: invalid serve.sessionPrWatch in ${filePath} (expected an object); keeping previous valid configuration`,
+            );
+            return {
+              config: currentConfig,
+              signature: currentSignature,
+              changed: false,
+            };
+          }
+          const prevActions: unknown = mergedRaw?.['actions'];
+          const nextActions: unknown = read.value['actions'];
+          mergedRaw = {
+            ...(mergedRaw ?? {}),
+            ...read.value,
+            ...(isPlainObject(prevActions) && isPlainObject(nextActions)
+              ? { actions: { ...prevActions, ...nextActions } }
+              : {}),
+          };
         }
       }
 
       let resolvedRaw: unknown = mergedRaw;
-      if (resolvedRaw !== undefined) {
-        if (!isPlainObject(resolvedRaw)) {
-          log(
-            'PR watch config hot reload: invalid serve.sessionPrWatch (expected an object); keeping previous valid configuration',
-          );
-          return {
-            config: currentConfig,
-            signature: currentSignature,
-            changed: false,
-          };
-        }
+      if (resolvedRaw !== undefined && isPlainObject(resolvedRaw)) {
         if (
           resolvedRaw['events'] !== undefined &&
           !Array.isArray(resolvedRaw['events'])

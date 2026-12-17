@@ -257,4 +257,61 @@ describe('pr-watch-config hot reload', () => {
     expect([...afterDelete.config.events]).toEqual([]);
     expect(afterDelete.config.explicit).toBe(false);
   });
+
+  it('merges operator scopes (system-defaults + user) by property and actions map without dropping earlier keys', () => {
+    const sysDefaults = mkSettingsFile(
+      JSON.stringify({
+        serve: {
+          sessionPrWatch: {
+            wakeDormant: false,
+            actions: {
+              default: 'System default %url%',
+              ci_failure: 'System CI %url%',
+            },
+          },
+        },
+      }),
+    );
+    const userSettings = mkSettingsFile(
+      JSON.stringify({
+        serve: {
+          sessionPrWatch: {
+            events: ['ci_failure'],
+          },
+        },
+      }),
+    );
+    const initial = resolveSessionPrWatchConfig(undefined, {});
+    const reloader = createSessionPrWatchConfigReloader({
+      initialConfig: initial,
+      env: {},
+      systemDefaultsPath: sysDefaults,
+      settingsPath: userSettings,
+    });
+
+    writeUpdated(
+      userSettings,
+      JSON.stringify({
+        serve: {
+          sessionPrWatch: {
+            events: ['ci_failure', 'new_comment'],
+            actions: {
+              new_comment: 'User comment %url%',
+            },
+          },
+        },
+      }),
+      5,
+    );
+    const snap = reloader.getCurrent();
+    expect(snap.changed).toBe(true);
+    expect([...snap.config.events].sort()).toEqual([
+      'ci_failure',
+      'new_comment',
+    ]);
+    expect(snap.config.wakeDormant).toBe(false);
+    expect(snap.config.actions?.get('default')).toBe('System default %url%');
+    expect(snap.config.actions?.get('ci_failure')).toBe('System CI %url%');
+    expect(snap.config.actions?.get('new_comment')).toBe('User comment %url%');
+  });
 });

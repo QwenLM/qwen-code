@@ -173,10 +173,6 @@ export interface PrWatchObservation {
   approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
-  /** Optional in-memory comment body used only for noise classification; never persisted. */
-  latestCommentBody?: string;
-  /** Optional in-memory author type (`Bot`/`User`) used only for noise classification. */
-  latestCommentAuthorType?: string;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
@@ -760,8 +756,6 @@ export function detectPrTransitions(
         unresolvedReviewThreads: normalizedUnresolvedThreads,
         hasCommentObservation,
         latestComment: observation.latestComment,
-        latestCommentBody: observation.latestCommentBody,
-        latestCommentAuthorType: observation.latestCommentAuthorType,
         detectedAt,
         language,
       }),

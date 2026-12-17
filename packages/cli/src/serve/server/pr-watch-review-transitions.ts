@@ -35,10 +35,6 @@ export interface ReviewCommentTransitionInput {
   /** True only when this sample completed a valid comment/thread observation. */
   hasCommentObservation: boolean;
   latestComment: SessionPrCommentActivity | null | undefined;
-  /** Optional in-memory comment body for noise classification; never persisted or rendered. */
-  latestCommentBody?: string;
-  /** Optional in-memory GraphQL author.__typename / REST user.type for noise classification. */
-  latestCommentAuthorType?: string;
   detectedAt: string;
   language?: BoundPromptLanguage;
 }
@@ -123,8 +119,6 @@ export function detectReviewAndCommentTransitions(
     unresolvedReviewThreads,
     hasCommentObservation,
     latestComment,
-    latestCommentBody,
-    latestCommentAuthorType,
     detectedAt,
     language,
   } = input;
@@ -216,8 +210,6 @@ export function detectReviewAndCommentTransitions(
       nextCommentTs < prevCommentTs;
     const isNoise = isNoisePrWatchComment({
       author: latestComment.author,
-      authorType: latestCommentAuthorType,
-      ...(latestCommentBody !== undefined ? { body: latestCommentBody } : {}),
     });
     if (!regressed && !isNoise) {
       const commentId = sanitizeOptionalMetadata(

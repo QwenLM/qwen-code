@@ -48,12 +48,12 @@ function makeBinding(
   sessionId: string,
   workspaceCwd: string,
   role?: 'review' | 'verify' | 'fix',
-  lastActivityAt = T1,
+  updatedAt = T1,
 ): SessionPrBindingSummary {
   return {
     sessionId,
     workspaceCwd,
-    lastActivityAt,
+    updatedAt,
     prs: [
       {
         number: PR.number,
