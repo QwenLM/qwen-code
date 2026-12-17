@@ -4,7 +4,7 @@ const SPACE_CODE = 32;
 // U+3000 ideographic space: CJK / full-width punctuation that prose routinely
 // glues onto bare URLs without whitespace, while preserving CJK ideographs and
 // word-forming marks (`々`, `〆`, `〇`) for valid IRIs.
-export function isCjkUrlBreakCode(code: number | null): boolean {
+export function isCjkUrlBreakCode(code: number | null): code is number {
   if (code === null || code < 0x3000) return false;
   return (
     (code >= 0x3000 && code <= 0x3004) ||
@@ -152,7 +152,7 @@ function wrapAutolinkTokenizer(
         if (settled) return state(code);
         delegating = false;
         if (isCjkUrlBreakCode(code)) {
-          pendingBreakCode = code as number;
+          pendingBreakCode = code;
           const next = state(SPACE_CODE);
           return settled || delegating ? next : wrapState(next);
         }
