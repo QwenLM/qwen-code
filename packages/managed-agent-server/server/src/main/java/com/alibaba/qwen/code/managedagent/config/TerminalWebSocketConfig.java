@@ -7,7 +7,10 @@ import com.alibaba.qwen.code.managedagent.security.PublicSurface;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -17,6 +20,8 @@ import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
 import org.springframework.web.socket.server.standard.ServletServerContainerFactoryBean;
+
+import java.net.http.HttpClient;
 
 /**
  * The Managed Web Terminal endpoint. Registered only when the Runtime Broker
@@ -52,6 +57,15 @@ public class TerminalWebSocketConfig implements WebSocketConfigurer {
     @Bean
     public WorkspaceTerminalRelayService workspaceTerminalRelayService() {
         return new WorkspaceTerminalRelayService(sessions, broker, settings);
+    }
+
+    @Bean
+    public WorkspaceUserShellService workspaceUserShellService(
+            WorkspaceTerminalRelayService terminal,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            ObjectProvider<HttpClient> httpClient) {
+        return new WorkspaceUserShellService(sessions, broker, terminal, json,
+                httpClient.getIfAvailable());
     }
 
     /**
