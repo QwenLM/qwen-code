@@ -28,14 +28,17 @@ import type { EditorHandle } from '../hooks/useComposerCore';
 import { followupListMessages } from './followup-list-messages';
 import { fillComposerSuggestion } from './followup-suggestion-fill';
 import { Button } from './ui/button';
+import { FollowupEditor } from './FollowupEditor';
 
 export interface FollowupSuggestionsProps {
-  readonly suggestions: readonly string[];
+  readonly suggestions:
+    | readonly string[]
+    | readonly { label: string; prompt: string }[];
   readonly disabled?: boolean;
   readonly editorRef?: RefObject<EditorHandle | null>;
   readonly expand?: () => void;
   readonly onCommitFollowup?: () => void;
-  readonly onSelect: (text: string) => boolean | void;
+  readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
 const control =
@@ -60,17 +63,22 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   const groupRef = useRef<HTMLDivElement>(null);
   const items = useMemo(() => {
     const seen = new Set<string>();
-    const out: Array<{ key: string; text: string }> = [];
-    for (const text of suggestions) {
+    const out: Array<{ key: string; text: string; prompt: string }> = [];
+    for (const item of suggestions) {
+      const text = typeof item === 'string' ? item : item.label;
       const key = followupKey(text);
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      out.push({ key, text });
+      out.push({
+        key,
+        text,
+        prompt: typeof item === 'string' ? item : item.prompt,
+      });
     }
     return out;
   }, [suggestions]);
   const listKey = useMemo(
-    () => items.map((item) => item.key).join('\u0000'),
+    () => items.map((item) => `${item.key}\u0001${item.prompt}`).join('\u0000'),
     [items],
   );
 
@@ -79,6 +87,21 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   }, [listKey]);
 
   if (items.length === 0) return null;
+
+  function select(label: string, edited?: string): boolean {
+    if (disabled || firingRef.current) return false;
+    firingRef.current = true;
+    try {
+      return (
+        (edited === undefined ? onSelect(label) : onSelect(label, edited)) !==
+        false
+      );
+    } finally {
+      queueMicrotask(() => {
+        firingRef.current = false;
+      });
+    }
+  }
 
   function fill(text: string) {
     const editor = editorRef?.current;
@@ -99,16 +122,24 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
     }
   }
 
-  function send(text: string, focused: boolean) {
+  function send(label: string, edited?: string): boolean {
     const now = performance.now();
-    if (firingRef.current || now - lastSend.current < 500) return;
+    if (disabled || firingRef.current || now - lastSend.current < 500)
+      return false;
     firingRef.current = true;
     try {
-      if (onSelect(text) === true) {
+      const focused = Boolean(
+        groupRef.current?.contains(document.activeElement),
+      );
+      const accepted =
+        edited === undefined ? onSelect(label) : onSelect(label, edited);
+      if (accepted === false) return false;
+      if (accepted === true) {
         lastSend.current = now;
         setNotice(undefined);
         if (focused) editorRef?.current?.focus();
       }
+      return true;
     } finally {
       queueMicrotask(() => {
         firingRef.current = false;
@@ -125,27 +156,19 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
         aria-label={t('chat.followupSuggestions')}
       >
         <ul role="list" className="m-0 flex list-none flex-col gap-0.5 p-0">
-          {items.map(({ key, text }) => (
-            <li key={key} className="flex min-w-0">
+          {items.map(({ key, text, prompt }) => (
+            <li key={key} className="flex min-w-0 items-center">
               <Button
                 type="button"
                 variant="ghost"
                 disabled={disabled}
                 title={text}
                 data-web-shell-followup-chip
-                className="h-auto max-w-full cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
+                className="h-auto min-w-0 shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.stopPropagation();
-                  if (disabled || firingRef.current) return;
-                  firingRef.current = true;
-                  try {
-                    onSelect(text);
-                  } finally {
-                    queueMicrotask(() => {
-                      firingRef.current = false;
-                    });
-                  }
+                  select(text);
                 }}
               >
                 <span className="line-clamp-2 min-w-0 break-words">{text}</span>
@@ -156,6 +179,16 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
                   className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
                 />
               </Button>
+              <FollowupEditor
+                key={prompt}
+                label={text}
+                prompt={prompt}
+                disabled={disabled}
+                source={
+                  typeof suggestions[0] === 'string' ? suggestions : prompt
+                }
+                onSend={(edited) => select(text, edited)}
+              />
             </li>
           ))}
         </ul>
@@ -234,7 +267,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
         className={open ? 'm-0 flex list-none flex-col gap-1 p-0' : 'hidden'}
       >
         {open &&
-          items.map(({ key, text }) => (
+          items.map(({ key, text, prompt }) => (
             <li key={key} className="flex min-w-0 items-start gap-1">
               <Button
                 type="button"
@@ -245,7 +278,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
                 data-web-shell-followup-fill
                 className={`${control} flex-1 justify-start text-start font-normal`}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => fill(text)}
+                onClick={() => fill(prompt)}
               >
                 <PencilIcon aria-hidden="true" />
                 <span
@@ -254,6 +287,16 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
                   {text}
                 </span>
               </Button>
+              <FollowupEditor
+                key={prompt}
+                label={text}
+                prompt={prompt}
+                disabled={disabled}
+                source={
+                  typeof suggestions[0] === 'string' ? suggestions : prompt
+                }
+                onSend={(edited) => send(text, edited)}
+              />
               <Button
                 type="button"
                 variant="secondary"
@@ -263,12 +306,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
                 data-web-shell-followup-chip
                 className="size-[44px] cursor-pointer"
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() =>
-                  send(
-                    text,
-                    Boolean(groupRef.current?.contains(document.activeElement)),
-                  )
-                }
+                onClick={() => send(text, prompt === text ? undefined : prompt)}
               >
                 <span className="sr-only">{text}</span>
                 <SendIcon aria-hidden="true" className="rtl:-scale-x-100" />
@@ -312,8 +350,9 @@ export function useFollowupTranscriptTail({
 } {
   const hasFollowups = !hidden && (suggestions?.length ?? 0) > 0;
   const onSelect = useCallback(
-    (text: string) =>
-      editorRef.current?.selectFollowupChip(text, onCommitFollowup),
+    (text: string, edited?: string) =>
+      editorRef.current?.selectFollowupChip(edited ?? text, onCommitFollowup) ??
+      false,
     [editorRef, onCommitFollowup],
   );
   const effectiveDisabled = hasFollowups && disabled;

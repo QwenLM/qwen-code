@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/sdk-protocol",
-  "version": "0.30.3",
+  "version": "0.30.5",
   "private": true,
   "description": "Neutral transcript and lifecycle protocol reducers shared by the daemon SDK and the web-shell managed host",
   "type": "module",

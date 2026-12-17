@@ -6,7 +6,6 @@
 
 import { X } from 'lucide-react';
 import { useEffect, useState, type ReactNode, type RefObject } from 'react';
-import { followupKey } from '../../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
 import { fillComposerSuggestion } from '../followup-suggestion-fill';
@@ -40,7 +39,6 @@ interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
   leading: ReactNode;
   blocked: boolean;
   sessionKey?: string;
-  suggestions?: readonly string[];
   empty: boolean;
   editorRef: RefObject<Pick<
     EditorHandle,
@@ -52,15 +50,7 @@ interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
 }
 
 export function useStatusTail(options: Options) {
-  const {
-    leading,
-    sessionKey,
-    blocked,
-    summary,
-    editorRef,
-    onTasks,
-    suggestions,
-  } = options;
+  const { leading, sessionKey, blocked, summary, editorRef, onTasks } = options;
   const { language } = useI18n();
   const text = statusMessages[language];
   const [dismissed, setDismissed] = useState<string>();
@@ -78,7 +68,7 @@ export function useStatusTail(options: Options) {
       ? (options.worktreePath ?? gitDiffWorkspaceCwd)
       : undefined;
   const visible =
-    !blocked &&
+    (!blocked || options.prOptions?.preparing) &&
     options.idle &&
     sessionKey &&
     dismissed !== sessionKey &&
@@ -99,18 +89,18 @@ export function useStatusTail(options: Options) {
       : undefined,
     options.prOptions,
   );
-  const items = visible
-    ? statusActions(
-        { ...options, checkout, sessionId: connection.sessionId },
-        Date.now(),
-      ).filter(({ kind, number }) => {
-        if (quick && number !== undefined) return false;
-        if (kind === 'failed' && (!options.showTasks || !onTasks)) return false;
-        if (kind === 'draft' && !options.empty) return false;
-        const key = followupKey(kind === 'draft' ? text.prompt : text[kind]);
-        return !suggestions?.some((s) => followupKey(s) === key);
-      })
-    : [];
+  const items =
+    visible && !blocked
+      ? statusActions(
+          { ...options, checkout, sessionId: connection.sessionId },
+          Date.now(),
+        ).filter(({ kind, number }) => {
+          if (quick && number !== undefined) return false;
+          if (kind === 'failed' && (!options.showTasks || !onTasks))
+            return false;
+          return kind !== 'draft' || options.empty;
+        })
+      : [];
   const deadline = Math.min(
     quick?.expires ?? Infinity,
     ...items.map((item) => item.expires),
@@ -128,72 +118,72 @@ export function useStatusTail(options: Options) {
   useEffect(() => {
     setDraftNotice(undefined);
   }, [sessionKey, visible]);
-  const content = quick ? (
-    <>
-      {leading}
-      {quick.tail}
-    </>
-  ) : (
-    leading
-  );
-  if (!items.length) return { leadingTail: content, prDetails: quick?.details };
+  if (!items.length && !quick)
+    return {
+      leadingTail: leading,
+      prDetails: undefined,
+      hasStatusActions: false,
+    };
   const leadingTail = (
     <>
-      {content}
-      <div
-        role="group"
-        aria-label={text.title}
-        className="mt-3 flex min-w-0 flex-wrap items-center gap-1 text-sm"
-      >
-        <span className="text-muted-foreground">{text.title}</span>
-        {items.map(({ kind, number, expires }) => (
-          <Button
-            key={kind}
-            variant="outline"
-            type="button"
-            className="h-auto min-h-9 max-w-full whitespace-normal break-words pointer-coarse:min-h-[44px]"
-            onClick={(event) => {
-              event.stopPropagation();
-              if (Date.now() >= expires) return;
-              if (kind === 'git') options.onGit();
-              else if (kind === 'failed') onTasks?.();
-              else if (kind === 'draft') {
-                const outcome = fillComposerSuggestion(
-                  editorRef.current,
-                  text.prompt,
-                  { expand: options.expand },
-                );
-                setDraftNotice(
-                  outcome === 'shell'
-                    ? 'shell'
-                    : outcome === 'filled'
-                      ? undefined
-                      : 'refused',
-                );
-              } else setTrigger(event.currentTarget);
-            }}
-          >
-            {text[kind]}
-            {number !== undefined && ` · #${number}`}
-          </Button>
-        ))}
-        <Button
-          variant="ghost"
-          type="button"
-          className="size-9 pointer-coarse:size-[44px]"
-          aria-label={text.dismiss}
-          onClick={() => setDismissed(sessionKey)}
+      {leading}
+      {quick?.tail}
+      {items.length > 0 && (
+        <div
+          role="group"
+          aria-label={text.title}
+          className="mt-3 flex min-w-0 flex-wrap items-center gap-1 text-sm"
         >
-          <X aria-hidden="true" />
-        </Button>
-        <span role="status" className="text-muted-foreground">
-          {draftNotice === 'shell'
-            ? text.draftShellRefused
-            : draftNotice === 'refused'
-              ? text.draftRefused
-              : ''}
-        </span>
-      </div>
+          <span className="text-muted-foreground">{text.title}</span>
+          {items.map(({ kind, number, expires }) => (
+            <Button
+              key={kind}
+              variant="outline"
+              type="button"
+              className="h-auto min-h-9 max-w-full whitespace-normal break-words pointer-coarse:min-h-[44px]"
+              onClick={(event) => {
+                event.stopPropagation();
+                if (Date.now() >= expires) return;
+                if (kind === 'git') options.onGit();
+                else if (kind === 'failed') onTasks?.();
+                else if (kind === 'draft') {
+                  const outcome = fillComposerSuggestion(
+                    editorRef.current,
+                    text.prompt,
+                    { expand: options.expand },
+                  );
+                  setDraftNotice(
+                    outcome === 'shell'
+                      ? 'shell'
+                      : outcome === 'filled'
+                        ? undefined
+                        : 'refused',
+                  );
+                } else setTrigger(event.currentTarget);
+              }}
+            >
+              {text[kind]}
+              {number !== undefined && ` · #${number}`}
+            </Button>
+          ))}
+          <Button
+            variant="ghost"
+            type="button"
+            className="size-9 pointer-coarse:size-[44px]"
+            aria-label={text.dismiss}
+            onClick={() => setDismissed(sessionKey)}
+          >
+            <X aria-hidden="true" />
+          </Button>
+          <span role="status" className="text-muted-foreground">
+            {draftNotice === 'shell'
+              ? text.draftShellRefused
+              : draftNotice === 'refused'
+                ? text.draftRefused
+                : ''}
+          </span>
+        </div>
+      )}
       {pr && summary && trigger && (
         <SessionActionSheet
           open
@@ -212,5 +202,5 @@ export function useStatusTail(options: Options) {
       )}
     </>
   );
-  return { leadingTail, prDetails: quick?.details };
+  return { leadingTail, prDetails: quick?.details, hasStatusActions: true };
 }

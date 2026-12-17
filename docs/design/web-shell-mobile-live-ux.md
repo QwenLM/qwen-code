@@ -4,7 +4,7 @@
 
 ## Background
 
-When Live Voice (`realtime_voice_web` / `realtime_voice`) is enabled on a daemon, mobile Web Shell users previously hit three discoverability and reachability gaps compared with desktop and collapsed-composer modes:
+When Live Voice (`realtime_voice_web` / `realtime_voice`) is enabled on a daemon, mobile Web Shell users previously hit four discoverability and reachability gaps compared with desktop and collapsed-composer modes:
 
 1. **Buried `+` menu entry with no scroll cue (S1)**: In the expanded mobile composer, the Live Voice button was hidden from the toolbar and placed as item #13 inside the `+` drawer (`AddMenu`), after 9 attachment/reference rows plus commands, history, and Shell mode. At 375×667, 390×844, and 430×932 viewports, the entry fell below the visible scroll fold (`75px`–`287px` off-screen). Because iOS hides scrollbars by default and the drawer lacked a bottom overflow indicator, the entry looked missing.
 2. **Expanded vs. collapsed asymmetry (S2)**: Collapsing the mobile composer exposed a direct one-tap Live trigger in `CollapsedComposerBar`, while expanding the composer unconditionally hid the inactive inline Live trigger (`hideInactiveLiveTrigger = isMobile && Boolean(showAddMenuAction)`), even on welcome/new-session views (173–228px of unused bottom-row width) and on 390px+/430px+ idle active sessions where a 44×44px button fits without wrapping.
@@ -25,20 +25,20 @@ When Live Voice (`realtime_voice_web` / `realtime_voice`) is enabled on a daemon
 - Relax `hideInactiveLiveTrigger` on mobile when `showAddMenuAction` is true:
   - Always hide during active voice dictation (`mobileVoiceActive`) so the recording bar stays uncluttered.
   - Always show when `showMobileControlsRow` is true (welcome/new-session dedicated controls row), where the bottom row holds only `+`, voice controls, and Send (`>= 129px` spare at 375px).
-  - On compact single-row active sessions (`!showMobileControlsRow`), compute `mobileLiveTriggerFits` inside the existing toolbar `ResizeObserver` `useLayoutEffect`:
-    - Subtract inactive inline Live trigger width (`liveInlineSpace`) and use the unwrapped sum of other visible right-hand children as a floor so transient flex-wrap frames cannot under-report `toolbarRight` width or oscillate.
-    - Reserve the inline Live action slot (`Math.ceil(46 + rightGap)`) before expanding optional chip text labels whenever Live Voice is enabled and `availableWidth` fits it, so switching between short and long model names never evicts the Live button; when Live Voice is disabled, `0px` is reserved and label expansion is unchanged. When a narrow 375px active toolbar or a running-with-draft `Stop` button drops `availableWidth` below the slot threshold, the inline trigger retreats cleanly back into the `+` menu top.
+  - On compact single-row active sessions (`!showMobileControlsRow`), compute `mobileLiveTriggerFits` inside the existing toolbar `ResizeObserver` `useLayoutEffect` (re-running whenever `core.hasContent`, `voiceActive`, `mobileVoiceActive`, `voiceBridge.liveVoiceSupported`, or `voiceBridge.liveVoiceActive` changes):
+    - Subtract the inline Live trigger width (`[data-web-shell-live-inline-trigger]`, `liveInlineSpace`) in both idle and active call states, and use the unwrapped sum of other visible right-hand children as a floor when `isMobile && liveVoiceSupported` so transient flex-wrap frames cannot under-report `toolbarRight` width or oscillate, and ending an active call at 390px+ cannot unmount the inline trigger for a frame.
+    - Reserve the inline Live action slot (`Math.ceil(46 + rightGap)`) before expanding optional chip text labels whenever Live Voice is enabled and `availableWidth` fits it, so switching between short and long model names never evicts the Live button; when `mobileLiveTriggerFits` is false on narrow screens (e.g. 375px) while an active call force-mounts the trigger, deduct its live width from `labelBudget` so chip labels cannot expand into the active button. When Live Voice is disabled, `0px` is reserved and label expansion is unchanged. When a narrow 375px active toolbar or a running-with-draft `Stop` button drops `availableWidth` below the slot threshold, the inactive inline trigger retreats cleanly back into the `+` menu top.
 - Desktop layout (`!isMobile`) is untouched.
 
 ### S3 — Compact 2-Column Media/File Quick Grid (`AddMenu`)
 
-- Group the mobile file/media actions (`Photos`, `Take photo`, `Attach files`, `Upload to workspace`) into a 2-column grid (`mobileQuickGrid`, `gap: 6px`) with `min-height: 52px` touch targets (matching the mobile drawer's uniform 52px row floor) and `:last-child:nth-child(odd) { grid-column: 1 / -1; }` so 1-, 3-, and 4-item sets remain balanced and legible across long locales (EN, ZH, RU, AR).
+- Group the mobile file/media actions (`Photos`, `Take photo`, `Attach files`, `Upload to workspace`) into a 2-column grid (`mobileQuickGrid`, `gap: 6px`) with `min-height: 52px` touch targets (matching the mobile drawer's uniform 52px row floor), `.mobileQuickTile .actionLabel { overflow-wrap: anywhere; }` so long non-English words (such as Cyrillic at 150% Care Mode) wrap without horizontal overflow, and `:last-child:nth-child(odd) { grid-column: 1 / -1; }` so 1-, 3-, and 4-item sets remain balanced and legible across long locales (EN, ZH, RU, AR).
 - Reduces root drawer height by ~100–110px while preserving every button's accessible text label and click behavior.
 
 ### S4 — Promote `Live` in Phone Navigation Sheet When Enabled (`SidebarRail` + `WebShellSidebar`)
 
-- Derive `liveVoiceEnabled` in `WebShellSidebar` from `capabilities.features` (`realtime_voice` or `realtime_voice_web`) and pass `promoteLive={liveVoiceEnabled}` to `<Navigation />`.
-- Only `SidebarNavigationSheet` (phone nav, `<= 480px`) consumes `promoteLive`: when `promoteLive && remaining.has('live')`, `Live` moves into the first (`work`) group right after `Home` / `Session Overview` and before `Live monitor`, while `Plugins` and `Agents` pair in the `tools` group—keeping total row count unchanged.
+- Derive `liveVoiceEnabled` in `WebShellSidebar` from either `workspace.capabilities.features` or the daemon-level `connection.capabilities?.features` (`realtime_voice` or `realtime_voice_web`) so multi-workspace daemons that advertise Live only at connection scope still promote the entry, and pass `promoteLive={liveVoiceEnabled}` to `<Navigation />`.
+- Only `SidebarNavigationSheet` (phone nav, `<= 480px`) consumes `promoteLive`: when `promoteLive && remaining.has('live')`, `Live` moves into the first (`work`) group right after `Home` / `Session Overview` and before `Live monitor` (and before `Event Inbox` when present), while `Plugins` and `Agents` pair in the `tools` group—keeping total row count unchanged.
 - Desktop `SidebarRail` and disabled-Live layouts remain unchanged.
 
 ## Non-Goals / Constraints

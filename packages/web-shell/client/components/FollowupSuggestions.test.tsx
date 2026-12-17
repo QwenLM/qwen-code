@@ -26,10 +26,10 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 function renderSuggestions(props: {
-  suggestions: readonly string[];
+  suggestions: readonly (string | { label: string; prompt: string })[];
   disabled?: boolean;
   language?: WebShellLanguage;
-  onSelect?: (text: string) => void;
+  onSelect?: (text: string, edited?: string) => boolean | void;
   editorRef?: RefObject<EditorHandle | null>;
   onCommitFollowup?: () => void;
   expand?: () => void;
@@ -308,6 +308,52 @@ describe('FollowupSuggestions', () => {
         ?.getAttribute('aria-label'),
     ).toBe('Send now: Show totals');
   });
+
+  it('shows short labels while filling the full prompt for object suggestions', async () => {
+    let draft = '';
+    const onSelect = vi.fn(() => true);
+    const editorRef = {
+      current: {
+        getText: vi.fn(() => draft),
+        isShellMode: vi.fn(() => false),
+        insertText: vi.fn((text: string) => {
+          draft = text;
+        }),
+        focus: vi.fn(),
+      } as never,
+    };
+    const el = renderSuggestions({
+      suggestions: [{ label: 'Short label', prompt: 'Full prompt' }],
+      editorRef,
+      onSelect,
+    });
+    expect(
+      el.querySelector('[data-web-shell-followup-fill]')?.textContent,
+    ).toBe('Short label');
+    expect(
+      el
+        .querySelector('[data-web-shell-followup-edit]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Preview and edit suggestion: Short label');
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-web-shell-followup-chip]',
+      )!.click();
+    });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(
+      'Short label',
+      'Full prompt',
+    );
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>(
+        '[data-web-shell-followup-fill]',
+      )!.click();
+    });
+    expect(editorRef.current.insertText).toHaveBeenCalledExactlyOnceWith(
+      'Full prompt',
+    );
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('useFollowupTranscriptTail', () => {
@@ -538,7 +584,7 @@ describe('useFollowupTranscriptTail', () => {
     )!;
     expect(chip.disabled).toBe(true);
     const controls = Array.from(container!.querySelectorAll('button'));
-    expect(controls).toHaveLength(5);
+    expect(controls).toHaveLength(6);
     expect(controls.every((control) => control.disabled)).toBe(true);
     act(() => controls.forEach((control) => control.click()));
     expect(editor.insertText).not.toHaveBeenCalled();
@@ -645,6 +691,75 @@ describe('useFollowupTranscriptTail', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('edits the full prompt separately, rejects blank input and retries a guarded send', async () => {
+    const prompt = 'First line\n' + 'Long detail '.repeat(50);
+    const suggestions = [prompt, 'B'];
+    const rerender = mount({ suggestions });
+    const trigger = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-edit]',
+    )!;
+    expect(trigger.closest('button button')).toBeNull();
+    act(() => trigger.click());
+    const area = document.querySelector('textarea')!;
+    expect(area.value).toBe(prompt);
+    const send = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Send',
+    )!;
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )!.set!.call(area, value);
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('  \n ');
+    expect(send.disabled).toBe(true);
+    act(() => send.click());
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+    type('改写\n第二行');
+    rerender({ suggestions, unrelated: 1 });
+    editor.selectFollowupChip.mockReturnValueOnce(false);
+    await act(async () => send.click());
+    rerender({ suggestions, disabled: true });
+    expect(send.disabled).toBe(true);
+    expect(area.readOnly).toBe(true);
+    rerender({ suggestions });
+    expect(area.isConnected).toBe(true);
+    expect(area.value).toBe('改写\n第二行');
+    expect(commit).not.toHaveBeenCalled();
+    act(() => {
+      send.click();
+      send.click();
+    });
+    expect(editor.selectFollowupChip).toHaveBeenCalledTimes(2);
+    expect(editor.selectFollowupChip).toHaveBeenLastCalledWith(
+      '改写\n第二行',
+      commit,
+    );
+    expect(area.isConnected).toBe(false);
+  });
+
+  it('discards an edit on replacement even for identical text or removal', () => {
+    const suggestions = ['A', 'B'];
+    const rerender = mount({ suggestions });
+    for (const next of [
+      { suggestions: [...suggestions] },
+      { suggestions, hidden: true },
+    ]) {
+      rerender({ suggestions });
+      act(() =>
+        container!
+          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
+          .click(),
+      );
+      expect(document.querySelector('textarea')).not.toBeNull();
+      rerender(next);
+      expect(document.querySelector('textarea')).toBeNull();
+    }
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
   });
 
   it('updates tailContent when only leadingTail or only suggestions changes', () => {
