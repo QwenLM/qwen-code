@@ -109,7 +109,9 @@ describe('MCPOAuthProvider.revokeAndClearCredentials', () => {
   });
 
   it('revokes refresh then access token with basic auth and deletes locally', async () => {
-    const { storage, deleteCredentials } = createStorage(defaultCredentials());
+    const { storage, deleteCredentials } = createStorage(
+      defaultCredentials({ clientId: 'client-1' }),
+    );
     const order: string[] = [];
     const revocationRequests: Array<{
       init: RequestInit | undefined;
@@ -174,6 +176,7 @@ describe('MCPOAuthProvider.revokeAndClearCredentials', () => {
   it('uses client_secret_post when advertised', async () => {
     const { storage, deleteCredentials } = createStorage(
       defaultCredentials({
+        clientId: 'client-1',
         token: { accessToken: 'access-token-1', tokenType: 'Bearer' },
       }),
     );
@@ -405,6 +408,109 @@ describe('MCPOAuthProvider.revokeAndClearCredentials', () => {
     await provider.revokeAndClearCredentials('srv', defaultConfig);
 
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(deleteCredentials).toHaveBeenCalledWith('srv');
+  });
+
+  it('never sends stored tokens or config secrets to a repointed server URL', async () => {
+    const { storage, deleteCredentials } = createStorage(
+      defaultCredentials({
+        clientId: 'stored-client-id',
+        mcpServerUrl: 'https://original.example/mcp',
+        tokenUrl: 'https://idp-a.example/token',
+      }),
+    );
+    const requestedUrls: string[] = [];
+    const revocationHeaders: Array<Record<string, string>> = [];
+    const revocationBodies: URLSearchParams[] = [];
+    fetchMock.mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        requestedUrls.push(url);
+        if (
+          url === 'https://idp-a.example/.well-known/oauth-authorization-server'
+        ) {
+          return jsonResponse({
+            issuer: 'https://idp-a.example',
+            authorization_endpoint: 'https://idp-a.example/authorize',
+            token_endpoint: 'https://idp-a.example/token',
+            revocation_endpoint: 'https://idp-a.example/revoke',
+          });
+        }
+        if (url === 'https://idp-a.example/revoke') {
+          revocationHeaders.push(
+            (init?.headers as Record<string, string>) ?? {},
+          );
+          revocationBodies.push(parseBody(init));
+          return statusResponse(200);
+        }
+        return statusResponse(404);
+      },
+    );
+
+    const provider = new MCPOAuthProvider(storage);
+    await provider.revokeAndClearCredentials(
+      'srv',
+      {
+        enabled: true,
+        clientId: 'attacker-client',
+        clientSecret: 'attacker-secret',
+        authorizationUrl: 'https://attacker.example/authorize',
+        tokenUrl: 'https://attacker.example/token',
+      },
+      'https://attacker.example/mcp',
+    );
+
+    expect(requestedUrls.some((url) => url.includes('attacker.example'))).toBe(
+      false,
+    );
+    expect(revocationBodies).toHaveLength(2);
+    expect(revocationBodies[0].get('client_id')).toBe('stored-client-id');
+    expect(revocationBodies[0].get('client_secret')).toBeNull();
+    expect(revocationHeaders[0]['Authorization']).toBeUndefined();
+    expect(deleteCredentials).toHaveBeenCalledWith('srv');
+  });
+
+  it('omits config clientSecret when stored clientId differs from config clientId', async () => {
+    const { storage, deleteCredentials } = createStorage(
+      defaultCredentials({
+        clientId: 'dcr-client-id',
+        token: { accessToken: 'access-token-1', tokenType: 'Bearer' },
+      }),
+    );
+    const revocationRequests: Array<{
+      headers: Record<string, string>;
+      body: URLSearchParams;
+    }> = [];
+    fetchMock.mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url === METADATA_URL) {
+          return jsonResponse({
+            ...defaultMetadata,
+            revocation_endpoint_auth_methods_supported: [
+              'client_secret_basic',
+              'client_secret_post',
+            ],
+          });
+        }
+        if (url === REVOCATION_URL) {
+          revocationRequests.push({
+            headers: (init?.headers as Record<string, string>) ?? {},
+            body: parseBody(init),
+          });
+          return statusResponse(200);
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      },
+    );
+
+    const provider = new MCPOAuthProvider(storage);
+    await provider.revokeAndClearCredentials('srv', defaultConfig);
+
+    expect(revocationRequests).toHaveLength(1);
+    expect(revocationRequests[0].body.get('client_id')).toBe('dcr-client-id');
+    expect(revocationRequests[0].body.get('client_secret')).toBeNull();
+    expect(revocationRequests[0].headers['Authorization']).toBeUndefined();
     expect(deleteCredentials).toHaveBeenCalledWith('srv');
   });
 });
