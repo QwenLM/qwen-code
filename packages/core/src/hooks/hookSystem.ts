@@ -95,6 +95,7 @@ export class HookSystem {
   private fileWatchingEndedSession?: { sessionId: string };
   private fileWatcherClosing: Promise<void> = Promise.resolve();
   private closed = false;
+  private initialUserMessage?: string;
   private readonly configWarnings = new Set<string>();
 
   constructor(
@@ -618,14 +619,22 @@ export class HookSystem {
       this.fileWatchingSessionId = sessionId;
       // Applying starts first so the title is recorded in the session checked
       // above, not one started while the watcher update awaits.
-      await Promise.all([
+      const [initialUserMessage] = await Promise.all([
         applySessionStartOutputs(this.config, result.allOutputs, source),
         this.refreshFileWatching(result, HookEventName.SessionStart),
       ]);
+      if (initialUserMessage) this.initialUserMessage = initialUserMessage;
     }
     return result.finalOutput
       ? createHookOutput('SessionStart', result.finalOutput)
       : undefined;
+  }
+
+  /** The first message a SessionStart hook gave a headless run; returned once. */
+  takeInitialUserMessage(): string | undefined {
+    const message = this.initialUserMessage;
+    this.initialUserMessage = undefined;
+    return message;
   }
 
   async fireSessionEndEvent(

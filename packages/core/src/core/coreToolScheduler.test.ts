@@ -15506,9 +15506,10 @@ describe('CoreToolScheduler telemetry spans', () => {
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
     const completedCalls = lastBatch(onAllToolCallsComplete);
     expect(completedCalls[0].status).toBe('error');
-    expect(
-      (completedCalls[0] as CompletedToolCall).response.executionStatus,
-    ).toBe('not_started');
+    expect((completedCalls[0] as CompletedToolCall).response).toMatchObject({
+      executionStatus: 'not_started',
+      errorType: ToolErrorType.UNHANDLED_EXCEPTION,
+    });
 
     // Blocked span finalized as 'error' / 'system'.
     expect(findSpan('tool.blocked_on_user')?.ended).toBe(true);
@@ -15520,6 +15521,33 @@ describe('CoreToolScheduler telemetry spans', () => {
     expect(toolSpan?.spanAttributes['tool.failure_kind']).toBe(
       'tool_exception',
     );
+  });
+
+  it('keeps the error type a confirmation callback throws', async () => {
+    const { scheduler, onAllToolCallsComplete } = await scheduleUntilApproval(
+      'structured-1',
+      'prompt-structured',
+    );
+    const denied = new StructuredToolError(
+      'Execution permission changed or was not confirmed.',
+      ToolErrorType.EXECUTION_DENIED,
+    );
+
+    await expect(
+      scheduler.handleConfirmationResponse(
+        'structured-1',
+        async () => {
+          throw denied;
+        },
+        ToolConfirmationOutcome.ProceedOnce,
+        new AbortController().signal,
+      ),
+    ).rejects.toBe(denied);
+
+    await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+    const [call] = lastBatch(onAllToolCallsComplete) as CompletedToolCall[];
+    expect(call.status).toBe('error');
+    expect(call.response.errorType).toBe(ToolErrorType.EXECUTION_DENIED);
   });
 
   it('PM hard-deny path emits failure_kind=permission_denied (#4321)', async () => {
