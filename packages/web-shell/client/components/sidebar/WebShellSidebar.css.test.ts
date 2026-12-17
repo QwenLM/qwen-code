@@ -201,27 +201,33 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('0');
   });
 
-  it('hides the busy marker when a background-only row reveals its actions', () => {
-    // A background-only row is not .runningSession, so hovering anywhere on
-    // the row reveals the overlay — not just hovering the meta slot. Without
-    // this the amber busy marker sits under the revealed action buttons.
-    expect(hoverMedia).toMatch(
-      /\.sessionRow:hover:not\(\.runningSession\)\s*\.sessionLoading,[^{]*\{[^}]*opacity:\s*0;/,
+  it('uses the background color for both the slow dot and the concurrent ring', () => {
+    expect(sidebarCss).toMatch(
+      /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);\s*animation-duration: 3s;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionConcurrentBackground\s*\{[^}]*outline: 1px solid var\(--session-background-color\)/,
     );
   });
 
-  it('keeps the background busy marker on the warning token', () => {
-    // The amber is what makes a background-only row read as busy rather than
-    // merely spinning, and the component test can only see the class name.
-    // Swapping the token for the muted one would keep every suite green, so
-    // pin the declaration itself. Prettier wraps the color-mix across lines,
-    // so the body must not be assumed to sit on one line.
-    expect(sidebarCss).toMatch(
-      /\.sessionLoadingBackground\s*\{[^}]*border-top-color:\s*var\(--warning-color/,
-    );
-    expect(sidebarCss).toMatch(
-      /\.sessionLoadingBackground\s*\{[^}]*border-color:\s*color-mix\([^)]*var\(--warning-color/,
-    );
+  it('adapts background and attention colors to the theme foreground', () => {
+    for (const selector of [
+      '.sessionStatusDot',
+      '.sessionApprovalDot',
+      '.sessionQuestionDot',
+    ]) {
+      const property =
+        selector === '.sessionStatusDot'
+          ? '--session-background-color'
+          : 'color';
+      let value: string | undefined;
+      parseOnce().walkRules(selector, (rule) => {
+        rule.walkDecls(property, (decl) => {
+          value = decl.value;
+        });
+      });
+      expect(value).toContain('var(--foreground)');
+    }
   });
 
   it('keeps the running and active-work status dot on the success token', () => {
@@ -331,6 +337,9 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
     expect(reduceMedia).toMatch(
       /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s*\{[^}]*animation:\s*none;/,
+    );
+    expect(reduceMedia).toMatch(
+      /\.sessionRow\s+\.sessionStatusDot,\s*\.sessionLoading,\s*\.collapsedSessionStatusDot\s*\{[^}]*animation:\s*none;/,
     );
   });
 
