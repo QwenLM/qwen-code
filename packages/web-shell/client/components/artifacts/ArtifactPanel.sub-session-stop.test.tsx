@@ -202,7 +202,11 @@ describe('ArtifactPanel sub-session tab', () => {
     });
 
     expect(mockWorkspace.client.cancel).toHaveBeenCalledTimes(1);
-    expect(mockWorkspace.client.cancel).toHaveBeenCalledWith('child-1');
+    expect(mockWorkspace.client.cancel).toHaveBeenCalledWith(
+      'child-1',
+      undefined,
+      { cancelReason: 'user' },
+    );
     expect(onCloseTab).not.toHaveBeenCalled();
     expect(
       container.querySelector('[data-testid="session-panel"]')?.textContent,
@@ -266,8 +270,18 @@ describe('ArtifactPanel sub-session tab', () => {
       root.render(subSessionPanel(tasks, { activeSessionId: 'child-2' }));
     });
     act(() => stopButton(container)?.click());
-    expect(mockWorkspace.client.cancel).toHaveBeenNthCalledWith(1, 'child-1');
-    expect(mockWorkspace.client.cancel).toHaveBeenNthCalledWith(2, 'child-2');
+    expect(mockWorkspace.client.cancel).toHaveBeenNthCalledWith(
+      1,
+      'child-1',
+      undefined,
+      { cancelReason: 'user' },
+    );
+    expect(mockWorkspace.client.cancel).toHaveBeenNthCalledWith(
+      2,
+      'child-2',
+      undefined,
+      { cancelReason: 'user' },
+    );
     expect(stopButton(container)?.disabled).toBe(true);
 
     act(() => {
@@ -403,5 +417,35 @@ describe('ArtifactPanel sub-session tab', () => {
     });
     expect(mockWorkspace.client.cancel).toHaveBeenCalledTimes(2);
     expect(onCloseTab).not.toHaveBeenCalled();
+  });
+
+  it('keeps Stop when a child has a settled task and a running follow-up', async () => {
+    const { root, container } = mountPanel();
+    const tasks = [
+      subSessionTask('child-1', {
+        id: 'task:child-1-old',
+        status: 'completed',
+      }),
+      subSessionTask('child-1', {
+        id: 'task:child-1-new',
+        status: 'running',
+      }),
+    ];
+
+    act(() => {
+      root.render(subSessionPanel(tasks));
+    });
+    const stop = stopButton(container);
+    expect(stop).toBeDefined();
+
+    await act(async () => {
+      stop?.click();
+      await Promise.resolve();
+    });
+    expect(mockWorkspace.client.cancel).toHaveBeenCalledWith(
+      'child-1',
+      undefined,
+      { cancelReason: 'user' },
+    );
   });
 });

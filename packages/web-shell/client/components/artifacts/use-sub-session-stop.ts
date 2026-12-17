@@ -21,7 +21,13 @@ export function useSubSessionStop({
 }: {
   activeTab: SubSessionTab | undefined;
   tasks: readonly DaemonSessionSubSessionTaskStatus[];
-  client: { cancel: (sessionId: string) => Promise<unknown> };
+  client: {
+    cancel: (
+      sessionId: string,
+      clientId?: string,
+      options?: { cancelReason?: 'interrupted' | 'user' },
+    ) => Promise<unknown>;
+  };
   onError?: (error: unknown, fallback: string) => void;
   cancelFailedMessage: string;
 }) {
@@ -48,7 +54,7 @@ export function useSubSessionStop({
     const sessionId = activeSessionId;
     setCancelingIds((current) => new Set(current).add(sessionId));
     try {
-      await client.cancel(sessionId);
+      await client.cancel(sessionId, undefined, { cancelReason: 'user' });
     } catch (error) {
       onError?.(error, cancelFailedMessage);
     } finally {

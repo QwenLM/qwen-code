@@ -545,7 +545,9 @@ export function createWebShellDaemonScenario(
     contextDelayMs: overrides.contextDelayMs,
     supportedCommands: overrides.supportedCommands,
     workflowTasks: overrides.workflowTasks,
-    subSessions: overrides.subSessions,
+    subSessions: overrides.subSessions
+      ? structuredClone(overrides.subSessions)
+      : undefined,
     savedWorkflowDetails: overrides.savedWorkflowDetails,
     providersDelayMs: overrides.providersDelayMs,
     artifacts: overrides.artifacts ?? [],

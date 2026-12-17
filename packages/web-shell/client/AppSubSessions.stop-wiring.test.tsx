@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import {
+  deferred,
   mockConnection,
   mockSessionActions,
   mockWorkspace,
@@ -80,5 +81,59 @@ describe('App sub-session Stop wiring', () => {
       'session:child-1',
     );
     expect(mockSessionActions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('retains the Stop wiring while a sub-session refresh is in flight', async () => {
+    const child = {
+      kind: 'session',
+      id: 'task:child-1',
+      sessionId: 'child-1',
+      workspaceCwd: targetCwd,
+      label: 'Child 1',
+      status: 'running',
+      startTime: 1,
+      runtimeMs: 10,
+      byPerson: false,
+      waitingForInput: false,
+    } as const;
+    mockSessionActions.getTasks.mockResolvedValueOnce({
+      v: 1,
+      sessionId: 'session-1',
+      now: 1,
+      tasks: [],
+      subSessions: [child],
+    });
+    testState.captureArtifactPanelOnly = true;
+    const { container, rerender } = renderApp();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(testState.latestArtifactPanelProps?.subSessionTasks).toEqual([
+        child,
+      ]);
+    });
+
+    const pending =
+      deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
+    mockSessionActions.getTasks.mockReturnValueOnce(pending.promise);
+    act(() => {
+      testState.workspaceEventSignals = {
+        ...testState.workspaceEventSignals,
+        subSessionTaskVersions: { 'session-1': 1 },
+      };
+      rerender();
+    });
+    await vi.waitFor(() =>
+      expect(mockSessionActions.getTasks).toHaveBeenCalledTimes(2),
+    );
+    expect(testState.latestArtifactPanelProps?.subSessionTasks).toEqual([
+      child,
+    ]);
   });
 });
