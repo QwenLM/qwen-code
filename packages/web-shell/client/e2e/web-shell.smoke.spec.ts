@@ -2081,7 +2081,9 @@ test('keeps the permission picker compact and marks full access as dangerous @sm
   await expect(modeDropdown).toHaveCount(0);
   const modeTrigger = page.locator('[data-web-shell-mode-button]');
   await expect(modeTrigger).toHaveClass(/modeToolBtnDanger/);
-  await expect(modeTrigger.locator('[class*="toolBtnText"]')).toHaveCSS(
+  await expect(modeTrigger).toHaveText('');
+  await expect(modeTrigger).toHaveAccessibleDescription('Full Access');
+  await expect(modeTrigger.locator('[class*="toolBtnModeIcon"]')).toHaveCSS(
     'color',
     dangerColor,
   );

@@ -2451,13 +2451,7 @@
    is selected, not only inside the picker. Hover tiles the generic rule above
    on specificity and would otherwise drop the warning color. */
 .toolBtn.modeToolBtnDanger,
-.toolBtn.modeToolBtnDanger .toolBtnText {
-  color: var(--destructive);
-}
-
-.toolBtn.modeToolBtnDanger:not(:disabled):not([data-disabled]):hover,
-.toolBtn.modeToolBtnDanger:not(:disabled):not([data-disabled]):hover
-  .toolBtnText {
+.toolBtn.modeToolBtnDanger:not(:disabled):not([data-disabled]):hover {
   color: var(--destructive);
 }
 
