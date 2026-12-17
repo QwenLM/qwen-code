@@ -71,6 +71,7 @@ function makeFleet(
     preferences: { mode: 'auto', auditOnStart: false },
     setMode: vi.fn(),
     setAuditOnStart: vi.fn(),
+    setStrict: vi.fn(),
     snapshot: {
       paused: false,
       running: 1,
@@ -290,5 +291,331 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
       await Promise.resolve();
     });
     expect(fleet.pauseFleet).toHaveBeenCalledOnce();
+  });
+
+  it('renders audit badges, filters Auditing PRs, triggers Re-audit, blocks ready_to_merge on findings, and degrades cleanly on legacy daemons', async () => {
+    const lists = new Map([
+      [
+        '',
+        {
+          available: true,
+          root: '/repo',
+          watches: [],
+        },
+      ],
+    ]);
+    actions.listScheduledTasks.mockResolvedValue([]);
+    actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [
+        {
+          url: 'https://github.com/acme/widgets/pull/401',
+          sessionId: 'sess-401',
+          kind: 'binding',
+          role: 'fix',
+          activity: {
+            observedAt: '2026-12-15T00:00:00Z',
+            isDraft: false,
+            reviewDecision: 'approved',
+            checks: 'passing',
+            unresolvedReviewThreads: 0,
+            mergeable: 'mergeable',
+            mergeStateStatus: 'clean',
+          },
+        },
+        {
+          url: 'https://github.com/acme/widgets/pull/402',
+          sessionId: 'sess-402',
+          kind: 'binding',
+          role: 'fix',
+          activity: {
+            observedAt: '2026-12-15T00:00:00Z',
+            isDraft: false,
+            reviewDecision: 'approved',
+            checks: 'passing',
+            unresolvedReviewThreads: 0,
+            mergeable: 'mergeable',
+            mergeStateStatus: 'clean',
+          },
+        },
+      ],
+    });
+
+    const openSession = vi.fn();
+    const triggerAudit = vi.fn().mockResolvedValue(undefined);
+    const makeCtx = (
+      fleet: AutofixPrFleetContextValue,
+    ): AutofixPrContextValue => ({
+      watchIndex: indexAutofixPrWatches(lists, new Map([['', '/repo']])),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
+      openWatch: vi.fn().mockResolvedValue(undefined),
+      fleet,
+    });
+
+    const fleet = makeFleet({
+      auditMutationAvailable: true,
+      pendingAuditPrKeys: new Set(),
+      triggerAudit,
+      snapshot: {
+        paused: false,
+        running: 1,
+        maxConcurrent: 4,
+        queued: 0,
+        items: [],
+        auditing: [
+          {
+            prKey: 'github.com/acme/widgets#401',
+            prNumber: 401,
+            prUrl: 'https://github.com/acme/widgets/pull/401',
+            sessionId: 'sess-401',
+            workspaceCwd: '/repo',
+            phase: 'open_ended',
+            targetHeadSha: 'sha-401',
+            openEndedCleanRounds: 1,
+            requiredCleanRounds: 2,
+            totalRounds: 2,
+            maxAuditRounds: 6,
+            adversarialPassed: false,
+            auditSessionId: 'audit-sess-401',
+            modelServiceId: 'deepseek-v4.1-flash-1217',
+            reasoningEffort: 'max',
+            updatedAt: '2026-12-15T01:00:00Z',
+          },
+        ],
+        auditStates: {
+          'github.com/acme/widgets#402': {
+            prKey: 'github.com/acme/widgets#402',
+            prNumber: 402,
+            prUrl: 'https://github.com/acme/widgets/pull/402',
+            sessionId: 'sess-402',
+            workspaceCwd: '/repo',
+            phase: 'findings_dispatched',
+            targetHeadSha: 'sha-402',
+            openEndedCleanRounds: 0,
+            requiredCleanRounds: 2,
+            totalRounds: 1,
+            maxAuditRounds: 6,
+            adversarialPassed: false,
+            lastFindingsSummary: 'Fix missing guard',
+            updatedAt: '2026-12-15T01:05:00Z',
+          },
+        },
+      },
+    });
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const trustedWorkspaces = [
+      {
+        id: 'ws-main',
+        cwd: '/repo',
+        primary: true,
+        trusted: true,
+        kind: 'ordinary' as const,
+      },
+    ];
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={makeCtx(fleet)}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={openSession}
+              onStartWatch={vi.fn()}
+              defaultWorkspaceCwd="/repo"
+              workspaces={trustedWorkspaces}
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // Neither PR #401 (open_ended) nor PR #402 (findings_dispatched) may enter Ready to Merge.
+    expect(
+      container.querySelector(
+        '[data-testid="watch-fleet-filter-ready_to_merge"]',
+      )?.textContent,
+    ).toContain('0');
+    expect(
+      container.querySelector('[data-testid="watch-fleet-filter-auditing"]')
+        ?.textContent,
+    ).toContain('1');
+
+    // Filter to Auditing -> only PR #401 is visible with Open-ended 1/2 badge and model/effort tag.
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-auditing"]',
+        )!
+        .click();
+    });
+    const auditingCards = container.querySelectorAll('[data-pr-link]');
+    expect(auditingCards).toHaveLength(1);
+    expect(auditingCards[0]!.getAttribute('data-pr-link')).toBe(
+      'github.com/acme/widgets#401',
+    );
+    expect(
+      auditingCards[0]!.querySelector(
+        '[data-testid="autofix-audit-phase-badge"]',
+      )?.textContent,
+    ).toBe('Auditing (Open-ended 1/2)');
+    expect(
+      auditingCards[0]!.querySelector('[data-testid="autofix-audit-model-tag"]')
+        ?.textContent,
+    ).toBe('deepseek-v4.1-flash-1217 · max');
+
+    // Clicking Audit session opens the dedicated audit session.
+    act(() => {
+      auditingCards[0]!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="autofix-audit-open-session"]',
+        )!
+        .click();
+    });
+    expect(openSession).toHaveBeenCalledWith('audit-sess-401', '/repo');
+
+    // Clicking Re-audit sends explicit workspaceId + workspaceCwd + force: true.
+    act(() => {
+      auditingCards[0]!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="autofix-audit-reaudit-btn"]',
+        )!
+        .click();
+    });
+    expect(triggerAudit).toHaveBeenCalledWith({
+      sessionId: 'sess-401',
+      prKey: 'github.com/acme/widgets#401',
+      workspaceId: 'ws-main',
+      workspaceCwd: '/repo',
+      force: true,
+    });
+
+    // Switch back to All and verify PR #402 shows Audit Findings and is not Ready to Merge.
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-all"]',
+        )!
+        .click();
+    });
+    const card402 = container.querySelector(
+      '[data-pr-link="github.com/acme/widgets#402"]',
+    );
+    expect(
+      card402?.querySelector('[data-testid="autofix-audit-phase-badge"]')
+        ?.textContent,
+    ).toBe('Audit Findings');
+    expect(
+      card402?.querySelector('[data-fleet-badge="ready-to-merge"]'),
+    ).toBeNull();
+
+    // Untrusted workspace fails closed and hides Re-audit.
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={makeCtx(fleet)}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={openSession}
+              onStartWatch={vi.fn()}
+              defaultWorkspaceCwd="/repo"
+              workspaces={[
+                {
+                  id: 'ws-main',
+                  cwd: '/repo',
+                  primary: true,
+                  trusted: false,
+                  kind: 'ordinary',
+                },
+              ]}
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="autofix-audit-reaudit-btn"]'),
+    ).toBeNull();
+
+    // Legacy Slice 3 daemon (omits auditing/auditStates even while auditMutationAvailable starts true) hides Re-audit immediately.
+    const legacySlice3Fleet = makeFleet({
+      auditMutationAvailable: true,
+      triggerAudit,
+      snapshot: {
+        paused: false,
+        running: 0,
+        maxConcurrent: 4,
+        queued: 0,
+        items: [],
+      },
+    });
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={makeCtx(legacySlice3Fleet)}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={openSession}
+              onStartWatch={vi.fn()}
+              defaultWorkspaceCwd="/repo"
+              workspaces={trustedWorkspaces}
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="autofix-audit-reaudit-btn"]'),
+    ).toBeNull();
+
+    // Slice 7 daemon where POST /autofix-pr/fleet/audit returned 501 (auditMutationAvailable: false) also hides Re-audit silently.
+    const disabledAuditFleet = makeFleet({
+      auditMutationAvailable: false,
+      triggerAudit,
+      snapshot: {
+        paused: false,
+        running: 0,
+        maxConcurrent: 4,
+        queued: 0,
+        items: [],
+        auditing: [],
+        auditStates: {},
+      },
+    });
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={makeCtx(disabledAuditFleet)}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={openSession}
+              onStartWatch={vi.fn()}
+              defaultWorkspaceCwd="/repo"
+              workspaces={trustedWorkspaces}
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="autofix-audit-reaudit-btn"]'),
+    ).toBeNull();
   });
 });

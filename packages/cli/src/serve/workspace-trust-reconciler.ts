@@ -8,7 +8,7 @@ import {
   type DaemonTrustPolicySnapshot,
   type DaemonWorkspaceTrustDecision,
   evaluateDaemonWorkspaceTrust,
-} from '../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   createWorkspaceGenerationGuard,
   type WorkspaceEntry,

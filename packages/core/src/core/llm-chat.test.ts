@@ -5815,6 +5815,29 @@ describe('LlmChat', async () => {
       expect(compressSpy.mock.calls[2][1].consecutiveFailures).toBe(1);
     });
 
+    it('logs the allowlisted API error detail on a failed reactive compression', async () => {
+      const overflow = tooLong();
+      const failure = failed(
+        CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        135_000,
+      );
+      mockCompressOnce(noop(), {
+        ...failure,
+        info: { ...failure.info, apiErrorDetail: 'HTTP 429 (rate-limit)' },
+      });
+      streamMock().mockRejectedValue(overflow);
+      mockDebugLoggerWarn.mockClear();
+
+      const stream = await send('latest', 'prompt-id-reactive-detail-log');
+      await expect(drain(stream)).rejects.toThrow(overflow);
+
+      expect(mockDebugLoggerWarn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `Reactive compression did not recover context overflow: status=${CompressionStatus.COMPRESSION_FAILED_API_ERROR} (HTTP 429 (rate-limit)).`,
+        ),
+      );
+    });
+
     it('releases the send-lock when reactive compression throws', async () => {
       const overflow = tooLong();
       const compressSpy = vi
@@ -6366,15 +6389,20 @@ describe('LlmChat', async () => {
       chat.setHistory(oversizedHistory());
       expect(chat.getLastPromptTokenCount()).toBe(0);
 
-      const compressSpy = mockCompressOnce(
-        failed(CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY, 180_000),
+      const failure = failed(
+        CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        180_000,
       );
+      const compressSpy = mockCompressOnce({
+        ...failure,
+        info: { ...failure.info, apiErrorDetail: 'HTTP 429 (rate-limit)' },
+      });
       streamMock().mockRejectedValue(new Error('Invalid string length'));
 
       await expect(
         send('continue', 'prompt-id-oversized-resume-guard'),
       ).rejects.toThrow(
-        /compression status: COMPRESSION_FAILED_EMPTY_SUMMARY/i,
+        /compression status: COMPRESSION_FAILED_API_ERROR \(HTTP 429 \(rate-limit\)\)/i,
       );
 
       expect(compressSpy).toHaveBeenCalledTimes(1);
@@ -19010,6 +19038,30 @@ describe('LlmChat', async () => {
 
       expect(info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
       expect(fastChat.getLastPromptTokenCount('gemini-pro@test0001')).toBe(0);
+    });
+
+    it('replaces the count after a compaction that reports zero (#9506)', async () => {
+      chat.setLastPromptTokenCount(691_000, false);
+      mockCompressOnce(compressed(691_000, 0));
+
+      await chat.tryCompress('prompt-compression-zero-count', true);
+
+      // The old count sized the history the compaction just rewrote.
+      expect(chat.getLastPromptTokenCount()).toBe(0);
+    });
+
+    it('drops the oldest retained route once eight are retained (#9506)', () => {
+      for (let route = 0; route < 9; route += 1) {
+        switchRoute(`route-${route}@test`);
+        chat.getLastPromptTokenCount(); // retains the previous route's counts
+        chat.setLastPromptTokenCount(1_000 + route, false);
+      }
+      // Leaving route-8 retains a ninth route, which evicts route-0.
+      switchRoute('route-9@test');
+      chat.getLastPromptTokenCount();
+
+      expect(chat.getLastPromptTokenCount('route-1@test')).toBe(1_001);
+      expect(chat.getLastPromptTokenCount('route-0@test')).toBe(0);
     });
 
     it('does not anchor an exact route output clamp on the active route count', async () => {
