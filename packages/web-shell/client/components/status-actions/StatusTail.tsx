@@ -7,7 +7,7 @@
 import { X } from 'lucide-react';
 import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
-import { useI18n } from '../../i18n';
+import type { WebShellLanguage } from '../../i18n-language';
 import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
 import { statusActions, type StatusInput } from './actions';
@@ -19,6 +19,7 @@ interface Settings {
 }
 
 interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
+  language: WebShellLanguage;
   prOptions?: PrSuggestionOptions;
   idle: boolean;
   primary: boolean;
@@ -47,8 +48,7 @@ interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
 
 export function useStatusTail(options: Options) {
   const { leading, sessionKey, blocked, summary, editorRef, onTasks } = options;
-  const { language } = useI18n();
-  const text = statusMessages[language];
+  const text = statusMessages[options.language];
   const [dismissed, setDismissed] = useState<string>();
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   const [, expire] = useState(0);
@@ -82,6 +82,7 @@ export function useStatusTail(options: Options) {
       summary.workspaceCwd === options.workspaceCwd
       ? summary
       : undefined,
+    options.language,
     options.prOptions,
   );
   const items =
