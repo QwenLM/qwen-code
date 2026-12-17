@@ -28,8 +28,8 @@ row is the source to fix first or how far its blast radius reaches.
 ## Goals
 
 1. Derive per-card `stackImpact` (`blockedUpstreamCount`, `downstreamCount`)
-   from the full pre-filter card set using `stackChain` order (transitive
-   upstream and downstream members).
+   from the full pre-filter card set by walking `upstreamSessionIds` /
+   `downstreamSessionIds` transitively.
 2. Mark stacked rows with `Waiting upstream` when any upstream stack member has
    an active blocker, and mark blocking rows with `N downstream` when they have
    non-merged downstream members.
@@ -60,9 +60,10 @@ row is the source to fix first or how far its blast radius reaches.
   - Extract `hasBlockingCondition()` and export `isStackBlockingCard()`: a card
     is a blocking stack source when it has `needsApproval`, `askUserQuestion`,
     `error`, or `hasPrNeedsAction`, and its `prSummary.kind` is not `merged`.
-  - For a card at `stackChain` index `i`: `blockedUpstreamCount` counts blocking
-    members before `i` (zero when the card itself is merged);
-    `downstreamCount` counts non-merged members after `i`.
+  - Walk each card's direct `upstreamSessionIds` and `downstreamSessionIds`
+    transitively (`collectStackRelatives`): `blockedUpstreamCount` counts
+    blocking upstream ancestors (zero when the card itself is merged);
+    `downstreamCount` counts non-merged downstream descendants.
   - Add `downstreamAffected` to `OverviewChildAggregate`, incremented for each
     included member whose `stackImpact.blockedUpstreamCount > 0`.
 - `OverviewProgressBadges.tsx`: render a group `N downstream` warning pill when
@@ -88,9 +89,10 @@ row is the source to fix first or how far its blast radius reaches.
   hiding an upstream member through search/status does not hide the fact that a
   visible downstream member is waiting. Group aggregates continue to count only
   visible included members, matching S2/S3.
-- Both `Waiting upstream` and `N downstream` derive from the same topological
-  `stackChain`, so branches are handled transitively without extra graph
-  traversal.
+- Both `Waiting upstream` and `N downstream` walk the stack's direct
+  `upstreamSessionIds` / `downstreamSessionIds` edges transitively instead of
+  using linear `stackChain` positions, so parallel siblings based on the same
+  base are not treated as each other's upstream or downstream.
 - A merged card is excluded as a blocking source and does not itself wait
   upstream; merged downstream members are excluded from `downstreamCount` so
   blast radius counts only work that can still be affected.
@@ -102,9 +104,9 @@ row is the source to fix first or how far its blast radius reaches.
 
 ## Constraints and risks
 
-- `stackImpact` depends on `stackChain` from `deriveSessionStacks()`; if a card
-  is missing from the chain, upstream falls back to `upstreamSessionIds` and
-  downstream is zero.
+- `stackImpact` depends on the `upstreamSessionIds` / `downstreamSessionIds`
+  edges from `deriveSessionStacks()`; an edge pointing at a session missing
+  from the loaded card set is skipped when counting.
 - Merged detection uses the existing best-PR summary, so a merged PR with a
   follow-up open PR is not treated as merged progress.
 - A blocked member with downstream members already merged correctly shows fewer
@@ -116,7 +118,10 @@ row is the source to fix first or how far its blast radius reaches.
 - `overview-model.test.ts`: four-member chain asserts transitive
   `blockedUpstreamCount`/`downstreamCount`, aggregate `downstreamAffected`,
   merged member exclusion as blocker/waiting source, and merged downstream
-  exclusion from downstream count; existing aggregate equality fixtures updated.
+  exclusion from downstream count; branching stacks (parallel PR siblings with
+  the same base in either page order, and explicit `dependsOnSessionIds`
+  siblings) assert siblings are not counted as each other's upstream or
+  downstream; existing aggregate equality fixtures updated.
 - `overview-controls-and-filters.test.tsx`: flat rows show `2 downstream` on the
   blocking row and `Waiting upstream` on the two downstream rows; stack grouping
   shows the group `2 downstream` badge while suppressing the root's per-row

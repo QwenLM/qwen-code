@@ -22,8 +22,9 @@ Session Overview 已显示 Stack 位置与分组级阻塞计数，但没有把�
 
 ## 目标
 
-1. 在过滤前基于完整卡片集合、按 `stackChain` 顺序推导每张卡片的 `stackImpact`
-   （`blockedUpstreamCount`、`downstreamCount`），覆盖传递性的上下游成员。
+1. 在过滤前基于完整卡片集合、沿 `upstreamSessionIds` / `downstreamSessionIds`
+   传递性遍历，推导每张卡片的 `stackImpact`（`blockedUpstreamCount`、
+   `downstreamCount`）。
 2. 上游 Stack 成员存在活跃阻塞时，在 Stack 行标出 `等待上游`；阻塞成员存在未
    合并的下游时，标出 `影响 N 下游`。
 3. `OverviewChildAggregate` 增加 `downstreamAffected`（被纳入聚合且存在阻塞上游
@@ -50,9 +51,10 @@ Session Overview 已显示 Stack 位置与分组级阻塞计数，但没有把�
   - 抽出 `hasBlockingCondition()` 并导出 `isStackBlockingCard()`：会话处于
     `needsApproval`、`askUserQuestion`、`error` 或具有 `hasPrNeedsAction`，
     且 `prSummary.kind` 不为 `merged` 时，才是 Stack 阻塞源。
-  - 对于处于 `stackChain` 下标 `i` 的卡片：`blockedUpstreamCount` 统计下标
-    小于 `i` 的阻塞成员（卡片自身已合并且无后续开放 PR 时归零）；
-    `downstreamCount` 统计下标大于 `i` 且未合并的成员数。
+  - 对每张卡片沿 `upstreamSessionIds` 与 `downstreamSessionIds` 做传递性遍历
+    （`collectStackRelatives`）：`blockedUpstreamCount` 统计阻塞的上游祖先
+    （卡片自身已合并且无后续开放 PR 时归零）；`downstreamCount` 统计未合并的
+    下游后代数。
   - `OverviewChildAggregate` 增加 `downstreamAffected`，每个被纳入聚合且
     `stackImpact.blockedUpstreamCount > 0` 的成员加一。
 - `OverviewProgressBadges.tsx`：`downstreamAffected > 0` 时渲染分组级
@@ -74,8 +76,9 @@ Session Overview 已显示 Stack 位置与分组级阻塞计数，但没有把�
 - `stackImpact` 在总览过滤之前的完整卡片集合上计算，因此搜索/状态过滤隐藏上游
   成员时，可见下游成员仍能正确显示正在等待。分组聚合继续只统计可见且被纳入的
   成员，与 S2/S3 保持一致。
-- `等待上游` 与 `影响 N 下游` 都复用拓扑有序的 `stackChain`，天然覆盖分支，
-  无需额外图遍历。
+- `等待上游` 与 `影响 N 下游` 都沿 Stack 的直接 `upstreamSessionIds` /
+  `downstreamSessionIds` 边传递性遍历，而不是使用线性的 `stackChain` 下标，
+  因此基于同一基线的并行兄弟不会被互相当作上游或下游。
 - 已合并卡片既被排除为阻塞源，自身也不再等待上游；已合并的下游成员不计入
   `downstreamCount`，因此影响范围只统计仍可能受影响的未完成工作。
 - Stack 分组根行不渲染行级下游徽标，由分组级 `影响 N 下游` 胶囊汇总可见受影响
@@ -84,8 +87,8 @@ Session Overview 已显示 Stack 位置与分组级阻塞计数，但没有把�
 
 ## 约束与风险
 
-- `stackImpact` 依赖 `deriveSessionStacks()` 产出的 `stackChain`；若卡片不在链
-  中，上游回退到 `upstreamSessionIds`，下游为零。
+- `stackImpact` 依赖 `deriveSessionStacks()` 产出的 `upstreamSessionIds` /
+  `downstreamSessionIds` 边；若边指向的会话不在已加载卡片集合中，计数时跳过。
 - 已合并判定沿用现有最优 PR 摘要，因此存在后续开放 PR 的已合并 PR 不会被当作
   已合并进度。
 - 阻塞成员的部分下游已经合并时，显示的影响下游数会相应减少。
@@ -95,7 +98,9 @@ Session Overview 已显示 Stack 位置与分组级阻塞计数，但没有把�
 
 - `overview-model.test.ts`：四成员链断言传递性的
   `blockedUpstreamCount`/`downstreamCount`、聚合 `downstreamAffected`、已合并
-  成员不作为阻塞源/等待者，以及已合并下游不计入下游数；既有聚合全等夹具已更新。
+  成员不作为阻塞源/等待者，以及已合并下游不计入下游数；分支 Stack（基于同一
+  基线的并行 PR 兄弟按两种页序，以及显式 `dependsOnSessionIds` 兄弟）断言兄弟
+  之间不会互相计入上游/下游；既有聚合全等夹具已更新。
 - `overview-controls-and-filters.test.tsx`：平铺行在阻塞行显示 `2 downstream`、
   两个下游行显示 `Waiting upstream`；Stack 归组显示分组级 `2 downstream` 并
   抑制根行行级徽标；zh-CN 组件用例覆盖 `影响 N 下游` 与 `等待上游`。

@@ -876,8 +876,10 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
       'Top Task',
     ]);
 
+    onOpenSession.mockClear();
     act(() => click(stackBadge('Middle Task')!));
     await flushAsync();
+    expect(onOpenSession).not.toHaveBeenCalled();
     const details = document.body.querySelector(
       '[data-web-shell-overview-stack-details]',
     );
@@ -1001,6 +1003,7 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     expect(rowTitles()).toEqual(['Base Task', 'Middle Task', 'Top Task']);
     act(() => click(stackToggle()));
     expect(stackToggle().getAttribute('aria-pressed')).toBe('false');
+    expect(parentToggle().getAttribute('aria-pressed')).toBe('false');
     expect(rowTitles().sort()).toEqual([
       'Base Task',
       'Middle Task',

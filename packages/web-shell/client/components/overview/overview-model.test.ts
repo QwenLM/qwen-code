@@ -17,6 +17,7 @@ import {
   deriveSessionCards,
   deriveSessionPrSummary,
   getSessionIdentity,
+  getStackMemberLabel,
   isCancellableCard,
   isSessionLive,
   isStackBlockingCard,
@@ -883,6 +884,100 @@ describe('overview-model stack grouping', () => {
       blockedUpstreamCount: 0,
       downstreamCount: 1,
     });
+  });
+
+  it('keeps parallel branch siblings out of each other’s stack impact', () => {
+    const sessions = [
+      makeSession('base', {
+        prs: [
+          makePr(1101, {
+            headRefName: 'f1',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+            },
+          }),
+        ],
+      }),
+      makeSession('branch-a', {
+        prs: [makePr(1102, { headRefName: 'fa', baseRefName: 'f1' })],
+      }),
+      makeSession('branch-b', {
+        prs: [makePr(1103, { headRefName: 'fb', baseRefName: 'f1' })],
+      }),
+    ];
+    for (const ordered of [sessions, [...sessions].reverse()]) {
+      const cards = deriveSessionCards(ordered, undefined);
+      const byId = new Map(cards.map((card) => [card.sessionId, card]));
+      expect(byId.get('base')?.stackImpact).toEqual({
+        blockedUpstreamCount: 0,
+        downstreamCount: 2,
+      });
+      expect(byId.get('branch-a')?.stackImpact).toEqual({
+        blockedUpstreamCount: 1,
+        downstreamCount: 0,
+      });
+      expect(byId.get('branch-b')?.stackImpact).toEqual({
+        blockedUpstreamCount: 1,
+        downstreamCount: 0,
+      });
+    }
+
+    const explicitCards = deriveSessionCards(
+      [
+        makeSession('dep-base', {
+          prs: [
+            makePr(1111, {
+              headRefName: 'g1',
+              baseRefName: 'main',
+              activity: {
+                observedAt: '2026-12-14T10:00:00Z',
+                checks: 'failing',
+              },
+            }),
+          ],
+        }),
+        makeSession('dep-a', { dependsOnSessionIds: ['dep-base'] }),
+        makeSession('dep-b', { dependsOnSessionIds: ['dep-base'] }),
+      ],
+      undefined,
+    );
+    const explicitById = new Map(
+      explicitCards.map((card) => [card.sessionId, card]),
+    );
+    expect(explicitById.get('dep-a')?.stackImpact).toEqual({
+      blockedUpstreamCount: 1,
+      downstreamCount: 0,
+    });
+    expect(explicitById.get('dep-b')?.stackImpact).toEqual({
+      blockedUpstreamCount: 1,
+      downstreamCount: 0,
+    });
+  });
+
+  it('labels stack members with the latest non-review PR', () => {
+    const card = deriveSessionCards(
+      [
+        makeSession('s', {
+          displayName: 'Session',
+          prs: [makePr(71), makePr(72), makePr(73, { source: 'review' })],
+        }),
+      ],
+      undefined,
+    )[0]!;
+    expect(getStackMemberLabel(card, 's')).toBe('#72');
+    const reviewOnly = deriveSessionCards(
+      [
+        makeSession('r', {
+          displayName: 'Review',
+          prs: [makePr(74, { source: 'review' })],
+        }),
+      ],
+      undefined,
+    )[0]!;
+    expect(getStackMemberLabel(reviewOnly, 'r')).toBe('Review');
+    expect(getStackMemberLabel(undefined, 'abcdef123456')).toBe('abcdef12');
   });
 
   it('persists flat, parent, and stack grouping in the legacy preference key', () => {

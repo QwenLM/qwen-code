@@ -67,7 +67,7 @@ export interface OverviewPrSummary {
 export interface SessionStackImpact {
   /** Upstream stack members with an active blocker (transitive; merged excluded). */
   blockedUpstreamCount: number;
-  /** Non-merged downstream stack members after this member in the stack chain. */
+  /** Downstream stack members (transitive; merged excluded). */
   downstreamCount: number;
 }
 
@@ -486,15 +486,40 @@ export function isStackBlockingCard(card: SessionCard): boolean {
   return card.prSummary?.kind !== 'merged' && hasBlockingCondition(card);
 }
 
+function collectStackRelatives(
+  startIds: readonly string[],
+  nextIds: (card: SessionCard) => readonly string[] | undefined,
+  byId: ReadonlyMap<string, SessionCard>,
+): Set<string> {
+  const seen = new Set<string>();
+  const queue = [...startIds];
+  while (queue.length > 0) {
+    const id = queue.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const card = byId.get(id);
+    for (const next of (card && nextIds(card)) || []) {
+      if (!seen.has(next)) queue.push(next);
+    }
+  }
+  return seen;
+}
+
 function attachStackImpacts(cards: SessionCard[]): SessionCard[] {
   const byId = new Map(cards.map((card) => [card.sessionId, card]));
   return cards.map((card) => {
     const stack = card.stack;
     if (!stack) return card;
-    const index = stack.stackChain.indexOf(card.sessionId);
-    const upstreamIds =
-      index >= 0 ? stack.stackChain.slice(0, index) : stack.upstreamSessionIds;
-    const downstreamIds = index >= 0 ? stack.stackChain.slice(index + 1) : [];
+    const upstreamIds = collectStackRelatives(
+      stack.upstreamSessionIds,
+      (member) => member.stack?.upstreamSessionIds,
+      byId,
+    );
+    const downstreamIds = collectStackRelatives(
+      stack.downstreamSessionIds,
+      (member) => member.stack?.downstreamSessionIds,
+      byId,
+    );
     let downstreamCount = 0;
     for (const downstreamId of downstreamIds) {
       const downstream = byId.get(downstreamId);

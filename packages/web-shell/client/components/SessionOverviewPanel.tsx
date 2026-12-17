@@ -2156,7 +2156,7 @@ function SessionOverviewPanelInner({
                     />
                   </form>
                 ) : (
-                  <div className="flex min-w-0 flex-1 items-center gap-1 px-1 font-semibold text-current">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 px-1 font-semibold text-current">
                     {card.status !== 'idle' && (
                       <span
                         className={cx(
