@@ -13,7 +13,7 @@ import type {
 import {
   sessionFamilyRows,
   sessionSortTime,
-} from '../components/sidebar/session-family-time';
+} from '../components/sidebar/session-family-time.js';
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 

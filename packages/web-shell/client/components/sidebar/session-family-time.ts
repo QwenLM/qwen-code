@@ -1,14 +1,21 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
-import type { SessionSort } from './SessionSortMenu';
+
+export type SessionSort =
+  | 'updatedAt'
+  | 'recencyAt'
+  | 'lastUserPromptAt'
+  | 'createdAt';
 
 function ownTime(session: DaemonSessionSummary, sortBy: SessionSort) {
-  const time = Date.parse(session[sortBy] ?? '');
-  if (sortBy === 'createdAt') return time || 0;
-  if (sortBy === 'lastUserPromptAt')
+  if (sortBy === 'lastUserPromptAt') {
+    const time = Date.parse(session.lastUserPromptAt ?? '');
     return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
+  }
+  const created = Date.parse(session.createdAt ?? '') || 0;
+  if (sortBy === 'createdAt') return created;
   return Math.max(
-    Number.isFinite(time) ? time : Date.parse(session.updatedAt ?? '') || 0,
-    Date.parse(session.createdAt ?? '') || 0,
+    Date.parse(session[sortBy] ?? session.updatedAt ?? '') || 0,
+    created,
   );
 }
 

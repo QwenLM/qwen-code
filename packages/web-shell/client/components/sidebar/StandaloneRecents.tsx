@@ -48,13 +48,11 @@ import {
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
-import { orderSessionFamilies } from './session-family-time';
 import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
 
 interface StandaloneRecentsProps {
   sortBy?: DaemonSessionListPageOptions['sortBy'];
-  groupByParent?: boolean;
   clientSort?: ArchivedSessionSort;
   archiveState: DaemonSessionArchiveState;
   currentSessionId?: string;
@@ -146,7 +144,6 @@ function downloadExport(result: {
 
 export function StandaloneRecents({
   sortBy,
-  groupByParent = false,
   clientSort,
   archiveState,
   currentSessionId,
@@ -178,20 +175,8 @@ export function StandaloneRecents({
   const openGenerationRef = useRef(0);
   const openingSessionIdRef = useRef<string | undefined>(undefined);
   const { t } = useI18n();
-  const [loadedSessions, setSessions] = useState<
-    DaemonStandaloneSessionSummary[]
-  >([]);
-  const [loadedSort, setLoadedSort] = useState(sortBy);
-  const sessions = useMemo(
-    () =>
-      withoutChildren(
-        archiveState === 'active' &&
-          loadedSort !== 'archivedAt' &&
-          loadedSort !== 'alphabetical'
-          ? orderSessionFamilies(loadedSessions, loadedSort)
-          : loadedSessions,
-      ),
-    [archiveState, loadedSessions, loadedSort],
+  const [sessions, setSessions] = useState<DaemonStandaloneSessionSummary[]>(
+    [],
   );
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
@@ -205,6 +190,7 @@ export function StandaloneRecents({
   const [visibleCount, setVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
+  const [loadedSort, setLoadedSort] = useState(sortBy);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<{ cursor?: string }>();
@@ -239,33 +225,24 @@ export function StandaloneRecents({
         const targetCount = preservePages ? sessionsRef.current.length : 0;
         let page = await workspace.client.listStandaloneSessionsPage({
           archiveState,
-          ...(groupByParent && archiveState === 'active'
-            ? { groupByParent: true }
-            : {}),
           ...(sortBy !== undefined ? { sortBy } : {}),
           pageSize: PAGE_SIZE,
         });
         if (loadGenerationRef.current !== generation) return;
-        let loaded = page.sessions;
-        while (
-          page.nextCursor &&
-          withoutChildren(loaded).length < targetCount
-        ) {
+        let loaded = withoutChildren(page.sessions);
+        while (page.nextCursor && loaded.length < targetCount) {
           page = await workspace.client.listStandaloneSessionsPage({
             archiveState,
-            ...(groupByParent && archiveState === 'active'
-              ? { groupByParent: true }
-              : {}),
             ...(sortBy !== undefined ? { sortBy } : {}),
             cursor: page.nextCursor,
             pageSize: PAGE_SIZE,
           });
           if (loadGenerationRef.current !== generation) return;
-          loaded = appendUnique(loaded, page.sessions);
+          loaded = appendUnique(loaded, withoutChildren(page.sessions));
         }
         loadedRef.current = true;
         setLoadedSort(sortBy);
-        rememberSessionDisplayNames(workspace.client, withoutChildren(loaded));
+        rememberSessionDisplayNames(workspace.client, loaded);
         setSessions(loaded);
         setCursor(page.nextCursor);
         setLoadError(undefined);
@@ -277,7 +254,7 @@ export function StandaloneRecents({
         if (loadGenerationRef.current === generation) setLoading(false);
       }
     },
-    [archiveState, groupByParent, sortBy, supported, workspace.client],
+    [archiveState, sortBy, supported, workspace.client],
   );
 
   useEffect(() => {
@@ -298,17 +275,16 @@ export function StandaloneRecents({
     }
   }, [currentSessionId, currentSessionReady]);
 
-  const sortScope = `${sortBy}:${groupByParent}`;
-  const previousSortRef = useRef(sortScope);
+  const previousSortRef = useRef(sortBy);
   useEffect(() => {
     const refreshRequested = previousRefreshKeyRef.current !== refreshKey;
     previousRefreshKeyRef.current = refreshKey;
-    const sortChanged = previousSortRef.current !== sortScope;
-    previousSortRef.current = sortScope;
+    const sortChanged = previousSortRef.current !== sortBy;
+    previousSortRef.current = sortBy;
     if (sortChanged) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
     if (!loadedRef.current || refreshRequested || sortChanged)
       void load(!sortChanged);
-  }, [load, refreshKey, sortScope]);
+  }, [load, refreshKey, sortBy]);
 
   useEffect(() => {
     const previous = previousStreamingStateRef.current;
@@ -374,9 +350,6 @@ export function StandaloneRecents({
     try {
       const page = await workspace.client.listStandaloneSessionsPage({
         archiveState,
-        ...(groupByParent && archiveState === 'active'
-          ? { groupByParent: true }
-          : {}),
         ...(sortBy !== undefined ? { sortBy } : {}),
         cursor,
         pageSize: PAGE_SIZE,
@@ -384,7 +357,7 @@ export function StandaloneRecents({
       if (loadGenerationRef.current !== generation) return;
       const appended = withoutChildren(page.sessions);
       rememberSessionDisplayNames(workspace.client, appended);
-      setSessions((current) => appendUnique(current, page.sessions));
+      setSessions((current) => appendUnique(current, appended));
       // A fetched page must stay visible in full: reveal the already-loaded
       // catalog plus the appended page, rather than adding the page length to
       // a count that may still trail the catalog (e.g. the five-row preview).
@@ -407,15 +380,7 @@ export function StandaloneRecents({
     } finally {
       if (loadGenerationRef.current === generation) setLoadingMore(false);
     }
-  }, [
-    archiveState,
-    groupByParent,
-    sortBy,
-    cursor,
-    loading,
-    loadingMore,
-    workspace.client,
-  ]);
+  }, [archiveState, sortBy, cursor, loading, loadingMore, workspace.client]);
 
   const run = useCallback(
     async (

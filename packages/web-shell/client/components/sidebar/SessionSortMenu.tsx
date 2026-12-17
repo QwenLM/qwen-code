@@ -24,12 +24,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import type { SessionSort } from './session-family-time';
 
-export type SessionSort =
-  | 'updatedAt'
-  | 'lastUserPromptAt'
-  | 'recencyAt'
-  | 'createdAt';
+export type { SessionSort };
 export type SessionGroupBy = 'workspace' | 'activityDate';
 export type WorkspaceFilter =
   | 'all'

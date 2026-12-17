@@ -11416,7 +11416,6 @@ export function WebShellSidebar({
               onStandaloneNotice ? (
                 <StandaloneRecents
                   sortBy={requestSort}
-                  groupByParent={groupByParent}
                   archiveState="active"
                   currentSessionId={
                     connection.sessionContext?.kind === 'standalone'

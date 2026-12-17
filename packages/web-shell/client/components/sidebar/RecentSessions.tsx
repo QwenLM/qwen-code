@@ -702,11 +702,11 @@ export function RecentSessions({
       try {
         const activeOptions = {
           archiveState: 'active' as const,
-          ...(groupByParent ? { groupByParent: true } : {}),
           ...(sortBy !== undefined ? { sortBy } : {}),
         };
         const workspaceOptions = {
           ...activeOptions,
+          ...(groupByParent ? { groupByParent: true } : {}),
           ...(organizationEnabled
             ? { view: 'organized' as const, group: 'all' }
             : {}),
