@@ -25,8 +25,14 @@ export function createTurnNavigationClient(
       });
       return title;
     },
-    addTurnBookmark: (turnId) => session.addTurnBookmark(turnId),
-    removeTurnBookmark: (turnId) => session.removeTurnBookmark(turnId),
+    ...(typeof session.addTurnBookmark === 'function' &&
+    typeof session.removeTurnBookmark === 'function'
+      ? {
+          addTurnBookmark: (turnId: string) => session.addTurnBookmark(turnId),
+          removeTurnBookmark: (turnId: string) =>
+            session.removeTurnBookmark(turnId),
+        }
+      : {}),
     getTranscriptPage: (options) =>
       session.getTranscriptPage({
         ...options,
