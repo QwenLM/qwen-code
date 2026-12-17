@@ -320,7 +320,8 @@ describe('TranscriptViewport pinned prompt', () => {
   it.each([
     ['a local command echo', { localCommandId: 'local-command:echo:1' }],
     ['a blank prompt', { content: '   ' }],
-    ['a shell echo', { role: 'user_shell', command: 'ls' }],
+    ['a shell echo', { source: 'user-shell', content: '$ ls' }],
+    ['shell output', { role: 'user_shell', command: 'ls' }],
   ])('keeps the label across %s inside a known turn', (_label, overrides) => {
     const row = {
       ...message('extra-0'),

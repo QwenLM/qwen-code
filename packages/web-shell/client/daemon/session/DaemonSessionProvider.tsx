@@ -61,6 +61,7 @@ import {
   type DaemonUiEvent,
   type DaemonUnrecognizedDiagnostic,
 } from '@qwen-code/sdk/daemon';
+import { markShellEchoes } from './shell-echo';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import {
   prefetchHistoryPage,
@@ -7006,22 +7007,7 @@ function filterDaemonUiEventsForTranscript(
     }
   }
   const filtered: DaemonUiEvent[] = [];
-  for (const event of events) {
-    // The SDK emits the command echo as user text, separate from shell output.
-    if (
-      sourceEvent.type === 'user_shell_command' &&
-      event.type === 'user.text.delta'
-    ) {
-      filtered.push({
-        ...event,
-        meta: {
-          ...event.meta,
-          source: 'user-shell',
-          qwenDiscreteMessage: true,
-        },
-      });
-      continue;
-    }
+  for (const event of markShellEchoes(sourceEvent, events)) {
     if (event.type !== 'error') {
       filtered.push(event);
       continue;
