@@ -1031,9 +1031,11 @@ describe('ExtensionStore', () => {
     async (withSibling) => {
       const { store, identity } = await initStore('a'.repeat(64), 'dotnet');
       const newId = 'b'.repeat(64);
-      const siblings = withSibling
-        ? [{ id: 'c'.repeat(64), name: 'dotnet', versionSlot: '2.0.0' }]
-        : [];
+      const sibling = withSibling
+        ? { id: 'c'.repeat(64), name: 'dotnet', versionSlot: '2.0.0' }
+        : undefined;
+      const siblings = sibling ? [sibling] : [];
+      const wsB = workspacePath('b');
       await store.setDefaultActivation(identity, 'disabled');
       await store.setWorkspaceActivation(
         identity,
@@ -1041,6 +1043,7 @@ describe('ExtensionStore', () => {
         'enabled',
       );
       await store.ensureInitialized([identity, ...siblings]);
+      if (sibling) await store.setWorkspaceActivation(sibling, wsB, 'enabled');
 
       const snapshot = await store.ensureInitialized([
         { id: newId, name: 'dotnet' },
@@ -1053,6 +1056,12 @@ describe('ExtensionStore', () => {
         defaultActivation: 'disabled',
         workspaceOverrides: { [workspacePath('a')]: 'enabled' },
       });
+      if (sibling) {
+        expect(snapshot.extensions[sibling.id]).toMatchObject({
+          versionSlot: '2.0.0',
+          workspaceOverrides: { [wsB]: 'enabled' },
+        });
+      }
     },
   );
 
@@ -1177,15 +1186,20 @@ describe('ExtensionStore', () => {
 
     // A user-scoped install after a workspace-scoped one is the shape the
     // coexistence contract promises; it used to be rejected as a name conflict.
-    await install(store, plain, { version: '1.0.0' });
+    const before = await install(store, plain, { version: '1.0.0' });
     // Updating the plain copy while the sibling is installed must work too.
-    await expect(update(store, plain, '1.1.0')).resolves.toBeDefined();
-    const snapshot = await store.readSnapshot();
-    expect(store.getWorkspaceExtensionId(snapshot, 'demo', workspace)).toBe(
+    const updated = await update(store, plain, '1.1.0');
+    expect(updated.generation).toBeGreaterThan(before.generation);
+    expect(updated.extensions[plain.id]?.artifactGeneration).toBe(
+      (before.extensions[plain.id]?.artifactGeneration ?? 0) + 1,
+    );
+    expect(await readVersion(extensionsDir, plain.name)).toBe('1.1.0');
+    expect(updated.extensions[versioned.id]?.versionSlot).toBe('2.0.0');
+    expect(store.getWorkspaceExtensionId(updated, 'demo', workspace)).toBe(
       versioned.id,
     );
     expect(
-      store.getActivation(snapshot, plain.id, plain.name, workspace).effective,
+      store.getActivation(updated, plain.id, plain.name, workspace).effective,
     ).toBe('disabled');
   });
 
@@ -1294,6 +1308,16 @@ describe('ExtensionStore', () => {
       await expect(
         resolveStoredGitCredential(witnessDir),
       ).resolves.toBeDefined();
+      renameFault.inspect = (src) =>
+        src === directory ? new Error('reclaim failed') : undefined;
+      await expect(store.pruneUnusedVersions()).rejects.toThrow(
+        'reclaim failed',
+      );
+      renameFault.inspect = undefined;
+      expect(fs.existsSync(directory)).toBe(true);
+      await expect(
+        resolveStoredGitCredential(witnessDir),
+      ).resolves.toBeDefined();
       const result = await store.pruneUnusedVersions();
       expect(result.pruned.map((item) => item.id)).toEqual([slot.id]);
       await expect(
@@ -1302,6 +1326,7 @@ describe('ExtensionStore', () => {
         code: 'extension_credential_unavailable',
       });
     } finally {
+      renameFault.inspect = undefined;
       vi.unstubAllEnvs();
     }
   });
@@ -2531,7 +2556,8 @@ describe('ExtensionStore', () => {
     const destination = path.join(versionsDir, identity.name, '2.0.0');
     const staging = path.join(storeDir, 'staging', transactionId);
     const backup = path.join(storeDir, 'rollback', transactionId);
-    await mkdirWithVersion(staging, 'staged');
+    await fsp.mkdir(path.dirname(destination), { recursive: true });
+    await mkdirWithVersion(destination, 'swapped');
     const initial = await store.readSnapshot();
     await writeJournal(transactionId, {
       operation: 'install',
@@ -2541,6 +2567,7 @@ describe('ExtensionStore', () => {
       backupDirectory: backup,
       targetSnapshot: { ...initial, generation: 1 },
     });
+    expect(fs.existsSync(destination)).toBe(true);
 
     // Recovery must undo the swap, not quarantine the journal as corrupt.
     const recovered = await store.readSnapshot();

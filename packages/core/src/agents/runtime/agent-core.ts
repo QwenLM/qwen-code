@@ -69,7 +69,8 @@ import {
 } from '../../core/agent-loop.js';
 import { SendMessageType } from '../../core/client.js';
 import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
-import { LoopType } from '../../telemetry/types.js';
+import { logLoopDetected } from '../../telemetry/loggers.js';
+import { LoopDetectedEvent, LoopType } from '../../telemetry/types.js';
 import {
   CoreToolScheduler,
   type ToolCall,
@@ -167,6 +168,56 @@ export {
 const EXECUTION_ALLOWLIST_ERROR_MAX_ITEMS = 8;
 const EXECUTION_ALLOWLIST_ERROR_MAX_CHARS = 240;
 const APPROVAL_DELIVERY_MAX_ATTEMPTS = 3;
+const MAX_CONSECUTIVE_EMPTY_TASK_LIST_ROUNDS = 3;
+const EMPTY_TASK_LIST_TEXT_PREFIX = 'No tasks found.';
+
+function stableArgsSignature(
+  args: Record<string, unknown> | undefined,
+): string {
+  if (!args) return '{}';
+  const keys = Object.keys(args).sort();
+  const normalized: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (args[key] !== undefined) {
+      normalized[key] = args[key];
+    }
+  }
+  return JSON.stringify(normalized);
+}
+
+function isEmptyTaskListCall(call: AgentLoopSettledCall): boolean {
+  if (call.status !== 'success') return false;
+  if (canonicalToolName(call.request.name) !== ToolNames.TASK_LIST) {
+    return false;
+  }
+  if (call.response.resultDisplay === EMPTY_TASK_LIST_TEXT_PREFIX) {
+    return true;
+  }
+  return call.response.responseParts.some((part) => {
+    const output = part.functionResponse?.response?.['output'];
+    return (
+      typeof output === 'string' &&
+      output.startsWith(EMPTY_TASK_LIST_TEXT_PREFIX)
+    );
+  });
+}
+
+function resolveEmptyTaskListBatchSignature(
+  calls: readonly AgentLoopSettledCall[],
+): string | undefined {
+  if (calls.length === 0) return undefined;
+  let signature: string | undefined;
+  for (const call of calls) {
+    if (!isEmptyTaskListCall(call)) return undefined;
+    const callSig = stableArgsSignature(call.request.args);
+    if (signature === undefined) {
+      signature = callSig;
+    } else if (signature !== callSig) {
+      return undefined;
+    }
+  }
+  return signature;
+}
 
 interface ApprovalDeliveryState {
   readonly callId: string;
@@ -293,6 +344,11 @@ interface ToolStepResult {
   repeatedDuplicateProviderToolCall: boolean;
   /** A tool hook returned `continue: false`: the run ends with this reason. */
   hookStopReason?: string;
+  /**
+   * Normalized args signature when every tool call in the round was an
+   * identical `task_list` call that returned an empty task list.
+   */
+  emptyTaskListSignature?: string;
 }
 
 /** A call of a batch that settled, or that an abort cut off. */
@@ -1123,6 +1179,9 @@ export class AgentCore {
     let turnCounter = 0;
     let finalText = '';
     let terminateMode: AgentTerminateMode | null = null;
+    let detectedLoopType: LoopType | null = null;
+    let consecutiveEmptyTaskListRounds = 0;
+    let lastEmptyTaskListSignature: string | undefined;
     // Fresh map per call today; copy so a future cached accessor cannot
     // turn this loop's cross-round recording into shared-state mutation.
     const handledToolCallFingerprints = new Map(
@@ -1303,6 +1362,49 @@ export class AgentCore {
           }
           currentMessages = toolCallResult.messages;
 
+          if (toolCallResult.emptyTaskListSignature !== undefined) {
+            if (
+              toolCallResult.emptyTaskListSignature ===
+              lastEmptyTaskListSignature
+            ) {
+              consecutiveEmptyTaskListRounds += 1;
+            } else {
+              lastEmptyTaskListSignature =
+                toolCallResult.emptyTaskListSignature;
+              consecutiveEmptyTaskListRounds = 1;
+            }
+            if (
+              consecutiveEmptyTaskListRounds >=
+              MAX_CONSECUTIVE_EMPTY_TASK_LIST_ROUNDS
+            ) {
+              for (const message of toolCallResult.messages) {
+                chat.addHistory(message);
+              }
+              detectedLoopType = LoopType.EMPTY_TASK_LIST_LOOP;
+              logLoopDetected(
+                this.runtimeContext,
+                new LoopDetectedEvent(LoopType.EMPTY_TASK_LIST_LOOP, promptId),
+              );
+              terminateMode = AgentTerminateMode.LOOP_DETECTED;
+              break;
+            }
+            if (
+              consecutiveEmptyTaskListRounds ===
+              MAX_CONSECUTIVE_EMPTY_TASK_LIST_ROUNDS - 1
+            ) {
+              const last = currentMessages[currentMessages.length - 1];
+              last?.parts?.push({
+                text:
+                  '\n[System note]: task_list returned no tasks on consecutive ' +
+                  'rounds. Stop calling task_list immediately and return your ' +
+                  'final text response now.',
+              });
+            }
+          } else {
+            consecutiveEmptyTaskListRounds = 0;
+            lastEmptyTaskListSignature = undefined;
+          }
+
           const externalInputs = this.drainExternalInputs(options);
           if (externalInputs.length > 0) {
             // Append to the tool-response user message so external input rides
@@ -1429,9 +1531,9 @@ export class AgentCore {
       turnsUsed: turnCounter,
       ...(terminateMode === AgentTerminateMode.LOOP_DETECTED
         ? {
-            loopType: toolCallCap.getStop()
-              ? LoopType.TURN_TOOL_CALL_CAP
-              : null,
+            loopType:
+              detectedLoopType ??
+              (toolCallCap.getStop() ? LoopType.TURN_TOOL_CALL_CAP : null),
           }
         : {}),
     };
@@ -1808,6 +1910,7 @@ export class AgentCore {
     const callIds = new Set<string>();
     const refusals = new Map<ToolCallRequestInfo, string | undefined>();
     const durations = new Map<string, number>();
+    const settledCalls: AgentLoopSettledCall[] = [];
     let replayIndex = 0;
     return {
       request: (fc) => {
@@ -1831,6 +1934,7 @@ export class AgentCore {
       reset: () => {
         declaredNames.clear();
         callIds.clear();
+        settledCalls.length = 0;
       },
       settle: ({
         responseId,
@@ -1939,7 +2043,11 @@ export class AgentCore {
                 },
               });
             }
-            return calls.flatMap(({ callId }) => settled.get(callId) ?? []);
+            const batchResults = calls.flatMap(
+              ({ callId }) => settled.get(callId) ?? [],
+            );
+            settledCalls.push(...batchResults);
+            return batchResults;
           },
         },
       },
@@ -1990,9 +2098,14 @@ export class AgentCore {
           }),
           timestamp: Date.now(),
         });
+        const emptyTaskListSignature =
+          resolveEmptyTaskListBatchSignature(settledCalls);
         return {
           messages: [{ role: 'user', parts: batch.parts ?? [] }],
           repeatedDuplicateProviderToolCall: false,
+          ...(emptyTaskListSignature !== undefined
+            ? { emptyTaskListSignature }
+            : {}),
           ...(batch.hookStopReason !== undefined
             ? { hookStopReason: batch.hookStopReason }
             : {}),

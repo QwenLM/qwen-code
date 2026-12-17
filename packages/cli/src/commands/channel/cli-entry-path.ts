@@ -1,9 +1,9 @@
-import * as path from 'node:path';
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 
-export function findCliEntryPath(): string {
-  const mainModule = process.argv[1];
-  if (mainModule) {
-    return path.resolve(mainModule);
-  }
-  throw new Error('Cannot determine CLI entry path');
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/commands/channel/cli-entry-path.js';

@@ -16,10 +16,12 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.filter.all': 'All open',
   'watchFleet.filter.readyToMerge': 'Ready to Merge',
   'watchFleet.filter.needsHuman': 'Needs Human',
+  'watchFleet.filter.auditing': 'Auditing',
   'watchFleet.filter.active': 'Active',
   'watchFleet.filter.unwatched': 'Unwatched',
   'watchFleet.queue.status': (v) =>
     `Running ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · Queued ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.auditing': (v) => `Auditing ${v?.['count'] ?? 0}`,
   'watchFleet.queue.paused': 'Paused',
   'watchFleet.action.watchAll': (v) =>
     `Watch all open PRs (${v?.['count'] ?? 0})`,
@@ -40,6 +42,19 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
     'Ask for confirmation before applying changes each round',
   'watchFleet.mode.directStartUnavailableHint':
     'Background direct start is unavailable on this daemon; Auto/Ask and Audit on start apply only when direct start is supported',
+  'watchFleet.option.strict': 'Strict',
+  'watchFleet.option.strictHint':
+    'Require a clean audit and real environment verification for the current HEAD',
+  'watchFleet.option.strictUnavailable':
+    'Strict requires a linked session and a daemon supporting direct Strict starts.',
+  'watchFleet.audit.phase.realVerification': 'Verifying in a real environment',
+  'watchFleet.strict.blocked':
+    'Strict: waiting for current HEAD audit, real evidence and PR checks',
+  'watchFleet.real.passed': 'Verification passed',
+  'watchFleet.real.failed': 'Verification failed',
+  'watchFleet.real.blocked': 'Verification blocked',
+  'watchFleet.real.not_applicable': 'Verification not applicable',
+  'watchFleet.real.inconclusive': 'Verification inconclusive',
   'watchFleet.option.auditOnStart': 'Audit on start',
   'watchFleet.option.auditOnStartHint':
     'Run an initial self-audit when starting a watch',
@@ -52,12 +67,40 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.badge.auto': 'Auto',
   'watchFleet.badge.ask': 'Ask',
   'watchFleet.badge.fixing': 'Fixing',
+  'watchFleet.badge.auditing': 'Auditing',
   'watchFleet.badge.watching': 'Watching',
   'watchFleet.badge.unwatched': 'Unwatched',
   'watchFleet.badge.starting': 'Starting…',
   'watchFleet.badge.conflict': 'Merge conflict',
   'watchFleet.badge.blocked': 'Blocked',
   'watchFleet.badge.failed': 'Failed',
+  'watchFleet.audit.phase.queued': 'Auditing (Queued)',
+  'watchFleet.audit.phase.openEndedProgress': (v) =>
+    `Auditing (Open-ended ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
+  'watchFleet.audit.phase.openEnded': 'Auditing (Open-ended)',
+  'watchFleet.audit.phase.adversarial': 'Adversarial Audit',
+  'watchFleet.audit.phase.clean': 'Audited ✓',
+  'watchFleet.audit.phase.findingsDispatched': 'Audit Findings',
+  'watchFleet.audit.phase.needsHuman': 'Audit Needs Human',
+  'watchFleet.audit.phase.error': 'Audit Error',
+  'watchFleet.audit.openSession': 'Audit session',
+  'watchFleet.audit.reaudit': 'Re-audit',
+  'watchFleet.audit.reauditing': 'Starting audit…',
+  'watchFleet.audit.rounds': (v) =>
+    `Round ${v?.['current'] ?? 0}/${v?.['max'] ?? 0}`,
+  'watchFleet.audit.verdict': (v) => `Last verdict: ${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': 'Clean',
+  'watchFleet.audit.verdict.findings': 'Findings',
+  'watchFleet.audit.verdict.inconclusive': 'Inconclusive',
+  'watchFleet.audit.adversarialPassed': 'Adversarial audit passed',
+  'watchFleet.audit.collisionGroup': (v) =>
+    `Shared files: ${v?.['files'] ?? 0} (${v?.['prs'] ?? 0} PRs)`,
+  'watchFleet.audit.notice.started': 'Post-fix audit started.',
+  'watchFleet.audit.notice.queued': 'Post-fix audit queued.',
+  'watchFleet.audit.notice.alreadyRunning':
+    'Audit is already running for this PR.',
+  'watchFleet.audit.notice.alreadyClean':
+    'This head commit is already audited clean.',
   'watchFleet.notice.batchStarted': (v) => {
     const count = Number(v?.['started'] ?? 0);
     return count === 1
@@ -95,10 +138,12 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.filter.all': '全部开放',
   'watchFleet.filter.readyToMerge': '可合并',
   'watchFleet.filter.needsHuman': '需人工介入',
+  'watchFleet.filter.auditing': '审计中',
   'watchFleet.filter.active': '进行中',
   'watchFleet.filter.unwatched': '未监视',
   'watchFleet.queue.status': (v) =>
     `运行中 ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · 排队 ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.auditing': (v) => `审计中 ${v?.['count'] ?? 0}`,
   'watchFleet.queue.paused': '已暂停',
   'watchFleet.action.watchAll': (v) =>
     `一键监视全部开放 PR (${v?.['count'] ?? 0})`,
@@ -117,6 +162,18 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': '每轮应用改动前先询问确认',
   'watchFleet.mode.directStartUnavailableHint':
     '当前守护进程不支持后台直启；自动/询问与启动时自审仅在后端支持直启时生效',
+  'watchFleet.option.strict': '严格模式',
+  'watchFleet.option.strictHint': '要求当前 HEAD 审计和真实环境验证均通过',
+  'watchFleet.option.strictUnavailable':
+    '严格模式需要已关联的会话和支持直接严格启动的服务端。',
+  'watchFleet.audit.phase.realVerification': '真实环境验证中',
+  'watchFleet.strict.blocked':
+    '严格模式未就绪：需当前 HEAD 审计通过、真实验证证据及 PR 检查通过',
+  'watchFleet.real.passed': '验证通过',
+  'watchFleet.real.failed': '验证失败',
+  'watchFleet.real.blocked': '验证受阻',
+  'watchFleet.real.not_applicable': '验证不适用',
+  'watchFleet.real.inconclusive': '验证无结论',
   'watchFleet.option.auditOnStart': '启动时自审',
   'watchFleet.option.auditOnStartHint': '启动监视时先执行一轮初始化自审',
   'watchFleet.badge.readyToMerge': '可合并',
@@ -127,12 +184,38 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.badge.auto': '自动',
   'watchFleet.badge.ask': '询问',
   'watchFleet.badge.fixing': '修复中',
+  'watchFleet.badge.auditing': '审计中',
   'watchFleet.badge.watching': '监视中',
   'watchFleet.badge.unwatched': '未监视',
   'watchFleet.badge.starting': '启动中…',
   'watchFleet.badge.conflict': '合并冲突',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失败',
+  'watchFleet.audit.phase.queued': '审计排队中',
+  'watchFleet.audit.phase.openEndedProgress': (v) =>
+    `审计中（无方向 ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0}）`,
+  'watchFleet.audit.phase.openEnded': '审计中（无方向）',
+  'watchFleet.audit.phase.adversarial': '对抗审计中',
+  'watchFleet.audit.phase.clean': '已审计 ✓',
+  'watchFleet.audit.phase.findingsDispatched': '审计发现问题',
+  'watchFleet.audit.phase.needsHuman': '审计需人工介入',
+  'watchFleet.audit.phase.error': '审计异常',
+  'watchFleet.audit.openSession': '查看审计会话',
+  'watchFleet.audit.reaudit': '重新审计',
+  'watchFleet.audit.reauditing': '正在发起审计…',
+  'watchFleet.audit.rounds': (v) =>
+    `第 ${v?.['current'] ?? 0}/${v?.['max'] ?? 0} 轮`,
+  'watchFleet.audit.verdict': (v) => `最近判定：${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': '无问题',
+  'watchFleet.audit.verdict.findings': '发现',
+  'watchFleet.audit.verdict.inconclusive': '未定论',
+  'watchFleet.audit.adversarialPassed': '对抗审计已通过',
+  'watchFleet.audit.collisionGroup': (v) =>
+    `重叠文件：${v?.['files'] ?? 0}（${v?.['prs'] ?? 0} 个 PR）`,
+  'watchFleet.audit.notice.started': '已发起修复后审计。',
+  'watchFleet.audit.notice.queued': '修复后审计已进入队列。',
+  'watchFleet.audit.notice.alreadyRunning': '该 PR 已有进行中的审计。',
+  'watchFleet.audit.notice.alreadyClean': '当前提交已通过审计。',
   'watchFleet.notice.batchStarted': (v) =>
     `已启动监视 ${v?.['started'] ?? 0} 个开放 PR。`,
   'watchFleet.notice.batchStartedWithQueue': (v) =>
@@ -162,10 +245,12 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.filter.all': '全部開放',
   'watchFleet.filter.readyToMerge': '可合併',
   'watchFleet.filter.needsHuman': '需人工介入',
+  'watchFleet.filter.auditing': '審計中',
   'watchFleet.filter.active': '進行中',
   'watchFleet.filter.unwatched': '未監視',
   'watchFleet.queue.status': (v) =>
     `執行中 ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · 排隊 ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.auditing': (v) => `審計中 ${v?.['count'] ?? 0}`,
   'watchFleet.queue.paused': '已暫停',
   'watchFleet.action.watchAll': (v) =>
     `一鍵監視全部開放 PR (${v?.['count'] ?? 0})`,
@@ -184,6 +269,18 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': '每輪套用變更前先詢問確認',
   'watchFleet.mode.directStartUnavailableHint':
     '目前背景服務不支援背景直啟；自動／詢問與啟動時自審僅在後端支援直啟時生效',
+  'watchFleet.option.strict': '嚴格模式',
+  'watchFleet.option.strictHint': '要求目前 HEAD 審計和真實環境驗證均通過',
+  'watchFleet.option.strictUnavailable':
+    '嚴格模式需要已關聯的工作階段和支援直接嚴格啟動的伺服器。',
+  'watchFleet.audit.phase.realVerification': '真實環境驗證中',
+  'watchFleet.strict.blocked':
+    '嚴格模式未就緒：需目前 HEAD 審計通過、真實驗證證據及 PR 檢查通過',
+  'watchFleet.real.passed': '驗證通過',
+  'watchFleet.real.failed': '驗證失敗',
+  'watchFleet.real.blocked': '驗證受阻',
+  'watchFleet.real.not_applicable': '驗證不適用',
+  'watchFleet.real.inconclusive': '驗證無結論',
   'watchFleet.option.auditOnStart': '啟動時自審',
   'watchFleet.option.auditOnStartHint': '啟動監視時先執行一輪初始自審',
   'watchFleet.badge.readyToMerge': '可合併',
@@ -194,12 +291,38 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.badge.auto': '自動',
   'watchFleet.badge.ask': '詢問',
   'watchFleet.badge.fixing': '修復中',
+  'watchFleet.badge.auditing': '審計中',
   'watchFleet.badge.watching': '監視中',
   'watchFleet.badge.unwatched': '未監視',
   'watchFleet.badge.starting': '啟動中…',
   'watchFleet.badge.conflict': '合併衝突',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失敗',
+  'watchFleet.audit.phase.queued': '審計排隊中',
+  'watchFleet.audit.phase.openEndedProgress': (v) =>
+    `審計中（無方向 ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0}）`,
+  'watchFleet.audit.phase.openEnded': '審計中（無方向）',
+  'watchFleet.audit.phase.adversarial': '對抗審計中',
+  'watchFleet.audit.phase.clean': '已審計 ✓',
+  'watchFleet.audit.phase.findingsDispatched': '審計發現問題',
+  'watchFleet.audit.phase.needsHuman': '審計需人工介入',
+  'watchFleet.audit.phase.error': '審計異常',
+  'watchFleet.audit.openSession': '檢視審計工作階段',
+  'watchFleet.audit.reaudit': '重新審計',
+  'watchFleet.audit.reauditing': '正在啟動審計…',
+  'watchFleet.audit.rounds': (v) =>
+    `第 ${v?.['current'] ?? 0}/${v?.['max'] ?? 0} 輪`,
+  'watchFleet.audit.verdict': (v) => `最近判定：${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': '無問題',
+  'watchFleet.audit.verdict.findings': '發現',
+  'watchFleet.audit.verdict.inconclusive': '未定論',
+  'watchFleet.audit.adversarialPassed': '對抗審計已通過',
+  'watchFleet.audit.collisionGroup': (v) =>
+    `重疊檔案：${v?.['files'] ?? 0}（${v?.['prs'] ?? 0} 個 PR）`,
+  'watchFleet.audit.notice.started': '已啟動修復後審計。',
+  'watchFleet.audit.notice.queued': '修復後審計已進入佇列。',
+  'watchFleet.audit.notice.alreadyRunning': '該 PR 已有進行中的審計。',
+  'watchFleet.audit.notice.alreadyClean': '目前提交已通過審計。',
   'watchFleet.notice.batchStarted': (v) =>
     `已啟動監視 ${v?.['started'] ?? 0} 個開放 PR。`,
   'watchFleet.notice.batchStartedWithQueue': (v) =>
@@ -229,10 +352,12 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.filter.all': 'Все открытые',
   'watchFleet.filter.readyToMerge': 'Готово к слиянию',
   'watchFleet.filter.needsHuman': 'Нужно решение',
+  'watchFleet.filter.auditing': 'Аудит',
   'watchFleet.filter.active': 'Активные',
   'watchFleet.filter.unwatched': 'Без наблюдения',
   'watchFleet.queue.status': (v) =>
     `Выполняются ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · В очереди ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.auditing': (v) => `Аудит: ${v?.['count'] ?? 0}`,
   'watchFleet.queue.paused': 'На паузе',
   'watchFleet.action.watchAll': (v) =>
     `Следить за всеми открытыми PR (${v?.['count'] ?? 0})`,
@@ -253,6 +378,19 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
     'Запрашивать подтверждение перед применением изменений в каждом раунде',
   'watchFleet.mode.directStartUnavailableHint':
     'Прямой фоновый запуск недоступен в этом демоне; «Авто/Спрашивать» и «Аудит при запуске» применяются только при поддержке прямого запуска',
+  'watchFleet.option.strict': 'Строгий режим',
+  'watchFleet.option.strictHint':
+    'Требовать аудит и проверку в реальной среде для текущего HEAD',
+  'watchFleet.option.strictUnavailable':
+    'Нужны привязанный сеанс и сервер с поддержкой прямого запуска в строгом режиме.',
+  'watchFleet.audit.phase.realVerification': 'Проверка в реальной среде',
+  'watchFleet.strict.blocked':
+    'Строгий режим: ожидаются аудит HEAD, доказательства и проверки PR',
+  'watchFleet.real.passed': 'Проверка пройдена',
+  'watchFleet.real.failed': 'Проверка не пройдена',
+  'watchFleet.real.blocked': 'Проверка заблокирована',
+  'watchFleet.real.not_applicable': 'Проверка неприменима',
+  'watchFleet.real.inconclusive': 'Нет однозначного результата',
   'watchFleet.option.auditOnStart': 'Аудит при запуске',
   'watchFleet.option.auditOnStartHint':
     'Выполнить первичный аудит при запуске наблюдения',
@@ -266,12 +404,40 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.badge.auto': 'Авто',
   'watchFleet.badge.ask': 'Спрашивать',
   'watchFleet.badge.fixing': 'Исправление',
+  'watchFleet.badge.auditing': 'Аудит',
   'watchFleet.badge.watching': 'Наблюдение',
   'watchFleet.badge.unwatched': 'Без наблюдения',
   'watchFleet.badge.starting': 'Запуск…',
   'watchFleet.badge.conflict': 'Конфликт слияния',
   'watchFleet.badge.blocked': 'Заблокировано',
   'watchFleet.badge.failed': 'Ошибка',
+  'watchFleet.audit.phase.queued': 'Аудит (в очереди)',
+  'watchFleet.audit.phase.openEndedProgress': (v) =>
+    `Аудит (свободный ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
+  'watchFleet.audit.phase.openEnded': 'Аудит (свободный)',
+  'watchFleet.audit.phase.adversarial': 'Антагонистический аудит',
+  'watchFleet.audit.phase.clean': 'Проверено ✓',
+  'watchFleet.audit.phase.findingsDispatched': 'Замечания аудита',
+  'watchFleet.audit.phase.needsHuman': 'Аудит требует внимания',
+  'watchFleet.audit.phase.error': 'Ошибка аудита',
+  'watchFleet.audit.openSession': 'Сессия аудита',
+  'watchFleet.audit.reaudit': 'Повторить аудит',
+  'watchFleet.audit.reauditing': 'Запуск аудита…',
+  'watchFleet.audit.rounds': (v) =>
+    `Раунд ${v?.['current'] ?? 0}/${v?.['max'] ?? 0}`,
+  'watchFleet.audit.verdict': (v) =>
+    `Последний вердикт: ${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': 'Чисто',
+  'watchFleet.audit.verdict.findings': 'Замечания',
+  'watchFleet.audit.verdict.inconclusive': 'Неопределённо',
+  'watchFleet.audit.adversarialPassed': 'Антагонистический аудит пройден',
+  'watchFleet.audit.collisionGroup': (v) =>
+    `Общие файлы: ${v?.['files'] ?? 0} (${v?.['prs'] ?? 0} PR)`,
+  'watchFleet.audit.notice.started': 'Пост-фикс аудит запущен.',
+  'watchFleet.audit.notice.queued': 'Пост-фикс аудит поставлен в очередь.',
+  'watchFleet.audit.notice.alreadyRunning':
+    'Для этого PR аудит уже выполняется.',
+  'watchFleet.audit.notice.alreadyClean': 'Текущий коммит уже прошёл аудит.',
   'watchFleet.notice.batchStarted': (v) => {
     const count = v?.['started'] ?? 0;
     return `Запущено наблюдение за ${count} ${ruPlural(
@@ -309,10 +475,12 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.filter.all': 'كل المفتوحة',
   'watchFleet.filter.readyToMerge': 'جاهز للدمج',
   'watchFleet.filter.needsHuman': 'يحتاج تدخلاً بشرياً',
+  'watchFleet.filter.auditing': 'قيد التدقيق',
   'watchFleet.filter.active': 'نشط',
   'watchFleet.filter.unwatched': 'غير مراقب',
   'watchFleet.queue.status': (v) =>
     `قيد التشغيل ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · في الانتظار ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.auditing': (v) => `قيد التدقيق ${v?.['count'] ?? 0}`,
   'watchFleet.queue.paused': 'متوقف مؤقتاً',
   'watchFleet.action.watchAll': (v) =>
     `مراقبة جميع طلبات PR المفتوحة (${v?.['count'] ?? 0})`,
@@ -332,6 +500,19 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': 'طلب التأكيد قبل تطبيق التغييرات في كل جولة',
   'watchFleet.mode.directStartUnavailableHint':
     'البدء المباشر في الخلفية غير متاح في هذا الخادم؛ يُطبَّق الوضع التلقائي/السؤال وتدقيق البدء فقط عند دعم البدء المباشر',
+  'watchFleet.option.strict': 'الوضع الصارم',
+  'watchFleet.option.strictHint':
+    'اشتراط اجتياز التدقيق والتحقق في بيئة حقيقية للإصدار HEAD الحالي',
+  'watchFleet.option.strictUnavailable':
+    'يتطلب الوضع الصارم جلسة مرتبطة وخادمًا يدعم التشغيل الصارم المباشر.',
+  'watchFleet.audit.phase.realVerification': 'جارٍ التحقق في بيئة حقيقية',
+  'watchFleet.strict.blocked':
+    'الوضع الصارم: بانتظار تدقيق HEAD وأدلة التحقق وفحوصات طلب السحب',
+  'watchFleet.real.passed': 'نجح التحقق',
+  'watchFleet.real.failed': 'فشل التحقق',
+  'watchFleet.real.blocked': 'التحقق محظور',
+  'watchFleet.real.not_applicable': 'التحقق غير منطبق',
+  'watchFleet.real.inconclusive': 'التحقق غير حاسم',
   'watchFleet.option.auditOnStart': 'تدقيق عند البدء',
   'watchFleet.option.auditOnStartHint':
     'تشغيل تدقيق ذاتي أولي عند بدء المراقبة',
@@ -345,12 +526,41 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.badge.auto': 'تلقائي',
   'watchFleet.badge.ask': 'سؤال',
   'watchFleet.badge.fixing': 'قيد الإصلاح',
+  'watchFleet.badge.auditing': 'قيد التدقيق',
   'watchFleet.badge.watching': 'قيد المراقبة',
   'watchFleet.badge.unwatched': 'غير مراقب',
   'watchFleet.badge.starting': 'جارٍ البدء…',
   'watchFleet.badge.conflict': 'تعارض دمج',
   'watchFleet.badge.blocked': 'محظور',
   'watchFleet.badge.failed': 'فشل',
+  'watchFleet.audit.phase.queued': 'التدقيق (في الانتظار)',
+  'watchFleet.audit.phase.openEndedProgress': (v) =>
+    `قيد التدقيق (مفتوح ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
+  'watchFleet.audit.phase.openEnded': 'قيد التدقيق (مفتوح)',
+  'watchFleet.audit.phase.adversarial': 'تدقيق خصومي',
+  'watchFleet.audit.phase.clean': 'تم التدقيق ✓',
+  'watchFleet.audit.phase.findingsDispatched': 'نتائج التدقيق',
+  'watchFleet.audit.phase.needsHuman': 'التدقيق يحتاج تدخلاً بشرياً',
+  'watchFleet.audit.phase.error': 'خطأ في التدقيق',
+  'watchFleet.audit.openSession': 'جلسة التدقيق',
+  'watchFleet.audit.reaudit': 'إعادة التدقيق',
+  'watchFleet.audit.reauditing': 'جارٍ بدء التدقيق…',
+  'watchFleet.audit.rounds': (v) =>
+    `الجولة ${v?.['current'] ?? 0}/${v?.['max'] ?? 0}`,
+  'watchFleet.audit.verdict': (v) => `آخر حكم: ${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': 'سليم',
+  'watchFleet.audit.verdict.findings': 'ملاحظات',
+  'watchFleet.audit.verdict.inconclusive': 'غير حاسم',
+  'watchFleet.audit.adversarialPassed': 'اجتاز التدقيق الخصوم',
+  'watchFleet.audit.collisionGroup': (v) =>
+    `ملفات مشتركة: ${v?.['files'] ?? 0} (${v?.['prs'] ?? 0} PR)`,
+  'watchFleet.audit.notice.started': 'بدأ التدقيق بعد الإصلاح.',
+  'watchFleet.audit.notice.queued':
+    'تمت إضافة التدقيق بعد الإصلاح إلى قائمة الانتظار.',
+  'watchFleet.audit.notice.alreadyRunning':
+    'التدقيق قيد التشغيل بالفعل لهذا الـ PR.',
+  'watchFleet.audit.notice.alreadyClean':
+    'تم تدقيق الالتزام الحالي بنجاح بالفعل.',
   'watchFleet.notice.batchStarted': (v) => {
     const count = v?.['started'] ?? 0;
     return arPlural(
