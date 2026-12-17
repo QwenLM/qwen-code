@@ -648,6 +648,7 @@ const {
   const workspaceClient = {
     getRestartRecoveries: vi.fn(),
     continueRestartRecoveries: vi.fn(),
+    dismissRestartRecoveries: vi.fn(),
     sendToSubSession: vi.fn(),
     runtimeStopOptions: vi.fn(),
     liveSetupStatus: vi
@@ -1033,6 +1034,7 @@ const {
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
       followupSuggestions: [] as string[],
+      inline: null as string | null,
       latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
@@ -1190,6 +1192,12 @@ const {
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
         hostLiveStateWorkspaceCwds?: readonly string[];
+        resourceHealth?: {
+          loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+          hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
+          diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+        };
+        onInspectDaemonResource?: (tab: 'metrics' | 'overview') => void;
       } | null,
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
@@ -1544,7 +1552,9 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
     }) => {
       mockFollowup.latestOnAccept = options?.onAccept;
       return {
-        followupState: null,
+        followupState: mockFollowup.inline
+          ? { suggestion: mockFollowup.inline, isVisible: true, shownAt: 1 }
+          : null,
         clear: mockFollowup.clear,
         onAcceptFollowup: mockFollowup.onAcceptFollowup,
         onDismissFollowup: mockFollowup.onDismissFollowup,
@@ -1861,6 +1871,9 @@ const overloadPauseStub = vi.hoisted(() => ({
         sampledAtMs: number;
       }
     | undefined,
+  hostMemory: undefined as
+    | import('../daemon/index.js').DaemonHostMemorySnapshot
+    | undefined,
   diskSpace: undefined as
     | import('../daemon/index.js').DaemonDiskSpaceSnapshot
     | undefined,
@@ -1888,6 +1901,7 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       paused: (enabled && overloadPauseStub.paused) || reactiveActive,
       pollOverloaded: enabled && overloadPauseStub.pollOverloaded,
       loadAdmission: enabled ? overloadPauseStub.loadAdmission : undefined,
+      hostMemory: enabled ? overloadPauseStub.hostMemory : undefined,
       diskSpace: enabled ? overloadPauseStub.diskSpace : undefined,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
       healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
@@ -2497,7 +2511,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+      hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
       diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+      showResourceStrip?: boolean;
       onInspectDiskSpace?: () => void;
       daemonHealthStatus?: 'ok' | 'warning' | 'error';
       daemonIssueCount?: number;
@@ -2590,6 +2607,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           ),
           'data-can-open-split-view': String(Boolean(props.canOpenSplitView)),
           'data-split-session-ids': JSON.stringify(props.splitSessionIds ?? []),
+          'data-show-resource-strip': String(Boolean(props.showResourceStrip)),
+          'data-has-load-admission': String(Boolean(props.loadAdmission)),
+          'data-host-memory-level': props.hostMemory?.level ?? '',
+          'data-disk-space-level': props.diskSpace?.level ?? '',
         },
         props.sessionHeader,
         props.sessionContent,
@@ -4250,7 +4271,9 @@ function mockRecapAwayCycle() {
 async function triggerAutoRecap({
   supported = true,
   enabled = true,
+  draft,
 }: {
+  draft?: string;
   supported?: boolean;
   enabled?: boolean;
 } = {}): Promise<{
@@ -4272,6 +4295,9 @@ async function triggerAutoRecap({
   const returnFromAway = mockRecapAwayCycle();
   const { container, rerender } = renderApp();
   await flush();
+  if (draft !== undefined) {
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(draft));
+  }
   returnFromAway();
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
     supported && enabled ? 1 : 0,
@@ -4717,6 +4743,7 @@ beforeEach(() => {
   overloadPauseStub.paused = false;
   overloadPauseStub.pollOverloaded = false;
   overloadPauseStub.loadAdmission = undefined;
+  overloadPauseStub.hostMemory = undefined;
   overloadPauseStub.diskSpace = undefined;
   overloadPauseStub.refusalMessage = undefined;
   overloadPauseStub.healthStatus = undefined;
@@ -4778,6 +4805,7 @@ beforeEach(() => {
   });
   mockFollowup.clear.mockClear();
   mockFollowup.followupSuggestions = [];
+  mockFollowup.inline = null;
   mockFollowup.latestOnAccept = undefined;
   for (const value of Object.values(mockSessionActions)) {
     if (typeof value === 'function' && 'mockClear' in value) value.mockClear();

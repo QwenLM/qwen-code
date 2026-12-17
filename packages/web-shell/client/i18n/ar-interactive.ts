@@ -1396,6 +1396,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
   'daemon.transport.restSse': 'تدفقات REST SSE',
+  'daemon.transport.sseAdmission': 'قبول SSE (المستخدم / الحد)',
   'daemon.transport.acpDisabled': 'نقل ACP معطّل',
   'daemon.transport.acpConnections': 'اتصالات ACP',
   'daemon.transport.acpStreams': 'تدفقات ACP (جلسة/SSE/WS)',
@@ -3665,11 +3666,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
   'reasoning.effort': 'الجهد',
+  'reasoning.effort.none': 'إيقاف',
+  'reasoning.effort.default': 'تشغيل',
   'reasoning.effort.low': 'منخفض',
   'reasoning.effort.medium': 'متوسط',
   'reasoning.effort.high': 'مرتفع',
   'reasoning.effort.xhigh': 'فائق الارتفاع',
   'reasoning.effort.max': 'الأقصى',
+  'reasoning.effort.hint':
+    'فعّل التفكير الموسع قبل الإجابة. اختر «إيقاف» للحصول على ردود أسرع.',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',
@@ -5234,6 +5239,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.dismiss': 'تجاهل',
+  'restartRecovery.dismissAll': 'تجاهل الكل',
+  'restartRecovery.dismissFailed': 'تعذر التجاهل',
+  'restartRecovery.dismissBatchStopped':
+    'لا يوجد رد من daemon. قد تكون عمليات التجاهل السابقة قد حُفظت بالفعل؛ حدّث القائمة قبل إعادة المحاولة.',
   'markdownTable.readability.cellDialogTitle': (v) =>
     v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
 };

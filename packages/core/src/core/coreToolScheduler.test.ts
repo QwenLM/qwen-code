@@ -16540,6 +16540,30 @@ describe('Fire hook functions integration', () => {
       ).toBe(true);
     });
 
+    it('cancels a call its owner cancels before it runs', async () => {
+      const log: string[] = [];
+      const { scheduler, onAllToolCallsComplete } = createScheduler(
+        toolMap(loggingTool(log, 'Agent', 'agent', undefined, { prefix: '' })),
+        {
+          cancelToolCall: (request) =>
+            request.callId === '2' ? 'The approval went stale.' : undefined,
+        },
+      );
+
+      await scheduleBatch(scheduler, ...agentCalls());
+
+      expect(log).not.toContain('start:B');
+      const completed = firstBatch<CompletedToolCall>(onAllToolCallsComplete);
+      expect(
+        Object.fromEntries(completed.map((c) => [c.request.callId, c.status])),
+      ).toEqual({ 1: 'success', 2: 'cancelled', 3: 'success' });
+      const cancelled = completed.find((c) => c.request.callId === '2');
+      expect(cancelled?.response.executionStatus).toBe('not_started');
+      expect(JSON.stringify(cancelled?.response.responseParts)).toContain(
+        '[Operation Cancelled] Reason: The approval went stale.',
+      );
+    });
+
     it('asks beforeToolLaunch for every call that fits in flight before launching them', async () => {
       vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
       const log: string[] = [];

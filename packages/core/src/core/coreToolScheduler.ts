@@ -1619,6 +1619,12 @@ interface CoreToolSchedulerOptions {
    * fails the call as execution-denied.
    */
   refuseToolCall?: (request: ToolCallRequestInfo) => string | undefined;
+  /**
+   * The owner's last check of a call, after the invocation guard and before
+   * the call's approved permission updates apply. A message cancels the call
+   * as not started. Calls an `exec` script makes are checked too.
+   */
+  cancelToolCall?: (request: ToolCallRequestInfo) => string | undefined;
   /** Whether a resolved tool instance is trusted by the host without permission checks. */
   isTrustedTool?: (tool: AnyDeclarativeTool) => boolean;
   /**
@@ -6662,6 +6668,23 @@ export class CoreToolScheduler {
         );
         return;
       }
+    }
+
+    const cancelReason = this.schedulerOptions.cancelToolCall?.(
+      scheduledCall.request,
+    );
+    if (cancelReason !== undefined) {
+      const cancelledResponse = createCancelledResponse(
+        scheduledCall.request,
+        cancelReason,
+        'not_started',
+      );
+      observeSyntheticProducer(cancelledResponse);
+      this.setStatusInternal(callId, 'cancelled', cancelledResponse);
+      if (this.toolSpans.has(callId)) {
+        setToolSpanCancelled(span);
+      }
+      return;
     }
 
     const hookPermissionUpdates =

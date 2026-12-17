@@ -2085,6 +2085,7 @@ export function ChatPane({
         getLocalCommands(t, { subscriptionAvailable }),
       ),
       t,
+      { allowCompressInstructions: !backendCompressContext },
     )
       .filter(
         (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
@@ -2112,6 +2113,7 @@ export function ChatPane({
   }, [
     connection.commands,
     backendCaps,
+    backendCompressContext,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
@@ -2189,6 +2191,10 @@ export function ChatPane({
       (connection.models ?? []).filter(isVisibleComposerModel).map((model) => ({
         id: model.id,
         label: getModelDisplayName(model.label || model.id),
+        ...(model.description ? { description: model.description } : {}),
+        ...(model.reasoningPreview
+          ? { reasoningPreview: model.reasoningPreview }
+          : {}),
       })),
     [connection.models],
   );

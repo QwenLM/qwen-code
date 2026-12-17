@@ -6,6 +6,7 @@ import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-mess
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_EN } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_EN } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_EN } from './trajectory/window-messages.js';
@@ -27,6 +28,7 @@ import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-li
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
@@ -35,6 +37,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markd
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_EN } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN } from './components/managed/local-workspace-managed-import-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
@@ -42,6 +45,7 @@ import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-mess
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
+import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -1483,6 +1487,8 @@ const EN: Messages = {
   'restartRecovery.hide': 'Hide',
   'restartRecovery.continue': 'Continue',
   'restartRecovery.continueAll': 'Continue all',
+  'restartRecovery.dismiss': 'Dismiss',
+  'restartRecovery.dismissAll': 'Dismiss all',
   'restartRecovery.confirmToolTurn': 'Confirm and continue',
   'restartRecovery.toolTurnHint':
     'This task stopped during a tool call. Continuing closes the unfinished call as failed before the model resumes.',
@@ -1494,8 +1500,11 @@ const EN: Messages = {
   'restartRecovery.notContinuable':
     'This task is no longer waiting for recovery.',
   'restartRecovery.failed': 'Could not continue',
+  'restartRecovery.dismissFailed': 'Could not dismiss',
   'restartRecovery.batchStopped':
     'No reply from the daemon. Earlier sessions may already be running; check their state before retrying.',
+  'restartRecovery.dismissBatchStopped':
+    'No reply from the daemon. Earlier dismissals may already have been saved; refresh before retrying.',
   'restartRecovery.loadFailed': 'Could not read interrupted tasks',
   'restartRecovery.retry': 'Retry',
   'restartRecovery.truncated':
@@ -4269,11 +4278,15 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'reasoning.thinking': 'Thinking',
   'reasoning.thinkingOff': 'Thinking Off',
   'reasoning.effort': 'Effort',
+  'reasoning.effort.none': 'Off',
+  'reasoning.effort.default': 'On',
   'reasoning.effort.low': 'Low',
   'reasoning.effort.medium': 'Medium',
   'reasoning.effort.high': 'High',
   'reasoning.effort.xhigh': 'Extra High',
   'reasoning.effort.max': 'Max',
+  'reasoning.effort.hint':
+    'Enable extended reasoning before answering. Choose Off for faster replies.',
   'reasoning.updateFailed': 'Failed to update reasoning options',
   'model.setFast': 'Set Fast Model',
   'model.setVoice': 'Set Voice Model',
@@ -4548,6 +4561,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.unknown':
     'Context usage has not been observed for this session yet.',
   ...TOKEN_USAGE_MESSAGES_EN,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_EN,
   ...CHANNEL_EVENTS_MESSAGES_EN,
   'trajectory.title': 'Trajectory',
   'trajectory.description': 'View time and tokens',
@@ -5969,6 +5983,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...DAEMON_CLEANUP_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
@@ -5977,6 +5992,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OVERVIEW_MESSAGES_EN,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN,
   ...WORKSPACE_PRS_S1_MESSAGES_EN,
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
@@ -5984,6 +6000,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,

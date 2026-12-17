@@ -1536,6 +1536,13 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 RuntimeToolMeasurements.executionProtocol(
                         reference));
         Map<String, Object> legacy = new LinkedHashMap<>(reference);
+        // Tool v3 local-capture reservations bind the outer {toolName, input}
+        // digest in argsDigest and the input-only digest in inputDigest, while
+        // the worker verifies reference.argsDigest against input alone.
+        if (Integer.valueOf(3).equals(reference.get("runtimeProtocol"))
+                && reference.containsKey("inputDigest")) {
+            legacy.put("argsDigest", referenceString(reference, "inputDigest"));
+        }
         legacy.remove("resultProtocol");
         legacy.remove("runtimeProtocol");
         legacy.remove("inputDigest");

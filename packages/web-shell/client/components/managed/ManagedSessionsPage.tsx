@@ -4108,6 +4108,9 @@ function ManagedSessionsContent({
                                     ? 'managed.compression.busy'
                                     : 'contextUsage.compressFailed',
                           )}
+                          {compression.errorDetail
+                            ? ` (${compression.errorDetail})`
+                            : ''}
                         </p>
                       )}
                     {interactive &&

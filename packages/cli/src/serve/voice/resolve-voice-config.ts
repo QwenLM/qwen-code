@@ -10,7 +10,7 @@ import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
-} from '../../utils/modelConfigUtils.js';
+} from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 import { snapshotProcessEnv } from '../env-snapshot.js';
 import {
   isStreamingVoiceModel,

@@ -264,15 +264,23 @@ final class AgentStoreRows {
                         + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
     }
 
+    record LockedSessionPolicy(SessionRecord session, boolean planEnabled,
+            String effectiveApprovalMode, Long approvalRevision) {
+    }
+
+    LockedSessionPolicy requireSessionPolicyForUpdate(String tenantId, String sessionId) {
+        return requireSessionPolicyForUpdate(tenantId, sessionId, false);
+    }
+
     SessionRecord requireSessionForUpdate(String tenantId, String sessionId) {
-        return requireSessionForUpdate(tenantId, sessionId, false);
+        return requireSessionPolicyForUpdate(tenantId, sessionId, false).session();
     }
 
     SessionRecord requireSessionWithStreamForUpdate(String tenantId, String sessionId) {
-        return requireSessionForUpdate(tenantId, sessionId, true);
+        return requireSessionPolicyForUpdate(tenantId, sessionId, true).session();
     }
 
-    private SessionRecord requireSessionForUpdate(String tenantId, String sessionId, boolean lockStream) {
+    private LockedSessionPolicy requireSessionPolicyForUpdate(String tenantId, String sessionId, boolean lockStream) {
         try {
             return jdbc.queryForObject(
                     "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session")
@@ -293,7 +301,11 @@ final class AgentStoreRows {
                         if (streams.isEmpty()) {
                             throw new IllegalStateException("Session stream is unavailable.");
                         }
-                        return readSession(rows, streams.getFirst());
+                        SessionRecord session = readSession(rows, streams.getFirst());
+                        String selected = rows.getString("selected_approval_mode");
+                        String effectiveMode = selected != null ? selected : rows.getString("approval_mode");
+                        return new LockedSessionPolicy(session, rows.getBoolean("is_plan_enabled"),
+                                effectiveMode, nullableLong(rows, "approval_revision"));
                     },
                     tenantId,
                     sessionId);
@@ -342,7 +354,7 @@ final class AgentStoreRows {
 
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,
             String turnId, boolean lockStream) {
-        return new LockedSessionTurn(requireSessionForUpdate(tenantId, sessionId, lockStream),
+        return new LockedSessionTurn(requireSessionPolicyForUpdate(tenantId, sessionId, lockStream).session(),
                 requireTurnForUpdate(tenantId, sessionId, turnId));
     }
 

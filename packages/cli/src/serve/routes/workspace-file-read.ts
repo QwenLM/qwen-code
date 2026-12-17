@@ -6,7 +6,7 @@
 
 import * as path from 'node:path';
 import type { Application, Request, Response } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   FsError,
   MAX_READ_BYTES,

@@ -46,7 +46,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isServeDebugMode } from '../debug-mode.js';
 import {
   hostedApprovalResumeShapeRefusal,

@@ -37,6 +37,10 @@ import {
   type OpenAILogCleanupTarget,
 } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  getTranscriptCompactMarkerPath,
+  runTranscriptCompactSweep,
+} from './transcript-compact-housekeeping.js';
 import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
@@ -155,6 +159,9 @@ async function getDaemonFirstPassDelay(
   const runtimeGroups = collectRuntimeGroups(workspaces);
 
   for (const group of runtimeGroups.values()) {
+    markerPaths.add(
+      getTranscriptCompactMarkerPath(qwenDir, group.runtimeBaseDir),
+    );
     Storage.runWithResolvedRuntimeBaseDir(group.runtimeBaseDir, () => {
       markerPaths.add(
         getDebugLogsMarkerPath(qwenDir, Storage.getGlobalDebugDir()),
@@ -321,6 +328,40 @@ export async function runDaemonHousekeepingPass(
             },
           );
         });
+      },
+    );
+
+    if (signal.aborted) return;
+    await runIsolatedSweep(
+      `transcript-compact (${group.runtimeBaseDir})`,
+      async () => {
+        const markerPath = getTranscriptCompactMarkerPath(
+          qwenDir,
+          group.runtimeBaseDir,
+        );
+        await runThrottledOnce(
+          {
+            name: 'transcript-compact',
+            markerPath,
+            lockPath: markerPath + '.lock',
+          },
+          async () => {
+            const r = await runTranscriptCompactSweep({
+              chatsDirs: [...group.projectDirs].flatMap((projectDir) => [
+                join(projectDir, 'chats'),
+                join(projectDir, 'chats', 'archive'),
+              ]),
+              runtimeBaseDir: group.runtimeBaseDir,
+              liveSessionIds: liveSessionIds(),
+              signal,
+              onWarning: (message) => debugLogger.warn(message),
+            });
+            debugLogger.debug(
+              `daemon transcript-compact (${group.runtimeBaseDir}): scanned=${r.scanned} compacted=${r.compacted} savedBytes=${r.savedBytes}`,
+            );
+            return signal.aborted ? false : undefined;
+          },
+        );
       },
     );
   }

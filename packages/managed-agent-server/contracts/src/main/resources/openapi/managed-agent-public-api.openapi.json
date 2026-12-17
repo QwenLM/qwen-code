@@ -20219,6 +20219,10 @@
             "type": ["string", "null"],
             "maxLength": 128
           },
+          "api_error_detail": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
           "replayed": {
             "type": "boolean"
           }
@@ -20276,6 +20280,10 @@
             "enum": ["compressed", "noop", null]
           },
           "failureCode": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "apiErrorDetail": {
             "type": ["string", "null"],
             "maxLength": 128
           },

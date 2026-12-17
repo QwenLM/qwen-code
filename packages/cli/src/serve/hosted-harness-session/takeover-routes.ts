@@ -19,7 +19,7 @@ import type { Application, Request, Response } from 'express';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   HostedModelUnavailableError,
   readHostedAgentInstructions,

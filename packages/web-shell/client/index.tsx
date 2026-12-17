@@ -467,6 +467,7 @@ export type { WebShellModelManagementOptions } from './modelManagement';
 export type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
+  WebShellModelPickerItemDetailsContext,
   WebShellModelPickerMount,
   WebShellModelPickerOptions,
 } from './model-picker';

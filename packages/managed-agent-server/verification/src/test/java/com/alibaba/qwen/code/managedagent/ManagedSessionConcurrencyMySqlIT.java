@@ -235,7 +235,7 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.rangeLocks.clear();
         List<Boolean> renewed = paused.afterUpdate("UPDATE ma_turn SET",
                 List.of("ma_turn"), sessions,
-                session -> inTransactionOf(ManagedAgentStore.class, "renewTurn", 5,
+                session -> withoutTransaction(ManagedAgentStore.class, "renewTurn", 5,
                         () -> store.renewTurn(tenant, session, "turn-" + session,
                                 "owner-" + session, Duration.ofSeconds(30))));
         assertThat(paused.rangeLocks).as("range locks held after UPDATE ma_turn in renewTurn").isEmpty();
@@ -244,7 +244,7 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.rangeLocks.clear();
         paused.afterUpdate("UPDATE ma_turn SET",
                 List.of("ma_turn"), sessions,
-                session -> inTransactionOf(ManagedAgentStore.class, "releaseTurnLease", 4, () -> {
+                session -> withoutTransaction(ManagedAgentStore.class, "releaseTurnLease", 4, () -> {
                     store.releaseTurnLease(tenant, session, "turn-" + session, "owner-" + session);
                     return Boolean.TRUE;
                 }));
@@ -396,6 +396,17 @@ class ManagedSessionConcurrencyMySqlIT {
         assertThat(attribute).as("%s.%s/%d transaction", type.getSimpleName(), method, parameterCount).isNotNull();
         return new TransactionTemplate(new DataSourceTransactionManager(database.source()), attribute)
                 .execute(status -> body.get());
+    }
+
+    // A single auto-committed UPDATE holds no lock once it returns.
+    private <T> T withoutTransaction(Class<?> type, String method, int parameterCount, Supplier<T> body) {
+        var target = Arrays.stream(type.getMethods())
+                .filter(candidate -> candidate.getName().equals(method)
+                        && candidate.getParameterCount() == parameterCount)
+                .findFirst().orElseThrow();
+        assertThat(new AnnotationTransactionAttributeSource().getTransactionAttribute(target, type))
+                .as("%s.%s/%d transaction", type.getSimpleName(), method, parameterCount).isNull();
+        return body.get();
     }
 
     /**
