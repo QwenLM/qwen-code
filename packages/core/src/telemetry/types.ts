@@ -568,6 +568,8 @@ export enum LoopType {
   GLOBAL_TOOL_CALL_DUPLICATE = 'global_tool_call_duplicate',
   /** An explicit `model.maxToolCallsPerTurn` was exceeded. */
   TURN_TOOL_CALL_CAP = 'turn_tool_call_cap',
+  /** Repeated identical `task_list` calls returning an empty task list. */
+  EMPTY_TASK_LIST_LOOP = 'empty_task_list_loop',
 }
 
 /**
