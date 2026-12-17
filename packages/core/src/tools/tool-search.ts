@@ -251,6 +251,22 @@ class ToolSearchInvocation extends BaseToolInvocation<
       };
     }
 
+    // A keyword that is exactly the name of a built-in tool this session
+    // turned off gets the same explanation as select: mode, instead of
+    // unrelated matches or a bare no-match that invites another search.
+    const registry = this.config.getToolRegistry();
+    const knownNames = registry.getAllToolNames();
+    const disabledTerms: string[] = [];
+    for (const term of new Set(searchTerms)) {
+      if (
+        resolveRegisteredToolName(canonicalToolName(term), knownNames) ===
+          undefined &&
+        (await registry.isBuiltinToolDisabledInSession?.(term))
+      ) {
+        disabledTerms.push(term);
+      }
+    }
+
     const candidates = this.collectCandidates();
     const scored: ScoredTool[] = [];
     for (const tool of candidates) {
@@ -266,12 +282,22 @@ class ToolSearchInvocation extends BaseToolInvocation<
 
     const matches = scored.slice(0, maxResults).map((s) => s.tool.name);
     if (matches.length === 0) {
+      if (disabledTerms.length > 0) {
+        return {
+          llmContent: disabledInSessionMessage(disabledTerms),
+          returnDisplay: `${disabledTerms.length} disabled`,
+        };
+      }
       return {
         llmContent: `No tools found matching '${escapeJsonTagCharacters(query)}'. Try broader keywords or use \`select:ToolName\`.`,
         returnDisplay: `No matches for '${query}'`,
       };
     }
-    return this.returnSchemas(matches);
+    const result = await this.returnSchemas(matches);
+    if (disabledTerms.length > 0) {
+      result.llmContent = `${String(result.llmContent)}\n\n${disabledInSessionMessage(disabledTerms)}`;
+    }
+    return result;
   }
 
   /**
@@ -327,6 +353,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
     const registry = this.config.getToolRegistry();
     const reviewed: AnyDeclarativeTool[] = [];
     const missing: string[] = [];
+    const disabled: string[] = [];
     const blocked: string[] = [];
     const bridgeUnavailable: string[] = [];
     const bridgeAvailable = isDeferredToolBridgeAvailable(registry);
@@ -355,7 +382,15 @@ class ToolSearchInvocation extends BaseToolInvocation<
         continue;
       }
       if (!canonical) {
-        missing.push(requested);
+        if (
+          await registry.isBuiltinToolDisabledInSession?.(
+            canonicalToolName(requested),
+          )
+        ) {
+          disabled.push(requested);
+        } else {
+          missing.push(requested);
+        }
         continue;
       }
       if (!registry.isToolDeclared(canonical)) {
@@ -460,6 +495,10 @@ class ToolSearchInvocation extends BaseToolInvocation<
       const header = llmContent ? '\n\n' : '';
       llmContent += `${header}Not found: ${escapeJsonTagCharacters(missing.join(', '))}`;
     }
+    if (disabled.length > 0) {
+      const header = llmContent ? '\n\n' : '';
+      llmContent += `${header}${disabledInSessionMessage(disabled)}`;
+    }
     if (ambiguous.length > 0) {
       const header = llmContent ? '\n\n' : '';
       // Mirror the twin refusal on the invocation half (tool-call.ts): quote
@@ -514,6 +553,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
     if (reviewed.length > 0)
       displayParts.push(`Reviewed ${reviewed.length} tool(s)`);
     if (missing.length > 0) displayParts.push(`${missing.length} missing`);
+    if (disabled.length > 0) displayParts.push(`${disabled.length} disabled`);
     if (ambiguous.length > 0)
       displayParts.push(`${ambiguous.length} ambiguous`);
     if (blocked.length > 0) displayParts.push(`${blocked.length} unavailable`);
@@ -613,6 +653,10 @@ function normalizeSearchTerm(raw: string): string | null {
     return null;
   }
   return required ? `+${normalized}` : normalized;
+}
+
+function disabledInSessionMessage(names: string[]): string {
+  return `Disabled in this session: ${escapeJsonTagCharacters(names.join(', '))}. These tools are turned off in this session, so searching for them again will not help. Tell the user what you could not do.`;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
