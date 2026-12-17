@@ -522,9 +522,9 @@ final class AgentTurnExecution {
         if (events.isEmpty()) {
             return;
         }
-        var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId,
-                events.stream().anyMatch(event -> event.projection() != null
-                        || event.textReconciliation() != null));
+        var locked = storeRows.requireIngestTurnForUpdate(tenantId, sessionId, turnId,
+                events.stream().anyMatch(event -> event.projection() != null || event.textReconciliation() != null),
+                events.stream().anyMatch(event -> event.projection() != null && event.projection().terminal()));
         TurnRecord turn = locked.turn();
         if (!owner.equals(turn.dispatchOwner()) || turn.dispatchLeaseUntil() == null) {
             throw new IllegalStateException("Turn dispatch lease was lost");
@@ -576,8 +576,7 @@ final class AgentTurnExecution {
                 jdbc, storeRows, eventJournal, messageProjection,
                 tenantId, sessionId, turnId, accepted, now);
         List<EventRecord> committed = eventJournal.appendEvents(tenantId, sessionId,
-                turnId, eventEpoch, lastSourceId, locked.session().lastSequence(),
-                projected, now);
+                turnId, lastSourceId, locked.lastSequence(), projected, now);
         if (terminal != null) {
             sessionCommands.settleTurnCommands(tenantId, sessionId, turnId, now);
         }
