@@ -251,11 +251,9 @@ export function DaemonStatusWorkspaceDiagnosticsSwitch({
       : undefined;
   const unsupported =
     !loading &&
+    selectedWorkspaceId !== undefined &&
     ((error !== undefined && errorStatus === 400) ||
-      (error === undefined &&
-        fullLoaded &&
-        selectedWorkspaceId !== undefined &&
-        workspaceTarget === undefined));
+      (error === undefined && fullLoaded && workspaceTarget === undefined));
 
   return (
     <div className={styles.workspaceSwitch} data-daemon-workspace-switch="">

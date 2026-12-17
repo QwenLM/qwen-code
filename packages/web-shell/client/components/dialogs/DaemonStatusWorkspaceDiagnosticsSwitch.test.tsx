@@ -198,6 +198,14 @@ describe('DaemonStatusWorkspaceDiagnosticsSwitch', () => {
     );
   });
 
+  it('surfaces a primary-selection load failure instead of an unsupported notice', () => {
+    const error = Object.assign(new Error('bad request'), { status: 400 });
+    mount({ selectedWorkspaceId: undefined, error });
+    const text = container.textContent ?? '';
+    expect(text).toContain('Failed to load workspace diagnostics');
+    expect(text).not.toContain('does not support per-workspace diagnostics');
+  });
+
   it('surfaces a load failure with the daemon message', () => {
     mount({
       selectedWorkspaceId: 'ws-sec',

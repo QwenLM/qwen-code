@@ -255,6 +255,9 @@ describe('DaemonStatusDialog workspace diagnostics selection', () => {
     const text = container.textContent ?? '';
     expect(text).not.toContain('ACP mounts & sharding');
     expect(text).toContain('does not support per-workspace diagnostics');
+    expect(
+      container.querySelector('[data-daemon-section="workspace"]'),
+    ).not.toBeNull();
     const copy = container.querySelector<HTMLButtonElement>(
       '[data-daemon-copy-diagnostics="true"]',
     )!;

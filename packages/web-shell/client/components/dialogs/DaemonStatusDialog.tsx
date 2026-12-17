@@ -2752,7 +2752,10 @@ function DaemonStatusDialogInner({
                   requestedSessionFilter={sessionFilterRequest}
                 />
               ) : diagnosticsWorkspaceSwitch ? (
-                <Card title={t('daemon.full.workspace.title')}>
+                <Card
+                  title={t('daemon.full.workspace.title')}
+                  dataSection="workspace"
+                >
                   {diagnosticsWorkspaceSwitch}
                 </Card>
               ) : full.loading ? (

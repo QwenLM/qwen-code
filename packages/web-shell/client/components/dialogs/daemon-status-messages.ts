@@ -169,7 +169,7 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.full.workspace.target': 'Target workspace',
   'daemon.full.workspace.switching': 'Loading workspace diagnostics…',
   'daemon.full.workspace.notSupported':
-    'This daemon does not support per-workspace diagnostics; showing the primary workspace.',
+    'This daemon does not support per-workspace diagnostics. Switch back to the primary workspace to view its diagnostics.',
   'daemon.full.workspace.loadFailed': 'Failed to load workspace diagnostics',
   'daemon.full.workspace.untrustedDisabled':
     'Untrusted workspaces cannot be diagnosed',
@@ -330,7 +330,7 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.full.workspace.target': '目标工作区',
   'daemon.full.workspace.switching': '正在加载工作区诊断…',
   'daemon.full.workspace.notSupported':
-    '当前 Daemon 不支持按工作区诊断，继续显示主工作区。',
+    '当前 Daemon 不支持按工作区诊断，请切回主工作区查看其诊断。',
   'daemon.full.workspace.loadFailed': '加载工作区诊断失败',
   'daemon.full.workspace.untrustedDisabled': '未信任的工作区无法诊断',
 };
@@ -490,7 +490,7 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.full.workspace.target': '目標工作區',
   'daemon.full.workspace.switching': '正在載入工作區診斷…',
   'daemon.full.workspace.notSupported':
-    '目前 Daemon 不支援依工作區診斷，繼續顯示主工作區。',
+    '目前 Daemon 不支援依工作區診斷，請切回主工作區檢視其診斷。',
   'daemon.full.workspace.loadFailed': '載入工作區診斷失敗',
   'daemon.full.workspace.untrustedDisabled': '未信任的工作區無法診斷',
 };
@@ -660,7 +660,7 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemon.full.workspace.target': 'Целевая рабочая область',
   'daemon.full.workspace.switching': 'Загрузка диагностики рабочей области…',
   'daemon.full.workspace.notSupported':
-    'Этот daemon не поддерживает диагностику по рабочим областям; показана основная область.',
+    'Этот daemon не поддерживает диагностику по рабочим областям. Вернитесь к основной рабочей области, чтобы просмотреть её диагностику.',
   'daemon.full.workspace.loadFailed':
     'Не удалось загрузить диагностику рабочей области',
   'daemon.full.workspace.untrustedDisabled':
@@ -851,7 +851,7 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.full.workspace.target': 'مساحة العمل المستهدفة',
   'daemon.full.workspace.switching': 'جارٍ تحميل تشخيص مساحة العمل…',
   'daemon.full.workspace.notSupported':
-    'هذا الخادم لا يدعم التشخيص حسب مساحة العمل؛ يتم عرض مساحة العمل الرئيسية.',
+    'هذا الخادم لا يدعم التشخيص حسب مساحة العمل. ارجع إلى مساحة العمل الرئيسية لعرض تشخيصها.',
   'daemon.full.workspace.loadFailed': 'فشل تحميل تشخيص مساحة العمل',
   'daemon.full.workspace.untrustedDisabled':
     'لا يمكن تشخيص مساحات العمل غير الموثوقة',
