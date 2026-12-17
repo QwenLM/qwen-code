@@ -406,6 +406,7 @@ import {
 } from './session/shared.js';
 import { registerSessionWorktreeOwnershipRoutes } from './session/worktree-ownership-routes.js';
 import { registerSessionWorktreeHandoffRoutes } from './session/worktree-handoff-routes.js';
+import { parseWorktreeCreateOptions } from './session/worktree-create-options.js';
 import {
   registerSessionTranscriptRoutes,
   workspaceTranscriptCursorExceedsLimit,
@@ -2633,12 +2634,13 @@ export function registerSessionRoutes(
         workspaceCwd,
         error: errorMessage(error),
       });
-    const removeCreatedWorktree = (slug: string) =>
+    const removeCreatedWorktree = (meta: { slug: string; branch: string }) =>
       new GitWorktreeService(workspaceCwd, {
         worktreeRoot: worktreeRootParsed?.normalized,
-      }).removeUserWorktree(slug, {
+      }).removeUserWorktree(meta.slug, {
         deleteBranch: true,
         baseCommit: worktreeBaseCommit,
+        ...(meta.branch ? { branchName: meta.branch } : {}),
       });
     const deleteCreatedSession = (sessionId: string) =>
       runWithWorkspaceRuntimeStorage(runtime, () =>
@@ -2953,13 +2955,28 @@ export function registerSessionRoutes(
             .json({ error: slugError, code: 'worktree_invalid_slug' });
           return;
         }
+        const createOptions = await parseWorktreeCreateOptions({
+          wtReq,
+          workspaceCwd,
+          worktreeRoot: worktreeRootParsed.normalized,
+          localBranchExists: (name) => wtService.localBranchExists(name),
+        });
+        if (!createOptions.ok) {
+          res.status(createOptions.status).json({
+            error: createOptions.error,
+            code: createOptions.code,
+          });
+          return;
+        }
         const baseBranch = await wtService
           .getCurrentBranch()
           .catch(() => undefined);
         // Record the base the worktree starts from: the handoff back to
         // local promotes a branch only when HEAD moved past this commit.
         worktreeBaseBranch = baseBranch;
-        worktreeBaseCommit = await getHeadCommit(workspaceCwd);
+        worktreeBaseCommit =
+          createOptions.resolvedBaseCommit ??
+          (await getHeadCommit(workspaceCwd));
         if (!worktreeBaseCommit) {
           // An unborn HEAD (no commits yet) has no base to detach from;
           // git worktree add would fail with a generic error.
@@ -2979,10 +2996,19 @@ export function registerSessionRoutes(
           );
         }
         coldPreheatHandle = wtInit.startColdWorktreePreheat(runtime.bridge);
-        const wtResult = await wtService.createUserWorktree(slug, baseBranch, {
-          carryDirtyState: true,
-          detached: true,
-        });
+        const wtResult = await wtService.createUserWorktree(
+          slug,
+          createOptions.baseRef !== undefined
+            ? createOptions.resolvedBaseCommit
+            : baseBranch,
+          {
+            carryDirtyState: createOptions.baseRef === undefined,
+            detached: createOptions.branch === undefined,
+            ...(createOptions.branch !== undefined
+              ? { branchName: createOptions.branch }
+              : {}),
+          },
+        );
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
           if (
@@ -3097,7 +3123,7 @@ export function registerSessionRoutes(
             : undefined,
           enteredWorktreeDuringSpawn,
           removedSession,
-          removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+          removeWorktree: () => removeCreatedWorktree(worktreeMeta!),
           preserveMessage:
             'preserving worktree after session_id_not_honored because session cleanup was inconclusive',
           removalFailureMessage:
@@ -3139,7 +3165,7 @@ export function registerSessionRoutes(
             : undefined,
           enteredWorktreeDuringSpawn,
           removedSession,
-          removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+          removeWorktree: () => removeCreatedWorktree(worktreeMeta!),
           preserveMessage:
             'preserving worktree during generation-closed rollback because session cleanup was inconclusive',
           removalFailureMessage:
@@ -3233,8 +3259,7 @@ export function registerSessionRoutes(
                     ...worktreeMeta,
                     sessionId: session.sessionId,
                   },
-                  removeWorktree: () =>
-                    removeCreatedWorktree(worktreeMeta!.slug),
+                  removeWorktree: () => removeCreatedWorktree(worktreeMeta!),
                   removalFailureMessage:
                     'worktree removal failed during early-return rollback',
                   daemonLog,
@@ -3372,7 +3397,7 @@ export function registerSessionRoutes(
           worktreeMeta,
           allowedRoots: worktreeAllowedRoots,
           deleteOrphanSession: () => deleteCreatedSession(session.sessionId),
-          removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+          removeWorktree: () => removeCreatedWorktree(worktreeMeta!),
           res,
           daemonLog,
         });
@@ -3409,7 +3434,7 @@ export function registerSessionRoutes(
           if (removed) {
             await wtInit.removeWorktreeOrLog({
               worktreeMeta: { ...worktreeMeta, sessionId: session.sessionId },
-              removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+              removeWorktree: () => removeCreatedWorktree(worktreeMeta!),
               removalFailureMessage:
                 'worktree removal failed during persistence rollback',
               daemonLog,
@@ -3513,14 +3538,14 @@ export function registerSessionRoutes(
         }
       }
       if (worktreeMeta && !worktreeDurablyAttached && !spawnCompleted) {
-        const slugToRemove = worktreeMeta.slug;
+        const metaToRemove = worktreeMeta;
         await wtInit.cleanupWorktreeAfterFailedSpawn({
           err,
           worktreeMeta,
           failedSpawnTeardowns,
           startupConfigRemoved,
           daemonLog,
-          removeWorktree: () => removeCreatedWorktree(slugToRemove),
+          removeWorktree: () => removeCreatedWorktree(metaToRemove),
           removalFailureMessage:
             'worktree removal failed during failed-spawn rollback',
         });

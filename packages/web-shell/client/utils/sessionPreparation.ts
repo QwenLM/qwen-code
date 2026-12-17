@@ -34,7 +34,7 @@ type PromptSessionActions = {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
-    worktree?: { slug?: string };
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -98,7 +98,7 @@ export async function createAndAttachSessionForPrompt({
   planMode?: boolean;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
-  worktree?: { slug?: string };
+  worktree?: { slug?: string; baseRef?: string; branch?: string };
   branch?: { name: string };
   /**
    * Creator attribution recorded on the session. Embedded hosts pass their own

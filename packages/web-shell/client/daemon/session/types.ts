@@ -789,7 +789,7 @@ export interface DaemonSessionActions {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
-    worktree?: { slug?: string };
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
