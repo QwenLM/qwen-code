@@ -14,8 +14,8 @@ import {
   WrenchIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { canonicalKey } from '../dialogs/PrLinkGroup';
 import {
+  canonicalKey,
   buildAutofixPrRestartCommand,
   buildAutofixPrStartCommand,
   findWatchForPr,

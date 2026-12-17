@@ -5,8 +5,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
-import { canonicalKey } from '../dialogs/PrLinkGroup';
+import {
+  canonicalKey,
+  type IndexedAutofixPrWatch,
+} from '../../utils/autofixPrWatches';
 
 const LOCALLY_STARTED_TTL_MS = 60_000;
 

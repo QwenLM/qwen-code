@@ -8,8 +8,8 @@ import { useState, type ReactElement } from 'react';
 import { XIcon } from 'lucide-react';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { useI18n } from '../../i18n';
-import { canonicalKey } from '../dialogs/PrLinkGroup';
 import {
+  canonicalKey,
   isWatchActivePhase,
   watchPhase,
   watchPrUrlKey,

@@ -202,6 +202,12 @@ export function nonEmptyCwd(cwd?: string): string | undefined {
 const PR_URL_PATH_RE = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?=[/.]|$)/i;
 const BARE_PR_NUMBER_RE = /^#?([1-9]\d*)$/;
 
+export function canonicalKey(key: string) {
+  return key
+    .replace(/^([^/:]+)\.(?=[:/])/, '$1')
+    .replace(/^www\.github\.com\//, 'github.com/');
+}
+
 /**
  * Canonical `host/owner/repo#number` key for a GitHub-style pull request URL.
  * Returns null for non-http(s) URLs or paths that do not name a PR.
