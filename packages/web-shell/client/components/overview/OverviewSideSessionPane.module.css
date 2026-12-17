@@ -164,6 +164,24 @@
   flex-shrink: 0;
 }
 
+.queueDoneBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted) 70%, var(--background));
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.queueDoneText {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .paneBody {
   display: flex;
   flex-direction: column;
@@ -205,5 +223,11 @@
 
   .splitter {
     flex-basis: 16px;
+  }
+}
+
+@media (pointer: coarse) {
+  .queueDoneBanner :global(button) {
+    min-height: 44px;
   }
 }

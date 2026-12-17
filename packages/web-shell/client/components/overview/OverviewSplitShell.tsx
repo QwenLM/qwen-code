@@ -23,6 +23,7 @@ import type {
 import { useI18n } from '../../i18n';
 import type { OverviewDisplayRow, SessionCard } from './overview-model';
 import {
+  buildSideSessionQueueAnchor,
   clampOverviewSplitRatio,
   OVERVIEW_DEFAULT_SPLIT_RATIO,
   OVERVIEW_MAX_SPLIT_RATIO,
@@ -31,6 +32,7 @@ import {
   readOverviewSplitRatio,
   resolveSideSessionNavigation,
   writeOverviewSplitRatio,
+  type OverviewSideSessionQueueAnchor,
 } from './overview-side-session-model';
 import type { OverviewSideSessionHost } from './overview-side-session-types';
 import { OverviewSideSessionPane } from './OverviewSideSessionPane';
@@ -303,6 +305,28 @@ export interface OverviewWithSideSessionProps {
   children: ReactNode;
 }
 
+function areQueueAnchorsEqual(
+  a: OverviewSideSessionQueueAnchor | null,
+  b: OverviewSideSessionQueueAnchor | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.identity !== b.identity ||
+    a.precedingIds.length !== b.precedingIds.length ||
+    a.followingIds.length !== b.followingIds.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.precedingIds.length; i += 1) {
+    if (a.precedingIds[i] !== b.precedingIds[i]) return false;
+  }
+  for (let i = 0; i < a.followingIds.length; i += 1) {
+    if (a.followingIds[i] !== b.followingIds[i]) return false;
+  }
+  return true;
+}
+
 export function OverviewWithSideSession({
   sideSession,
   host,
@@ -315,9 +339,35 @@ export function OverviewWithSideSession({
   onOpenInNewTab,
   children,
 }: OverviewWithSideSessionProps) {
+  const [queueAnchor, setQueueAnchor] =
+    useState<OverviewSideSessionQueueAnchor | null>(null);
+  const activeIdentity = sideSession.sideOpen
+    ? sideSession.activeIdentity
+    : null;
+  const currentAnchor = useMemo(
+    () => buildSideSessionQueueAnchor(displayRows, activeIdentity),
+    [displayRows, activeIdentity],
+  );
+  useLayoutEffect(() => {
+    setQueueAnchor((prev) => {
+      if (!activeIdentity) return null;
+      if (currentAnchor) {
+        return areQueueAnchorsEqual(prev, currentAnchor) ? prev : currentAnchor;
+      }
+      return prev?.identity === activeIdentity ? prev : null;
+    });
+  }, [activeIdentity, currentAnchor]);
+  const effectiveAnchor =
+    currentAnchor ??
+    (queueAnchor?.identity === activeIdentity ? queueAnchor : null);
   const navigation = useMemo(
-    () => resolveSideSessionNavigation(displayRows, sideSession.activeIdentity),
-    [displayRows, sideSession.activeIdentity],
+    () =>
+      resolveSideSessionNavigation(
+        displayRows,
+        activeIdentity,
+        effectiveAnchor,
+      ),
+    [displayRows, activeIdentity, effectiveAnchor],
   );
   const handleRestoreScrollTop = useCallback(
     (scrollTop: number) => {

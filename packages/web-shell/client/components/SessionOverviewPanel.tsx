@@ -2649,7 +2649,7 @@ function SessionOverviewPanelInner({
     getSortedRowModel: getSortedRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
     getRowId: (row) => getSessionIdentity(row.card),
-    manualSorting: groupByParent,
+    manualSorting: true,
     autoResetPageIndex: false,
   });
   const visibleRows = table.getRowModel().rows;

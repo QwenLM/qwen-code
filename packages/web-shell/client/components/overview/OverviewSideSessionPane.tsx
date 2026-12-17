@@ -525,6 +525,26 @@ export function OverviewSideSessionPane({
           {t('sessionsOverview.sidePaneArchivedNotice')}
         </div>
       )}
+      {navigation.departed && navigation.total === 0 && (
+        <div
+          className={styles.queueDoneBanner}
+          role="status"
+          data-web-shell-overview-side-queue-done
+        >
+          <span className={styles.queueDoneText}>
+            {t('sessionsOverview.sidePaneQueueDone')}
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={onClose}
+            data-web-shell-overview-side-queue-done-back
+          >
+            {t('sessionsOverview.sidePaneBack')}
+          </Button>
+        </div>
+      )}
       <div className={styles.paneBody}>
         <ErrorBoundary
           label={`overview-side-pane:${card.sessionId}`}
