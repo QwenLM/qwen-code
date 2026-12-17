@@ -102,6 +102,10 @@ import {
 } from './daemon-overload-copy';
 import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
 import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
+import {
+  DaemonCleanupSection,
+  type DaemonCleanupClient,
+} from './DaemonCleanupSection';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   DAEMON_HEALTH_POLL_INTERVAL_MS,
@@ -1022,6 +1026,7 @@ function DaemonStatusDialogInner({
   onPollingActiveChange,
   onOpenDaemonSettings,
   onOpenSession,
+  onOpenWorktrees,
   currentSessionId,
   managedLocalOpsEnabled = hasManagedAppMarker(),
 }: {
@@ -1036,6 +1041,7 @@ function DaemonStatusDialogInner({
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onOpenWorktrees?: () => void;
   currentSessionId?: string;
   managedLocalOpsEnabled?: boolean;
 }) {
@@ -1223,6 +1229,7 @@ function DaemonStatusDialogInner({
   const updateStatusClient = connectionsOnly
     ? undefined
     : (workspace as { client?: DaemonUpdateStatusClient }).client;
+  const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
   const mountedRef = useRef(true);
   useEffect(() => {
     // Reset on mount: StrictMode replays mount→unmount→mount and the ref
@@ -1870,6 +1877,14 @@ function DaemonStatusDialogInner({
   const { daemon, runtime, security, limits, capabilities } = report;
   const resolvedOverloadReport = overloadReport ?? report;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
+  const liveCleanup = resolvedOverloadReport.runtime.cleanup;
+  const freshDaemon = resolvedOverloadReport.daemon;
+  const logsDaemon =
+    freshDaemon.logHealth !== undefined ||
+    freshDaemon.logMode !== undefined ||
+    freshDaemon.startup !== undefined
+      ? freshDaemon
+      : (fullReport?.daemon ?? freshDaemon);
   const diskCopy = getDaemonDiskCopy(language);
   const showOverloadCard =
     liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
@@ -2210,6 +2225,8 @@ function DaemonStatusDialogInner({
           diskSpace={liveDiskSpace}
           language={language}
           copy={diskCopy}
+          cleanup={liveCleanup ?? runtime.cleanup}
+          onOpenWorktrees={onOpenWorktrees}
         />
       )}
 
@@ -2435,6 +2452,12 @@ function DaemonStatusDialogInner({
               )}
             </Card>
 
+            <DaemonCleanupSection
+              cleanup={liveCleanup ?? runtime.cleanup}
+              client={cleanupClient}
+              onCleanupComplete={refreshAll}
+            />
+
             <MemoryPressureCard
               processMemory={runtime.process}
               runtimeMemory={runtime.memory}
@@ -2648,7 +2671,10 @@ function DaemonStatusDialogInner({
                 className={styles.diagnosticsSection}
                 data-daemon-section="logs"
               >
-                <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
+                <LogsAndStartupCard
+                  daemon={logsDaemon}
+                  detailDaemon={fullReport?.daemon}
+                />
               </div>
               {fullReport?.full ? (
                 <DaemonStatusDiagnosticsDetail
@@ -2696,6 +2722,7 @@ export function DaemonStatusDialog({
   onPollingActiveChange,
   onOpenDaemonSettings,
   onOpenSession,
+  onOpenWorktrees,
   currentSessionId,
   managedLocalOpsEnabled,
 }: {
@@ -2708,6 +2735,7 @@ export function DaemonStatusDialog({
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onOpenWorktrees?: () => void;
   currentSessionId?: string;
   managedLocalOpsEnabled?: boolean;
 } = {}) {
@@ -2733,6 +2761,7 @@ export function DaemonStatusDialog({
         onPollingActiveChange={onPollingActiveChange}
         onOpenDaemonSettings={onOpenDaemonSettings}
         onOpenSession={onOpenSession}
+        onOpenWorktrees={onOpenWorktrees}
         currentSessionId={currentSessionId}
         managedLocalOpsEnabled={managedLocalOpsEnabled}
       />
