@@ -858,7 +858,12 @@ if (args[0] === 'worker') {
       });
       const binary = resolveSessionScanner();
       expect(binary).toBeDefined();
-      const stats = getSessionScannerWorkerStatsForTesting(binary!);
+      const stats = getSessionScannerWorkerStatsForTesting(binary!) as
+        | {
+            ready: boolean;
+            capabilities: readonly string[];
+          }
+        | undefined;
       expect(stats?.ready).toBe(true);
       expect(stats?.capabilities).not.toContain('scan-posted-comments');
     });
