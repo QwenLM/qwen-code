@@ -196,16 +196,7 @@ export interface RemoteOAuthProviderClientOptions {
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
-function readProxyPresence(
-  env: Readonly<NodeJS.ProcessEnv>,
-  lowerKey: 'http_proxy' | 'https_proxy',
-  upperKey: 'HTTP_PROXY' | 'HTTPS_PROXY',
-): boolean {
-  const raw = env[lowerKey] ?? env[upperKey];
-  return raw !== undefined && raw.trim() !== '';
-}
-
-function readProxyUrl(
+function readProxyEnv(
   env: Readonly<NodeJS.ProcessEnv>,
   lowerKey: 'http_proxy' | 'https_proxy',
   upperKey: 'HTTP_PROXY' | 'HTTPS_PROXY',
@@ -213,8 +204,63 @@ function readProxyUrl(
   const raw = env[lowerKey] ?? env[upperKey];
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
-  if (trimmed === '') return undefined;
-  return normalizeProxyUrl(trimmed);
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function proxyForProtocol(
+  env: Readonly<NodeJS.ProcessEnv>,
+  protocol: string,
+): string | undefined {
+  const httpProxy = readProxyEnv(env, 'http_proxy', 'HTTP_PROXY');
+  if (protocol === 'http:') {
+    return httpProxy;
+  }
+  if (protocol === 'https:') {
+    return readProxyEnv(env, 'https_proxy', 'HTTPS_PROXY') ?? httpProxy;
+  }
+  return undefined;
+}
+
+function requestUrlOf(
+  input: Parameters<typeof globalThis.fetch>[0],
+): URL | undefined {
+  try {
+    if (typeof input === 'string') return new URL(input);
+    if (input instanceof URL) return input;
+    if (typeof input === 'object' && input !== null && 'url' in input) {
+      const url = (input as { url?: unknown }).url;
+      if (typeof url === 'string') return new URL(url);
+    }
+  } catch {
+    // Unparseable inputs fall through to the direct fetch path.
+  }
+  return undefined;
+}
+
+function isExcludedByNoProxy(url: URL, noProxy: string): boolean {
+  const value = noProxy.trim();
+  if (value === '') return false;
+  if (value === '*') return true;
+  const hostname = url.hostname.toLowerCase();
+  const port = url.port
+    ? Number.parseInt(url.port, 10)
+    : url.protocol === 'https:'
+      ? 443
+      : url.protocol === 'http:'
+        ? 80
+        : 0;
+  for (const token of value.split(/[,\s]+/)) {
+    if (token === '') continue;
+    const match = /^(.+):(\d+)$/.exec(token);
+    const rawHost = match?.[1] ?? token;
+    const entryHost = rawHost.replace(/^\*?\./, '').toLowerCase();
+    const entryPort = match?.[2] ? Number.parseInt(match[2], 10) : 0;
+    if (entryPort && entryPort !== port) continue;
+    if (hostname === entryHost || hostname.endsWith(`.${entryHost}`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function createOutboundFetch(
@@ -223,36 +269,52 @@ function createOutboundFetch(
 ): typeof globalThis.fetch {
   if (fetchImpl !== undefined) return fetchImpl;
   if (
-    !readProxyPresence(env, 'http_proxy', 'HTTP_PROXY') &&
-    !readProxyPresence(env, 'https_proxy', 'HTTPS_PROXY')
+    readProxyEnv(env, 'http_proxy', 'HTTP_PROXY') === undefined &&
+    readProxyEnv(env, 'https_proxy', 'HTTPS_PROXY') === undefined
   ) {
     return globalThis.fetch.bind(globalThis);
   }
-  const noProxy = (env['no_proxy'] ?? env['NO_PROXY'] ?? '').trim();
-  let undiciPromise:
-    | Promise<{
-        undici: Awaited<ReturnType<typeof loadUndici>>;
-        dispatcher: import('undici').Dispatcher;
-      }>
-    | undefined;
-  const loadProxy = () => {
-    undiciPromise ??= (async () => {
-      const httpProxy = readProxyUrl(env, 'http_proxy', 'HTTP_PROXY');
-      const httpsProxy = readProxyUrl(env, 'https_proxy', 'HTTPS_PROXY');
-      const undici = await loadUndici();
-      return {
-        undici,
-        dispatcher: new undici.EnvHttpProxyAgent({
-          httpProxy: httpProxy ?? '',
-          httpsProxy: httpsProxy ?? '',
-          noProxy,
-        }),
-      };
-    })();
-    return undiciPromise;
+  const directFetch = globalThis.fetch.bind(globalThis);
+  const noProxy = env['no_proxy'] ?? env['NO_PROXY'] ?? '';
+  const dispatchers = new Map<
+    string,
+    Promise<{
+      undici: Awaited<ReturnType<typeof loadUndici>>;
+      dispatcher: import('undici').Dispatcher;
+    }>
+  >();
+  const loadProxyDispatcher = (proxyUrl: string) => {
+    let pending = dispatchers.get(proxyUrl);
+    if (!pending) {
+      pending = (async () => {
+        const undici = await loadUndici();
+        return {
+          undici,
+          dispatcher: new undici.EnvHttpProxyAgent({
+            httpProxy: proxyUrl,
+            httpsProxy: '',
+            noProxy: '',
+          }),
+        };
+      })();
+      dispatchers.set(proxyUrl, pending);
+    }
+    return pending;
   };
   const proxiedFetch: typeof globalThis.fetch = async (input, init) => {
-    const { undici, dispatcher } = await loadProxy();
+    const target = requestUrlOf(input);
+    if (!target || isExcludedByNoProxy(target, noProxy)) {
+      return directFetch(input, init);
+    }
+    const rawProxy = proxyForProtocol(env, target.protocol);
+    if (!rawProxy) {
+      return directFetch(input, init);
+    }
+    const proxyUrl = normalizeProxyUrl(rawProxy);
+    if (!proxyUrl) {
+      return directFetch(input, init);
+    }
+    const { undici, dispatcher } = await loadProxyDispatcher(proxyUrl);
     const response = await undici.fetch(
       input as Parameters<typeof undici.fetch>[0],
       { ...init, dispatcher } as Parameters<typeof undici.fetch>[1],

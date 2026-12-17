@@ -196,8 +196,8 @@ describe('RemoteOAuthProviderClient outbound proxy support', () => {
     ) as ResolvedGitHubOAuthProvider;
 
     for (const env of [
-      { HTTPS_PROXY: 'socks5h://127.0.0.1:1080', NO_PROXY: '*' },
-      { https_proxy: 'socks5://127.0.0.1:1080', NO_PROXY: '*' },
+      { HTTP_PROXY: 'socks5h://127.0.0.1:1080' },
+      { http_proxy: 'socks5://127.0.0.1:1080' },
     ]) {
       let client: RemoteOAuthProviderClient | undefined;
       expect(() => {
@@ -210,7 +210,54 @@ describe('RemoteOAuthProviderClient outbound proxy support', () => {
     expect(target.hits()).toBe(0);
   });
 
-  it('uses an injected HTTPS_PROXY for https OIDC discovery', async () => {
+  it('keeps NO_PROXY exclusions direct even when a configured proxy URL is unsupported', async () => {
+    for (const env of [
+      {
+        HTTP_PROXY: 'socks5h://127.0.0.1:1080',
+        NO_PROXY: '127.0.0.1',
+      },
+      {
+        http_proxy: 'socks5://127.0.0.1:1080',
+        NO_PROXY: '*',
+      },
+      {
+        HTTPS_PROXY: 'socks5h://127.0.0.1:1080',
+        NO_PROXY: '127.0.0.1',
+      },
+    ]) {
+      const target = createGitHubIdp();
+      const targetPort = await listen(target.server);
+      const provider = resolveProvider(
+        'github',
+        `http://127.0.0.1:${targetPort}`,
+      ) as ResolvedGitHubOAuthProvider;
+      const client = new RemoteOAuthProviderClient({ env });
+
+      const identity = await exchangeGitHub(client, provider);
+
+      expect(identity.subject).toBe('424242');
+      expect(target.hits()).toBe(2);
+    }
+  });
+
+  it('ignores an unsupported HTTPS proxy for an http target', async () => {
+    const target = createGitHubIdp();
+    const targetPort = await listen(target.server);
+    const provider = resolveProvider(
+      'github',
+      `http://127.0.0.1:${targetPort}`,
+    ) as ResolvedGitHubOAuthProvider;
+    const client = new RemoteOAuthProviderClient({
+      env: { HTTPS_PROXY: 'socks5h://127.0.0.1:1080' },
+    });
+
+    const identity = await exchangeGitHub(client, provider);
+
+    expect(identity.subject).toBe('424242');
+    expect(target.hits()).toBe(2);
+  });
+
+  it('uses an injected HTTPS_PROXY for https OIDC discovery even when HTTP_PROXY is unsupported', async () => {
     const connects: string[] = [];
     const proxyServer = http.createServer((_req, res) => {
       res.statusCode = 502;
@@ -228,6 +275,7 @@ describe('RemoteOAuthProviderClient outbound proxy support', () => {
     ) as ResolvedOidcOAuthProvider;
     const client = new RemoteOAuthProviderClient({
       env: {
+        HTTP_PROXY: 'socks5h://127.0.0.1:1080',
         HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
         NO_PROXY: '',
       },
