@@ -486,7 +486,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // five locale catalogs (including the Channels activity-log transcript stubs)
 // measures 2,170,188 injected JS bytes on Node 22.23.4 (component CSS
 // 2,009,288). Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_188;
+// Merging main up to 31cac98697a2 (Watch and Fix transcript folding, OAuth
+// re-login, and the dialog scaling ratchet) plus the model-retry visibility UI
+// and its five locale catalogs measures 2,170,740 injected JS bytes on Node
+// 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_740;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
