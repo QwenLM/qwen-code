@@ -68,7 +68,7 @@ vi.mock(
     writeStderrLine,
   }),
 );
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   initializeI18n,
   resolveLanguageSetting,
   t: (key: string, params?: Record<string, string>) =>

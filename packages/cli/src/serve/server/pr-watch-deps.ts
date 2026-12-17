@@ -18,6 +18,8 @@ import {
   linkedTasks,
 } from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
+import { strictWatchCheckout } from './strict-watch-owner.js';
+import { runStrictVerifier } from './strict-verification-runner.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
 import {
   defaultPrWatchDir,
@@ -163,6 +165,8 @@ export interface PrWatchDepsSources {
   /** Optional prebuilt central driver instance preserved across channel rebuilds. */
   autofixCentralDriver?: AutofixCentralDriver;
   /** Optional custom read-only audit session runner (defaults to bridge Plan-mode session). */
+  strictVerifier?: string;
+  strictVerifierEnv?: Readonly<NodeJS.ProcessEnv>;
   runReadOnlyAuditSession?: AuditSessionRunner;
   /** Optional audit telemetry hook. */
   onAuditEvent?: (event: AutofixAuditEvent) => void;
@@ -578,7 +582,15 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
             );
           },
           runReadOnlyAuditSession:
-            sources.runReadOnlyAuditSession ?? runBridgeReadOnlyAuditSession,
+            sources.runReadOnlyAuditSession ??
+            ((request) =>
+              request.stage === 'real_verification' && sources.strictVerifier
+                ? runStrictVerifier(
+                    sources.strictVerifier,
+                    request,
+                    sources.strictVerifierEnv,
+                  )
+                : runBridgeReadOnlyAuditSession(request)),
           listAuditAvailableModels: (runtime) =>
             listRuntimeAuditModels(runtime),
           persistAuditState: (identity, audit) =>
@@ -653,6 +665,26 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
             return resolvePersistedSessionWorktreePath(
               runtime,
               recipient.sessionId,
+            );
+          },
+        }
+      : {}),
+    ...(autofixCentralEnabled && autofixPr?.audit?.enabled
+      ? {
+          strictCheckout: async (recipient: PrWatchRecipient) => {
+            const runtime = resolveRuntime(recipient.workspaceCwd);
+            if (!runtime?.trusted) return undefined;
+            const session = liveSummary(runtime, recipient.sessionId);
+            const root = session
+              ? session.worktree?.path
+              : await resolvePersistedSessionWorktreePath(
+                  runtime,
+                  recipient.sessionId,
+                );
+            return strictWatchCheckout(
+              runtime,
+              recipient,
+              root ?? runtime.workspaceCwd,
             );
           },
         }

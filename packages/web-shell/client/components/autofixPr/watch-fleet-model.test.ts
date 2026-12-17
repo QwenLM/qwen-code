@@ -54,6 +54,94 @@ function makeWatchEntry(
   return [...indexed.values()][0]!;
 }
 
+describe('Strict watch readiness', () => {
+  const watchEntry = makeWatchEntry({ strict: true });
+  const activity = {
+    reviewDecision: 'approved',
+    checks: 'passing',
+    mergeable: 'mergeable',
+    unresolvedReviewThreads: 0,
+  };
+  const clean = {
+    phase: 'clean',
+    sessionId: 'sess-1',
+    strict: true,
+    auditedHeadSha: watchEntry.watch.headSha,
+    realEnv: { status: 'passed', evidence: 'Chromium 12/12' },
+  };
+  const snapshot = (entry: unknown) =>
+    parseAutofixPrFleetSnapshot({
+      v: 1,
+      items: [],
+      auditStates: { 'github.com/acme/widgets#42': entry },
+    })?.auditStates?.['github.com/acme/widgets#42'];
+  const classify = (entry: unknown, changes = {}) =>
+    classifyPrDecisionBucket({
+      watchEntry,
+      activity: { ...activity, ...changes },
+      auditEntry: snapshot(entry),
+    });
+  it('requires strict proof for this HEAD and retains conflicting clone heads', () => {
+    const strictWatch = makeWatchEntry({
+      strict: true,
+      headSha: 'b'.repeat(40),
+    }).watch;
+    const lists = new Map([
+      ['a', { available: true, watches: [makeWatchEntry().watch] }],
+      ['b', { available: true, watches: [strictWatch] }],
+    ]);
+    const cloneDirs = new Map([
+      ['a', '/a'],
+      ['b', '/b'],
+    ]);
+    const [entry] = indexAutofixPrWatches(lists, cloneDirs).values();
+    expect(entry).toMatchObject({
+      strictInOtherClone: true,
+      cloneHeadMismatch: true,
+    });
+    expect(
+      classifyPrDecisionBucket({
+        watchEntry: entry,
+        activity,
+        auditEntry: snapshot(clean),
+      }),
+    ).not.toBe('ready_to_merge');
+
+    expect(
+      classify({
+        ...clean,
+        realEnv: { status: 'not_applicable', evidence: 'Documentation only' },
+      }),
+    ).toBe('ready_to_merge');
+    expect(classify(clean)).toBe('ready_to_merge');
+    expect(
+      classify({ ...clean, auditedHeadSha: 'old' }, { headSha: 'old' }),
+    ).not.toBe('ready_to_merge');
+    expect(classify(clean, { headSha: '' })).not.toBe('ready_to_merge');
+    expect(classify({ ...clean, phase: 'real_verification' })).toBe('auditing');
+    for (const entry of [
+      undefined,
+      { ...clean, strict: false },
+      { ...clean, phase: 'error' },
+      {
+        ...clean,
+        auditedHeadSha: undefined,
+        targetHeadSha: watchEntry.watch.headSha,
+      },
+      { ...clean, auditedHeadSha: 'stale' },
+      { ...clean, realEnv: undefined },
+      { ...clean, realEnv: { status: 'passed', evidence: '  ' } },
+      ...['failed', 'blocked', 'inconclusive', 'invalid'].map((status) => ({
+        ...clean,
+        realEnv: { status, evidence: 'note' },
+      })),
+    ])
+      expect(classify(entry)).not.toBe('ready_to_merge');
+    for (const change of [{ headSha: 'new' }, { checks: 'failing' }])
+      expect(classify(clean, change)).not.toBe('ready_to_merge');
+  });
+});
+
 describe('watch-fleet-model preferences persistence', () => {
   it('defaults to auto mode without auditOnStart and round-trips through storage', () => {
     const store = new Map<string, string>();

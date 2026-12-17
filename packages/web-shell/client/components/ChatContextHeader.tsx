@@ -378,7 +378,7 @@ export function ChatContextHeader({
         ) : null}
       </div>
       {location && (
-        <div className="me-2 flex min-w-0 max-w-[40%] shrink items-center">
+        <div className={styles.location} data-testid="chat-header-location">
           {location}
         </div>
       )}

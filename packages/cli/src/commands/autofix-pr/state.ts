@@ -85,6 +85,7 @@ export interface AutofixPrState {
   /** `prepare --autonomous`: records that autonomous execution was authorized
    * at start (only allowed when `authorCanPush === true`). */
   autonomous?: true;
+  strict?: boolean;
   viewer: string;
   prAuthor: string;
   lastKnownHeadSha: string;
@@ -1307,6 +1308,9 @@ export function stateDefect(state: AutofixPrState): string | null {
     !(Number.isInteger(state.maxPushes) && state.maxPushes >= 1)
   ) {
     return 'maxPushes';
+  }
+  if (state.strict !== undefined && typeof state.strict !== 'boolean') {
+    return 'strict';
   }
   if (state.autonomous !== undefined && state.autonomous !== true) {
     return 'autonomous';

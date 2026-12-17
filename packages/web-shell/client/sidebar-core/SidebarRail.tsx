@@ -222,13 +222,20 @@ export function SidebarNavigationSheet({
         take('goals', 'artifacts'),
       ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
-  const tools = livePromoted
-    ? [take('channels', 'channel-events'), take('plugins', 'agents')]
-    : [
-        take('channels', 'channel-events'),
-        take('live', 'plugins'),
-        take('agents'),
-      ];
+  const toolPairs: string[][] = [];
+  if (remaining.has('channel-events')) {
+    toolPairs.push(['channels', 'channel-events']);
+    if (livePromoted) {
+      toolPairs.push(['plugins', 'agents']);
+    } else {
+      toolPairs.push(['live', 'plugins'], ['agents']);
+    }
+  } else if (livePromoted) {
+    toolPairs.push(['channels', 'plugins'], ['agents']);
+  } else {
+    toolPairs.push(['channels', 'live'], ['plugins', 'agents']);
+  }
+  const tools = toolPairs.map((keys) => take(...keys));
   for (const entry of remaining.values()) work.push([entry]);
   return (
     <>

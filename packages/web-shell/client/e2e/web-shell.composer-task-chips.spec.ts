@@ -667,6 +667,9 @@ test('a "?" on a task choice asks a side question for an explanation', async ({
   );
   await expect(panel).not.toContainText('Task facts:');
   await expect(list).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toHaveCSS('padding-left', '12px');
+  await expect(panel).toHaveCSS('padding-right', '12px');
 });
 
 test('Escape on a "?" closes the list without dismissing the explanation', async ({
@@ -1277,11 +1280,18 @@ test('streaming status and background shell chips share a single row on wide vie
     Math.abs(inlineEnd(wide.chips!) - inlineEnd(idleBeforeStream.chips!)),
   ).toBeLessThanOrEqual(2);
 
-  // On narrow viewports where both cannot fit on one line, chips wrap onto a
-  // second row and every child and control stays inside both composer edges.
   scenario.workflowTasks = [firstShell, secondShell, workflowTask()];
   await expect(chips.getByRole('button', { name: '1 workflow' })).toBeVisible();
   await resizeAndSettle(page, { width: 390, height: 844 });
+  const phone = await armer.armAndSnapshot(' Still running on a phone...');
+  expect(phone.stream).not.toBeNull();
+  expect(phone.chips).not.toBeNull();
+  expectWithinComposer(phone.childOverhang);
+  expectWithinComposer(phone.controlOverhang);
+
+  // At 390px the shorter elapsed label can fit inline with 12px gutters.
+  // Force the wrap at 320px regardless of the elapsed digit count.
+  await resizeAndSettle(page, { width: 320, height: 844 });
   const narrow = await armer.armAndSnapshot(
     ' Still running on narrow viewport...',
   );
