@@ -17,6 +17,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptSummary,
   DaemonRewindResult,
@@ -60,13 +61,17 @@ import {
 } from './session-create-requests.js';
 import {
   extractHttpStatus,
+  getWorktreeRestoreIntegrityError,
   isInvalidClientIdError,
   isAcpChildCapacityError,
+  isModelAuthRequired,
   isSessionLimitExceededError,
   isSystemOverloadedError,
 } from './httpErrors.js';
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
+import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
+import { retainTranscriptTooLarge } from './transcript-too-large.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
@@ -76,6 +81,7 @@ import {
   mapReasoningControls,
   mapSessionContextReasoning,
   mapSupportedCommands,
+  mergeModelMetadata,
   reconcileContextUsageSnapshot,
   resolveSwitchDisplayNameHint,
   selectGoalState,
@@ -179,6 +185,15 @@ const WATCHDOG_HEADROOM_MS = 15_000;
 const CAPABILITY_PREFLIGHT_BUDGET_MS = 30_000;
 const ATTACH_WATCHDOG_TIMEOUT_MS = 30_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function appendExtraPromptBlocks(
+  content: PromptContentBlock[],
+  extraBlocks: readonly PromptContentBlock[] | undefined,
+): PromptContentBlock[] {
+  return extraBlocks && extraBlocks.length > 0
+    ? [...content, ...extraBlocks]
+    : content;
+}
 
 function resolveAdvertisedServerTimeoutMs(
   capabilities: DaemonCapabilities | undefined,
@@ -497,6 +512,7 @@ export function getConnectionAfterSessionClear(
     catchingUp: undefined,
     error: undefined,
     errorStatus: undefined,
+    transcriptTooLarge: undefined,
     missingSession: false,
   };
 }
@@ -1233,6 +1249,10 @@ export function createDaemonSessionActions({
           goalState: undefined,
           error: undefined,
           errorStatus: undefined,
+          transcriptTooLarge: retainTranscriptTooLarge(
+            current.transcriptTooLarge,
+            sessionId,
+          ),
           missingSession: false,
           loadingTranscript: true,
           catchingUp: undefined,
@@ -1303,13 +1323,18 @@ export function createDaemonSessionActions({
           displayNameHintSessionId: undefined,
         }));
       }
-      if (isSystemOverloadedError(error)) {
+      if (
+        isSystemOverloadedError(error) ||
+        getWorktreeRestoreIntegrityError(error)
+      ) {
         throw dispatchActionError(
           addNotice,
           options?.failureAction ?? `${capitalize(mode)} session failed`,
           error,
           options?.failureOperation ?? getSessionLoadNoticeOperation(mode),
-          { code: 'system_overloaded' },
+          isSystemOverloadedError(error)
+            ? { code: 'system_overloaded' }
+            : undefined,
         );
       }
       throw error;
@@ -1682,7 +1707,10 @@ export function createDaemonSessionActions({
           ctrl.signal.throwIfAborted();
         }
         const promptRequest: Record<string, unknown> = {
-          prompt: uploaded.content,
+          prompt: appendExtraPromptBlocks(
+            uploaded.content,
+            options?.extraBlocks,
+          ),
           eventDetailMode: getEventDetailMode(),
         };
         if (options?.idempotencyKey) {
@@ -2195,7 +2223,7 @@ export function createDaemonSessionActions({
         throw error instanceof AttachmentUploadError ? error.reason : error;
       }
       const promptRequest: Record<string, unknown> = {
-        prompt: uploaded.content,
+        prompt: appendExtraPromptBlocks(uploaded.content, options?.extraBlocks),
         eventDetailMode: getEventDetailMode(),
       };
       if (options?.idempotencyKey) {
@@ -2395,7 +2423,10 @@ export function createDaemonSessionActions({
             ? options.inputAnnotations
             : undefined;
         const promptRequest: Record<string, unknown> = {
-          prompt: uploaded.content,
+          prompt: appendExtraPromptBlocks(
+            uploaded.content,
+            options?.extraBlocks,
+          ),
           eventDetailMode: getEventDetailMode(),
         };
         if (options?.idempotencyKey) {
@@ -2469,7 +2500,10 @@ export function createDaemonSessionActions({
         });
       }
       try {
-        await withActionTimeout(session.cancel(), 'Cancel timed out');
+        await withActionTimeout(
+          session.cancel({ cancelReason: 'user' }),
+          'Cancel timed out',
+        );
         if (
           cancelGuard &&
           sessionRef.current === session &&
@@ -2590,7 +2624,13 @@ export function createDaemonSessionActions({
         ) {
           throw new Error('Unable to read the refreshed session model list.');
         }
-        const models = refreshed ?? { models: [] };
+        const providerModels = mapProviderStatus(providers).models;
+        const models = refreshed
+          ? {
+              ...refreshed,
+              models: mergeModelMetadata(refreshed.models, providerModels),
+            }
+          : { models: [] };
         const currentModel =
           readOnly ||
           models.models.some((model) => model.id === refreshed?.currentModel)
@@ -2929,6 +2969,19 @@ export function createDaemonSessionActions({
             return {
               ...current,
               reasoning: nextReasoning,
+              ...(canPersist &&
+              result.persisted &&
+              sourceModel &&
+              nextReasoning &&
+              current.models?.some((model) => model.id === sourceModel)
+                ? {
+                    models: current.models.map((model) =>
+                      model.id === sourceModel
+                        ? { ...model, reasoningPreview: nextReasoning }
+                        : model,
+                    ),
+                  }
+                : {}),
               providers:
                 canPersist && result.persisted
                   ? withPersistedReasoningPreview(
@@ -3169,10 +3222,11 @@ export function createDaemonSessionActions({
         }
         if (
           targetSessionContext?.kind !== 'standalone' &&
+          targetSessionContext?.kind !== 'workspace' &&
           options?.modelServiceId !== undefined
         ) {
           throw new Error(
-            'Per-call modelServiceId is only supported for standalone session creation',
+            'Per-call modelServiceId is only supported for standalone or workspace session creation',
           );
         }
         // Fold the initial approval mode into the create request so the daemon
@@ -3327,6 +3381,7 @@ export function createDaemonSessionActions({
                 : undefined,
             error: undefined,
             errorStatus: undefined,
+            transcriptTooLarge: undefined,
             missingSession: false,
           };
         });
@@ -3370,8 +3425,8 @@ export function createDaemonSessionActions({
           'create_session',
           isSessionLimitExceededError(error)
             ? { code: 'session_limit_exceeded' }
-            : isSystemOverloadedError(error)
-              ? { code: 'system_overloaded' }
+            : isModelAuthRequired(error)
+              ? { code: 'model_auth_required' }
               : undefined,
         );
       }
@@ -3465,6 +3520,7 @@ export function createDaemonSessionActions({
         missingSession: false,
         error: undefined,
         errorStatus: undefined,
+        transcriptTooLarge: undefined,
       }));
       setNewSessionNonce((nonce) => nonce + 1);
     },
@@ -3726,7 +3782,9 @@ export function createDaemonSessionActions({
       }
     },
 
-    async recapSession(): Promise<DaemonSessionRecapResult> {
+    async recapSession(options?: {
+      trigger?: 'automatic';
+    }): Promise<DaemonSessionRecapResult> {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -3735,7 +3793,7 @@ export function createDaemonSessionActions({
       );
       try {
         return await withActionTimeout(
-          session.recap(),
+          session.recap(options),
           'Recap session timed out',
         );
       } catch (error) {
@@ -4106,6 +4164,26 @@ export function createDaemonSessionActions({
       return await session.sendMidTurnMessagesNow();
     },
 
+    async reorderMidTurnMessages(
+      messageId,
+      targetId,
+      position,
+      opts,
+    ): Promise<DaemonReorderMidTurnMessagesResult> {
+      const session = sessionRef.current;
+      if (
+        !session ||
+        (opts?.sessionId !== undefined && session.sessionId !== opts.sessionId)
+      ) {
+        return { reordered: false };
+      }
+      return await session.reorderMidTurnMessages(
+        messageId,
+        targetId,
+        position,
+      );
+    },
+
     async getMidTurnMessages(opts?: {
       signal?: AbortSignal;
     }): Promise<DaemonMidTurnMessagesResult | undefined> {
@@ -4195,16 +4273,15 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          session.tasks(
-            opts?.includeSubSessions
-              ? {
-                  includeSubSessions: true,
-                  ...(opts.includeRemoteSubSessions
-                    ? { includeRemoteSubSessions: true }
-                    : {}),
-                }
-              : {},
-          ),
+          session.tasks({
+            ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
+            ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+              ? { includeRemoteSubSessions: true }
+              : {}),
+            ...(opts?.includeMonitorEvents
+              ? { includeMonitorEvents: true }
+              : {}),
+          }),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4232,13 +4309,15 @@ export function createDaemonSessionActions({
       }
     },
 
-    async getTaskRuntime(taskId) {
+    async getTaskRuntime(taskId, options) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       // Polled by an open detail panel; a transient failure is rendered
       // inline there, so this must not raise a notice on every tick.
       return await withActionTimeout(
-        session.taskRuntime(taskId),
+        options
+          ? session.taskRuntime(taskId, options)
+          : session.taskRuntime(taskId),
         'Get task runtime timed out',
       );
     },
@@ -4911,18 +4990,24 @@ function dispatchActionError(
   const overloaded =
     isSystemOverloadedError(error) || opts?.code === 'system_overloaded';
   const lockOverride = buildWorktreeGitLockedNoticeOverride(error);
+  const restoreOverride = buildWorktreeRestoreIntegrityNoticeOverride(error);
   const noticeKey = opts?.noticeOnceKey;
   const dispatchedNoticeKeys = opts?.dispatchedNoticeKeys;
   if (!noticeKey || !dispatchedNoticeKeys?.has(noticeKey)) {
     addNotice({
-      severity: overloaded ? 'warning' : (lockOverride?.severity ?? 'error'),
+      severity: overloaded
+        ? 'warning'
+        : (lockOverride?.severity ?? restoreOverride?.severity ?? 'error'),
       category: 'user_action',
       operation,
       code: isAcpChildCapacityError(error)
         ? 'acp_child_capacity_exhausted'
         : overloaded
           ? 'system_overloaded'
-          : (lockOverride?.code ?? opts?.code ?? `daemon.${operation}.failed`),
+          : (lockOverride?.code ??
+            restoreOverride?.code ??
+            opts?.code ??
+            `daemon.${operation}.failed`),
       message: `${action}: ${message}`,
       debugMessage: message,
       recoverable: true,

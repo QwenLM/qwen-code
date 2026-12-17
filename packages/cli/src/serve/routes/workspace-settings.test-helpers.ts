@@ -10,11 +10,11 @@ import {
   registerWorkspaceQualifiedSettingsRoutes,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTINGS,
-} from '../../config/settingsUtils.js';
+} from '@qwen-code/settings/config/settingsUtils.js';
 
 export function makeApp(
   overrides: {

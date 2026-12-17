@@ -148,6 +148,28 @@ describe('App sub-sessions in the environment panel', () => {
     expect(panel.textContent).not.toContain('Foreign workspace launch');
   });
 
+  // The daemon records which session replied, so the reply opens it even when
+  // that session runs in another workspace.
+  it('opens a reply from another workspace when the view is locked', async () => {
+    renderApp({ lockedWorkspaceCwd: '/tmp/project' });
+    await flush();
+
+    await act(async () => {
+      testState.openSessionFromReply?.({
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/other',
+        title: 'Foreign workspace launch',
+      });
+      await Promise.resolve();
+    });
+
+    expect(activeTab()).toMatchObject({
+      kind: 'session',
+      sessionId: 'child-2',
+      workspaceCwd: '/tmp/other',
+    });
+  });
+
   // A linked daemon's session id names a session on that daemon, never one
   // here, so an unreachable link must not open a local tab.
   it('does not open a local session for a launch on a linked daemon', async () => {

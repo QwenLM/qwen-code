@@ -66,7 +66,9 @@ export function mountAuthGateAndHealth(params: {
     healthRoutes,
   } = params;
   if (webShellDir) {
-    registerWebShellPairingRoutes(app, credentials, hostname, rateLimiter);
+    registerWebShellPairingRoutes(app, credentials, hostname, rateLimiter, {
+      allowPairing: remoteOAuth?.config.allowBearer !== false,
+    });
   }
   registerRemoteOAuthPreAuthRoutes(app, remoteOAuth, {
     rateLimiter,

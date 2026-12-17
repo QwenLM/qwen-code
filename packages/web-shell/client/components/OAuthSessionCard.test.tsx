@@ -1,11 +1,41 @@
 /**
  * @vitest-environment jsdom
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
 import { OAuthSessionCard } from './OAuthSessionCard';
+import {
+  OAUTH_SESSION_MESSAGES_AR,
+  OAUTH_SESSION_MESSAGES_EN,
+  OAUTH_SESSION_MESSAGES_RU,
+  OAUTH_SESSION_MESSAGES_ZH,
+  OAUTH_SESSION_MESSAGES_ZH_TW,
+} from './oauth-session-messages';
+import * as oauthSessionStub from './oauth-session-messages.transcript-stub';
+
+const CONFIG_PATH = resolve(import.meta.dirname, '../../vite.lib.config.ts');
+const OAUTH_MESSAGES_MODULE = './client/components/oauth-session-messages.ts';
+const OAUTH_MESSAGES_STUB =
+  './client/components/oauth-session-messages.transcript-stub.ts';
+
+function transcriptStubPairs(): string[][] {
+  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
+  if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
+  const end = source.indexOf('\n);', start);
+  if (end < 0) throw new Error('TRANSCRIPT_STUBS map is not closed');
+  const pairs: string[][] = [];
+  for (const match of source
+    .slice(start, end)
+    .matchAll(/\[\s*'([^']+)',\s*'([^']+)',\s*\]/g)) {
+    pairs.push([match[1]!, match[2]!]);
+  }
+  return pairs;
+}
 
 const workspaceState = {
   baseUrl: 'http://localhost:4170',
@@ -56,11 +86,19 @@ describe('OAuthSessionCard', () => {
   });
 
   afterEach(async () => {
+    workspaceState.token = undefined;
     await act(async () => {
       root.unmount();
     });
     container.remove();
     vi.restoreAllMocks();
+  });
+
+  it('registers the transcript stub pair in vite.lib.config.ts as its own entry', () => {
+    const pairs = transcriptStubPairs();
+    expect(pairs.filter(([from]) => from === OAUTH_MESSAGES_MODULE)).toEqual([
+      [OAUTH_MESSAGES_MODULE, OAUTH_MESSAGES_STUB],
+    ]);
   });
 
   it('pins all oauthSession i18n keys across every supported locale with non-English translations', () => {
@@ -79,6 +117,22 @@ describe('OAuthSessionCard', () => {
         expect(val).not.toBe(en(key));
       }
     }
+    for (const messages of [
+      OAUTH_SESSION_MESSAGES_EN,
+      OAUTH_SESSION_MESSAGES_ZH,
+      OAUTH_SESSION_MESSAGES_ZH_TW,
+      OAUTH_SESSION_MESSAGES_RU,
+      OAUTH_SESSION_MESSAGES_AR,
+    ]) {
+      expect(Object.keys(messages).sort()).toEqual(
+        [...OAUTH_SESSION_KEYS].sort(),
+      );
+    }
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_EN).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_ZH).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_ZH_TW).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_RU).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_AR).toEqual({});
   });
 
   it('renders nothing when the daemon returns 404 or enabled:false for OAuth sessions', async () => {
@@ -224,5 +278,244 @@ describe('OAuthSessionCard', () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(onSignedOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a stale failed refresh before clearing a newer snapshot', async () => {
+    const now = Date.now();
+    const currentSession = {
+      id: 'sess-current',
+      providerId: 'github',
+      providerType: 'github',
+      subject: '424242',
+      displayName: 'Alice Current',
+      createdAt: now - 60_000,
+      lastSeenAt: now,
+      expiresAt: now + 3_600_000,
+      idleExpiresAt: now + 1_800_000,
+      current: true,
+    };
+    const otherSession = {
+      id: 'sess-other',
+      providerId: 'github',
+      providerType: 'github',
+      subject: '434343',
+      displayName: 'Bob Other',
+      createdAt: now - 120_000,
+      lastSeenAt: now - 30_000,
+      expiresAt: now + 3_600_000,
+      idleExpiresAt: now + 1_800_000,
+    };
+    let getCount = 0;
+    let resolveStaleRefresh: (() => void) | undefined;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/auth/oauth/session') && method === 'GET') {
+          getCount += 1;
+          if (getCount === 1) {
+            return jsonResponse({
+              enabled: true,
+              allowBearer: true,
+              authenticatedVia: 'oauth',
+              currentSession,
+              sessions: [currentSession, otherSession],
+            });
+          }
+          if (getCount === 2) {
+            return await new Promise<Response>((resolve) => {
+              resolveStaleRefresh = () =>
+                resolve(jsonResponse({ error: 'stale' }, 500));
+            });
+          }
+          return jsonResponse({
+            enabled: true,
+            allowBearer: true,
+            authenticatedVia: 'oauth',
+            currentSession,
+            sessions: [currentSession],
+          });
+        }
+        if (
+          url.endsWith('/auth/oauth/sessions/revoke-all') &&
+          method === 'POST'
+        ) {
+          return jsonResponse({ revoked: 1 });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).toContain('Bob Other');
+
+    const revokeOthersBtn = Array.from(
+      container.querySelectorAll('button'),
+    ).find((b) => b.textContent === '退出其他会话');
+    expect(revokeOthersBtn).toBeTruthy();
+    await act(async () => {
+      revokeOthersBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(resolveStaleRefresh).toBeTruthy();
+
+    workspaceState.token = 'new-token';
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await act(async () => {
+      resolveStaleRefresh!();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).toContain('Alice Current');
+    expect(container.textContent).not.toContain('Bob Other');
+    workspaceState.token = undefined;
+  });
+
+  it('drops a stale session response whose body resolves after a newer request starts', async () => {
+    const now = Date.now();
+    const currentSession = {
+      id: 'sess-current',
+      providerId: 'github',
+      providerType: 'github',
+      subject: '424242',
+      displayName: 'Alice Current',
+      createdAt: now - 60_000,
+      lastSeenAt: now,
+      expiresAt: now + 3_600_000,
+      idleExpiresAt: now + 1_800_000,
+      current: true,
+    };
+    const otherSession = {
+      id: 'sess-other',
+      providerId: 'github',
+      providerType: 'github',
+      subject: '434343',
+      displayName: 'Bob Other',
+      createdAt: now - 120_000,
+      lastSeenAt: now - 30_000,
+      expiresAt: now + 3_600_000,
+      idleExpiresAt: now + 1_800_000,
+    };
+    const encoder = new TextEncoder();
+    let getCount = 0;
+    let staleBodyController:
+      | ReadableStreamDefaultController<Uint8Array>
+      | undefined;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/auth/oauth/session') && method === 'GET') {
+          getCount += 1;
+          if (getCount === 1) {
+            return jsonResponse({
+              enabled: true,
+              allowBearer: true,
+              authenticatedVia: 'oauth',
+              currentSession,
+              sessions: [currentSession, otherSession],
+            });
+          }
+          if (getCount === 2) {
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                staleBodyController = controller;
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return jsonResponse({
+            enabled: true,
+            allowBearer: true,
+            authenticatedVia: 'oauth',
+            currentSession,
+            sessions: [currentSession],
+          });
+        }
+        if (
+          url.endsWith('/auth/oauth/sessions/revoke-all') &&
+          method === 'POST'
+        ) {
+          return jsonResponse({ revoked: 1 });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).toContain('Bob Other');
+
+    const revokeOthersBtn = Array.from(
+      container.querySelectorAll('button'),
+    ).find((b) => b.textContent === '退出其他会话');
+    expect(revokeOthersBtn).toBeTruthy();
+    await act(async () => {
+      revokeOthersBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(staleBodyController).toBeTruthy();
+
+    // The stale response's headers landed while it was current, then a newer
+    // load started while its body was still streaming.
+    workspaceState.token = 'new-token';
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await act(async () => {
+      staleBodyController!.enqueue(
+        encoder.encode(
+          JSON.stringify({
+            enabled: true,
+            allowBearer: true,
+            authenticatedVia: 'oauth',
+            currentSession,
+            sessions: [currentSession, otherSession],
+          }),
+        ),
+      );
+      staleBodyController!.close();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).toContain('Alice Current');
+    expect(container.textContent).not.toContain('Bob Other');
+    workspaceState.token = undefined;
   });
 });

@@ -355,6 +355,8 @@ test('opens workspace menus with management entries for trusted workspaces', asy
   await primaryRow.hover();
   await primaryRow.getByRole('button', { name: 'Workspace actions' }).click();
   const menu = page.getByRole('menu');
+  // The primary row keeps Remove visible but disabled, with the reason rendered
+  // inside the same menuitem (Radix keeps role=menuitem on a disabled item).
   await expect(menu.getByRole('menuitem')).toHaveText([
     'Copy path',
     'New session',
@@ -366,7 +368,15 @@ test('opens workspace menus with management entries for trusted workspaces', asy
     'Channels0',
     'Settings',
     'Reload runtime',
+    'Remove workspacePrimary workspace cannot be removed',
   ]);
+  const primaryRemove = menu.getByRole('menuitem', {
+    name: /Remove workspace/,
+  });
+  await expect(primaryRemove).toHaveAttribute('aria-disabled', 'true');
+  await expect(primaryRemove).toContainText(
+    'Primary workspace cannot be removed',
+  );
   await menu.getByRole('menuitem', { name: /^MCP/ }).click();
   const panel = page.getByRole('tabpanel', { name: 'MCP' });
   await expect(

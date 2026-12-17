@@ -157,6 +157,41 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
         route: 'POST /autofix-pr/watches',
       });
     }
+    for (const path of [
+      '/autofix-pr/fleet',
+      '/AUTOFIX-PR/FLEET',
+      '/autofix-pr/fleet/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('GET', path))).toEqual({
+        route: 'GET /autofix-pr/fleet',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/fleet/pause',
+      '/AUTOFIX-PR/FLEET/PAUSE',
+      '/autofix-pr/fleet/pause/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/pause',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/fleet/resume',
+      '/autofix-pr/fleet/resume/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/resume',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/fleet/audit',
+      '/AUTOFIX-PR/FLEET/AUDIT',
+      '/autofix-pr/fleet/audit/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/audit',
+      });
+    }
   });
 
   it('includes deferred runtime wait in the request span', () => {
@@ -1326,17 +1361,17 @@ describe('legacy session telemetry route catalog', () => {
   // streaming search, title suggestion, chapter titles, and Generated UI state
   // and retirement routes resolve ownership in the handler, preserving two
   // pre-resolved routes.
-  it('contains 103 unique routes with the audited 101/2 attribution split', () => {
+  it('contains 106 unique routes with the audited 104/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(103);
-    expect(new Set(keys).size).toBe(103);
+    expect(keys).toHaveLength(106);
+    expect(new Set(keys).size).toBe(106);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(101);
+    ).toHaveLength(104);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',
@@ -1720,12 +1755,28 @@ describe('Hosted Harness telemetry routes', () => {
       'POST /side-queries/:id/cancel',
       undefined,
     ],
+    ['GET', '/daemon/cleanup', 'GET /daemon/cleanup', undefined],
+    ['POST', '/daemon/cleanup', 'POST /daemon/cleanup', undefined],
     [
       'POST',
       '/internal/hosted-harness/v1/instance:drain',
       'POST /internal/hosted-harness/v1/instance:drain',
       undefined,
     ],
+    [
+      'PATCH',
+      '/workspace/hooks/state',
+      'PATCH /workspace/hooks/state',
+      undefined,
+    ],
+    [
+      'PATCH',
+      '/workspaces/ws/hooks/state',
+      'PATCH /workspace/hooks/state',
+      undefined,
+    ],
+    ['DELETE', '/workspace/hooks', 'DELETE /workspace/hooks', undefined],
+    ['DELETE', '/workspaces/ws/hooks', 'DELETE /workspace/hooks', undefined],
     ['DELETE', '/workspace/settings', 'DELETE /workspace/settings', undefined],
     [
       'DELETE',

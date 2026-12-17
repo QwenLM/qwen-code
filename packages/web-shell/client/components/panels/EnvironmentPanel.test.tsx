@@ -24,12 +24,14 @@ vi.mock('../BranchPickerPopover', async () => {
       onOpenChange,
       side,
       status,
+      onOpenPrs,
     }: {
       children: ReactNode;
       open: boolean;
       onOpenChange: (open: boolean) => void;
       side?: string;
       status?: { branch: string | null; operation?: string };
+      onOpenPrs?: () => void;
     }) =>
       createElement(
         'div',
@@ -39,9 +41,17 @@ vi.mock('../BranchPickerPopover', async () => {
           'data-side': side,
           'data-status-branch': status?.branch ?? undefined,
           'data-status-operation': status?.operation ?? undefined,
+          'data-has-open-prs': String(Boolean(onOpenPrs)),
           onClick: () => onOpenChange(true),
         },
         children,
+        onOpenPrs
+          ? createElement('button', {
+              type: 'button',
+              'data-testid': 'branch-picker-open-prs',
+              onClick: () => onOpenPrs(),
+            })
+          : null,
       ),
   };
 });
@@ -242,6 +252,24 @@ describe('EnvironmentPanel', () => {
         .querySelector('[data-testid="branch-picker"]')
         ?.getAttribute('data-open'),
     ).toBe('false');
+  });
+
+  it('forwards onOpenGitPrs to the branch picker action', () => {
+    const onOpenGitPrs = vi.fn();
+    const view = mount({
+      gitWorkspaceCwd: '/work/qwen-code',
+      gitCwd: '/work/qwen-code',
+      onOpenGitPrs,
+    });
+
+    const picker = view.querySelector('[data-testid="branch-picker"]');
+    expect(picker?.getAttribute('data-has-open-prs')).toBe('true');
+    const prsButton = view.querySelector<HTMLButtonElement>(
+      '[data-testid="branch-picker-open-prs"]',
+    );
+    expect(prsButton).not.toBeNull();
+    act(() => prsButton?.click());
+    expect(onOpenGitPrs).toHaveBeenCalledTimes(1);
   });
 
   it('filters sections through environment-panel items', () => {

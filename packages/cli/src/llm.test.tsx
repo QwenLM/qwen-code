@@ -163,8 +163,11 @@ class MockProcessExitError extends Error {
 }
 
 // Mock dependencies
-vi.mock('./config/settings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./config/settings.js')>();
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(),
@@ -248,7 +251,7 @@ vi.mock('./serve/sandbox.js', () => ({
   start_sandbox: vi.fn(() => Promise.resolve()), // Mock as an async function that resolves
 }));
 
-vi.mock('./utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStderrLineSafe: vi.fn(),
   writeStdoutLine: mockWriteStdoutLine,
@@ -266,10 +269,15 @@ vi.mock('./utils/processUtils.js', async (importOriginal) => ({
   superviseInProcess: vi.fn(),
 }));
 
-vi.mock('./config/environment.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./config/environment.js')>()),
-  hasLoadedEnvironmentValues: vi.fn(() => false),
-}));
+vi.mock(
+  '@qwen-code/settings/config/environment.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/settings/config/environment.js')
+    >()),
+    hasLoadedEnvironmentValues: vi.fn(() => false),
+  }),
+);
 
 vi.mock('./config/sandboxConfig.js', () => ({
   loadSandboxConfig: vi.fn(),

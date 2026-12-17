@@ -7628,6 +7628,24 @@ describe('Gemini Client (client.ts)', () => {
       expect(getCacheSafeParams()?.sessionId).toBe('test-session-id');
     });
 
+    it('keeps the whole curated history in the shared snapshot', async () => {
+      clearCacheSafeParams();
+      client.getChat().setHistory(
+        Array.from({ length: 50 }, (_, index) =>
+          content(index % 2 === 0 ? 'user' : 'model', {
+            text: `entry ${index}`,
+          }),
+        ),
+      );
+      mockTurnRunFn.mockReturnValue(textTurn('response'));
+
+      await run([{ text: 'next turn' }], 'prompt-cache-full-history');
+
+      expect(getCacheSafeParams()?.history[0]).toEqual(
+        content('user', { text: 'entry 0' }),
+      );
+    });
+
     it.each([
       SendMessageType.UserQuery,
       SendMessageType.Cron,
@@ -12992,6 +13010,21 @@ Other open files:
         expect(mockTurnConstructorFn.mock.calls.at(-1)?.[11]).toBe(
           'session########7/goal/goal-runtime:t1',
         );
+      });
+
+      it('marks only a Notification or Teammate send as a delivered notification turn', async () => {
+        retryChat({
+          stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('response'));
+        for (const [type, expected] of [
+          [SendMessageType.Notification, true],
+          [SendMessageType.Teammate, true],
+          [SendMessageType.UserQuery, false],
+        ] as const) {
+          await run([{ text: 'my prompt' }], 'session########8', { type });
+          expect(mockTurnConstructorFn.mock.calls.at(-1)?.[13]).toBe(expected);
+        }
       });
 
       it('passes retractToolCallsOnRetry to the Turn constructor and preserves it across stop-policy continuations', async () => {

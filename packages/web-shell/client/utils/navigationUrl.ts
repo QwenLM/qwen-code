@@ -5,6 +5,7 @@
  */
 
 export const WEB_SHELL_PAGES = [
+  'event-inbox',
   'plugins',
   'channels',
   'channel-events',

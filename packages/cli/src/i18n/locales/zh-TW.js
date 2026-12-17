@@ -1603,6 +1603,8 @@ export default {
     '由於壓縮摘要被截斷，無法壓縮聊天歷史。',
   'Could not compress chat history due to an API error.':
     '由於 API 錯誤，無法壓縮聊天歷史。',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    '由於 API 錯誤，無法壓縮聊天歷史：{{detail}}。',
   'Could not compress chat history because it is too large for the context window.':
     '聊天歷史過大，超出上下文窗口，無法壓縮。',
   'Configuration is not available.': '配置不可用。',
@@ -2843,4 +2845,8 @@ export default {
   'Space or d to toggle · Esc to go back': '空白鍵或 d 切換 · Esc 返回',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     '要添加或修改 Hook，請直接編輯 settings.json 或詢問 Qwen Code。',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    '記憶僅為建議性上下文，並非強制規則。必須強制執行的規則請使用 /permissions。',
+  'advisory context only; use /permissions for enforced rules':
+    '僅為建議性上下文；強制規則請使用 /permissions',
 };

@@ -697,14 +697,14 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onStartWatch).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr resume 12',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #12',
+      sessionTitle: 'Watch PR #12',
     });
 
     await act(async () => button('Restart watch')!.click());
     expect(onStartWatch).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/13',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #13',
+      sessionTitle: 'Watch PR #13',
     });
 
     const cleanUpButtons = Array.from(
@@ -715,13 +715,13 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onStartWatch).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr stop 13',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #13',
+      sessionTitle: 'Watch PR #13',
     });
     await act(async () => cleanUpButtons[1]!.click());
     expect(onStartWatch).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr stop 14',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #14',
+      sessionTitle: 'Watch PR #14',
     });
 
     // Clicking "Watch a PR" opens StartAutofixPrDialog.
@@ -813,7 +813,7 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onStartWatch).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #12',
+      sessionTitle: 'Watch PR #12',
     });
     // Second card's buttons are also disabled while first card's action is in flight.
     expect(restartBtn.disabled).toBe(true);
@@ -1029,7 +1029,7 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onStartWatch).toHaveBeenCalledWith({
       prompt: '/autofix-pr stop 25',
       workspaceCwd: '/w/main',
-      sessionTitle: 'Autofix PR #25',
+      sessionTitle: 'Watch PR #25',
     });
   });
 

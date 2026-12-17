@@ -167,6 +167,10 @@ describe('MemoryDialog', () => {
     expect(lastFrame()).toContain('2. Project memory');
     expect(lastFrame()).toContain(`${path.sep}memories`);
     expect(lastFrame()).toContain(`${path.sep}memory`);
+    expect(lastFrame()).toContain(
+      'Memories are advisory context, not enforced rules.',
+    );
+    expect(lastFrame()).toContain('/permissions');
     expect(lastFrame()).not.toContain('QWEN.md');
     expect(lastFrame()).not.toContain('Open auto-memory folder');
   });

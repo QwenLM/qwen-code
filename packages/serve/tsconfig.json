@@ -3,9 +3,9 @@
   "compilerOptions": {
     "outDir": "dist",
     "rootDir": "src",
-    // The core and acp-bridge entries of packages/cli/tsconfig.json, copied as
-    // they are: a core or bridge module resolves to the same file from either
-    // package, so the bundle holds one copy of it.
+    // The core, acp-bridge and settings entries of packages/cli/tsconfig.json,
+    // copied as they are: a module of those packages resolves to the same file
+    // from either package, so the bundle holds one copy of it.
     "paths": {
       "@qwen-code/qwen-code-core": ["../core/src/index.ts"],
       "@qwen-code/qwen-code-core/shellResult": [
@@ -58,9 +58,14 @@
       "@qwen-code/acp-bridge/daemonMemoryBudget": [
         "../acp-bridge/src/daemon-memory-budget.ts"
       ],
-      "@qwen-code/acp-bridge/*": ["../acp-bridge/src/*"]
+      "@qwen-code/acp-bridge/*": ["../acp-bridge/src/*"],
+      "@qwen-code/settings/*": ["../settings/src/*"]
     }
   },
   "include": ["src/**/*.ts"],
-  "references": [{ "path": "../core" }, { "path": "../acp-bridge" }]
+  "references": [
+    { "path": "../core" },
+    { "path": "../acp-bridge" },
+    { "path": "../settings" }
+  ]
 }

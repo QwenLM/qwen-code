@@ -5,6 +5,17 @@
  */
 
 export type {
+  DaemonCleanupCategory,
+  DaemonCleanupCategoryReport,
+  DaemonCleanupLastRunSummary,
+  DaemonCleanupReason,
+  DaemonCleanupReport,
+  DaemonCleanupRunRequest,
+  DaemonCleanupRunResponse,
+  DaemonCleanupSnapshot,
+  DaemonCleanupStatusResponse,
+} from './cleanup-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
@@ -117,6 +128,7 @@ export {
   asKnownDaemonEvent,
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
   MID_TURN_MESSAGE_INJECTED_EVENT,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -290,6 +302,12 @@ export {
 } from './types.js';
 export type { DaemonStatusRequestOptions } from './query-suffixes.js';
 export type {
+  DaemonHooksStateUpdateRequest,
+  DaemonHooksStateUpdateResult,
+  DaemonHookDeleteRequest,
+  DaemonHookDeleteResult,
+} from './hooks-management-types.js';
+export type {
   DaemonAgentChangedData,
   DaemonAgentChangedEvent,
   DaemonSourceChangedData,
@@ -379,6 +397,7 @@ export type {
   DaemonSessionRecordingDegradedEvent,
   DaemonMidTurnMessageInjectedData,
   DaemonMidTurnMessageInjectedEvent,
+  DaemonMidTurnMessagesReorderedEvent,
   DaemonPendingPromptAddedData,
   DaemonPendingPromptAddedEvent,
   DaemonPendingPromptStartedData,
@@ -516,6 +535,7 @@ export type {
   DaemonMidTurnMessageSummary,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptSummary,
   DaemonPendingPromptsResult,
@@ -631,9 +651,11 @@ export type {
   DaemonGitHubPullRequestChecks,
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestsQuery,
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
+  DaemonGitHubPullRequestTemplate,
   DaemonGitHubPullRequestResolution,
   DaemonWorkspaceRemovalActivity,
   DaemonWorkspaceRemovalResult,
@@ -689,11 +711,25 @@ export type {
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrAutoMergeRequest,
+  DaemonSessionPrBlockingReview,
+  DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
+  DaemonSessionPrDisableAutoMergeResult,
+  DaemonSessionPrDismissReviewOptions,
+  DaemonSessionPrDismissReviewResult,
+  DaemonSessionPrEnableAutoMergeOptions,
+  DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeInfo,
+  DaemonSessionPrMergeMethod,
+  DaemonSessionPrMergeOptions,
+  DaemonSessionPrMergeResult,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
   DaemonSessionPrRole,
+  DaemonSessionPrUpdateBranchOptions,
+  DaemonSessionPrUpdateBranchResult,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -737,6 +773,7 @@ export type {
   DaemonGeneratedUiStateWriteResult,
   DaemonMcpAppToolResult,
   DaemonSessionAgentTaskStatus,
+  DaemonSessionMonitorRecentEvent,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
@@ -779,6 +816,12 @@ export type {
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';
 export type {
+  AutofixFleetAuditEntry,
+  AutofixFleetAuditTriggerResponse,
+  AutofixFleetCollisionGroupSummary,
+  PrWatchAuditPhase,
+} from './autofix-fleet-types.js';
+export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
   DaemonSessionSearchStreamHit,
@@ -814,8 +857,10 @@ export type {
   DaemonPendingUserQuestionInteraction,
   DaemonSessionState,
   DaemonSessionSummary,
+  DaemonSessionShellChildProcess,
   DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,
+  DaemonSessionTaskRuntimeOptions,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionCancelableTaskKind,
   DaemonSessionScheduledTaskStatus,
@@ -958,6 +1003,8 @@ export type {
   ExtensionInstallRequest,
   ExtensionArchiveInstallRequest,
   ExtensionManagementInstallRequest,
+  ExtensionPruneRequest,
+  PrunedExtensionSlot,
   ExtensionInitialActivation,
   ExtensionActivationState,
   ExtensionWorkspaceActivation,
@@ -1059,6 +1106,8 @@ export {
   parseQwenAgentMessageMeta,
 } from './session-agents.js';
 export type {
+  AgentMentionRemoteTarget,
+  AgentMessageTokenUsage,
   QwenAgentMessageMeta,
   SessionAgentAuthor,
   SessionMessageTarget,
@@ -1120,6 +1169,8 @@ export type {
 export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
+  SESSION_PR_ACTIONS_CAPABILITY,
+  SESSION_PR_MERGE_CAPABILITY,
   SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
 } from './capabilities.js';
@@ -1131,9 +1182,17 @@ export type {
 } from './capabilities.js';
 
 export type {
+  DaemonDiskHeadroomSummary,
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from './disk-space-types.js';
+
+export type {
+  DaemonHostMemoryLevel,
+  DaemonHostMemoryScope,
+  DaemonHostMemorySnapshot,
+  DaemonHostMemorySource,
+} from './host-memory-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

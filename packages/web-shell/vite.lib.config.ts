@@ -293,7 +293,7 @@ function injectCssModules(): Plugin {
 // `path.resolve` returns backslashes on Windows, so both sides go through
 // `normalizePath`: compared raw, the stub would never apply there and the
 // Windows build would blow the budget this exists to protect.
-const TRANSCRIPT_STUBS = new Map(
+export const TRANSCRIPT_STUBS = new Map(
   [
     [
       './client/components/messages/AssistantMessageRow.tsx',
@@ -355,6 +355,10 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/artifacts/token-usage-messages.ts',
       './client/components/artifacts/token-usage-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/composer/context-compression-modes-messages.ts',
+      './client/components/composer/context-compression-modes-messages.transcript-stub.ts',
     ],
     [
       './client/voice/messages.ts',
@@ -433,12 +437,32 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/session-stack-lifecycle-messages.transcript-stub.ts',
     ],
     [
+      './client/components/sidebar/workspace-pagination-messages.ts',
+      './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-controls-messages.ts',
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
     [
+      './client/components/oauth-session-messages.ts',
+      './client/components/oauth-session-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-cleanup-messages.ts',
+      './client/components/dialogs/daemon-cleanup-messages.transcript-stub.ts',
+    ],
+    [
+      './client/typography/font-scale-messages.ts',
+      './client/typography/font-scale-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-hooks-messages.ts',
+      './client/components/dialogs/workspace-hooks-messages.transcript-stub.ts',
     ],
     [
       './client/care-mode/care-mode-messages.ts',
@@ -457,12 +481,40 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/overview/overview-messages.transcript-stub.ts',
     ],
     [
+      './client/components/transcript-too-large-messages.ts',
+      './client/components/transcript-too-large-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/workspaces/workspace-removal-messages.ts',
+      './client/components/workspaces/workspace-removal-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-ops-messages.ts',
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/managed/local-workspace-managed-import-messages.ts',
+      './client/components/managed/local-workspace-managed-import-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-prs-s2-messages.ts',
+      './client/components/dialogs/workspace-prs-s2-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-prs-s3-messages.ts',
+      './client/components/dialogs/workspace-prs-s3-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/autofixPr/watch-fleet-messages.ts',
+      './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/managed/managed-local-ops-messages.ts',
       './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-prs-s1-messages.ts',
+      './client/components/dialogs/workspace-prs-s1-messages.transcript-stub.ts',
     ],
     [
       './client/components/monitor/monitor-messages.ts',
@@ -471,6 +523,26 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/worktree-lock-messages.ts',
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/live-command-messages.ts',
+      './client/components/messages/live-command-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/tasks/task-observability-messages.ts',
+      './client/components/tasks/task-observability-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/tasks/ShellTaskDetail.tsx',
+      './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
+    ],
+    [
+      './client/components/tasks/MonitorTaskDetail.tsx',
+      './client/components/tasks/MonitorTaskDetail.transcript-stub.tsx',
+    ],
+    [
+      './client/components/event-inbox/event-inbox-messages.ts',
+      './client/components/event-inbox/event-inbox-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],

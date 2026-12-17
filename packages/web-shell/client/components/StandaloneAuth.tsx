@@ -518,7 +518,12 @@ export function StandaloneAuth({
           method: 'GET',
           signal: controller.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (res.status === 429 || res.status >= 500) {
+            oauthConfigRequestedRef.current = false;
+          }
+          return;
+        }
         const body = (await res.json()) as Partial<PublicOAuthConfig>;
         if (body.enabled !== true || !Array.isArray(body.providers)) return;
         const providers = body.providers.filter(

@@ -1171,6 +1171,8 @@ export default {
     'Не удалось сжать историю чата, потому что сводка сжатия была усечена.',
   'Could not compress chat history due to an API error.':
     'Не удалось сжать историю чата из-за ошибки API.',
+  'Could not compress chat history due to an API error: {{detail}}.':
+    'Не удалось сжать историю чата из-за ошибки API: {{detail}}.',
   'Could not compress chat history because it is too large for the context window.':
     'Не удалось сжать историю чата: она слишком велика для контекстного окна.',
   // ============================================================================
@@ -3216,4 +3218,8 @@ export default {
     'Пробел или d — переключить · Esc — назад',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
+  'advisory context only; use /permissions for enforced rules':
+    'только рекомендательный контекст; для обязательных правил используйте /permissions',
 };

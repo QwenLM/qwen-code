@@ -1221,7 +1221,11 @@ describe('Session', () => {
         },
         expect.stringMatching(/^test-session-id########notification[\w-]+$/),
         undefined,
-        { isSessionTurn: false, retractToolCallsOnRetry: true },
+        {
+          isSessionTurn: false,
+          retractToolCallsOnRetry: true,
+          deliveredNotificationTurn: true,
+        },
       );
       expect(mockChatRecordingService.recordNotification).toHaveBeenCalledWith(
         [
@@ -1236,6 +1240,8 @@ describe('Session', () => {
           kind: 'agent',
           toolUseId: 'tool-1',
         },
+        undefined,
+        true,
       );
       expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
         sessionId: 'test-session-id',
@@ -2127,6 +2133,8 @@ describe('Session', () => {
           kind: 'agent',
           description: 'Explore: worker task',
         }),
+        undefined,
+        true,
       );
       await vi.waitFor(() => {
         expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
@@ -4500,7 +4508,7 @@ describe('Session', () => {
       });
       expect(
         mockChatRecordingService.recordBackgroundNotificationDelivery,
-      ).toHaveBeenCalledExactlyOnceWith('worker-reply');
+      ).toHaveBeenCalledExactlyOnceWith('worker-reply', true);
       expect(
         mockChatRecordingService.recordNotification,
       ).not.toHaveBeenCalled();
@@ -4780,7 +4788,11 @@ describe('Session', () => {
         },
         expect.stringMatching(/^test-session-id########notification[\w-]+$/),
         undefined,
-        { isSessionTurn: false, retractToolCallsOnRetry: true },
+        {
+          isSessionTurn: false,
+          retractToolCallsOnRetry: true,
+          deliveredNotificationTurn: true,
+        },
       );
       expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
         sessionId: 'test-session-id',
@@ -5186,6 +5198,8 @@ describe('Session', () => {
         [{ text: modelText }],
         'Worker completed.',
         expect.objectContaining({ taskId: 'worker-before-clear' }),
+        undefined,
+        true,
       );
       expect(
         nextRecorder.recordBackgroundNotificationDelivery,
@@ -5274,6 +5288,8 @@ describe('Session', () => {
           taskId: 'shell-1',
           commandLabel: 'npm test',
         }),
+        undefined,
+        true,
       ]);
 
       expect(mockClient.sessionUpdate).toHaveBeenCalledWith({

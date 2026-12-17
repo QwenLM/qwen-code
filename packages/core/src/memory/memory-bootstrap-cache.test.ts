@@ -374,6 +374,21 @@ describe('memory-bootstrap-cache', () => {
     expect(rejected).toBe(false);
     expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
 
+    // Clock lag adds to the 2 s quantization: 2.025 s after the timestamp is
+    // still inside the quantum plus racy window, not outside it.
+    const laggedCoarseStart = mtimeMs + 2_000 + MIN_RACY_FILE_AGE_MS - 25;
+    expect(laggedCoarseStart).toBeGreaterThan(ctimeMs + 50);
+    const laggedRejected = await storeHierarchicalMemorySnapshot(
+      'coarse-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      laggedCoarseStart,
+      laggedCoarseStart + 100,
+    );
+    expect(laggedRejected).toBe(false);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+
     const acceptedStart = Math.max(ctimeMs, mtimeMs) + 2_100;
     const accepted = await storeHierarchicalMemorySnapshot(
       'coarse-key',
@@ -424,6 +439,21 @@ describe('memory-bootstrap-cache', () => {
       quantizedStart + 100,
     );
     expect(rejected).toBe(false);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+
+    // Quantization and clock lag add: 525 ms after a 500 ms-aligned timestamp
+    // is still inside the quantum plus racy window, not outside it.
+    const laggedQuantizedStart = mtimeMs + 500 + MIN_RACY_FILE_AGE_MS - 25;
+    expect(laggedQuantizedStart).toBeGreaterThan(ctimeMs + 50);
+    const laggedRejected = await storeHierarchicalMemorySnapshot(
+      'subsecond-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      laggedQuantizedStart,
+      laggedQuantizedStart + 100,
+    );
+    expect(laggedRejected).toBe(false);
     expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
 
     const acceptedStart = Math.max(ctimeMs, mtimeMs) + 2_100;
