@@ -420,6 +420,7 @@ describe('notebook utilities', () => {
     '[\n  1E2\n]',
     '[0,\n  1e400\n]',
     '9007199254740993',
+    '{"__proto__":1.00,"constructor":-0,"values":[1.0,2,3.00]}',
     '-0',
   ])('preserves the numeric literal in %s after editing a cell', (value) => {
     const raw = `{"cells":[{"cell_type":"markdown","source":"# Title","metadata":{}}],"metadata":{"sample": ${value}}}`;

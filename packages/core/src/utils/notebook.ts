@@ -96,14 +96,16 @@ export function normalizeSource(source: string | string[]): string {
   return Array.isArray(source) ? source.join('') : source;
 }
 
-export type NotebookNumberSources = Map<object, Map<string, string>>;
+export type NotebookNumberSources = Map<object, Record<string, string>>;
 
 function needsNumberTracking(content: string): boolean {
-  // Notebook numbers follow a colon, comma or opening bracket. Matches inside
-  // strings can only trigger an extra reviver pass; JSON.parse decides types.
-  const candidates = /[[:,]\s*(-?\d[\d.eE+-]*)/g;
-  for (const [, source] of content.matchAll(candidates)) {
-    if (source !== String(Number(source))) return true;
+  // Skip escaped quotes and numbers in source text without parsing the
+  // entire notebook with a reviver.
+  const tokens = /\\.|"|[[:,]\s*(-?\d[\d.eE+-]*)/g;
+  let inString = false;
+  for (const [token, source] of content.matchAll(tokens)) {
+    if (token === '"') inString = !inString;
+    if (!inString && source && source !== String(Number(source))) return true;
   }
   return false;
 }
@@ -132,10 +134,12 @@ export function parseNotebook(
             // Track the containing object so inserting or deleting cells cannot shift the mapping.
             let fields = numberSources.get(this);
             if (!fields) {
-              fields = new Map();
+              // Numeric array indices use dense storage. JSON keys such as
+              // "__proto__" must be ordinary own properties.
+              fields = Object.create(null) as Record<string, string>;
               numberSources.set(this, fields);
             }
-            fields.set(key, source);
+            fields[key] = source;
           }
           return value;
         }
@@ -189,7 +193,7 @@ export function serializeNotebook(
     notebook,
     numberSources?.size
       ? function (this: object, key: string, value: unknown) {
-          const source = numberSources.get(this)?.get(key);
+          const source = numberSources.get(this)?.[key];
           return source !== undefined && Object.is(value, Number(source))
             ? rawJSON(source)
             : value;

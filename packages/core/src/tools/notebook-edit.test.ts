@@ -457,24 +457,27 @@ describe('NotebookEditTool', () => {
     );
   });
 
-  it('skips number tracking when all numeric literals round-trip', () => {
-    const raw = JSON.stringify(nb45([CODE_A], { samples: [0, -2, 0.125] }));
-    const parse = vi.spyOn(JSON, 'parse');
-    const stringify = vi.spyOn(JSON, 'stringify');
+  it.each([CODE_A, cell('code', 'a', 'print("[1.0, -0, 1e400]")')])(
+    'skips number tracking for round-trippable numbers with source $source',
+    (input) => {
+      const raw = JSON.stringify(nb45([input], { samples: [0, -2, 0.125] }));
+      const parse = vi.spyOn(JSON, 'parse');
+      const stringify = vi.spyOn(JSON, 'stringify');
 
-    applyNotebookEdit(raw, {
-      notebook_path: '/tmp/samples.ipynb',
-      cell_id: 'a',
-      new_source: 'x = 2',
-    });
+      applyNotebookEdit(raw, {
+        notebook_path: '/tmp/samples.ipynb',
+        cell_id: 'a',
+        new_source: 'x = 2',
+      });
 
-    expect(parse).toHaveBeenCalledWith(raw, undefined);
-    expect(stringify).toHaveBeenCalledWith(
-      expect.objectContaining({ nbformat: 4 }),
-      undefined,
-      undefined,
-    );
-  });
+      expect(parse).toHaveBeenCalledWith(raw, undefined);
+      expect(stringify).toHaveBeenCalledWith(
+        expect.objectContaining({ nbformat: 4 }),
+        undefined,
+        undefined,
+      );
+    },
+  );
 
   it.each([
     ['insert', ['# Notes', '# Updated']],
