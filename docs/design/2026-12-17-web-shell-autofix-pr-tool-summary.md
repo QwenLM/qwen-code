@@ -275,9 +275,10 @@ integrated PR #21015 change.
    existing approval path without a fabricated completed result.
 4. Unknown commands, malformed payloads, unknown enum values, and non-string
    outputs fall back conservatively without hiding raw details.
-5. All new copy exists in `en`, `zh-CN`, `zh-TW`, `ru`, `ar` in an independent
-   module; no shared catalog, `UserMessage`, `MessageList`, backend, or shared
-   translation files are modified.
+5. All S2 copy exists in `en`, `zh-CN`, `zh-TW`, `ru`, `ar` in an independent
+   module; S2 itself modifies no shared catalog, backend, or shared translation
+   files. In integrated PR #21015, `UserMessage`, `MessageList`, and catalogs
+   are changed only by sibling slices S1/S3.
 6. Targeted tests and checks above pass as part of the integrated PR #21015
    validation.
 

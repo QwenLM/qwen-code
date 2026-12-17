@@ -121,7 +121,7 @@ Web Shell 既有的后台轮次折叠（`background_round_collapse`）无法覆�
    - 保留用户消息、异常、写入轮次与进行中轮次不被吞并。
    - `scrollToMessage` 自动同时展开外层巡检折叠组与内层 `turn_collapse`。
    - 删除模式禁用折叠、切换会话重置展开状态，以及从会话阅读 folds 恢复已展开分组。
-3. 五语目录一致性测试（`watch-fix-check-messages.test.ts`）：
+3. 五语目录一致性测试（`watch-fix-check-messages.test.tsx`）：
    - `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 键集合完全一致、复数规则正确（英/俄/阿）、全部非英文目录均已完成本地化，且 `zh-TW` 不含 `SIMPLIFIED_ONLY_GLYPHS`。
 4. 仓库静态检查：
    - 对 diff 运行 `node scripts/ts-file-size-ratchet.mjs`

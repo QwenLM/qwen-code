@@ -121,7 +121,7 @@ A turn `[turnStartIdx, turnEndIdx)` in pre-collapse `displayItems` qualifies as 
    - Preserving user messages, errors, mutations, and active streaming turns.
    - `scrollToMessage` auto-expanding both outer watch-fix collapse and inner turn collapse.
    - Disabling collapse in deletion mode, resetting overrides on session switch, and restoring an expanded group from session-reading folds.
-3. Five-locale parity tests (`watch-fix-check-messages.test.ts`):
+3. Five-locale parity tests (`watch-fix-check-messages.test.tsx`):
    - Exact key parity across `en`, `zh-CN`, `zh-TW`, `ru`, `ar`, plural forms (EN, RU, AR), non-English translations, and zero `SIMPLIFIED_ONLY_GLYPHS` in `zh-TW`.
 4. Repository static checks:
    - `node scripts/ts-file-size-ratchet.mjs` on diff
