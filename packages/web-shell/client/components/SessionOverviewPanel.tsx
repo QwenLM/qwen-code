@@ -79,6 +79,7 @@ import { SessionPrBadge } from './SessionPrBadge';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { buildSplitUrl, MAX_SPLIT_PANES } from '../utils/splitUrl';
 import { workspaceLabel, workspaceLabelForCwd } from '../utils/workspace';
+import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
 import { useWorkspaceSessionLiveState } from '../session-catalog/workspace-session-live-state';
@@ -177,6 +178,7 @@ import {
   ManagedFleetSectionHeader,
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
+import { OverviewMobileList } from './overview/OverviewMobileList';
 import { useOverviewModels } from './overview/use-overview-models';
 import styles from './SessionOverviewPanel.module.css';
 
@@ -2696,6 +2698,8 @@ function SessionOverviewPanelInner({
   const cancellableSelectedCards = selectedCards.filter(canCancelCard);
   const releasableSelectedCards = selectedCards.filter(canReleaseCard);
   const splitIds = selectedCards.map((card) => card.sessionId);
+  const useMobileList =
+    useIsLargeScreen('(max-width: 767px)') && !sideSession.sideBySideActive;
   useEffect(() => {
     const panel = panelRef.current;
     const viewport = panel?.parentElement;
@@ -2708,6 +2712,7 @@ function SessionOverviewPanelInner({
       !tableViewport ||
       typeof ResizeObserver === 'undefined'
     ) {
+      if (useMobileList) setFooterSticky(false);
       return;
     }
     const update = () => {
@@ -2741,7 +2746,23 @@ function SessionOverviewPanelInner({
     pagination.pageSize,
     sideSession.sideBySideActive,
     sideSession.sideOpen,
+    useMobileList,
   ]);
+
+  const emptyListContent = (
+    <span className={styles.emptyMessage}>
+      {loading
+        ? t('sessionsOverview.loading')
+        : error
+          ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
+          : cards.length ||
+              searchQuery.trim() ||
+              statusFilter !== 'all' ||
+              excludedWorkspaceCwds.size
+            ? t('sessionsOverview.noData')
+            : t('sessionsOverview.empty')}
+    </span>
+  );
 
   const workspaceFilterLabel =
     excludedWorkspaceCwds.size === 0
@@ -3020,36 +3041,68 @@ function SessionOverviewPanelInner({
             />
           )}
           <TooltipProvider delayDuration={300}>
-            <DataTable
-              table={table}
-              emptyContent={
-                <span className={styles.emptyMessage}>
-                  {loading
-                    ? t('sessionsOverview.loading')
-                    : error
-                      ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
-                      : cards.length ||
-                          searchQuery.trim() ||
-                          statusFilter !== 'all' ||
-                          excludedWorkspaceCwds.size
-                        ? t('sessionsOverview.noData')
-                        : t('sessionsOverview.empty')}
-                </span>
-              }
-              className={styles.tableViewport}
-              rowClassName={(row) =>
-                cx(
-                  'cursor-pointer',
-                  sideSession.activeIdentity === row.id && styles.activeRow,
-                )
-              }
-              onRowClick={(row) => {
-                if (editingCard || window.getSelection()?.isCollapsed === false)
-                  return;
-                openSession(row.original.card);
-              }}
-              data-web-shell-session-table-viewport
-            />
+            {useMobileList ? (
+              <OverviewMobileList
+                table={table}
+                emptyContent={emptyListContent}
+                activeIdentity={sideSession.activeIdentity}
+                registeredWorkspaces={registeredWorkspaces}
+                modelEnabled={modelEnabled}
+                modelRows={modelRows}
+                editingIdentity={editingIdentity}
+                editingName={editingName}
+                onEditingNameChange={setEditingName}
+                onSaveRename={() => saveRenameRef.current()}
+                onCancelRename={cancelRename}
+                busyIds={busyIds}
+                restoringIds={restoringIds}
+                batchBusy={batchBusy}
+                restoreWorktreeEnabled={restoreWorktreeEnabled}
+                sessionMetadataEnabled={sessionMetadataEnabled}
+                exportEnabled={canExportSessions || canExportWorkspaceSessions}
+                isCurrentCard={isCurrentCard}
+                isAmbiguousLiveCard={isAmbiguousLiveCard}
+                canArchiveCard={canArchiveCard}
+                canDeleteCard={canDeleteCard}
+                canCancelCard={canCancelCard}
+                canReleaseCard={canReleaseCard}
+                canRenameCard={canRenameCard}
+                canExportCard={canExportCard}
+                onOpenSession={openSession}
+                onToggleGroupExpanded={toggleGroupExpanded}
+                onRestoreWorktree={restoreWorktree}
+                onStartRename={startRename}
+                onStartBindPr={startBindPr}
+                onExport={handleExport}
+                onRequestControl={(mutation, card) =>
+                  setControlTarget({ mutation, cards: [card] })
+                }
+                onRequestArchive={(card) => setArchiveTarget([card])}
+                onRequestDelete={(card) => setDeleteTarget([card])}
+                getSessionDetailsProps={sessionDetailsProps}
+              />
+            ) : (
+              <DataTable
+                table={table}
+                emptyContent={emptyListContent}
+                className={styles.tableViewport}
+                rowClassName={(row) =>
+                  cx(
+                    'cursor-pointer',
+                    sideSession.activeIdentity === row.id && styles.activeRow,
+                  )
+                }
+                onRowClick={(row) => {
+                  if (
+                    editingCard ||
+                    window.getSelection()?.isCollapsed === false
+                  )
+                    return;
+                  openSession(row.original.card);
+                }}
+                data-web-shell-session-table-viewport
+              />
+            )}
           </TooltipProvider>
 
           {displayRows.length > 0 && (
