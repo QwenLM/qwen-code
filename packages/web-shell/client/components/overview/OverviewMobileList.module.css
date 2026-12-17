@@ -36,7 +36,7 @@
   gap: 6px;
   width: 100%;
   min-width: 0;
-  padding-block: 8px;
+  padding-block: 6px;
   padding-inline: 6px 4px;
   border-bottom: 1px solid var(--border);
   background: var(--background);
@@ -85,7 +85,7 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
 }
 
