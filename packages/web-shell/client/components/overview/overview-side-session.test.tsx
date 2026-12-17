@@ -119,6 +119,7 @@ let workspaceClient: {
   deleteStandaloneSessions: ReturnType<typeof vi.fn>;
   detachSession: ReturnType<typeof vi.fn>;
   updateSessionMetadata: ReturnType<typeof vi.fn>;
+  sessionContext: ReturnType<typeof vi.fn>;
   cancel: ReturnType<typeof vi.fn>;
   closeSession: ReturnType<typeof vi.fn>;
 };
@@ -473,6 +474,9 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       })),
       detachSession: vi.fn(async () => {}),
       updateSessionMetadata: vi.fn(async () => ({})),
+      sessionContext: vi.fn(async () => {
+        throw new Error('unexpected model probe');
+      }),
       cancel: vi.fn(async () => {}),
       closeSession: vi.fn(async () => {}),
     };
@@ -947,6 +951,26 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       container!.querySelector('[data-web-shell-overview-list-column]'),
     ).toBeNull();
     expect(hostViewport.scrollTop).toBe(450);
+  });
+
+  it('hides the model column in compact queue mode when model management is enabled', async () => {
+    connectionState = {
+      ...connectionState,
+      capabilities: {
+        ...connectionState.capabilities!,
+        features: [
+          ...(connectionState.capabilities?.features ?? []),
+          'session_context',
+        ],
+      },
+    };
+    await renderPanel();
+    expect(container!.querySelectorAll('th').length).toBe(6);
+    act(() => click(titleButton('Approve work')));
+    expect(
+      container!.querySelector('[data-web-shell-overview-list-column]'),
+    ).not.toBeNull();
+    expect(container!.querySelectorAll('th').length).toBe(2);
   });
 
   it('keeps the side pane open when the active session leaves a filter and lets Next jump to the next remaining item', async () => {

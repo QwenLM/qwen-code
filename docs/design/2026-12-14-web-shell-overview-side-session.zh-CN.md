@@ -23,7 +23,7 @@
 2. **高速队列遍历**：提供上一条 / 下一条导航（`Alt+ArrowUp` / `Alt+ArrowDown` 或顶栏按钮）、当前队列位置（`N / M`）、一键**在主窗口打开（全屏）**、**在新标签页打开**与**关闭**（非输入/弹窗焦点下支持 `Escape`）。
 3. **自适应布局且无横向杂乱滚动**：
    - **静息态（未打开右侧会话）**：像素级保留既有 5 列宽表、行高、底部 sticky/static 行为与窄屏横向滚动契约。
-   - **桌面分栏态（容器宽 `>= 960px`）**：左侧自动切入紧凑队列模式（保留勾选框 + 标题单元格并内联状态/排队/后台/PR/相对时间徽章条，收起宽 `status`、`updatedAt`、`actions` 列），中间提供可拖拽且持久化比例的纵向分隔条（支持键盘无障碍调节）。
+   - **桌面分栏态（容器宽 `>= 960px`）**：左侧自动切入紧凑队列模式（保留勾选框 + 标题单元格并内联状态/排队/后台/PR/相对时间徽章条，收起宽 `status`、`model`、`updatedAt`、`actions` 列），中间提供可拖拽且持久化比例的纵向分隔条（支持键盘无障碍调节）。
    - **窄屏 / 移动端（容器宽 `< 960px`）**：在总览面板内部以全宽覆盖层展示交互会话，底层总览列表保持挂载，点击返回后原样回到之前的筛选、展开和滚动状态。
 4. **可记忆的关闭开关**：在总览工具栏提供可持久化的 **右侧打开（Side panel）** 开关（宿主提供 `sideSessionHost` 时默认开启），习惯直接整页跳转的用户可一键切回。
 5. **单活连接与 SSE 去重**：右侧同一时刻最多仅挂载 1 个 `DaemonSessionProvider`（切换时卸载并 detach 旧会话）；当右侧连接的是与外层主窗口完全相同的会话与上下文且连接健康时，通过 `useSuspendDaemonSessionEventStream` 挂起外层重复 SSE。
@@ -71,7 +71,7 @@
 
 ### 3. 紧凑队列模式与生命周期边界
 
-- **并排态自动切换紧凑列**：桌面分栏激活时，`SessionOverviewPanel` 通过 TanStack Table 的 `columnVisibility` 隐藏 `status`、`updatedAt`、`actions` 列，并开启 `.compactProgressStrip` 让 `OverviewMobileProgressStrip` 直接在标题下方渲染状态、排队数、后台任务、PR 信号、子会话聚合与相对时间，彻底消除左栏横向滚动条。
+- **并排态自动切换紧凑列**：桌面分栏激活时，`SessionOverviewPanel` 通过 TanStack Table 的 `columnVisibility` 隐藏 `status`、`model`、`updatedAt`、`actions` 列，并开启 `.compactProgressStrip` 让 `OverviewMobileProgressStrip` 直接在标题下方渲染状态、排队数、后台任务、PR 信号、子会话聚合与相对时间，彻底消除左栏横向滚动条。
 - **当前预览行高亮**：右侧打开的行渲染 `.activeRow` 主题强调边框与柔和底色（同步作用于粘性单元格），并在标题按钮上标记 `aria-current="true"`，与批量勾选复选框（`data-state="selected"`）清晰区分。
 - **归档 / 删除同步**：单条或批量归档/删除成功后，若包含当前右侧打开的会话身份，自动干净地关闭右侧面板，避免残留失效连接报错。
 - **实时语音会话**：始终回退调用 `onOpenSession`，在主窗口完整语音界面中打开。

@@ -24,6 +24,7 @@ export const OVERVIEW_MIN_SPLIT_RATIO = 0.3;
 export const OVERVIEW_MAX_SPLIT_RATIO = 0.65;
 export const OVERVIEW_COMPACT_COLUMN_VISIBILITY: Record<string, boolean> = {
   status: false,
+  model: false,
   updatedAt: false,
   actions: false,
 };
