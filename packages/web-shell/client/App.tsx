@@ -29225,6 +29225,7 @@ export function App({
                             : undefined
                         }
                         onOpenSession={handleOpenSessionFromOverview}
+                        onOpenWorktrees={gitDiffWorkspaceCwd && gitWorktreesSupported ? handleOpenWorktrees : undefined}
                         currentSessionId={connection.sessionId ?? undefined}
                         managedLocalOpsEnabled={
                           managedAgentProvider !== undefined || undefined

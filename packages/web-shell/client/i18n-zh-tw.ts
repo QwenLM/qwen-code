@@ -14,6 +14,7 @@
 
 import { followupRecapMessages } from './followup-recap-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
@@ -1727,6 +1728,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.runtime.memory': '記憶體 (RSS / 堆)',
   'daemon.transport.title': '傳輸',
   'daemon.transport.restSse': 'REST SSE 流',
+  'daemon.transport.sseAdmission': 'SSE 准入（佔用 / 上限）',
   'daemon.transport.acpDisabled': 'ACP 傳輸未啟用',
   'daemon.transport.acpConnections': 'ACP 連線',
   'daemon.transport.acpStreams': 'ACP 流 (會話/SSE/WS)',
@@ -7436,6 +7438,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...DAEMON_CLEANUP_MESSAGES_ZH_TW,
   'hooks.source.user': '使用者',
   'hooks.source.project': '專案',
   'hooks.source.system': '系統',

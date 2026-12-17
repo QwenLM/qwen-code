@@ -27,6 +27,7 @@ import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import type * as Cleanup from './cleanup-types.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -1668,6 +1669,34 @@ export class DaemonClient {
       '/daemon/update/restart',
       'POST /daemon/update/restart',
       { method: 'POST', body: {}, mode: 'rest' },
+    );
+  }
+
+  /** Read the daemon cleanup controller status and supported categories. */
+  async getDaemonCleanupStatus(
+    signal?: AbortSignal,
+  ): Promise<Cleanup.DaemonCleanupStatusResponse> {
+    return await this.jsonRequest<Cleanup.DaemonCleanupStatusResponse>(
+      '/daemon/cleanup',
+      'GET /daemon/cleanup',
+      { mode: 'rest', ...(signal ? { signal } : {}) },
+    );
+  }
+
+  /** Run a manual cleanup pass or dry-run preview. */
+  async runDaemonCleanup(
+    request: Cleanup.DaemonCleanupRunRequest = {},
+    signal?: AbortSignal,
+  ): Promise<Cleanup.DaemonCleanupRunResponse> {
+    return await this.jsonRequest<Cleanup.DaemonCleanupRunResponse>(
+      '/daemon/cleanup',
+      'POST /daemon/cleanup',
+      {
+        method: 'POST',
+        body: request,
+        mode: 'rest',
+        ...(signal ? { signal } : {}),
+      },
     );
   }
 

@@ -1369,6 +1369,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
   'daemon.transport.restSse': 'تدفقات REST SSE',
+  'daemon.transport.sseAdmission': 'قبول SSE (المستخدم / الحد)',
   'daemon.transport.acpDisabled': 'نقل ACP معطّل',
   'daemon.transport.acpConnections': 'اتصالات ACP',
   'daemon.transport.acpStreams': 'تدفقات ACP (جلسة/SSE/WS)',
