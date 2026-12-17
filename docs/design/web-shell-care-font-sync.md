@@ -25,7 +25,7 @@ After the first wave of Web Shell senior-friendly accessibility slices landed (`
 
 ## Scope Boundaries
 
-- **Sync slice only**: The typography/min-height rework of eight interactive card surfaces is split into a stacked follow-up PR, so this sync can be reviewed on its own first.
+- **Sync slice scope**: This design covers the Care Mode ↔ Font Scale synchronization; the companion typography/min-height rework of eight interactive card surfaces is documented in [web-shell-interactive-cards-typography.md](web-shell-interactive-cards-typography.md).
 - **Strictly orthogonal to Slice 5 (S5)**: Does not modify `packages/web-shell/client/styles/secondary-typography.test.ts` or any S5 dialog/secondary-panel stylesheets.
 - **No new i18n keys**: Avoids growing the `web-templates` transcript runtime budget.
 - **Minimal shell wiring**: Single-line `careModeEnabled={props.careMode}` pass-through in `ManagedAgentWebShell.tsx` (so omitted props preserve outer `FontScaleProvider` pass-through reuse, while explicit host `careMode` overrides apply cleanly; `App.tsx` stays untouched because it has no `careMode` override prop and inherits stored Care Mode directly via `FontScaleProvider`).

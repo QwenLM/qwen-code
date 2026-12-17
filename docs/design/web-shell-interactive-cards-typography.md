@@ -8,7 +8,7 @@ Status: Implemented & Locally Verified (2026-12-17)
 
 The first wave of Web Shell senior-friendly accessibility slices introduced shared `--web-shell-font-scale` and semantic `--web-shell-text-*` tokens. However, eight high-frequency interactive CSS Modules still declared hardcoded pixel `font-size` values (including `9px`–`11px` micro-text), fixed pixel `line-height` values, or clipping fixed `height` values that did not respond to `--web-shell-font-scale`. At larger presets (`150%`) these surfaces clipped text and controls; at Care Mode (`130%`) they stayed visibly smaller than the surrounding shell.
 
-This slice is stacked on the Care Mode ↔ Font Scale synchronization slice (`docs/design/web-shell-care-font-sync.md`), which makes Care Mode publish an effective `1.3` scale through `--web-shell-font-scale` and `--web-shell-text-base`.
+This slice builds on the Care Mode ↔ Font Scale synchronization slice (`docs/design/web-shell-care-font-sync.md`), which makes Care Mode publish an effective `1.3` scale through `--web-shell-font-scale` and `--web-shell-text-base`.
 
 ## Goals
 
@@ -26,7 +26,7 @@ This slice is stacked on the Care Mode ↔ Font Scale synchronization slice (`do
 
 ## Scope Boundaries
 
-- **Card typography rework only**: Care Mode ↔ `FontScaleProvider` / xterm wiring lives in the stacked parent PR (`docs/design/web-shell-care-font-sync.md`).
+- **Card typography rework only**: Care Mode ↔ `FontScaleProvider` / xterm wiring lives in the companion sync slice ([web-shell-care-font-sync.md](web-shell-care-font-sync.md)).
 - **Strictly orthogonal to Slice 5 (S5)**: Does not modify `packages/web-shell/client/styles/secondary-typography.test.ts` or any S5 dialog/secondary-panel stylesheets (`ScheduledTasksDialog`, `SessionWorkflowInspector`, `ChannelEditorDialog`, `ChannelsManagerPage`, `BranchPickerPopover`, `GitModePopover`, `UsageDashboardTab`, `tasks-detail`, `GitHubPrDetailView`, `GitHubPrsDialog`, `GoalsDialog`, `GitDialog`, `GitLogDialog`, `WorktreeCleanup`, `CodeReviewArtifactDetail`, `ThreadsPage`, `ManagedLocalOpsCard`).
 - **No new i18n keys**: Avoids growing the `web-templates` transcript runtime budget.
 - **No component logic changes**: Only CSS module typography/bounds, the contract test, the related e2e assertion, and this design doc.
@@ -56,7 +56,7 @@ Across all 8 CSS Modules:
 ## Risks & Mitigations
 
 - **Pre-existing CSS contract tests (`ToolApproval.css.test.ts`, `PlanExecutionView.css.test.ts`, `visual-capture-contracts.test.ts`, `rtl-code-direction.css.test.ts`)**: All structural declarations (`.option:disabled`, `.floating` scroll rules, `.dagCanvas` pitch & media queries, `direction: ltr`) are preserved verbatim and re-verified by Vitest.
-- **Stacked dependency**: The Care Mode tool-approval e2e typography assertion relies on the parent sync slice to publish `--web-shell-font-scale: 1.3`; the CSS itself still falls back to `var(--web-shell-font-scale, 1)` and works independently at any explicit font-scale preference.
+- **Sibling-slice dependency**: The Care Mode tool-approval e2e typography assertion relies on the companion sync slice to publish `--web-shell-font-scale: 1.3`; the CSS itself still falls back to `var(--web-shell-font-scale, 1)` and works independently at any explicit font-scale preference.
 
 ## Validation Plan & Acceptance Criteria
 

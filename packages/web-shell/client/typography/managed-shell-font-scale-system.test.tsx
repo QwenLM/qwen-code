@@ -197,11 +197,50 @@ describe('real ManagedAgentWebShell system font-scale and Care Mode sync', () =>
     });
 
     const shellRoot = host.querySelector<HTMLElement>('[data-web-shell-root]')!;
+    const portalSlot = navigationTarget.querySelector<HTMLElement>(
+      '[data-web-shell-portal-root]',
+    )!;
+    expect(portalSlot).not.toBeNull();
     expect(shellRoot.getAttribute('data-web-shell-font-scale')).toBe('system');
     expect(shellRoot.style.getPropertyValue('--web-shell-font-scale')).toBe(
       '1',
     );
     expect(shellRoot.style.getPropertyValue('--web-shell-text-base')).toBe(
+      '14px',
+    );
+
+    // Embedded shells still enforce the Care Mode floor at the provider/DOM
+    // layer without rewriting the stored system preference.
+    act(() => {
+      writeCareMode(true);
+    });
+    expect(shellRoot.style.getPropertyValue('--web-shell-font-scale')).toBe(
+      '1.3',
+    );
+    expect(shellRoot.style.getPropertyValue('--web-shell-text-base')).toBe(
+      '18.2px',
+    );
+    expect(portalSlot.style.getPropertyValue('--web-shell-font-scale')).toBe(
+      '1.3',
+    );
+    expect(portalSlot.style.getPropertyValue('--web-shell-text-base')).toBe(
+      '18.2px',
+    );
+    expect(readStoredFontScalePreference()).toBe('system');
+
+    act(() => {
+      writeCareMode(false);
+    });
+    expect(shellRoot.style.getPropertyValue('--web-shell-font-scale')).toBe(
+      '1',
+    );
+    expect(shellRoot.style.getPropertyValue('--web-shell-text-base')).toBe(
+      '14px',
+    );
+    expect(portalSlot.style.getPropertyValue('--web-shell-font-scale')).toBe(
+      '1',
+    );
+    expect(portalSlot.style.getPropertyValue('--web-shell-text-base')).toBe(
       '14px',
     );
   });

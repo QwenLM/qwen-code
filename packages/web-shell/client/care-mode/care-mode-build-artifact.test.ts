@@ -11,6 +11,7 @@ import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { CARE_MODE_MIN_FONT_SCALE } from './care-mode';
 
 const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packageDir = resolve(clientDir, '..');
@@ -315,7 +316,9 @@ describe('care-mode build artifact scoping and transcript stub checks', () => {
       /:scope\.dark\[data-web-shell-care-mode=(?:['"])?true(?:['"])?\]/,
     );
     expect(indexBundle).toMatch(
-      /--web-shell-care-font-scale:\s*max\(var\(--web-shell-font-scale,\s*1\),\s*1\.3\)/,
+      new RegExp(
+        `--web-shell-care-font-scale:\\s*max\\(var\\(--web-shell-font-scale,\\s*1\\),\\s*${escapeRegExp(String(CARE_MODE_MIN_FONT_SCALE))}\\)`,
+      ),
     );
 
     // Stable attribute hooks replaced the hashed-name coupling for message

@@ -25,7 +25,7 @@ Web Shell 适老化与字号可读性第一批切片合入后（`#20460` 字号�
 
 ## 范围边界
 
-- **本片仅包含同步逻辑**：8 个交互卡片面的排版缩放与防裁切改造拆分为堆叠的后续 PR，先独立评审并合入本片。
+- **本片范围**：本设计覆盖关怀模式 ↔ 字号缩放同步；8 个交互卡片面的排版缩放与防裁切改造作为配套切片记录在 [web-shell-interactive-cards-typography.zh-CN.md](web-shell-interactive-cards-typography.zh-CN.md)。
 - **与切片 5（S5）严格正交**：不修改 `packages/web-shell/client/styles/secondary-typography.test.ts`，也不修改 S5 负责的弹窗/二级面板样式表。
 - **不新增 i18n 文案键**：避免增加 `web-templates` 文档运行时体积。
 - **壳层接线极简**：仅在 `ManagedAgentWebShell.tsx` 中透传 1 行 `careModeEnabled={props.careMode}`（未传 prop 时保持对外层 `FontScaleProvider` 的 pass-through 复用，传入受控 `careMode` 时精准覆盖；`App.tsx` 无 `careMode` override prop，无需改动，直接经 `FontScaleProvider` 订阅本地 Care Mode 状态）。

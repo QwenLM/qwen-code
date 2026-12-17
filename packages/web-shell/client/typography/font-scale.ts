@@ -289,6 +289,30 @@ export function writeStoredFontScalePreference(
 
 const SCALE_EPSILON = 0.001;
 
+function effectiveScaleFor(
+  current: FontScalePreference,
+  resolvedScale: number | undefined,
+  floor: number,
+): number {
+  return clampFontScale(
+    Math.max(
+      resolvedScale ??
+        (current === 'system'
+          ? FONT_SCALE_MIN
+          : FIXED_FONT_SCALE_VALUES[current]),
+      floor,
+    ),
+  );
+}
+
+function floorPresetFor(floor: number): FixedFontScalePreference {
+  return (
+    FONT_SCALE_PRESET_ORDER.find(
+      (preset) => FIXED_FONT_SCALE_VALUES[preset] >= floor - SCALE_EPSILON,
+    ) ?? FONT_SCALE_PRESET_ORDER[0]
+  );
+}
+
 export function stepFontScalePreference(
   current: FontScalePreference,
   direction: -1 | 1,
@@ -304,15 +328,7 @@ export function stepFontScalePreference(
     );
     return FONT_SCALE_PRESET_ORDER[nextIdx]!;
   }
-  const effectiveScale = clampFontScale(
-    Math.max(
-      resolvedScale ??
-        (current === 'system'
-          ? FONT_SCALE_MIN
-          : FIXED_FONT_SCALE_VALUES[current]),
-      floor,
-    ),
-  );
+  const effectiveScale = effectiveScaleFor(current, resolvedScale, floor);
   if (direction > 0) {
     const next = FONT_SCALE_PRESET_ORDER.find(
       (preset) =>
@@ -329,10 +345,7 @@ export function stepFontScalePreference(
       return preset;
     }
   }
-  const floorPreset = FONT_SCALE_PRESET_ORDER.find(
-    (preset) => FIXED_FONT_SCALE_VALUES[preset] >= floor - SCALE_EPSILON,
-  );
-  return floorPreset ?? FONT_SCALE_PRESET_ORDER[0];
+  return floorPresetFor(floor);
 }
 
 export function canStepFontScale(
@@ -346,15 +359,7 @@ export function canStepFontScale(
     const idx = FONT_SCALE_PRESET_ORDER.indexOf(current);
     return direction < 0 ? idx > 0 : idx < FONT_SCALE_PRESET_ORDER.length - 1;
   }
-  const effectiveScale = clampFontScale(
-    Math.max(
-      resolvedScale ??
-        (current === 'system'
-          ? FONT_SCALE_MIN
-          : FIXED_FONT_SCALE_VALUES[current]),
-      floor,
-    ),
-  );
+  const effectiveScale = effectiveScaleFor(current, resolvedScale, floor);
   if (direction > 0) {
     return (
       effectiveScale <
@@ -377,15 +382,7 @@ export function cycleFontScalePreference(
     const idx = FONT_SCALE_PRESET_ORDER.indexOf(current);
     return FONT_SCALE_PRESET_ORDER[(idx + 1) % FONT_SCALE_PRESET_ORDER.length]!;
   }
-  const effectiveScale = clampFontScale(
-    Math.max(
-      resolvedScale ??
-        (current === 'system'
-          ? FONT_SCALE_MIN
-          : FIXED_FONT_SCALE_VALUES[current]),
-      floor,
-    ),
-  );
+  const effectiveScale = effectiveScaleFor(current, resolvedScale, floor);
   const next = FONT_SCALE_PRESET_ORDER.find(
     (preset) =>
       FIXED_FONT_SCALE_VALUES[preset] > effectiveScale + SCALE_EPSILON,
@@ -393,10 +390,7 @@ export function cycleFontScalePreference(
   if (next) {
     return next;
   }
-  const floorPreset = FONT_SCALE_PRESET_ORDER.find(
-    (preset) => FIXED_FONT_SCALE_VALUES[preset] >= floor - SCALE_EPSILON,
-  );
-  return floorPreset ?? FONT_SCALE_PRESET_ORDER[0];
+  return floorPresetFor(floor);
 }
 
 export function formatFontScalePercent(scale: number): string {

@@ -8,7 +8,7 @@
 
 Web Shell 适老化与字号可读性第一批切片引入了共享的 `--web-shell-font-scale` 与语义化 `--web-shell-text-*` token。但 8 个高频交互 CSS Module 仍声明硬编码的像素 `font-size`（含 `9px`–`11px` 极小字）、固定像素 `line-height` 或大字下会裁切文本的固定 `height`，未能随 `--web-shell-font-scale` 响应。在较大档位（`150%`）下这些界面会裁切文字与控件；在关怀模式（`130%`）下则明显小于周边壳层字号。
 
-本片堆叠在关怀模式 ↔ 字号缩放同步片（`docs/design/web-shell-care-font-sync.zh-CN.md`）之上，后者让关怀模式通过 `--web-shell-font-scale` 与 `--web-shell-text-base` 发布有效 `1.3` 倍率。
+本片建立在关怀模式 ↔ 字号缩放同步片（`docs/design/web-shell-care-font-sync.zh-CN.md`）之上，后者让关怀模式通过 `--web-shell-font-scale` 与 `--web-shell-text-base` 发布有效 `1.3` 倍率。
 
 ## 目标
 
@@ -26,7 +26,7 @@ Web Shell 适老化与字号可读性第一批切片引入了共享的 `--web-sh
 
 ## 范围边界
 
-- **仅包含卡片排版改造**：关怀模式 ↔ `FontScaleProvider` / xterm 联动位于堆叠的父 PR（`docs/design/web-shell-care-font-sync.zh-CN.md`）。
+- **仅包含卡片排版改造**：关怀模式 ↔ `FontScaleProvider` / xterm 联动位于配套同步片（[web-shell-care-font-sync.zh-CN.md](web-shell-care-font-sync.zh-CN.md)）。
 - **与切片 5（S5）严格正交**：不修改 `packages/web-shell/client/styles/secondary-typography.test.ts`，也不修改 S5 负责的弹窗/二级面板样式表（`ScheduledTasksDialog`、`SessionWorkflowInspector`、`ChannelEditorDialog`、`ChannelsManagerPage`、`BranchPickerPopover`、`GitModePopover`、`UsageDashboardTab`、`tasks-detail`、`GitHubPrDetailView`、`GitHubPrsDialog`、`GoalsDialog`、`GitDialog`、`GitLogDialog`、`WorktreeCleanup`、`CodeReviewArtifactDetail`、`ThreadsPage`、`ManagedLocalOpsCard`）。
 - **不新增 i18n 文案键**：避免增加 `web-templates` 文档运行时体积。
 - **不改组件逻辑**：仅涉及 CSS Module 排版与边界、契约测试、相关 e2e 断言及本设计文档。
@@ -56,7 +56,7 @@ Web Shell 适老化与字号可读性第一批切片引入了共享的 `--web-sh
 ## 风险与缓解
 
 - **既有样式契约测试回归风险**（`ToolApproval.css.test.ts`、`PlanExecutionView.css.test.ts`、`visual-capture-contracts.test.ts`、`rtl-code-direction.css.test.ts`）：完整保留所有结构性声明（`.option:disabled`、`.floating` 滚动布局、`.dagCanvas` 边距与媒体查询、`direction: ltr`），并在 Vitest 中全部回归验证。
-- **堆叠依赖**：关怀模式工具审批 e2e 排版断言依赖父同步片发布 `--web-shell-font-scale: 1.3`；CSS 自身仍以 `var(--web-shell-font-scale, 1)` 兜底，可独立响应任意显式字号偏好。
+- **姊妹切片依赖**：关怀模式工具审批 e2e 排版断言依赖配套同步片发布 `--web-shell-font-scale: 1.3`；CSS 自身仍以 `var(--web-shell-font-scale, 1)` 兜底，可独立响应任意显式字号偏好。
 
 ## 验证计划与验收标准
 
