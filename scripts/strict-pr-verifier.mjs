@@ -1301,7 +1301,7 @@ export async function verifyCheckout(input) {
           'show',
           `${baseInfo.baseSha}:${relPath}`,
         ]);
-        if (baseBlob === null) continue;
+        // Missing base blob is a real divergence sentinel, not a skip.
         substitutions[canon] = baseBlob;
       }
       if (Object.keys(substitutions).length === 0) continue;
@@ -1433,16 +1433,23 @@ export async function verifyCheckout(input) {
       }
       mutationSummary = `killed ${killed}/${attempted} (${firstKilled})`;
     } else {
-      mutationSummary =
-        'No executable guard/branch mutant intersected loaded Vitest modules';
+      return reply('inconclusive', {
+        evidence:
+          'No executable guard/branch mutant intersected loaded Vitest modules; refusing to certify as passed.',
+      });
     }
   } else {
     mutationSummary =
       'No Vitest overlay target for mutation; covered by build and isolated runtime probe';
   }
 
-  // Confirm zero checkout contamination after build/tests/probes/overlays.
-  const dirtyAfter = tryGit(checkout, ['status', '--porcelain']);
+  // Confirm zero tracked contamination after build/tests/probes/overlays;
+  // verifier-owned build output may be untracked.
+  const dirtyAfter = tryGit(checkout, [
+    'status',
+    '--porcelain',
+    '--untracked-files=no',
+  ]);
   if (dirtyAfter === null) {
     return reply('inconclusive', {
       evidence: 'Unable to re-inspect checkout status after verification.',
@@ -1451,7 +1458,7 @@ export async function verifyCheckout(input) {
   if (dirtyAfter) {
     return reply('inconclusive', {
       evidence:
-        'Verification left uncommitted or untracked files in the checkout.',
+        'Verification left uncommitted changes to tracked files in the checkout.',
     });
   }
 

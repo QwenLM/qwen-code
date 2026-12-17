@@ -375,7 +375,7 @@ describe('strict-pr-verifier', () => {
     expect(res.evidence).toContain('did not load any changed production file');
   });
 
-  it('fails closed when only new production files lack a base blob for A/B', async () => {
+  it('fails closed when a new production file has no executable mutant', async () => {
     const dir = makeTempRepo({ linkNodeModules: true });
     commitFiles(
       dir,
@@ -408,7 +408,123 @@ describe('strict-pr-verifier', () => {
       baseRefName: 'main',
     });
     expect(res.status).toBe('inconclusive');
-    expect(res.evidence).toContain('did not load any changed production file');
+    expect(res.evidence).toContain('No executable guard/branch mutant');
+  });
+
+  it('passes a new production module with load-bearing A/B and mutation proof', async () => {
+    const dir = makeTempRepo({ linkNodeModules: true });
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/demo/package.json': JSON.stringify({
+          name: '@demo/pkg',
+          type: 'module',
+        }),
+        'packages/demo/vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { environment: 'node' } });\n",
+        'packages/demo/src/seed.ts': 'export const seed = 1;\n',
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'pr']);
+    const head = commitFiles(
+      dir,
+      {
+        'packages/demo/src/fresh.ts':
+          'export function isFresh(flag: boolean): boolean {\n  if (flag === true) {\n    return true;\n  }\n  return false;\n}\n',
+        'packages/demo/src/fresh.test.ts':
+          "import { expect, it } from 'vitest';\nimport { isFresh } from './fresh.js';\nit('checks fresh', () => { expect(isFresh(true)).toBe(true); expect(isFresh(false)).toBe(false); });\n",
+      },
+      'add load-bearing new module',
+    );
+    const res = await verifyCheckout({
+      prKey: 'github.com/o/r#25',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    expect(res.status).toBe('passed');
+    expect(res.ab).toContain('base FAIL vs head PASS');
+    expect(res.mutation).toContain('killed');
+  });
+
+  it('fails closed when a modified production file only adds a rule-less export', async () => {
+    const dir = makeTempRepo({ linkNodeModules: true });
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/demo/package.json': JSON.stringify({
+          name: '@demo/pkg',
+          type: 'module',
+        }),
+        'packages/demo/vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { environment: 'node' } });\n",
+        'packages/demo/src/guard.ts': 'export const existing = 1;\n',
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'pr']);
+    const head = commitFiles(
+      dir,
+      {
+        'packages/demo/src/guard.ts':
+          'export const existing = 1;\nexport const brandNew = 42;\n',
+        'packages/demo/src/guard.test.ts':
+          "import { expect, it } from 'vitest';\nimport { brandNew } from './guard.js';\nit('reads new export', () => { expect(brandNew).toBe(42); });\n",
+      },
+      'add rule-less export',
+    );
+    const res = await verifyCheckout({
+      prKey: 'github.com/o/r#26',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    expect(res.status).toBe('inconclusive');
+    expect(res.evidence).toContain('No executable guard/branch mutant');
+  });
+
+  it('allows verifier build output to leave untracked files', async () => {
+    const dir = makeTempRepo({ linkNodeModules: true });
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/demo/package.json': JSON.stringify({
+          name: '@demo/pkg',
+          type: 'module',
+          scripts: { build: 'node build.js' },
+        }),
+        'packages/demo/build.js':
+          "import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('build', { recursive: true });\nwriteFileSync('build/out.js', '// built\\n');\n",
+        'packages/demo/vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { environment: 'node' } });\n",
+        'packages/demo/src/guard.ts':
+          'export function isAllowed(flag: boolean): boolean {\n  return false;\n}\n',
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'pr']);
+    const head = commitFiles(
+      dir,
+      {
+        'packages/demo/src/guard.ts':
+          'export function isAllowed(flag: boolean): boolean {\n  if (flag === true) {\n    return true;\n  }\n  return false;\n}\n',
+        'packages/demo/src/guard.test.ts':
+          "import { expect, it } from 'vitest';\nimport { isAllowed } from './guard.js';\nit('checks allowed', () => { expect(isAllowed(true)).toBe(true); expect(isAllowed(false)).toBe(false); });\n",
+      },
+      'change guard',
+    );
+    const res = await verifyCheckout({
+      prKey: 'github.com/o/r#27',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    expect(res.status).toBe('passed');
+    expect(res.mutation).toContain('killed');
   });
 
   it('blocks when git inspection fails instead of treating the output as clean', async () => {
@@ -449,6 +565,15 @@ describe('strict-pr-verifier', () => {
       });
       expect(diffFailed.status).toBe('blocked');
       expect(diffFailed.evidence).toContain('changed files');
+      writeShim('--diff-filter=U');
+      const unmergedFailed = await verifyCheckout({
+        prKey: 'github.com/o/r#24',
+        headSha: head,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(unmergedFailed.status).toBe('blocked');
+      expect(unmergedFailed.evidence).toContain('unresolved merge conflicts');
     } finally {
       process.env.PATH = oldPath;
     }

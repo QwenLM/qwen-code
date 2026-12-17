@@ -126,6 +126,7 @@ describe('Strict HEAD verification', () => {
     const { pipeline, requests, observe, state, run } = rig(
       async ({ headSha }) => result(headSha, { ...passed, headSha }),
     );
+    expect(observe(first, false)).toBe('not_eligible');
     expect(observe(first, true, undefined, true)).toBe(
       'blocked_by_active_issue',
     );
@@ -137,6 +138,7 @@ describe('Strict HEAD verification', () => {
       totalRounds: 1,
     };
     expect(observe(first, true, priorClean)).toBe('started');
+    expect(observe()).toBe('already_running');
     await pipeline.waitForIdle();
     expect(requests.map((r) => r.stage)).toEqual(stages);
     expect(requests[3].promptText).toContain('A/B and mutation');
@@ -152,6 +154,7 @@ describe('Strict HEAD verification', () => {
     });
     expect(observe()).toBe('already_audited');
     const nextRun = await run(second);
+    expect(nextRun.status).toBe('started');
     expect(nextRun.state).toMatchObject({
       phase: 'clean',
       auditedHeadSha: second,
@@ -166,8 +169,10 @@ describe('Strict HEAD verification', () => {
       totalRounds: 2,
       lastSummary: expect.stringContaining('independent'),
     });
+
     const plan = rig(runBridgeReadOnlyAuditSession);
     const firstPlan = await plan.run();
+    expect(firstPlan.status).toBe('started');
     expect(plan.spawnOrAttach).not.toHaveBeenCalled();
     expect(firstPlan.state).toMatchObject({
       phase: 'needs_human',
@@ -187,9 +192,11 @@ describe('Strict HEAD verification', () => {
     [undefined, 'needs_human'],
     [bad({ prKey: 'other' }), 'needs_human'],
     [bad({ headSha: second }), 'needs_human'],
+    [bad({ status: 'unknown' }), 'needs_human'],
     [na('permission denied', false), 'needs_human'],
     [na('unknown'), 'needs_human'],
     [bad({ status: 'inconclusive' }), 'needs_human'],
+    [bad({ status: 'failed', evidence: '' }), 'needs_human'],
     [na('Only README spelling changed'), 'clean'],
   ] as const)(
     'validates real verification proof even with CLEAN text (#%#)',
@@ -241,6 +248,7 @@ describe('Strict HEAD verification', () => {
           sessionId: 'owner',
         }),
       );
+      expect(observe()).toBe('awaiting_fix_push');
       pipeline.recordRepairDispatched({
         prKey,
         identity: pr,
@@ -258,6 +266,7 @@ describe('Strict HEAD verification', () => {
       expect(repaired.state.realEnv?.status).toBe(
         cap === 5 ? undefined : 'passed',
       );
+      expect(fix).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -271,6 +280,7 @@ describe('Strict HEAD verification', () => {
     const done = await run();
     expect(done.status).toBe('started');
     expect(done.state.auditedHeadSha).toBe(first);
+
     const manual = rig(async ({ headSha }) =>
       result(headSha, { ...passed, headSha }),
     );
@@ -313,6 +323,7 @@ describe('Strict HEAD verification', () => {
     });
     observe();
     await started;
+    expect(state().phase).toBe('real_verification');
     expect(observe(second)).toBe('queued');
     expect(observe('c'.repeat(40))).toBe('queued');
     expect(observe(second)).toBe('queued');
@@ -337,6 +348,7 @@ describe('Strict HEAD verification', () => {
         },
         listAvailableModels: async () => {
           modelListCalls += 1;
+          // Available during the 3 LLM stages, empty afterwards.
           return modelListCalls <= 3
             ? { models: [{ modelServiceId: 'review-model' }] }
             : { models: [] };
