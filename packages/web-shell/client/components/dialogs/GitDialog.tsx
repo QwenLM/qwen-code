@@ -488,10 +488,10 @@ export function GitDialog({
               workspaceCwd={effectiveWorktreesWorkspaceCwd}
               onOpenSession={
                 onOpenSession
-                  ? (targetSessionId) =>
+                  ? (targetSessionId, targetWorkspaceCwd) =>
                       onOpenSession(
                         targetSessionId,
-                        effectiveWorktreesWorkspaceCwd,
+                        targetWorkspaceCwd ?? effectiveWorktreesWorkspaceCwd,
                       )
                   : undefined
               }

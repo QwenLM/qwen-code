@@ -607,4 +607,83 @@ describe('GitDialog Worktrees workspace switcher', () => {
     ).not.toBeNull();
     expect(dialog?.textContent).toContain('repo (web)');
   });
+
+  it('forwards the owning workspace when clicking a sibling-workspace session chip while viewing another workspace', async () => {
+    mockState.capabilities = {
+      features: ['workspace_git_worktrees'],
+      workspaces: [
+        { id: 'ws-1', cwd: '/work/core/repo', primary: true, trusted: true },
+        { id: 'ws-2', cwd: '/work/web/repo', primary: false, trusted: true },
+      ],
+    };
+    workspaceGitWorktrees.mockImplementation((cwd: string) =>
+      Promise.resolve({
+        v: 1,
+        workspaceCwd: cwd,
+        available: true,
+        worktrees: [
+          {
+            path: cwd,
+            branch: 'main',
+            head: '1111111',
+            isMain: true,
+            isCurrent: true,
+            bare: false,
+            detached: false,
+            locked: false,
+            prunable: false,
+            isWorkspace: true,
+            ownerWorkspaceCwd: cwd,
+          },
+          {
+            path: '/work/web/repo/.qwen/worktrees/feat-b',
+            branch: 'feat/b',
+            head: '2222222',
+            isMain: false,
+            isCurrent: false,
+            bare: false,
+            detached: false,
+            locked: false,
+            prunable: false,
+            isWorkspace: false,
+            ownerWorkspaceCwd: '/work/web/repo',
+            sessionSummary: {
+              totalCount: 1,
+              activeCount: 1,
+              archivedCount: 0,
+              runningCount: 0,
+              primarySessionId: 'sess-web-sibling',
+              primarySessionTitle: 'Web sibling session',
+              primarySessionWorkspaceCwd: '/work/web/repo',
+            },
+          },
+        ],
+      }),
+    );
+    listWorkspaceSessions.mockResolvedValue([]);
+    const onOpenSession = vi.fn();
+    mount({ onOpenSession });
+    await flush();
+
+    const scopeAll = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-testid="worktree-scope-all"]',
+    );
+    expect(scopeAll).not.toBeNull();
+    await act(async () => {
+      scopeAll!.click();
+    });
+    await flush();
+
+    const sessionBtn = Array.from(
+      portalRoot.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.includes('Web sibling session'));
+    expect(sessionBtn).toBeDefined();
+    await act(async () => {
+      sessionBtn!.click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'sess-web-sibling',
+      '/work/web/repo',
+    );
+  });
 });
