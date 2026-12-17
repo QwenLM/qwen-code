@@ -1421,7 +1421,7 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Compact Mode');
   });
 
-  it('keeps model.reasoningEffort out of the generic settings panel', () => {
+  it('offers the daemon reasoning tiers as a default model setting', async () => {
     const setValue = vi.fn(() =>
       Promise.resolve({} as DaemonSettingUpdateResult),
     );
@@ -1432,15 +1432,23 @@ describe('SettingsMessage user-scope editing', () => {
       category: 'Model',
       requiresRestart: false,
       default: undefined,
-      options: [{ value: 'none', label: 'None' }],
+      options: [{ value: 'high', label: 'High' }],
       values: { effective: undefined },
     };
-    const container = renderPanel(
-      makeState([boolSetting(), reasoningEffort], setValue),
+    const container = renderPanel(makeState([reasoningEffort], setValue));
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[role="combobox"]',
+    )!;
+    expect(trigger.textContent).toContain('Not set');
+    await act(async () => trigger.click());
+    const option = document.querySelector<HTMLElement>('[role="option"]')!;
+    expect(option.textContent).toBe('High');
+    await act(async () => option.click());
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'model.reasoningEffort',
+      'high',
     );
-
-    expect(container.textContent).toContain('Test Flag');
-    expect(container.textContent).not.toContain('Reasoning Effort');
   });
 
   it('shows connected models and Add Model before Fast Model', () => {
