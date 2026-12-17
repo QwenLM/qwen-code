@@ -86,7 +86,7 @@ import { getCronTaskDeliveries } from '@qwen-code/qwen-code-core/services/cronTa
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import {
-  findApiHistoryPromptIndex,
+  findRewindCutPoint,
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
   getLastApiPromptCancellation,
@@ -549,6 +549,7 @@ import {
   settingExistsInScope,
 } from '../../config/settingsUtils.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
   recordDaemonSessionApprovalModeFromConfig,
@@ -5301,6 +5302,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    disposeSessionRecap(this);
     this.disposed = true;
     this.closing = true;
     this.followupAbort?.abort();
@@ -5720,11 +5722,14 @@ export class Session implements SessionContext {
       return -1;
     // Read-only resolve. The snapshot listing calls this once per row, and
     // capturing here would overwrite the boundary `restoreHistory` compares.
-    const history = this.config.getLlmClient()!.getChat().getHistoryShallow();
-    return findApiHistoryPromptIndex(
+    const chat = this.config.getLlmClient()!.getChat();
+    const history = chat.getHistoryShallow();
+    return findRewindCutPoint(
       history,
       promptId,
       getStartupContextLength(history, { includeCompressed: true }),
+      recorder,
+      chat.getRejectedPromptCutPoint?.(promptId),
     );
   }
 
@@ -16148,6 +16153,29 @@ export class Session implements SessionContext {
     this.reconcileReasoningSelection(this.config.getModel(), {
       persist: !this.requiresManagedConversationBinding,
     });
+  }
+
+  notifyModelUpdated(): void {
+    const authType = this.config.getAuthType();
+    if (!authType) return;
+    const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
+    const currentModelId = getCurrentAcpModelId(
+      buildAcpModelOptions(this.config.getAllConfiguredModels()),
+      activeRuntimeSnapshot?.id ?? this.config.getModel(),
+      activeRuntimeSnapshot?.authType ?? authType,
+      activeRuntimeSnapshot
+        ? undefined
+        : this.config.getCurrentModelRegistryBaseUrl?.(),
+    );
+    void this.client
+      .extNotification('qwen/notify/session/model-update', {
+        v: 1,
+        sessionId: this.sessionId,
+        currentModelId,
+      })
+      .catch((error) => {
+        debugLogger.debug('model-update extNotification failed', error);
+      });
   }
 
   setSessionReasoningSelection(
