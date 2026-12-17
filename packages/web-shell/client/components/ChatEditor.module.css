@@ -2078,6 +2078,9 @@
 
 .modelHealthMeta {
   display: flex;
+  flex: none;
+  max-width: 76px;
+  justify-content: center;
   min-width: 0;
   align-items: center;
   gap: 5px;
@@ -2115,14 +2118,61 @@
   background: var(--error-color, #ef4444);
 }
 
-.modelHealthSourcePill {
+.dropdownCheck .dropdownItem:has(.modelHealthMeta) .dropdownItemLabel,
+.mobileHealthRow .dropdownItem .dropdownItemLabel {
+  white-space: nowrap;
+}
+
+.dropdownItem:has(.modelHealthMeta) .dropdownItemNameRow,
+.mobileHealthRow .dropdownItemNameRow {
+  flex-wrap: nowrap;
+}
+
+.mobileHealthRow {
+  display: grid;
   flex: none;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: color-mix(in oklab, var(--primary) 85%, var(--foreground));
-  font-size: 10px;
-  line-height: 1.4;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.mobileHealthRow > button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.mobileHealthDetail {
+  grid-column: 1 / -1;
+  padding: 6px 10px;
+  font-size: var(--web-shell-text-xs, 12px);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  background: var(--muted);
+  border-radius: 6px;
+}
+
+:global(
+  [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+      [data-web-shell-compact-overlay]
+    )
+):has(.modelHealthMeta) {
+  width: min(
+    420px,
+    var(--radix-popover-content-available-width, 420px),
+    calc(100vw - 16px)
+  );
+  min-width: 0;
+}
+
+:global(
+    [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+        [data-web-shell-compact-overlay]
+      )
+  )
+  .dropdownCheck:has(.modelHealthMeta) {
+  max-height: min(
+    480px,
+    60dvh,
+    var(--radix-popover-content-available-height, 480px)
+  );
 }
 
 .modelTriggerHealthDot {
@@ -2158,10 +2208,6 @@
 
 :global([data-web-shell-model-picker]) .dropdownCheck {
   max-height: 232px;
-}
-
-:global([data-web-shell-model-picker]) .dropdownListWithHealth {
-  max-height: 292px;
 }
 
 .dropdownEmpty {

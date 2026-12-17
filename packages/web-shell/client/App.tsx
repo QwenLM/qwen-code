@@ -694,6 +694,7 @@ import { loadReadyWorkspaceSkills } from './daemon/workspace/load-ready-skills';
 import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverloadPause.js';
 import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
 import { useDaemonModelHealth } from './daemon/workspace/hooks/useDaemonModelHealth.js';
+import { ModelHealthEnabledContext } from './ModelHealthEnabledContext.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -4756,6 +4757,10 @@ export function App({
   const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const showModelHealth =
+    !managedMode &&
+    workspaceSettings.find((s) => s.key === 'ui.showModelHealth')?.values
+      .effective === true;
   const showSidebarResourceStrip =
     workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
       ?.values.effective === true;
@@ -16565,7 +16570,7 @@ export function App({
   });
   const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
     enabled:
-      !managedMode &&
+      showModelHealth &&
       connection.status === 'connected' &&
       Boolean(workspace?.actions?.loadDaemonModelHealth),
     models: connection.models,
@@ -27489,6 +27494,7 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -31713,6 +31719,7 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
+        </ModelHealthEnabledContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>

@@ -8,6 +8,7 @@ import { randomUUID } from '../utils/random-uuid.js';
 import { useWorkspaceFileChanges } from './artifacts/useWorkspaceFileChanges';
 import { useModelRefresh } from '../hooks/useModelRefresh';
 import { useDaemonModelHealth } from '../daemon/workspace/hooks/useDaemonModelHealth.js';
+import { ModelHealthEnabledContext } from '../ModelHealthEnabledContext.js';
 import { useSubscriptionLogout } from '../hooks/useSubscriptionLogout';
 import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
 import { CapacityRecoveryDialog } from './workspaces/CapacityRecoveryDialog';
@@ -463,8 +464,10 @@ export function ChatPane({
   const actions = useActions();
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const showModelHealth = useContext(ModelHealthEnabledContext);
   const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
     enabled:
+      showModelHealth &&
       connection.status === 'connected' &&
       Boolean(workspace?.actions?.loadDaemonModelHealth),
     models: connection.models,

@@ -8,7 +8,6 @@ export interface ModelHealthMessages {
   sortDefault: string;
   sortHealth: string;
   sortButtonAriaLabel: string;
-  sourceProviderBadge: string;
   sourceProviderDetail: string;
   sourceLocalDetail: string;
   localFaultOverrideDetail: string;
@@ -40,7 +39,6 @@ const EN_MESSAGES: ModelHealthMessages = {
   sortHealth: 'Health & speed',
   sortButtonAriaLabel:
     'Toggle model sort order between default and health/speed',
-  sourceProviderBadge: 'Provider',
   sourceProviderDetail: 'Source: Model Provider',
   sourceLocalDetail: 'Source: Local 15m observation',
   localFaultOverrideDetail: 'Local fault detected on this daemon',
@@ -83,7 +81,6 @@ const ZH_CN_MESSAGES: ModelHealthMessages = {
   sortDefault: '默认顺序',
   sortHealth: '按状态与速度',
   sortButtonAriaLabel: '切换模型列表排序（默认顺序 / 按状态与速度）',
-  sourceProviderBadge: '提供方',
   sourceProviderDetail: '来源：Model Provider 提供',
   sourceLocalDetail: '来源：本机近 15 分钟观测',
   localFaultOverrideDetail: '本机近期检测到故障（已覆盖状态）',
@@ -126,7 +123,6 @@ const ZH_TW_MESSAGES: ModelHealthMessages = {
   sortDefault: '預設順序',
   sortHealth: '依狀態與速度',
   sortButtonAriaLabel: '切換模型清單排序（預設順序 / 依狀態與速度）',
-  sourceProviderBadge: '提供方',
   sourceProviderDetail: '來源：Model Provider 提供',
   sourceLocalDetail: '來源：本機近 15 分鐘觀測',
   localFaultOverrideDetail: '本機近期偵測到故障（已覆寫狀態）',

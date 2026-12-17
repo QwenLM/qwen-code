@@ -16,6 +16,7 @@ import { Input } from './ui/input';
 import {
   compareModelsByHealth,
   formatModelHealthCompact,
+  formatModelHealthMetric,
   formatModelHealthTooltip,
   type ModelPickerSortMode,
   type WebShellModelRouteHealth,
@@ -25,11 +26,13 @@ import { getModelHealthMessages } from './model-health-messages';
 import styles from './ChatEditor.module.css';
 
 export function useModelHealthPickerState<
-  T extends { id: string; disabled?: boolean },
+  T extends { id: string; disabled?: boolean; description?: string },
 >(
   items: readonly T[],
   filteredItems: readonly T[],
   modelHealthById: ReadonlyMap<string, WebShellModelRouteHealth> | undefined,
+  language: string,
+  hoverEnabled: boolean,
 ) {
   const [sortMode, setSortMode] = useState<ModelPickerSortMode>('default');
   const hasModelHealth = Boolean(
@@ -42,7 +45,29 @@ export function useModelHealthPickerState<
       : filteredItems;
   const toggleSortMode = () =>
     setSortMode((prev) => (prev === 'default' ? 'health' : 'default'));
-  return { sortMode, hasModelHealth, visibleItems, toggleSortMode };
+  const hoverItems =
+    hoverEnabled && hasModelHealth
+      ? visibleItems.map((item) => {
+          const health = modelHealthById?.get(item.id);
+          if (!health || item.disabled) return item;
+          return {
+            ...item,
+            description: [
+              item.description,
+              formatModelHealthTooltip(health, language),
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          };
+        })
+      : visibleItems;
+  return {
+    sortMode: hasModelHealth ? sortMode : ('default' as const),
+    hasModelHealth,
+    visibleItems,
+    hoverItems,
+    toggleSortMode,
+  };
 }
 
 export function ModelPickerHeaderBar({
@@ -161,8 +186,7 @@ export function ModelHealthMetaRow({
   health: WebShellModelRouteHealth;
   language: string;
 }) {
-  const messages = getModelHealthMessages(language);
-  const summary = formatModelHealthCompact(health, language);
+  const summary = formatModelHealthMetric(health, language);
   if (!summary) return null;
   return (
     <span
@@ -176,11 +200,6 @@ export function ModelHealthMetaRow({
         aria-hidden="true"
       />
       <span className={styles.modelHealthMetaText}>{summary}</span>
-      {health.source === 'provider' && (
-        <span className={styles.modelHealthSourcePill}>
-          {messages.sourceProviderBadge}
-        </span>
-      )}
     </span>
   );
 }

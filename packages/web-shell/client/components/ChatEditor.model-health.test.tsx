@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { ChatEditor } from './ChatEditor';
+import { ToolbarDropdownRow } from './ToolbarDropdownRow';
 import type { WebShellModelRouteHealth } from './model-health';
 import { WebShellPortalRootContext } from '../portalRoot';
 
@@ -265,10 +266,10 @@ describe('ChatEditor model route health UI', () => {
     );
     expect(metas).toHaveLength(3);
     expect(metas[0]?.textContent).toContain('403×3');
-    expect(metas[1]?.textContent).toContain('429');
-    expect(metas[1]?.textContent).toContain('22 tok/s');
-    expect(metas[2]?.textContent).toContain('96 tok/s');
-    expect(metas[2]?.textContent).toContain('提供方');
+    expect(metas[1]?.textContent).toBe('22 tok/s');
+    expect(metas[1]?.closest('button')?.title).toContain('429');
+    expect(metas[2]?.textContent).toBe('96 tok/s');
+    expect(metas[2]?.closest('button')?.title).toContain('Model Provider');
     expect(metas[2]?.getAttribute('data-web-shell-model-health-source')).toBe(
       'provider',
     );
@@ -307,6 +308,52 @@ describe('ChatEditor model route health UI', () => {
         el.getAttribute('data-web-shell-model-health-status'),
       ),
     ).toEqual(['healthy', 'degraded', 'unhealthy']);
+  });
+
+  it('opens and closes mobile details without changing the model', () => {
+    const host = document.createElement('div');
+    container = host;
+    root = createRoot(host);
+    const onSelect = vi.fn();
+    act(() =>
+      root?.render(
+        <ToolbarDropdownRow
+          mobileSheet
+          item={{ id: 'm', label: 'Model' }}
+          activeId="other"
+          hasRichItems={false}
+          hasCheckItems
+          onSelect={onSelect}
+          overlayRoot={null}
+          health={{
+            routeKey: 'openai/m',
+            modelId: 'm',
+            authType: 'openai',
+            source: 'provider',
+            status: 'healthy',
+            outputTokensPerSec: 7.5,
+            ttftP50Ms: 300,
+            activeSessions: 2,
+            updatedAt: Date.now(),
+          }}
+          language="en"
+        />,
+      ),
+    );
+    const metric = host.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    expect(metric.textContent).toBe('7.5 tok/s');
+    act(() => metric.click());
+    expect(host.textContent).toContain('Source: Model Provider');
+    expect(host.textContent).toContain('TTFT');
+    act(() => metric.click());
+    expect(host.textContent).not.toContain('TTFT');
+    expect(onSelect).not.toHaveBeenCalled();
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-model-id]')!.click(),
+    );
+    expect(onSelect).toHaveBeenCalledWith('m');
   });
 
   it('omits trigger status dot when current model is healthy', () => {

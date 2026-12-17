@@ -47,7 +47,7 @@ import {
   getReasoningRowLabel,
 } from './ComposerReasoningControls';
 import { useModelHoverCard } from './ModelHoverCard';
-import { useComposerHover, revealDesktopModel } from './use-composer-hover';
+import { useComposerHover, revealSelectedModel } from './use-composer-hover';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
@@ -961,12 +961,18 @@ function ToolbarPopover({
   const filteredItems = searchable
     ? filterToolbarDropdownItems(items, searchQuery)
     : items;
-  const { sortMode, hasModelHealth, visibleItems, toggleSortMode } =
-    useModelHealthPickerState(items, filteredItems, modelHealthById);
+  const { sortMode, hasModelHealth, visibleItems, hoverItems, toggleSortMode } =
+    useModelHealthPickerState(
+      items,
+      filteredItems,
+      open ? modelHealthById : undefined,
+      language,
+      hoverEnabled,
+    );
   const touchSizing = mobileSheet && isCoarsePointerDevice();
   const hoverCard = useModelHoverCard({
     hoverEnabled,
-    visibleItems,
+    visibleItems: hoverItems,
     activeId,
     currentReasoning,
     effortBusy,
@@ -1044,6 +1050,7 @@ function ToolbarPopover({
             !mobileSheet && modelPicker?.mountItemDetails,
           )}
           reasoningLabel={reasoningLabel}
+          mobileSheet={mobileSheet}
           health={modelHealthById?.get(item.id)}
           language={language}
           {...hoverCard.rowHoverProps}
@@ -1053,7 +1060,8 @@ function ToolbarPopover({
   };
   const dropdownItems = (
     <div
-      className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''} ${hasModelHealth && !mobileSheet ? styles.dropdownListWithHealth : ''}`}
+      className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
+      data-mobile-model-list={pickerContext && mobileSheet ? '' : undefined}
       data-desktop-model-list={pickerContext && !mobileSheet ? '' : undefined}
       onScroll={hoverEnabled ? hoverCard.handleListScroll : undefined}
     >
@@ -1149,7 +1157,10 @@ function ToolbarPopover({
           style={{ touchAction: 'pan-y' }}
           className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
           onClick={(event) => event.stopPropagation()}
-          onOpenAutoFocus={(event) => event.preventDefault()}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            if (!modePopover) revealSelectedModel(event.target as HTMLElement);
+          }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (modePopover && selectionRef.current) {
@@ -1259,7 +1270,7 @@ function ToolbarPopover({
         onOpenAutoFocus={(event) => {
           if (!pickerContext) return;
           event.preventDefault();
-          revealDesktopModel(event.target as HTMLElement);
+          revealSelectedModel(event.target as HTMLElement);
           if (!hover?.active)
             (searchInputRef.current ?? (event.target as HTMLElement)).focus();
         }}

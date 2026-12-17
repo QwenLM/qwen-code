@@ -602,6 +602,11 @@
             }
           }
         },
+        "showModelHealth": {
+          "description": "Show recent model health metrics in the Web Shell model picker.",
+          "type": "boolean",
+          "default": false
+        },
         "autoModeAcknowledged": {
           "description": "True once the user has seen the first-time information message about the AUTO approval mode. Set automatically; not intended for manual configuration.",
           "type": "boolean",

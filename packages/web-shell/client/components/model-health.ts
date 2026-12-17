@@ -108,6 +108,34 @@ function formatErrorLong(
   return parts.join(' · ') || 'error';
 }
 
+export function formatModelHealthMetric(
+  health: WebShellModelRouteHealth,
+  locale: string,
+): string {
+  const m = getModelHealthMessages(locale);
+  if (
+    health.status !== 'unhealthy' &&
+    health.outputTokensPerSec !== undefined &&
+    health.outputTokensPerSec > 0
+  )
+    return m.tokPerSec(formatTps(health.outputTokensPerSec));
+  if (health.lastError && health.status !== 'healthy') {
+    const count = health.localFaultOverride
+      ? health.local?.errors
+      : health.errors;
+    const tag = formatErrorTag(health.lastError, m);
+    return count && count > 1 ? `${tag}×${count}` : tag;
+  }
+  if (health.status === 'unhealthy') return m.statusUnhealthy;
+  if (health.ttftP50Ms !== undefined)
+    return m.secondsShort(formatSeconds1(health.ttftP50Ms));
+  return health.status === 'healthy'
+    ? m.statusHealthy
+    : health.status === 'degraded'
+      ? m.statusDegraded
+      : m.statusUnknown;
+}
+
 export function formatModelHealthCompact(
   health: WebShellModelRouteHealth,
   locale: string,

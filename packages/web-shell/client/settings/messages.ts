@@ -576,6 +576,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.sidebar.showResourceStrip': '常驻资源水位条',
   'settings.description.ui.sidebar.showResourceStrip':
     '即使系统健康，也在 Web Shell 侧栏顶部固定显示紧凑的 Daemon 负载、内存与磁盘余量条。',
+  'settings.label.ui.showModelHealth': '显示模型健康度',
+  'settings.description.ui.showModelHealth':
+    '在 Web Shell 模型选择器中显示近期模型健康度指标。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -1111,6 +1114,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Полоса ресурсов в боковой панели',
   'settings.description.ui.sidebar.showResourceStrip':
     'Закреплять компактную полосу нагрузки, памяти и диска daemon в верхней части боковой панели Web Shell даже при нормальной работе.',
+  'settings.label.ui.showModelHealth': 'Показывать состояние моделей',
+  'settings.description.ui.showModelHealth':
+    'Показывать недавние показатели работы моделей в списке выбора модели Web Shell.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
@@ -1598,6 +1604,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عرض عبارات التحميل الدوّارة. أوقفه لإخفاء العبارات المدمجة وعبارات المضيف.',
   'settings.description.ui.showResponseTokensPerSecond':
     'عرض تقدير مباشر لمعدل الرموز في الثانية بجانب عداد الرموز أثناء البث.',
+  'settings.label.ui.showModelHealth': 'إظهار حالة النماذج',
+  'settings.description.ui.showModelHealth':
+    'عرض مؤشرات صحة النماذج الأخيرة في قائمة اختيار النموذج في Web Shell.',
   'settings.label.ui.showToolCallDetails': 'إظهار تفاصيل استدعاءات الأدوات',
   'settings.description.ui.showToolCallDetails':
     'عرض وسائط ونتائج الأدوات مضمّنة. عند إيقافه تظهر الاستدعاءات العادية كملخص من سطر واحد.',

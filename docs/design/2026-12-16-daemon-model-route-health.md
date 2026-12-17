@@ -85,7 +85,8 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
   - `packages/web-shell/client/daemon/workspace/hooks/useDaemonModelHealth.ts` fetches `/daemon/model-health` on demand (when opening the picker, with deduplication) and maps routes to `availableModels[i].id` via exact `preferenceKey` / `registryRouteKey` match first, falling back to `(authType, baseModelId)` only when unambiguous across configured models.
 - **Model picker UX (`ChatEditor.tsx`, desktop popover + mobile sheet)**:
   - Trigger button keeps zero extra width; shows a compact 6px status dot only when the currently selected model is `degraded` or `unhealthy`.
-  - Opening the picker refreshes health once and displays compact per-item indicators (`● 72 tok/s · 1.1s`, `▲ 429×3 · 24 tok/s`, `● 403 · 2m`) with hover/accessible details clearly labeling whether the source is **Model Provider** or **Local 15m observation**.
+  - Web Shell Settings → UI exposes `ui.showModelHealth` (default off). Off means no health queries, dot, metrics or sort control in any pane. Passive daemon observation continues. Changing the setting takes effect without reloading.
+  - When enabled, opening the picker refreshes health. Keep the adaptive desktop list and show speed or error code inline without adding a second line. Hover on desktop or tap the metric on mobile for source, timing, errors and active sessions without selecting the model. Missing data takes no space.
   - When at least one model has health data, a compact sort toggle (`Default` / `Health & speed`) lets the user put healthy fastest providers first and push unhealthy routes to the bottom without disturbing muscle memory by default.
 
 ## 4. Constraints, risks, and mitigations

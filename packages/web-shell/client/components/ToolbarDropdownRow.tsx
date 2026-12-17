@@ -118,6 +118,7 @@ export function ToolbarDropdownRow({
   hoverCardManaged,
   reasoningLabel,
   health,
+  mobileSheet,
   language = '',
   onHoverRow,
   onFocusRow,
@@ -137,6 +138,7 @@ export function ToolbarDropdownRow({
   hoverCardManaged?: boolean;
   reasoningLabel?: string;
   health?: WebShellModelRouteHealth;
+  mobileSheet?: boolean;
   language?: string;
   onHoverRow?: (id: string, rowElement: HTMLElement) => void;
   onFocusRow?: (id: string, rowElement: HTMLElement) => void;
@@ -145,6 +147,7 @@ export function ToolbarDropdownRow({
 }) {
   const [rowElement, setRowElement] = useState<HTMLButtonElement | null>(null);
   const [customActive, setCustomActive] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const selected = item.id === activeId && !item.disabled;
   const activeHealth = !item.disabled ? health : undefined;
   const entries = modelPicker?.displayContentByModelId;
@@ -201,10 +204,10 @@ export function ToolbarDropdownRow({
         {!pickerContext && item.description && (
           <span className={styles.dropdownItemDesc}>{item.description}</span>
         )}
-        {activeHealth && (
-          <ModelHealthMetaRow health={activeHealth} language={language} />
-        )}
       </span>
+      {activeHealth && !mobileSheet && (
+        <ModelHealthMetaRow health={activeHealth} language={language} />
+      )}
     </>
   ) : (
     item.label
@@ -271,6 +274,29 @@ export function ToolbarDropdownRow({
       )}
     </button>
   );
+  if (mobileSheet && activeHealth && !mount) {
+    return (
+      <div className={styles.mobileHealthRow}>
+        {button}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={buildModelRowTitle(item.label, activeHealth, language)}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <ModelHealthMetaRow health={activeHealth} language={language} />
+        </button>
+        {expanded && (
+          <div
+            className={styles.mobileHealthDetail}
+            data-web-shell-model-health-detail=""
+          >
+            {buildModelRowTitle(item.label, activeHealth, language)}
+          </div>
+        )}
+      </div>
+    );
+  }
   return item.disabled ? (
     <UnavailableModelTooltip
       enabled={!customActive}

@@ -85,7 +85,8 @@
   - `packages/web-shell/client/daemon/workspace/hooks/useDaemonModelHealth.ts` 按需拉取 `/daemon/model-health`（展开选择器时触发并做并发去重），优先按 `preferenceKey`/`registryRouteKey` 精确映射至 `availableModels[i].id`，仅当 `(authType, baseModelId)` 在配置中唯一时兜底，杜绝同名多提供方串台。
 - **选择器 UI（`ChatEditor.tsx`，桌面 Popover + 移动端 Sheet）**：
   - 输入框触发按钮默认零宽度增量；仅当当前选中模型处于 `degraded` 或 `unhealthy` 时显示 6px 状态点与悬浮提示。
-  - 展开选择器时自动刷新健康度，每行紧凑展示状态点与速度/报错指标（如 `● 72 tok/s · 1.1s`、`▲ 429×3 · 24 tok/s`、`● 403 · 2m前`），详情提示明确标出数据来源是 **Model Provider 提供** 还是 **本机近 15 分钟观测**。
+  - Web Shell 设置 → 界面提供 `ui.showModelHealth`（默认关闭）。关闭时各窗格不查询健康度、不展示状态点、指标或排序按钮，Daemon 继续被动观测。修改设置无需刷新。
+  - 开启后展开选择器时刷新健康度。保留桌面自适应列表，同行显示速度或错误码，不新增第二行。桌面悬停或手机点击指标即可查看来源、耗时、错误与活跃会话，不切换模型。没有数据时不占位。
   - 仅当至少 1 条模型存在健康数据时，在搜索栏旁显示轻量排序开关（`默认` / `按状态与速度`），默认不打乱原有肌肉记忆，切换后自动将健康且最快的提供方置顶、异常路由沉底。
 
 ## 4. 约束、风险与缓解

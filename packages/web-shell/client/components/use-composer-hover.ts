@@ -145,8 +145,10 @@ export type ComposerHoverContent = ReturnType<
   typeof useComposerHover
 >['hover']['model']['content'];
 
-export function revealDesktopModel(panel: HTMLElement) {
-  const list = panel.querySelector<HTMLElement>('[data-desktop-model-list]');
+export function revealSelectedModel(panel: HTMLElement) {
+  const list = panel.querySelector<HTMLElement>(
+    '[data-desktop-model-list], [data-mobile-model-list]',
+  );
   const row = list?.querySelector<HTMLElement>(
     '[data-model-id][aria-pressed="true"]',
   );
