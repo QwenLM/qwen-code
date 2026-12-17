@@ -9,6 +9,10 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': 'Watch check overdue',
+  'eventInbox.watchReadOnly':
+    'Read-only: refresh PR watches and check the owner session and workspace access.',
+  'eventInbox.dismissUnavailable': 'Persistent dismissal is unavailable.',
   'eventInbox.navTitle': 'Event Inbox',
   'eventInbox.fix': 'Fix PR…',
   'eventInbox.fixPrompt': (v) =>
@@ -113,6 +117,10 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': '看守检查已逾期',
+  'eventInbox.watchReadOnly':
+    '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
+  'eventInbox.dismissUnavailable': '暂不支持持久忽略。',
   'eventInbox.navTitle': '事件收件箱',
   'eventInbox.fix': '修复 PR…',
   'eventInbox.fixPrompt': (v) =>
@@ -216,6 +224,10 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': '監看檢查已逾期',
+  'eventInbox.watchReadOnly':
+    '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
+  'eventInbox.dismissUnavailable': '暫不支援永久忽略。',
   'eventInbox.navTitle': '事件收件匣',
   'eventInbox.fix': '修復 PR…',
   'eventInbox.fixPrompt': (v) =>
@@ -319,6 +331,10 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': 'Проверка PR просрочена',
+  'eventInbox.watchReadOnly':
+    'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
+  'eventInbox.dismissUnavailable': 'Сохранить отклонение невозможно.',
   'eventInbox.navTitle': 'Входящие события',
   'eventInbox.fix': 'Исправить PR…',
   'eventInbox.fixPrompt': (v) =>
@@ -428,6 +444,10 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': 'تأخر فحص المراقبة',
+  'eventInbox.watchReadOnly':
+    'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
+  'eventInbox.dismissUnavailable': 'التجاهل الدائم غير متاح.',
   'eventInbox.navTitle': 'صندوق الأحداث',
   'eventInbox.fix': 'إصلاح طلب السحب…',
   'eventInbox.fixPrompt': (v) =>

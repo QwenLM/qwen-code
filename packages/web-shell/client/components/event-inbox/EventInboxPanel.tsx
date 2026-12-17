@@ -106,6 +106,7 @@ import type {
   EventInboxSideSessionHost,
   EventInboxTab,
 } from './event-inbox-types';
+import { InboxRecovery } from './InboxRecovery';
 import styles from './EventInboxPanel.module.css';
 
 const LIST_POLL_MS = 3_000;
@@ -796,7 +797,9 @@ export function EventInboxPanel({
     ],
   );
 
+  const [recoveryRevision, setRecoveryRevision] = useState(0);
   const handleRefreshAll = useCallback(() => {
+    setRecoveryRevision((value) => value + 1);
     void reload();
     void reloadOther();
     void reloadStandalone();
@@ -1114,6 +1117,27 @@ export function EventInboxPanel({
         ) : null}
 
         <div className={styles.list} data-testid="event-inbox-list">
+          {available && activeTab === 'inbox' && !searchQuery.trim() && (
+            <InboxRecovery
+              client={workspace.client}
+              features={connection.capabilities?.features ?? []}
+              filter={filter}
+              revision={recoveryRevision}
+              sessions={sessionsByIdentity}
+              cwds={pollableLiveStateWorkspaceCwds.filter(
+                (cwd) =>
+                  visibleWorkspaces &&
+                  (cwd === scopedWorkspaceCwd || includeOtherWorkspaces) &&
+                  (workspaceFilter === ALL_WORKSPACES_FILTER ||
+                    workspaceFilter === cwd),
+              )}
+              ready={(cwd) =>
+                cwd === scopedWorkspaceCwd
+                  ? !catalogError && !stale && !loading
+                  : !notReadyCwds.includes(cwd)
+              }
+            />
+          )}
           {loading && sessionsByIdentity.size === 0 ? (
             <div className={styles.emptyState}>
               <Spinner />
