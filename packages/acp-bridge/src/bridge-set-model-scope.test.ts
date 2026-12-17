@@ -329,4 +329,35 @@ describe('bridge session/set_model persistDefault metadata', () => {
       await bridge.shutdown();
     }
   });
+
+  it('rejects a boundary default-scope opt-in without a visible scope before dispatch', async () => {
+    const { bridge, setModelCalls } = setupSetModelBridge();
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await expect(
+        bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: 'beta',
+          _meta: {
+            [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+            modelAtTurnBoundary: true,
+          },
+        }),
+      ).rejects.toThrow('Missing model default scope');
+      await expect(
+        bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: 'beta',
+          _meta: {
+            [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+            modelAtTurnBoundary: true,
+            modelDefaultScope: 'Everyone',
+          },
+        }),
+      ).rejects.toThrow('Missing model default scope');
+      expect(setModelCalls).toEqual([]);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });
