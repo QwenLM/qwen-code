@@ -8,6 +8,7 @@ import yargs from 'yargs';
 import type { Argv } from 'yargs';
 import { addCommand } from './add.js';
 import { runCliEntry } from '../../cli.js';
+import { parseArguments } from '../../config/parse-arguments.js';
 import {
   loadSettings,
   SettingScope,
@@ -297,6 +298,26 @@ describe('mcp add command', () => {
       expect(mockSetValue).not.toHaveBeenCalled();
     },
   );
+
+  it('propagates handler errors without reporting a usage failure', async () => {
+    const failure = new Error('Cannot read user settings');
+    mockedLoadSettings.mockImplementationOnce(() => {
+      throw failure;
+    });
+    const argv = process.argv;
+    process.argv = ['node', 'qwen', '--debug', 'mcp', 'add', 'srv', 'cmd'];
+    try {
+      await expect(parseArguments()).rejects.toBe(failure);
+    } finally {
+      process.argv = argv;
+    }
+
+    expect(mockWriteStdoutLine.mock.calls.flat().join('\n')).not.toContain(
+      'Usage: qwen mcp add',
+    );
+    expect(mockWriteStderrLine).not.toHaveBeenCalledWith(failure.message);
+    expect(mockSetValue).not.toHaveBeenCalled();
+  });
 
   it('should keep dash-prefixed server args in the add tail', async () => {
     // `unknown-options-as-args` means the server command's own flags belong in

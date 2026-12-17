@@ -226,7 +226,10 @@ export const addCommand: CommandModule = {
       .strictCommands(false)
       // Throw after reporting so a parent failure handler cannot allow a write.
       .fail((message, error, parser) => {
-        const failure = message || error?.message || 'Unknown argument error';
+        // Yargs also calls fail(null, error) before propagating a rejected handler.
+        // Let the top-level error handler report that rejection once.
+        if (!message && error) return;
+        const failure = message || 'Unknown argument error';
         writeStderrLine(failure);
         parser.showHelp(writeStdoutLine);
         throw new AlreadyReportedError(failure);
