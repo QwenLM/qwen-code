@@ -101,4 +101,14 @@ test('selects the next same-name channel on the first click while saving a fresh
   await page.locator('[data-web-shell-model-button]').click();
   await expect(alpha).toContainText('Blue2');
   await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa Blue2/);
+  await alpha.locator('xpath=../../button[@data-channel-alias]').click();
+  const editInput = page.locator('[data-channel-input]');
+  await expect(editInput).toBeVisible();
+  await editInput.fill('Saved');
+  await page
+    .locator('[data-channel-alias-save]')
+    .click({ position: { x: 4, y: 4 } });
+  await expect(page.locator('[data-channel-input]')).toHaveCount(0);
+  await expect(alpha).toContainText('Saved');
+  await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa Saved/);
 });

@@ -8,6 +8,10 @@ import {
   validChannelKey,
   writeChannelAlias,
 } from '../utils/model-channel';
+import {
+  setFocusedChannelAliasInput,
+  unsetFocusedChannelAliasInput,
+} from './model-picker-alias';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 
@@ -69,6 +73,7 @@ export function ChannelAlias({
   const draftRef = useRef<string | undefined>(undefined);
   const skipSaveRef = useRef(true);
   const containerRef = useRef<HTMLDivElement>(null);
+  const focusedInputRef = useRef<Element | null>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const wasEditingRef = useRef(false);
   const restoreFocusRef = useRef(false);
@@ -143,6 +148,20 @@ export function ChannelAlias({
     },
     [key],
   );
+  useEffect(() => {
+    if (editing || !focusedInputRef.current) return;
+    unsetFocusedChannelAliasInput(focusedInputRef.current);
+    focusedInputRef.current = null;
+  }, [editing]);
+  useEffect(
+    () => () => {
+      if (focusedInputRef.current) {
+        unsetFocusedChannelAliasInput(focusedInputRef.current);
+        focusedInputRef.current = null;
+      }
+    },
+    [],
+  );
   if (!key) return <>{children}</>;
   const validKey: string = key;
   const label = `${t('model.alias')} #${validKey.slice(0, 8)}`;
@@ -176,6 +195,7 @@ export function ChannelAlias({
         <>
           <div className="min-w-0 flex-1">{children}</div>
           <Button
+            key="edit"
             ref={editButtonRef}
             type="button"
             variant="ghost"
@@ -203,10 +223,14 @@ export function ChannelAlias({
               draftRef.current = event.target.value;
               setDraft(event.target.value);
             }}
-            onFocus={() => {
+            onFocus={(event) => {
               pendingCommitRef.current = false;
+              focusedInputRef.current = event.currentTarget;
+              setFocusedChannelAliasInput(event.currentTarget);
             }}
             onBlur={(event) => {
+              focusedInputRef.current = null;
+              unsetFocusedChannelAliasInput(event.currentTarget);
               if (skipSaveRef.current) return;
               const target = event.relatedTarget;
               const toSaveButton =
@@ -246,6 +270,7 @@ export function ChannelAlias({
             }}
           />
           <Button
+            key="save"
             type="button"
             variant="ghost"
             className="size-11"

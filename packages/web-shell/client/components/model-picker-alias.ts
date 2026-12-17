@@ -14,14 +14,33 @@ export function useChannelAliasRevision() {
   );
 }
 
+let focusedAliasInput: Element | null = null;
+
+export function setFocusedChannelAliasInput(input: Element | null) {
+  focusedAliasInput = input;
+}
+
+export function unsetFocusedChannelAliasInput(input: Element) {
+  if (focusedAliasInput === input) focusedAliasInput = null;
+}
+
 export function isChannelAliasInput(event: Event) {
   const path = event.composedPath();
   const nodes = path.length > 0 ? path : [event.target as EventTarget | null];
-  return nodes.some(
-    (node) =>
-      typeof Element !== 'undefined' &&
-      node instanceof Element &&
-      node.closest('[data-channel-input]') !== null,
+  if (
+    nodes.some(
+      (node) =>
+        typeof Element !== 'undefined' &&
+        node instanceof Element &&
+        node.closest('[data-channel-input]') !== null,
+    )
+  ) {
+    return true;
+  }
+  return Boolean(
+    typeof Element !== 'undefined' &&
+      focusedAliasInput instanceof Element &&
+      focusedAliasInput.isConnected,
   );
 }
 

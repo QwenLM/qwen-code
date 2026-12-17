@@ -8,6 +8,7 @@ import {
   withChannelAliasSearch,
 } from '../utils/model-channel';
 import { ChannelAlias, ModelChannel } from './ModelChannel';
+import { isChannelAliasInput } from './model-picker-alias';
 import { filterToolbarDropdownItems } from './toolbarDropdown';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -322,6 +323,7 @@ it('saves and returns focus when the input blurs to the save button', async () =
     focusSpy.mockRestore();
     expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Saved');
     expect(restoredFocus).toBe(true);
+    expect(host.querySelector('[data-channel-alias]')).not.toBe(saveButton);
     expect(document.activeElement).toBe(
       host.querySelector('[data-channel-alias]'),
     );
@@ -863,6 +865,41 @@ it('keeps the draft open when a deferred storage write fails', async () => {
     act(() => root.unmount());
     host.remove();
     other.remove();
+    localStorage.clear();
+  }
+});
+
+it('tracks the focused alias input across closed shadow retargeting', async () => {
+  await loadLanguage('en');
+  localStorage.clear();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={'1'.repeat(64)}>
+            <ModelChannel channelKey={'1'.repeat(64)} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector<HTMLInputElement>('[data-channel-input]')!;
+    act(() => input.focus());
+    expect(isChannelAliasInput(new Event('keydown'))).toBe(true);
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(isChannelAliasInput(new Event('keydown'))).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
     localStorage.clear();
   }
 });
