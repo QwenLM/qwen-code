@@ -445,6 +445,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
 // validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
 // the same 713 / 1,713 margins.
+// Merging main through a922ea25f6d7 (including 34a1c49a609e) on the
+// quick-recap popover branch adds five quickRecap.* keys to the three inlined
+// catalogs (EN, ZH-CN and AR) and picks up main's drift since 1c293b1b4210.
+// Measures 2,159,699 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 1,993,211); main alone was not re-measured. Main's 2,157,587 pin put the
+// hard ceiling at 2,159,300 and the merged build FAILED with exit 1
+// ("expected <= 2159300"); re-track to the merged measurement with the same
+// 713 / 1,713 margins.
 // Merging main 304ac586d181 (#20809 external-records, #20810 sub-sessions,
 // #20623 web-shell PR entries, #20033 session tree, #20865 embedder APIs,
 // #20896/#20907/#20884/#20890/#20838/#20888) on top of the 6ec4a58d9188 row
@@ -456,6 +464,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
 // inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
 // same 713 / 1,713 margins.
+// Merging main ad44566a9327 (model-hover-effort) on top of the quick-recap
+// branch measures 2,160,045 injected JS bytes on Node 22.23.4 x64 (component
+// CSS 1,993,211): both branches' new keys coexist in the three inlined
+// catalogs. Re-track to the merged measurement with the same 713 / 1,713
+// margins.
+// Merging main 93a7bbdb7732 (transcript compaction and archive follow-ups)
+// measures 2,160,059 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 1,994,806). Re-track to the merged measurement with the same 713 / 1,713
+// margins.
+// Merging main 80cb2ab6f7d8 (v0.30.5) and the quick-recap review fixes
+// measures 2,160,239 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 1,994,806). Re-track to the merged measurement with the same 713 / 1,713
+// margins.
 // Merging main 775bbd39b7e7 (the 2,159,505 model-hover-effort row) on top of
 // the 2,159,098 row plus this PR's restart-recovery dismissal keys measures
 // 2,160,152 injected JS bytes on both Node 22.23.4 and 26.12.1 (component CSS
@@ -477,7 +498,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
 // unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_010;
+// Merging main b5cd164d9cae on top of the quick-recap popover measures
+// 2,166,902 injected JS bytes on Node 22.23.4 x64 (component CSS 2,009,477),
+// tracked with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_166_902;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

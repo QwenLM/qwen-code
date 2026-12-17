@@ -282,6 +282,7 @@ import {
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
 import { SessionHeaderTitle } from './components/SessionHeaderTitle';
+import { QuickRecap } from './components/QuickRecap';
 import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
@@ -27595,6 +27596,16 @@ export function App({
     ],
   );
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
+  const showQuickRecap =
+    chatActive &&
+    chatHeaderEnabled &&
+    (connected || Boolean(connection.runtimeStopped)) &&
+    connection.sessionId &&
+    !sessionWriteBlocked &&
+    !connection.catchingUp &&
+    !sidebarSwitchingSessionId &&
+    !showMissingSessionState &&
+    transcriptSummary.hasVisibleMessages;
   const resolveUsageNavigation = useUsageNavigation(
     getLatestBlocks,
     getLatestMessages,
@@ -28971,8 +28982,23 @@ export function App({
                           : undefined
                       }
                       renderLeadingAction={
-                        compactShell && headerPrSession
+                        (compactShell && headerPrSession) || showQuickRecap
                           ? (actionClassName) => (
+                              <>
+                                {showQuickRecap && (
+                                  <QuickRecap
+                                    key={logicalSessionKey}
+                                    className={actionClassName}
+                                    subscribe={subscribeStore}
+                                    getMessages={getLatestMessages}
+                                    running={streamingState !== 'idle' || sessionHasActivePrompt}
+                                    stopped={Boolean(connection.runtimeStopped)}
+                                    approval={approvalOverlayActive}
+                                    question={Boolean(pendingAskUserApproval)}
+                                    replyOnReturn={recent.replyOnReturn}
+                                  />
+                                )}
+                                {compactShell && headerPrSession ? (
                                   <SessionPrHeaderStatus
                                     key={headerPrSession.sessionId}
                                     session={headerPrSession}
@@ -28986,6 +29012,8 @@ export function App({
                                     prDetails={prDetails}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
+                                ) : null}
+                              </>
                             )
                           : undefined
                       }

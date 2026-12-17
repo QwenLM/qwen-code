@@ -1236,7 +1236,13 @@ export function transcriptBlocksToDaemonMessages(
           break;
         }
 
-        appendToolCallMessage(messages, block.id, toolCall, blockTime);
+        appendToolCallMessage(
+          messages,
+          block.id,
+          toolCall,
+          blockTime,
+          backgroundTurn,
+        );
         toolsByCallId.set(toolCall.callId, toolCall);
         currentAssistantIdx = null;
         currentThinkingIdx = null;
@@ -1247,7 +1253,11 @@ export function transcriptBlocksToDaemonMessages(
       case 'shell': {
         const shellBlock = block as DaemonShellTranscriptBlock;
         const lastMsg = messages[messages.length - 1];
-        if (lastMsg && lastMsg.role === 'tool_group') {
+        if (
+          lastMsg &&
+          lastMsg.role === 'tool_group' &&
+          lastMsg.backgroundTurn?.turnId === backgroundTurn?.turnId
+        ) {
           const targetIdx = findShellOutputTargetIndex(lastMsg.tools);
           const targetTool = lastMsg.tools[targetIdx];
           if (targetTool) {
@@ -1281,6 +1291,7 @@ export function transcriptBlocksToDaemonMessages(
             id: block.id,
             role: 'tool_group',
             sourceBlockIds: [block.id],
+            ...(backgroundTurn ? { backgroundTurn } : {}),
             tools: [
               {
                 callId: block.id,
@@ -1411,6 +1422,7 @@ export function transcriptBlocksToDaemonMessages(
           block.id,
           permissionToolCall,
           blockTime,
+          backgroundTurn,
         );
         toolsByCallId.set(permissionToolCall.callId, permissionToolCall);
         needsNewContentMessage = true;
@@ -1719,6 +1731,7 @@ function appendToolCallMessage(
   blockId: string,
   toolCall: DaemonMessageToolCall,
   timestamp?: number,
+  backgroundTurn?: DaemonBackgroundTurn,
 ): void {
   // Native CLI groups every tool call of one scheduler batch into a single
   // bordered tool_group (mapToDisplay in useReactToolScheduler). The daemon
@@ -1739,6 +1752,7 @@ function appendToolCallMessage(
     last &&
     last.role === 'tool_group' &&
     last.id.startsWith('tg-') &&
+    last.backgroundTurn?.turnId === backgroundTurn?.turnId &&
     !isStandalone(toolCall) &&
     !last.tools.some(isStandalone)
   ) {
@@ -1749,6 +1763,7 @@ function appendToolCallMessage(
   messages.push({
     id: `tg-${blockId}`,
     role: 'tool_group',
+    ...(backgroundTurn ? { backgroundTurn } : {}),
     tools: [toolCall],
     timestamp,
     sourceBlockIds: [blockId],

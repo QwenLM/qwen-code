@@ -6369,7 +6369,22 @@ it('restores a background result marker before its first tool', () => {
     source: 'background_notification_turn_started',
     backgroundTurn,
   });
-  expect(messages[2]).toMatchObject({ role: 'tool_group' });
+  expect(messages[2]).toMatchObject({ role: 'tool_group', backgroundTurn });
+});
+
+it('marks background shell fallback groups', () => {
+  const backgroundTurn = {
+    turnId: 'auto-2',
+    taskId: 'task-2',
+    kind: 'agent' as const,
+    startedAt: 100,
+  };
+  const messages = transcriptBlocksToDaemonMessages([
+    { ...shellBlock('shell-1', 'output', 102), backgroundTurn },
+  ]);
+  expect(
+    messages.find((message) => message.role === 'tool_group'),
+  ).toMatchObject({ backgroundTurn });
 });
 
 it('does not mark a restarted task completion consumed by its previous run', () => {
