@@ -384,7 +384,7 @@ describe('EventInboxPanel', () => {
         .getByTestId('event-inbox-fallback-detail')
         .contains(screen.getByTestId('event-inbox-side-archive')),
     ).toBe(true);
-    fireEvent.click(screen.getByTestId('event-inbox-restore'));
+    fireEvent.click(screen.getByTestId('event-inbox-restore-worktree'));
     expect(mockActions.restoreWorktreeSession).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('event-inbox-confirm'));
     await waitFor(() =>

@@ -39,7 +39,11 @@ export function matchesInboxBinding(item: EventInboxItem, filter: string) {
     default: {
       const [mode, field, value] = filter.split(':');
       const match =
-        (field === 'source' ? binding?.source : binding?.role) === value;
+        (field === 'source'
+          ? binding?.source
+          : field === 'role'
+            ? role
+            : undefined) === value;
       return mode === 'exclude' ? !match : match;
     }
   }

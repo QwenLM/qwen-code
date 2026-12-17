@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
@@ -38,6 +44,8 @@ import {
 import { Button } from '../ui/button';
 import { formatPrSignalLabel } from './event-inbox-presentation';
 import type { EventInboxItem } from './event-inbox-types';
+
+const noop = () => {};
 
 export interface InboxPrProps {
   prOwner?: DaemonSessionSummary;
@@ -109,45 +117,97 @@ export function EventInboxPrActions({
   const workspace = useWorkspace();
   const watch = useAutofixPrOptional();
   const target = inboxPrTarget(card, prOwner);
+  const pr = target?.pr;
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
   const [error, setError] = useState<string>();
   const [, setNow] = useState(0);
-  const observedAt = target?.pr.activity?.observedAt;
+  const observedAt = pr?.activity?.observedAt;
   useEffect(() => {
     const delay = Date.parse(observedAt ?? '') + statusLifetime - Date.now();
     if (!(delay > 0 && delay <= statusLifetime)) return;
     const timer = window.setTimeout(() => setNow(Date.now()), delay + 1);
     return () => window.clearTimeout(timer);
   }, [observedAt]);
-  if (!target) return null;
-  const { pr, owned } = target;
   const caps = connection.capabilities ?? workspace.capabilities;
   const workspaces = caps?.workspaces ?? workspace.capabilities?.workspaces;
-  const bindings = createSessionPrWorkspaceBindings({
-    sessionId: card.sessionId,
-    sessionWorkspaceCwd: card.workspaceCwd,
-    workspaces,
-    primaryWorkspaceCwd:
-      workspaces?.find((w) => w.primary)?.cwd ??
-      workspace.capabilities?.workspaceCwd ??
-      caps?.workspaceCwd,
-    features: caps?.features,
-    client: workspace.client,
-    refreshWorkspace: onPrChange,
-  });
-  const available =
-    owned &&
-    bindings.scope.kind !== 'unknown' &&
-    bindings.scope.kind !== 'untrusted' &&
-    connection.status === 'connected' &&
-    connection.sessionId === card.sessionId &&
-    (connection.workspaceCwd ??
-      (bindings.scope.kind === 'primary' ? bindings.scope.cwd : undefined)) ===
-      card.workspaceCwd &&
-    connection.sessionContext?.kind !== 'standalone' &&
-    !connection.sessionArchived;
+  const primaryWorkspaceCwd =
+    workspaces?.find((w) => w.primary)?.cwd ??
+    workspace.capabilities?.workspaceCwd ??
+    caps?.workspaceCwd;
+  const canBind = Boolean(
+    target?.owned &&
+      connection.status === 'connected' &&
+      connection.sessionId === card.sessionId &&
+      connection.sessionContext?.kind !== 'standalone' &&
+      !connection.sessionArchived,
+  );
+  const bindings = useMemo(
+    () =>
+      canBind && target?.owned
+        ? createSessionPrWorkspaceBindings({
+            sessionId: card.sessionId,
+            sessionWorkspaceCwd: card.workspaceCwd,
+            workspaces,
+            primaryWorkspaceCwd,
+            features: caps?.features,
+            client: workspace.client,
+            refreshWorkspace: onPrChange,
+          })
+        : undefined,
+    [
+      canBind,
+      target?.owned,
+      card.sessionId,
+      card.workspaceCwd,
+      workspaces,
+      primaryWorkspaceCwd,
+      caps?.features,
+      workspace.client,
+      onPrChange,
+    ],
+  );
+  const session = useMemo(
+    () =>
+      pr
+        ? {
+            ...prOwner,
+            sessionId: card.sessionId,
+            workspaceCwd: card.workspaceCwd,
+            prs: [pr],
+          }
+        : undefined,
+    [prOwner, card.sessionId, card.workspaceCwd, pr],
+  );
   const summary = card.prSummary;
+  const available = Boolean(
+    target?.owned &&
+      bindings &&
+      bindings.scope.kind !== 'unknown' &&
+      bindings.scope.kind !== 'untrusted' &&
+      connection.status === 'connected' &&
+      connection.sessionId === card.sessionId &&
+      (connection.workspaceCwd ??
+        (bindings.scope.kind === 'primary'
+          ? bindings.scope.cwd
+          : undefined)) === card.workspaceCwd &&
+      connection.sessionContext?.kind !== 'standalone' &&
+      !connection.sessionArchived,
+  );
+  const refresh = bindings?.onRefreshPr;
+  const refreshPr = useMemo(
+    () =>
+      available && refresh && pr
+        ? async () => {
+            const updated = await refresh(pr);
+            if (updated.url !== pr.url || updated.number !== pr.number)
+              throw new Error(t('sidebar.sessionPrRefreshFailed'));
+            return updated;
+          }
+        : undefined,
+    [available, refresh, pr, t],
+  );
+  if (!target || !pr || !session) return null;
   const fresh = () =>
     inboxPrFresh(pr, Date.now(), summary?.kind === 'unresolvedThreads');
   const writable =
@@ -200,32 +260,17 @@ export function EventInboxPrActions({
       setPending(false);
     }
   };
-  const refresh = bindings.onRefreshPr;
   return (
     <>
       <SessionPrHeaderStatusView
         key={`${pr.url}:${pr.activity?.headSha}`}
-        session={{
-          ...prOwner,
-          sessionId: card.sessionId,
-          workspaceCwd: card.workspaceCwd,
-          prs: [pr],
-        }}
+        session={session}
         label={card.label}
         compact={narrow}
         readOnly={!writable}
-        onOpen={() => {}}
-        onRefreshPr={
-          available && refresh
-            ? async () => {
-                const updated = await refresh(pr);
-                if (updated.url !== pr.url || updated.number !== pr.number)
-                  throw new Error(t('sidebar.sessionPrRefreshFailed'));
-                return updated;
-              }
-            : undefined
-        }
-        prActions={writable ? bindings.prActions : undefined}
+        onOpen={noop}
+        onRefreshPr={refreshPr}
+        prActions={writable && bindings ? bindings.prActions : undefined}
       />
       {prompt && (
         <AlertDialog key={`fix:${pr.url}:${pr.activity?.headSha}`}>

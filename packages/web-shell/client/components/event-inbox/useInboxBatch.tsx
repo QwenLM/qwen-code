@@ -145,7 +145,7 @@ export function useInboxBatch(props: Props) {
     if (running.current) return;
     running.current = true;
     setBusy(true);
-    props.setError(null);
+    latest.current.props.setError(null);
     const { action, cards } = job;
     const failed = new Map(job.remaining?.failed);
     for (const card of cards) failed.delete(getSessionIdentity(card));
@@ -184,7 +184,9 @@ export function useInboxBatch(props: Props) {
           )
         : undefined;
       if (removing || action === 'release')
-        props.closeTarget(new Set(eligible.map(getSessionIdentity)));
+        latest.current.props.closeTarget(
+          new Set(eligible.map(getSessionIdentity)),
+        );
       for (const batch of inboxBatches(eligible, action)) {
         let group = batch.flatMap(resolve);
         const first = group[0];
@@ -262,14 +264,14 @@ export function useInboxBatch(props: Props) {
       if (removed) {
         try {
           if (
-            (await props.onCurrentSessionRemoved?.({
+            (await latest.current.props.onCurrentSessionRemoved?.({
               sessionId: removed.sessionId,
               workspaceCwd: removed.workspaceCwd,
             })) === false
           )
-            props.setError(t('sidebar.newSessionFailed'));
+            latest.current.props.setError(t('sidebar.newSessionFailed'));
         } catch {
-          props.setError(t('sidebar.newSessionFailed'));
+          latest.current.props.setError(t('sidebar.newSessionFailed'));
         }
       }
     } finally {
@@ -292,15 +294,20 @@ export function useInboxBatch(props: Props) {
               }
             : undefined,
         );
-        if (job.events && checked)
-          setChecked(
-            new Set(
-              selected
-                .filter((item) => failed.has(item.entityKey))
-                .map((item) => item.id),
-            ),
+        if (job.events)
+          setChecked((prevChecked) =>
+            prevChecked
+              ? new Set(
+                  latest.current.props.visible
+                    .filter(
+                      (item) =>
+                        prevChecked.has(item.id) && failed.has(item.entityKey),
+                    )
+                    .map((item) => item.id),
+                )
+              : prevChecked,
           );
-        for (const owner of owners) props.refresh(owner);
+        for (const owner of owners) latest.current.props.refresh(owner);
       }
     }
   }

@@ -122,6 +122,14 @@ it('uses the last merged binding, with review provenance as a fallback only', ()
   expect(
     matchesInboxBinding(events([{ ...first, role: 'review' }])[1], 'only'),
   ).toBe(true);
+  expect(matchesInboxBinding(events([last])[1], 'only')).toBe(true);
+  expect(matchesInboxBinding(events([last])[1], 'only:role:review')).toBe(true);
+  expect(matchesInboxBinding(events([last])[1], 'exclude:role:review')).toBe(
+    false,
+  );
+  expect(matchesInboxBinding(events([last])[1], 'only:source:review')).toBe(
+    true,
+  );
 });
 
 it('undo only removes still-live members of the original batch, never a later ack or a disappeared event', () => {

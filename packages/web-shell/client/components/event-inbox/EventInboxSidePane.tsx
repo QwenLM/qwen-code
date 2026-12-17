@@ -288,7 +288,7 @@ export function EventInboxSidePane({
                 disabled={actionBusy}
                 size="sm"
                 onClick={() => onSessionMutation(item, 'restore')}
-                data-testid="event-inbox-restore"
+                data-testid="event-inbox-restore-worktree"
               >
                 {t('sessionsOverview.restoreWorktree')}
               </Button>
