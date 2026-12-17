@@ -357,3 +357,109 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* Touch devices: the 16px Radix checkbox extends its hit area through
+   ::after; the row-control slot and preview rows become full 44px targets. */
+@media (hover: none), (pointer: coarse) {
+  .rowSelectCell {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding-top: 0;
+  }
+
+  .rowSelectCell :global([data-slot='checkbox'])::after {
+    inset: -15px;
+  }
+
+  .previewItem {
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .filterChip,
+  .textAction,
+  .safeCleanupButton {
+    min-height: 44px;
+  }
+
+  .wizardFooter button {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .governanceBar {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .filterChips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .filterChips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .filterChip {
+    flex-shrink: 0;
+  }
+
+  .batchActions {
+    min-width: 0;
+  }
+
+  .batchActionButtons {
+    flex-wrap: wrap;
+    width: 100%;
+    margin-inline-start: 0;
+    min-width: 0;
+  }
+
+  .textAction,
+  .safeCleanupButton {
+    min-height: 44px;
+  }
+
+  .safeCleanupButton {
+    max-width: 100%;
+    white-space: normal;
+    text-align: start;
+  }
+
+  .rowSelectCell {
+    order: 1;
+  }
+
+  .tagMerged,
+  .tagClosed,
+  .tagRunning,
+  .tagStale {
+    order: 7;
+    flex-shrink: 0;
+  }
+
+  .wizardPanel {
+    margin: 8px 10px 4px;
+    padding: 10px;
+  }
+
+  .wizardFooter {
+    flex-wrap: wrap;
+  }
+
+  .wizardFooter button {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 44px;
+    white-space: normal;
+    text-align: center;
+  }
+}
