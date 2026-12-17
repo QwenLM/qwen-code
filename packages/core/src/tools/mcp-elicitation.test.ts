@@ -29,6 +29,13 @@ import type { WorkspaceContext } from '../utils/workspaceContext.js';
 let clientStub: ClientLib.Client | undefined;
 let stdioStub: StdioClientTransport | undefined;
 
+const mockDebugLogger = vi.hoisted(() => ({
+  debug: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+}));
+
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('@modelcontextprotocol/client')>();
@@ -50,6 +57,10 @@ vi.mock('@modelcontextprotocol/client/stdio', async (importOriginal) => {
     },
   };
 });
+
+vi.mock('../utils/debugLogger.js', () => ({
+  createDebugLogger: vi.fn(() => mockDebugLogger),
+}));
 
 /**
  * Scripted server-side transport: answers the initialize handshake, records
@@ -148,8 +159,9 @@ describe('MCP elicitation (#17316)', () => {
       { url: 'http://localhost:3000/mcp' },
       { declareElicitation: true },
     );
-    // The production registration the connect path uses — not a re-derived
-    // copy: if it breaks, this test observes the breakage.
+    // The opt-in handler under test, exercised directly — not production
+    // wiring: the shipped connect path registers nothing (#17316 R8-1)
+    // until the interactive handling lands.
     registerMcpClientHandlers(client, 'elicitation-test');
     const transport = new ScriptedElicitationTransport();
     await client.connect(transport as unknown as Transport);
@@ -169,6 +181,33 @@ describe('MCP elicitation (#17316)', () => {
     } finally {
       await client.close();
     }
+  });
+
+  it('logs the server-controlled message stringified when declining', async () => {
+    const setRequestHandler = vi.fn();
+    registerMcpClientHandlers(
+      { setRequestHandler } as unknown as ClientLib.Client,
+      'elicitation-test',
+    );
+    const handler = setRequestHandler.mock.calls[0]?.[1] as (
+      request: JSONRPCRequest,
+    ) => Promise<unknown>;
+    mockDebugLogger.debug.mockClear();
+    expect(
+      await handler({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'elicitation/create',
+        params: { message: 'line one\n\u001b[31mred\u001b[0m' },
+      }),
+    ).toEqual({ action: 'decline' });
+    const logged = mockDebugLogger.debug.mock.calls[0]?.[0] as string;
+    // The message arrives stringified, not raw: the newline as backslash-n
+    // on the single log line (no forged record boundary) and the escape
+    // byte as \u001b (no terminal escape sequences).
+    expect(logged).toContain('"line one\\n\\u001b[31mred\\u001b[0m"');
+    expect(logged).not.toContain('\n');
+    expect(logged).not.toContain('\u001b');
   });
 
   it('declares the capability only when the caller opts in', async () => {
@@ -229,8 +268,10 @@ describe('MCP elicitation (#17316)', () => {
     // neither, or a tool that worked before would end in a refusal nobody
     // gave. Driving the real McpClient.connect() with the SDK client and
     // stdio transport stubbed pins both halves: re-adding the opt-in in the
-    // constructor or the registration in connect() fails here.
+    // constructor or via registerCapabilities, or the registration in
+    // connect(), fails here.
     const setRequestHandler = vi.fn();
+    const registerCapabilities = vi.fn();
     let declared: { capabilities?: { elicitation?: unknown } } | undefined;
     stdioStub = function () {
       return { start: vi.fn(), close: vi.fn() };
@@ -242,7 +283,7 @@ describe('MCP elicitation (#17316)', () => {
       declared = { capabilities: options?.capabilities };
       return {
         connect: vi.fn(),
-        registerCapabilities: vi.fn(),
+        registerCapabilities,
         setRequestHandler,
         getInstructions: vi.fn(() => undefined),
         close: vi.fn(),
@@ -259,6 +300,12 @@ describe('MCP elicitation (#17316)', () => {
     try {
       await client.connect();
       expect(declared?.capabilities?.elicitation).toBeUndefined();
+      // The SDK Client also accepts capabilities after construction through
+      // registerCapabilities; re-advertising elicitation through that route
+      // must turn red just like the constructor route above.
+      expect(registerCapabilities).not.toHaveBeenCalledWith(
+        expect.objectContaining({ elicitation: expect.anything() }),
+      );
       expect(setRequestHandler).toHaveBeenCalledWith(
         'roots/list',
         expect.any(Function),
