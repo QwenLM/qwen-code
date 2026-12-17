@@ -29,7 +29,7 @@ jobs:
       matrix:
         include:
           - language: 'javascript'
-            timeout: 180
+            timeout: 240
           - language: 'javascript'
             name: 'harness'
             category: 'harness'
@@ -63,7 +63,9 @@ jobs:
     # (+535 in those three days). Splitting `packages/web-shell` into its own
     # `javascript` leg via `config` (`paths`/`paths-ignore`, not `source-root`,
     # so SARIF URIs stay repo-root-relative) brings the primary leg back to
-    # ~9,150 files (below the 9,527-file / 109.4m baseline). Keeping `config`
+    # ~9,150 files. Even after the split, run 49965496343 hit 180m with
+    # BrokenCryptoAlgorithm still evaluating (88/89 complete, #21053). Allow
+    # another hour without splitting CLI and core data flow. Keeping `config`
     # off the matrix entry preserves `computeAutomationID`'s default category on
     # the primary leg (Security tab continuity). Both buildless Java legs take
     # 6.5-11.7m normally and hit 15m when `depgraph-maven-plugin` retried slow

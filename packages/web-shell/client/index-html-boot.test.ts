@@ -188,7 +188,13 @@ describe('boot watchdog in a really parsed document', () => {
     failResource(dom, 'http://localhost:5173/main.tsx', 'network failed');
     const box = fallback(dom) as HTMLElement;
     expect(box.style.backgroundColor).toBe('rgb(255, 251, 239)');
-    expect(box.style.color).toBe('rgb(26, 28, 31)');
+    expect(
+      document.documentElement.style.getPropertyValue('--web-shell-text'),
+    ).toBe('#0a0a0b');
+    expect(box.style.color).toBe('rgb(26, 26, 26)');
+    const button = box.querySelector('button') as HTMLButtonElement;
+    expect(button.style.borderTopColor).toBe('rgb(204, 204, 204)');
+    expect(button.style.backgroundColor).toBe('rgb(245, 245, 245)');
     dom.window.close();
   });
 
