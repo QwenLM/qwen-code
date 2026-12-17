@@ -117,7 +117,6 @@ import {
   useWorkspace,
   useWorkspaceActions,
   useWorkspaceEventSignals,
-  resolveSessionRetryStatus,
   type DaemonContextMemoryDetail,
   type DaemonSessionActions,
   type DaemonSessionNotice,
@@ -768,6 +767,7 @@ import {
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
 import { formatWorktreeGitLockedMessage } from './daemon/session/worktree-lock-error.js';
+import { resolveSessionRetryStatus } from './daemon/session/retry-status.js';
 import { formatWorktreeRestoreIntegrityMessage } from './daemon/session/worktree-restore-error.js';
 import { branchSavedSession } from './daemon/session/branch-saved-session';
 import { mapSupportedCommands } from './daemon/session/mappers';

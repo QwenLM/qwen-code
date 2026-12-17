@@ -40,9 +40,9 @@ import {
   useTranscriptHistory,
   useTranscriptStore,
   useWorkspace,
-  resolveSessionRetryStatus,
   type DaemonSessionActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { resolveSessionRetryStatus } from '../daemon/session/retry-status';
 import {
   isDaemonRewindUserBlock,
   type DaemonInputAnnotation,

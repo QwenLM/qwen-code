@@ -470,6 +470,12 @@ export const legacySessionTelemetryRoutes = [
     route: 'POST /session/:id/cancel',
   },
   {
+    method: 'POST',
+    path: '/session/:id/retry-now',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/retry-now',
+  },
+  {
     method: 'DELETE',
     path: '/session/:id',
     attribution: 'handler_resolved',
