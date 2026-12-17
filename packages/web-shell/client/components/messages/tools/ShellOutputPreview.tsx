@@ -132,46 +132,6 @@ function stripEscapes(text: string) {
   return last < text.length ? out + text.slice(last) : out;
 }
 
-function skipCsiContinuation(text: string, start: number) {
-  let end = start;
-  while (end < text.length && isCsiBodyByte(text.charCodeAt(end))) end++;
-  if (end < text.length && isCsiFinalByte(text.charCodeAt(end))) end++;
-  return end;
-}
-
-function findStringControlEnd(text: string, start: number) {
-  const lower = Math.max(0, start - escapeLookbackLimit);
-  for (let p = start - 1; p >= lower; p--) {
-    const code = text.charCodeAt(p);
-    if (code === 0x07 || code === 0x9c) return -1;
-    if (code === 0x1b && text.charCodeAt(p + 1) === 0x5c) return -1;
-    if (
-      code === 0x9d ||
-      code === 0x90 ||
-      code === 0x98 ||
-      code === 0x9e ||
-      code === 0x9f
-    ) {
-      const end = escapeEnd(text, p);
-      return end > start ? end : -1;
-    }
-    if (code === 0x1b) {
-      const next = text.charCodeAt(p + 1);
-      if (
-        next === 0x5d ||
-        next === 0x50 ||
-        next === 0x58 ||
-        next === 0x5e ||
-        next === 0x5f
-      ) {
-        const end = escapeEnd(text, p);
-        return end > start ? end : -1;
-      }
-    }
-  }
-  return -1;
-}
-
 function forwardEscapeSpanEnd(text: string, start: number) {
   let i = 0;
   while (i < start) {
@@ -187,6 +147,10 @@ function forwardEscapeSpanEnd(text: string, start: number) {
 }
 
 function partialEscapeStart(text: string, start: number) {
+  if (STRING_CONTROL_OPENER_RE.test(text)) {
+    const forwardEnd = forwardEscapeSpanEnd(text, start);
+    if (forwardEnd > start) return forwardEnd;
+  }
   const before = text.charCodeAt(start - 1);
   if (isEscapeStart(before)) {
     const end = escapeEnd(text, start - 1);
@@ -200,7 +164,11 @@ function partialEscapeStart(text: string, start: number) {
     scanned++;
   }
   if (scanned >= escapeLookbackLimit) {
-    return skipCsiContinuation(text, start);
+    const forwardEnd = forwardEscapeSpanEnd(text, start);
+    if (forwardEnd > start) return forwardEnd;
+    let end = start;
+    while (end < text.length && isCsiBodyByte(text.charCodeAt(end))) end++;
+    return end;
   }
   if (opener >= 0) {
     const code = text.charCodeAt(opener);
@@ -219,12 +187,6 @@ function partialEscapeStart(text: string, start: number) {
   if (opener >= 0 && text.charCodeAt(opener) === 0x1b) {
     const end = escapeEnd(text, opener);
     if (end > start) return end;
-  }
-  const stringEnd = findStringControlEnd(text, start);
-  if (stringEnd > start) return stringEnd;
-  if (STRING_CONTROL_OPENER_RE.test(text)) {
-    const forwardEnd = forwardEscapeSpanEnd(text, start);
-    if (forwardEnd > start) return forwardEnd;
   }
   return start;
 }
@@ -272,14 +234,17 @@ function liveTail(lines: unknown[]): PreviewTail {
       if (cut > 0) {
         const code = token.text.charCodeAt(cut);
         if (code >= 0xdc00 && code <= 0xdfff) cut++;
+        const recovered = partialEscapeStart(token.text, cut);
+        if (recovered > cut) cut = recovered;
         cutInLine = true;
       }
       const text = token.text.slice(cut);
       parts.push(text);
       left -= text.length;
+      if (cut > 0) left = 0;
       budget--;
     }
-    if (left && i) {
+    if (left > 1 && budget > 1 && i) {
       parts.push('\n');
       left--;
       budget--;
@@ -308,7 +273,7 @@ function liveTail(lines: unknown[]): PreviewTail {
   }
   return {
     text: visible,
-    partialHead: cutInLine && !isLineBreak(joined.charCodeAt(start)),
+    partialHead: cutInLine,
     hasSource: true,
   };
 }
@@ -345,10 +310,7 @@ function tailWindow(text: string): PreviewTail {
   if (!visible) {
     return { text: '', partialHead: false, hasSource: true };
   }
-  const partialHead =
-    start > 0 &&
-    !isLineBreak(text.charCodeAt(from)) &&
-    droppedLineHasVisibleText(text, from);
+  const partialHead = start > 0 && droppedLineHasVisibleText(text, from);
   return { text: visible, partialHead, hasSource: true };
 }
 
@@ -396,6 +358,12 @@ function latest(tail: PreviewTail, count: number) {
     );
 }
 
+function firstVisibleLine(text: string) {
+  const match = /[^\s][^\r\n\u2028\u2029]*/.exec(text.slice(0, tailLimit));
+  if (!match) return undefined;
+  return renderLine(match[0].trim(), false);
+}
+
 export function ShellOutputPreview({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
   const mobile = useIsLargeScreen(MODEL_SHEET_QUERY);
@@ -405,8 +373,7 @@ export function ShellOutputPreview({ tool }: { tool: ACPToolCall }) {
     !active && isShellResultDisplay(tool.rawOutput) ? tool.rawOutput : null;
   const tail = result ? tailWindow(result.output) : previewTail(tool, active);
   const lines = tail ? latest(tail, 3) : [];
-  const errorTail = result?.error ? tailWindow(result.error) : null;
-  const error = errorTail ? latest(errorTail, 1)[0] : undefined;
+  const error = result?.error ? firstVisibleLine(result.error) : undefined;
   const label = t('runningCommands.output.show');
   const details = <ShellToolOutput tool={tool} />;
   return (

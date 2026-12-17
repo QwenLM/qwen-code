@@ -142,6 +142,7 @@ it.each([
   ['private-mode CSI', '\x1b[?25l'],
   ['CSI cursor final', '\x1b[31H'],
   ['two-character escape', '\x1b7'],
+  ['three-character escape', '\x1b(B'],
   ['C1 CSI', '\x9b2J'],
 ])('does not leak a %s cut by the tail window boundary', (_, sequence) => {
   render('P'.repeat(100) + sequence + '\n' + 'C'.repeat(4094));
@@ -157,17 +158,30 @@ it('does not leak an OSC title cut inside its payload', () => {
   );
   expect(lines).toEqual(['…' + 'C'.repeat(159)]);
 });
-it('strips complete CSI, OSC and two-character escapes from preview text', () => {
-  render('before\n\x1b[2J\x1b]0;mytitle\x07\x1b7ok');
+it('strips complete CSI, OSC, DCS and two-/three-character escapes', () => {
+  render('before\n\x1b[2J\x1b]0;mytitle\x07\x1b7\x1b(Bok');
   const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
     (el) => el.textContent,
   );
   expect(lines).toEqual(['before', 'ok']);
+  render('before\n\x1bPdcs\x07still\x1b\\\x9dtitle\x9cok');
+  const lines2 = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines2).toEqual(['before', 'ok']);
 });
-it('fails closed on an over-cap CSI parameter run without scanning its start', () => {
-  render('0'.repeat(4_000_000));
+it('keeps the over-cap backward scan bounded', () => {
+  const text = '0'.repeat(4_000_000);
+  const spy = vi.spyOn(String.prototype, 'charCodeAt');
+  let calls = 0;
+  try {
+    render(text);
+  } finally {
+    calls = spy.mock.calls.length;
+    spy.mockRestore();
+  }
+  expect(calls).toBeLessThan(100_000);
   expect(container.textContent).toContain('No preview available');
-  expect(container.textContent).not.toContain('000000');
 });
 it('does not split a surrogate pair in a live frame tail', () => {
   render(
@@ -506,4 +520,113 @@ it('does not mark the next line when the cut line is whitespace only', () => {
   expect(
     [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
   ).toEqual(['bbbbbbbbbb', '…' + 'c'.repeat(159)]);
+});
+it('does not resume inside an OSC payload that contains a CSI opener', () => {
+  render(
+    'P'.repeat(100) + '\x1b]0;title \x1b[' + '0'.repeat(4100) + 'hello\x07',
+  );
+  expect(container.textContent).toContain('No preview available');
+  expect(container.querySelector('[dir="ltr"]')).toBeNull();
+  render(
+    'P'.repeat(100) + '\x1b]0;title \x9b' + '0'.repeat(4100) + 'hello\x07',
+  );
+  expect(container.textContent).toContain('No preview available');
+  expect(container.querySelector('[dir="ltr"]')).toBeNull();
+});
+it('skips a DCS payload with an inner OSC and BEL through its ST terminator', () => {
+  render(
+    '\x1bP' +
+      'x'.repeat(100) +
+      '\x1b]' +
+      'y'.repeat(100) +
+      '\x07' +
+      'z'.repeat(4000) +
+      '\x9c' +
+      'TAIL',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['TAIL']);
+});
+it('does not consume a final-range byte after an over-cap body-byte run', () => {
+  render(' '.repeat(13000) + 'WORLD');
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…WORLD']);
+  render('0'.repeat(13000) + 'END');
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…END']);
+  render('\x1b]0;' + ' '.repeat(13000) + 'TITLE');
+  expect(container.textContent).toContain('No preview available');
+  expect(container.textContent).not.toContain('TITLE');
+});
+it('does not leak an escape sequence cut by the live tail token boundary', () => {
+  render(
+    {
+      ansiOutput: [
+        [
+          {
+            text: 'P'.repeat(100) + '\x1b[31m' + '\n' + 'C'.repeat(4092),
+          },
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…' + 'C'.repeat(159)]);
+});
+it('keeps the leading ellipsis when the live token budget runs out mid-line', () => {
+  render(
+    {
+      ansiOutput: [
+        [{ text: 'head' }],
+        [
+          ...Array.from({ length: 400 }, () => ({ text: 'a' })),
+          ...Array.from({ length: 400 }, () => ({ text: '' })),
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…' + 'a'.repeat(112)]);
+});
+it('does not splice an older token after a live low-surrogate cut', () => {
+  render(
+    {
+      ansiOutput: [
+        [
+          { text: 'Z' },
+          {
+            text: 'a'.repeat(100) + '\uD83D\uDE42' + '\n' + 'b'.repeat(4094),
+          },
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['…' + 'b'.repeat(159)]);
+});
+it('does not mark a complete line when the cut aligns with a line break', () => {
+  render('A'.repeat(100) + '\n' + '\n'.repeat(4090) + 'short');
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['short']);
+});
+it('does not mark lines after an escape-only dropped prefix', () => {
+  render('\x1b[0m'.repeat(1100) + 'A'.repeat(20));
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['A'.repeat(20)]);
+});
+it('shows the first error line instead of the tail', () => {
+  render({ ...result, error: '\nfirst error line\nsecond error line' });
+  expect(container.textContent).toContain('first error line');
+  expect(container.textContent).not.toContain('second error line');
 });
