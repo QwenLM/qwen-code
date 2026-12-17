@@ -3065,7 +3065,11 @@ async function rebuildFromSessionJsonl(
             rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
           }
         }
-        if (nextCache && !rejectedSupplemental) {
+        if (
+          nextCache &&
+          !rejectedSupplemental &&
+          !hasSessionTelemetrySidecar(filePath)
+        ) {
           nextCache.set(filePath, {
             mtimeMs: entryStats.mtimeMs,
             ctime: entryStats.nativeCtimeNs,
@@ -3178,7 +3182,10 @@ async function rebuildFromSessionJsonl(
         );
         omittedPaths.delete(filePath);
         if (nextCache) {
-          if (scopeArgs.rejectedSupplemental) {
+          if (
+            scopeArgs.rejectedSupplemental ||
+            hasSessionTelemetrySidecar(filePath)
+          ) {
             nextCache.delete(filePath);
           } else {
             const hydratedId = statsDevIno(stats);

@@ -138,27 +138,12 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     files: { linesAdded: 0, linesRemoved: 0 },
   });
 
-  it('does not keep the covered-session early-exit when a telemetry sidecar appears after the cached load', async () => {
-    const sessionId = 'covered-sidecar-appears';
-    const project = '/repro/project';
-    const filePath = new SessionService(project, {
-      runtimeBaseDir: process.env['QWEN_HOME']!,
-    }).getSessionTranscriptPath(sessionId);
-    writeTranscript(
-      path.basename(path.dirname(path.dirname(filePath))),
-      sessionId,
-      { cwd: project, day: '2026-06-11', durationMs: 1200, tokens: 110 },
-    );
-    seedPersisted([persistedRec(sessionId, 110)]);
-
-    const first = await loadUsageHistoryWithLive({ sinceMs: 0 });
-    expect(totalTokensOf(aggregateUsage(first, 'all'))).toBe(110);
-
+  const writeSidecar = (filePath: string, sessionId: string) => {
     fs.writeFileSync(
       sessionTelemetrySidecarPathForTranscript(filePath),
       JSON.stringify({
         sessionId,
-        cwd: project,
+        cwd: '/repro/project',
         uuid: 'sidecar-1',
         parentUuid: 'u3',
         timestamp: '2026-06-11T00:05:00.000Z',
@@ -181,8 +166,50 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
         },
       }) + '\n',
     );
+  };
+
+  const seedCoveredSession = (sessionId: string) => {
+    const filePath = new SessionService('/repro/project', {
+      runtimeBaseDir: process.env['QWEN_HOME']!,
+    }).getSessionTranscriptPath(sessionId);
+    writeTranscript(
+      path.basename(path.dirname(path.dirname(filePath))),
+      sessionId,
+      {
+        cwd: '/repro/project',
+        day: '2026-06-11',
+        durationMs: 1200,
+        tokens: 110,
+      },
+    );
+    seedPersisted([persistedRec(sessionId, 110)]);
+    return filePath;
+  };
+
+  it('does not keep the covered-session early-exit when a telemetry sidecar appears after the cached load', async () => {
+    const sessionId = 'covered-sidecar-appears';
+    const filePath = seedCoveredSession(sessionId);
+
+    const first = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(first, 'all'))).toBe(110);
+
+    writeSidecar(filePath, sessionId);
 
     const second = await loadUsageHistoryWithLive({ sinceMs: 0 });
     expect(totalTokensOf(aggregateUsage(second, 'all'))).toBe(610);
+  });
+
+  it('does not reuse a sidecar-derived summary after the telemetry sidecar is removed', async () => {
+    const sessionId = 'covered-sidecar-removed';
+    const filePath = seedCoveredSession(sessionId);
+    writeSidecar(filePath, sessionId);
+
+    const withSidecar = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(withSidecar, 'all'))).toBe(610);
+
+    fs.rmSync(sessionTelemetrySidecarPathForTranscript(filePath));
+
+    const afterRemoval = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(110);
   });
 });
