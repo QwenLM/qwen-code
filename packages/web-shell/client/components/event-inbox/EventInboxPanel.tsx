@@ -20,7 +20,6 @@ import {
   ArrowLeftIcon,
   CheckCheckIcon,
   CheckIcon,
-  CornerDownRightIcon,
   GitBranchIcon,
   InboxIcon,
   PowerOffIcon,
@@ -107,6 +106,11 @@ import type {
   EventInboxTab,
 } from './event-inbox-types';
 import { InboxRecovery } from './InboxRecovery';
+import {
+  InboxParent,
+  InboxPrCounts,
+  indexInboxRelations,
+} from './InboxRelations';
 import styles from './EventInboxPanel.module.css';
 
 const LIST_POLL_MS = 3_000;
@@ -455,6 +459,10 @@ export function EventInboxPanel({
     ],
   );
 
+  const relations = useMemo(
+    () => indexInboxRelations(cards, trustedWorkspaceCwds),
+    [cards, trustedWorkspaceCwds],
+  );
   const duplicateLiveSessionIds = useMemo(() => {
     const liveCounts = new Map<string, number>();
     for (const card of cards) {
@@ -1260,14 +1268,13 @@ export function EventInboxPanel({
                         ? card.label
                         : (item.daemonIssue?.message ?? item.entityKey)}
                     </span>
-                    {item.parentLabel ? (
-                      <Badge variant="ghost">
-                        <CornerDownRightIcon size={11} aria-hidden="true" />
-                        {t('eventInbox.parentSession', {
-                          name: item.parentLabel,
-                        })}
-                      </Badge>
-                    ) : null}
+                    {card && (
+                      <InboxParent
+                        card={card}
+                        relations={relations}
+                        open={onOpenSession}
+                      />
+                    )}
                   </div>
 
                   {progressSession && (
@@ -1289,6 +1296,9 @@ export function EventInboxPanel({
                           sessionId={card.sessionId}
                           compact
                         />
+                      ) : null}
+                      {card?.prs?.length ? (
+                        <InboxPrCounts card={card} relations={relations} />
                       ) : null}
                     </div>
 
@@ -1401,6 +1411,7 @@ export function EventInboxPanel({
             {selectedItem ? (
               <EventInboxSidePane
                 {...prProps}
+                relations={relations}
                 item={selectedItem}
                 isResolved={selectedIsResolved}
                 resolvedReason={
@@ -1471,6 +1482,7 @@ export function EventInboxPanel({
         >
           <EventInboxSidePane
             {...prProps}
+            relations={relations}
             item={selectedItem}
             isResolved={selectedIsResolved}
             resolvedReason={
