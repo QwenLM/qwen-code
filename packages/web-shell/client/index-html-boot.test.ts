@@ -134,6 +134,21 @@ describe('boot watchdog in a really parsed document', () => {
     dom.window.close();
   });
 
+  it.each([
+    [undefined, '#0d0d0d'],
+    ['light', '#f8f9fb'],
+  ] as const)(
+    'sets the browser color before mount for theme %s',
+    (theme, color) => {
+      const dom = bootDocument(undefined, undefined, theme);
+      const meta = dom.window.document.querySelector(
+        'meta[name="theme-color"]',
+      );
+      expect(meta?.getAttribute('content')).toBe(color);
+      dom.window.close();
+    },
+  );
+
   it('renders the fallback when a module fails to load', () => {
     const dom = bootDocument();
 
