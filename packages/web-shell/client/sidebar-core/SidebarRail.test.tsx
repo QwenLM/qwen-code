@@ -463,4 +463,35 @@ describe('SidebarNavigationSheet', () => {
       'Artifacts',
     ]);
   });
+
+  it('pairs Channels cleanly in the tools group when legacy channel-events is absent', () => {
+    const withoutChannelEvents = fullEntries.filter(
+      (e) => e.key !== 'channel-events',
+    );
+    const baseline = mountSheet({
+      promoteLive: false,
+      entries: withoutChannelEvents,
+    });
+    expect(baseline.groups[2]).toEqual([
+      'Channels',
+      'Live',
+      'Plugins',
+      'Agents',
+    ]);
+    const toolsGroup = document.body.querySelectorAll(
+      `[data-web-shell-sidebar-more] nav .${styles.navigationGroup}`,
+    )[2]!;
+    expect(
+      toolsGroup.querySelectorAll(`.${styles.navigationPair}`),
+    ).toHaveLength(2);
+
+    act(() => root!.unmount());
+    host!.remove();
+
+    const promoted = mountSheet({
+      promoteLive: true,
+      entries: withoutChannelEvents,
+    });
+    expect(promoted.groups[2]).toEqual(['Channels', 'Plugins', 'Agents']);
+  });
 });
