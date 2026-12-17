@@ -303,6 +303,7 @@ import {
   applyApprovalErrorToolSpanStatus,
   applyEarlyTerminalToolSpanStatus,
   buildSchedulerToolSpanAttrs,
+  mapCancelToBlockedDecision,
   mapConfirmationOutcomeToApproval,
   mapConfirmationOutcomeToBlockedDecision,
   setToolSpanApprovalFailure,
@@ -1635,6 +1636,8 @@ interface CoreToolSchedulerOptions {
    * `awaiting_approval`.
    */
   readOnlyRefusalMessage?: string;
+  /** Source recorded for the answers to confirmation requests. */
+  confirmationSource?: ToolBlockedSource;
   /** Whether the batch still accepts terminal output from its permission hook. */
   shouldEmitPermissionPromptTerminalSequence?: () => boolean;
 }
@@ -2732,7 +2735,8 @@ export class CoreToolScheduler {
    * can drill into the trace if they need finer-grained attribution.
    */
   private getBlockedSource(): ToolBlockedSource {
-    return this.config.getIdeMode?.() ? 'ide' : 'cli';
+    const { confirmationSource } = this.schedulerOptions;
+    return confirmationSource ?? (this.config.getIdeMode?.() ? 'ide' : 'cli');
   }
 
   /**
@@ -5678,16 +5682,12 @@ export class CoreToolScheduler {
       if (toolSpan) {
         setToolSpanCancelled(toolSpan);
       }
-      // Explicit user Cancel takes precedence over a concurrent global
-      // abort: when both are true, treat it as an explicit cancel so
-      // dashboards counting `decision: 'aborted'` aren't polluted by
-      // benign user actions that race with shutdown.
-      const explicitCancel = outcome === ToolConfirmationOutcome.Cancel;
-      this.finalizeBlockedSpan(
-        callId,
-        explicitCancel ? 'cancel' : 'aborted',
-        explicitCancel ? this.getBlockedSource() : 'system',
+      const { decision, source } = mapCancelToBlockedDecision(
+        outcome,
+        payload?.cancelReason,
+        this.getBlockedSource(),
       );
+      this.finalizeBlockedSpan(callId, decision, source);
       this.finalizeToolSpan(callId);
     } else if (outcome === ToolConfirmationOutcome.ModifyWithEditor) {
       const waitingToolCall = toolCall as WaitingToolCall;
