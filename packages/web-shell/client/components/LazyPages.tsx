@@ -7,16 +7,8 @@ export const AgentsManagerPage = lazy(async () => ({
   default: (await import('./agents/AgentsManagerPage')).AgentsManagerPage,
 }));
 
-export const ChannelEventsPage = lazy(async () => ({
-  default: (await import('./channels/ChannelEventsPage')).ChannelEventsPage,
-}));
-
 export const ChannelsHubPage = lazy(async () => ({
   default: (await import('./channels/ChannelsHubPage')).ChannelsHubPage,
-}));
-
-export const ChannelsManagerPage = lazy(async () => ({
-  default: (await import('./channels/ChannelsManagerPage')).ChannelsManagerPage,
 }));
 
 const Connections = lazy(async () => ({

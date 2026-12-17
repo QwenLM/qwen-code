@@ -64,7 +64,6 @@ vi.mock('./ChannelEventsPage', () => ({
         data-embedded={String(props['embedded'])}
         data-workspace={String(props['workspaceCwd'] ?? '')}
         data-channel={String(props['initialChannel'] ?? '')}
-        data-filter-request={String(props['channelFilterRequest'] ?? '')}
       />
     );
   },

@@ -1120,7 +1120,7 @@ describe('ChannelEventsPage', () => {
     );
   });
 
-  it('omits the standalone header when embedded and preserves initialChannel across workspace switch', async () => {
+  it('omits the standalone header when embedded and clears the seeded channel filter on workspace switch', async () => {
     workspaceState.current.capabilities.workspaces = [
       { id: 'ws-a', cwd: '/workspace/a', primary: true, trusted: true },
       { id: 'ws-b', cwd: '/workspace/b', primary: false, trusted: true },
@@ -1134,7 +1134,6 @@ describe('ChannelEventsPage', () => {
             embedded
             workspaceCwd="/workspace/b"
             initialChannel="fresh-bot"
-            channelFilterRequest={1}
           />
         </I18nProvider>,
       );
@@ -1151,21 +1150,13 @@ describe('ChannelEventsPage', () => {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
-          <ChannelEventsPage
-            embedded
-            workspaceCwd="/workspace/a"
-            initialChannel="alpha-bot"
-            channelFilterRequest={2}
-          />
+          <ChannelEventsPage embedded workspaceCwd="/workspace/a" />
         </I18nProvider>,
       );
     });
 
-    expect(eventsMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        workspaceCwd: '/workspace/a',
-        channel: 'alpha-bot',
-      }),
-    );
+    const lastCall = eventsMock.mock.calls.at(-1)?.[0];
+    expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/a' });
+    expect(lastCall?.channel).toBeUndefined();
   });
 });

@@ -41,7 +41,6 @@ export function ChannelsHubPage({
   const [logChannelFilter, setLogChannelFilter] = useState<
     string | undefined
   >();
-  const [logFilterRequest, setLogFilterRequest] = useState(0);
 
   useEffect(() => {
     if (navigationRequest === undefined) return;
@@ -49,7 +48,6 @@ export function ChannelsHubPage({
       setSelectedWorkspaceCwd(initialWorkspaceCwd);
     }
     setLogChannelFilter(undefined);
-    setLogFilterRequest((count) => count + 1);
   }, [initialWorkspaceCwd, navigationRequest]);
 
   const handleTabChange = useCallback(
@@ -57,7 +55,6 @@ export function ChannelsHubPage({
       const nextTab = value as ChannelsHubTab;
       if (nextTab === 'logs') {
         setLogChannelFilter(undefined);
-        setLogFilterRequest((count) => count + 1);
       }
       onTabChange(nextTab);
     },
@@ -70,7 +67,6 @@ export function ChannelsHubPage({
         setSelectedWorkspaceCwd(workspaceCwd);
       }
       setLogChannelFilter(channelName);
-      setLogFilterRequest((count) => count + 1);
       onTabChange('logs');
     },
     [onTabChange],
@@ -132,7 +128,6 @@ export function ChannelsHubPage({
             workspaceCwd={selectedWorkspaceCwd}
             onWorkspaceCwdChange={setSelectedWorkspaceCwd}
             initialChannel={logChannelFilter}
-            channelFilterRequest={logFilterRequest}
           />
         ) : null}
       </TabsContent>

@@ -58,7 +58,6 @@ interface ChannelEventsPageProps {
   workspaceCwd?: string;
   onWorkspaceCwdChange?: (cwd: string) => void;
   initialChannel?: string;
-  channelFilterRequest?: number;
 }
 
 const EVENT_TYPES = ['inbound', 'outbound', 'task', 'poll'] as const;
@@ -106,7 +105,6 @@ export function ChannelEventsPage({
   workspaceCwd: controlledWorkspaceCwd,
   onWorkspaceCwdChange,
   initialChannel,
-  channelFilterRequest,
 }: ChannelEventsPageProps) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -148,25 +146,12 @@ export function ChannelEventsPage({
   );
   const [type, setType] = useState<EventTypeFilter>('all');
   const prevWorkspaceCwdRef = useRef<string | undefined>(workspaceCwd);
-  const appliedFilterRequestRef = useRef<number | undefined>(
-    channelFilterRequest,
-  );
 
   useEffect(() => {
-    const workspaceChanged = prevWorkspaceCwdRef.current !== workspaceCwd;
-    const filterRequested =
-      channelFilterRequest !== undefined &&
-      channelFilterRequest !== appliedFilterRequestRef.current;
+    if (prevWorkspaceCwdRef.current === workspaceCwd) return;
     prevWorkspaceCwdRef.current = workspaceCwd;
-    if (filterRequested) {
-      appliedFilterRequestRef.current = channelFilterRequest;
-      setChannel(initialChannel || ALL_CHANNELS);
-      return;
-    }
-    if (workspaceChanged) {
-      setChannel(ALL_CHANNELS);
-    }
-  }, [channelFilterRequest, initialChannel, workspaceCwd]);
+    setChannel(ALL_CHANNELS);
+  }, [workspaceCwd]);
 
   const handleSelectWorkspace = useCallback(
     (cwd: string) => {

@@ -12028,6 +12028,10 @@ export function App({
       (item) => item === 'channels' || item === 'channelEvents',
     ) ??
       false);
+  // `/channel-events` is the legacy deep link into the Channels hub's logs
+  // tab; both panels render and key the same hub instance.
+  const channelsHubActive =
+    activePanel === 'channels' || activePanel === 'channel-events';
   useEffect(() => {
     setSidebarSection((current) =>
       liveSidebarEnabled && connection.sessionContext?.kind === 'live'
@@ -12042,7 +12046,7 @@ export function App({
     liveSidebarEnabled,
   ]);
   useEffect(() => {
-    if (activePanel === 'channels' || activePanel === 'channel-events') {
+    if (channelsHubActive) {
       setSidebarSection('channels');
       return;
     }
@@ -12069,6 +12073,7 @@ export function App({
     }
   }, [
     activePanel,
+    channelsHubActive,
     channelSidebarEnabled,
     connection.sessionContext?.kind,
     liveSidebarEnabled,
@@ -12091,7 +12096,7 @@ export function App({
     activePanel === 'agents' ||
     activePanel === 'extensions'
       ? 'home'
-      : activePanel === 'channel-events' && !channelNavigationEnabled
+      : channelsHubActive && !channelNavigationEnabled
         ? 'channels'
         : activePanel) ??
     (mainView === 'chat' || mainView === 'cockpit' || mainView === 'split'
@@ -13029,8 +13034,7 @@ export function App({
     activePanel === 'skills' ||
     activePanel === 'agents' ||
     activePanel === 'plugins' ||
-    activePanel === 'channels' ||
-    activePanel === 'channel-events' ||
+    channelsHubActive ||
     activePanel === 'event-inbox' ||
     activePanel === 'live' ||
     activePanel === 'workspaces' ||
@@ -13039,8 +13043,7 @@ export function App({
     activePanel === 'plugins'
       ? pluginTabRef
       : activePanel === 'extensions' ||
-          activePanel === 'channels' ||
-          activePanel === 'channel-events' ||
+          channelsHubActive ||
           activePanel === 'event-inbox' ||
           activePanel === 'live' ||
           activePanel === 'workspaces'
@@ -29194,9 +29197,7 @@ export function App({
                     }
                     key={
                       activeCustomPanel?.panelKey ??
-                      (activePanel === 'channel-events'
-                        ? 'channels'
-                        : activePanel)
+                      (channelsHubActive ? 'channels' : activePanel)
                     }
                   >
                     <ShadowDomBoundary
@@ -29451,8 +29452,7 @@ export function App({
                           workspaceId: managedWorkspaceId ?? undefined,
                         } : undefined}
                       />
-                    ) : activePanel === 'channels' ||
-                      activePanel === 'channel-events' ? (
+                    ) : channelsHubActive ? (
                       <ChannelsHubPage
                         channelSetupTypes={channelSetupTypes}
                         activeTab={
