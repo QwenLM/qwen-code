@@ -159,9 +159,11 @@ describe('LlmChat retry backoff governance', () => {
       { status: 503 },
     );
     const singleAttemptFlags: Array<boolean | undefined> = [];
+    const boundedRetriesFlags: Array<boolean | undefined> = [];
     let innerAttempts = 0;
     mockRetryWithBackoff.mockImplementation(async (apiCall, options) => {
       singleAttemptFlags.push(options?.singleAttempt);
+      boundedRetriesFlags.push(options?.boundedRetries);
       const attempts = options?.singleAttempt ? 1 : 7;
       let lastError: unknown;
       for (let i = 0; i < attempts; i++) {
@@ -183,6 +185,9 @@ describe('LlmChat retry backoff governance', () => {
 
     expect(caughtError).toBe(error);
     expect(singleAttemptFlags).toEqual([undefined, true, true]);
+    // Provider SDK retries stay disabled on every LlmChat attempt; this ladder
+    // owns the whole request budget.
+    expect(boundedRetriesFlags).toEqual([true, true, true]);
     // First round keeps the 7-attempt ladder; each outer round adds one probe.
     expect(innerAttempts).toBe(7 + 1 + 1);
     expect(generateContentStream).toHaveBeenCalledTimes(7 + 1 + 1);

@@ -264,13 +264,15 @@ async function sleepWithHeartbeat(
 async function observedDelay(
   delayMs: number,
   sleep: () => Promise<void>,
-): Promise<void> {
+): Promise<number> {
   const endWait = beginRetryWait(delayMs);
+  const startedAt = Date.now();
   try {
     await sleep();
   } finally {
     endWait();
   }
+  return Date.now() - startedAt;
 }
 
 /**
@@ -378,13 +380,14 @@ export async function retryWithBackoff<T>(
           `Attempt ${iterationCount}: response rejected by content check. ` +
             `Retrying with backoff in ${Math.ceil(delayMs / 1000)}s...`,
         );
-        await observedDelay(delayMs, () => delay(delayMs, signal));
+        retryTotalDelayMs += await observedDelay(delayMs, () =>
+          delay(delayMs, signal),
+        );
         // Note: this inflates retryTotalDelayMs beyond what onRetry/ApiRetryEvent
         // reports — content-retry delays are invisible in the api_retry telemetry
         // channel (onRetry only fires from the catch-block error path). The LLM
         // span's retry_total_delay_ms attribute includes ALL delays (content +
         // error), which is the accurate "total time the user waited in backoff."
-        retryTotalDelayMs += delayMs;
         currentDelay = Math.min(maxDelayMs, currentDelay * 2);
         continue;
       }
@@ -536,7 +539,7 @@ export async function retryWithBackoff<T>(
         }
 
         // Heartbeat sleep — chunked to keep CI alive
-        await observedDelay(delayMs, () =>
+        retryTotalDelayMs += await observedDelay(delayMs, () =>
           sleepWithHeartbeat(delayMs, {
             attempt: reportedAttempt,
             error,
@@ -545,7 +548,6 @@ export async function retryWithBackoff<T>(
             signal,
           }),
         );
-        retryTotalDelayMs += delayMs;
 
         // Clamp attempt so the while-loop never exits
         if (attempt >= maxAttempts) {
@@ -619,8 +621,10 @@ export async function retryWithBackoff<T>(
 
         // Abort-aware: a cancelled request must not stay parked for the full
         // delay (including a provider-directed Retry-After wait).
-        await observedDelay(actualDelayMs, () => waitPromise);
-        retryTotalDelayMs += actualDelayMs;
+        retryTotalDelayMs += await observedDelay(
+          actualDelayMs,
+          () => waitPromise,
+        );
       }
     }
   }

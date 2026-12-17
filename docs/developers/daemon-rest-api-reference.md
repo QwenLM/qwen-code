@@ -82,6 +82,14 @@ Creation with `startupConfig: { modelServiceId, reasoningEffort? }` additionally
 when the Agent finishes. Subscribe first, then correlate `turn_complete` or
 `turn_error` by `promptId`.
 
+While a live model-retry backoff is active, the session advertises an ephemeral
+`retryStatus` object (`attempt`, `maxRetries`, `delayMs`, `retryAt`, optional
+`statusCode`, `phase`, `errorMessage`) on `GET /session/:id/status`, active
+workspace session rows, and the workspace live-state snapshot, and emits
+matching `retry_status` SSE frames (`active: true` while retrying, `active: false`
+when cleared). The state is in-memory only and never persisted. Call
+`POST /session/:id/retry-now` to skip the active wait.
+
 ## Permissions
 
 | Operation                                                                                               | Capability                | Scope                | TypeScript SDK                            |

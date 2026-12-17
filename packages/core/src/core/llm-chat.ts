@@ -6527,6 +6527,7 @@ export class LlmChat {
       extraRetryErrorCodes,
       persistentMode,
       signal: params.config?.abortSignal,
+      boundedRetries: true,
       ...(singleAttempt ? { singleAttempt } : {}),
       ...(persistentMode
         ? {

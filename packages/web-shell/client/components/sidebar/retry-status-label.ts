@@ -5,13 +5,19 @@ type Translate = (
   vars?: Record<string, string | number>,
 ) => string;
 
+export function compactRetryReasonText(
+  message: string | undefined,
+): string | undefined {
+  const collapsed = message?.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return undefined;
+  return collapsed.length <= 28 ? collapsed : `${collapsed.slice(0, 27)}…`;
+}
+
 function compactRetryReason(
   status: DaemonSessionRetryStatus,
 ): string | undefined {
   if (status.statusCode !== undefined) return String(status.statusCode);
-  const collapsed = status.errorMessage?.replace(/\s+/g, ' ').trim();
-  if (!collapsed) return undefined;
-  return collapsed.length <= 28 ? collapsed : `${collapsed.slice(0, 27)}…`;
+  return compactRetryReasonText(status.errorMessage);
 }
 
 export function formatRetryStatusLabel(

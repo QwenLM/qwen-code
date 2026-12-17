@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { redactSensitiveText } from '../../ui/utils/textUtils.js';
+
 export const RETRY_STATUS_NOTIFICATION_METHOD =
   'qwen/notify/session/retry-status';
 
@@ -71,7 +73,7 @@ export function sanitizeRetryErrorMessage(
   message: unknown,
 ): string | undefined {
   if (typeof message !== 'string') return undefined;
-  const collapsed = message.replace(/\s+/g, ' ').trim();
+  const collapsed = redactSensitiveText(message).replace(/\s+/g, ' ').trim();
   if (!collapsed) return undefined;
   if (collapsed.length <= MAX_ERROR_MESSAGE_LENGTH) return collapsed;
   return `${collapsed.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1).trimEnd()}…`;

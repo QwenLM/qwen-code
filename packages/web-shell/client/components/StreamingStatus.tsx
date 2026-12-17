@@ -3,6 +3,7 @@ import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
 import { formatTokenCount } from '../utils/formatTokenCount';
+import { compactRetryReasonText } from './sidebar/retry-status-label';
 import styles from './StreamingStatus.module.css';
 
 export interface StreamingRetryStatus {
@@ -235,9 +236,7 @@ export function StreamingStatus({
   const retryCompactReason = retryStatus
     ? retryStatus.statusCode !== undefined
       ? String(retryStatus.statusCode)
-      : retryStatus.errorMessage
-        ? compactRetryReason(retryStatus.errorMessage)
-        : undefined
+      : compactRetryReasonText(retryStatus.errorMessage)
     : undefined;
   const retryLine = retryCompactReason
     ? `${retryStatusLabel} · ${retryCompactReason}`
@@ -367,11 +366,6 @@ export function StreamingStatus({
       )}
     </>
   );
-}
-
-function compactRetryReason(message: string): string {
-  const collapsed = message.replace(/\s+/g, ' ').trim();
-  return collapsed.length <= 28 ? collapsed : `${collapsed.slice(0, 27)}…`;
 }
 
 function formatTokensPerSecond(rate: number): string {

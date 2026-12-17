@@ -1030,6 +1030,32 @@ describe('REST integration documentation contract', () => {
     );
   });
 
+  it('documents the live retry status surface across the prose docs', () => {
+    const protocol = readFileSync(PROTOCOL, 'utf8');
+    const reference = readFileSync(REFERENCE, 'utf8');
+    const guide = readFileSync(GUIDE, 'utf8');
+    for (const field of [
+      'retry_status',
+      'retryStatus',
+      'retryAt',
+      'maxRetries',
+      'errorMessage',
+    ]) {
+      expect(protocol, `protocol should document ${field}`).toContain(field);
+    }
+    for (const [name, doc] of [
+      ['reference', reference],
+      ['guide', guide],
+    ] as const) {
+      expect(doc, `${name} should document retry_status`).toContain(
+        'retry_status',
+      );
+      expect(doc, `${name} should document retryStatus`).toContain(
+        'retryStatus',
+      );
+    }
+  });
+
   it('still sees the bulk of the route surface', () => {
     expect(registered.size).toBeGreaterThan(100);
   });

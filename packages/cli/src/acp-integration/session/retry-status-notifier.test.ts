@@ -69,6 +69,16 @@ describe('retry-status-notifier', () => {
     expect(sanitizeRetryErrorMessage(undefined)).toBeUndefined();
   });
 
+  it('redacts API keys and bearer tokens before the message leaves the daemon', () => {
+    expect(
+      sanitizeRetryErrorMessage(
+        'upstream rejected key sk-abcdefghijklmnopqrstuvwxyz123456 with Authorization: Bearer secret-token-value',
+      ),
+    ).toBe(
+      'upstream rejected key sk-***REDACTED*** with Authorization: Bearer ***REDACTED***',
+    );
+  });
+
   it('sends active=true per retry and emits active=false once when clearing', () => {
     const notify = vi.fn();
     const notifier = new RetryStatusNotifier({

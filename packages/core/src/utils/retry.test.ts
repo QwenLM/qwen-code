@@ -1082,7 +1082,11 @@ describe('retryWithBackoff — Phase 4b retry context (ALS)', () => {
   it('onRetry skipDelay resolves the wait early and clears its timer', async () => {
     vi.useFakeTimers();
     try {
-      const fn = vi.fn().mockRejectedValue(httpError('boom', 500));
+      const reportedDelayMs: number[] = [];
+      const fn = vi.fn(async () => {
+        reportedDelayMs.push(retryContext.getStore()?.retryTotalDelayMs ?? -1);
+        throw httpError('boom', 500);
+      });
       let skipCalled = false;
       const promise = retryWithBackoff(fn, {
         maxAttempts: 2,
@@ -1101,6 +1105,9 @@ describe('retryWithBackoff — Phase 4b retry context (ALS)', () => {
       await expect(outcome).resolves.toBe('rejected');
       expect(skipCalled).toBe(true);
       expect(fn).toHaveBeenCalledTimes(2);
+      // A skipped 60s wait must not be counted as 60s of observed backoff.
+      expect(reportedDelayMs).toHaveLength(2);
+      expect(reportedDelayMs[1]).toBeLessThan(1_000);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
