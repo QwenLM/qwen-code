@@ -206,6 +206,8 @@ function liveSessionSnapshotsEqual(
       prior.hasRunningBackgroundTasks !== session.hasRunningBackgroundTasks ||
       JSON.stringify(prior.backgroundTurn) !==
         JSON.stringify(session.backgroundTurn) ||
+      JSON.stringify(prior.retryStatus) !==
+        JSON.stringify(session.retryStatus) ||
       prior.isWaitingForPermission !== session.isWaitingForPermission ||
       prior.isWaitingForUserQuestion !== session.isWaitingForUserQuestion ||
       prior.hasTurnError !== session.hasTurnError ||
@@ -1290,6 +1292,8 @@ export class SessionCatalogStore {
             live?.hasRunningBackgroundTasks &&
           JSON.stringify(session.backgroundTurn) ===
             JSON.stringify(live?.backgroundTurn) &&
+          JSON.stringify(session.retryStatus) ===
+            JSON.stringify(live?.retryStatus) &&
           session.isWaitingForPermission === isWaitingForPermission &&
           session.isWaitingForUserQuestion === isWaitingForUserQuestion &&
           session.hasTurnError === hasTurnError &&
@@ -1312,6 +1316,7 @@ export class SessionCatalogStore {
           hasActivePrompt,
           activeWorkState,
           backgroundTurn: live?.backgroundTurn,
+          retryStatus: live?.retryStatus,
           hasRunningBackgroundTasks: live?.hasRunningBackgroundTasks,
           isWaitingForPermission,
           isWaitingForUserQuestion,
