@@ -46,6 +46,7 @@ const SETTING_KEYS = {
   'setting:respect-git-ignore': 'context.fileFiltering.respectGitIgnore',
   'setting:respect-qwen-ignore': 'context.fileFiltering.respectQwenIgnore',
   'setting:fuzzy-file-search': 'context.fileFiltering.enableFuzzySearch',
+  'setting:auto-compact-threshold': 'context.autoCompactThreshold',
   'setting:code-mode-only': 'tools.mode',
   'setting:web-search': 'tools.webSearch.enabled',
   'setting:web-search-model': 'tools.webSearch.model',
@@ -91,6 +92,7 @@ export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
 const BUILTIN_IDS = [
   'builtin:chat-width',
   'builtin:font-size',
+  'builtin:appearance',
   'builtin:care-mode',
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
