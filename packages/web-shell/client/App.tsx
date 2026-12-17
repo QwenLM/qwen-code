@@ -13767,9 +13767,18 @@ export function App({
         const requestsWorktree =
           creationSessionContext?.kind === 'workspace' &&
           gitModeIntentRef.current.mode === 'worktree';
+        const worktreeIntent = gitModeIntentRef.current;
         const worktreeRequest =
-          requestsWorktree && gitModeIntentRef.current.mode === 'worktree'
-            ? { slug: gitModeIntentRef.current.slug }
+          requestsWorktree && worktreeIntent.mode === 'worktree'
+            ? {
+                slug: worktreeIntent.slug,
+                ...(worktreeIntent.baseRef
+                  ? { baseRef: worktreeIntent.baseRef }
+                  : {}),
+                ...(worktreeIntent.branch
+                  ? { branch: worktreeIntent.branch }
+                  : {}),
+              }
             : undefined;
         let sidebarCreation:
           | ReturnType<typeof beginSidebarCreation>
@@ -15381,6 +15390,18 @@ export function App({
     },
     [sessionActions, connection.sessionId],
   );
+  const worktreeBranchAction =
+    sessionWorktree &&
+    !sessionWorktree.branch &&
+    workspace.capabilities?.features?.includes('session_worktree_branch_v1')
+      ? handleCreateWorktreeBranch
+      : undefined;
+  const worktreeHandoffAction =
+    connection.sessionId &&
+    workspaceContextActive &&
+    workspace.capabilities?.features?.includes('session_worktree_handoff_v1')
+      ? handleHandoff
+      : undefined;
   // Every modal the shell itself tracks, plus host-registered interaction
   // blocks. View navigation hotkeys gate on this rather than dialogOpen,
   // because dialogOpen also counts activePanel and the Session Overview is
@@ -18155,7 +18176,7 @@ export function App({
     (options: {
       name?: string;
       atRecordId?: string;
-      worktree?: { slug?: string };
+      worktree?: { slug?: string; baseRef?: string; branch?: string };
     }) => {
       if (!workspaceContextActive) {
         pushToast('info', t('session.workspaceActionUnavailable'));
@@ -31214,22 +31235,8 @@ export function App({
                             ? handleOpenLog
                             : undefined,
                           onOpenPrs: prsHandler,
-                          onCreateWorktreeBranch:
-                            sessionWorktree &&
-                            !sessionWorktree.branch &&
-                            workspace.capabilities?.features?.includes(
-                              'session_worktree_branch_v1',
-                            )
-                              ? handleCreateWorktreeBranch
-                              : undefined,
-                          onHandoff:
-                            connection.sessionId &&
-                            workspaceContextActive &&
-                            workspace.capabilities?.features?.includes(
-                              'session_worktree_handoff_v1',
-                            )
-                              ? handleHandoff
-                              : undefined,
+                          onCreateWorktreeBranch: worktreeBranchAction,
+                          onHandoff: worktreeHandoffAction,
                           chatWidthMode,
                           showChatWidthToggle: !isChatEmptyState,
                           // Before the session exists the workspace and git
@@ -31507,6 +31514,8 @@ export function App({
                     : undefined
                 }
                 onOpenGitPrs={workspaceContextActive ? prsHandler : undefined}
+                onCreateWorktreeBranch={worktreeBranchAction}
+                onHandoff={worktreeHandoffAction}
                 onOpenAgent={openEnvironmentAgent}
                 onOpenAgentWorkflow={
                   sessionAgentTraceSupported ? openAgentWorkflow : undefined

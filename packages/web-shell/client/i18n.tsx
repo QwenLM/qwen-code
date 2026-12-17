@@ -739,6 +739,11 @@ const EN: Messages = {
   'gitMode.worktreeDesc':
     'Creates an isolated copy when you send your first message',
   'gitMode.confirmBranch': 'Create branch',
+  'gitMode.worktreeBaseRefLabel': 'Base ref',
+  'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+  'gitMode.worktreeHint':
+    'Optional — empty base uses current HEAD; empty branch stays detached',
+  'gitMode.confirmWorktree': 'Create worktree',
   'gitMode.resetToCurrent': 'Reset to current branch',
   'gitLog.title': 'History',
   'gitLog.subtitle': (v) => `${v?.count ?? 0} commits`,

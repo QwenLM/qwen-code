@@ -3949,6 +3949,12 @@ export class GitWorktreeService {
        * `WorktreeInfo.branch` is `''` while detached.
        */
       detached?: boolean;
+      /**
+       * Named creation only: create the worktree on this branch instead of
+       * the default `worktree-<slug>` ref. Callers validate the name; an
+       * already-existing branch is still refused below.
+       */
+      branchName?: string;
     },
   ): Promise<CreateWorktreeResult> {
     const signal = options?.signal;
@@ -3981,7 +3987,9 @@ export class GitWorktreeService {
         baseBranch ||
         (await raceWithAbort(signal, () => this.getCurrentBranch()));
       const detached = options?.detached === true;
-      const branchName = detached ? '' : worktreeBranchForSlug(slug);
+      const branchName = detached
+        ? ''
+        : (options?.branchName ?? worktreeBranchForSlug(slug));
 
       if (!detached) {
         // Refuse to clobber a pre-existing branch with the same name. Use
@@ -5388,6 +5396,9 @@ export class GitWorktreeService {
        * tell "the agent committed here" from "the base itself is
        * unreachable" (a tag checkout, or a branch since moved/deleted). */
       baseCommit?: string;
+      /** Named branch the worktree was created on, when creation used a
+       * custom name instead of the default slug-derived ref. */
+      branchName?: string;
     } = {},
   ): Promise<{
     success: boolean;
@@ -5423,7 +5434,7 @@ export class GitWorktreeService {
       };
     }
     const worktreePath = this.getUserWorktreePath(slug);
-    const branchName = worktreeBranchForSlug(slug);
+    const branchName = options.branchName ?? worktreeBranchForSlug(slug);
     // Refuse to remove a checkout that EXISTS but cannot be verified as a
     // registered worktree of this repo (R11-18). With the `.git` link missing,
     // git's upward discovery answers for the ENCLOSING repo: the detached
