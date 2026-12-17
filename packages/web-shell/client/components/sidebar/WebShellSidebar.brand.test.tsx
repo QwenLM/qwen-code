@@ -680,4 +680,26 @@ describe('sidebar brand', () => {
     clickSidebarElement(navBtn);
     expect(onOpenArtifacts).toHaveBeenCalledOnce();
   });
+
+  it('excludes channelEvents from DEFAULT_PRIMARY_NAV_ITEMS while keeping explicit legacy host opt-in working', () => {
+    expect(DEFAULT_PRIMARY_NAV_ITEMS).toContain('channels');
+    expect(DEFAULT_PRIMARY_NAV_ITEMS).not.toContain('channelEvents');
+
+    const onOpenChannelEvents = vi.fn();
+    renderSidebar(undefined, undefined, { onOpenChannelEvents });
+    expect(
+      container.querySelector('button[aria-label="Channel events"]'),
+    ).toBeNull();
+
+    renderSidebar(undefined, undefined, {
+      onOpenChannelEvents,
+      primaryNav: { items: ['channels', 'channelEvents'] },
+    });
+    const legacyBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Channel events'),
+    );
+    expect(legacyBtn).not.toBeNull();
+    clickSidebarElement(legacyBtn!);
+    expect(onOpenChannelEvents).toHaveBeenCalledOnce();
+  });
 });

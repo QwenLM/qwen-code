@@ -82,6 +82,7 @@ const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeFastPathOptions>([
   ['hostname', 'hostname'],
   ['token', 'token'],
   ['conversations-dir', 'conversationsDir'],
+  ['strict-verifier', 'strictVerifier'],
   ['memory-project-scope', 'memoryProjectScope'],
   ['openai-logging-dir', 'openaiLoggingDir'],
   ['tls-cert', 'tlsCert'],
