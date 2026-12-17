@@ -17,9 +17,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -2006,7 +2008,7 @@ public class SessionResourceCollectionCollectorTest extends ToolPublicationReten
     }
 
     @Test
-    void concurrentRecoveryDuringDeliverableObjectDeleteLeavesNoRowPointingToDeletedBytes() {
+    void concurrentRecoveryDuringDeliverableObjectDeleteLeavesNoRowPointingToDeletedBytes() throws SQLException {
         initSession();
         head(session);
         String key1 = "managed-deliverables/scope/dlv_obj_1/1/uuid-1";
@@ -2033,13 +2035,26 @@ public class SessionResourceCollectionCollectorTest extends ToolPublicationReten
                 tenant, session);
         retire();
 
+        boolean mysql = isMySql();
         var deletedKeys = new java.util.ArrayList<String>();
         var objects = org.mockito.Mockito.mock(
                 com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore.class);
         org.mockito.Mockito.doAnswer(invocation -> {
             String key = invocation.getArgument(0);
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
             deletedKeys.add(key);
             if (key1.equals(key)) {
+                if (mysql) {
+                    try (Connection connection = dataSource().getConnection()) {
+                        connection.setAutoCommit(false);
+                        var competing = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+                        competing.execute("SET SESSION innodb_lock_wait_timeout = 1");
+                        assertThatThrownBy(() -> competing.queryForList(
+                                "SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                                String.class, tenant, session))
+                                .isInstanceOf(PessimisticLockingFailureException.class);
+                    }
+                }
                 recovery("op-concurrent", "CAPTURING");
             }
             return null;
