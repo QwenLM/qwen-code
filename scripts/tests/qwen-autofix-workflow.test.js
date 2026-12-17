@@ -285,7 +285,7 @@ describe('qwen-autofix workflow', () => {
     // slip feeding it PENDING_STALE_MIN collapses the tiers in production
     // while every constant pin and every literal-injecting replay stays
     // green. Pin the line, then execute both derivations and require the
-    // timestamps to differ by exactly the constants' gap.
+    // timestamps to differ by the constants' gap within one second.
     expect(reviewScanJob).toContain(
       'PENDING_LONG_CUTOFF="$(date -u -d "${PENDING_LONG_STALE_MIN} minutes ago"',
     );
