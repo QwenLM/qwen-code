@@ -1772,6 +1772,7 @@ type PromptSessionAllocation = {
   sessionId: string;
   detachedSession?: DaemonSessionClient;
   finishPreparation: () => void;
+  flushPostCreateEffects?: () => void;
 };
 
 type StandaloneRecoveryResolution =
@@ -13649,6 +13650,7 @@ export function App({
         retainOnNavigation?: boolean;
         retainAttachedSession?: boolean;
         welcomeToken?: symbol;
+        deferPostCreateEffects?: boolean;
       },
     ) => {
       const retainOnNavigation = options?.retainOnNavigation ?? true;
@@ -13697,6 +13699,7 @@ export function App({
       };
       const promise = (async () => {
         let allocatedSessionId: string | undefined;
+        let daemonAppliedManualTitle: string | undefined;
         let preparedSession: Awaited<
           ReturnType<typeof createAndAttachSessionForPrompt>
         >;
@@ -13825,6 +13828,19 @@ export function App({
             startupModel && creationSessionContext?.kind !== 'standalone'
               ? { modelServiceId: startupModel }
               : undefined;
+          const requestedManualTitle =
+            pendingManualTitle &&
+            pendingManualTitleRef.current === pendingManualTitle
+              ? pendingManualTitle.displayName
+              : undefined;
+          const requestedDisplayName = requestedManualTitle ?? initialTitle;
+          const requestedTitleSource: 'manual' | 'auto' | undefined =
+            requestedManualTitle !== undefined
+              ? 'manual'
+              : initialTitle !== undefined
+                ? 'auto'
+                : undefined;
+          const externalOnSessionCreated = onSessionCreatedRef.current;
           preparedSession = await createAndAttachSessionForPrompt({
             sessionActions,
             modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
@@ -13845,49 +13861,72 @@ export function App({
                 ? { name: gitModeIntentRef.current.name }
                 : undefined,
             sessionSourceType: sessionSourceTypeRef.current,
-            onSessionCreated: async (
+            ...(requestedDisplayName !== undefined
+              ? {
+                  displayName: requestedDisplayName,
+                  titleSource: requestedTitleSource,
+                }
+              : {}),
+            ...(externalOnSessionCreated
+              ? {
+                  onSessionCreated: async (sessionId) => {
+                    await externalOnSessionCreated(sessionId);
+                  },
+                }
+              : {}),
+            onSessionMetadataFallback: (
               sessionId,
               detachedSession,
               createdSession,
             ) => {
-              // The current view may belong to another session.
-              const rename = (displayName: string) =>
-                detachedSession
-                  ? detachedSession.updateMetadata({ displayName })
-                  : sessionActions.renameSession(displayName);
+              const appliedDisplayName =
+                typeof createdSession.displayName === 'string' &&
+                createdSession.displayName.trim().length > 0
+                  ? createdSession.displayName
+                  : undefined;
               if (
                 pendingManualTitle &&
                 pendingManualTitleRef.current === pendingManualTitle
               ) {
-                try {
-                  await rename(pendingManualTitle.displayName);
-                  if (catalogWorkspaceCwd) {
-                    sessionCatalogController.renamed(
-                      catalogWorkspaceCwd,
-                      sessionId,
-                      pendingManualTitle.displayName,
-                    );
-                  }
-                } catch {
-                  pendingManualTitleRef.current = undefined;
+                if (appliedDisplayName !== undefined) {
+                  daemonAppliedManualTitle = appliedDisplayName;
+                } else {
+                  // Older daemon or standalone create did not fold displayName:
+                  // start the rename without awaiting so it never blocks
+                  // attachSession() or the first prompt.
+                  const rename = (displayName: string) =>
+                    detachedSession
+                      ? detachedSession.updateMetadata({ displayName })
+                      : createdSession.updateMetadata
+                        ? createdSession.updateMetadata({ displayName })
+                        : sessionActions.renameSession(displayName);
+                  void rename(pendingManualTitle.displayName)
+                    .then(() => {
+                      if (catalogWorkspaceCwd) {
+                        sessionCatalogController.renamed(
+                          catalogWorkspaceCwd,
+                          sessionId,
+                          pendingManualTitle.displayName,
+                        );
+                      }
+                    })
+                    .catch(() => {
+                      if (
+                        pendingManualTitleRef.current === pendingManualTitle
+                      ) {
+                        pendingManualTitleRef.current = undefined;
+                      }
+                    });
                 }
-              } else if (initialTitle && createdSession.updateMetadata) {
-                // The catalog already has a provisional title. Reconcile
-                // through daemon events and reads, since a manual rename can
-                // land while this request is still in flight.
+              } else if (
+                initialTitle &&
+                appliedDisplayName === undefined &&
+                createdSession.updateMetadata
+              ) {
                 void createdSession
                   .updateMetadata({ initialDisplayName: initialTitle })
                   .catch(() => {});
               }
-              if (catalogWorkspaceCwd) {
-                sessionCatalogController.sessionCreated(
-                  catalogWorkspaceCwd,
-                  sessionId,
-                );
-              } else if (creationSessionContext?.kind === 'standalone') {
-                setStandaloneSessionsReloadToken((value) => value + 1);
-              }
-              await onSessionCreatedRef.current?.(sessionId);
             },
             onSessionAllocated: (sessionId) => {
               draftMaterializedSessionIdRef.current = sessionId;
@@ -14002,12 +14041,37 @@ export function App({
           finishPreparation();
           throw new DOMException('The composer changed', 'AbortError');
         }
+        let postCreateFlushed = false;
+        const flushPostCreateEffects = () => {
+          if (postCreateFlushed || !allocatedSessionId) return;
+          postCreateFlushed = true;
+          const sessionId = allocatedSessionId;
+          if (daemonAppliedManualTitle !== undefined && catalogWorkspaceCwd) {
+            sessionCatalogController.renamed(
+              catalogWorkspaceCwd,
+              sessionId,
+              daemonAppliedManualTitle,
+            );
+          }
+          if (catalogWorkspaceCwd) {
+            sessionCatalogController.sessionCreated(
+              catalogWorkspaceCwd,
+              sessionId,
+            );
+          } else if (creationSessionContext?.kind === 'standalone') {
+            setStandaloneSessionsReloadToken((value) => value + 1);
+          }
+        };
+        if (!options?.deferPostCreateEffects) {
+          flushPostCreateEffects();
+        }
         return {
           sessionId: allocatedSessionId,
           get detachedSession() {
             return preparedSession.detachedSession;
           },
           finishPreparation,
+          flushPostCreateEffects,
         };
       })();
       createSessionPromiseRef.current = promise;
@@ -14678,13 +14742,18 @@ export function App({
           opts?.suppressSessionTitle
             ? undefined
             : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
-          { retainAttachedSession: true, welcomeToken: pendingWelcomeToken },
+          {
+            retainAttachedSession: true,
+            welcomeToken: pendingWelcomeToken,
+            deferPostCreateEffects: true,
+          },
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;
         // A detached allocation is dispatched to its own session below; the
         // current-connection guards only apply to the attached path.
         if (!detachedSession && !admissionSourceIsCurrent(allocatedSessionId)) {
+          allocation?.flushPostCreateEffects?.();
           clearPendingWelcome();
           restoreCancelledSubmitState();
           return;
@@ -14694,6 +14763,7 @@ export function App({
           detachedSession = allocation?.detachedSession;
         }
       } catch (error) {
+        allocation?.flushPostCreateEffects?.();
         clearPendingWelcome();
         if (
           !allocation &&
@@ -14757,7 +14827,7 @@ export function App({
             }
           : undefined;
         try {
-          await sessionActions.sendDetachedPrompt(
+          const detachedPromise = sessionActions.sendDetachedPrompt(
             detachedSession,
             preparedPrompt,
             {
@@ -14799,6 +14869,8 @@ export function App({
               },
             },
           );
+          allocation?.flushPostCreateEffects?.();
+          await detachedPromise;
           if (!preserveComposer) {
             // Navigation-safe: commitAccepted's sourceChanged branch clears
             // the original draft without touching the current composer. On
@@ -14806,6 +14878,7 @@ export function App({
             opts?.commitComposerAccepted?.();
           }
         } catch (error) {
+          allocation?.flushPostCreateEffects?.();
           if (
             detachedWorkspaceCwd &&
             !beforeDetachedDispatchRejected &&
@@ -14825,15 +14898,18 @@ export function App({
         return;
       }
       if (!appMountedRef.current) {
+        allocation?.flushPostCreateEffects?.();
         clearPendingWelcome();
         return;
       }
       if (!admissionSourceIsCurrent(allocatedSessionId)) {
+        allocation?.flushPostCreateEffects?.();
         clearPendingWelcome();
         restoreCancelledSubmitState();
         return;
       }
       if (refuseModelSetup(preparedPrompt)) {
+        allocation?.flushPostCreateEffects?.();
         clearPendingWelcome();
         restoreCancelledSubmitState();
         return;
@@ -14841,6 +14917,7 @@ export function App({
       const sessionIdAfterEnsure =
         connectionRef.current.sessionId ?? allocatedSessionId;
       if (!sessionIdAfterEnsure) {
+        allocation?.flushPostCreateEffects?.();
         clearPendingWelcome();
         restoreCancelledSubmitState();
         return false;
@@ -15032,6 +15109,7 @@ export function App({
         preparedPrompt,
         promptOptions,
       );
+      allocation?.flushPostCreateEffects?.();
       trackInFlightPrompt();
       let optimisticUserMessageReported = false;
       const reportOptimisticUserMessage = () => {

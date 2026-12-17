@@ -3838,6 +3838,16 @@
           "sourceId": {
             "type": "string"
           },
+          "displayName": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
+            "description": "Optional initial display title applied atomically on fresh spawns (attached: false). Truncated to 256 UTF-16 code units and rejected with 400 invalid_metadata when empty, whitespace-only, or containing C0 control characters or DEL."
+          },
+          "titleSource": {
+            "type": "string",
+            "enum": ["manual", "auto"],
+            "description": "Optional title provenance paired with displayName (defaults to auto). Rejected with 400 invalid_metadata if supplied without displayName."
+          },
           "worktree": {
             "$ref": "#/components/schemas/WorktreeRequest"
           },
@@ -3891,6 +3901,10 @@
           },
           "sourcePersisted": {
             "type": "boolean"
+          },
+          "displayName": {
+            "type": "string",
+            "description": "Initial or live display title when applied on a fresh spawn (attached: false)."
           },
           "modelApplied": {
             "type": "boolean",

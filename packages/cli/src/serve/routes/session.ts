@@ -163,6 +163,7 @@ import {
   parseOptionalApprovalMode,
   parseOptionalAutomaticMemory,
   parseOptionalPlanMode,
+  parseOptionalSessionDisplayName,
   parseReplayMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
@@ -2571,6 +2572,8 @@ export function registerSessionRoutes(
     if (automaticMemory === null) return;
     const source = parseRequestedSessionSource(body, res);
     if (source === null) return;
+    const initialDisplayName = parseOptionalSessionDisplayName(body, res);
+    if (initialDisplayName === null) return;
     const clientId = parseClientIdHeader(req, res);
     if (clientId === null) return;
 
@@ -3437,6 +3440,39 @@ export function registerSessionRoutes(
       if (branchMeta) {
         activeBranchSessions.set(workspaceCwd, session.sessionId);
         inFlightBranchWorkspaces.delete(workspaceCwd);
+      }
+
+      if (initialDisplayName && !session.attached) {
+        try {
+          const effective = runtime.bridge.updateSessionMetadata(
+            session.sessionId,
+            {
+              displayName: initialDisplayName.displayName,
+              titleSource: initialDisplayName.titleSource,
+            },
+            session.clientId !== undefined
+              ? { clientId: session.clientId }
+              : undefined,
+          );
+          if (effective.displayName !== undefined) {
+            session.displayName = effective.displayName;
+          }
+          invalidateSessionLists(runtime, ['active'], {
+            sessionIds: [session.sessionId],
+          });
+        } catch (titleError) {
+          daemonLog?.warn(
+            'failed to apply initial displayName on session create',
+            {
+              route: 'POST /session',
+              sessionId: session.sessionId,
+              error:
+                titleError instanceof Error
+                  ? titleError.message
+                  : String(titleError),
+            },
+          );
+        }
       }
 
       res.status(200).json(session);

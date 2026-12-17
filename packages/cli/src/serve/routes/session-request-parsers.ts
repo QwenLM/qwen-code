@@ -198,6 +198,75 @@ export function parseOptionalAutomaticMemory(
   return raw;
 }
 
+export interface ParsedSessionInitialDisplayName {
+  displayName: string;
+  titleSource: 'manual' | 'auto';
+}
+
+export function parseOptionalSessionDisplayName(
+  body: Record<string, unknown>,
+  res: Response,
+): ParsedSessionInitialDisplayName | undefined | null {
+  const rawDisplayName = body['displayName'];
+  const rawTitleSource = body['titleSource'];
+  if (rawDisplayName === undefined) {
+    if (rawTitleSource !== undefined) {
+      res.status(400).json({
+        error: 'Invalid session metadata: `titleSource` requires `displayName`',
+        code: 'invalid_metadata',
+        field: 'titleSource',
+      });
+      return null;
+    }
+    return undefined;
+  }
+  if (typeof rawDisplayName !== 'string') {
+    res.status(400).json({
+      error: '`displayName` must be a string',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  const displayName = rawDisplayName.slice(0, 256);
+  if (displayName.trim() === '') {
+    res.status(400).json({
+      error: 'Invalid session metadata: `displayName` must not be empty',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  if (
+    Array.from(displayName).some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 31 || code === 127;
+    })
+  ) {
+    res.status(400).json({
+      error:
+        'Invalid session metadata: `displayName` must not contain control characters',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  let titleSource: 'manual' | 'auto' = 'auto';
+  if (rawTitleSource !== undefined) {
+    if (rawTitleSource !== 'manual' && rawTitleSource !== 'auto') {
+      res.status(400).json({
+        error:
+          'Invalid session metadata: `titleSource` must be either `manual` or `auto`',
+        code: 'invalid_metadata',
+        field: 'titleSource',
+      });
+      return null;
+    }
+    titleSource = rawTitleSource;
+  }
+  return { displayName, titleSource };
+}
+
 export function parseRequestedSessionSource(
   body: Record<string, unknown>,
   res: Response,

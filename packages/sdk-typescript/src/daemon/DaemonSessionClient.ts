@@ -709,6 +709,10 @@ export class DaemonSessionClient {
     return this.session.planModeApplied;
   }
 
+  get displayName(): DaemonSession['displayName'] {
+    return this.session.displayName;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }
