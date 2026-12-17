@@ -125,6 +125,67 @@ it('keeps an equal-time parent ahead of a peer with a smaller session id', () =>
   ).toEqual(['z-parent', 'a-peer', 'b-child']);
 });
 
+it('breaks equal time and height ties by session id regardless of arrival order', () => {
+  const ordered = orderSessionFamilies(
+    [
+      row('z-last', { updatedAt: fresh }),
+      row('m-parent'),
+      row('a-first', { updatedAt: fresh }),
+      row('z-child', {
+        updatedAt: fresh,
+        parentSessionId: 'm-parent',
+      }),
+    ],
+    'updatedAt',
+  );
+  expect(ordered.map((session) => session.sessionId)).toEqual([
+    'm-parent',
+    'a-first',
+    'z-child',
+    'z-last',
+  ]);
+});
+
+it('breaks live equal time and height ties by session id', async () => {
+  const sessions = [
+    row('zz-peer', { updatedAt: fresh }),
+    row('parent'),
+    row('child', { parentSessionId: 'parent' }),
+  ];
+  const store = new SessionCatalogStore({
+    listWorkspaceSessionsPage: async () => ({ sessions }),
+  } as unknown as DaemonClient);
+  const target = {
+    routeKind: 'legacy' as const,
+    workspaceCwd: '/a',
+    options: {
+      view: 'organized' as const,
+      sortBy: 'updatedAt' as const,
+      groupByParent: true,
+    },
+  };
+  try {
+    await store.loadOnce(target, { fresh: true });
+    store.applyLiveState('/a', [
+      {
+        sessionId: 'child',
+        clientCount: 1,
+        hasActivePrompt: false,
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: false,
+        updatedAt: fresh,
+      },
+    ]);
+    expect(
+      store
+        .getSnapshot(target)
+        .page!.sessions.map((session) => session.sessionId),
+    ).toEqual(['parent', 'child', 'zz-peer']);
+  } finally {
+    store.dispose();
+  }
+});
+
 it('does not let a pinned child promote its parent', () => {
   const parent = row('parent');
   const ordered = orderSessionFamilies(

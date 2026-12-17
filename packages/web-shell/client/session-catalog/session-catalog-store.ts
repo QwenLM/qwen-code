@@ -1341,7 +1341,11 @@ export class SessionCatalogStore {
                   Number(a.session.isPinned === true);
                 if (byPinned !== 0) return byPinned;
               }
-              return b.time - a.time || b.height - a.height;
+              return (
+                b.time - a.time ||
+                b.height - a.height ||
+                a.session.sessionId.localeCompare(b.session.sessionId)
+              );
             })
             .map((entry) => entry.session);
         } else {

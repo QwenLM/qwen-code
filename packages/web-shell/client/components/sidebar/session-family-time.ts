@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 
 export type SessionSort =
@@ -147,7 +153,8 @@ export function orderSessionFamilies<T extends DaemonSessionSummary>(
       (a, b) =>
         Number(!!b.session.isPinned) - Number(!!a.session.isPinned) ||
         b.time - a.time ||
-        b.height - a.height,
+        b.height - a.height ||
+        a.session.sessionId.localeCompare(b.session.sessionId),
     )
     .map((entry) => entry.session);
 }
