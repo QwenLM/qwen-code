@@ -432,9 +432,11 @@ describe('session-only recovery', () => {
     });
     await act(async () => item.click());
     expect(state.resume).not.toHaveBeenCalled();
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
-      '当前会话暂时无法切换模型，请稍后重试。',
-    );
+    const alert = document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe('当前会话暂时无法切换模型，请稍后重试。');
+    expect(
+      alert?.closest('[data-testid="session-recovery-actions"]'),
+    ).toBeNull();
     await act(async () => item.click());
     expect(window.confirm).toHaveBeenCalledTimes(4);
     expect(state.resume).toHaveBeenCalledExactlyOnceWith({
