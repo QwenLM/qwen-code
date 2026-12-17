@@ -31,6 +31,23 @@ for (const theme of ['light', 'dark']) {
           ],
         },
       },
+      settings: {
+        settings: [
+          {
+            key: 'context.autoCompactThreshold',
+            type: 'number',
+            label: 'Auto-Compact Threshold',
+            description:
+              'Context usage fraction that triggers auto-compaction.',
+            category: 'Context',
+            requiresRestart: true,
+            default: 0.85,
+            minimum: 0.01,
+            maximum: 1,
+            values: { effective: 0.85 },
+          },
+        ],
+      },
     });
     const daemon = await installMockDaemon(page, scenario, {
       baseURL: String(testInfo.project.use.baseURL),
@@ -189,6 +206,7 @@ for (const theme of ['light', 'dark']) {
       name: '+ Add focus instructions (optional)',
       exact: true,
     });
+    await expect(settingsAction).toBeVisible();
     await expect(firstAction).toBeFocused();
     await firstAction.press('Tab');
     await expect(settingsAction).toBeFocused();
