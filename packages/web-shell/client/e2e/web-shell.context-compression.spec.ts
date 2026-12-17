@@ -32,6 +32,7 @@ for (const theme of ['light', 'dark']) {
         },
       },
       settings: {
+        v: 1,
         settings: [
           {
             key: 'context.autoCompactThreshold',
@@ -40,8 +41,6 @@ for (const theme of ['light', 'dark']) {
             category: 'Context',
             requiresRestart: true,
             default: 0.85,
-            minimum: 0.01,
-            maximum: 1,
             values: { effective: 0.85 },
           },
         ],
