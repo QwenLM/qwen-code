@@ -455,7 +455,13 @@ describe('session startup configuration', () => {
         configOptions: options(),
         ...(request.configId === 'reasoning_effort' &&
         request._meta?.['qwenCode/persistModelReasoningPreference'] === true
-          ? { _meta: { 'qwenCode/reasoningSelectionPersisted': true } }
+          ? {
+              _meta: {
+                'qwenCode/reasoningSelectionPersisted': true,
+                'qwenCode/reasoningSelectionPersistedKey':
+                  'model.reasoningEffort',
+              },
+            }
           : {}),
       }),
     );
@@ -494,7 +500,7 @@ describe('session startup configuration', () => {
       await reading;
       expect(replay).toContainEqual({
         type: 'settings_changed',
-        data: { key: 'model.preferences', value: undefined, scope: 'user' },
+        data: { key: 'model.reasoningEffort', value: undefined, scope: 'user' },
         originatorClientId: session.clientId,
       });
     } finally {

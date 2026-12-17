@@ -151,7 +151,10 @@ export type ReasoningSelectionPersistedKey =
 
 export interface ApplySessionStartupConfigOptions {
   persistReasoningPreference?: boolean;
-  onReasoningPersisted?: (scope?: 'user' | 'workspace') => void;
+  onReasoningPersisted?: (
+    scope?: 'user' | 'workspace',
+    settingsKey?: ReasoningSelectionPersistedKey,
+  ) => void;
 }
 
 export async function applySessionStartupConfig(
@@ -215,7 +218,12 @@ export async function applySessionStartupConfig(
       result._meta?.[REASONING_SELECTION_PERSISTED_SCOPE_META_KEY];
     const scope =
       rawScope === 'workspace' || rawScope === 'user' ? rawScope : undefined;
-    options.onReasoningPersisted?.(scope);
+    const settingsKey =
+      result._meta?.[REASONING_SELECTION_PERSISTED_KEY_META_KEY] ===
+      'model.reasoningEffort'
+        ? 'model.reasoningEffort'
+        : 'model.preferences';
+    options.onReasoningPersisted?.(scope, settingsKey);
   }
   const meta = reasoning?._meta?.['qwenCode/reasoning'];
   const toggleOnly =

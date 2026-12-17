@@ -17001,15 +17001,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const a = (await newSession()) as { sessionId: string };
     const reloadA = vi.fn(() => true);
     const sessionA = lastSessionMock! as unknown as Record<string, unknown>;
-    sessionA.reloadWorkspaceModelPreferences = reloadA;
+    sessionA['reloadWorkspaceModelPreferences'] = reloadA;
     const saved = { persisted: true, scope: 'user' };
-    sessionA.persistModelReasoningPreference = vi.fn(() => saved);
+    sessionA['persistModelReasoningPreference'] = vi.fn(() => saved);
     Object.assign(config, { usesWorkspaceModelPreferences: () => true });
     const bConfig = await setupSessionMocks('reload-b');
     await newSession();
     const reloadB = vi.fn(() => true);
     const sessionB = lastSessionMock! as unknown as Record<string, unknown>;
-    sessionB.reloadWorkspaceModelPreferences = reloadB;
+    sessionB['reloadWorkspaceModelPreferences'] = reloadB;
     Object.assign(bConfig, { usesWorkspaceModelPreferences: () => true });
     await agent.setSessionConfigOption({
       sessionId: a.sessionId,
