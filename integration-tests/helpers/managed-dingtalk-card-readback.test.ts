@@ -12,6 +12,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { channelInputText } from '../../packages/core/src/managed-runtime/managed-channel-operations.js';
 
 const channelId = 'h5e-smoke-test17813';
 const eventId = 'dingtalk:stream-event';
@@ -285,7 +286,27 @@ it.each<[number, unknown, string]>([
   },
 );
 
-it('diagnoses a rejected smoke envelope without logging the prompt', async () => {
+it('accepts and retries one smoke event and diagnoses rejected prompts', async () => {
+  const runId = 'test17813';
+  const platformEventId = 'dingtalk:a&lt;b<c>d&e"f';
+  const envelope = (platformEventId: string) =>
+    channelInputText({
+      channelInstanceId: channelId,
+      accountId: 'test-account',
+      accountGeneration: 1,
+      platformEventId,
+      semanticRevision: 1,
+      routeId: 'test-route',
+      routeRevision: 1,
+      senderId: 'test-sender',
+      chatId: null,
+      threadId: null,
+      subject: null,
+      text: `H5E SMOKE ${runId}`,
+      attachments: [],
+      replyContext: null,
+    });
+  const expectedReply = `H5E CREATE ${runId}\n\n${'卡'.repeat(350)}\n\nH5E EDIT ${runId} ${'卡'.repeat(16_100)}`;
   const fixture = spawn(
     process.execPath,
     [
@@ -294,7 +315,7 @@ it('diagnoses a rejected smoke envelope without logging the prompt', async () =>
       fileURLToPath(
         new URL('./managed-dingtalk-card-smoke.ts', import.meta.url),
       ),
-      'test17813',
+      runId,
     ],
     {
       cwd: fileURLToPath(new URL('../../', import.meta.url)),
@@ -304,6 +325,8 @@ it('diagnoses a rejected smoke envelope without logging the prompt', async () =>
   );
   const closed = once(fixture, 'close');
   const lines = createInterface({ input: fixture.stdout });
+  const stdout: string[] = [];
+  lines.on('line', (line) => stdout.push(line));
   let stderr = '';
   fixture.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr += chunk;
@@ -313,12 +336,14 @@ it('diagnoses a rejected smoke envelope without logging the prompt', async () =>
     const { value } = await lines[Symbol.asyncIterator]().next();
     expect(value).toBeDefined();
     const { baseUrl } = JSON.parse(value) as { baseUrl: string };
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [{ role: 'user', content: text }] }),
-      signal: AbortSignal.timeout(5_000),
-    });
+    const complete = (content: string) =>
+      fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content }] }),
+        signal: AbortSignal.timeout(5_000),
+      });
+    const response = await complete(text);
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({
       error: {
@@ -326,16 +351,35 @@ it('diagnoses a rejected smoke envelope without logging the prompt', async () =>
         type: 'server_error',
       },
     });
+
+    const matched = await complete(envelope(platformEventId));
+    expect(matched.status).toBe(200);
+    expect(await matched.json()).toMatchObject({
+      choices: [{ message: { content: expectedReply } }],
+    });
+
+    const unrelated = await complete(envelope('dingtalk:other-event'));
+    expect(unrelated.status).toBe(500);
+    await unrelated.arrayBuffer();
+
+    const retry = await complete(envelope(platformEventId));
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({
+      choices: [{ message: { content: expectedReply } }],
+    });
   } finally {
-    lines.close();
     fixture.kill();
     await closed;
+    lines.close();
   }
-  expect(stderr.trim()).toBe(
-    JSON.stringify({
-      reason: 'Unexpected DingTalk smoke envelope',
-      matchCount: 0,
-    }),
+  expect(stdout.slice(1)).toEqual([JSON.stringify({ platformEventId })]);
+  expect(stderr.trim().split('\n')).toEqual(
+    [0, 1].map((matchCount) =>
+      JSON.stringify({
+        reason: 'Unexpected DingTalk smoke envelope',
+        matchCount,
+      }),
+    ),
   );
   expect(stderr).not.toContain(text);
 });
