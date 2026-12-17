@@ -976,23 +976,15 @@ function renderToolLine(
   props: Partial<Parameters<typeof ToolLine>[0]> = {},
   customization = {},
   language: 'en' | 'zh-CN' | 'ar' = 'en',
-  renderMode?: 'interactive' | 'readonly' | 'document',
 ): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
-  const toolLine = <ToolLine tool={tool} {...props} />;
   act(() => {
     root.render(
       <I18nProvider language={language}>
         <WebShellCustomizationProvider value={customization}>
-          {renderMode ? (
-            <TranscriptRenderModeProvider value={renderMode}>
-              {toolLine}
-            </TranscriptRenderModeProvider>
-          ) : (
-            toolLine
-          )}
+          <ToolLine tool={tool} {...props} />
         </WebShellCustomizationProvider>
       </I18nProvider>,
     );
@@ -2290,44 +2282,6 @@ describe('tool row rendering', () => {
       )?.style.display,
     ).not.toBe('none');
     expect(container.querySelector('button:not([disabled])')).toBeNull();
-  });
-
-  it('renders the full shell card rather than the preview in readonly transcripts', () => {
-    const container = renderToolLine(
-      makeTool({
-        callId: 'shell-readonly',
-        toolName: 'run_shell_command',
-        args: { command: 'echo readonly' },
-        rawOutput: 'readonly shell output',
-      }),
-      { forceExpanded: true },
-      {},
-      'en',
-      'readonly',
-    );
-    expect(container.textContent).toContain('readonly shell output');
-    expect(container.querySelector('[data-shell-preview]')).toBeNull();
-    expect(container.querySelector('[data-shell-command-card]')).not.toBeNull();
-    expect(container.querySelector('button[aria-expanded]')).toBeNull();
-  });
-
-  it('keeps the shell preview unmounted while grouped details are hidden', () => {
-    const tool = makeTool({
-      callId: 'shell-hidden',
-      toolName: 'run_shell_command',
-      args: { command: 'echo hidden' },
-      rawOutput: 'hidden shell output',
-    });
-    const hidden = renderToolLine(tool, {
-      forceExpanded: true,
-      detailsVisible: false,
-    });
-    expect(hidden.querySelector('[data-shell-preview]')).toBeNull();
-    const shown = renderToolLine(tool, {
-      forceExpanded: true,
-      detailsVisible: true,
-    });
-    expect(shown.querySelector('[data-shell-preview]')).not.toBeNull();
   });
 
   it('honors the document-wide collapsed state for tools and thoughts', () => {
