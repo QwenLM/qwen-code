@@ -1779,8 +1779,10 @@ ${run}`;
     // most likely to breach the 500 KB workflow limit), and the helper-checks
     // step IS the github_ci_only fast path.
     const ratchetStep = 'Check TypeScript file sizes';
+    const folderShapeStep = 'Check production folder shape';
     const FULL_PAYLOAD = [
       ratchetStep,
+      folderShapeStep,
       'Audit critical runtime dependencies',
       'Check lockfile',
       'Check package boundaries',
@@ -1861,24 +1863,31 @@ ${run}`;
       'Set up Node.js 22.x (hosted)',
       'Use pre-installed Node.js (self-hosted)',
       ratchetStep,
+      folderShapeStep,
       'Install dependencies',
     ];
     expect(
       [...stepByName.keys()].filter((name) => ratchetOrder.includes(name)),
     ).toEqual(ratchetOrder);
-    const tsFileSizeStep = stepByName.get(ratchetStep);
-    // Whole literal, not a substring: the step is pull_request-only, so a
-    // `github.event.before` or `merge_group.base_sha` arm here would mean a
-    // post-merge run reached it with PR_NUMBER empty and the bypass label it
-    // depends on unreachable.
-    expect(tsFileSizeStep?.env?.BASE_SHA).toBe(
-      '${{ github.event.pull_request.base.sha }}',
-    );
-    expect(tsFileSizeStep?.env?.HEAD_SHA).toBe(
-      '${{ github.event.pull_request.head.sha }}',
-    );
-    expect(tsFileSizeStep?.env?.PR_NUMBER).toContain('pull_request.number');
-    expect(tsFileSizeStep?.env?.GITHUB_TOKEN).toContain('secrets.GITHUB_TOKEN');
+    for (const guardStepName of [ratchetStep, folderShapeStep]) {
+      const guardStep = stepByName.get(guardStepName);
+      // Whole literal, not a substring: the step is pull_request-only, so a
+      // `github.event.before` or `merge_group.base_sha` arm here would mean a
+      // post-merge run reached it with PR_NUMBER empty and the bypass label it
+      // depends on unreachable.
+      expect(guardStep?.env?.BASE_SHA, guardStepName).toBe(
+        '${{ github.event.pull_request.base.sha }}',
+      );
+      expect(guardStep?.env?.HEAD_SHA, guardStepName).toBe(
+        '${{ github.event.pull_request.head.sha }}',
+      );
+      expect(guardStep?.env?.PR_NUMBER, guardStepName).toContain(
+        'pull_request.number',
+      );
+      expect(guardStep?.env?.GITHUB_TOKEN, guardStepName).toContain(
+        'secrets.GITHUB_TOKEN',
+      );
+    }
     // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
     // cross-runner restores miss prettier --experimental-cli's absolute-path
     // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
@@ -1936,6 +1945,7 @@ ${run}`;
     // body containing that word would pass with its command unpinned.
     const LOAD_BEARING_RUN = {
       [ratchetStep]: 'node scripts/ts-file-size-ratchet.mjs',
+      [folderShapeStep]: 'node scripts/check-folder-shape.mjs',
       'Audit critical runtime dependencies': 'npm run audit:runtime:critical',
       'Check lockfile': 'npm run check:lockfile',
       'Check package boundaries': 'npm run check:serve-boundary &',
@@ -1983,9 +1993,11 @@ ${run}`;
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
+    const PR_FULL_NON_JAVA_GATE =
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}";
     const PROFILE_GATES = {
-      [ratchetStep]:
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
+      [ratchetStep]: PR_FULL_NON_JAVA_GATE,
+      [folderShapeStep]: PR_FULL_NON_JAVA_GATE,
       'Run Prettier': PRETTIER_GATE,
       'Run ESLint': ESLINT_GATE,
     };
