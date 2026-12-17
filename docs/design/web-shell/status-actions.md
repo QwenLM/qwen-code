@@ -8,7 +8,7 @@ AI follow-ups need not reflect current blockers. Add a separate local group befo
 
 ## Decisions
 
-- `App.tsx` passes existing state to `components/status-actions` at the leading tail. Require an idle, writable, connected session outside approvals and loaded settings respecting `ui.enableFollowupSuggestions`. Dismiss locally for this session view. Use `useI18n().language` with an exhaustive local dictionary so transcript-only catalogs do not change.
+- `App.tsx` passes existing state to `components/status-actions` at the leading tail. Require an idle, writable, connected session outside approvals and loaded settings respecting `ui.enableFollowupSuggestions`. Dismiss locally for this session view. The hook runs above the language provider, so the app passes its selected language directly for labels and drafts. The local dictionary covers all supported languages and keeps transcript-only catalogs unchanged.
 - Cap at three distinct destinations, prioritizing unresolved threads, failing checks, conflicts, failed children and result synthesis. Use the session details sheet once for PR signals, Git diff for local conflicts and the environment panel for failures. Offer an explicitly labeled draft only for successful children and an empty composer. Compare draft text with AI suggestions. Completion does not prove results are unread.
 - Require matching session/workspace, open PR with head and current thread observation for reviews, or v2 Git status for the resolved checkout. `useSubSessionTasks.ts` exposes only the current successful request to this group, preserving the panel cache. Reject missing, future or five-minute-old observations and lost contact. Expire locally without fetching. This conservative cutoff can hide valid but old work.
 
