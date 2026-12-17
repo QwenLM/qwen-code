@@ -587,6 +587,15 @@ export type {
   DaemonGitWorktreesResult,
 } from './git-worktree-types.js';
 
+export type {
+  DaemonGitWorktreeStatusBatchAvailable,
+  DaemonGitWorktreeStatusBatchError,
+  DaemonGitWorktreeStatusBatchItem,
+  DaemonGitWorktreeStatusBatchRequest,
+  DaemonGitWorktreeStatusBatchUnavailable,
+  DaemonGitWorktreeStatusesResult,
+} from './git-worktree-status-types.js';
+
 /** Response from `POST /workspaces/:workspace/git/checkout` (2xx body). */
 export interface DaemonGitCheckoutResult {
   branch: string;

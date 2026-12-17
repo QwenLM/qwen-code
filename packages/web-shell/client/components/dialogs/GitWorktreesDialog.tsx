@@ -24,6 +24,7 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonGitWorktree,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeStatusBatchItem,
   DaemonGitWorktreesResult,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
@@ -58,6 +59,7 @@ import cleanupStyles from './worktree-cleanup/WorktreeCleanup.module.css';
 import styles from './GitWorktreesDialog.module.css';
 
 const STATUS_CONCURRENCY = 3;
+const STATUS_BATCH_SIZE = 64;
 /** One identity for "no sessions", so a row's props stay equal. */
 const NO_SESSIONS: DaemonSessionSummary[] = [];
 const SESSION_PAGE_SIZE = 100;
@@ -117,6 +119,51 @@ function errorBody(error: unknown): Record<string, unknown> | null {
 
 function baseName(target: string): string {
   return target.split(/[/\\]/).filter(Boolean).at(-1) ?? target;
+}
+
+function isBatchStatusUnsupported(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const status = (error as { status?: unknown }).status;
+  if (status === 404 || status === 405 || status === 501) return true;
+  const body = errorBody(error);
+  const code = typeof body?.['code'] === 'string' ? body['code'] : '';
+  return (
+    code === 'unsupported' ||
+    code === 'not_implemented' ||
+    code === 'route_not_found' ||
+    code.endsWith('_unsupported')
+  );
+}
+
+function batchStatusUpdates(
+  paths: readonly string[],
+  items: readonly DaemonGitWorktreeStatusBatchItem[],
+): Record<string, DaemonGitWorktreeStatus | null> {
+  const byPath = new Map<string, DaemonGitWorktreeStatusBatchItem>();
+  for (const item of items) byPath.set(item.path, item);
+  const update: Record<string, DaemonGitWorktreeStatus | null> = {};
+  for (const path of paths) {
+    const item = byPath.get(path);
+    if (item && 'available' in item && item.available) {
+      update[path] = {
+        v: 1,
+        path,
+        available: true,
+        branch: item.branch,
+        detached: item.detached,
+        hasHead: item.hasHead,
+        staged: item.staged,
+        unstaged: item.unstaged,
+        untracked: item.untracked,
+        conflicted: item.conflicted,
+        ahead: item.ahead,
+        behind: item.behind,
+      };
+    } else {
+      update[path] = null;
+    }
+  }
+  return update;
 }
 
 function changeCount(status: DaemonGitWorktreeStatus): number {
@@ -647,14 +694,84 @@ export function GitWorktreesContent({
   // newer one owns those — but a success it reports is still a fact about
   // this repository: the registration is gone, and the directory may not be.
   const shownWorkspaceRef = useRef(workspaceCwd);
+  const listWorkspaceRef = useRef(workspaceCwd);
   const [generation, setGeneration] = useState(0);
+  const statusesRef = useRef<Record<string, DaemonGitWorktreeStatus | null>>(
+    {},
+  );
+  const batchUnsupportedRef = useRef(false);
+
+  const updateStatuses = useCallback(
+    (update: Record<string, DaemonGitWorktreeStatus | null>) => {
+      statusesRef.current = { ...statusesRef.current, ...update };
+      setStatuses(statusesRef.current);
+    },
+    [],
+  );
+
+  const resetStatuses = useCallback(() => {
+    statusesRef.current = {};
+    setStatuses({});
+  }, []);
+
+  const pruneStatuses = useCallback((keep: ReadonlySet<string>) => {
+    const prev = statusesRef.current;
+    const next: Record<string, DaemonGitWorktreeStatus | null> = {};
+    let changed = false;
+    for (const [key, value] of Object.entries(prev)) {
+      if (keep.has(key)) next[key] = value;
+      else changed = true;
+    }
+    if (!changed) return;
+    statusesRef.current = next;
+    setStatuses(next);
+  }, []);
+
+  const removePathsLocally = useCallback((paths: ReadonlySet<string>) => {
+    if (paths.size === 0) return;
+    setList((prev) =>
+      prev
+        ? {
+            ...prev,
+            worktrees: prev.worktrees.filter((w) => !paths.has(w.path)),
+          }
+        : prev,
+    );
+    const prevStatuses = statusesRef.current;
+    const nextStatuses: Record<string, DaemonGitWorktreeStatus | null> = {};
+    let statusesChanged = false;
+    for (const [key, value] of Object.entries(prevStatuses)) {
+      if (paths.has(key)) statusesChanged = true;
+      else nextStatuses[key] = value;
+    }
+    if (statusesChanged) {
+      statusesRef.current = nextStatuses;
+      setStatuses(nextStatuses);
+    }
+    setSelectedPaths((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const path of paths) {
+        if (next.delete(path)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const canBatchProbeStatuses = useCallback((): boolean => {
+    const ws = client.workspaceByCwd(workspaceCwd);
+    return (
+      !batchUnsupportedRef.current &&
+      typeof ws.workspaceGitWorktreeStatuses === 'function'
+    );
+  }, [client, workspaceCwd]);
 
   useEffect(() => {
     // Another workspace is another repository: its worktrees and their state
     // have nothing to do with what is on screen, so drop both rather than
     // render the previous repository's rows until the new list lands.
     setList(null);
-    setStatuses({});
+    resetStatuses();
     setNotice(null);
     setRemoving([]);
     confirmPathRef.current = null;
@@ -670,7 +787,7 @@ export function GitWorktreesContent({
     setGovernanceFilter('all');
     setSelectedPaths(new Set());
     setWizard({ stage: 'idle' });
-  }, [client, workspaceCwd]);
+  }, [client, workspaceCwd, resetStatuses]);
 
   useEffect(
     () => () => {
@@ -693,11 +810,21 @@ export function GitWorktreesContent({
     ])
       .then(([result, sessionList]) => {
         if (cancelled) return;
+        listWorkspaceRef.current = workspaceCwd;
         setList(result);
         // Read after every removal that has succeeded — each one restarts
         // this read — so it already leaves out what they took.
         setGone(new Set());
         setSessions(sessionList);
+        pruneStatuses(
+          new Set(
+            result.available
+              ? result.worktrees
+                  .filter((w) => w.prunable === undefined && !w.bare)
+                  .map((w) => w.path)
+              : [],
+          ),
+        );
       })
       .catch(() => {
         if (!cancelled) setError(true);
@@ -708,49 +835,91 @@ export function GitWorktreesContent({
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceCwd, generation]);
+  }, [client, workspaceCwd, generation, pruneStatuses]);
 
-  // Working-tree state is one git process per worktree; fetch it after the
-  // list renders, a few at a time, so a repository with hundreds of
-  // worktrees still lists instantly.
-  //
-  // Every list this effect sees is read again rather than reused: another
-  // session can dirty a worktree while this tab sits open, and a badge that
-  // says "clean" because it was cached is worse than one that takes a moment
-  // to arrive. Values already on screen stay until their replacement lands,
-  // so no row flashes empty during a refresh.
+  // Working-tree state is one git process per worktree when probed singly;
+  // fetch it after the list renders so a repository with hundreds of
+  // worktrees still lists instantly. Newer daemons answer a whole chunk in
+  // one request that lists the repository once, and only missing paths are
+  // probed across refreshes. Older daemons (or one without the batch route)
+  // fall back to the original concurrency-3 single-path probing.
   useEffect(() => {
-    if (!list?.available) return;
+    if (!list?.available || listWorkspaceRef.current !== workspaceCwd) return;
     let cancelled = false;
     const ws = client.workspaceByCwd(workspaceCwd);
     const liveWorktrees = list.worktrees.filter(
       (w) => w.prunable === undefined && !w.bare,
     );
-    const queue = [
+    const orderedPaths = [
       ...liveWorktrees.filter((w) => belongsToWorkspaceScope(w, workspaceCwd)),
       ...liveWorktrees.filter((w) => !belongsToWorkspaceScope(w, workspaceCwd)),
     ].map((w) => w.path);
-    const worker = async () => {
-      while (!cancelled) {
-        const next = queue.shift();
-        if (next === undefined) return;
-        let status: DaemonGitWorktreeStatus | null;
+
+    const probeSinglePaths = async (paths: readonly string[]) => {
+      const queue = [...paths];
+      const worker = async () => {
+        while (!cancelled) {
+          const next = queue.shift();
+          if (next === undefined) return;
+          let status: DaemonGitWorktreeStatus | null;
+          try {
+            status = await ws.workspaceGitWorktreeStatus(next);
+          } catch {
+            status = null;
+          }
+          if (cancelled) return;
+          updateStatuses({ [next]: status });
+        }
+      };
+      await Promise.all(
+        Array.from({ length: STATUS_CONCURRENCY }, () => worker()),
+      );
+    };
+
+    if (
+      batchUnsupportedRef.current ||
+      typeof ws.workspaceGitWorktreeStatuses !== 'function'
+    ) {
+      void probeSinglePaths(orderedPaths);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const missingPaths = orderedPaths.filter(
+      (path) => statusesRef.current[path] === undefined,
+    );
+    const runBatches = async () => {
+      for (
+        let index = 0;
+        index < missingPaths.length;
+        index += STATUS_BATCH_SIZE
+      ) {
+        if (cancelled) return;
+        const chunk = missingPaths.slice(index, index + STATUS_BATCH_SIZE);
+        let update: Record<string, DaemonGitWorktreeStatus | null>;
         try {
-          status = await ws.workspaceGitWorktreeStatus(next);
-        } catch {
-          status = null;
+          const result = await ws.workspaceGitWorktreeStatuses(chunk);
+          if (cancelled) return;
+          update = batchStatusUpdates(chunk, result.items);
+        } catch (err) {
+          if (cancelled) return;
+          if (isBatchStatusUnsupported(err)) {
+            batchUnsupportedRef.current = true;
+            await probeSinglePaths(missingPaths.slice(index));
+            return;
+          }
+          update = Object.fromEntries(chunk.map((path) => [path, null]));
         }
         if (cancelled) return;
-        setStatuses((prev) => ({ ...prev, [next]: status }));
+        updateStatuses(update);
       }
     };
-    void Promise.all(
-      Array.from({ length: STATUS_CONCURRENCY }, () => worker()),
-    );
+    void runBatches();
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceCwd, list]);
+  }, [client, workspaceCwd, list, updateStatuses]);
 
   const subtitle = list?.available
     ? t('gitWorktrees.subtitle', {
@@ -825,17 +994,15 @@ export function GitWorktreesContent({
               t('gitWorktrees.keptDirectory', { name: baseName(path) }),
             );
           }
-          setGeneration((g) => g + 1);
+          if (canBatchProbeStatuses()) {
+            removePathsLocally(new Set([path]));
+          } else {
+            setGeneration((g) => g + 1);
+          }
         })
         .catch((err: unknown) => {
           if (!isCurrent()) return;
           finish();
-          // Even a refusal can leave the repository changed — the daemon's
-          // last resort for a stale entry takes and releases git's own locks
-          // across the repository, and can prune an entry and then report the
-          // refusal it found afterwards — so re-read the list rather than
-          // leaving rows on screen that git no longer has.
-          setGeneration((g) => g + 1);
           const body = errorBody(err);
           const code = typeof body?.['code'] === 'string' ? body['code'] : '';
           // Not listed any more is what the user asked for: something else —
@@ -844,8 +1011,19 @@ export function GitWorktreesContent({
           if (code === 'worktree_not_found') {
             settle(null);
             dropRow();
+            if (canBatchProbeStatuses()) {
+              removePathsLocally(new Set([path]));
+            } else {
+              setGeneration((g) => g + 1);
+            }
             return;
           }
+          // Even a refusal can leave the repository changed — the daemon's
+          // last resort for a stale entry takes and releases git's own locks
+          // across the repository, and can prune an entry and then report the
+          // refusal it found afterwards — so re-read the list rather than
+          // leaving rows on screen that git no longer has.
+          setGeneration((g) => g + 1);
           if (BLOCKING_CODES.has(code)) {
             // Chosen by code, not by which field happens to be present:
             // an in-use refusal carries both, and reading `changes` there
@@ -926,7 +1104,15 @@ export function GitWorktreesContent({
           settle({ path, error: message, busy: false });
         });
     },
-    [client, workspaceCwd, removal, removing, t],
+    [
+      client,
+      workspaceCwd,
+      removal,
+      removing,
+      t,
+      canBatchProbeStatuses,
+      removePathsLocally,
+    ],
   );
 
   // Joined once per session list rather than re-scanned inside every row on
@@ -1144,6 +1330,7 @@ export function GitWorktreesContent({
         batchAbortRef.current = null;
       }
       if (shownWorkspaceRef.current !== targetWorkspace) return;
+      const localUpdate = canBatchProbeStatuses();
       if (summary.removed.length > 0) {
         const removedSet = new Set(summary.removed.map((item) => item.path));
         setGone((prev) => {
@@ -1156,11 +1343,19 @@ export function GitWorktreesContent({
           for (const path of removedSet) next.delete(path);
           return next;
         });
+        if (localUpdate) removePathsLocally(removedSet);
       }
       setWizard({ stage: 'summary', summary });
-      setGeneration((g) => g + 1);
+      if (!localUpdate) setGeneration((g) => g + 1);
     });
-  }, [client, entryByPath, wizard, workspaceCwd]);
+  }, [
+    client,
+    entryByPath,
+    wizard,
+    workspaceCwd,
+    canBatchProbeStatuses,
+    removePathsLocally,
+  ]);
 
   const stopBatchCleanup = useCallback(() => {
     batchAbortRef.current?.abort();

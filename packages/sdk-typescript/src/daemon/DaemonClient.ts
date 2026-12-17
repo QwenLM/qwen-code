@@ -232,6 +232,7 @@ import type {
   DaemonGitCheckoutResult,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
   DaemonGitPullResult,
@@ -9686,6 +9687,17 @@ export class WorkspaceDaemonClient {
       `/git/worktrees/status?path=${urlEncode(path)}`,
       'GET /workspaces/:workspace/git/worktrees/status',
       { mode: 'rest' },
+    );
+  }
+
+  workspaceGitWorktreeStatuses(
+    paths: string[],
+  ): Promise<DaemonGitWorktreeStatusesResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeStatusesResult>(
+      this.workspaceSelector,
+      '/git/worktrees/statuses',
+      'POST /workspaces/:workspace/git/worktrees/statuses',
+      { method: 'POST', body: { paths }, mode: 'rest' },
     );
   }
 

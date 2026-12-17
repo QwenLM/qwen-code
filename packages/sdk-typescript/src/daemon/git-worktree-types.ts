@@ -67,6 +67,7 @@ export interface DaemonGitWorktreeStatus {
   available: boolean;
   branch?: string | null;
   detached?: boolean;
+  hasHead?: boolean;
   staged?: number;
   unstaged?: number;
   untracked?: number;
