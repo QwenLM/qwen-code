@@ -189,16 +189,19 @@ vi.mock('../../../nonInteractiveCliCommands.js', () => ({
   handleSlashCommand: vi.fn(),
 }));
 
-vi.mock('../../../services/voice-transcriber.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../../../services/voice-transcriber.js')
-    >();
-  return {
-    ...actual,
-    transcribeVoiceAudio: transcribeVoiceAudioSpy,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/services/voice-transcriber.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/services/voice-transcriber.js')
+      >();
+    return {
+      ...actual,
+      transcribeVoiceAudio: transcribeVoiceAudioSpy,
+    };
+  },
+);
 
 function chatRecord(overrides: Record<string, unknown>): ChatRecord {
   return {

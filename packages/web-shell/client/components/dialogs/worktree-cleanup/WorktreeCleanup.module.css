@@ -24,7 +24,10 @@
   background: var(--background);
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
@@ -49,7 +52,10 @@
 
 .filterCount {
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 0 5px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--border) 55%, transparent);
@@ -64,7 +70,10 @@
 }
 
 .selectionSummary {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
@@ -84,7 +93,10 @@
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -108,7 +120,10 @@
   background: color-mix(in srgb, var(--primary) 12%, var(--background));
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
 }
@@ -137,8 +152,12 @@
 }
 
 .tagMerged {
-  font-size: 10.5px;
-  padding: 0 6px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(
     in srgb,
@@ -150,8 +169,12 @@
 }
 
 .tagClosed {
-  font-size: 10.5px;
-  padding: 0 6px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
   color: var(--muted-foreground);
@@ -159,8 +182,12 @@
 }
 
 .tagRunning {
-  font-size: 10.5px;
-  padding: 0 6px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(
     in srgb,
@@ -172,8 +199,12 @@
 }
 
 .tagStale {
-  font-size: 10.5px;
-  padding: 0 6px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--border) 48%, transparent);
   color: var(--muted-foreground);
@@ -201,20 +232,29 @@
 
 .wizardTitle {
   margin: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
 }
 
 .wizardNotice {
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   line-height: 1.45;
 }
 
 .wizardProtectedNote {
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -234,7 +274,10 @@
   gap: 8px;
   padding: 6px 10px;
   border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .previewItem:first-child {
@@ -260,7 +303,10 @@
 
 .previewItemPath {
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   direction: ltr;
   unicode-bidi: isolate;
@@ -296,7 +342,10 @@
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -340,7 +389,10 @@
   border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--background);
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   display: flex;
   flex-direction: column;
   gap: 2px;
