@@ -280,13 +280,17 @@ function commitAndPush(cwd: string, file: string, content: string): void {
   git(cwd, 'push', '-q', 'origin', 'HEAD');
 }
 
-function appWithWorkspace(cwd: string) {
+function appWithWorkspace(
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+) {
   const app = express();
   app.use(express.json());
   registerWorkspaceGitBranchRoutes(app, {
     boundWorkspace: cwd,
     sendBridgeError,
     mutate: passthroughMutate,
+    ...(env !== undefined ? { env } : {}),
   });
   return app;
 }
@@ -703,6 +707,38 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       const emptyHeadMessage = String(emptyHeadOut.body['error']);
       expect(emptyHeadMessage).toBe(tightTail);
       expect(emptyHeadMessage.startsWith('\n...\n')).toBe(false);
+
+      // M10 (`headBudget <= 0`): a single diagnostic line longer than 512 keeps
+      // the tail's own prefix capped at 512 without any ellipsis or earlier text.
+      const overLongFatal = `fatal: unable to access 'https://example.invalid/${'u'.repeat(600)}': Could not resolve host`;
+      const overLongOut = await classify(
+        `${'x'.repeat(200)}\n${overLongFatal}`,
+      );
+      expect(overLongOut.status).toBe(500);
+      expect(String(overLongOut.body['error'])).toBe(
+        overLongFatal.slice(0, 512),
+      );
+
+      // `tailStart === -1`: non-diagnostic long text keeps the first 512 chars.
+      const noDiag = `remote: ${'a'.repeat(600)}`;
+      const noDiagOut = await classify(noDiag);
+      expect(noDiagOut.status).toBe(500);
+      expect(String(noDiagOut.body['error'])).toBe(noDiag.slice(0, 512));
+
+      // M9 (`tailLineEnd <= 512`): an early diagnostic followed by >512 chars of
+      // non-diagnostic tail keeps the head prefix rather than re-slicing.
+      const earlyDiag = 'fatal: early diagnostic line.';
+      const earlyLongTail = `${'p'.repeat(100)}\n${earlyDiag}\n${'t'.repeat(600)}`;
+      const earlyOut = await classify(earlyLongTail);
+      expect(earlyOut.status).toBe(500);
+      expect(String(earlyOut.body['error'])).toBe(earlyLongTail.slice(0, 512));
+
+      // Finding 1: an embedded divergence line echoed mid-stderr from a
+      // newline-bearing remote URL must not steer into 409 diverged.
+      const urlNewlineOut = await classify(
+        "warning: url contains a newline in its path component: https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git\nfatal: credential url cannot be parsed: 'https://example.invalid'",
+      );
+      expect(urlNewlineOut.status).toBe(500);
     });
 
     it('bounds the loose keyword branches to the capped slice', async () => {
@@ -1401,6 +1437,46 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       'untracked\n',
     );
     expect(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD'))).toBe(false);
+  });
+
+  it('preserves trailing fatal diagnostics on typed stash pull failure and ignores newline URL injection', async () => {
+    const dir = makeRepo();
+    const clone = makeUpstream(dir);
+    git(dir, 'config', '--unset', 'pull.rebase');
+    commitAndPush(clone, 'remote-only.txt', 'remote\n');
+    fs.writeFileSync(path.join(dir, 'local-only.txt'), 'local\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'local');
+    fs.writeFileSync(path.join(dir, 'b.txt'), 'untracked\n');
+
+    const cleanEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    const stashResp = await request(appWithWorkspace(dir, cleanEnv))
+      .post('/workspace/git/pull')
+      .send({ stash: true });
+    expect(stashResp.status).toBe(409);
+    expect(stashResp.body.error).toBe('pull_failed');
+    expect(stashResp.body.message).toContain('restored');
+    expect(stashResp.body.message).toContain(
+      'fatal: Need to specify how to reconcile divergent branches.',
+    );
+    expect(String(stashResp.body.message).length).toBeLessThanOrEqual(512);
+
+    git(
+      dir,
+      'remote',
+      'set-url',
+      'origin',
+      'https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git',
+    );
+    const urlResp = await request(appWithWorkspace(dir, cleanEnv))
+      .post('/workspace/git/pull')
+      .send({});
+    expect(urlResp.status).toBe(500);
+    expect(urlResp.body.error).not.toBe('diverged');
   });
 
   it('discards the local changes and updates with force', async () => {

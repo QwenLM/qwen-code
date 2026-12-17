@@ -530,12 +530,14 @@ export async function sendGitError(
       .json({ error: 'remote_shadows_inherited', message: clientMessage });
     return;
   }
-  // `git pull` appends these exact fatal lines after fetch updates, gc.log
-  // warnings, and advice lines that routinely push them past the 512-char
-  // client slice; classify before the loose keyword arms so a branch name
-  // like `fix-dirty-cache` in the fetch summary cannot misclassify it.
+  // `git pull` appends these exact fatal lines at the end of stderr after
+  // fetch updates, gc.log warnings, and advice lines that routinely push them
+  // past the 512-char client slice; end-anchor so a newline-bearing URL echoed
+  // mid-stderr cannot steer an unrelated error into `diverged`, and classify
+  // before the loose keyword arms so a fetched branch name like `dirty`
+  // cannot misclassify it.
   if (
-    /(?:^|\n)fatal: (?:Need to specify how to reconcile divergent branches|Not possible to fast-forward, aborting)\.?(?:\r?\n|$)/i.test(
+    /(?:^|\n)fatal: (?:Need to specify how to reconcile divergent branches|Not possible to fast-forward, aborting)\.?[\r\n]*$/i.test(
       fullMessage,
     )
   ) {
@@ -860,7 +862,9 @@ async function handlePull(
       // it can offer next.
       res.status(409).json({
         error: err.code,
-        message: await redactGitMessage(err.message, cwd),
+        message: boundGitFailureForClient(
+          await redactGitPaths(err.message, cwd),
+        ),
       });
       return;
     }
