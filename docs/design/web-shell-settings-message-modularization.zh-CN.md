@@ -6,7 +6,7 @@
 
 ## 问题与范围
 
-`SettingsMessage.tsx` 已膨胀至 2,470 行（超过 `scripts/ts-file-size-ratchet.mjs` 的 2,000 行软上限），把纯格式化、输入基元、分类导航、工具栏与行渲染都混在一个文件里。每次设置改动都要触碰同一文件，评审成本高，并行切片也极易冲突。
+`SettingsMessage.tsx` 在拆分起点已膨胀至 2,470 行，当前 `main` 上为 2,684 行（超过 `scripts/ts-file-size-ratchet.mjs` 的 2,000 行软上限），把纯格式化、输入基元、分类导航、工具栏与行渲染都混在一个文件里。每次设置改动都要触碰同一文件，评审成本高，并行切片也极易冲突。
 
 相关的静态审计还指出 `settings.ts` 的 4 个 alias（`setting:code-mode-only`、`setting:unified-agent-loop`、`setting:event-bus-agent-loop`、`setting:streaming-tool-dispatch`）对应已下线的 schema key。但在当前基线上核查发现，这 4 个 key 仍定义在共享设置 schema 中（`TOOL_MODE_SETTINGS.mode`、`AGENT_LOOP_EXPERIMENTAL_SETTINGS.unifiedAgentLoop`、`eventBusAgentLoop`、`streamingToolDispatch`）且 `showInDialog: true`；daemon 会下发它们，Web Shell 也会渲染其本地化标签与选项。因此它们及其翻译都是活文案，本变更不删除任何 alias 或翻译词条；alias 继续作为公开 `WebShellSettingItemId` 兼容契约保留。
 
@@ -32,13 +32,13 @@
 - `SettingsFilterToolbar.tsx`：作用域标签页、工作区选择器、重启提示、搜索框、「仅看已修改」开关与 Care Mode 快捷开关。
 - `SettingsPageRowItem.tsx`：单行分发器（`SettingsPageRowItem`、`settingsPageItemKey`），覆盖本地行、卡片、设置行、设置控件分发与重置按钮。
 
-`SettingsMessage.tsx` 只保留 props、状态/副作用、作用域切换与整体布局，重新导出 `formatSettingLabel`，行数从 2,651 降至 1,015。所有既有 `SettingsMessage*.test.tsx` 套件使用同一公开入口与未变导出；合并 main 带入的上游改动也完整保留在拆出的模块中：`context.autoCompactThreshold` 百分比控件及其默认值格式化（#18904），以及浏览器外观/主题预设、外观感知标签与搜索和 `localAppearance` 守卫（#21049）。
+`SettingsMessage.tsx` 只保留 props、状态/副作用、作用域切换与整体布局，重新导出 `formatSettingLabel`，行数从当前 `main` 合并基线的 2,684 降至 1,015。所有既有 `SettingsMessage*.test.tsx` 套件使用同一公开入口与未变导出；合并 main 带入的上游改动也完整保留在拆出的模块中：`context.autoCompactThreshold` 百分比控件及其默认值格式化（#18904），浏览器外观/主题预设、外观感知标签与搜索和 `localAppearance` 守卫（#21049），以及品牌名/Logo 校验、审批模式复选、推理强度占位文案与放开的 worktree/hide-tips 设置（#21043）。
 
 上面记录的死设置文案核查（P2-2b）结论是 4 个 key 均有效，因此不删除任何 alias 或翻译。
 
 ## 约束与验证
 
-- `SettingsMessage.tsx` 保持在 1,000 行左右（合并上游 #21049 后为 1,015 行），且 `App.tsx` 不增长。
+- `SettingsMessage.tsx` 保持在 1,000 行左右（合并上游 #21043/#21049 后为 1,015 行），且 `App.tsx` 不增长。
 - 通过既有 `SettingsMessage*.test.tsx` 套件、设置页 DOM、作用域策略、搜索/重置、移动端导航与 i18n 校验覆盖行为等价。
 - CLI 中扫描 `SettingsMessage.tsx` 里 `HIDDEN_SETTING_KEYS` 的守卫测试改为指向 `settings-formatting.ts`（这些 key 集合的新归属模块）。
 - 验证执行：web-shell typecheck、聚焦 vitest 套件、Prettier、Oxlint、TS 文件体积棘轮与 diff 范围测试体积检查。
