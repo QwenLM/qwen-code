@@ -348,6 +348,66 @@ describe('ComposerUsageStats', () => {
     expect(container.textContent).toContain('4 turns');
   });
 
+  it('uses the cached reading model speed while connecting instead of the outgoing model', async () => {
+    const base = stats();
+    const multiModel = stats({
+      models: {
+        'qwen4-max': {
+          ...base.models['qwen-plus'],
+          timingSamples: [
+            {
+              at: 5_000,
+              ttftMs: 1_000,
+              generationMs: 1_000,
+              outputTokens: 100,
+            },
+          ],
+        },
+        'deepseek-flash': {
+          ...base.models['qwen-max'],
+          timingSamples: [
+            { at: 2_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+          ],
+        },
+      },
+    });
+    const pending = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(multiModel)
+      .mockReturnValueOnce(pending.promise);
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+    });
+    await flush();
+    expect(container.textContent).toContain('200 tok/s');
+
+    update({ sessionId: 's-2', currentModel: 'qwen4-max' });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    update({ sessionId: 's-1', active: false, currentModel: 'qwen4-max' });
+    expect(container.textContent).toContain('200 tok/s');
+    expect(container.textContent).not.toContain('50 tok/s');
+  });
+
+  it('does not cache a mismatched snapshot under either session', async () => {
+    const pending = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(stats({ sessionId: 'other-session' }))
+      .mockReturnValueOnce(pending.promise);
+    const { container, update } = render({ loadStats });
+    await flush();
+    expect(container.innerHTML).toBe('');
+
+    update({ sessionId: 'other-session' });
+    expect(container.innerHTML).toBe('');
+    await flush();
+    expect(container.innerHTML).toBe('');
+  });
+
   it('keeps the last reading across a remount while the fresh stats are in flight', async () => {
     const fresh = deferredStats();
     const loadStats = vi

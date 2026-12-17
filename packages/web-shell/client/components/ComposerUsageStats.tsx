@@ -52,23 +52,40 @@ const MAX_CACHED_SESSIONS = 16;
  * immediately while the fresh stats are read, so the bar never collapses
  * during a refresh; new data replaces it only once it arrives.
  */
-const lastReadings = new WeakMap<
-  LoadStats,
-  Map<string, SessionUsageStatsSnapshot>
->();
+interface CachedReading {
+  reading: SessionUsageStatsSnapshot;
+  model: string | undefined;
+}
+
+const lastReadings = new WeakMap<LoadStats, Map<string, CachedReading>>();
+
+function readCachedEntry(
+  loadStats: LoadStats | undefined,
+  sessionId: string | undefined,
+): CachedReading | undefined {
+  if (!loadStats || !sessionId) return undefined;
+  const entry = lastReadings.get(loadStats)?.get(sessionId);
+  return entry?.reading.sessionId === sessionId ? entry : undefined;
+}
 
 function readCachedReading(
   loadStats: LoadStats | undefined,
   sessionId: string | undefined,
 ): SessionUsageStatsSnapshot | undefined {
-  if (!loadStats || !sessionId) return undefined;
-  const reading = lastReadings.get(loadStats)?.get(sessionId);
-  return reading?.sessionId === sessionId ? reading : undefined;
+  return readCachedEntry(loadStats, sessionId)?.reading;
+}
+
+function readCachedModel(
+  loadStats: LoadStats | undefined,
+  sessionId: string | undefined,
+): string | undefined {
+  return readCachedEntry(loadStats, sessionId)?.model;
 }
 
 function cacheReading(
   loadStats: LoadStats | undefined,
   reading: SessionUsageStatsSnapshot,
+  model: string | undefined,
 ): void {
   if (!loadStats) return;
   let bySession = lastReadings.get(loadStats);
@@ -77,7 +94,7 @@ function cacheReading(
     lastReadings.set(loadStats, bySession);
   }
   bySession.delete(reading.sessionId);
-  bySession.set(reading.sessionId, reading);
+  bySession.set(reading.sessionId, { reading, model });
   while (bySession.size > MAX_CACHED_SESSIONS) {
     const oldest = bySession.keys().next().value;
     if (oldest === undefined) break;
@@ -129,6 +146,8 @@ export function ComposerUsageStats({
   sessionIdRef.current = sessionId;
   const loadStatsRef = useRef(loadStats);
   loadStatsRef.current = loadStats;
+  const currentModelRef = useRef(currentModel);
+  currentModelRef.current = currentModel;
   const activeRef = useRef(active);
   activeRef.current = active;
   const inFlightRef = useRef<symbol | undefined>(undefined);
@@ -172,7 +191,7 @@ export function ComposerUsageStats({
           snapshot.sessionId !== id
         )
           return;
-        cacheReading(load, snapshot);
+        cacheReading(load, snapshot, currentModelRef.current);
         setStatus(snapshot);
       })
       // A background reading keeps its last value; the panel reports errors.
@@ -238,11 +257,10 @@ export function ComposerUsageStats({
   const totals = summarizeSessionUsage(displayed);
   if (totals.total <= 0) return null;
 
-  const speedReading = resolvePrimaryOutputSpeed(
-    displayed,
-    totals,
-    currentModel,
-  );
+  const speedModel = active
+    ? currentModel
+    : (readCachedModel(loadStats, sessionId) ?? currentModel);
+  const speedReading = resolvePrimaryOutputSpeed(displayed, totals, speedModel);
   const speed = speedReading?.speed;
   const speedText =
     speed !== undefined
