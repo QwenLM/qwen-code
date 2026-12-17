@@ -232,7 +232,7 @@ export function ToolbarDropdownRow({
       type="button"
       className={`${styles.dropdownItem} ${selected ? styles.dropdownItemActive : ''} ${item.danger ? styles.dropdownItemDanger : ''} ${customActive ? styles.modelPickerRow : ''}`}
       title={item.disabled || customActive ? undefined : item.label}
-      aria-label={customActive ? item.label : undefined}
+      aria-label={pickerContext ? item.label : undefined}
       aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}
       data-disabled={item.disabled ? '' : undefined}

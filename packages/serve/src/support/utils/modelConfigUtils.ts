@@ -10,6 +10,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MODEL_GENERATION_CONFIG_FIELDS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
+import type { ModelBaseUrlOverrideLayers } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import {
   resolveModelSelectionAuthType,
   tryResolveModelProtocol,
@@ -220,6 +221,7 @@ export interface ResolvedCliGenerationConfig {
   registryBaseUrl?: string | null;
   /** Source attribution for each resolved field */
   sources: ContentGeneratorConfigSources;
+  baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   /** Warnings generated during resolution */
   warnings: string[];
 }
@@ -353,6 +355,25 @@ function findUniqueCrossProtocolModel(
   }
   const [[protocol, provider]] = matchesByProtocol.entries();
   return { protocol, provider };
+}
+
+export function buildModelBaseUrlOverrideLayers(
+  settings: Pick<Settings, 'security'>,
+  cliBaseUrl?: string,
+): ModelBaseUrlOverrideLayers {
+  const settingsAuthType = settings.security?.auth?.selectedType;
+  const settingsBaseUrl = settings.security?.auth?.baseUrl;
+  return {
+    ...(cliBaseUrl?.trim() ? { cli: cliBaseUrl } : {}),
+    ...(settingsBaseUrl?.trim()
+      ? {
+          settings: {
+            ...(settingsAuthType ? { selectedType: settingsAuthType } : {}),
+            baseUrl: settingsBaseUrl,
+          },
+        }
+      : {}),
+  };
 }
 
 export function resolveCliGenerationConfig(
@@ -527,6 +548,10 @@ export function resolveCliGenerationConfig(
   const settingsAuthType = settings.security?.auth?.selectedType;
   const settingsAuthMatches =
     !settingsAuthType || isSameOrCompatibleAuthType(settingsAuthType, authType);
+  const baseUrlOverrideLayers = buildModelBaseUrlOverrideLayers(
+    settings,
+    argv.openaiBaseUrl,
+  );
 
   const configSources: ModelConfigSourcesInput = {
     authType,
@@ -642,6 +667,7 @@ export function resolveCliGenerationConfig(
         }
       : {}),
     sources: resolved.sources,
+    baseUrlOverrideLayers,
     warnings: [
       ...resolved.warnings,
       ...(invalidReasoningEffortWarning ? [invalidReasoningEffortWarning] : []),
