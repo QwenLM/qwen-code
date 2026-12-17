@@ -14,6 +14,14 @@ import {
 } from './autofix-pr-tool-messages';
 
 const LANGUAGES = ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const;
+type Language = (typeof LANGUAGES)[number];
+type Result = NonNullable<AutofixPrToolView['result']>;
+type RoundAction = Extract<Result, { kind: 'round-action' }>;
+type RoundFinish = Extract<Result, { kind: 'round-finish' }>;
+type SyncResult = Extract<Result, { kind: 'sync' }>;
+type PushResult = Extract<Result, { kind: 'push' }>;
+type RerunResult = Extract<Result, { kind: 'rerun' }>;
+type StatusResult = Extract<Result, { kind: 'status' }>;
 
 function shapeOf(value: unknown): unknown {
   if (typeof value === 'function') return 'function';
@@ -39,8 +47,110 @@ function collectStrings(value: unknown, out: string[] = []): string[] {
 const view = (
   command: AutofixPrToolView['command'],
   pr: number | null,
-  result: AutofixPrToolView['result'],
+  result: Result | null,
 ): AutofixPrToolView => ({ command, pr, result });
+
+const round = (
+  command: AutofixPrToolView['command'],
+  action: RoundAction['action'],
+  eventCount: number | null,
+  extra: Partial<RoundAction> = {},
+) =>
+  view(command, 20820, {
+    kind: 'round-action',
+    action,
+    eventCount,
+    ...extra,
+  });
+
+const finish = (
+  phase: RoundFinish['phase'],
+  extra: Partial<RoundFinish> = {},
+) =>
+  view('round-finish', 20820, {
+    kind: 'round-finish',
+    phase,
+    pushed: false,
+    adopted: false,
+    sha: null,
+    replied: false,
+    reason: null,
+    replyErrorCode: null,
+    replyErrorMessage: null,
+    discardedChanges: false,
+    ...extra,
+  });
+
+const push = (
+  pushed: boolean,
+  action: PushResult['action'] = null,
+  sha: string | null = null,
+) => view('push', 20820, { kind: 'push', pushed, action, sha });
+
+const sync = (extra: Partial<SyncResult> = {}) =>
+  view('sync', 20820, {
+    kind: 'sync',
+    synced: true,
+    moved: false,
+    unpushed: null,
+    dropped: null,
+    action: null,
+    reason: null,
+    discardedChanges: false,
+    ...extra,
+  });
+
+const reply = (
+  postedCount: number,
+  skipped: number,
+  resolvedCount: number,
+  resolveSkippedCount: number,
+) =>
+  view('reply', 20820, {
+    kind: 'reply',
+    postedCount,
+    skipped,
+    resolvedCount,
+    resolveSkippedCount,
+  });
+
+const rerun = (extra: Partial<RerunResult> = {}) =>
+  view('rerun', 20820, {
+    kind: 'rerun',
+    rerun: false,
+    deferred: false,
+    checksCount: 0,
+    action: null,
+    reason: null,
+    ...extra,
+  });
+
+const fixEnd = (
+  agentStatus: Extract<Result, { kind: 'fix-end' }>['agentStatus'],
+  lostSnapshot = false,
+) => view('fix-end', 20820, { kind: 'fix-end', agentStatus, lostSnapshot });
+
+const status = (
+  pr: number | null,
+  selected: StatusResult['selected'],
+  extra: Partial<StatusResult> = {},
+) =>
+  view('status', pr, {
+    kind: 'status',
+    watchCount: 1,
+    selected,
+    needsHumanCount: 0,
+    unreadableCount: 0,
+    ...extra,
+  });
+
+const format = (value: AutofixPrToolView, language: Language = 'en') =>
+  formatAutofixPrToolView(value, language);
+
+const text = (value: AutofixPrToolView, language: Language = 'en') =>
+  format(value, language).result;
+
+const SHA = '685bd95ca4fba79ba0383442a2a76d83c85ed130';
 
 const SAMPLE_VIEWS: AutofixPrToolView[] = [
   ...AUTOFIX_PR_TOOL_COMMANDS.map((command) => view(command, 20820, null)),
@@ -58,289 +168,50 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
     mode: 'in_place',
     autonomous: false,
   }),
-  view('schedule', 20820, {
-    kind: 'schedule',
-    every: 2,
-    repliesOff: true,
-  }),
-  view('round-begin', 20820, {
-    kind: 'round-action',
-    action: 'fix',
-    eventCount: 13,
-  }),
-  view('round-begin', 20820, {
-    kind: 'round-action',
-    action: 'wait',
-    eventCount: 1,
-  }),
-  view('round-begin', 20820, {
-    kind: 'round-action',
-    action: 'stop',
-    eventCount: 0,
-  }),
-  view('snapshot', 20820, {
-    kind: 'round-action',
-    action: 'resync',
-    eventCount: null,
-  }),
-  view('round-begin', 20820, {
-    kind: 'round-action',
-    action: 'blocked',
-    eventCount: 2,
-  }),
-  view('round-begin', 20820, {
-    kind: 'round-action',
-    action: 'budget',
-    eventCount: null,
-  }),
-  view('round-finish', 20820, {
-    kind: 'round-finish',
-    phase: 'done',
-    pushed: true,
-    adopted: false,
-    sha: '685bd95ca4fba79ba0383442a2a76d83c85ed130',
-    replied: true,
-    reason: null,
-    replyErrorCode: null,
-    replyErrorMessage: null,
-    discardedChanges: false,
-  }),
-  view('round-finish', 20820, {
-    kind: 'round-finish',
-    phase: 'done',
-    pushed: false,
-    adopted: true,
-    sha: null,
-    replied: false,
-    reason: null,
-    replyErrorCode: null,
-    replyErrorMessage: null,
-    discardedChanges: false,
-  }),
-  view('round-finish', 20820, {
-    kind: 'round-finish',
-    phase: 'sync',
-    pushed: false,
-    adopted: false,
-    sha: null,
-    replied: false,
-    reason: 'merge conflict',
-    replyErrorCode: null,
-    replyErrorMessage: null,
-    discardedChanges: false,
-  }),
-  view('round-finish', 20820, {
-    kind: 'round-finish',
-    phase: 'push',
-    pushed: false,
-    adopted: false,
-    sha: null,
-    replied: false,
-    reason: 'no commits to push',
-    replyErrorCode: null,
-    replyErrorMessage: null,
-    discardedChanges: false,
-  }),
-  view('round-finish', 20820, {
-    kind: 'round-finish',
-    phase: 'discard',
-    pushed: false,
-    adopted: false,
-    sha: null,
-    replied: false,
-    reason: null,
-    replyErrorCode: null,
-    replyErrorMessage: null,
-    discardedChanges: false,
-  }),
-  view('round-finish', 20820, {
-    kind: 'round-finish',
-    phase: 'budget',
-    pushed: true,
-    adopted: false,
-    sha: '685bd95ca4fba79ba0383442a2a76d83c85ed130',
-    replied: false,
-    reason: 'ran out of time',
-    replyErrorCode: null,
-    replyErrorMessage: null,
-    discardedChanges: false,
-  }),
-  view('round-finish', 20820, {
-    kind: 'round-finish',
-    phase: 'reply_failed',
-    pushed: false,
-    adopted: false,
-    sha: null,
-    replied: false,
-    reason: null,
+  view('schedule', 20820, { kind: 'schedule', every: 2, repliesOff: true }),
+  round('round-begin', 'fix', 13),
+  round('round-begin', 'wait', 1),
+  round('round-begin', 'stop', 0),
+  round('snapshot', 'resync', null),
+  round('round-begin', 'blocked', 2),
+  round('round-begin', 'budget', null),
+  round('round-begin', 'skip', null, { reason: 'fix_in_flight' }),
+  finish('done', { pushed: true, sha: SHA, replied: true }),
+  finish('done', { adopted: true }),
+  finish('sync', { reason: 'merge conflict' }),
+  finish('push', { reason: 'no commits to push' }),
+  finish('discard'),
+  finish('budget', { pushed: true, sha: SHA, reason: 'ran out of time' }),
+  finish('reply_failed', {
     replyErrorCode: 'failed',
     replyErrorMessage: 'GraphQL: API rate limit already exceeded',
-    discardedChanges: false,
   }),
-  view('round-finish', 20820, {
-    kind: 'round-finish',
-    phase: 'done',
-    pushed: false,
-    adopted: false,
-    sha: null,
-    replied: true,
-    reason: null,
-    replyErrorCode: null,
-    replyErrorMessage: null,
-    discardedChanges: true,
-  }),
-  view('push', 20820, {
-    kind: 'push',
-    pushed: true,
-    action: null,
-    sha: '685bd95ca4fba79ba0383442a2a76d83c85ed130',
-  }),
-  view('push', 20820, {
-    kind: 'push',
-    pushed: false,
-    action: 'resync',
-    sha: null,
-  }),
-  view('push', 20820, {
-    kind: 'push',
-    pushed: false,
-    action: 'stop',
-    sha: null,
-  }),
-  view('push', 20820, {
-    kind: 'push',
-    pushed: false,
-    action: 'budget',
-    sha: null,
-  }),
-  view('push', 20820, {
-    kind: 'push',
-    pushed: false,
-    action: null,
-    sha: null,
-  }),
-  view('sync', 20820, {
-    kind: 'sync',
-    synced: true,
-    moved: true,
-    unpushed: 47,
-    dropped: 2,
-    action: null,
-    reason: null,
-    discardedChanges: false,
-  }),
-  view('sync', 20820, {
-    kind: 'sync',
-    synced: false,
-    moved: false,
-    unpushed: null,
-    dropped: null,
-    action: 'merge',
-    reason: 'merge conflict',
-    discardedChanges: false,
-  }),
-  view('sync', 20820, {
-    kind: 'sync',
-    synced: false,
-    moved: false,
-    unpushed: null,
-    dropped: null,
-    action: null,
-    reason: null,
-    discardedChanges: false,
-  }),
-  view('sync', 20820, {
-    kind: 'sync',
-    synced: true,
-    moved: false,
-    unpushed: null,
-    dropped: null,
-    action: null,
-    reason: null,
-    discardedChanges: true,
-  }),
-  view('reply', 20820, {
-    kind: 'reply',
-    postedCount: 1,
-    skipped: 0,
-    resolvedCount: 2,
-    resolveSkippedCount: 0,
-  }),
-  view('reply', 20820, {
-    kind: 'reply',
-    postedCount: 0,
-    skipped: 3,
-    resolvedCount: 0,
-    resolveSkippedCount: 1,
-  }),
-  view('reply', 20820, {
-    kind: 'reply',
-    postedCount: 0,
-    skipped: 0,
-    resolvedCount: 0,
-    resolveSkippedCount: 0,
-  }),
+  finish('done', { replied: true, discardedChanges: true }),
+  push(true, null, SHA),
+  push(false, 'resync'),
+  push(false, 'stop'),
+  push(false, 'budget'),
+  push(false),
+  sync({ moved: true, unpushed: 47, dropped: 2 }),
+  sync({ synced: false, action: 'merge', reason: 'merge conflict' }),
+  sync({ synced: false }),
+  sync({ discardedChanges: true }),
+  reply(1, 0, 2, 0),
+  reply(0, 3, 0, 1),
+  reply(0, 0, 0, 0),
   view('ci-log', 20820, { kind: 'ci-log', jobCount: 2 }),
   view('ci-log', 20820, { kind: 'ci-log', jobCount: 1 }),
-  view('rerun', 20820, {
-    kind: 'rerun',
-    rerun: true,
-    deferred: false,
-    checksCount: 2,
-    action: null,
-    reason: null,
-  }),
-  view('rerun', 20820, {
-    kind: 'rerun',
-    rerun: false,
-    deferred: true,
-    checksCount: 0,
-    action: null,
-    reason: null,
-  }),
-  view('rerun', 20820, {
-    kind: 'rerun',
-    rerun: false,
-    deferred: false,
-    checksCount: 0,
-    action: 'resync',
-    reason: 'head moved',
-  }),
-  view('rerun', 20820, {
-    kind: 'rerun',
-    rerun: false,
-    deferred: false,
-    checksCount: 0,
-    action: null,
-    reason: 'already rerun on this head',
-  }),
+  rerun({ rerun: true, checksCount: 2 }),
+  rerun({ deferred: true }),
+  rerun({ action: 'resync', reason: 'head moved' }),
+  rerun({ reason: 'already rerun on this head' }),
   view('cleanup', 20820, { kind: 'cleanup', removed: true }),
   view('cleanup', 20820, { kind: 'cleanup', removed: false }),
-  view('fix-end', 20820, {
-    kind: 'fix-end',
-    agentStatus: 'completed',
-    lostSnapshot: false,
-  }),
-  view('fix-end', 20820, {
-    kind: 'fix-end',
-    agentStatus: 'failed',
-    lostSnapshot: false,
-  }),
-  view('fix-end', 20820, {
-    kind: 'fix-end',
-    agentStatus: 'cancelled',
-    lostSnapshot: false,
-  }),
-  view('fix-end', 20820, {
-    kind: 'fix-end',
-    agentStatus: null,
-    lostSnapshot: false,
-  }),
-  view('fix-end', 20820, {
-    kind: 'fix-end',
-    agentStatus: null,
-    lostSnapshot: true,
-  }),
+  fixEnd('completed'),
+  fixEnd('failed'),
+  fixEnd('cancelled'),
+  fixEnd(null),
+  fixEnd(null, true),
   view('round-begin', 20820, { kind: 'cancelled' }),
   ...(
     [
@@ -355,36 +226,16 @@ const SAMPLE_VIEWS: AutofixPrToolView[] = [
       'unreadable',
     ] as const
   ).map((selected) =>
-    view('status', 20820, {
-      kind: 'status',
+    status(20820, selected, {
       watchCount: 1,
-      selected,
       needsHumanCount: 2,
       unreadableCount: 1,
     }),
   ),
-  view('status', null, {
-    kind: 'status',
-    watchCount: 2,
-    selected: null,
-    needsHumanCount: 0,
-    unreadableCount: 1,
-  }),
-  view('status', null, {
-    kind: 'status',
-    watchCount: 0,
-    selected: null,
-    needsHumanCount: 0,
-    unreadableCount: 0,
-  }),
-  view('unattended', 20820, {
-    kind: 'unattended',
-    alreadyAllowed: true,
-  }),
-  view('unattended', 20820, {
-    kind: 'unattended',
-    alreadyAllowed: false,
-  }),
+  status(null, null, { watchCount: 2, unreadableCount: 1 }),
+  status(null, null, { watchCount: 0, unreadableCount: 0 }),
+  view('unattended', 20820, { kind: 'unattended', alreadyAllowed: true }),
+  view('unattended', 20820, { kind: 'unattended', alreadyAllowed: false }),
   view('attended', 20820, { kind: 'attended' }),
   view('push', 20820, {
     kind: 'error',
@@ -432,19 +283,14 @@ describe('autofix_pr tool messages', () => {
 
   it('formats every sample view in every language without simplified glyphs in zh-TW', () => {
     for (const sample of SAMPLE_VIEWS) {
-      const en = formatAutofixPrToolView(sample, 'en');
+      const en = format(sample, 'en');
       expect(en.description.trim()).not.toBe('');
       for (const language of LANGUAGES) {
-        const formatted = formatAutofixPrToolView(sample, language);
+        const formatted = format(sample, language);
         expect(formatted.description.trim()).not.toBe('');
         if (sample.result) {
           expect(formatted.result.trim()).not.toBe('');
-          if (
-            language === 'zh-CN' ||
-            language === 'zh-TW' ||
-            language === 'ru' ||
-            language === 'ar'
-          ) {
+          if (language !== 'en') {
             expect(formatted.result).not.toBe(en.result);
           }
         }
@@ -457,9 +303,9 @@ describe('autofix_pr tool messages', () => {
     }
   });
 
-  it('formats the biographical payload fields with grounded units and truncated SHAs', () => {
+  it('formats grounded payload fields and sanitizes details', () => {
     expect(
-      formatAutofixPrToolView(
+      format(
         view('prepare', 20820, {
           kind: 'prepare',
           resumed: false,
@@ -467,294 +313,124 @@ describe('autofix_pr tool messages', () => {
           mode: 'worktree',
           autonomous: true,
         }),
-        'en',
       ),
     ).toEqual({
       description: 'Prepare PR #20820',
       result: 'prepared · worktree · autonomous',
     });
-
+    expect(text(round('round-begin', 'wait', 1))).toBe('waiting · 1 event');
     expect(
-      formatAutofixPrToolView(
-        view('round-begin', 20820, {
-          kind: 'round-action',
-          action: 'wait',
-          eventCount: 1,
-        }),
-        'en',
-      ).result,
-    ).toBe('waiting · 1 event');
-
-    expect(
-      formatAutofixPrToolView(
-        view('round-finish', 20820, {
-          kind: 'round-finish',
-          phase: 'done',
-          pushed: true,
-          adopted: false,
-          sha: '685bd95ca4fba79ba0383442a2a76d83c85ed130',
-          replied: true,
-          reason: null,
-          replyErrorCode: null,
-          replyErrorMessage: null,
-          discardedChanges: false,
-        }),
-        'en',
-      ).result,
+      text(finish('done', { pushed: true, sha: SHA, replied: true })),
     ).toBe('pushed 685bd95 · replied');
-
     expect(
-      formatAutofixPrToolView(
-        view('round-finish', 20820, {
-          kind: 'round-finish',
-          phase: 'done',
-          pushed: false,
-          adopted: false,
-          sha: null,
-          replied: true,
-          reason: null,
-          replyErrorCode: null,
-          replyErrorMessage: null,
-          discardedChanges: true,
-        }),
-        'en',
-      ).result,
+      text(finish('done', { replied: true, discardedChanges: true })),
     ).toBe('not pushed · discarded uncommitted changes · replied');
+    expect(text(sync({ discardedChanges: true }))).toBe(
+      'synced · discarded uncommitted changes',
+    );
+    expect(text(fixEnd(null, true))).toBe('snapshot lost');
+    expect(text(view('round-begin', 20820, { kind: 'cancelled' }))).toBe(
+      'cancelled',
+    );
+    const longError = view('push', 20820, {
+      kind: 'error',
+      code: 'failed',
+      message: `bad\n${'x'.repeat(300)}`,
+    });
+    expect(text(longError)).toMatch(/^refused \(failed\): bad x{100,}…$/);
+    expect(text(longError, 'zh-CN')).toMatch(/^已拒绝（failed）：bad /);
     expect(
-      formatAutofixPrToolView(
-        view('sync', 20820, {
-          kind: 'sync',
-          synced: true,
-          moved: false,
-          unpushed: null,
-          dropped: null,
-          action: null,
-          reason: null,
-          discardedChanges: true,
-        }),
-        'en',
-      ).result,
-    ).toBe('synced · discarded uncommitted changes');
-    expect(
-      formatAutofixPrToolView(
-        view('fix-end', 20820, {
-          kind: 'fix-end',
-          agentStatus: null,
-          lostSnapshot: true,
-        }),
-        'en',
-      ).result,
-    ).toBe('snapshot lost');
-    expect(
-      formatAutofixPrToolView(
-        view('round-begin', 20820, { kind: 'cancelled' }),
-        'en',
-      ).result,
-    ).toBe('cancelled');
-
-    expect(
-      formatAutofixPrToolView(
-        view('push', 20820, {
-          kind: 'error',
-          code: 'failed',
-          message: `bad\n${'x'.repeat(300)}`,
-        }),
-        'en',
-      ).result,
-    ).toMatch(/^refused \(failed\): bad x{100,}…$/);
-    expect(
-      formatAutofixPrToolView(
-        view('push', 20820, {
-          kind: 'error',
-          code: 'failed',
-          message: `bad\n${'x'.repeat(300)}`,
-        }),
-        'zh-CN',
-      ).result,
-    ).toMatch(/^已拒绝（failed）：bad /);
-    expect(
-      formatAutofixPrToolView(
+      text(
         view('push', 20820, {
           kind: 'error',
           code: null,
           message: 'ok\u202Egnp.exe',
         }),
-        'en',
-      ).result,
+      ),
     ).toBe('failed: okgnp.exe');
     expect(
-      formatAutofixPrToolView(
+      text(
         view('push', 20820, {
           kind: 'error',
           code: 'x\u202Egnp.exe',
           message: 'm',
         }),
-        'en',
-      ).result,
+      ),
     ).toBe('refused (xgnp.exe): m');
+    expect(text(push(true, null, '\u202Eabcdefg'))).toBe('pushed abcdefg');
     expect(
-      formatAutofixPrToolView(
-        view('push', 20820, {
-          kind: 'push',
-          pushed: true,
-          action: null,
-          sha: '\u202Eabcdefg',
-        }),
-        'en',
-      ).result,
-    ).toBe('pushed abcdefg');
-    expect(
-      formatAutofixPrToolView(
+      text(
         view('push', 20820, {
           kind: 'error',
           code: null,
           message: `${'a'.repeat(118)}😀tail`,
         }),
-        'en',
-      ).result,
+      ),
     ).toMatch(/😀…$/);
     expect(
-      formatAutofixPrToolView(
-        view('round-begin', 20820, {
-          kind: 'round-action',
-          action: 'blocked',
-          eventCount: null,
+      text(
+        round('round-begin', 'blocked', null, {
           reason: 'merge conflict',
           autoDiscarded: true,
           dropped: 2,
           unpushed: 1,
           abandonedFix: true,
         }),
-        'en',
-      ).result,
+      ),
     ).toBe(
       'blocked · worktree changes discarded automatically · 2 dropped · 1 unpushed · abandoned fix discarded: merge conflict',
     );
     expect(
-      formatAutofixPrToolView(
-        view('round-finish', 20820, {
-          kind: 'round-finish',
-          phase: 'done',
+      text(
+        finish('done', {
           pushed: true,
-          adopted: false,
-          sha: '685bd95ca4fba79ba0383442a2a76d83c85ed130',
+          sha: SHA,
           replied: true,
-          reason: null,
-          replyErrorCode: null,
-          replyErrorMessage: null,
           discardedChanges: true,
           dropped: 2,
           reachedMaxPushes: true,
           resolveRetryError: 'timeout',
         }),
-        'en',
-      ).result,
+      ),
     ).toBe(
       'pushed 685bd95 · discarded uncommitted changes · 2 dropped · max pushes reached · resolve retry failed: timeout · replied',
     );
     expect(
-      formatAutofixPrToolView(
-        view('sync', 20820, {
-          kind: 'sync',
+      text(
+        sync({
           synced: false,
-          moved: false,
-          unpushed: null,
           dropped: 2,
           action: 'merge',
           reason: 'merge conflict',
-          discardedChanges: false,
         }),
-        'en',
-      ).result,
+      ),
     ).toBe('needs merge · 2 dropped: merge conflict');
+    expect(text(status(20820, 'missing', { unreadableCount: 1 }))).toBe(
+      'no watch · unreadable: 1',
+    );
     expect(
-      formatAutofixPrToolView(
-        view('status', 20820, {
-          kind: 'status',
-          selected: 'missing',
-          needsHumanCount: 0,
-          watchCount: 0,
-          endedCount: 0,
-          stoppedCount: 0,
-          fixCount: 0,
-          fixingCount: 0,
-          watch: null,
-          readOnly: false,
-          unwritable: false,
-          unreadableCount: 1,
-        }),
-        'en',
-      ).result,
-    ).toBe('no watch · unreadable: 1');
-    expect(
-      formatAutofixPrToolView(
-        view('snapshot', 20820, {
-          kind: 'round-action',
-          action: 'skip',
-          eventCount: null,
-          reason: 'fix_in_flight',
-        }),
-        'en',
-      ).result,
+      text(round('snapshot', 'skip', null, { reason: 'fix_in_flight' })),
     ).toBe('skipped: fix_in_flight');
   });
 
   it('formats localized action headers and status labels', () => {
-    expect(
-      formatAutofixPrToolView(
-        view('round-begin', 20820, {
-          kind: 'round-action',
-          action: 'fix',
-          eventCount: 13,
-        }),
-        'zh-CN',
-      ),
-    ).toEqual({
+    const fix = round('round-begin', 'fix', 13);
+    expect(format(fix, 'zh-CN')).toEqual({
       description: '轮次检查 PR #20820',
       result: '需要修复 · 13 个事件',
     });
-    expect(
-      formatAutofixPrToolView(
-        view('round-begin', 20820, {
-          kind: 'round-action',
-          action: 'fix',
-          eventCount: 13,
-        }),
-        'zh-TW',
-      ),
-    ).toEqual({
+    expect(format(fix, 'zh-TW')).toEqual({
       description: '輪次檢查 PR #20820',
       result: '需要修復 · 13 個事件',
     });
     expect(
-      formatAutofixPrToolView(
-        view('status', null, {
-          kind: 'status',
-          watchCount: 2,
-          selected: null,
-          needsHumanCount: 0,
-          unreadableCount: 0,
-        }),
-        'en',
-      ).result,
+      text(status(null, null, { watchCount: 2, unreadableCount: 0 })),
     ).toBe('2 watches');
-    expect(
-      formatAutofixPrToolView(
-        view('status', 20820, {
-          kind: 'status',
-          watchCount: 1,
-          selected: 'missing',
-          needsHumanCount: 0,
-          unreadableCount: 0,
-        }),
-        'en',
-      ).result,
-    ).toBe('no watch');
-    expect(
-      formatAutofixPrToolView(
-        view('attended', 20820, { kind: 'attended' }),
-        'en',
-      ).result,
-    ).toBe('fixes require approval');
+    expect(text(status(20820, 'missing', { unreadableCount: 0 }))).toBe(
+      'no watch',
+    );
+    expect(text(view('attended', 20820, { kind: 'attended' }))).toBe(
+      'fixes require approval',
+    );
   });
 });
