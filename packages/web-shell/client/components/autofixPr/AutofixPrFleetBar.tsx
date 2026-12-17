@@ -38,6 +38,7 @@ export interface AutofixPrFleetBarProps {
   preferences: WatchFleetPreferences;
   onModeChange: (mode: WatchFleetMode) => void;
   onAuditOnStartChange: (enabled: boolean) => void;
+  onStrictChange: (enabled: boolean) => void;
   fleetSnapshot: AutofixPrFleetSnapshot | null;
   fleetApiAvailable: boolean;
   fleetMutationAvailable: boolean;
@@ -66,6 +67,7 @@ export function AutofixPrFleetBar({
   preferences,
   onModeChange,
   onAuditOnStartChange,
+  onStrictChange,
   fleetSnapshot,
   fleetApiAvailable,
   fleetMutationAvailable,
@@ -82,6 +84,8 @@ export function AutofixPrFleetBar({
   const isPauseBusy = busyAction === 'pause';
   const isResumeBusy = busyAction === 'resume';
   const anyBusy = busyAction !== null;
+  const strictAvailable =
+    directStartAvailable && fleetSnapshot?.strictSupported === true;
   const paused = fleetSnapshot?.paused === true;
   const preferenceTitle = directStartAvailable
     ? null
@@ -266,7 +270,11 @@ export function AutofixPrFleetBar({
           type="button"
           size="sm"
           className={styles.touchControl}
-          disabled={anyBusy || batchTargetCount === 0}
+          disabled={
+            anyBusy ||
+            batchTargetCount === 0 ||
+            (preferences.strict && !strictAvailable)
+          }
           onClick={onWatchAll}
           data-testid="watch-fleet-watch-all"
         >
@@ -318,6 +326,25 @@ export function AutofixPrFleetBar({
           <ShieldCheckIcon size={15} aria-hidden="true" />
           <span>{t('watchFleet.option.auditOnStart')}</span>
         </button>
+
+        <button
+          type="button"
+          className={`${styles.auditToggle}${preferences.strict ? ` ${styles.auditToggleActive}` : ''}`}
+          aria-pressed={preferences.strict === true}
+          disabled={isBatchBusy || (!strictAvailable && !preferences.strict)}
+          title={t(
+            strictAvailable
+              ? 'watchFleet.option.strictHint'
+              : 'watchFleet.option.strictUnavailable',
+          )}
+          data-testid="watch-fleet-strict-toggle"
+          onClick={() => onStrictChange(!preferences.strict)}
+        >
+          {t('watchFleet.option.strict')}
+        </button>
+        {preferences.strict && !strictAvailable && (
+          <span role="status">{t('watchFleet.option.strictUnavailable')}</span>
+        )}
 
         {fleetApiAvailable && fleetMutationAvailable && (
           <Button
