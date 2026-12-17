@@ -153,18 +153,20 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
   const metrics = toggle.locator('[class*="summaryMetrics"]');
 
   await expect(execution).toBeVisible();
-  await expect(execution.locator('[data-turn-stat="failed"]')).toHaveAttribute(
-    'aria-label',
-    '失败 3 次',
+  await expect(execution.locator('[data-turn-stat="failed"]')).toHaveCount(0);
+  await expect(
+    execution.locator('[data-turn-stat="ranCommands"]'),
+  ).toHaveAttribute('aria-label', '执行命令 8 次');
+  await expect(execution.locator('[data-turn-stat="ranCommands"]')).toHaveText(
+    '8',
   );
-  await expect(execution.locator('[data-turn-stat="failed"]')).toHaveText('3');
   await expect(
     execution.locator('[data-turn-stat="ranAgents"]'),
   ).toHaveAttribute('aria-label', '智能体 2 个');
   await expect(
     execution.locator('[data-turn-stat="otherTools"]'),
   ).toHaveAttribute('aria-label', '其他工具 3 次');
-  await expect(execution.locator('[data-turn-stat]')).toHaveCount(7);
+  await expect(execution.locator('[data-turn-stat]')).toHaveCount(6);
   await expect(duration).toHaveText('6小时11分');
   await expect(metrics).toHaveText('↑337.4M (98% 缓存) ↓921.5k · 思考 1 次');
   await expect(label).toHaveAttribute('title', /6小时11分22秒/);
