@@ -3032,6 +3032,8 @@ export const ZH: Messages = {
     '请先打开另一个对话，再删除当前无工作区会话',
   'sidebar.deleteConfirmDescription': (v) =>
     `确定删除“${v?.['name'] ?? ''}”吗？删除后不可恢复。`,
+  'sidebar.deleteConfirmWorktreeHint':
+    '干净的托管 worktree 会自动删除；有未提交改动的 worktree 会保留在磁盘上。',
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
   'sidebar.activeWork': '有活动任务',

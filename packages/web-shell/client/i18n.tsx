@@ -3154,6 +3154,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Open another chat first to delete the current no-workspace session',
   'sidebar.deleteConfirmDescription': (v) =>
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
+  'sidebar.deleteConfirmWorktreeHint':
+    'Managed worktrees are removed automatically when clean; worktrees with uncommitted changes stay on disk.',
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
   'sidebar.activeWork': 'Active work',
