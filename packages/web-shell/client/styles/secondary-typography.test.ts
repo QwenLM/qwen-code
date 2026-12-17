@@ -37,6 +37,23 @@ const SCOPED_SECONDARY_STYLESHEETS = [
   '../components/panels/EnvironmentPanel.module.css',
   '../components/panels/TodoPanel.module.css',
   '../components/SessionOverviewPanel.module.css',
+  '../components/dialogs/ScheduledTasksDialog.module.css',
+  '../components/workflow/SessionWorkflowInspector.module.css',
+  '../components/channels/ChannelEditorDialog.module.css',
+  '../components/channels/ChannelsManagerPage.module.css',
+  '../components/BranchPickerPopover.module.css',
+  '../components/GitModePopover.module.css',
+  '../components/dialogs/UsageDashboardTab.module.css',
+  '../components/tasks/tasks-detail.module.css',
+  '../components/dialogs/GitHubPrDetailView.module.css',
+  '../components/dialogs/GitHubPrsDialog.module.css',
+  '../components/dialogs/GoalsDialog.module.css',
+  '../components/dialogs/GitDialog.module.css',
+  '../components/dialogs/GitLogDialog.module.css',
+  '../components/dialogs/worktree-cleanup/WorktreeCleanup.module.css',
+  '../components/artifacts/CodeReviewArtifactDetail.module.css',
+  '../components/workspace-agents/ThreadsPage.module.css',
+  '../components/managed/ManagedLocalOpsCard.module.css',
 ] as const;
 
 // Non-text decorative status glyphs (role="img") are exempt from the >= 12px
@@ -680,5 +697,75 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
     expect(activeRowStatus.get('font-size')).toBe(
       'calc(8px * var(--web-shell-font-scale, 1))',
     );
+
+    // Wave-2 dialog/panel anti-clipping contracts: auto-growing heights and
+    // unitless line-heights so 150% text never clips inside rows or pills.
+    for (const [relPath, selector] of [
+      [
+        '../components/workflow/SessionWorkflowInspector.module.css',
+        '.expandButton',
+      ],
+      [
+        '../components/channels/ChannelsManagerPage.module.css',
+        '.runtimeBadge',
+      ],
+      ['../components/GitModePopover.module.css', '.chip'],
+      ['../components/tasks/tasks-detail.module.css', '.filterInput'],
+      ['../components/tasks/tasks-detail.module.css', '.toolbarButton'],
+      [
+        '../components/dialogs/GitHubPrsDialog.module.css',
+        '.linkedSessionBadge',
+      ],
+      ['../components/dialogs/GitHubPrsDialog.module.css', '.resetFiltersBtn'],
+      ['../components/dialogs/ScheduledTasksDialog.module.css', '.iconAction'],
+      ['../components/dialogs/GoalsDialog.module.css', '.iconAction'],
+      ['../components/workspace-agents/ThreadsPage.module.css', '.statusBadge'],
+      [
+        '../components/channels/ChannelsManagerPage.module.css',
+        ".workspacePicker :global([data-slot='badge'])",
+      ],
+    ] as const) {
+      const decls = getRuleDecls(relPath, selector)[0]!;
+      expect(
+        decls.get('min-height'),
+        `${relPath} ${selector} min-height`,
+      ).toBeDefined();
+      expect(decls.get('height'), `${relPath} ${selector} height`).toBe('auto');
+    }
+
+    for (const [relPath, selector] of [
+      ['../components/tasks/tasks-detail.module.css', '.healthPill'],
+      ['../components/dialogs/GitHubPrsDialog.module.css', '.toolbarButton'],
+      ['../components/dialogs/GitHubPrsDialog.module.css', '.badge'],
+      ['../components/dialogs/GitLogDialog.module.css', '.refTag'],
+      [
+        '../components/channels/ChannelEditorDialog.module.css',
+        ".platformHeaderText :global([data-slot='dialog-title'])",
+      ],
+    ] as const) {
+      const decls = getRuleDecls(relPath, selector)[0]!;
+      expect(
+        decls.get('line-height'),
+        `${relPath} ${selector} line-height`,
+      ).toBeDefined();
+      expect(
+        decls.get('line-height'),
+        `${relPath} ${selector} line-height`,
+      ).not.toMatch(/px$/);
+    }
+
+    // UsageDashboardTab large KPI figures scale smoothly with a ceiling.
+    for (const selector of ['.heroNumber', '.statValue', '.metricValue']) {
+      const decls = getRuleDecls(
+        '../components/dialogs/UsageDashboardTab.module.css',
+        selector,
+      )[0]!;
+      expect(decls.get('font-size'), `${selector} font-size`).toContain(
+        'clamp(',
+      );
+      expect(decls.get('font-size'), `${selector} font-size`).toContain(
+        '--web-shell-font-scale',
+      );
+    }
   });
 });
