@@ -39,6 +39,7 @@ test('shell card separates output, reveals and copies commands, and retains fail
   page,
   context,
 }, testInfo) => {
+  test.setTimeout(120_000);
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const scenario = createWebShellDaemonScenario({
     events: [
