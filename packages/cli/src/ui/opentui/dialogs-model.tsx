@@ -17,7 +17,8 @@
  * row's selection key unchanged.
  */
 
-import { useState } from 'react';
+import { useMemo } from 'react';
+import { useModelSearch } from '../hooks/use-model-search.js';
 import { useKeyboard, useTerminalDimensions } from '@opentui/react';
 import { C } from './theme.js';
 import { t } from '../../i18n/index.js';
@@ -35,7 +36,6 @@ import {
   useDialogSelect,
   type DialogListItem,
 } from './dialogs-shared.js';
-import { useDialogFrameKeys } from './dialogs-shared.js';
 
 export const MAX_MODEL_ITEMS_TO_SHOW = 10;
 
@@ -268,7 +268,7 @@ export interface OpenTuiModelDialogProps {
 
 export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   const {
-    entries,
+    entries: allEntries,
     mode,
     authType,
     persistScope,
@@ -281,7 +281,22 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   } = props;
 
   const isAuxMode = mode !== 'primary';
-  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+  const {
+    searching,
+    matches,
+    handleKey,
+    exitSearch,
+    ignoreListKey,
+    hint,
+    footer,
+  } = useModelSearch();
+  const entries = useMemo(
+    () =>
+      allEntries.filter((entry) =>
+        matches(entry.modelId, entry.label, entry.authType),
+      ),
+    [allEntries, matches],
+  );
   const { width: terminalWidth } = useTerminalDimensions();
   const ruleWidth = dialogContentWidth(terminalWidth);
 
@@ -316,22 +331,27 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
     items: entries,
     initialIndex,
     focused: !loading,
-    numbers: true,
+    numbers: !searching,
+    ignoreKey: ignoreListKey,
     // The original intentionally omits the ▲/▼ arrows; window only.
     maxItemsToShow,
     onSelect: (key) => onSelect(key),
-    onHighlight: (key) => setHighlightedKey(key),
   });
 
-  useDialogFrameKeys({
-    onEscape: onClose,
+  const hasModels = allEntries.length > 0;
+  useKeyboard((raw) => {
+    const key = toOriginalKey(raw);
+    if (
+      (key.name === 'escape' && (!hasModels || !exitSearch())) ||
+      (isAuxMode && key.name === 'left')
+    ) {
+      onClose();
+    } else if (hasModels && !loading) {
+      handleKey(key);
+    }
   });
-  useLeftCloses({ enabled: isAuxMode, onClose });
 
-  const highlightedEntry =
-    entries.find((entry) => entry.key === (highlightedKey ?? initialKey)) ??
-    undefined;
-  const hasModels = entries.length > 0;
+  const highlightedEntry = entries[list.activeIndex];
 
   return (
     <DialogFrame bodyLayout={{ compact, border: true }}>
@@ -358,13 +378,16 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
           </box>
         </box>
       ) : (
-        <box marginTop={1}>
+        <box flexDirection="column">
+          <text fg={C.dim} wrapMode="none">
+            {hint(entries.length)}
+          </text>
           <DialogSelect
             items={entries}
             activeIndex={list.activeIndex}
             scrollOffset={list.scrollOffset}
             maxItemsToShow={maxItemsToShow}
-            showNumbers={true}
+            showNumbers={!searching}
             focused={!loading}
             onHover={list.setActiveIndex}
             onSelectIndex={list.selectIndex}
@@ -425,7 +448,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
         </box>
       )}
 
-      <FooterHint text={t('Enter to select, ↑↓ to navigate, Esc to close')} />
+      <FooterHint text={footer} />
     </DialogFrame>
   );
 }
@@ -439,13 +462,4 @@ function DetailRow(props: { label: string; value: string }) {
       <text fg={C.text}>{props.value}</text>
     </box>
   );
-}
-
-/** In auxiliary model modes the original binds ← to close as well. */
-function useLeftCloses(options: { enabled: boolean; onClose: () => void }) {
-  useKeyboard((key) => {
-    if (!options.enabled) return;
-    const original = toOriginalKey(key);
-    if (original.name === 'left') options.onClose();
-  });
 }

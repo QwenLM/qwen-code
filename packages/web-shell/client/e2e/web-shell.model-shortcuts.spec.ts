@@ -12,7 +12,7 @@ import {
 } from './utils/mockDaemon';
 import { completeReplay } from './visuals/harness';
 
-test('pins favorite models and switches from desktop shortcuts without losing the draft @smoke', async ({
+test('pins and switches models in the desktop picker without a persistent strip or draft loss @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -97,74 +97,23 @@ test('pins favorite models and switches from desktop shortcuts without losing th
   await expect(rows).toHaveCount(10);
   await page.keyboard.press('Escape');
 
-  const shortcuts = page.locator('[data-model-shortcuts] button');
-  await expect(shortcuts).toHaveCount(2);
-  await expect(shortcuts).toHaveText(['Same', 'Same']);
-
-  await modelButton.focus();
-  let shortcutReachedByTab = false;
-  for (let index = 0; index < 20; index += 1) {
-    await page.keyboard.press('Tab');
-    if (
-      await shortcuts
-        .nth(0)
-        .evaluate((element) => element === document.activeElement)
-    ) {
-      shortcutReachedByTab = true;
-      break;
-    }
-  }
-  expect(shortcutReachedByTab).toBe(true);
-  await expect(shortcuts.nth(0)).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(shortcuts.nth(1)).toBeFocused();
-
+  const strip = page.locator('[data-model-shortcuts]');
+  await expect(strip).toHaveCount(0);
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.click();
-  await page.keyboard.type('/');
-  const slashMenu = page.locator('[data-web-shell-slash-menu]');
-  await expect(slashMenu).toBeVisible();
-  await shortcuts.nth(0).click();
-  await expect.poll(() => scenario.currentModel).toBe(second);
-  await expect(slashMenu).toHaveCount(0);
-  await expect(editor).toBeFocused();
-  await page.keyboard.press('Backspace');
   await page.keyboard.type('Keep this desktop draft');
-  await expect(editor).toHaveText('Keep this desktop draft');
-
-  await shortcuts.nth(1).click();
-  await expect.poll(() => scenario.currentModel).toBe(current);
-  await expect(editor).toBeFocused();
-  await expect(editor).toHaveText('Keep this desktop draft');
-
-  await shortcuts.nth(0).focus();
-  await page.keyboard.press('Enter');
-  await expect.poll(() => scenario.currentModel).toBe(second);
-  await expect(editor).toBeFocused();
-  await expect(editor).toHaveText('Keep this desktop draft');
-
-  await shortcuts.nth(0).focus();
-  await page.keyboard.press('Tab');
-  await expect(shortcuts.nth(1)).toBeFocused();
-  await page.keyboard.press('Space');
-  await expect.poll(() => scenario.currentModel).toBe(current);
-  await expect(editor).toBeFocused();
-  await expect(editor).toHaveText('Keep this desktop draft');
-
-  let shortcutReachedFromEditor = false;
-  for (let index = 0; index < 40; index += 1) {
+  for (let index = 0; index < 20; index += 1) {
     await page.keyboard.press('Tab');
-    if (
-      await shortcuts
-        .nth(0)
-        .evaluate((element) => element === document.activeElement)
-    ) {
-      shortcutReachedFromEditor = true;
+    if (await modelButton.evaluate((el) => el === document.activeElement))
       break;
-    }
   }
-  expect(shortcutReachedFromEditor).toBe(true);
-  await expect(shortcuts.nth(0)).toBeFocused();
+  await expect(modelButton).toBeFocused();
+  await page.keyboard.press('Enter');
+  await rows.first().press('Enter');
+  await expect.poll(() => scenario.currentModel).toBe(second);
+  await expect(editor).toHaveText('Keep this desktop draft');
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
 
   await modelButton.click();
   await expect(rows).toHaveCount(10);
@@ -175,8 +124,16 @@ test('pins favorite models and switches from desktop shortcuts without losing th
     .filter({ hasText: 'Other' })
     .click();
   await expect.poll(() => scenario.currentModel).toBe(other);
-  await expect(shortcuts).toHaveCount(3);
-  await expect(shortcuts).toHaveText(['Same', 'Same', 'Other']);
+  await expect(strip).toHaveCount(0);
+  await expect(editor).toHaveText('Keep this desktop draft');
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await modelButton.click();
+  await expect(
+    picker.getByText('Recently used', { exact: true }),
+  ).toBeVisible();
+  expect(await rowId(2)).toBe(other);
+  await page.keyboard.press('Escape');
   await page.screenshot({
     path: testInfo.outputPath('desktop-model-shortcuts-draft.png'),
   });

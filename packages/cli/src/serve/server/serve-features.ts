@@ -5,7 +5,7 @@
  */
 
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import { SUPPORTED_LANGUAGES } from '../../i18n/index.js';
+import { SUPPORTED_LANGUAGES } from '@qwen-code/serve/support/i18n/index.js';
 import { hasConfiguredBatchVoiceTranscriptionModel } from '../../services/voice-service.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';

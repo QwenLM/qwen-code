@@ -215,6 +215,31 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]!.headers['x-qwen-client-id']).toBe('workflow-client');
   });
 
+  it('forwards shell control identity and signal through the session client', async () => {
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 'shell-session',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'shell-client',
+      },
+    });
+    const abort = new AbortController();
+    await session.shellCommand('pwd', abort.signal, 'shell-exec-1');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      url: 'http://daemon/session/shell-session/shell',
+      headers: { 'x-qwen-client-id': 'shell-client' },
+      signal: abort.signal,
+    });
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      command: 'pwd',
+      executionId: 'shell-exec-1',
+    });
+  });
+
   it('binds continuation admission to the session without waiting for SSE', async () => {
     const body = {
       accepted: true,
@@ -2342,7 +2367,11 @@ describe('DaemonSessionClient', () => {
       },
     });
     const ctrl = new AbortController();
-    const result = await session.recap({ signal: ctrl.signal });
+    const result = await session.recap({
+      signal: ctrl.signal,
+      trigger: 'automatic',
+    });
+    expect(calls[0]?.body).toBe('{"trigger":"automatic"}');
     expect(result).toEqual({
       sessionId: 's-1',
       recap: 'Refactoring the auth flow. Next: run the integration tests.',
@@ -2351,6 +2380,8 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.method).toBe('POST');
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     expect(calls[0]?.signal).toBe(ctrl.signal);
+    await session.recap();
+    expect(calls[1]?.body).toBe('{}');
   });
 
   it('forwards generation through DaemonClient with the bound clientId', async () => {

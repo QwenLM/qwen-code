@@ -27,6 +27,13 @@ import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import type * as Cleanup from './cleanup-types.js';
+import {
+  validateInboxState,
+  validateInboxAnalysis,
+  type DaemonInboxAgentState,
+  type DaemonInboxAnalysis,
+} from './inbox-agent.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -187,6 +194,8 @@ import type {
   DaemonRestartRecoveryBatchResult,
   DaemonRestartRecoveryContinueRequest,
   DaemonRestartRecoveryContinueBatchResult,
+  DaemonRestartRecoveryDismissRequest,
+  DaemonRestartRecoveryDismissBatchResult,
   DaemonSessionSearchOptions,
   DaemonSessionSearchResult,
   DaemonWorkspaceSessionInfo,
@@ -1587,6 +1596,7 @@ export class DaemonClient {
       capability === 'session_last_user_prompt_sort' ||
       capability === 'session_created_at_sort' ||
       capability === 'session_recency_sort' ||
+      capability === 'session_parent_activity_sort' ||
       capability === 'session_archived_at_sort'
     ) {
       const cache = this.capabilitiesCache;
@@ -1671,6 +1681,56 @@ export class DaemonClient {
     );
   }
 
+  getInboxAgent(signal?: AbortSignal): Promise<DaemonInboxAgentState> {
+    return this.jsonRequest('/daemon/inbox/agent', 'GET /daemon/inbox/agent', {
+      mode: 'rest',
+      signal,
+      validate: validateInboxState,
+    });
+  }
+
+  analyzeInbox(
+    request: { modelServiceId: string; question?: string },
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxAnalysis> {
+    return this.jsonRequest('/daemon/inbox/agent', 'POST /daemon/inbox/agent', {
+      method: 'POST',
+      body: request,
+      mode: 'rest',
+      signal,
+      timeoutMs: 120_000,
+      validate: validateInboxAnalysis,
+    });
+  }
+
+  /** Read the daemon cleanup controller status and supported categories. */
+  async getDaemonCleanupStatus(
+    signal?: AbortSignal,
+  ): Promise<Cleanup.DaemonCleanupStatusResponse> {
+    return await this.jsonRequest<Cleanup.DaemonCleanupStatusResponse>(
+      '/daemon/cleanup',
+      'GET /daemon/cleanup',
+      { mode: 'rest', ...(signal ? { signal } : {}) },
+    );
+  }
+
+  /** Run a manual cleanup pass or dry-run preview. */
+  async runDaemonCleanup(
+    request: Cleanup.DaemonCleanupRunRequest = {},
+    signal?: AbortSignal,
+  ): Promise<Cleanup.DaemonCleanupRunResponse> {
+    return await this.jsonRequest<Cleanup.DaemonCleanupRunResponse>(
+      '/daemon/cleanup',
+      'POST /daemon/cleanup',
+      {
+        method: 'POST',
+        body: request,
+        mode: 'rest',
+        ...(signal ? { signal } : {}),
+      },
+    );
+  }
+
   /**
    * Aggregate local token-usage dashboard (`GET /usage/dashboard`): the
    * selected range's flattened totals plus a trailing per-day heatmap, read
@@ -1681,6 +1741,8 @@ export class DaemonClient {
   async usageDashboard(
     opts: {
       range?: DaemonUsageRange;
+      /** Daemon-local YYYY-MM-DD in the last 366 days or 'yesterday'. Omit range or use today. */
+      date?: string;
       heatmapDays?: number;
       refresh?: boolean;
       timeoutMs?: number;
@@ -1688,6 +1750,7 @@ export class DaemonClient {
   ): Promise<DaemonUsageDashboard> {
     const params = new URLSearchParams();
     if (opts.range !== undefined) params.set('range', opts.range);
+    if (opts.date !== undefined) params.set('date', opts.date);
     if (opts.heatmapDays !== undefined) {
       params.set('heatmapDays', String(opts.heatmapDays));
     }
@@ -1699,11 +1762,22 @@ export class DaemonClient {
         : this.hasExplicitFetchTimeout
           ? {}
           : { timeoutMs: 60_000 };
-    return await this.jsonRequest<DaemonUsageDashboard>(
+    const result = await this.jsonRequest<DaemonUsageDashboard>(
       `/usage/dashboard${query ? `?${query}` : ''}`,
       'GET /usage/dashboard',
       timeoutOpt,
     );
+    if (
+      opts.date !== undefined &&
+      (!result.date ||
+        result.date !==
+          (opts.date === 'yesterday'
+            ? result.recentDaily?.at(-2)?.date
+            : opts.date))
+    ) {
+      throw new Error('Daemon did not return the requested usage date');
+    }
+    return result;
   }
 
   async workspaceMcp(): Promise<DaemonWorkspaceMcpStatus> {
@@ -3809,6 +3883,7 @@ export class DaemonClient {
     workspaceCwd: string,
     options?: {
       sortBy?: DaemonSessionListPageOptions['sortBy'];
+      groupByParent?: boolean;
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3827,6 +3902,8 @@ export class DaemonClient {
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
       await this.requireCapability(sessionSortCapability(options.sortBy));
+    if (options?.groupByParent)
+      await this.requireCapability('session_parent_activity_sort');
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
@@ -3834,13 +3911,14 @@ export class DaemonClient {
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    // The ACP session/list mapping carries neither liveOnly nor sortBy; force
-    // native REST rather than silently serving a different result.
+    // ACP session/list cannot express live-only or custom ordering.
     return await this.jsonRequest<DaemonSessionListPage>(
       `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
       'GET /workspace/sessions',
       {
-        ...(options?.liveOnly === true || options?.sortBy !== undefined
+        ...(options?.liveOnly ||
+        options?.groupByParent ||
+        options?.sortBy !== undefined
           ? { mode: 'rest' as const }
           : {}),
         conditionalGet: true,
@@ -3863,6 +3941,8 @@ export class DaemonClient {
       await this.requireCapability(
         sessionSortCapability(request.options.sortBy),
       );
+    if (request.options?.groupByParent)
+      await this.requireCapability('session_parent_activity_sort');
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
       '/sessions/catalog',
@@ -4006,10 +4086,12 @@ export class DaemonClient {
   }
 
   /**
-   * List sessions whose newest prompt did not settle, via
-   * `POST /sessions/recovery`. Read-only: no session is loaded and the
-   * response carries no prompt content. Requires a daemon new enough to
-   * serve the route.
+   * List sessions whose recovery classification is interrupted (an
+   * undismissed prompt is still in_flight and unsuperseded, or no such
+   * in_flight remains and the newest undismissed terminal is a lifecycle
+   * interruption), via `POST /sessions/recovery`. Read-only: no session is
+   * loaded and the response carries no prompt content. Requires a daemon new
+   * enough to serve the route.
    */
   getRestartRecoveries(
     request: DaemonRestartRecoveryBatchRequest,
@@ -4043,6 +4125,31 @@ export class DaemonClient {
     return this.jsonRequest<DaemonRestartRecoveryContinueBatchResult>(
       '/sessions/recovery/continue',
       'POST /sessions/recovery/continue',
+      {
+        method: 'POST',
+        body: request,
+        mode: 'rest',
+        signal: opts?.signal,
+        timeoutMs: this.resolveRestartRecoveryTimeoutMs(
+          opts?.timeoutMs,
+          request.sessions.length,
+        ),
+      },
+    );
+  }
+
+  /**
+   * Persist dismissal of selected restart-recovery entries via
+   * `POST /sessions/recovery/dismiss` without loading or continuing them.
+   * Requires `restart_recovery_dismiss` in daemon capabilities.
+   */
+  dismissRestartRecoveries(
+    request: DaemonRestartRecoveryDismissRequest,
+    opts?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<DaemonRestartRecoveryDismissBatchResult> {
+    return this.jsonRequest<DaemonRestartRecoveryDismissBatchResult>(
+      '/sessions/recovery/dismiss',
+      'POST /sessions/recovery/dismiss',
       {
         method: 'POST',
         body: request,
@@ -5214,7 +5321,7 @@ export class DaemonClient {
 
   /**
    * Generate a one-sentence "where did I leave off"
-   * recap of the session. Wraps `generateSessionRecap` (core/services/
+   * recap of the session. Wraps `SessionRecapGenerator` (core/services/
    * sessionRecap.ts) via an ACP control-channel ext-method, so the
    * summary is computed against the active LlmClient chat history
    * inside the daemon's ACP child.
@@ -5229,10 +5336,9 @@ export class DaemonClient {
    * Cancellation: the optional `signal` aborts only the LOCAL HTTP
    * fetch. It does NOT propagate to the daemon — the bridge-side wait
    * continues until the 60s `SESSION_RECAP_TIMEOUT_MS` backstop, and
-   * the side-query inside the ACP child always runs to completion (no
-   * cross-process abort plumbing in v1). A future request-id-based
-   * cancel ext-method will plumb a real signal end-to-end if/when the
-   * bandwidth cost justifies it.
+   * shared work in the ACP child has its own deadline. Only pass
+   * `trigger: 'automatic'` with `session_recap_cached` to reuse completed
+   * results. Omitting it requests a refresh.
    *
    * `recap` may be `null` on too-short histories or transient model
    * failures (a 200 response with `recap: null`), per the best-effort
@@ -5240,7 +5346,7 @@ export class DaemonClient {
    */
   async recapSession(
     sessionId: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: { signal?: AbortSignal; clientId?: string; trigger?: 'automatic' },
   ): Promise<DaemonSessionRecapResult> {
     const res = await this.transport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/recap`,
@@ -5250,7 +5356,7 @@ export class DaemonClient {
           { 'Content-Type': 'application/json' },
           opts?.clientId,
         ),
-        body: '{}',
+        body: JSON.stringify({ trigger: opts?.trigger }),
         signal: opts?.signal,
       },
     );
@@ -6189,7 +6295,11 @@ export class DaemonClient {
   async shellCommand(
     sessionId: string,
     command: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: {
+      signal?: AbortSignal;
+      clientId?: string;
+      executionId?: string;
+    },
   ): Promise<DaemonShellCommandResult> {
     const res = await this.transport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/shell`,
@@ -6199,7 +6309,10 @@ export class DaemonClient {
           { 'Content-Type': 'application/json' },
           opts?.clientId,
         ),
-        body: JSON.stringify({ command }),
+        body: JSON.stringify({
+          command,
+          ...(opts?.executionId ? { executionId: opts.executionId } : {}),
+        }),
         signal: opts?.signal,
       },
     );
@@ -10248,18 +10361,22 @@ export class WorkspaceDaemonClient {
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');
     }
+    if (options?.groupByParent) {
+      await this.client.requireCapability('session_parent_activity_sort');
+    }
     const suffix = sessionListPageSuffix(
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    // The ACP session/list mapping carries neither liveOnly nor sortBy; force
-    // native REST rather than silently serving a different result.
+    // ACP session/list cannot express live-only or custom ordering.
     return await this.client.workspaceJsonRequest<DaemonSessionListPage>(
       this.workspaceSelector,
       `/sessions${suffix}`,
       'GET /workspaces/:workspace/sessions',
       {
-        ...(options?.liveOnly === true || options?.sortBy !== undefined
+        ...(options?.liveOnly ||
+        options?.groupByParent ||
+        options?.sortBy !== undefined
           ? { mode: 'rest' as const }
           : {}),
         conditionalGet: true,

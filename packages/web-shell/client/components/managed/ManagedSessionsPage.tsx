@@ -1097,16 +1097,9 @@ function ManagedSessionsContent({
     [provider, sessionId],
   );
   const truncatedLabel = t('managed.truncated');
-  const userShellLabels = useMemo(
-    () => ({
-      timedOut: t('managed.userShell.timedOut'),
-      exitCode: (code: number) => t('managed.userShell.exitCode', { code }),
-    }),
-    [t],
-  );
   const transcriptMessages = useMemo(
-    () => messageProjector(detail.events, truncatedLabel, userShellLabels),
-    [messageProjector, detail.events, truncatedLabel, userShellLabels],
+    () => messageProjector(detail.events, truncatedLabel),
+    [messageProjector, detail.events, truncatedLabel],
   );
   const failureMessage = summary?.failure
     ? ((language === 'ar'
@@ -1805,6 +1798,68 @@ function ManagedSessionsContent({
     }
   }
 
+  async function runUserShellCommand(
+    command: string,
+    commit?: ComposerSubmitCommit,
+    hasAttachments = false,
+  ) {
+    const abort = lifetime.current;
+    if (
+      !interactive ||
+      !sessionId ||
+      summary?.sessionId !== sessionId ||
+      summary.capabilities.userShell !== true ||
+      !provider.runUserShell ||
+      !abort ||
+      abort.signal.aborted
+    ) {
+      setError(t('managed.shell.unavailable'), true);
+      return;
+    }
+    if (
+      busy ||
+      pendingRef.current ||
+      encoding.current ||
+      shellRequest.current === abort ||
+      active ||
+      sendsBlocked ||
+      userMessages.snapshot?.messages.length ||
+      userMessages.snapshot?.paused
+    ) {
+      setError(t('managed.shell.idle'), true);
+      return;
+    }
+    if (!command.trim() || hasAttachments) {
+      setError(t('managed.shell.textOnly'), true);
+      return;
+    }
+    shellRequest.current = abort;
+    setError(undefined);
+    setBusy(true);
+    try {
+      await provider.runUserShell(sessionId, command, {
+        clientId,
+        signal: abort.signal,
+      });
+      if (!abort.signal.aborted) commit?.();
+    } catch (failure) {
+      if (!abort.signal.aborted) {
+        setError(
+          failure instanceof Error
+            ? failure.message
+            : t('managed.shell.unavailable'),
+          true,
+          sessionId,
+        );
+      }
+    } finally {
+      if (shellRequest.current === abort) {
+        shellRequest.current = undefined;
+        if (!abort.signal.aborted) setBusy(false);
+      }
+    }
+  }
+
   async function submit(
     submittedText = text,
     commit?: ComposerSubmitCommit,
@@ -1813,62 +1868,11 @@ function ManagedSessionsContent({
     metadata?: ComposerSubmitMetadata,
   ) {
     if (submittedText.startsWith('!')) {
-      const command = submittedText.slice(1);
-      const abort = lifetime.current;
-      if (
-        !interactive ||
-        !sessionId ||
-        summary?.sessionId !== sessionId ||
-        summary.capabilities.userShell !== true ||
-        !provider.runUserShell ||
-        !abort ||
-        abort.signal.aborted
-      ) {
-        setError(t('managed.shell.unavailable'), true);
-        return;
-      }
-      if (
-        busy ||
-        pendingRef.current ||
-        encoding.current ||
-        shellRequest.current === abort ||
-        active ||
-        sendsBlocked ||
-        userMessages.snapshot?.messages.length ||
-        userMessages.snapshot?.paused
-      ) {
-        setError(t('managed.shell.idle'), true);
-        return;
-      }
-      if (!command.trim() || images?.length || files?.length) {
-        setError(t('managed.shell.textOnly'), true);
-        return;
-      }
-      shellRequest.current = abort;
-      setError(undefined);
-      setBusy(true);
-      try {
-        await provider.runUserShell(sessionId, command, {
-          clientId,
-          signal: abort.signal,
-        });
-        if (!abort.signal.aborted) commit?.();
-      } catch (failure) {
-        if (!abort.signal.aborted) {
-          setError(
-            failure instanceof Error
-              ? failure.message
-              : t('managed.shell.unavailable'),
-            true,
-            sessionId,
-          );
-        }
-      } finally {
-        if (shellRequest.current === abort) {
-          shellRequest.current = undefined;
-          if (!abort.signal.aborted) setBusy(false);
-        }
-      }
+      await runUserShellCommand(
+        submittedText.slice(1),
+        commit,
+        Boolean(images?.length || files?.length),
+      );
       return;
     }
     const sideCommand = managedSideQueryCommand(submittedText);
@@ -2299,20 +2303,19 @@ function ManagedSessionsContent({
       {diagnosticsText('title')}
     </Button>
   ) : null;
+  const terminalAvailable =
+    currentSummary?.capabilities.terminal === true && !!provider.terminal;
   const terminalPanelOpen =
     outputPanelVisible &&
     outputTarget?.kind === 'terminal' &&
-    currentSummary?.capabilities.terminal === true &&
-    !!provider.terminal;
+    terminalAvailable;
   function toggleTerminal() {
-    if (!sessionId || !currentSummary || !provider.terminal) return;
+    if (!sessionId || !currentSummary || !terminalAvailable) return;
     ensureTerminalId();
     openRightPanel({ sessionId, kind: 'terminal' });
   }
   const terminalButton =
-    interactive &&
-    currentSummary?.capabilities.terminal === true &&
-    provider.terminal ? (
+    interactive && terminalAvailable ? (
       <Button
         ref={terminalTriggerRef}
         variant="outline"
@@ -2783,14 +2786,6 @@ function ManagedSessionsContent({
       {navigation}
     </ManagedSheetContext.Provider>
   );
-  if (hostSessionOnly && !sessionId) {
-    return (
-      <section
-        aria-label={t('managed.conversation')}
-        data-managed-host-waiting
-      />
-    );
-  }
   // The host composer footer must not disagree with the composer it sits under,
   // so both read this single predicate (ChatPane passes one expression too).
   const composerDisabled =
@@ -2811,6 +2806,35 @@ function ManagedSessionsContent({
         summary.capabilities.workspaceTurns) &&
       (!provider.workspaceBinding || (sessionId && summary)),
   );
+  const runUserShellCommandRef = useRef(runUserShellCommand);
+  runUserShellCommandRef.current = runUserShellCommand;
+  const toggleTerminalRef = useRef(toggleTerminal);
+  toggleTerminalRef.current = toggleTerminal;
+  const userShellActions = useMemo(() => {
+    if (!composerVisible) return undefined;
+    return {
+      onRerunCommand: (command: string) => {
+        void runUserShellCommandRef.current(command);
+      },
+      onEditCommand: (command: string) => {
+        const editor = composerRef.current;
+        if (!editor) return;
+        editor.editShellCommand(command);
+        editor.focus();
+      },
+      ...(terminalAvailable
+        ? { onOpenTerminal: () => toggleTerminalRef.current() }
+        : {}),
+    };
+  }, [composerVisible, terminalAvailable]);
+  if (hostSessionOnly && !sessionId) {
+    return (
+      <section
+        aria-label={t('managed.conversation')}
+        data-managed-host-waiting
+      />
+    );
+  }
   const pendingElsewhereBanner =
     pendingElsewhere && !busy ? (
       <div
@@ -3023,7 +3047,7 @@ function ManagedSessionsContent({
                   <span className="flex min-w-0 items-center gap-2">
                     {showManagedSessionHeader && (
                       <span
-                        className="truncate"
+                        className="min-w-0 truncate"
                         onDoubleClick={() => rename.open()}
                       >
                         {summary.title === summary.sessionId
@@ -3042,14 +3066,25 @@ function ManagedSessionsContent({
                 hideWorkspaceIcon={!showManagedSessionHeader}
                 workspaceName={summary.workspace?.workspaceId}
                 location={
-                  showManagedSessionHeader ? (
-                    <Badge variant="secondary">
-                      {t(`managed.phase.${summary.phase}`)}
-                      {summary.lifecycleStatus &&
-                        summary.lifecycleStatus !== 'active' &&
-                        ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`}
-                    </Badge>
-                  ) : undefined
+                  showManagedSessionHeader
+                    ? (() => {
+                        const phaseLabel = `${t(`managed.phase.${summary.phase}`)}${
+                          summary.lifecycleStatus &&
+                          summary.lifecycleStatus !== 'active'
+                            ? ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`
+                            : ''
+                        }`;
+                        return (
+                          <Badge
+                            variant="secondary"
+                            className="min-w-0 max-w-full shrink"
+                            title={phaseLabel}
+                          >
+                            <span className="truncate">{phaseLabel}</span>
+                          </Badge>
+                        );
+                      })()
+                    : undefined
                 }
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={Boolean(
@@ -3305,6 +3340,7 @@ function ManagedSessionsContent({
                 className={pageStyles.chatSurface}
                 transcriptClassName={`${shellStyles.content} ${pageStyles.chatTranscript}`}
                 transcriptProps={{
+                  userShellActions,
                   showRetryHint:
                     (Boolean(pendingHere) ||
                       Boolean(requestFailure) ||
@@ -3871,6 +3907,9 @@ function ManagedSessionsContent({
                                     ? 'managed.compression.busy'
                                     : 'contextUsage.compressFailed',
                           )}
+                          {compression.errorDetail
+                            ? ` (${compression.errorDetail})`
+                            : ''}
                         </p>
                       )}
                     {interactive &&
