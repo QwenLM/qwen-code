@@ -18,6 +18,7 @@ import {
   linkedTasks,
 } from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
+import { createActiveAutofixWatchChecker } from './pr-watch-autofix-mutex.js';
 import { strictWatchCheckout } from './strict-watch-owner.js';
 import { runStrictVerifier } from './strict-verification-runner.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
@@ -759,6 +760,10 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       }
       return undefined;
     },
+    isAutofixWatchActive: createActiveAutofixWatchChecker({
+      workspaceRegistry: sources.workspaceRegistry,
+      log,
+    }),
     log,
   };
 

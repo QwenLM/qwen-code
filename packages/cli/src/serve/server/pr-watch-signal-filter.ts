@@ -293,6 +293,93 @@ const LIFECYCLE_OR_CLEAN_HEADER_PATTERNS: readonly RegExp[] = [
   /<!--\s*qwen-triage:verify-verdict=(?:passed:merge_ready|incomplete:skipped|incomplete:cancelled)\s*-->/i,
 ];
 
+/**
+ * Known non-actionable lifecycle / CI / visuals / stale / coverage / dependency
+ * bot logins (normalized without trailing `[bot]`). Used when comment bodies
+ * are intentionally omitted from persisted PR comment activity metadata.
+ */
+const NOISE_BOT_BASE_LOGINS: ReadonlySet<string> = new Set([
+  'github-actions',
+  'dependabot',
+  'renovate',
+  'codecov',
+  'coveralls',
+  'stale',
+  'vercel',
+  'netlify',
+  'sonarcloud',
+  'mergify',
+  'claassistant',
+  'google-cla',
+  'allcontributors',
+  'changeset-bot',
+  'pre-commit-ci',
+  'snyk-bot',
+  'qwen-triage',
+  'qwen-autofix',
+  'qwen-code-bot',
+  'visuals-bot',
+]);
+
+export interface PrWatchCommentNoiseInput {
+  author?: string | null;
+  authorType?: string | null;
+  body?: string | null;
+  trustedBotReportMarkers?: readonly string[];
+}
+
+/**
+ * Determines whether a PR comment observed by the daemon watch is non-actionable
+ * bot/lifecycle noise (stale, triage lifecycle, visuals, autofix markers,
+ * running placeholders, or known noise bot logins). When an in-memory body is
+ * available, structured bot report comments are classified via
+ * `classifyBotIssueComment` so actionable review/verify reports still pass.
+ */
+export function isNoisePrWatchComment(
+  comment: PrWatchCommentNoiseInput,
+): boolean {
+  const body = typeof comment.body === 'string' ? comment.body : undefined;
+  const authorLogin = normalizeLogin(comment.author);
+  const baseLogin = stripBotSuffix(authorLogin);
+  const explicitBot = isGitHubBotAuthor({
+    body: body ?? '',
+    author: comment.author,
+    authorType: comment.authorType,
+  });
+  const knownNoiseBot =
+    baseLogin.length > 0 && NOISE_BOT_BASE_LOGINS.has(baseLogin);
+
+  if (body !== undefined) {
+    if (body.trim() === '') return true;
+    const headerBlocks = extractLeadingHtmlHeaderBlocks(body);
+    if (
+      headerBlocks.some((block) => SELF_SIGNATURE_HEADER_RE.test(block)) ||
+      SELF_SIGNATURE_PREFIX_RE.test(body)
+    ) {
+      return true;
+    }
+    if (
+      headerBlocks.some((block) =>
+        LIFECYCLE_OR_CLEAN_HEADER_PATTERNS.some((pattern) =>
+          pattern.test(block),
+        ),
+      )
+    ) {
+      return true;
+    }
+    if (explicitBot || knownNoiseBot) {
+      return (
+        classifyBotIssueComment(body, comment.trustedBotReportMarkers) !==
+        'actionable'
+      );
+    }
+    const visibleBody = body.replace(/<!--[\s\S]*?-->/g, '').trim();
+    return visibleBody === '';
+  }
+
+  return explicitBot || knownNoiseBot;
+}
+
 function extractLeadingHtmlHeaderBlocks(body: string): string[] {
   const header: string[] = [];
   let rest = body;

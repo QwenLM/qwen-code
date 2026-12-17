@@ -27,6 +27,7 @@ import {
   prWatchIdentityFromUrl,
   targetEndpointHost,
 } from './pr-watch-observation.js';
+import { shouldSuppressForActiveAutofixWatch } from './pr-watch-autofix-mutex.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
   claimPrWatchOwnership,
@@ -165,6 +166,16 @@ export interface PrWatchDrainDeps {
   resolveSessionWorktreePath?: (
     recipient: PrWatchRecipient,
   ) => string | undefined | Promise<string | undefined>;
+  /**
+   * Optional predicate returning true when an active `/autofix-pr` watch owns
+   * repair-oriented reactions for this PR. Suppresses `fix` / `untyped`
+   * deliveries for repair/review/comment transitions while leaving independent
+   * `review` / `verify` roles and lifecycle terminal events intact.
+   */
+  isAutofixWatchActive?: (
+    pr: PrWatchIdentity,
+    candidateWorkspaceCwds?: readonly string[],
+  ) => boolean | Promise<boolean>;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -531,7 +542,7 @@ export function buildDrainPrompt(
     url,
     title: state.title ?? '',
     event: entry.type,
-    sender: 'GitHub',
+    sender: entry.sender ?? 'GitHub',
     role: recipient.role ?? '',
   };
   const template =
@@ -544,6 +555,11 @@ export function buildDrainPrompt(
     ...(state.title ? [`Title: ${state.title}`] : []),
     `URL: ${url}`,
     `Event: ${entry.type}`,
+    ...(entry.sender ? [`Sender: ${entry.sender}`] : []),
+    ...(entry.commentId ? [`Comment ID: ${entry.commentId}`] : []),
+    ...(entry.commentCreatedAt
+      ? [`Comment Created At: ${entry.commentCreatedAt}`]
+      : []),
     `Summary: ${entry.summary}`,
   ];
   return buildBoundEventPrompt({
@@ -975,6 +991,25 @@ async function drainOnePr(
       }
     }
 
+    let autofixActiveResult: boolean | undefined;
+    const checkAutofixActive = async (
+      candidateWorkspaceCwds: readonly string[],
+    ): Promise<boolean> => {
+      if (!deps.isAutofixWatchActive) return false;
+      if (autofixActiveResult !== undefined) return autofixActiveResult;
+      try {
+        autofixActiveResult = Boolean(
+          await deps.isAutofixWatchActive(identity, candidateWorkspaceCwds),
+        );
+      } catch (error) {
+        log(
+          `PR watch drain: autofix-pr mutex check failed for ${identity.repo}#${identity.number}; proceeding with delivery: ${String(error)}`,
+        );
+        autofixActiveResult = false;
+      }
+      return autofixActiveResult;
+    };
+
     for (const entry of freshPending) {
       if (
         handledByCentralDriver.has(entry.key) ||
@@ -1028,6 +1063,7 @@ async function drainOnePr(
         state,
         now,
         log,
+        checkAutofixActive,
       );
       delivered += outcome.delivered;
       if (outcome.done) {
@@ -1077,6 +1113,9 @@ async function drainEntry(
   state: PrWatchDrainState,
   now: () => number,
   log: (message: string) => void,
+  checkAutofixActive?: (
+    candidateWorkspaceCwds: readonly string[],
+  ) => Promise<boolean>,
 ): Promise<{ delivered: number; done: boolean; entry: PrWatchPendingEntry }> {
   const identity = current.pr;
   // The subscription decides per type: undefined keeps the legacy single
@@ -1132,6 +1171,20 @@ async function drainEntry(
       continue;
     }
 
+    const candidateCwds = recipients.map((r) => r.workspaceCwd);
+    if (
+      group !== null &&
+      shouldSuppressForActiveAutofixWatch(entry.type, group) &&
+      (await checkAutofixActive?.(candidateCwds))
+    ) {
+      log(
+        `PR watch drain: suppressed ${entry.type} (${key}) for ${identity.repo}#${identity.number} (role=${group}) because an active /autofix-pr watch owns this PR`,
+      );
+      recordKey(current, key);
+      served.add(group);
+      continue;
+    }
+
     const candidates = (
       group === null
         ? recipients
@@ -1161,6 +1214,21 @@ async function drainEntry(
             continue;
           }
         }
+      }
+      if (
+        group === null &&
+        shouldSuppressForActiveAutofixWatch(
+          entry.type,
+          roleGroupOf(recipient.role),
+        ) &&
+        (await checkAutofixActive?.(candidateCwds))
+      ) {
+        log(
+          `PR watch drain: suppressed ${entry.type} (${key}) for ${identity.repo}#${identity.number} (session=${recipient.sessionId}, role=${roleGroupOf(recipient.role)}) because an active /autofix-pr watch owns this PR`,
+        );
+        recordKey(current, key);
+        handled = true;
+        break;
       }
       const runtime = deps.resolveRuntime(recipient.workspaceCwd);
       if (!runtime) {

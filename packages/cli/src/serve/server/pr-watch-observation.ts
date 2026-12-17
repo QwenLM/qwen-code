@@ -79,6 +79,11 @@ import {
   type ObservedUnresolvedThreads,
   type ThreadFreshnessOptions,
 } from './pr-watch-signal-filter.js';
+import {
+  appendDeduplicatedPendingEntries,
+  applyReviewAndCommentTransitions,
+  detectReviewAndCommentTransitions,
+} from './pr-watch-review-transitions.js';
 import { pullRequestKey } from './session-pr-url.js';
 
 export {
@@ -168,6 +173,10 @@ export interface PrWatchObservation {
   approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
+  /** Optional in-memory comment body used only for noise classification; never persisted. */
+  latestCommentBody?: string;
+  /** Optional in-memory author type (`Bot`/`User`) used only for noise classification. */
+  latestCommentAuthorType?: string;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
@@ -294,10 +303,16 @@ export interface DetectedPrTransition {
   key: string;
   summary: string;
   detectedAt: string;
-  /** The new head, for `head_change` only (delivery's self-push judgement). */
+  /** The new head, for `head_change` (or review transitions). */
   headSha?: string;
   /** Verified single-failure Actions identity, for `ci_failure` only. */
   ciFailure?: PrWatchPendingEntry['ciFailure'];
+  /** Sanitized actor login for `%sender%` rendering (e.g. `new_comment`). */
+  sender?: string;
+  /** Stable comment node ID for comment-triggered transitions. */
+  commentId?: string;
+  /** ISO-8601 creation timestamp for comment-triggered transitions. */
+  commentCreatedAt?: string;
 }
 
 export interface PrWatchDetection {
@@ -721,29 +736,50 @@ export function detectPrTransitions(
     }
   }
 
+  const normalizedUnresolvedThreads =
+    observation.unresolvedReviewThreads !== undefined &&
+    Number.isFinite(observation.unresolvedReviewThreads) &&
+    observation.unresolvedReviewThreads >= 0
+      ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
+      : undefined;
+  // Comments and reviewThreads share one GraphQL query. Require a valid
+  // thread-count observation before advancing `commentsObservedAt` so a
+  // partial/schema-drifted payload that omits `reviewThreads` preserves the
+  // previous freshness timestamp instead of letting downstream UI treat an
+  // unobserved thread count as 0.
+  const hasCommentObservation = normalizedUnresolvedThreads !== undefined;
+
+  if (baselined) {
+    transitions.push(
+      ...detectReviewAndCommentTransitions({
+        identity,
+        previous,
+        state: observation.state,
+        headSha: observation.headSha,
+        reviewDecision: observation.reviewDecision,
+        unresolvedReviewThreads: normalizedUnresolvedThreads,
+        hasCommentObservation,
+        latestComment: observation.latestComment,
+        latestCommentBody: observation.latestCommentBody,
+        latestCommentAuthorType: observation.latestCommentAuthorType,
+        detectedAt,
+        language,
+      }),
+    );
+  }
+
   // An unsubscribed type is neither queued nor returned. `ciFired` and
   // `evalState` above are deliberately NOT filtered: an unsubscribed event
   // still records its baseline so subscribing later never replays stale edges.
   // Absent `events` means every type (direct unit tests); production passes
   // the effective per-host subscription set, which may be empty.
   const effectiveEvents = events ?? PR_TRANSITION_TYPES;
-  const subscribed = transitions.filter((transition) =>
-    effectiveEvents.has(transition.type),
+  const { pending, added: subscribed } = appendDeduplicatedPendingEntries(
+    previous?.pending,
+    previous?.delivered,
+    transitions.filter((transition) => effectiveEvents.has(transition.type)),
+    PR_WATCH_PENDING_CAP,
   );
-
-  const pending = [
-    ...(previous?.pending ?? []),
-    ...subscribed.map(
-      ({ type, key, summary, detectedAt: at, headSha, ciFailure }) => ({
-        type,
-        key,
-        summary,
-        detectedAt: at,
-        ...(headSha !== undefined ? { headSha } : {}),
-        ...(ciFailure !== undefined ? { ciFailure } : {}),
-      }),
-    ),
-  ].slice(-PR_WATCH_PENDING_CAP);
 
   const sanitizeCheckNames = (names: readonly string[]): string[] => {
     const out: string[] = [];
@@ -865,12 +901,6 @@ export function detectPrTransitions(
       ? Math.min(rawApprovedTotal, 10_000)
       : undefined;
 
-  const normalizedUnresolvedThreads =
-    observation.unresolvedReviewThreads !== undefined &&
-    Number.isFinite(observation.unresolvedReviewThreads) &&
-    observation.unresolvedReviewThreads >= 0
-      ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
-      : undefined;
   const persistedUnresolvedThreads =
     normalizedUnresolvedThreads !== undefined
       ? normalizedUnresolvedThreads > 0
@@ -885,12 +915,6 @@ export function detectPrTransitions(
           : undefined
         : previous?.unresolvedReviewThreadsTruncated
       : undefined;
-  // Comments and reviewThreads share one GraphQL query. Require a valid
-  // thread-count observation before advancing `commentsObservedAt` so a
-  // partial/schema-drifted payload that omits `reviewThreads` preserves the
-  // previous freshness timestamp instead of letting downstream UI treat an
-  // unobserved thread count as 0.
-  const hasCommentObservation = normalizedUnresolvedThreads !== undefined;
 
   const state: PrWatchState = {
     pr: {
@@ -2037,6 +2061,33 @@ export async function observeWorkspacePrBindings(
           ? new Date(now()).toISOString()
           : previous.commentsChangedAt;
 
+        const suppressed = isPrWatchTransitionSuppressed(
+          options.suppressTransitionFiles,
+          prWatchStateFileStem(target.identity),
+        );
+        const commentUpdate = applyReviewAndCommentTransitions(
+          {
+            identity: target.identity,
+            previous,
+            state: previous.state ?? 'open',
+            headSha: previous.headSha,
+            reviewDecision: commentActivity.reviewDecision,
+            unresolvedReviewThreads: normalizedThreads,
+            hasCommentObservation: normalizedThreads !== undefined,
+            latestComment: commentActivity.latestComment,
+            detectedAt,
+            language: deps.language,
+          },
+          suppressed ? new Set() : target.events,
+          PR_TRANSITION_TYPES,
+          PR_WATCH_PENDING_CAP,
+        );
+        if (commentUpdate.overflowed) {
+          log(
+            `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
+          );
+        }
+
         const nextState: PrWatchState = {
           ...previous,
           observedAt: detectedAt,
@@ -2054,6 +2105,11 @@ export async function observeWorkspacePrBindings(
             remarksComplete: normalizedThreads !== undefined,
           },
         };
+        if (commentUpdate.pending.length > 0) {
+          nextState.pending = commentUpdate.pending;
+        } else {
+          delete nextState.pending;
+        }
         if (commentActivity.reviewDecision === null) {
           delete nextState.reviewDecision;
         } else if (commentActivity.reviewDecision !== undefined) {

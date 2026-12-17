@@ -1085,14 +1085,20 @@ export class AutofixCentralDriver {
       // Informational check states do not start automated repair rounds:
       // approval-gated workflows wait on a human maintainer rather than code
       // fixes, and green/no-checks transitions have nothing to repair.
+      // Review-decision and unresolved-thread deltas are handled below by
+      // `computeReviewCursor`, so suppress duplicate pending entries here.
       if (
         entry.type === 'checks_awaiting_approval' ||
         entry.type === 'checks_passed' ||
-        entry.type === 'no_checks'
+        entry.type === 'no_checks' ||
+        entry.type === 'review_changes_requested' ||
+        entry.type === 'unresolved_review_threads'
       ) {
         suppressedPendingKeys.add(entry.key);
         continue;
       }
+      const reason: AutofixCentralEventReason =
+        entry.type === 'new_comment' ? 'review_change' : entry.type;
       const result = this.submitEvent({
         prKey,
         prNumber: state.pr.number,
@@ -1102,7 +1108,7 @@ export class AutofixCentralDriver {
         sessionId: recipient.sessionId,
         workspaceCwd: recipient.workspaceCwd,
         worktreePath: recipient.worktreePath,
-        reason: entry.type,
+        reason,
         fingerprint: entry.key,
         summary: entry.summary,
         headSha: entry.headSha ?? state.headSha,
