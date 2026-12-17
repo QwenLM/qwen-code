@@ -121,6 +121,8 @@ import {
   hasAnyLiveManagedWorktree,
   hasLiveManagedWorktree,
 } from './session-delete-worktree-hint';
+import { DeleteHint } from './DeleteHint';
+import { worktreesFeature, worktreesMenu } from './workspace-worktrees';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext';
 import { Input } from '../ui/input';
@@ -1816,12 +1818,12 @@ export function WebShellSidebar({
       connection.capabilities?.features?.includes('workspace_github_prs'))
       ? onOpenGitPrs
       : undefined;
-  const workspaceGitWorktrees =
-    projectFeaturesEnabled &&
-    (workspaceFeatures?.includes('workspace_git_worktrees') ||
-      connection.capabilities?.features?.includes('workspace_git_worktrees'))
-      ? onOpenGitWorktrees
-      : undefined;
+  const workspaceGitWorktrees = worktreesFeature(
+    projectFeaturesEnabled,
+    workspaceFeatures,
+    connection.capabilities?.features,
+    onOpenGitWorktrees,
+  );
   const liveVoiceEnabled = Boolean(
     workspaceFeatures?.includes('realtime_voice') ||
       workspaceFeatures?.includes('realtime_voice_web') ||
@@ -9808,9 +9810,7 @@ export function WebShellSidebar({
                 })}
               </p>
               {hasLiveManagedWorktree(deleteCandidate) && (
-                <p className={styles.confirmDescription}>
-                  {t('sidebar.deleteConfirmWorktreeHint')}
-                </p>
+                <DeleteHint label={t('sidebar.deleteConfirmWorktreeHint')} />
               )}
               <div className={styles.confirmActions}>
                 <button
@@ -9873,9 +9873,7 @@ export function WebShellSidebar({
                 })}
               </p>
               {hasAnyLiveManagedWorktree(bulkDeleteCandidate.sessions) && (
-                <p className={styles.confirmDescription}>
-                  {t('sidebar.deleteConfirmWorktreeHint')}
-                </p>
+                <DeleteHint label={t('sidebar.deleteConfirmWorktreeHint')} />
               )}
               {bulkDeleteCandidate.sessions.some((session) =>
                 isCurrentSession(session),
@@ -11201,18 +11199,13 @@ export function WebShellSidebar({
                                             },
                                           }
                                         : {}),
-                                      ...(workspaceGitWorktrees &&
-                                      ws.trusted &&
-                                      realPath &&
-                                      !ws.ssh &&
-                                      (gitBranch || gitStatus?.detached)
-                                        ? {
-                                            openWorktrees: () => {
-                                              onMobileClose?.();
-                                              workspaceGitWorktrees(ws.cwd);
-                                            },
-                                          }
-                                        : {}),
+                                      ...worktreesMenu(workspaceGitWorktrees, {
+                                        workspace: ws,
+                                        realPath,
+                                        gitBranch,
+                                        gitStatus,
+                                        onMobileClose,
+                                      }),
                                       ...(ws.trusted &&
                                       canOrganizeWorkspace(ws.cwd)
                                         ? {
