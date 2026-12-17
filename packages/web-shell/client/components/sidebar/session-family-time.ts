@@ -146,7 +146,8 @@ export function orderSessionFamilies<T extends DaemonSessionSummary>(
     .sort(
       (a, b) =>
         Number(!!b.session.isPinned) - Number(!!a.session.isPinned) ||
-        b.time - a.time,
+        b.time - a.time ||
+        b.height - a.height,
     )
     .map((entry) => entry.session);
 }

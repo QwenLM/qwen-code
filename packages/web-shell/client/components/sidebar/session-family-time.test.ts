@@ -103,7 +103,7 @@ it('ignores archived, missing and foreign links and terminates on cycles', () =>
 });
 
 it('keeps an equal-time parent ahead of a peer with a smaller session id', () => {
-  const sorted = sortRecentSessions([
+  const entries = [
     { workspaceCwd: '/a', session: row('a-peer', { updatedAt: fresh }) },
     { workspaceCwd: '/a', session: row('z-parent') },
     {
@@ -113,11 +113,16 @@ it('keeps an equal-time parent ahead of a peer with a smaller session id', () =>
         parentSessionId: 'z-parent',
       }),
     },
-  ]);
-  expect(sorted.map((entry) => entry.session.sessionId)).toEqual([
-    'z-parent',
-    'a-peer',
-  ]);
+  ];
+  expect(
+    sortRecentSessions(entries).map((entry) => entry.session.sessionId),
+  ).toEqual(['z-parent', 'a-peer']);
+  expect(
+    orderSessionFamilies(
+      entries.map((entry) => entry.session),
+      'updatedAt',
+    ).map((session) => session.sessionId),
+  ).toEqual(['z-parent', 'a-peer', 'b-child']);
 });
 
 it('does not let a pinned child promote its parent', () => {

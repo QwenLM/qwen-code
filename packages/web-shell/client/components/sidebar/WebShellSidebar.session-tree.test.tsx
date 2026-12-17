@@ -312,12 +312,14 @@ describe('WebShellSidebar session tree enhancements', () => {
   it('reveals all children when expanding the 5th root without clipping', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;
+    const time = (slot: number) =>
+      new Date(Date.UTC(2026, 0, 10 - slot)).toISOString();
     active.sessions = [
-      makeSession('r1', { displayName: 'Root 1' }),
-      makeSession('r2', { displayName: 'Root 2' }),
-      makeSession('r3', { displayName: 'Root 3' }),
-      makeSession('r4', { displayName: 'Root 4' }),
-      makeSession('r5', { displayName: 'Root 5 Parent' }),
+      makeSession('r1', { displayName: 'Root 1', updatedAt: time(1) }),
+      makeSession('r2', { displayName: 'Root 2', updatedAt: time(2) }),
+      makeSession('r3', { displayName: 'Root 3', updatedAt: time(3) }),
+      makeSession('r4', { displayName: 'Root 4', updatedAt: time(4) }),
+      makeSession('r5', { displayName: 'Root 5 Parent', updatedAt: time(5) }),
       makeSession('c5-1', {
         displayName: 'Fifth Child A',
         parentSessionId: 'r5',
@@ -326,7 +328,7 @@ describe('WebShellSidebar session tree enhancements', () => {
         displayName: 'Fifth Child B',
         parentSessionId: 'r5',
       }),
-      makeSession('r6', { displayName: 'Root 6' }),
+      makeSession('r6', { displayName: 'Root 6', updatedAt: time(6) }),
     ];
     active.data = active.sessions;
 
@@ -352,18 +354,20 @@ describe('WebShellSidebar session tree enhancements', () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;
     connection.sessionId = 'c6-active';
+    const time = (slot: number) =>
+      new Date(Date.UTC(2026, 0, 10 - slot)).toISOString();
     active.sessions = [
-      makeSession('r1', { displayName: 'Root 1' }),
-      makeSession('r2', { displayName: 'Root 2' }),
-      makeSession('r3', { displayName: 'Root 3' }),
-      makeSession('r4', { displayName: 'Root 4' }),
-      makeSession('r5', { displayName: 'Root 5' }),
-      makeSession('r6', { displayName: 'Sixth Parent' }),
+      makeSession('r1', { displayName: 'Root 1', updatedAt: time(1) }),
+      makeSession('r2', { displayName: 'Root 2', updatedAt: time(2) }),
+      makeSession('r3', { displayName: 'Root 3', updatedAt: time(3) }),
+      makeSession('r4', { displayName: 'Root 4', updatedAt: time(4) }),
+      makeSession('r5', { displayName: 'Root 5', updatedAt: time(5) }),
+      makeSession('r6', { displayName: 'Sixth Parent', updatedAt: time(6) }),
       makeSession('c6-active', {
         displayName: 'Deep Active Child',
         parentSessionId: 'r6',
       }),
-      makeSession('r7', { displayName: 'Root 7 Hidden' }),
+      makeSession('r7', { displayName: 'Root 7 Hidden', updatedAt: time(7) }),
     ];
     active.data = active.sessions;
 
@@ -394,19 +398,49 @@ describe('WebShellSidebar session tree enhancements', () => {
       colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
     });
     connection.sessionId = 'g-c6';
+    const time = (slot: number) =>
+      new Date(Date.UTC(2026, 0, 10 - slot)).toISOString();
     active.sessions = [
-      makeSession('g-r1', { displayName: 'Group R1', groupId: 'g1' }),
-      makeSession('g-r2', { displayName: 'Group R2', groupId: 'g1' }),
-      makeSession('g-r3', { displayName: 'Group R3', groupId: 'g1' }),
-      makeSession('g-r4', { displayName: 'Group R4', groupId: 'g1' }),
-      makeSession('g-r5', { displayName: 'Group R5', groupId: 'g1' }),
-      makeSession('g-r6', { displayName: 'Group Parent 6', groupId: 'g1' }),
+      makeSession('g-r1', {
+        displayName: 'Group R1',
+        groupId: 'g1',
+        updatedAt: time(1),
+      }),
+      makeSession('g-r2', {
+        displayName: 'Group R2',
+        groupId: 'g1',
+        updatedAt: time(2),
+      }),
+      makeSession('g-r3', {
+        displayName: 'Group R3',
+        groupId: 'g1',
+        updatedAt: time(3),
+      }),
+      makeSession('g-r4', {
+        displayName: 'Group R4',
+        groupId: 'g1',
+        updatedAt: time(4),
+      }),
+      makeSession('g-r5', {
+        displayName: 'Group R5',
+        groupId: 'g1',
+        updatedAt: time(5),
+      }),
+      makeSession('g-r6', {
+        displayName: 'Group Parent 6',
+        groupId: 'g1',
+        updatedAt: time(6),
+      }),
       makeSession('g-c6', {
         displayName: 'Group Deep Child',
         groupId: 'g1',
         parentSessionId: 'g-r6',
       }),
-      makeSession('g-r7', { displayName: 'Group R7', groupId: 'g1' }),
+      makeSession('g-r7', {
+        displayName: 'Group R7',
+        groupId: 'g1',
+        updatedAt: time(7),
+      }),
     ];
     active.data = active.sessions;
 
