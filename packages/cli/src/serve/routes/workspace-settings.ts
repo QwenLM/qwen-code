@@ -34,6 +34,10 @@ import {
   WORKSPACE_RESTRICTED_SETTING_KEYS,
   WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '@qwen-code/settings/config/settingsUtils.js';
+import {
+  brandSettingValues,
+  validateBrandSetting,
+} from '../../services/web-shell-brand.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
@@ -105,7 +109,9 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // needs to read + persist them (`visionBridgeTimeoutMs` is also written by Web
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
+const BRAND_SETTINGS = ['ui.brand.name', 'ui.brand.logoPath'] as const;
 const WEB_SHELL_SETTINGS = new Set([
+  ...BRAND_SETTINGS,
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
@@ -189,6 +195,7 @@ const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
 const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
+  ...BRAND_SETTINGS,
 ]);
 
 const WORKSPACE_TIGHTEN_ONLY_KEYS = new Set<string>(
@@ -436,7 +443,10 @@ function buildSettingsResponse(
         : {}),
       ...(options?.length ? { options } : {}),
       writableScopes,
-      values,
+      values:
+        key === 'ui.brand.name' || key === 'ui.brand.logoPath'
+          ? brandSettingValues(loaded, key)
+          : values,
     });
   }
 
@@ -963,7 +973,15 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (mode === 'set') {
-      const validationError = validateSettingValue(def, value);
+      const validationError =
+        key === 'ui.allowedApprovalModes'
+          ? Array.isArray(value) &&
+            value.every((item) => def.items?.enum?.includes(item)) &&
+            new Set(value).size === value.length
+            ? undefined
+            : 'Expected a list of distinct Web Shell approval modes'
+          : (validateSettingValue(def, value) ??
+            validateBrandSetting(key, value));
       if (validationError) {
         res.status(400).json({
           error: validationError,

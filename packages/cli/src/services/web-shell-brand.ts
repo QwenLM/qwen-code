@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import { SaxesParser } from 'saxes';
+import { getUserSettingsDir } from '@qwen-code/settings/config/settings.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { resolvePath } from '../utils/resolvePath.js';
 
@@ -87,6 +88,52 @@ export function resolveWebShellBrand(
   return warnings.length > 0 ? { brand, warnings } : { brand };
 }
 
+const EDITABLE_LOGO = /^brand\/[A-Za-z0-9][A-Za-z0-9_-]*\.svg$/;
+
+export function validateBrandSetting(
+  key: string,
+  value: unknown,
+): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  if (key === 'ui.brand.name' && /\$(?:\w+|\{[^}]+\})/.test(value)) {
+    return 'Use a literal brand name without environment placeholders.';
+  }
+  if (key !== 'ui.brand.logoPath') return undefined;
+  if (!EDITABLE_LOGO.test(value)) return 'Expected a path like brand/team.svg.';
+  const dir = getUserSettingsDir();
+  try {
+    if (
+      fs.lstatSync(path.join(dir, 'brand')).isDirectory() &&
+      readBrandLogo(value, dir).dataUri
+    ) {
+      return undefined;
+    }
+  } catch {
+    // Never return filesystem diagnostics or operator paths to the browser.
+  }
+  return 'Expected a readable SVG (up to 32 KiB) under brand/ without links.';
+}
+
+/** Never expose merged workspace values, expanded secrets or operator paths. */
+export function brandSettingValues(
+  settings: LoadedSettings,
+  key: 'ui.brand.name' | 'ui.brand.logoPath',
+) {
+  const leaf = key === 'ui.brand.name' ? 'name' : 'logoPath';
+  const raw = settings.user.originalSettings?.ui?.brand?.[leaf];
+  const resolved = readBrandLeaf(settings, leaf).resolved?.value;
+  const visible = (value: string | undefined) =>
+    leaf === 'name'
+      ? (sanitizeBrandName(value ?? '') ?? '')
+      : value && EDITABLE_LOGO.test(value)
+        ? value
+        : '';
+  return {
+    effective: visible(resolved),
+    ...(typeof raw === 'string' ? { user: visible(raw) } : {}),
+  };
+}
+
 interface ScopedBrandValue {
   value: string;
   /**
@@ -114,7 +161,7 @@ function readBrandLeaf(
     // workspace's own `.qwen/.env` or `env` block populates first at boot —
     // so the substituted text is workspace-influenced even though the layer
     // that wrote it is not.
-    const value = file.originalSettings.ui?.brand?.[key];
+    const value = file?.originalSettings?.ui?.brand?.[key];
     if (typeof value !== 'string') continue;
     const trimmed = value.trim();
     // A defined-but-empty string is an explicit "use the built-in brand", and
