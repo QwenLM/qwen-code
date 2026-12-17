@@ -51,7 +51,7 @@
 ### S2 — 结构化 ACP rawOutput 字节预算
 
 - `projectAcpToolResultUpdate` 现对对象型 `rawOutput` 与字符串一样应用既有 65,536 字节 JSON 预算。
-- `task_execution`（`toolName: 'agent'`）使用专门投影：保留顶层进度元数据（`type`、`status`、`subagentName`、`executionMode`、`tokenCount`、`executionSummary` 等），截断超长文本字段，移除 `responseParts`/`boundaryArtifact`，限制每项 args 与展示字符串，保留最近若干 `toolCalls` 并附带省略计数。
+- `task_execution`（`toolName: 'agent'`）使用专门投影：保留顶层进度元数据（`type`、`status`、`subagentName`、`executionMode`、`tokenCount`、`executionSummary` 等），截断超长文本字段，移除 `responseParts`/`boundaryArtifact`，限制每项 args 与展示字符串，保留最近若干 `toolCalls` 并附带省略计数。该省略计数以 `toolCallsOmittedCount` 下发给外部 ACP 客户端；仓内暂无消费方读取它（Web Shell 子代理视图只渲染保留的 `toolCalls`）。
 - 其他超大对象走确定性通用预算裁剪。`shell_result`、`mcp_app` 与 A2UI 显式豁免以保留回放/降级契约；小对象原样返回。
 
 ### S3 — Transcript 与 turn-index 条件读取

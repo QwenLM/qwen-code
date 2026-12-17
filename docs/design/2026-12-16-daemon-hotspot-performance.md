@@ -51,7 +51,7 @@ Measured baseline (`runId=3213747588012c3ba502c760e011d432`):
 ### S2 — Structured ACP rawOutput budget
 
 - `projectAcpToolResultUpdate` now applies the existing 65,536-byte JSON budget to object-typed `rawOutput` values as well as strings.
-- `task_execution` (`toolName: 'agent'`) gets a dedicated projection: keep top-level progress metadata (`type`, `status`, `subagentName`, `executionMode`, `tokenCount`, `executionSummary`, etc.), truncate oversized text fields, strip `responseParts`/`boundaryArtifact`, bound per-item args and display strings, and keep the most recent `toolCalls` with an omitted count.
+- `task_execution` (`toolName: 'agent'`) gets a dedicated projection: keep top-level progress metadata (`type`, `status`, `subagentName`, `executionMode`, `tokenCount`, `executionSummary`, etc.), truncate oversized text fields, strip `responseParts`/`boundaryArtifact`, bound per-item args and display strings, and keep the most recent `toolCalls` with an omitted count. The omitted count is emitted as `toolCallsOmittedCount` for external ACP clients; no in-repo consumer reads it yet (the Web Shell subagent view renders only the retained `toolCalls`).
 - Other oversized objects get deterministic generic budget trimming. `shell_result`, `mcp_app`, and A2UI remain explicitly exempt to preserve replay/degrade contracts. Small objects are returned unchanged.
 
 ### S3 — Transcript and turn-index conditional reads

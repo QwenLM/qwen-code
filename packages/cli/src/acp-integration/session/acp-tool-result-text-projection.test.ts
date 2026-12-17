@@ -384,6 +384,12 @@ describe('ACP tool-result text projection', () => {
     );
     const projectedStructuredRaw = asRecord(contentProjected)['rawOutput'];
     expect(projectedStructuredRaw).not.toBe(structuredRaw);
+    expect(projectedStructuredRaw).toMatchObject({
+      value: expect.stringContaining(ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER),
+    });
+    const projectedValue = (projectedStructuredRaw as { value: string }).value;
+    expect(projectedValue.startsWith('r')).toBe(true);
+    expect(projectedValue.endsWith('r')).toBe(true);
     expect(jsonBytes(projectedStructuredRaw)).toBeLessThanOrEqual(65_536);
     expect(
       jsonBytes(asRecord(contentProjected)['content']),
