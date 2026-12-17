@@ -122,7 +122,11 @@ describe('POST /sessions/catalog', () => {
       expect(new Storage(cwd).getRuntimeBaseDir()).toBe(
         readOptions?.runtimeBaseDir,
       );
-      expect(options).toMatchObject({ size: 1, sourceType: 'default' });
+      expect(options).toMatchObject({
+        size: 1,
+        sourceType: 'default',
+        groupByParent: true,
+      });
       expect(readOptions).toMatchObject({ paginateMerged: true });
       return { sessions: [], nextCursor: `next:${cwd}`, truncated: true };
     });
@@ -139,7 +143,7 @@ describe('POST /sessions/catalog', () => {
       .post('/sessions/catalog')
       .send({
         workspaces: 'all',
-        options: { size: 1, sourceType: 'default' },
+        options: { size: 1, sourceType: 'default', groupByParent: true },
         includeGroups: true,
       });
     expect(res.status).toBe(200);
