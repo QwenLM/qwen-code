@@ -540,6 +540,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // FORBIDDEN_DOCUMENT_INPUTS guard passes. The decrease is main's transcript
 // tree-shaking of welcome/model keys in #18904 partly offset by new keys. Both
 // sides' ledger rows are kept, so re-track with the same 713 / 1,713 margins.
+// Merging main ae051f74c5d9 (4 commits: background shell chip #20756, mobile
+// model sheet reveal #20849, model vendor icons #20994, managed writer fix
+// #21030) measures the same 2,159,103 injected JS bytes on Node 22.23.4 x64
+// (component CSS 1,994,529); those changes stay outside the transcript entry
+// and the FORBIDDEN_DOCUMENT_INPUTS guard passes. Pin unchanged.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_103;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
