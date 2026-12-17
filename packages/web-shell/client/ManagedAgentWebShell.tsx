@@ -123,6 +123,7 @@ export interface ManagedAgentWebShellProps
   onSessionChange?: (sessionId: string | undefined) => void;
   language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
   theme?: WebShellTheme;
+  lightThemeVariant?: 'default' | 'classic';
   brand?: WebShellBrand;
   /** Optional Care Mode override; defaults to browser-local Care Mode preference. */
   careMode?: boolean;
@@ -424,8 +425,11 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         syncSlot(slot);
     }
   }, [syncSlot, navigationTarget, archivedNavigationTarget]);
+  const classicLight =
+    theme === WebShellThemeId.Light && props.lightThemeVariant === 'classic';
   useLayoutEffect(syncHostSlots, [
     syncHostSlots,
+    classicLight,
     style,
     // A host that re-themes by swapping a class changes what
     // getComputedStyle(root) reports without touching `style`.
@@ -469,7 +473,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                     <FontScaleProvider>
                       <div
                         ref={setShellRoot}
-                        className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
+                        className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${classicLight ? shellStyles.classicLight : ''} ${className ?? ''}`}
                         style={style}
                         data-web-shell-root
                         data-web-shell-shadcn

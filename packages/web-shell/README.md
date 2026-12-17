@@ -1073,6 +1073,12 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 也不会隐藏已有工作区的会话分组。需要分组但没有工作区可选时，可按宿主实际能力
 设置这些开关，保留独立 Web Shell 的添加工作区入口。
 没有可用项目工作区时，侧栏不再显示合成的空「工作区」文件夹。
+
+白底宿主可使用 `<WebShell theme="light" lightThemeVariant="classic" />` 恢复原来的纯白配色。
+`WebShellWithProviders`、`ManagedAgentWebShell` 和 `renderManagedAgentWebShell` 也接受
+`lightThemeVariant: 'classic'`。省略或传 `'default'` 使用新版浅灰配色。该属性只在浅色主题下生效，
+切回浅色时仍按宿主传入的值显示，不写入用户设置。
+
 主题可通过 `footer.items` 中的 `theme` 显示为底部按钮；若宿主希望把主题放入自己的
 设置，省略该项，在宿主设置中更新受控的 `theme` 属性，并通过 `onThemeChange`
 接收 WebShell 内的主题切换。`footer.items` 还支持 `fontScale`（字号快捷切换控件），

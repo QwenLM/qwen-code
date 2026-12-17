@@ -1130,15 +1130,19 @@ describe('ManagedAgentWebShell', () => {
   });
 
   it('scopes the standalone root with the shell frame and theme classes', async () => {
-    for (const [theme, themeClass] of [
-      ['dark', shellStyles.themeDark],
-      ['light', shellStyles.themeLight],
+    for (const [theme, variant, themeClass, classic] of [
+      ['light', undefined, shellStyles.themeLight, false],
+      ['light', 'classic', shellStyles.themeLight, true],
+      ['dark', 'classic', shellStyles.themeDark, false],
+      ['light', 'classic', shellStyles.themeLight, true],
+      ['light', 'default', shellStyles.themeLight, false],
     ] as const) {
       await act(async () => {
         root.render(
           <ManagedAgentWebShell
             baseUrl="https://product.example"
             theme={theme}
+            lightThemeVariant={variant}
           />,
         );
       });
@@ -1148,6 +1152,7 @@ describe('ManagedAgentWebShell', () => {
       expect(shellStyles.app).toBeTruthy();
       expect(classes.contains(shellStyles.app)).toBe(true);
       expect(classes.contains(themeClass)).toBe(true);
+      expect(classes.contains(shellStyles.classicLight)).toBe(classic);
     }
   });
 

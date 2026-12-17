@@ -1347,6 +1347,8 @@ export interface WebShellProps {
   onActiveCustomSidebarItemChange?: (id: string | null) => void;
   /** Visual theme for the embedded shell. */
   theme?: WebShellTheme;
+  /** Opt into the original white palette when the active theme is light. */
+  lightThemeVariant?: 'default' | 'classic';
   /** Called when `/theme` changes the web-shell theme. */
   onThemeChange?: (theme: WebShellTheme) => void;
   /**
@@ -3621,6 +3623,7 @@ export function App({
   enableDeploymentUpgrade,
   canForkLocalToManaged,
   theme: providedTheme,
+  lightThemeVariant,
   onThemeChange,
   onThemeResolved,
   language: providedLanguage,
@@ -26961,15 +26964,20 @@ export function App({
   }, [artifactPanelOpen, environmentPanelFits]);
   const environmentPanelMounted =
     !isChatEmptyState && !activePanel && mainView === 'chat';
+  const classicLight =
+    selectedTheme === WebShellThemeId.Light && lightThemeVariant === 'classic';
+  const themeClassName =
+    selectedTheme === WebShellThemeId.Dark
+      ? `${styles.themeDark} dark`
+      : classicLight
+        ? `${styles.themeLight} ${styles.classicLight}`
+        : styles.themeLight;
   const appClassName = [
     styles.app,
     styles.appChat,
     isChatEmptyState ? styles.appChatEmpty : undefined,
     sidebarOptions.enabled ? styles.appWithSidebar : undefined,
-    selectedTheme === WebShellThemeId.Light
-      ? styles.themeLight
-      : styles.themeDark,
-    selectedTheme === WebShellThemeId.Dark ? 'dark' : undefined,
+    themeClassName,
     externalClassName,
   ]
     .filter(Boolean)
@@ -27077,6 +27085,7 @@ export function App({
         nextVariables.set(name, computedStyle.getPropertyValue(name));
       }
       portalRoot.dataset.webShellShadcn = '';
+      portalRoot.classList.toggle(styles.classicLight, classicLight);
       syncCareMode([portalRoot]);
       portalRoot.classList.toggle(
         'dark',
@@ -27118,6 +27127,7 @@ export function App({
   }, [
     appClassName,
     appStyle,
+    classicLight,
     portalRoot,
     selectedLanguage,
     selectedTheme,
@@ -29053,16 +29063,7 @@ export function App({
                         isPluginShadowPanel(activePanel)
                       }
                       language={selectedLanguage}
-                      themeClassName={[
-                        selectedTheme === WebShellThemeId.Light
-                          ? styles.themeLight
-                          : styles.themeDark,
-                        selectedTheme === WebShellThemeId.Dark
-                          ? 'dark'
-                          : undefined,
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
+                      themeClassName={themeClassName}
                       styles={shadowDomOptions.styles}
                       initialFocusRef={panelInitialFocusRef}
                       onBack={panelHasOwnHeader ? returnToChat : undefined}

@@ -547,6 +547,33 @@ describe('expanded tool card surface steps against its nested code block', () =>
   });
 });
 
+it('restores the white host palette only inside classic light shells', () => {
+  const classic = extractCustomProps(
+    APP_CSS,
+    (selector) => selector === '.themeLight.classicLight',
+  );
+  expect(classic.get('--background')).toBe('#ffffff');
+  expect(classic.get('--foreground')).toBe('#0a0a0b');
+  expect(classic.get('--sidebar-background')).toBe('#fafafa');
+  expect(classic.get('--secondary')).toBe('#f3f3f5');
+  expect(classic.get('--tool-card-bg')).toBe('var(--secondary)');
+  expect(classic.get('--chat-editor-shadow')).toBe('none');
+  expect(classic.get('--chat-editor-border-color')).toBe('#d8d6cc');
+  const dialog = extractCustomProps(
+    APP_CSS,
+    (selector) => selector === '.classicLight [data-web-shell-dialog]',
+  );
+  const local = extractCustomProps(
+    DIALOG_SHELL_CSS,
+    (s) => s === '.themeLight',
+  );
+  for (const token of local.keys()) {
+    if (classic.has(token)) {
+      expect(dialog.get(token)).toBe('inherit');
+    }
+  }
+});
+
 describe('DialogShell.module.css theme contrast and parity with App.module.css', () => {
   const sharedTokens = [
     '--background',
