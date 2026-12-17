@@ -2269,6 +2269,33 @@ describe('loadCliConfig', () => {
     expect(typeof factory?.create).toBe('function');
   });
 
+  it('forwards the terminal image support it is given only when interactive', async () => {
+    const available = { available: true } as const;
+    const load = async (...args: string[]) => {
+      process.argv = ['node', 'script.js', ...args];
+      return loadCliConfig(
+        {},
+        await parseArguments(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        async () => available,
+      );
+    };
+
+    const tui = await load('-i', 'hi');
+    await expect(tui.getTerminalImageRenderSupport()).resolves.toBe(available);
+    const run = await load('-p', 'hi');
+    expect((await run.getTerminalImageRenderSupport()).available).toBe(false);
+  });
+
   it('enables debug file logging for --debug when QWEN_DEBUG_LOG_FILE is unset', async () => {
     delete process.env['QWEN_DEBUG_LOG_FILE'];
     process.argv = ['node', 'script.js', '--debug'];
@@ -7175,6 +7202,35 @@ describe('loadCliConfig with includeDirectories', () => {
       maskedPaths: expect.any(Array),
     });
     expect(normal.getBareMode()).toBe(false);
+    const loadSandboxedIde = (overrides: Partial<CliArgs>) =>
+      loadCliConfig(
+        { ide: { enabled: true } },
+        { ...argv, bare: false, ...overrides },
+        policy.workspace,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        { shellExecutionSandbox: policy },
+      );
+    const prevTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    Object.defineProperty(process.stdin, 'isTTY', {
+      value: true,
+      configurable: true,
+    });
+    try {
+      const interactive = await loadSandboxedIde({ prompt: undefined });
+      const headless = await loadSandboxedIde({ prompt: 'run headless' });
+      expect([interactive.getIdeMode(), headless.getIdeMode()]).toEqual([
+        true,
+        false,
+      ]);
+    } finally {
+      if (prevTTY) Object.defineProperty(process.stdin, 'isTTY', prevTTY);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
     vi.stubEnv('QWEN_AGENT_EXECUTION_BACKEND', 'docker');
     await expect(
       loadCliConfig(
