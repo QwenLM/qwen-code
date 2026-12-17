@@ -129,7 +129,7 @@ import {
 } from '../telemetry/tool-duration.js';
 import { ToolCallEvent } from '../telemetry/types.js';
 import { InputFormat } from '../output/types.js';
-import { ToolErrorType } from '../tools/tool-error.js';
+import { ToolErrorType, thrownToolErrorType } from '../tools/tool-error.js';
 import {
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
   DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
@@ -1619,6 +1619,12 @@ interface CoreToolSchedulerOptions {
    * fails the call as execution-denied.
    */
   refuseToolCall?: (request: ToolCallRequestInfo) => string | undefined;
+  /**
+   * The owner's last check of a call, after the invocation guard and before
+   * the call's approved permission updates apply. A message cancels the call
+   * as not started. Calls an `exec` script makes are checked too.
+   */
+  cancelToolCall?: (request: ToolCallRequestInfo) => string | undefined;
   /** Whether a resolved tool instance is trusted by the host without permission checks. */
   isTrustedTool?: (tool: AnyDeclarativeTool) => boolean;
   /**
@@ -3480,8 +3486,7 @@ export class CoreToolScheduler {
           response: createErrorResponse(
             request,
             normalizedError,
-            (error as { errorType?: ToolErrorType } | undefined)?.errorType ??
-              ToolErrorType.UNHANDLED_EXCEPTION,
+            thrownToolErrorType(error) ?? ToolErrorType.UNHANDLED_EXCEPTION,
             'not_started',
           ),
           ...(tool ? { tool } : {}),
@@ -5398,9 +5403,7 @@ export class CoreToolScheduler {
           // tools/priorReadEnforcement.ts). When present, surface
           // that code instead of collapsing every confirmation-time
           // failure into UNHANDLED_EXCEPTION.
-          const explicitErrorType = (
-            error as { errorType?: ToolErrorType } | undefined
-          )?.errorType;
+          const explicitErrorType = thrownToolErrorType(error);
           this.setStatusInternal(
             reqInfo.callId,
             'error',
@@ -5573,7 +5576,7 @@ export class CoreToolScheduler {
           createErrorResponse(
             toolCall.request,
             error instanceof Error ? error : new Error(String(error)),
-            ToolErrorType.UNHANDLED_EXCEPTION,
+            thrownToolErrorType(error) ?? ToolErrorType.UNHANDLED_EXCEPTION,
             'not_started',
           ),
         );
@@ -6648,6 +6651,23 @@ export class CoreToolScheduler {
         );
         return;
       }
+    }
+
+    const cancelReason = this.schedulerOptions.cancelToolCall?.(
+      scheduledCall.request,
+    );
+    if (cancelReason !== undefined) {
+      const cancelledResponse = createCancelledResponse(
+        scheduledCall.request,
+        cancelReason,
+        'not_started',
+      );
+      observeSyntheticProducer(cancelledResponse);
+      this.setStatusInternal(callId, 'cancelled', cancelledResponse);
+      if (this.toolSpans.has(callId)) {
+        setToolSpanCancelled(span);
+      }
+      return;
     }
 
     const hookPermissionUpdates =
@@ -8347,9 +8367,7 @@ export class CoreToolScheduler {
       // differ.
       const executionThrew =
         !executionSettled && executionStatus !== 'not_started';
-      const explicitErrorType = (
-        executionError as { errorType?: ToolErrorType } | undefined
-      )?.errorType;
+      const explicitErrorType = thrownToolErrorType(executionError);
       const executionTimedOut =
         executionThrew && explicitErrorType === ToolErrorType.EXECUTION_TIMEOUT;
       const aborted = signal.aborted && !executionTimedOut;

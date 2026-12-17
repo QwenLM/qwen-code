@@ -153,6 +153,7 @@ import {
   buildChatCompressionRecordPayload,
   getRecordRewindId,
 } from './session-api-history.js';
+import * as rejected from './rejected-prompts.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
@@ -507,6 +508,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'microcompaction'
     | 'memory_catalog_snapshot'
     | 'permission_context_snapshot'
+    | 'input_rejected'
     | 'slash_command'
     | 'session_clear'
     | 'ui_telemetry'
@@ -1265,6 +1267,7 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   lastCompletedUuid: string;
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
+  rejectedPromptIds?: string[];
   turnDaemonPromptIds?: Array<string | undefined>;
   customTitle?: string;
   titleSource?: TitleSource;
@@ -1330,6 +1333,7 @@ export class ChatRecordingService {
    */
   private turnParentUuids: Array<string | null> = [];
   private turnPromptIds: Array<string | undefined> = [];
+  private rejectedIds = new Set<string>();
   private turnDaemonPromptIds: Array<string | undefined> = [];
   private chatsDirEnsured = false;
   private cwdSidecarKey: string | undefined;
@@ -2677,6 +2681,7 @@ export class ChatRecordingService {
     this.activeBranchBaseUuid = state.lastCompletedUuid;
     this.idleTrimState.clear();
     this.turnParentUuids = [...state.turnParentUuids];
+    this.rejectedIds = new Set(state.rejectedPromptIds);
     this.turnPromptIds = state.turnPromptIds
       ? [...state.turnPromptIds]
       : Array.from(state.turnParentUuids, () => undefined);
@@ -3051,7 +3056,9 @@ export class ChatRecordingService {
       record,
       legacyConversationFile,
       updateActiveTail,
-      options?.afterWrite,
+      options?.projectPromptTitle
+        ? this.preparePromptTitleProjection(record, legacyConversationFile)
+        : options?.afterWrite,
     );
     // Keep anchor accounting in logical queue order, matching appendRecord.
     // Once accepted, a failed write permanently stops this recorder, so no
@@ -3876,6 +3883,19 @@ export class ChatRecordingService {
     }
   }
 
+  recordInputRejection(promptId: string): void {
+    try {
+      this.rejectedIds.add(promptId);
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'input_rejected',
+        promptId,
+      });
+    } catch (error) {
+      debugLogger.error('Error saving input rejection:', error);
+    }
+  }
+
   getUserDisplayTextsForTitle(): ReadonlyArray<string | null | undefined> {
     return this.userDisplayTextsForTitle;
   }
@@ -4117,7 +4137,10 @@ export class ChatRecordingService {
     };
     // Not part of any background notification turn.
     delete record.backgroundTurn;
-    await this.appendRecordStrict(record);
+    await this.appendRecordStrict(record, {
+      projectPromptTitle:
+        input.kind === 'agent_mention' && input.payload.author === undefined,
+    });
     const ref = { uuid: record.uuid, timestamp: record.timestamp };
     // A rebuilt index (generation moved) reads this record from disk instead.
     if (generation === this.externalRecordIndexGeneration) {
@@ -4688,6 +4711,7 @@ export class ChatRecordingService {
       const turns = collectSessionTurnState(records, this.getSessionId());
       this.turnParentUuids = turns.turnParentUuids;
       this.turnPromptIds = turns.turnPromptIds;
+      this.rejectedIds = rejected.fromRecords(records);
       this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
       this.pendingHookTurnParents.clear();
       this.userDisplayTextsForTitle.length = 0;
@@ -4909,6 +4933,7 @@ export class ChatRecordingService {
    */
   recordChatCompression(payload: ChatCompressionRecordPayload): void {
     try {
+      this.rejectedIds?.clear();
       // The in-memory branch stays authoritative: callers borrow this method on
       // recorder-shaped objects that carry no idle-trim state. The tracked
       // chain only bridges a branch whose records were released while idle.
@@ -4990,8 +5015,11 @@ export class ChatRecordingService {
   }
 
   getRewindTurnIndex(promptId: string): number {
-    const index = this.turnPromptIds.indexOf(promptId);
-    return index === this.turnPromptIds.lastIndexOf(promptId) ? index : -1;
+    return rejected.uniqueTurnIndex(this.turnPromptIds, promptId);
+  }
+
+  getRejectedPromptSuccessor(promptId: string): string | null | undefined {
+    return rejected.successor(promptId, this.turnPromptIds, this.rejectedIds);
   }
 
   getRewindDaemonPromptId(promptId: string): string | undefined {
@@ -5061,6 +5089,9 @@ export class ChatRecordingService {
       const removedPromptIds = new Set(
         this.turnPromptIds.slice(targetTurnIndex),
       );
+      for (const id of removedPromptIds) {
+        if (id) this.rejectedIds.delete(id);
+      }
       for (const id of this.idleTrimState.collectAndPruneRewoundHooks(
         targetTurnIndex,
         removedPromptIds,
@@ -5163,6 +5194,7 @@ export class ChatRecordingService {
     const turns = collectSessionTurnState(messages, this.getSessionId());
     this.turnParentUuids = turns.turnParentUuids;
     this.turnPromptIds = turns.turnPromptIds;
+    this.rejectedIds = rejected.fromRecords(messages);
     this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
     this.pendingHookTurnParents.clear();
     this.activeBranchRecords = [...messages];

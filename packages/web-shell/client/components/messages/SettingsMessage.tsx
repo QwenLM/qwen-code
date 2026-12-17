@@ -633,6 +633,131 @@ function SettingInput({
   );
 }
 
+const AUTO_COMPACT_THRESHOLD_KEY = 'context.autoCompactThreshold';
+
+function formatThresholdPercent(fraction: number) {
+  return String(Number((fraction * 100).toFixed(2)));
+}
+
+function PercentThresholdInput({
+  name,
+  label,
+  value,
+  defaultValue,
+  minimum = 0.01,
+  maximum = 1,
+  disabled,
+  onCommit,
+  invalid,
+  onInvalid,
+  onClearError,
+  onClearValidationError,
+}: {
+  name: string;
+  label: string;
+  value: unknown;
+  defaultValue: number;
+  minimum?: number;
+  maximum?: number;
+  disabled: boolean;
+  onCommit: (value: number) => unknown;
+  invalid: boolean;
+  onInvalid: (message: string) => void;
+  onClearError: () => void;
+  onClearValidationError: () => void;
+}) {
+  const { t } = useI18n();
+  const invalidStoredValue =
+    typeof value === 'number' && !(value > 0 && value <= 1);
+  const fraction =
+    typeof value === 'number' && !invalidStoredValue ? value : defaultValue;
+  const currentPercent = formatThresholdPercent(fraction);
+  const [draft, setDraft] = useState(currentPercent);
+
+  const edited = useRef(false);
+  const clearValidationErrorRef = useRef(onClearValidationError);
+  clearValidationErrorRef.current = onClearValidationError;
+  useEffect(() => () => clearValidationErrorRef.current(), [value]);
+
+  useEffect(() => {
+    edited.current = false;
+    setDraft(currentPercent);
+  }, [value, currentPercent]);
+
+  const commit = () => {
+    // Older settings may have more precision or be below the editor minimum.
+    if (!edited.current) {
+      onClearValidationError();
+      return;
+    }
+    edited.current = false;
+    if (!invalidStoredValue && draft === currentPercent) return;
+    const trimmed = draft.trim().replace(/%\s*$/, '');
+    const parsed = Number(trimmed) / 100;
+    if (
+      !trimmed ||
+      !Number.isFinite(parsed) ||
+      parsed < minimum ||
+      parsed > maximum
+    ) {
+      setDraft(currentPercent);
+      onInvalid(
+        t('settings.autoCompactThreshold.invalid', {
+          min: formatThresholdPercent(minimum),
+          max: formatThresholdPercent(maximum),
+        }),
+      );
+      return;
+    }
+    const next = Number(parsed.toFixed(4));
+    if (invalidStoredValue || next !== fraction) {
+      applyCommitResult(onCommit(next), () => setDraft(currentPercent));
+    } else {
+      setDraft(currentPercent);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-2">
+      <Input
+        type="text"
+        inputMode="decimal"
+        name={name}
+        autoComplete="off"
+        aria-label={`${label} (%)`}
+        aria-invalid={invalid || undefined}
+        value={draft}
+        disabled={disabled}
+        placeholder={formatThresholdPercent(defaultValue)}
+        className="w-[min(80px,50vw)] max-md:w-full"
+        onInput={() => {
+          edited.current = true;
+          onClearError();
+        }}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            onClearError();
+            edited.current = false;
+            setDraft(currentPercent);
+          }
+        }}
+      />
+      <span aria-hidden="true" className="text-muted-foreground">
+        %
+      </span>
+      {invalidStoredValue && (
+        <span className="text-xs text-muted-foreground" role="status">
+          {t('settings.invalidNumber')}{' '}
+          {t('settings.defaultValue', { value: currentPercent + '%' })}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function SettingsMessage({
   settingsState,
   presentation,
@@ -1562,6 +1687,21 @@ export function SettingsMessage({
       );
     }
 
+    if (
+      setting.key === 'ui.followupSuggestionCount' &&
+      setting.type === 'number' &&
+      typeof value === 'number' &&
+      [1, 2, 3].includes(value)
+    ) {
+      return renderSelect(
+        String(value),
+        (next) => handleSetValue(setting.key, Number(next)),
+        ['1', '2', '3'].map((count) => ({ value: count, label: count })),
+        formatSettingLabel(setting, t),
+        disabled,
+      );
+    }
+
     if (setting.type === 'enum' && setting.options?.length) {
       const currentIndex = setting.options.findIndex(
         (option) => option.value === value,
@@ -1582,6 +1722,28 @@ export function SettingsMessage({
     }
 
     const scopedKey = `${scope}:${setting.key}`;
+    if (
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+    ) {
+      return (
+        <PercentThresholdInput
+          name={setting.key}
+          label={formatSettingLabel(setting, t)}
+          value={value}
+          defaultValue={setting.default}
+          minimum={setting.minimum}
+          maximum={setting.maximum}
+          disabled={disabled}
+          onCommit={(next) => handleSetValue(setting.key, next)}
+          invalid={Boolean(fieldErrors[scopedKey])}
+          onInvalid={(message) => setFieldError(setting.key, message, true)}
+          onClearError={() => clearFieldError(setting.key)}
+          onClearValidationError={() => clearLocalFieldError(scopedKey)}
+        />
+      );
+    }
+
     return (
       <SettingInput
         name={setting.key}
@@ -1863,11 +2025,11 @@ export function SettingsMessage({
       setting.key !== 'general.displayLanguage' &&
       isSettingHonoredInScope(setting, otherScope) &&
       scopeHasValue(setting, otherScope);
-    const defaultValueText = formatDefaultSettingValue(
-      setting,
-      t,
-      formatSettingOption,
-    );
+    const defaultValueText =
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+        ? formatThresholdPercent(setting.default) + '%'
+        : formatDefaultSettingValue(setting, t, formatSettingOption);
     const unsetBadgeId =
       setting.type === 'boolean' && resolveValue(setting, scope) === undefined
         ? `${settingsId}-unset-${setting.key}`

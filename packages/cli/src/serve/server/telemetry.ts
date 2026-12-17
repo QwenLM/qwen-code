@@ -63,6 +63,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/sessions/recovery/dismiss',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery/dismiss',
+  },
+  {
+    method: 'POST',
     path: '/sessions/catalog',
     attribution: 'handler_resolved',
     route: 'POST /sessions/catalog',
@@ -174,6 +180,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/turn-index',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/turn-index',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/compact',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/compact',
   },
   {
     method: 'POST',
@@ -432,6 +444,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/prompt',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/prompt',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/external-records',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/external-records',
   },
   {
     method: 'POST',
@@ -1252,6 +1270,9 @@ function computeDaemonTelemetryRoute(
   }
   if (method === 'POST' && /^\/autofix-pr\/fleet\/resume$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/resume' };
+  }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/audit$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/audit' };
   }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   const normalized = path.replace(pluralWorkspacePrefix, '/workspace');

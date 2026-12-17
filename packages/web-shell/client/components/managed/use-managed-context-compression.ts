@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
+import type { ContextCompressionFeedbackResult } from '../ContextCompressionFeedback';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type {
   ManagedAgentProvider,
@@ -48,6 +49,11 @@ function persist(key: string, intent?: CompressionIntent): boolean {
   }
 }
 
+export type ManagedContextCompressionControls = Omit<
+  ContextCompressionControls,
+  'result'
+> & { result?: ContextCompressionFeedbackResult };
+
 function pause(signal: AbortSignal, ms: number): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -77,7 +83,8 @@ export function useManagedContextCompression(
     pending?: CompressionIntent;
     busy: boolean;
     errorCode?: string;
-    result?: ContextCompressionControls['result'];
+    errorDetail?: string;
+    result?: ContextCompressionFeedbackResult;
     invalidatedRevision?: number;
   }>({ key, pending: readIntent(key, sessionId), busy: false });
   const pendingRef = useRef(state.pending);
@@ -102,12 +109,21 @@ export function useManagedContextCompression(
     let intent = original;
     let accepted = Boolean(intent.operationId);
     running.current = true;
-    setState((current) => ({ ...current, busy: true, errorCode: undefined }));
+    setState((current) => ({
+      ...current,
+      busy: true,
+      errorCode: undefined,
+      errorDetail: undefined,
+    }));
     const abort = new AbortController();
     const stop = () => abort.abort();
     owner.signal.addEventListener('abort', stop, { once: true });
     const timer = setTimeout(stop, 60_000);
-    const update = (pending?: CompressionIntent, errorCode?: string) => {
+    const update = (
+      pending?: CompressionIntent,
+      errorCode?: string,
+      errorDetail?: string,
+    ) => {
       if (owner.signal.aborted) return;
       pendingRef.current = pending;
       const saved = persist(key, pending);
@@ -115,6 +131,7 @@ export function useManagedContextCompression(
         ...current,
         pending,
         errorCode: saved ? errorCode : 'storage_update_failed',
+        errorDetail: saved ? errorDetail : undefined,
       }));
     };
     try {
@@ -156,8 +173,12 @@ export function useManagedContextCompression(
         );
         if (operation.status === 'failed') {
           settledOperation.current = operation.operationId;
-          update(undefined, operation.failureCode ?? 'unknown_failure');
-          setState((current) => ({ ...current, result: { kind: 'failed' } }));
+          const detail = operation.apiErrorDetail ?? undefined;
+          update(undefined, operation.failureCode ?? 'unknown_failure', detail);
+          setState((current) => ({
+            ...current,
+            result: { kind: 'failed', ...(detail ? { detail } : {}) },
+          }));
           try {
             await refreshRef.current(abort.signal);
           } catch {
@@ -315,7 +336,7 @@ export function useManagedContextCompression(
   const blocked = Boolean(
     visible.pending || (remote && remote !== settledOperation.current),
   );
-  const controls: ContextCompressionControls | undefined =
+  const controls: ManagedContextCompressionControls | undefined =
     supported || blocked
       ? {
           canCompress: supported && available && !blocked && !visible.busy,

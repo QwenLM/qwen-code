@@ -494,6 +494,7 @@ type ChatEditorTestProps = {
   contextWindow?: number;
   onShowContextUsage?: () => void;
   onOpenContextUsage?: () => void;
+  onOpenCompactionSettings?: () => void;
   contextUsageControls?: ContextUsageControls;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
 };
@@ -648,6 +649,7 @@ const {
   const workspaceClient = {
     getRestartRecoveries: vi.fn(),
     continueRestartRecoveries: vi.fn(),
+    dismissRestartRecoveries: vi.fn(),
     sendToSubSession: vi.fn(),
     runtimeStopOptions: vi.fn(),
     liveSetupStatus: vi
@@ -1033,6 +1035,7 @@ const {
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
       followupSuggestions: [] as string[],
+      inline: null as string | null,
       latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
@@ -1111,6 +1114,7 @@ const {
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
+      latestTaskChipsTaskSnapshotAt: undefined as number | undefined,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -1190,6 +1194,12 @@ const {
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
         hostLiveStateWorkspaceCwds?: readonly string[];
+        resourceHealth?: {
+          loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+          hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
+          diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+        };
+        onInspectDaemonResource?: (tab: 'metrics' | 'overview') => void;
       } | null,
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
@@ -1197,6 +1207,7 @@ const {
       latestChannelsManagerProps: null as React.ComponentProps<
         typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
       > | null,
+      onOpenGitPrs: undefined as ((workspaceCwd: string) => void) | undefined,
       onOpenWorkspaceManagement: undefined as
         | ((
             target:
@@ -1236,6 +1247,9 @@ const {
         | null,
       latestAskUserQuestionOnAskDetails: null as (() => void) | null,
       latestBackgroundTasksRefreshTrigger: null as number | null,
+      latestBackgroundTasksOnSnapshotReceived: null as
+        | ((at: number) => void)
+        | null,
       backgroundTasks: [] as DaemonSessionTaskStatus[],
       sessionScheduledTasks: undefined as
         | readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[]
@@ -1543,7 +1557,9 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
     }) => {
       mockFollowup.latestOnAccept = options?.onAccept;
       return {
-        followupState: null,
+        followupState: mockFollowup.inline
+          ? { suggestion: mockFollowup.inline, isVisible: true, shownAt: 1 }
+          : null,
         clear: mockFollowup.clear,
         onAcceptFollowup: mockFollowup.onAcceptFollowup,
         onDismissFollowup: mockFollowup.onDismissFollowup,
@@ -1762,8 +1778,11 @@ vi.mock('../hooks/useBackgroundTasks', () => ({
       tasks: readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[],
     ) => void,
     scheduledTaskActivityKey = '',
+    onSnapshotReceived?: (at: number) => void,
   ) => {
     testState.latestBackgroundTasksRefreshTrigger = refreshTrigger;
+    testState.latestBackgroundTasksOnSnapshotReceived =
+      onSnapshotReceived ?? null;
     // Mirror the real channel only when scheduling activity is present; the
     // default fixture must not invent an always-on fetch or empty snapshot.
     useEffect(() => {
@@ -1860,6 +1879,9 @@ const overloadPauseStub = vi.hoisted(() => ({
         sampledAtMs: number;
       }
     | undefined,
+  hostMemory: undefined as
+    | import('../daemon/index.js').DaemonHostMemorySnapshot
+    | undefined,
   diskSpace: undefined as
     | import('../daemon/index.js').DaemonDiskSpaceSnapshot
     | undefined,
@@ -1887,6 +1909,7 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       paused: (enabled && overloadPauseStub.paused) || reactiveActive,
       pollOverloaded: enabled && overloadPauseStub.pollOverloaded,
       loadAdmission: enabled ? overloadPauseStub.loadAdmission : undefined,
+      hostMemory: enabled ? overloadPauseStub.hostMemory : undefined,
       diskSpace: enabled ? overloadPauseStub.diskSpace : undefined,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
       healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
@@ -2433,7 +2456,15 @@ vi.mock('../components/dialogs/GitDiffDialog', async () => {
   return {
     GitDiffDialog: () =>
       React.createElement(DialogShell, null, 'changes dialog'),
-    GitDiffContent: () => React.createElement('div', null, 'changes dialog'),
+    GitDiffContent: (props: { gitCwd?: string }) =>
+      React.createElement(
+        'div',
+        {
+          'data-testid': 'git-diff-content',
+          'data-git-cwd': props.gitCwd ?? '',
+        },
+        'changes dialog',
+      ),
   };
 });
 
@@ -2488,7 +2519,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+      hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
       diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+      showResourceStrip?: boolean;
       onInspectDiskSpace?: () => void;
       daemonHealthStatus?: 'ok' | 'warning' | 'error';
       daemonIssueCount?: number;
@@ -2535,6 +2569,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenAddWorkspace?: () => void;
       onOpenGitDiff?: (workspaceCwd: string) => void;
       onOpenCommit?: (workspaceCwd: string) => void;
+      onOpenGitPrs?: (workspaceCwd: string) => void;
       onThemeChange?: (theme: 'light' | 'dark') => void;
       showSessionSourceSwitch?: boolean;
       showLive?: boolean;
@@ -2550,6 +2585,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       currentSessionActive?: boolean;
     }) => {
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
+      testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
       // to let tests drive the production in-session dispatch and its catch.
       testState.autofixCtx = autofixContext.useAutofixPrOptional();
@@ -2579,6 +2615,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           ),
           'data-can-open-split-view': String(Boolean(props.canOpenSplitView)),
           'data-split-session-ids': JSON.stringify(props.splitSessionIds ?? []),
+          'data-show-resource-strip': String(Boolean(props.showResourceStrip)),
+          'data-has-load-admission': String(Boolean(props.loadAdmission)),
+          'data-host-memory-level': props.hostMemory?.level ?? '',
+          'data-disk-space-level': props.diskSpace?.level ?? '',
         },
         props.sessionHeader,
         props.sessionContent,
@@ -3041,8 +3081,10 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
       listContainerRef?: { current: HTMLElement | null };
+      taskSnapshotAt?: number;
     }) {
       testState.latestTaskChipsTasks = props.tasks;
+      testState.latestTaskChipsTaskSnapshotAt = props.taskSnapshotAt;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
@@ -4239,7 +4281,9 @@ function mockRecapAwayCycle() {
 async function triggerAutoRecap({
   supported = true,
   enabled = true,
+  draft,
 }: {
+  draft?: string;
   supported?: boolean;
   enabled?: boolean;
 } = {}): Promise<{
@@ -4261,6 +4305,9 @@ async function triggerAutoRecap({
   const returnFromAway = mockRecapAwayCycle();
   const { container, rerender } = renderApp();
   await flush();
+  if (draft !== undefined) {
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(draft));
+  }
   returnFromAway();
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
     supported && enabled ? 1 : 0,
@@ -4646,6 +4693,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestTaskChipsListContainerRef = null;
+  testState.latestTaskChipsTaskSnapshotAt = undefined;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openSessionFromReply = undefined;
@@ -4658,6 +4706,7 @@ beforeEach(() => {
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
+  testState.onOpenGitPrs = undefined;
   testState.onOpenWorkspaceManagement = undefined;
   testState.latestToolApprovalKeyboardActive = null;
   testState.toolApprovalKeyboardActiveHistory = [];
@@ -4672,6 +4721,7 @@ beforeEach(() => {
   testState.latestAskUserQuestionOnConfirm = null;
   testState.latestAskUserQuestionOnAskDetails = null;
   testState.latestBackgroundTasksRefreshTrigger = null;
+  testState.latestBackgroundTasksOnSnapshotReceived = null;
   testState.backgroundTasks = [];
   testState.sessionScheduledTasks = undefined;
   testState.latestMonitorDetailsOnOpen = null;
@@ -4705,6 +4755,7 @@ beforeEach(() => {
   overloadPauseStub.paused = false;
   overloadPauseStub.pollOverloaded = false;
   overloadPauseStub.loadAdmission = undefined;
+  overloadPauseStub.hostMemory = undefined;
   overloadPauseStub.diskSpace = undefined;
   overloadPauseStub.refusalMessage = undefined;
   overloadPauseStub.healthStatus = undefined;
@@ -4766,6 +4817,7 @@ beforeEach(() => {
   });
   mockFollowup.clear.mockClear();
   mockFollowup.followupSuggestions = [];
+  mockFollowup.inline = null;
   mockFollowup.latestOnAccept = undefined;
   for (const value of Object.values(mockSessionActions)) {
     if (typeof value === 'function' && 'mockClear' in value) value.mockClear();

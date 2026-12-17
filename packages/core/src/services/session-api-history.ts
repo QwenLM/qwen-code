@@ -11,6 +11,7 @@ import type {
   BackgroundNotificationDeliveryRecordPayload,
   ChatCompressionRecordPayload,
   ChatRecord,
+  ChatRecordingService,
   GoalTurnEndRecordPayload,
   MicrocompactionRecordPayload,
   NotificationRecordPayload,
@@ -148,6 +149,43 @@ function isPromptEntry(content: Content): boolean {
     content.role === 'user' &&
     !content.parts?.some((part) => part.functionResponse)
   );
+}
+
+export function isTrailingUserPrompt(
+  history: readonly Content[],
+  promptId: string,
+): boolean {
+  const last = history.at(-1);
+  return (
+    !!last && isPromptEntry(last) && getApiHistoryPromptId(last) === promptId
+  );
+}
+
+/** A rejected prompt occupies no model entries. On resume the next recorded
+ * prompt identifies its cut without persisting a model history offset. */
+export function findRewindCutPoint(
+  history: readonly Content[],
+  promptId: string,
+  startIndex: number,
+  recorder?: Pick<ChatRecordingService, 'getRejectedPromptSuccessor'>,
+  liveCut?: number,
+): number {
+  const successor = recorder?.getRejectedPromptSuccessor?.(promptId);
+  if (liveCut === undefined && successor === undefined) {
+    return findApiHistoryPromptIndex(history, promptId, startIndex);
+  }
+  if (
+    history.some(
+      (content) =>
+        isPromptEntry(content) && getApiHistoryPromptId(content) === promptId,
+    )
+  ) {
+    return findApiHistoryPromptIndex(history, promptId, startIndex);
+  }
+  if (liveCut !== undefined)
+    return liveCut >= startIndex && liveCut <= history.length ? liveCut : -1;
+  if (successor === null) return history.length;
+  return findApiHistoryPromptIndex(history, successor ?? promptId, startIndex);
 }
 
 /** Returns the unique matching prompt entry at or after `startIndex`, or -1. */
@@ -356,12 +394,27 @@ export function isCompletedLocalSlashCommandInput(
   );
 }
 
+function isExternalRecordExcludedFromModelContext(record: ChatRecord): boolean {
+  return (
+    (record.subtype === 'agent_mention' ||
+      record.subtype === 'agent_message') &&
+    (record.systemPayload as { includeInModelContext?: unknown } | undefined)
+      ?.includeInModelContext === false
+  );
+}
+
 function appendApiHistoryRecord(
   history: Content[],
   record: ChatRecord,
   completedToolCallIds: ReadonlySet<string>,
 ): void {
-  if (!record.message || record.subtype === 'realtime_message') return;
+  if (
+    !record.message ||
+    record.subtype === 'realtime_message' ||
+    isExternalRecordExcludedFromModelContext(record)
+  ) {
+    return;
+  }
 
   const message = copyContentForApiHistory(record.message);
   if (record.type === 'user' && !record.subtype) {
@@ -497,6 +550,7 @@ export function selectApiHistoryRecordUuids({
         entry?.subtype === 'microcompaction' ||
         entry?.subtype === 'memory_catalog_snapshot' ||
         entry?.subtype === 'permission_context_snapshot' ||
+        entry?.subtype === 'input_rejected' ||
         entry?.subtype === 'goal_turn_end' ||
         entry?.subtype === 'background_notification_delivery' ||
         entry?.subtype === 'slash_command') &&
@@ -511,6 +565,7 @@ export function selectApiHistoryRecordUuids({
 
 export class SessionApiHistoryAccumulator {
   private history: Content[] = [];
+  readonly rejectedPromptIds = new Set<string>();
   /**
    * Per-entry companion to {@link history}: `true` when the entry was appended
    * from a record the recorder stamped as a cold system-injected notification
@@ -605,6 +660,18 @@ export class SessionApiHistoryAccumulator {
         }
         return;
       }
+      if (record.subtype === 'input_rejected') {
+        if (
+          record.promptId &&
+          isTrailingUserPrompt(this.history, record.promptId)
+        ) {
+          this.rejectedPromptIds.add(record.promptId);
+          this.history.pop();
+          this.systemNotificationFlags.pop();
+          this.lastMaterialRecord = undefined;
+        }
+        return;
+      }
       if (record.subtype === 'slash_command') {
         const previous = this.lastMaterialRecord;
         // ACP records local command input as user and its output as a system
@@ -643,6 +710,7 @@ export class SessionApiHistoryAccumulator {
         return;
       }
       if (!isApiHistoryCompressionCandidate(record)) return;
+      this.rejectedPromptIds.clear();
       const payload = record.systemPayload as ChatCompressionRecordPayload;
       this.compressionCandidate = payload.compressedHistory;
       const directoryContextIndices = new Set(
@@ -704,7 +772,13 @@ export class SessionApiHistoryAccumulator {
     ) {
       return;
     }
-    if (!record.message || record.subtype === 'realtime_message') return;
+    if (
+      !record.message ||
+      record.subtype === 'realtime_message' ||
+      isExternalRecordExcludedFromModelContext(record)
+    ) {
+      return;
+    }
     if (record.notificationAwaitingDelivery) {
       const taskId = getBackgroundNotificationReplayTaskId(record);
       if (taskId) this.pendingBackgroundNotifications.set(taskId, record);
