@@ -152,7 +152,10 @@
   );
   color: var(--foreground);
   font: inherit;
-  font-size: var(--web-shell-text-xs, 12px);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -246,7 +249,10 @@
 
 .tagArtifact {
   font-family: var(--font-mono, monospace);
-  font-size: var(--web-shell-text-3xs, 10px);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 0 5px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
@@ -278,7 +284,10 @@
 
 .forceNotice {
   margin: 0;
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   color: var(--muted-foreground);
 }
@@ -287,14 +296,20 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: var(--web-shell-text-xs, 12px);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   color: var(--foreground);
   cursor: pointer;
 }
 
 .tagForced {
-  font-size: calc(10.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 0 6px;
   border-radius: 999px;
   background: color-mix(
