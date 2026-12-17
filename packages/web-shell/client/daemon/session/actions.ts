@@ -49,6 +49,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission.js';
 import { getLatestHookPromptBlockId } from '../../utils/userBlocks.js';
+import { randomUUID } from '../../utils/random-uuid.js';
 import {
   appendLocalPromptMessage,
   normalizePromptFiles,
@@ -72,6 +73,11 @@ import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import { retainTranscriptTooLarge } from './transcript-too-large.js';
+import {
+  cancelActiveShellCommand,
+  getNextShellPromptKey,
+  hasActiveShellPrompt,
+} from './shell-command-cancel.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
@@ -457,6 +463,7 @@ export function getConnectionAfterSessionClear(
     delete next.titleSource;
     delete next.tokenUsage;
     delete next.tokenCount;
+    delete next.contextSummaryCount;
     delete next.goalState;
     delete next.freshEmptySession;
     delete next.restoredArtifacts;
@@ -4267,14 +4274,27 @@ export function createDaemonSessionActions({
         'Shell command failed',
         'send_shell_command',
       );
-      const shellKey = getShellPromptKey(session.sessionId);
+      const shellKey = getNextShellPromptKey(session.sessionId);
+      const executionId = randomUUID();
       clearFreshEmptySession?.(session);
       setPromptStatus('waiting');
       const ctrl = new AbortController();
-      activePromptsRef.current.set(shellKey, { controller: ctrl });
+      activePromptsRef.current.set(shellKey, {
+        controller: ctrl,
+        command,
+        executionId,
+      });
       try {
-        return await session.shellCommand(command, ctrl.signal);
+        return await session.shellCommand(command, ctrl.signal, executionId);
       } catch (error) {
+        if (ctrl.signal.aborted) {
+          return {
+            exitCode: null,
+            output: '',
+            aborted: true,
+            timedOut: false,
+          };
+        }
         publishStandaloneWorkingDirectoryError(session.sessionId, error);
         throw dispatchActionError(
           addNotice,
@@ -4294,6 +4314,14 @@ export function createDaemonSessionActions({
         }
       }
     },
+
+    cancelShellCommand: (command?: string, executionId?: string) =>
+      cancelActiveShellCommand(
+        activePromptsRef.current,
+        sessionRef.current?.sessionId,
+        command,
+        executionId,
+      ),
 
     async getTasks(opts) {
       const session = sessionRef.current;
@@ -4930,15 +4958,6 @@ function waitForAcceptedPromptCompletion(
 }
 
 /**
- * Key under which a shell command tracks its prompt in the active-prompt map.
- * Shell commands run as their own prompt alongside a conversation turn, so they
- * cannot share the plain session key.
- */
-export function getShellPromptKey(sessionId: string): string {
-  return `${sessionId}:shell`;
-}
-
-/**
  * Whether this browser has a prompt of any kind in flight for `sessionId`.
  *
  * Every active-prompt key scheme lives here. Readers that hand-rolled the
@@ -4952,7 +4971,7 @@ export function hasLocallySubmittedPrompt(
 ): boolean {
   return (
     activePrompts.has(sessionId) ||
-    activePrompts.has(getShellPromptKey(sessionId))
+    hasActiveShellPrompt(activePrompts, sessionId)
   );
 }
 

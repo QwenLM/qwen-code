@@ -99,7 +99,9 @@ export async function getIdeClientName(
     return '';
   }
   try {
-    const ideClient = await IdeClient.getInstance();
+    const ideClient = await IdeClient.getInstance({
+      sandboxed: Boolean(context.services.config?.getShellExecutionSandbox?.()),
+    });
     return ideClient?.getDetectedIdeDisplayName() ?? '';
   } catch {
     return '';

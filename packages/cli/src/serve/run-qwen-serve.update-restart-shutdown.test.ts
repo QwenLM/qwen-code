@@ -13,7 +13,7 @@ import type {
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
-import type { ServiceInfo } from '../commands/channel/pidfile.js';
+import type { ServiceInfo } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,

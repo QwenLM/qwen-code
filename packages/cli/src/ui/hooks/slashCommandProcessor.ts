@@ -608,22 +608,23 @@ export const useSlashCommandProcessor = (
   );
 
   useEffect(() => {
-    if (!config || config.getShellExecutionSandbox?.()) {
+    if (!config) {
       return;
     }
 
+    const sandboxed = Boolean(config.getShellExecutionSandbox?.());
     const listener = () => {
       reloadCommands();
     };
 
     (async () => {
-      const ideClient = await IdeClient.getInstance();
+      const ideClient = await IdeClient.getInstance({ sandboxed });
       ideClient.addStatusChangeListener(listener);
     })();
 
     return () => {
       (async () => {
-        const ideClient = await IdeClient.getInstance();
+        const ideClient = await IdeClient.getInstance({ sandboxed });
         ideClient.removeStatusChangeListener(listener);
       })();
     };

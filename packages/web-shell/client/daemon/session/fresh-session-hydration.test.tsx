@@ -410,6 +410,7 @@ function HydrationProbe({
     false,
     undefined,
     '',
+    undefined,
     connection.freshEmptySession === true,
   );
   useEnvironmentSubSessions({

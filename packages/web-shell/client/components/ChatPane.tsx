@@ -517,6 +517,7 @@ export function ChatPane({
     workflowsEnabled,
     undefined,
     '',
+    undefined,
     connection.freshEmptySession === true,
   );
   const transcriptHistory = useTranscriptHistory();
@@ -2204,6 +2205,9 @@ export function ChatPane({
         ...(model.reasoningPreview
           ? { reasoningPreview: model.reasoningPreview }
           : {}),
+        ...(model.authType ? { authType: model.authType } : {}),
+        ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+        ...(model.envKey ? { envKey: model.envKey } : {}),
       })),
     [connection.models],
   );
@@ -2826,6 +2830,8 @@ export function ChatPane({
                     }
                     askUserFreeTextLabel={askUserFreeTextLabel}
                     transcriptProps={{
+                      // Panes have no shell dispatch of their own; omit shell
+                      // card actions rather than routing `!cmd` into a prompt.
                       sessionViewportComponent: DaemonTranscriptViewport,
                       sourceSessionId: connection.sessionId,
                       historyBoundary: transcriptHistory.boundary,
