@@ -21,11 +21,14 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { MAX_MEMBER_BYTES } from '../workspace-route-runtime.js';
+import * as sessionListEtagModule from '../server/session-list-etag.js';
 import {
   InvalidCursorError,
   listWorkspaceSessionsForResponse,
 } from '../server/session-list.js';
 import { registerSessionCatalogRoutes } from './session-catalog.js';
+import type { CatalogSession } from '../server/session-family-sort.js';
 
 const mocks = vi.hoisted(() => ({
   groups: vi.fn<() => Promise<SessionGroupCatalog>>(),
@@ -98,6 +101,45 @@ beforeEach(() => {
 });
 
 describe('POST /sessions/catalog', () => {
+  it('preserves derived groupSortAt in member pages and their ETag', async () => {
+    const h = setup(1);
+    const firstTime = '2026-07-08T01:00:00.000Z';
+    const session = {
+      sessionId: 'parent',
+      workspaceCwd: h.runtimes[0]!.workspaceCwd,
+      createdAt: '2026-07-08T00:00:00.000Z',
+      updatedAt: '2026-07-08T00:00:00.000Z',
+      clientCount: 0,
+      hasActivePrompt: false,
+      groupSortAt: firstTime,
+    } as CatalogSession;
+    const requestCatalog = async (groupSortAt: string) => {
+      list.mockResolvedValueOnce({
+        sessions: [{ ...session, groupSortAt }],
+      });
+      return request(h.app)
+        .post('/sessions/catalog')
+        .send({
+          workspaces: [{ workspace: h.runtimes[0]!.workspaceCwd }],
+          options: { groupByParent: true, size: 1 },
+        })
+        .expect(200);
+    };
+    const first = await requestCatalog(firstTime);
+    expect(first.body.workspaces[0].sessions).toEqual([
+      expect.objectContaining({
+        sessionId: 'parent',
+        groupSortAt: firstTime,
+      }),
+    ]);
+    const secondTime = '2026-07-08T02:00:00.000Z';
+    const second = await requestCatalog(secondTime);
+    expect(second.body.workspaces[0].sessions[0].groupSortAt).toBe(secondTime);
+    expect(second.body.workspaces[0].etag).not.toBe(
+      first.body.workspaces[0].etag,
+    );
+  });
+
   it('returns three ordered, independently owned pages and groups in their runtime storage contexts', async () => {
     const h = setup();
     const catalogs = h.runtimes.map((runtime) => ({
@@ -120,7 +162,11 @@ describe('POST /sessions/catalog', () => {
       expect(new Storage(cwd).getRuntimeBaseDir()).toBe(
         readOptions?.runtimeBaseDir,
       );
-      expect(options).toMatchObject({ size: 1, sourceType: 'default' });
+      expect(options).toMatchObject({
+        size: 1,
+        sourceType: 'default',
+        groupByParent: true,
+      });
       expect(readOptions).toMatchObject({ paginateMerged: true });
       return { sessions: [], nextCursor: `next:${cwd}`, truncated: true };
     });
@@ -137,7 +183,7 @@ describe('POST /sessions/catalog', () => {
       .post('/sessions/catalog')
       .send({
         workspaces: 'all',
-        options: { size: 1, sourceType: 'default' },
+        options: { size: 1, sourceType: 'default', groupByParent: true },
         includeGroups: true,
       });
     expect(res.status).toBe(200);
@@ -146,6 +192,7 @@ describe('POST /sessions/catalog', () => {
         workspace: runtime.workspaceCwd,
         workspaceId: runtime.workspaceId,
         cwd: runtime.workspaceCwd,
+        etag: expect.any(String),
         sessions: [],
         nextCursor: `next:${runtime.workspaceCwd}`,
         truncated: true,
@@ -158,6 +205,24 @@ describe('POST /sessions/catalog', () => {
     );
     expect(list.mock.calls[2]?.[3]?.mergeLive).toBe(false);
     expect(runWithoutDebugLogSession).toHaveBeenCalledOnce();
+  });
+
+  it('marks the batch envelope no-store on success and on semantic rejection', async () => {
+    const h = setup();
+    const ok = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(ok.status).toBe(200);
+    expect(ok.headers['cache-control']).toBe('no-store');
+    expect(ok.body.workspaces).toHaveLength(3);
+    expect(list).toHaveBeenCalledTimes(3);
+
+    const semantic = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all', options: { group: 'pinned' } });
+    expect(semantic.status).toBe(400);
+    expect(semantic.headers['cache-control']).toBe('no-store');
+    expect(list).toHaveBeenCalledTimes(3);
   });
 
   it('isolates each member scan span and reports batch count and truncation', async () => {
@@ -380,6 +445,7 @@ describe('POST /sessions/catalog', () => {
             workspace: 'workspace-1',
             workspaceId: entry.workspaceId,
             cwd: entry.workspaceCwd,
+            etag: expect.any(String),
             sessions: [],
             nextCursor: 'next-page',
             groups,
@@ -424,6 +490,10 @@ describe('POST /sessions/catalog', () => {
             return { groups: [], colorOptions: [] };
           });
 
+          const recordEtagSpy = vi.spyOn(
+            sessionListEtagModule,
+            'recordSessionListResponseEtag',
+          );
           const res = await request(h.app)
             .post('/sessions/catalog')
             .send({
@@ -445,6 +515,7 @@ describe('POST /sessions/catalog', () => {
           expect(mocks.groups).toHaveBeenCalledTimes(
             phase === 'groups' ? 1 : 0,
           );
+          expect(recordEtagSpy).not.toHaveBeenCalled();
         },
       );
     },
@@ -517,7 +588,7 @@ describe('POST /sessions/catalog', () => {
     { workspaces: [{ workspace: 'workspace-0', unexpected: true }] },
     { workspaces: 'all', options: { cursor: 'wrong-level' } },
     {
-      workspaces: Array.from({ length: 21 }, () => ({
+      workspaces: Array.from({ length: 65 }, () => ({
         workspace: 'workspace-0',
       })),
     },
@@ -541,24 +612,34 @@ describe('POST /sessions/catalog', () => {
     { workspaces: 'all', options: { archiveState: 'all' } },
     { workspaces: 'all', includeGroups: 'true' },
     { workspaces: [{ workspace: 'workspace-0', cursor: 'x'.repeat(16385) }] },
+    { workspaces: [{ workspace: 'workspace-0', etag: 'x'.repeat(257) }] },
   ])(
     'rejects malformed envelopes before any storage reads: %j',
     async (body) => {
       const h = setup();
-      expect(
-        (await request(h.app).post('/sessions/catalog').send(body)).status,
-      ).toBe(400);
+      const res = await request(h.app).post('/sessions/catalog').send(body);
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
       expect(list).not.toHaveBeenCalled();
       expect(mocks.groups).not.toHaveBeenCalled();
     },
   );
 
-  it('rejects all selections over the workspace bound without silently truncating', async () => {
-    const h = setup(21);
+  it('accepts up to 64 workspaces in one catalog batch and rejects 65 without silently truncating', async () => {
+    const ok = setup(64);
+    const okRes = await request(ok.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.workspaces).toHaveLength(64);
+
+    list.mockClear();
+    const h = setup(65);
     const res = await request(h.app)
       .post('/sessions/catalog')
       .send({ workspaces: 'all' });
     expect(res.status).toBe(400);
+    expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body.code).toBe('too_many_workspaces');
     expect(list).not.toHaveBeenCalled();
   });
@@ -578,6 +659,80 @@ describe('POST /sessions/catalog', () => {
     });
     expect(res.body.workspaces[0]).not.toHaveProperty('sessions');
     expect(res.body.workspaces[1].sessions).toEqual([]);
+  });
+
+  it('includes validator bytes in the 512 KiB member boundary', async () => {
+    const h = setup(1);
+    const runtime = h.runtimes[0]!;
+    const baseSession = {
+      sessionId: 'boundary-session',
+      workspaceCwd: runtime.workspaceCwd,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      clientCount: 0,
+      hasActivePrompt: false,
+    };
+    const fullSize = (padding: number): number => {
+      const canonical = {
+        workspaceId: runtime.workspaceId,
+        cwd: runtime.workspaceCwd,
+        sessions: [{ ...baseSession, displayName: 'x'.repeat(padding) }],
+      };
+      const canonicalJson = JSON.stringify(canonical);
+      const etag =
+        sessionListEtagModule.computeSessionListBodyEtag(canonicalJson);
+      return (
+        Buffer.byteLength(canonicalJson) +
+        Buffer.byteLength(
+          `"workspace":${JSON.stringify(runtime.workspaceCwd)},`,
+        ) +
+        Buffer.byteLength(`,"etag":${JSON.stringify(etag)}`)
+      );
+    };
+    const exactPadding = MAX_MEMBER_BYTES - fullSize(0);
+    expect(fullSize(exactPadding)).toBe(MAX_MEMBER_BYTES);
+    list.mockResolvedValueOnce({
+      sessions: [{ ...baseSession, displayName: 'x'.repeat(exactPadding) }],
+    });
+    const exact = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(exact.body.workspaces[0].etag).toEqual(expect.any(String));
+    expect(exact.body.workspaces[0].error).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(exact.body.workspaces[0]))).toBe(
+      MAX_MEMBER_BYTES,
+    );
+
+    list.mockResolvedValueOnce({
+      sessions: [{ ...baseSession, displayName: 'x'.repeat(exactPadding + 1) }],
+    });
+    const overflow = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(overflow.body.workspaces[0].error).toMatchObject({
+      status: 413,
+      code: 'catalog_response_too_large',
+    });
+  });
+
+  it('ignores wildcard "*" etag selectors instead of emitting synthetic 304s', async () => {
+    const h = setup(1);
+    const runtime = h.runtimes[0]!;
+    list.mockResolvedValueOnce({ sessions: [] });
+    const res = await request(h.app)
+      .post('/sessions/catalog')
+      .send({
+        workspaces: [{ workspace: runtime.workspaceId, etag: '*' }],
+      });
+    expect(res.status).toBe(200);
+    expect(res.body.workspaces[0]).toMatchObject({
+      workspace: runtime.workspaceId,
+      workspaceId: runtime.workspaceId,
+      cwd: runtime.workspaceCwd,
+      sessions: [],
+      etag: expect.any(String),
+    });
+    expect(res.body.workspaces[0].notModified).toBeUndefined();
   });
 
   it('limits simultaneous reads to four and keeps request ordering', async () => {

@@ -6,13 +6,14 @@
 
 import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import type { Application } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type {
   DeviceFlowProviderId,
   DeviceFlowRegistry,
 } from '../auth/device-flow.js';
+import type { DaemonCleanupSnapshot } from '../daemon-cleanup.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   buildDaemonStatusResponse,
@@ -20,7 +21,7 @@ import {
   type DaemonPerfSnapshot,
   type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
-  parseDaemonStatusDetail,
+  parseDaemonStatusQuery,
   summarizeNativeScannerHealth,
 } from '../daemon-status.js';
 import type { StreamOccupancySnapshot } from '../sse-occupancy.js';
@@ -34,6 +35,7 @@ import { getServeProtocolVersions } from '../capabilities.js';
 import type { TotalSessionAdmissionSnapshot } from '../total-session-admission.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
 import type { DiskSpaceSnapshot } from '../disk-space-monitor.js';
+import type { HostMemorySnapshot } from '../host-memory-monitor.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { ChildHeapPolicySnapshot } from '@qwen-code/acp-bridge/childHeapPolicy';
 
@@ -56,6 +58,7 @@ interface RegisterDaemonStatusRoutesDeps {
   getSupportedDeviceFlowProviders: () => DeviceFlowProviderId[];
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
+  oauthEnabled?: boolean;
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures?: () => readonly ChannelRestoreFailure[];
@@ -65,10 +68,12 @@ interface RegisterDaemonStatusRoutesDeps {
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
+  getCleanupSnapshot?: () => DaemonCleanupSnapshot | undefined;
 }
 
 export function registerDaemonStatusRoutes(
@@ -76,17 +81,17 @@ export function registerDaemonStatusRoutes(
   deps: RegisterDaemonStatusRoutesDeps,
 ): void {
   app.get('/daemon/status', async (req, res) => {
-    const detail = parseDaemonStatusDetail(req.query['detail']);
-    if (!detail.ok || !detail.detail) {
+    const parsedQuery = parseDaemonStatusQuery(req.query);
+    if (!parsedQuery.ok) {
       res.status(400).json({
-        error: 'detail must be one of: summary, full',
-        code: 'invalid_detail',
+        error: parsedQuery.error,
+        code: parsedQuery.code,
       });
       return;
     }
     try {
       res.status(200).json(
-        await buildDaemonStatusResponse(detail.detail, {
+        await buildDaemonStatusResponse(parsedQuery.detail, {
           opts: deps.opts,
           boundWorkspace: deps.boundWorkspace,
           bridge: deps.bridge,
@@ -104,6 +109,7 @@ export function registerDaemonStatusRoutes(
           supportedDeviceFlowProviders: deps.getSupportedDeviceFlowProviders(),
           deviceFlowRegistry: deps.deviceFlowRegistry,
           sessionShellCommandEnabled: deps.sessionShellCommandEnabled,
+          oauthEnabled: deps.oauthEnabled,
           getChannelWorkerSnapshot: deps.getChannelWorkerSnapshot,
           getChannelWorkerSnapshots: deps.getChannelWorkerSnapshots,
           getChannelRestoreFailures: deps.getChannelRestoreFailures,
@@ -111,9 +117,12 @@ export function registerDaemonStatusRoutes(
           getPerfSnapshot: deps.getPerfSnapshot,
           getMetricsSeries: deps.getMetricsSeries,
           getSlowRoutes: deps.getSlowRoutes,
+          includeMetrics: parsedQuery.includeMetrics,
+          metricsSince: parsedQuery.metricsSince,
           getTotalSessionAdmissionSnapshot:
             deps.getTotalSessionAdmissionSnapshot,
           getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,
+          getHostMemorySnapshot: deps.getHostMemorySnapshot,
           getDiskSpaceSnapshot: deps.getDiskSpaceSnapshot,
           getChildHeapPolicySnapshot: deps.getChildHeapPolicySnapshot,
           getCommittedAcpChildCount: deps.getCommittedAcpChildCount,
@@ -121,6 +130,7 @@ export function registerDaemonStatusRoutes(
           getNativeScannerHealth: () =>
             summarizeNativeScannerHealth(inspectSessionScannerHealth())!
               .nativeScanner,
+          getCleanupSnapshot: deps.getCleanupSnapshot,
         }),
       );
     } catch (err) {

@@ -15,16 +15,18 @@ import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionService,
-  SessionTranscriptChangedError,
-  Storage,
-  createDebugLogger,
   readSessionPrs,
+  writeSessionPrs,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  createDebugLogger,
   resetDebugLoggingState,
   setDebugLogSession,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
@@ -59,7 +61,7 @@ import {
 } from './workspace-registry.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 import type { ConversationWorkspace } from './conversations/conversation-workspace.js';
-import { LIVE_SESSION_SOURCE_PREFIX } from '../runtime/live-session-source.js';
+import { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
 import {
   serializeWorkspaceTranscriptResponseForTesting,
@@ -853,6 +855,9 @@ function makeBridge(
       });
       return { removed: workspaceCwd === SECONDARY_CWD };
     },
+    reorderMidTurnMessages: vi.fn(() => ({
+      reordered: workspaceCwd === SECONDARY_CWD,
+    })),
     sendMidTurnMessagesNow(
       sessionId: string,
       context?: BridgeClientRequestContext,
@@ -1022,7 +1027,12 @@ function makeBridge(
       if (options.shellImpl) {
         return options.shellImpl(sessionId, command, signal, context);
       }
-      return { exitCode: 0, output: workspaceCwd, aborted: false };
+      return {
+        exitCode: 0,
+        output: workspaceCwd,
+        aborted: false,
+        timedOut: false,
+      };
     },
     async branchSession(sessionId: string) {
       primaryOnlyMutationCalls.push({ route: 'branch', sessionId });
@@ -1305,6 +1315,16 @@ function host() {
   return `127.0.0.1:${baseOpts.port}`;
 }
 
+function reorderMessages(
+  app: ReturnType<typeof makeHarness>['app'],
+  id = '22222222-2222-4222-a222-222222222222',
+) {
+  return request(app)
+    .post(`/session/${id}/mid-turn-messages/reorder`)
+    .set('Host', host())
+    .send({ messageId: 'a', targetId: 'b', position: 'after' });
+}
+
 describe('multi-workspace session dispatch', () => {
   let previousRuntimeDir: string | undefined;
   let testRuntimeDir: string;
@@ -1368,7 +1388,7 @@ describe('multi-workspace session dispatch', () => {
         workflowsEnabled: false,
       },
     ]);
-    expect(res.body.limits.maxSessionsPerWorkspace).toBe(32);
+    expect(res.body.limits.maxSessionsPerWorkspace).toBe(128);
     expect(res.body.limits.maxTotalSessions).toBeNull();
   });
 
@@ -1912,7 +1932,12 @@ describe('multi-workspace session dispatch', () => {
             { once: true },
           );
         });
-        return { exitCode: null, output: '', aborted: true };
+        return {
+          exitCode: null,
+          output: '',
+          aborted: true,
+          timedOut: false,
+        };
       },
     });
     const pending = request(app)
@@ -4180,6 +4205,19 @@ describe('multi-workspace session dispatch', () => {
     expect(sendNowRes.status).toBe(200);
     expect(sendNowRes.body).toEqual({ requested: true });
 
+    await reorderMessages(app)
+      .set('Authorization', TEST_AUTHORIZATION)
+      .set('X-Qwen-Client-Id', 'secondary-client')
+      .expect(200, { reordered: true });
+    expect(secondaryBridge.reorderMidTurnMessages).toHaveBeenCalledWith(
+      '22222222-2222-4222-a222-222222222222',
+      'a',
+      'b',
+      'after',
+      { clientId: 'secondary-client' },
+    );
+    expect(primaryBridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+
     const taskCancelRes = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/tasks/task-1/cancel')
       .set('Host', host())
@@ -4724,9 +4762,10 @@ describe('multi-workspace session dispatch', () => {
       )
         .set('X-Qwen-Client-Id', 'secondary-client')
         .send({}),
+      auth(reorderMessages(missing.app, 'missing')),
     ]);
     expect(missingResponses.map((response) => response.status)).toEqual([
-      404, 404, 404, 404, 404, 404,
+      404, 404, 404, 404, 404, 404, 404,
     ]);
     for (const response of missingResponses) {
       expect(response.body.code).toBe('session_not_found');
@@ -4738,6 +4777,7 @@ describe('multi-workspace session dispatch', () => {
       expect(bridge.removeArtifactCalls).toEqual([]);
       expect(bridge.removeMidTurnMessageCalls).toEqual([]);
       expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
     }
 
     const duplicate = makeSummary('duplicate-session', PRIMARY_CWD);
@@ -4763,21 +4803,21 @@ describe('multi-workspace session dispatch', () => {
           '/session/duplicate-session/mid-turn-messages/send-now',
         ),
       ).send({}),
+      auth(reorderMessages(ambiguous.app, 'duplicate-session')),
     ]);
     expect(ambiguousResponses.map((response) => response.status)).toEqual([
-      500, 500, 500, 500,
+      500, 500, 500, 500, 500,
     ]);
     for (const response of ambiguousResponses) {
       expect(response.body.code).toBe('ambiguous_session_owner');
     }
-    expect(ambiguous.primaryBridge.languageCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.languageCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.continueCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.continueCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.sendMidTurnNowCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.sendMidTurnNowCalls).toEqual([]);
+    for (const bridge of [ambiguous.primaryBridge, ambiguous.secondaryBridge]) {
+      expect(bridge.languageCalls).toEqual([]);
+      expect(bridge.continueCalls).toEqual([]);
+      expect(bridge.removeMidTurnMessageCalls).toEqual([]);
+      expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+    }
   });
 
   it('preserves primary routing for remaining mutations', async () => {
@@ -4913,21 +4953,20 @@ describe('multi-workspace session dispatch', () => {
         )
         .set('Host', host())
         .send({}),
+      reorderMessages(app),
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([
-      401, 401, 401, 401, 401,
+      401, 401, 401, 401, 401, 401,
     ]);
-    expect(primaryBridge.metadataCalls).toEqual([]);
-    expect(secondaryBridge.metadataCalls).toEqual([]);
-    expect(primaryBridge.taskCancelCalls).toEqual([]);
-    expect(secondaryBridge.taskCancelCalls).toEqual([]);
-    expect(primaryBridge.goalClearCalls).toEqual([]);
-    expect(secondaryBridge.goalClearCalls).toEqual([]);
-    expect(primaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(secondaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(primaryBridge.sendMidTurnNowCalls).toEqual([]);
-    expect(secondaryBridge.sendMidTurnNowCalls).toEqual([]);
+    for (const bridge of [primaryBridge, secondaryBridge]) {
+      expect(bridge.metadataCalls).toEqual([]);
+      expect(bridge.taskCancelCalls).toEqual([]);
+      expect(bridge.goalClearCalls).toEqual([]);
+      expect(bridge.removeMidTurnMessageCalls).toEqual([]);
+      expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+    }
   });
 
   it('advertises streaming BTW only when every runtime bridge supports it', async () => {
@@ -5200,10 +5239,11 @@ describe('multi-workspace session dispatch', () => {
         .set('Host', host())
         .set('Authorization', TEST_AUTHORIZATION)
         .send({}),
+      reorderMessages(app).set('Authorization', TEST_AUTHORIZATION),
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([
-      403, 403, 403, 403, 403, 403, 403, 403, 403,
+      403, 403, 403, 403, 403, 403, 403, 403, 403, 403,
     ]);
     for (const response of responses) {
       expect(response.body.code).toBe('untrusted_workspace');
@@ -5216,6 +5256,7 @@ describe('multi-workspace session dispatch', () => {
       expect(bridge.getMidTurnMessagesCalls).toEqual([]);
       expect(bridge.removeMidTurnMessageCalls).toEqual([]);
       expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
       expect(bridge.taskCancelCalls).toEqual([]);
       expect(bridge.goalClearCalls).toEqual([]);
     }
@@ -5513,7 +5554,7 @@ describe('multi-workspace session dispatch', () => {
               { once: true },
             );
           });
-          return [];
+          return { hits: [], timedOut: false };
         });
       try {
         const { app } = makeHarness();
@@ -7083,6 +7124,35 @@ describe('multi-workspace session dispatch', () => {
     });
   });
 
+  it('promotes a persisted secondary parent before paging without live merge', async () => {
+    await withRuntimeDir(async () => {
+      const parent = '550e8400-e29b-41d4-a716-446655440189';
+      const child = '550e8400-e29b-41d4-a716-446655440181';
+      const old = '2026-07-08T00:00:00.000Z';
+      const recent = '2026-07-08T01:00:00.000Z';
+      for (const sessionId of [parent, child]) {
+        const timestamp = sessionId === child ? recent : old;
+        await writeStoredSession({
+          sessionId,
+          timestamp,
+          cwd: SECONDARY_CWD,
+          prompt: sessionId,
+          mtime: new Date(timestamp),
+          parentSessionId: sessionId === child ? parent : undefined,
+        });
+      }
+      const { app, secondaryBridge } = makeHarness({ secondaryTrusted: false });
+      const first = await request(app)
+        .get('/workspaces/secondary-id/sessions?size=1&groupByParent=true')
+        .set('Host', host())
+        .expect(200);
+      expect(first.body.sessions).toMatchObject([
+        { sessionId: parent, updatedAt: old, groupSortAt: recent },
+      ]);
+      expect(secondaryBridge.listCalls).toEqual([]);
+    });
+  });
+
   it('paginates the default persisted catalog for an untrusted secondary', async () => {
     await withRuntimeDir(async () => {
       const sessionIds = [
@@ -7202,13 +7272,17 @@ describe('multi-workspace session dispatch', () => {
         .expect(400);
       expect(filtered.body.code).toBe('invalid_session_live_only_filter');
 
-      const questionSorted = await request(trusted.app)
-        .get(
-          '/workspaces/secondary-id/sessions?liveOnly=1&sortBy=lastUserPromptAt',
-        )
+      await request(trusted.app)
+        .get('/workspaces/secondary-id/sessions?liveOnly=1&sortBy=createdAt')
         .set('Host', host())
-        .expect(400);
-      expect(questionSorted.body.code).toBe('invalid_session_live_only_filter');
+        .expect(200);
+      for (const sortBy of ['lastUserPromptAt', 'recencyAt']) {
+        const sorted = await request(trusted.app)
+          .get(`/workspaces/secondary-id/sessions?liveOnly=1&sortBy=${sortBy}`)
+          .set('Host', host())
+          .expect(400);
+        expect(sorted.body.code).toBe('invalid_session_live_only_filter');
+      }
 
       const invalid = await request(trusted.app)
         .get('/workspaces/secondary-id/sessions?liveOnly=0')
@@ -8834,7 +8908,7 @@ describe('batch workspace session live-state route', () => {
     const { app, primaryBridge } = makeHarness();
     for (const body of [
       { workspaces: [] },
-      { workspaces: Array.from({ length: 21 }, () => 'primary-id') },
+      { workspaces: Array.from({ length: 101 }, () => 'primary-id') },
       { workspaces: ['primary-id'], extra: true },
       { workspaces: [42] },
       { workspaces: ['x'.repeat(4097)] },
@@ -8853,11 +8927,11 @@ describe('batch workspace session live-state route', () => {
     const { app } = makeHarness();
     const res = await batch(
       app,
-      Array.from({ length: 20 }, () => 'primary-id'),
+      Array.from({ length: 100 }, () => 'primary-id'),
     ).expect(200);
-    expect(res.body.workspaces).toHaveLength(20);
+    expect(res.body.workspaces).toHaveLength(100);
     // The route answers a valid batch with 200 and per-member error objects,
-    // so the count alone cannot tell twenty snapshots from twenty failures.
+    // so the count alone cannot tell one hundred snapshots from failures.
     for (const member of res.body.workspaces) {
       expect(member).toMatchObject({
         workspaceId: 'primary-id',

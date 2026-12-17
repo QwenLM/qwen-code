@@ -39,6 +39,7 @@ function makeSwapSlotConfig(llmClient: SwapSlotClient) {
     getTargetDir: () => '/tmp',
     getLlmClient: () => llmClient,
     startNewSession: vi.fn(),
+    dropSessionWatchTasks: vi.fn(),
     getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
     getBackgroundTaskRegistry: () => ({
       hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -80,6 +81,7 @@ const resumeMocks = vi.hoisted(() => {
     | undefined;
 
   return {
+    sessionTitle: undefined as string | undefined,
     makeConversation(messages: Content[]) {
       return {
         sessionId: 'session-1',
@@ -118,6 +120,7 @@ const resumeMocks = vi.hoisted(() => {
       resolveLoadSession = undefined;
       rejectLoadSession = undefined;
       pendingLoadSession = undefined;
+      this.sessionTitle = undefined;
     },
   };
 });
@@ -150,7 +153,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
       );
     }
     getSessionTitle(_sessionId: string) {
-      return undefined;
+      return resumeMocks.sessionTitle;
     }
   }
 
@@ -295,6 +298,33 @@ describe('useResumeCommand', () => {
     }
   });
 
+  it('shows the title a SessionStart hook gave the resumed session', async () => {
+    resumeMocks.reset();
+    const client = makeSwapSlotClient();
+    client.initialize.mockImplementationOnce(async () => {
+      resumeMocks.sessionTitle = 'Hooked';
+    });
+    const setSessionName = vi.fn();
+    const { result } = renderHook(() =>
+      useResumeCommand({
+        config: makeSwapSlotConfig(client),
+        settings: mockSettings,
+        historyManager: {
+          addItem: vi.fn(),
+          clearItems: vi.fn(),
+          loadHistory: vi.fn(),
+        },
+        startNewSession: vi.fn(),
+        seedPromptCount: vi.fn(),
+        setSessionName,
+      }),
+    );
+    await act(async () => {
+      await result.current.handleResume('session-1');
+    });
+    expect(setSessionName).toHaveBeenCalledWith('Hooked');
+  });
+
   it('should initialize with dialog closed', () => {
     const { result } = renderHook(() =>
       useResumeCommand({
@@ -424,6 +454,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -545,6 +576,7 @@ describe('useResumeCommand', () => {
         initialize: vi.fn().mockResolvedValue(undefined),
       }),
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -628,6 +660,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -716,6 +749,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -815,6 +849,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -1041,6 +1076,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockRejectedValue(goalFailure),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),

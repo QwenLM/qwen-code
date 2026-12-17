@@ -23,7 +23,8 @@ import {
   createReplayCumulativeUsage,
 } from './history-replay-page.js';
 import type { SessionContext } from './types.js';
-import { ApprovalMode, ChatRecordingService } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type {
   Config,
   ChatRecord,

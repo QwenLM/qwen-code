@@ -16,6 +16,7 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.config.title': 'Configuration & capabilities',
   'daemon.config.authRequired': 'Auth required',
   'daemon.config.tokenConfigured': 'Token configured',
+  'daemon.config.oauthEnabled': 'OAuth login',
   'daemon.config.authNone': 'Auth optional',
   'daemon.config.featuresCount': (v) =>
     v?.['count'] === 1 ? '1 feature' : `${v?.['count'] ?? 0} features`,
@@ -31,6 +32,10 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.memory.mode.observe': 'observe',
   'daemon.memory.mode.off': 'off',
   'daemon.memory.mainProcess': 'Main process (RSS / heap)',
+  'daemon.memory.hostMemory': 'System memory',
+  'daemon.memory.hostScope.cgroup': 'container cgroup',
+  'daemon.memory.hostScope.host': 'host',
+  'daemon.memory.hostScope.daemon_tree': 'daemon tree',
   'daemon.memory.acpChildren': 'ACP children RSS',
   'daemon.memory.childrenNone': 'None (0 active)',
   'daemon.memory.childrenNotSampled': (v) =>
@@ -100,6 +105,41 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.relative.minutesAgo': (v) => `${v?.['value'] ?? 0}m ago`,
   'daemon.relative.hoursAgo': (v) => `${v?.['value'] ?? 0}h ago`,
   'daemon.relative.daysAgo': (v) => `${v?.['value'] ?? 0}d ago`,
+  'daemon.issue.action.pendingPermissions': 'Review pending approvals',
+  'daemon.issue.action.sessions': 'View sessions',
+  'daemon.issue.action.logs': 'View log diagnostics',
+  'daemon.issue.action.workspace': 'View workspace diagnostics',
+  'daemon.issue.action.metricsConnections': 'View connection metrics',
+  'daemon.issue.action.metricsLatency': 'View latency metrics',
+  'daemon.issue.action.memory': 'View memory status',
+  'daemon.issue.action.runtime': 'View runtime status',
+  'daemon.charts.groupLabel': 'Chart groups',
+  'daemon.charts.group.all': 'All',
+  'daemon.charts.group.latency': 'Latency & overload',
+  'daemon.charts.group.resources': 'Resources & memory',
+  'daemon.charts.group.connections': 'Connections & throughput',
+  'daemon.update.label': 'Updates',
+  'daemon.update.checking': 'Checking for updates…',
+  'daemon.update.upToDate': (v) =>
+    v?.['version'] ? `Up to date (v${v['version']})` : 'Up to date',
+  'daemon.update.available': (v) =>
+    v?.['version'] ? `Update ${v['version']} available` : 'Update available',
+  'daemon.update.manual': (v) =>
+    v?.['version']
+      ? `Manual update required (${v['version']})`
+      : 'Manual update required',
+  'daemon.update.installing': (v) =>
+    v?.['version'] ? `Preparing update ${v['version']}…` : 'Preparing update…',
+  'daemon.update.ready': (v) =>
+    v?.['version']
+      ? `${v['version']} ready — restart from the sidebar`
+      : 'Update ready — restart from the sidebar',
+  'daemon.update.restarting': 'Restarting for update…',
+  'daemon.update.unavailable': 'Automatic update unavailable',
+  'daemon.update.checkFailed': 'Update check failed',
+  'daemon.update.check': 'Check now',
+  'daemon.update.prepare': 'Prepare update',
+  'daemon.update.preparing': 'Preparing…',
 };
 
 export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -108,6 +148,7 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.config.title': '配置与能力',
   'daemon.config.authRequired': '强制鉴权',
   'daemon.config.tokenConfigured': '已配置令牌',
+  'daemon.config.oauthEnabled': 'OAuth 登录',
   'daemon.config.authNone': '未强制鉴权',
   'daemon.config.featuresCount': (v) => `${v?.['count'] ?? 0} 项能力`,
   'daemon.memory.title': '内存与压力',
@@ -122,6 +163,10 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.memory.mode.observe': '观测',
   'daemon.memory.mode.off': '关闭',
   'daemon.memory.mainProcess': '主进程（RSS / 堆）',
+  'daemon.memory.hostMemory': '系统内存',
+  'daemon.memory.hostScope.cgroup': '容器 cgroup',
+  'daemon.memory.hostScope.host': '宿主机',
+  'daemon.memory.hostScope.daemon_tree': 'Daemon 进程树',
   'daemon.memory.acpChildren': 'ACP 子进程内存',
   'daemon.memory.childrenNone': '无活跃子进程（0）',
   'daemon.memory.childrenNotSampled': (v) =>
@@ -191,6 +236,39 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.relative.minutesAgo': (v) => `${v?.['value'] ?? 0} 分钟前`,
   'daemon.relative.hoursAgo': (v) => `${v?.['value'] ?? 0} 小时前`,
   'daemon.relative.daysAgo': (v) => `${v?.['value'] ?? 0} 天前`,
+  'daemon.issue.action.pendingPermissions': '查看待审批会话',
+  'daemon.issue.action.sessions': '查看会话列表',
+  'daemon.issue.action.logs': '查看日志诊断',
+  'daemon.issue.action.workspace': '查看工作区诊断',
+  'daemon.issue.action.metricsConnections': '查看连接指标',
+  'daemon.issue.action.metricsLatency': '查看延迟指标',
+  'daemon.issue.action.memory': '查看内存状态',
+  'daemon.issue.action.runtime': '查看运行时状态',
+  'daemon.charts.groupLabel': '图表分组',
+  'daemon.charts.group.all': '全部',
+  'daemon.charts.group.latency': '延迟与过载',
+  'daemon.charts.group.resources': '资源与内存',
+  'daemon.charts.group.connections': '连接与吞吐',
+  'daemon.update.label': '更新',
+  'daemon.update.checking': '正在检查更新…',
+  'daemon.update.upToDate': (v) =>
+    v?.['version'] ? `已是最新（v${v['version']}）` : '已是最新',
+  'daemon.update.available': (v) =>
+    v?.['version'] ? `发现可用更新 ${v['version']}` : '发现可用更新',
+  'daemon.update.manual': (v) =>
+    v?.['version'] ? `需要手动更新（${v['version']}）` : '需要手动更新',
+  'daemon.update.installing': (v) =>
+    v?.['version'] ? `正在准备更新 ${v['version']}…` : '正在准备更新…',
+  'daemon.update.ready': (v) =>
+    v?.['version']
+      ? `${v['version']} 已就绪——请在侧栏重启`
+      : '更新已就绪——请在侧栏重启',
+  'daemon.update.restarting': '正在重启以完成更新…',
+  'daemon.update.unavailable': '不支持自动更新',
+  'daemon.update.checkFailed': '检查更新失败',
+  'daemon.update.check': '检查更新',
+  'daemon.update.prepare': '准备更新',
+  'daemon.update.preparing': '准备中…',
 };
 
 export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -199,6 +277,7 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.config.title': '設定與能力',
   'daemon.config.authRequired': '強制鑑權',
   'daemon.config.tokenConfigured': '已設定令牌',
+  'daemon.config.oauthEnabled': 'OAuth 登入',
   'daemon.config.authNone': '未強制鑑權',
   'daemon.config.featuresCount': (v) => `${v?.['count'] ?? 0} 項能力`,
   'daemon.memory.title': '記憶體與壓力',
@@ -213,6 +292,10 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.memory.mode.observe': '觀測',
   'daemon.memory.mode.off': '關閉',
   'daemon.memory.mainProcess': '主程序（RSS / 堆積）',
+  'daemon.memory.hostMemory': '系統記憶體',
+  'daemon.memory.hostScope.cgroup': '容器 cgroup',
+  'daemon.memory.hostScope.host': '宿主機',
+  'daemon.memory.hostScope.daemon_tree': 'Daemon 程序樹',
   'daemon.memory.acpChildren': 'ACP 子程序記憶體',
   'daemon.memory.childrenNone': '無活躍子程序（0）',
   'daemon.memory.childrenNotSampled': (v) =>
@@ -282,6 +365,39 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.relative.minutesAgo': (v) => `${v?.['value'] ?? 0} 分鐘前`,
   'daemon.relative.hoursAgo': (v) => `${v?.['value'] ?? 0} 小時前`,
   'daemon.relative.daysAgo': (v) => `${v?.['value'] ?? 0} 天前`,
+  'daemon.issue.action.pendingPermissions': '查看待審批會話',
+  'daemon.issue.action.sessions': '查看會話列表',
+  'daemon.issue.action.logs': '查看日誌診斷',
+  'daemon.issue.action.workspace': '查看工作區診斷',
+  'daemon.issue.action.metricsConnections': '查看連線指標',
+  'daemon.issue.action.metricsLatency': '查看延遲指標',
+  'daemon.issue.action.memory': '查看記憶體狀態',
+  'daemon.issue.action.runtime': '查看執行時狀態',
+  'daemon.charts.groupLabel': '圖表分組',
+  'daemon.charts.group.all': '全部',
+  'daemon.charts.group.latency': '延遲與過載',
+  'daemon.charts.group.resources': '資源與記憶體',
+  'daemon.charts.group.connections': '連線與吞吐量',
+  'daemon.update.label': '更新',
+  'daemon.update.checking': '正在檢查更新…',
+  'daemon.update.upToDate': (v) =>
+    v?.['version'] ? `已是最新（v${v['version']}）` : '已是最新',
+  'daemon.update.available': (v) =>
+    v?.['version'] ? `發現可用更新 ${v['version']}` : '發現可用更新',
+  'daemon.update.manual': (v) =>
+    v?.['version'] ? `需要手動更新（${v['version']}）` : '需要手動更新',
+  'daemon.update.installing': (v) =>
+    v?.['version'] ? `正在準備更新 ${v['version']}…` : '正在準備更新…',
+  'daemon.update.ready': (v) =>
+    v?.['version']
+      ? `${v['version']} 已就緒——請在側邊欄重啟`
+      : '更新已就緒——請在側邊欄重啟',
+  'daemon.update.restarting': '正在重啟以完成更新…',
+  'daemon.update.unavailable': '不支援自動更新',
+  'daemon.update.checkFailed': '檢查更新失敗',
+  'daemon.update.check': '檢查更新',
+  'daemon.update.prepare': '準備更新',
+  'daemon.update.preparing': '準備中…',
 };
 
 export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -290,6 +406,7 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemon.config.title': 'Конфигурация и возможности',
   'daemon.config.authRequired': 'Требуется auth',
   'daemon.config.tokenConfigured': 'Токен настроен',
+  'daemon.config.oauthEnabled': 'Вход через OAuth',
   'daemon.config.authNone': 'Auth необязателен',
   'daemon.config.featuresCount': (v) => `Возможностей: ${v?.['count'] ?? 0}`,
   'daemon.memory.title': 'Память и давление',
@@ -304,6 +421,10 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemon.memory.mode.observe': 'наблюдение',
   'daemon.memory.mode.off': 'выкл.',
   'daemon.memory.mainProcess': 'Главный процесс (RSS / куча)',
+  'daemon.memory.hostMemory': 'Системная память',
+  'daemon.memory.hostScope.cgroup': 'контейнер cgroup',
+  'daemon.memory.hostScope.host': 'хост',
+  'daemon.memory.hostScope.daemon_tree': 'дерево daemon',
   'daemon.memory.acpChildren': 'RSS дочерних ACP',
   'daemon.memory.childrenNone': 'Нет активных (0)',
   'daemon.memory.childrenNotSampled': (v) =>
@@ -374,6 +495,47 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemon.relative.minutesAgo': (v) => `${v?.['value'] ?? 0} мин назад`,
   'daemon.relative.hoursAgo': (v) => `${v?.['value'] ?? 0} ч назад`,
   'daemon.relative.daysAgo': (v) => `${v?.['value'] ?? 0} дн назад`,
+  'daemon.issue.action.pendingPermissions': 'Открыть ожидающие подтверждения',
+  'daemon.issue.action.sessions': 'Открыть список сессий',
+  'daemon.issue.action.logs': 'Открыть диагностику журналов',
+  'daemon.issue.action.workspace': 'Открыть диагностику рабочей области',
+  'daemon.issue.action.metricsConnections': 'Открыть метрики подключений',
+  'daemon.issue.action.metricsLatency': 'Открыть метрики задержек',
+  'daemon.issue.action.memory': 'Открыть состояние памяти',
+  'daemon.issue.action.runtime': 'Открыть состояние среды выполнения',
+  'daemon.charts.groupLabel': 'Группы графиков',
+  'daemon.charts.group.all': 'Все',
+  'daemon.charts.group.latency': 'Задержки и перегрузка',
+  'daemon.charts.group.resources': 'Ресурсы и память',
+  'daemon.charts.group.connections': 'Подключения и пропускная способность',
+  'daemon.update.label': 'Обновление',
+  'daemon.update.checking': 'Проверка обновлений…',
+  'daemon.update.upToDate': (v) =>
+    v?.['version']
+      ? `Актуальная версия (v${v['version']})`
+      : 'Актуальная версия',
+  'daemon.update.available': (v) =>
+    v?.['version']
+      ? `Доступно обновление ${v['version']}`
+      : 'Доступно обновление',
+  'daemon.update.manual': (v) =>
+    v?.['version']
+      ? `Требуется ручное обновление (${v['version']})`
+      : 'Требуется ручное обновление',
+  'daemon.update.installing': (v) =>
+    v?.['version']
+      ? `Подготовка обновления ${v['version']}…`
+      : 'Подготовка обновления…',
+  'daemon.update.ready': (v) =>
+    v?.['version']
+      ? `Версия ${v['version']} готова — перезапустите из боковой панели`
+      : 'Обновление готово — перезапустите из боковой панели',
+  'daemon.update.restarting': 'Перезапуск для обновления…',
+  'daemon.update.unavailable': 'Автообновление недоступно',
+  'daemon.update.checkFailed': 'Не удалось проверить обновление',
+  'daemon.update.check': 'Проверить',
+  'daemon.update.prepare': 'Подготовить обновление',
+  'daemon.update.preparing': 'Подготовка…',
 };
 
 export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -382,6 +544,7 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.config.title': 'الإعدادات والقدرات',
   'daemon.config.authRequired': 'المصادقة مطلوبة',
   'daemon.config.tokenConfigured': 'الرمز مهيّأ',
+  'daemon.config.oauthEnabled': 'تسجيل الدخول عبر OAuth',
   'daemon.config.authNone': 'المصادقة اختيارية',
   'daemon.config.featuresCount': (v) =>
     arPlural(
@@ -405,6 +568,10 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.memory.mode.observe': 'مراقبة',
   'daemon.memory.mode.off': 'متوقف',
   'daemon.memory.mainProcess': 'العملية الرئيسية (RSS / كومة)',
+  'daemon.memory.hostMemory': 'ذاكرة النظام',
+  'daemon.memory.hostScope.cgroup': 'حاوية cgroup',
+  'daemon.memory.hostScope.host': 'المضيف',
+  'daemon.memory.hostScope.daemon_tree': 'شجرة الخادم',
   'daemon.memory.acpChildren': 'ذاكرة عمليات ACP الفرعية',
   'daemon.memory.childrenNone': 'لا توجد عمليات نشطة (0)',
   'daemon.memory.childrenNotSampled': (v) =>
@@ -492,4 +659,39 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.relative.minutesAgo': (v) => `منذ ${v?.['value'] ?? 0} د`,
   'daemon.relative.hoursAgo': (v) => `منذ ${v?.['value'] ?? 0} س`,
   'daemon.relative.daysAgo': (v) => `منذ ${v?.['value'] ?? 0} ي`,
+  'daemon.issue.action.pendingPermissions': 'مراجعة الموافقات المعلّقة',
+  'daemon.issue.action.sessions': 'عرض الجلسات',
+  'daemon.issue.action.logs': 'عرض تشخيص السجلات',
+  'daemon.issue.action.workspace': 'عرض تشخيص مساحة العمل',
+  'daemon.issue.action.metricsConnections': 'عرض مقاييس الاتصالات',
+  'daemon.issue.action.metricsLatency': 'عرض مقاييس التأخير',
+  'daemon.issue.action.memory': 'عرض حالة الذاكرة',
+  'daemon.issue.action.runtime': 'عرض حالة التشغيل',
+  'daemon.charts.groupLabel': 'مجموعات المخططات',
+  'daemon.charts.group.all': 'الكل',
+  'daemon.charts.group.latency': 'التأخير والحمل الزائد',
+  'daemon.charts.group.resources': 'الموارد والذاكرة',
+  'daemon.charts.group.connections': 'الاتصالات والإنتاجية',
+  'daemon.update.label': 'التحديث',
+  'daemon.update.checking': 'جارٍ التحقق من التحديثات…',
+  'daemon.update.upToDate': (v) =>
+    v?.['version'] ? `محدّث (v${v['version']})` : 'محدّث',
+  'daemon.update.available': (v) =>
+    v?.['version'] ? `تحديث متاح: ${v['version']}` : 'تحديث متاح',
+  'daemon.update.manual': (v) =>
+    v?.['version'] ? `مطلوب تحديث يدوي (${v['version']})` : 'مطلوب تحديث يدوي',
+  'daemon.update.installing': (v) =>
+    v?.['version']
+      ? `جارٍ تحضير التحديث ${v['version']}…`
+      : 'جارٍ تحضير التحديث…',
+  'daemon.update.ready': (v) =>
+    v?.['version']
+      ? `الإصدار ${v['version']} جاهز — أعد التشغيل من الشريط الجانبي`
+      : 'التحديث جاهز — أعد التشغيل من الشريط الجانبي',
+  'daemon.update.restarting': 'جارٍ إعادة التشغيل للتحديث…',
+  'daemon.update.unavailable': 'التحديث التلقائي غير متاح',
+  'daemon.update.checkFailed': 'فشل التحقق من التحديث',
+  'daemon.update.check': 'تحقق الآن',
+  'daemon.update.prepare': 'تحضير التحديث',
+  'daemon.update.preparing': 'جارٍ التحضير…',
 };

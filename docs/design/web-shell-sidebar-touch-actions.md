@@ -278,7 +278,7 @@ The work can be delivered either in two sequential PRs (P0 then P1) or as one co
 
 ---
 
-## 8. Follow-ups (Out of Scope / P2)
+## 8. Follow-ups (P2 Status)
 
-- **Chat header tap-to-inspect & quick actions (`ChatPane.tsx`):** Enable `openOnClick` on the `ChatPane` header's `SessionDetailsTooltip` on touch devices (and optionally expose rename/pin/archive for the active conversation directly from the chat header so mobile users do not have to reopen the sidebar for current-session actions).
-- **Managed session Action Sheet parity:** Convert `ManagedSessionActions` from `DropdownMenu` to the same bottom Action Sheet pattern on mobile if user feedback requests parity beyond P0's trigger/target improvements.
+- **Chat header tap-to-inspect (`ChatPane.tsx`) — Implemented:** On touch devices (`useTouchSidebarActions()`), `ChatPane`'s header `SessionDetailsTooltip` enables `openOnClick` with an accessible `<button type="button">` trigger (`min-height: 36px`), allowing touch users to tap the pane title to inspect session metadata, PR links/refresh, and copy the Session ID while keeping desktop hover unchanged. Optional current-session quick actions (rename/pin/archive directly from the pane header) remain deferred until requested.
+- **Managed session Action Sheet parity (`ManagedSessionActions.tsx`) — Implemented (#20227):** `ManagedStandaloneSidebar` provides `ManagedSheetContext` driven by `useTouchSidebarActions(mobileOpen)`, and `ManagedSessionActions` renders the shared bottom `SidebarActionSheet` (`ManagedTouchActions`) on touch/mobile viewports.

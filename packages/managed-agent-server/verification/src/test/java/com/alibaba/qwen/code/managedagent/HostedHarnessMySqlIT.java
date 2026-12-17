@@ -315,7 +315,9 @@ class HostedHarnessMySqlIT {
         spring = startHostedControlPlane(springPort, "120s");
         startHarness(cli, "http://127.0.0.1:" + springPort);
         HostedGateTestSupport.awaitHarnessContract(spring);
-        try (var replica = startHostedControlPlane(0, "100ms")) {
+        // Keep the cold replica's background dispatch scan quiet so it does not
+        // race spring's immediate dispatch and attach the cancelled session.
+        try (var replica = startHostedControlPlane(0, "120s")) {
             HarnessConnector original = spring.getBean(HarnessConnector.class);
             HarnessConnector cold = replica.getBean(HarnessConnector.class);
             int replicaPort = replica.getWebServer().getPort();

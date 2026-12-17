@@ -18,3 +18,12 @@ describe('MessageList RTL timeline tick', () => {
     );
   });
 });
+
+describe('MessageList focus indicator', () => {
+  it('suppresses the default ring on .list while restoring an inset focus-visible outline in forced-colors mode', () => {
+    expect(css).toMatch(/\.list \{[^}]*outline: none;[^}]*\}/);
+    expect(css).toMatch(
+      /@media \(forced-colors: active\) \{\s*\.list:focus-visible \{\s*outline: 2px solid Highlight;\s*outline-offset: -2px;\s*\}\s*\}/,
+    );
+  });
+});

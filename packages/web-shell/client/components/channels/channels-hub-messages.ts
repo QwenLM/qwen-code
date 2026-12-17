@@ -1,0 +1,54 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+type MessageEntry =
+  | string
+  | ((vars?: Record<string, string | number>) => string);
+
+export const CHANNELS_HUB_MESSAGES_EN: Record<string, MessageEntry> = {
+  'channels.tabs.sections': 'Channel sections',
+  'channels.tabs.settings': 'Configuration',
+  'channels.tabs.logs': 'Activity logs',
+  'channels.action.viewLogs': 'Logs',
+  'channels.action.viewLogsNamed': (v) =>
+    `View activity logs for ${v?.['name'] ?? 'Channel'}`,
+};
+
+export const CHANNELS_HUB_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'channels.tabs.sections': '频道分区',
+  'channels.tabs.settings': '配置',
+  'channels.tabs.logs': '运行日志',
+  'channels.action.viewLogs': '日志',
+  'channels.action.viewLogsNamed': (v) =>
+    `查看${v?.['name'] ?? '频道'}的运行日志`,
+};
+
+export const CHANNELS_HUB_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'channels.tabs.sections': '頻道分區',
+  'channels.tabs.settings': '設定',
+  'channels.tabs.logs': '執行日誌',
+  'channels.action.viewLogs': '日誌',
+  'channels.action.viewLogsNamed': (v) =>
+    `檢視${v?.['name'] ?? '頻道'}的執行日誌`,
+};
+
+export const CHANNELS_HUB_MESSAGES_RU: Record<string, MessageEntry> = {
+  'channels.tabs.sections': 'Разделы каналов',
+  'channels.tabs.settings': 'Настройка',
+  'channels.tabs.logs': 'Журнал работы',
+  'channels.action.viewLogs': 'Журнал',
+  'channels.action.viewLogsNamed': (v) =>
+    `Открыть журнал работы ${v?.['name'] ?? 'канала'}`,
+};
+
+export const CHANNELS_HUB_MESSAGES_AR: Record<string, MessageEntry> = {
+  'channels.tabs.sections': 'أقسام القنوات',
+  'channels.tabs.settings': 'الإعدادات',
+  'channels.tabs.logs': 'سجل النشاط',
+  'channels.action.viewLogs': 'السجل',
+  'channels.action.viewLogsNamed': (v) =>
+    `عرض سجل نشاط ${v?.['name'] ?? 'القناة'}`,
+};

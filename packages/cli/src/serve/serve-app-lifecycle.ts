@@ -8,6 +8,7 @@ import type { Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { Application } from 'express';
 import { conversationRuntimeUnavailableError } from './conversations/conversation-runtime-errors.js';
+import { isWorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 
 const SERVE_APP_LIFECYCLE = Symbol('qwen.serveAppLifecycle');
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
@@ -18,10 +19,15 @@ export interface ServeAppLifecycleBindingOptions {
   drainHost?: () => Promise<void>;
 }
 
+export interface ServeAppLifecycleCloseOptions {
+  timeoutMs?: number;
+  deferCloseUntilDrain?: () => boolean;
+}
+
 export interface ServeAppLifecycle {
   bindServer(server: Server, options?: ServeAppLifecycleBindingOptions): void;
   bindListenerless(options?: ServeAppLifecycleBindingOptions): void;
-  close(options?: { timeoutMs?: number }): Promise<void>;
+  close(options?: ServeAppLifecycleCloseOptions): Promise<void>;
 }
 
 interface ServeAppLifecycleLocals {
@@ -52,6 +58,7 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
   private listenerClosed = false;
   private sealed = false;
   private closePending?: Promise<void>;
+  private deferCloseUntilDrain = false;
   private appDrain?: () => Promise<void>;
   private readonly additionalAppDrains: Array<() => Promise<void>> = [];
   // closeAllConnections() does not reach sockets detached by an upgrade, so
@@ -89,7 +96,7 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     });
     server.once('listening', () => {
       this.listenerReady = true;
-      if (this.sealed) {
+      if (this.sealed && !this.deferCloseUntilDrain) {
         server.close();
         this.forceCloseConnections(server);
         return;
@@ -145,8 +152,9 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     }
   }
 
-  close(options: { timeoutMs?: number } = {}): Promise<void> {
+  close(options: ServeAppLifecycleCloseOptions = {}): Promise<void> {
     if (this.closePending) return this.closePending;
+    this.deferCloseUntilDrain = options.deferCloseUntilDrain?.() ?? false;
     const pending = this.closeOnce(options);
     this.closePending = pending;
     void pending.catch(() => {
@@ -255,30 +263,57 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     this.admission.reject(error ?? conversationRuntimeUnavailableError());
   }
 
-  private async closeOnce(options: { timeoutMs?: number }): Promise<void> {
+  private async closeOnce(
+    options: ServeAppLifecycleCloseOptions,
+  ): Promise<void> {
     this.seal();
+    const errorsFor = (
+      values: ReadonlyArray<PromiseSettledResult<void>>,
+    ): unknown[] =>
+      values
+        .filter(
+          (result): result is PromiseRejectedResult =>
+            result.status === 'rejected',
+        )
+        .map((result) => result.reason as unknown);
+    const throwErrors = (errors: unknown[]): void => {
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) {
+        throw new AggregateError(errors, 'Serve app shutdown is incomplete.');
+      }
+    };
+    const drain = this.deferCloseUntilDrain;
     const drains = [
       this.startDrain(this.appDrain),
       ...this.additionalAppDrains.map((drain) => this.startDrain(drain)),
       this.startDrain(this.hostDrain),
       this.bootPending?.catch(() => undefined),
     ].filter((value): value is Promise<void> => value !== undefined);
-    const listenerClose = this.closeListener(
-      options.timeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
-    );
-    const results = await Promise.allSettled([...drains, listenerClose]);
-    const errors = results
-      .filter(
-        (result): result is PromiseRejectedResult =>
-          result.status === 'rejected',
+    const listenerClose = drain
+      ? []
+      : [this.closeListener(options.timeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS)];
+    const results = await Promise.allSettled([...drains, ...listenerClose]);
+    if (
+      drain &&
+      results.some(
+        (result) =>
+          result.status === 'rejected' &&
+          isWorktreeRetentionFlushError(result.reason),
       )
-      .map((result) => result.reason as unknown);
-    if (errors.length === 1) {
-      throw errors[0];
+    ) {
+      throwErrors(errorsFor(results));
     }
-    if (errors.length > 1) {
-      throw new AggregateError(errors, 'Serve app shutdown is incomplete.');
+    this.deferCloseUntilDrain = false;
+    const finalListenerClose = drain
+      ? await Promise.allSettled([
+          this.closeListener(options.timeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS),
+        ])
+      : [];
+    const errors = errorsFor([...results, ...finalListenerClose]);
+    if (errors.some(isWorktreeRetentionFlushError)) {
+      this.deferCloseUntilDrain = true;
     }
+    throwErrors(errors);
   }
 
   private startDrain(

@@ -12,6 +12,7 @@ import {
   WORKTREE_MCP_DEFER_META_KEY,
   type BridgeSession,
 } from './bridgeTypes.js';
+import { AcpChildCapacityExceededError } from './bridgeErrors.js';
 import { createChannelHarness } from './channel-harness.js';
 import * as channelLifecycle from './channel-lifecycle.js';
 import { createSessionControlPlane } from './session-control-plane.js';
@@ -679,6 +680,78 @@ describe('channel harness ownership', () => {
       ).toEqual(['m7-restored']);
     } finally {
       openAddGate();
+      await bridge.shutdown().catch(() => undefined);
+    }
+  });
+
+  it('attributes coalesced overflow shard acquisition as joined and capacity fallback as reused', async () => {
+    let pSeq = 0;
+    const primary = makeChannel({
+      newSessionImpl: async () => ({ sessionId: `p${++pSeq}` }),
+    });
+    const overflow = makeChannel({
+      newSessionImpl: async () => ({ sessionId: 'o1' }),
+    });
+    let releaseSecond!: (ch: AcpChannel) => void;
+    let rejectThird!: (err: unknown) => void;
+    let spawnCall = 0;
+    let harness!: ReturnType<typeof createChannelHarness>;
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        sessionScope: 'thread',
+        maxSessions: 8,
+        maxSessionsPerChild: 2,
+        channelFactory: async () => {
+          spawnCall += 1;
+          if (spawnCall === 1) return primary.channel;
+          if (spawnCall === 2) {
+            return new Promise<AcpChannel>((resolve) => {
+              releaseSecond = resolve;
+            });
+          }
+          return new Promise<AcpChannel>((_resolve, reject) => {
+            rejectThird = reject;
+          });
+        },
+      },
+      (options) => {
+        harness = createChannelHarness(options);
+        return harness;
+      },
+    );
+
+    try {
+      // Fill primary to cap (2).
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      // Two concurrent overflow acquisitions: first spawns, second joins via
+      // ShardStartupCoordinator.tryReserve and must report channelPath=joined.
+      const firstOverflow = harness.acquireShardForFreshSession(undefined);
+      const secondOverflow = harness.acquireShardForFreshSession(undefined);
+      expect(harness.startingFor(undefined)).toBeDefined();
+      releaseSecond(overflow.channel);
+      const [a1, a2] = await Promise.all([firstOverflow, secondOverflow]);
+      expect(a1.channel).toBe(a2.channel);
+      expect(a1.channelPath).toBe('spawned_on_request');
+      expect(a2.channelPath).toBe('joined');
+      // Keep both live reservations so overflow shard is now at load 2 (full)
+      // alongside primary (full). Next two concurrent acquisitions trigger a
+      // third spawn; when it hits AcpChildCapacityExceededError both the direct
+      // starter and the coalesced waiter must fall back to a healthy shard as
+      // reused.
+      const thirdDirect = harness.acquireShardForFreshSession(undefined);
+      const thirdJoined = harness.acquireShardForFreshSession(undefined);
+      rejectThird(new AcpChildCapacityExceededError(2, 2));
+      const [fb1, fb2] = await Promise.all([thirdDirect, thirdJoined]);
+      expect(fb1.channelPath).toBe('reused');
+      expect(fb2.channelPath).toBe('reused');
+      a1.releaseReservation();
+      a2.releaseReservation();
+      fb1.releaseReservation();
+      fb2.releaseReservation();
+    } finally {
       await bridge.shutdown().catch(() => undefined);
     }
   });

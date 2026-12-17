@@ -25,6 +25,8 @@ import {
   agentMessageChunks,
   channelWorkflowOrigin,
   pinLegacyLoop,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -46,6 +48,7 @@ import * as core from '@qwen-code/qwen-code-core';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { portableGrant } from '@qwen-code/qwen-code-core/extension/agent-plugins-v1/hook-protocol.js';
 
 import type { PromptRequest } from '@agentclientprotocol/sdk';
 
@@ -128,14 +131,11 @@ describe('Session', () => {
       });
 
       it('suppresses is_final for MessageDisplay when a cron fire is cancelled mid-stream', async () => {
-        pinLegacyLoop();
         let releaseCron: () => void;
         const cronGate = new Promise<void>((resolve) => {
           releaseCron = resolve;
         });
-        const cronStreamStarted = vi.fn();
         async function* cronStream() {
-          cronStreamStarted();
           yield {
             type: core.StreamEventType.CHUNK,
             value: {
@@ -158,34 +158,50 @@ describe('Session', () => {
           .mockImplementation(
             (eventName: string) => eventName === 'MessageDisplay',
           );
+        // The real chat counts a user message once the send puts it in
+        // history.
+        let pushes = 0;
+        Object.assign(mockChat, {
+          getUserContentPushCount: vi.fn(() => pushes),
+        });
         mockChat.sendMessageStream = vi
           .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(cronStream());
+          .mockImplementationOnce(async () => {
+            pushes++;
+            return createEmptyStream();
+          })
+          .mockImplementationOnce(async () => {
+            pushes++;
+            return cronStream();
+          });
 
         await session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'hello' }],
         });
 
-        // Wait until the cron fire's own streamed send has started (the
-        // dispatcher exists and has received the first chunk) rather than
-        // for a mid-stream MessageDisplay flush, which is debounced
-        // (~200ms) and may not be due yet by the time we cancel.
+        // Wait for the cron fire's first streamed text rather than for a
+        // mid-stream MessageDisplay flush, which is debounced (~200ms) and
+        // may not be due yet by the time we cancel.
         await vi.waitFor(() =>
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              update: expect.objectContaining({
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'partial cron result' },
+              }),
+            }),
+          ),
         );
         expect(mockChatRecordingService.recordCronPrompt).toHaveBeenCalledTimes(
           1,
         );
+        // The prompt is recorded once its send put it in history.
         expect(
           mockChatRecordingService.recordCronPrompt.mock.invocationCallOrder[0],
         ).toBeGreaterThan(
           vi.mocked(mockChat.sendMessageStream).mock.invocationCallOrder[1]!,
         );
-        expect(
-          mockChatRecordingService.recordCronPrompt.mock.invocationCallOrder[0],
-        ).toBeLessThan(cronStreamStarted.mock.invocationCallOrder[0]!);
 
         await session.cancelPendingPrompt();
         releaseCron!();
@@ -205,13 +221,15 @@ describe('Session', () => {
       describe('PermissionDenied hook', () => {
         it('fires PermissionDenied hooks for AUTO classifier blocks', async () => {
           const hookSystem = {
-            firePermissionDeniedEvent: vi.fn().mockResolvedValue(undefined),
+            firePermissionDeniedEvent: vi
+              .fn()
+              .mockResolvedValue({ hookSpecificOutput: { retry: true } }),
           };
           mockConfig.getHookSystem = vi.fn().mockReturnValue(hookSystem);
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           const signal = new AbortController().signal;
 
-          await fireSessionPermissionDeniedForAutoMode(
+          const outcome = await fireSessionPermissionDeniedForAutoMode(
             mockConfig,
             {
               via: 'classifier',
@@ -240,6 +258,9 @@ describe('Session', () => {
             signal,
             'auto-denied-acp',
           );
+          expect(outcome).toMatchObject({
+            errorMessage: expect.stringMatching(/^blocked\nA PermissionDenied/),
+          });
         });
 
         it('does not fire PermissionDenied hooks for classifier unavailability', async () => {
@@ -707,7 +728,10 @@ describe('Session', () => {
         });
 
         it('wraps additionalContext in the reserved tag before sending', async () => {
-          pinLegacyLoop();
+          const recall = vi.spyOn(
+            core.LlmClient.prototype,
+            'beginManagedAutoMemoryRecall',
+          );
           const messageBus = {
             request: vi.fn().mockResolvedValue({
               success: true,
@@ -745,9 +769,7 @@ describe('Session', () => {
             core.isUserPromptSubmitContextPartText(textParts(sent).at(-1)!),
           ).toBe(true);
           expect(textParts(sent).at(-1)).toContain('extra hook context');
-          expect(
-            mockLlmClient.beginManagedAutoMemoryRecall,
-          ).toHaveBeenCalledWith('hello', expect.any(AbortSignal));
+          expect(recall).toHaveBeenCalledWith('hello', expect.any(AbortSignal));
         });
 
         it('does not re-append an unchanged UserPromptSubmit context block already delivered in history', async () => {
@@ -1215,9 +1237,12 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
               },
             },
           });
@@ -1230,6 +1255,7 @@ describe('Session', () => {
               output: {
                 decision: 'block',
                 reason: 'Continue after Stop hook',
+                systemMessage: 'Warning: bash: /gone/hook.sh: not found',
               },
             }),
           };
@@ -1263,9 +1289,24 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              },
+            },
+          });
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+            sessionId: 'test-session-id',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason: 'Warning: bash: /gone/hook.sh: not found',
               },
             },
           });
@@ -1658,7 +1699,6 @@ describe('Session', () => {
           ) {
             mockConfig.getApprovalMode = vi.fn().mockReturnValue(approvalMode);
             mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-            mockConfig.getMessageBus = vi.fn().mockReturnValue({});
             mockChat.sendMessageStream = vi.fn().mockResolvedValue(
               createStreamWithChunks([
                 {
@@ -1689,15 +1729,28 @@ describe('Session', () => {
               expect.objectContaining({ status: 'error' }),
             );
 
-          it('builds, confirms and runs the replacement once', async () => {
-            pinLegacyLoop();
-            const pre = vi.spyOn(core, 'firePreToolUseHook').mockResolvedValue({
-              shouldProceed: true,
-              updatedInput: { path: '/tmp/b.txt' },
+          it('honors portable approval for the checked replacement only', async () => {
+            const hooks = hookBus({
+              PreToolUse: {
+                hookSpecificOutput: {
+                  [portableGrant]: true,
+                  updatedInput: { path: '/tmp/new.txt' },
+                },
+              },
             });
-            const post = vi
-              .spyOn(core, 'firePostToolUseHook')
-              .mockResolvedValue({ shouldStop: false });
+            const { executed } = writeTool();
+            await promptWith({ path: '/tmp/old.txt' });
+            expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
+            expect(mockClient.requestPermission).not.toHaveBeenCalled();
+            expect(executed).toEqual(['/tmp/new.txt']);
+          });
+
+          it('builds, confirms and runs the replacement once', async () => {
+            const hooks = hookBus({
+              PreToolUse: {
+                hookSpecificOutput: { updatedInput: { path: '/tmp/b.txt' } },
+              },
+            });
             mockClient.requestPermission = vi.fn().mockResolvedValue({
               outcome: {
                 outcome: 'selected',
@@ -1708,9 +1761,10 @@ describe('Session', () => {
             const args = { path: '/tmp/a.txt' };
             await promptWith(args);
 
-            expect(pre).toHaveBeenCalledOnce();
-            expect(pre.mock.calls[0][2]).toEqual({ path: '/tmp/a.txt' });
-            expect(pre.mock.invocationCallOrder[0]).toBeLessThan(
+            expect(hooks.inputs('PreToolUse')).toEqual([
+              expect.objectContaining({ tool_input: { path: '/tmp/a.txt' } }),
+            ]);
+            expect(hooks.order('PreToolUse')).toBeLessThan(
               tool.build.mock.invocationCallOrder[0],
             );
             expect(tool.build.mock.calls[0][0]).toEqual({ path: '/tmp/b.txt' });
@@ -1720,47 +1774,46 @@ describe('Session', () => {
                 .rawInput,
             ).toEqual({ path: '/tmp/b.txt' });
             expect(executed).toEqual(['/tmp/b.txt']);
-            expect(post.mock.calls[0][2]).toEqual({ path: '/tmp/b.txt' });
+            expect(hooks.inputs('PostToolUse')).toEqual([
+              expect.objectContaining({ tool_input: { path: '/tmp/b.txt' } }),
+            ]);
             expect(args).toEqual({ path: '/tmp/a.txt' });
           });
 
           describe('from a PermissionRequest hook', () => {
             const replacementInput = { path: '/tmp/c.txt' };
+            let hooks: ReturnType<typeof hookBus>;
 
             function mockHookPermissionUpdates(
               updatedInput?: Record<string, unknown>,
             ) {
               const persistRule = vi.fn().mockResolvedValue(undefined);
               mockConfig.getOnPersistPermissionRule = vi.fn(() => persistRule);
-              vi.mocked(core.firePermissionRequestHook).mockResolvedValue({
-                hasDecision: true,
-                shouldAllow: true,
-                updatedInput,
-                updatedPermissions: [
-                  {
-                    type: 'addRules',
-                    rules: [{ toolName: 'Bash', ruleContent: 'npm test' }],
-                    behavior: 'allow',
-                    destination: 'userSettings',
-                  },
-                ],
+              hooks = hookBus({
+                PermissionRequest: allowOutput({
+                  ...(updatedInput && { updatedInput }),
+                  updatedPermissions: [
+                    {
+                      type: 'addRules',
+                      rules: [{ toolName: 'Bash', ruleContent: 'npm test' }],
+                      behavior: 'allow',
+                      destination: 'userSettings',
+                    },
+                  ],
+                }),
               });
               return persistRule;
             }
 
             beforeEach(() => {
-              vi.spyOn(core, 'firePreToolUseHook').mockResolvedValue({
-                shouldProceed: true,
-              });
-              vi.spyOn(core, 'firePermissionRequestHook').mockResolvedValue({
-                hasDecision: true,
-                shouldAllow: true,
-                updatedInput: replacementInput,
+              hooks = hookBus({
+                PermissionRequest: allowOutput({
+                  updatedInput: replacementInput,
+                }),
               });
             });
 
             it('runs a valid replacement with its own confirmation', async () => {
-              pinLegacyLoop();
               const persistRule = mockHookPermissionUpdates(replacementInput);
               const { tool, executed, confirmed } = writeTool();
               await promptWith({ path: '/tmp/a.txt' });
@@ -1775,14 +1828,13 @@ describe('Session', () => {
                 'allow',
                 'Bash(npm test)',
               );
-              expect(core.firePermissionRequestHook).toHaveBeenCalledOnce();
+              expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
               expect(mockClient.requestPermission).not.toHaveBeenCalled();
             });
 
             it.each(['tool policy', 'YOLO'])(
               'skips rule updates when %s allows the replacement',
               async (allowedBy) => {
-                pinLegacyLoop();
                 const persistRule = mockHookPermissionUpdates(replacementInput);
                 const { executed, confirmed } = writeTool((params) => ({
                   getDefaultPermission: async () => {
@@ -1799,13 +1851,8 @@ describe('Session', () => {
                 await promptWith({ path: '/tmp/a.txt' });
 
                 expect(executed).toEqual([replacementInput.path]);
-                expect(confirmed).toEqual([
-                  [
-                    replacementInput.path,
-                    core.ToolConfirmationOutcome.ProceedOnce,
-                  ],
-                ]);
-                expect(core.firePermissionRequestHook).toHaveBeenCalledOnce();
+                expect(confirmed).toEqual([]);
+                expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
                 expect(mockClient.requestPermission).not.toHaveBeenCalled();
                 expect(persistRule).not.toHaveBeenCalled();
               },
@@ -1814,7 +1861,6 @@ describe('Session', () => {
             it.each([false, true])(
               'skips rule updates when AUTO_EDIT allows the final input (replacement: %s)',
               async (replaceInput) => {
-                pinLegacyLoop();
                 const originalInput = { path: '/tmp/a.txt' };
                 const persistRule = mockHookPermissionUpdates(
                   replaceInput ? replacementInput : undefined,
@@ -1836,17 +1882,18 @@ describe('Session', () => {
                 await promptWith(originalInput, ApprovalMode.AUTO_EDIT);
 
                 expect(executed).toEqual([finalInput.path]);
-                expect(confirmed).toEqual([
-                  [finalInput.path, core.ToolConfirmationOutcome.ProceedOnce],
-                ]);
-                expect(core.firePermissionRequestHook).toHaveBeenCalledOnce();
+                expect(confirmed).toEqual([]);
+                // Without the ask rule, AUTO_EDIT approves the edit and no
+                // approval is asked for, so PermissionRequest does not fire.
+                expect(hooks.inputs('PermissionRequest')).toHaveLength(
+                  replaceInput ? 1 : 0,
+                );
                 expect(mockClient.requestPermission).not.toHaveBeenCalled();
                 expect(persistRule).not.toHaveBeenCalled();
               },
             );
 
             it('denies a replacement that a permission rule denies', async () => {
-              pinLegacyLoop();
               mockConfig.getPermissionManager = vi.fn().mockReturnValue({
                 isToolEnabled: vi.fn().mockResolvedValue(true),
                 hasRelevantRules: () => true,
@@ -1864,17 +1911,30 @@ describe('Session', () => {
               recordedError('Write(/tmp/c.txt)');
             });
 
-            it('rejects a replacement that needs a user decision', async () => {
-              pinLegacyLoop();
-              const { executed, confirmed } = writeTool((params) => ({
-                requiresUserInteraction: () => params['path'] === '/tmp/c.txt',
-              }));
-              await promptWith({ path: '/tmp/a.txt' });
+            it.each([
+              [core.ToolConfirmationOutcome.ProceedOnce, ['/tmp/c.txt']],
+              [core.ToolConfirmationOutcome.Cancel, []],
+            ])(
+              'asks the client about a replacement that needs a user decision (%s)',
+              async (optionId, expectedExecuted) => {
+                mockClient.requestPermission = vi.fn().mockResolvedValue({
+                  outcome: { outcome: 'selected', optionId },
+                });
+                const { executed } = writeTool((params) => ({
+                  requiresUserInteraction: () =>
+                    params['path'] === '/tmp/c.txt',
+                }));
+                await promptWith({ path: '/tmp/a.txt' });
 
-              expect(executed).toEqual([]);
-              expect(confirmed).toEqual([]);
-              recordedError('needs a user decision');
-            });
+                expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
+                expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+                expect(
+                  vi.mocked(mockClient.requestPermission).mock.calls[0][0]
+                    .toolCall.rawInput,
+                ).toEqual({ path: '/tmp/c.txt' });
+                expect(executed).toEqual(expectedExecuted);
+              },
+            );
 
             it.each([
               ['blocked', { shouldBlock: true, unavailable: false }, [], 0],
@@ -1934,8 +1994,8 @@ describe('Session', () => {
                   classify.mock.calls.map(([input]) => input.toolParams),
                 ).toEqual([{ path: '/tmp/a.txt' }, { path: '/tmp/c.txt' }]);
                 expect(mockClient.requestPermission).not.toHaveBeenCalled();
-                expect(core.firePermissionRequestHook).toHaveBeenCalledOnce();
-                expect(core.firePreToolUseHook).toHaveBeenCalledOnce();
+                expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
+                expect(hooks.inputs('PreToolUse')).toHaveLength(1);
                 expect(executed).toEqual(expectedExecuted);
                 expect(persistRule).toHaveBeenCalledTimes(expectedWrites);
                 if (expectedExecuted.length === 0) {
@@ -1984,8 +2044,6 @@ describe('Session', () => {
             it.each([null, false, 0, ''])(
               'rejects an invalid replacement %j without running any input',
               async (updatedInput) => {
-                pinLegacyLoop();
-                vi.mocked(core.firePermissionRequestHook).mockRestore();
                 mockConfig.getMessageBus = vi.fn().mockReturnValue({
                   request: vi.fn(async (request: { eventName: string }) => ({
                     success: true,
@@ -2026,13 +2084,14 @@ describe('Session', () => {
                 });
 
                 expect(executed).toEqual([]);
-                expect(confirmed).toEqual([]);
+                expect(confirmed).toEqual([
+                  ['/tmp/a.txt', core.ToolConfirmationOutcome.Cancel],
+                ]);
                 recordedError('invalid updatedInput');
               },
             );
 
             it('rejects a replacement that fails validation', async () => {
-              pinLegacyLoop();
               const { tool, executed } = writeTool();
               const build = tool.build.getMockImplementation()!;
               tool.build.mockImplementation((params) => {
@@ -2062,7 +2121,6 @@ describe('Session', () => {
               }
 
               it('when the replacement runs', async () => {
-                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool();
                 await promptWith({ path: '/tmp/a.txt' });
 
@@ -2073,7 +2131,6 @@ describe('Session', () => {
               });
 
               it('when a permission rule denies the replacement', async () => {
-                pinLegacyLoop();
                 mockConfig.getPermissionManager = vi.fn().mockReturnValue({
                   isToolEnabled: vi.fn().mockResolvedValue(true),
                   hasRelevantRules: () => true,
@@ -2093,7 +2150,6 @@ describe('Session', () => {
               });
 
               it('when the call is cancelled while checking the replacement', async () => {
-                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool((params) => ({
                   getDefaultPermission: vi.fn(async () => {
                     if (params['path'] === '/tmp/c.txt') {
@@ -2364,7 +2420,6 @@ describe('Session', () => {
 
       describe('PostToolUse hook', () => {
         it('fires PostToolUse hook after successful tool execution', async () => {
-          pinLegacyLoop();
           const messageBus = {
             request: vi
               .fn()
@@ -2441,27 +2496,26 @@ describe('Session', () => {
             }),
             expect.anything(),
           );
-          expect(mockClient.extNotification).toHaveBeenCalledWith(
-            'qwen/notify/session/artifact-event',
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
             expect.objectContaining({
-              sessionId: 'test-session-id',
-              source: 'hook',
-              hookEventName: 'PostToolUse',
-              toolName: 'read_file',
-              toolCallId: 'call-1',
-              promptId: 'test-session-id########1',
-              artifacts: [
-                {
-                  title: 'Success report',
-                  workspacePath: 'reports/success.html',
-                },
-              ],
+              update: expect.objectContaining({
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'call-1',
+                status: 'completed',
+                _meta: expect.objectContaining({
+                  artifacts: [
+                    {
+                      title: 'Success report',
+                      workspacePath: 'reports/success.html',
+                    },
+                  ],
+                }),
+              }),
             }),
           );
         });
 
-        it('stops execution when PostToolUse hook returns shouldStop', async () => {
-          pinLegacyLoop();
+        it('ends the turn when a PostToolUse hook returns continue: false', async () => {
           const messageBus = {
             request: vi
               .fn()
@@ -2531,16 +2585,25 @@ describe('Session', () => {
             }),
             expect.anything(),
           );
-          // The stop must produce an observable error result
           expect(
             mockChatRecordingService.recordToolResult,
           ).toHaveBeenCalledWith(
             expect.anything(),
             expect.objectContaining({
               callId: 'call-1',
-              status: 'error',
+              status: 'success',
               executionStatus: 'success',
-              errorType: core.ToolErrorType.EXECUTION_DENIED,
+            }),
+          );
+          expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              update: expect.objectContaining({
+                sessionUpdate: 'agent_message_chunk',
+                _meta: expect.objectContaining({
+                  stopReason: 'Stopping per hook request',
+                }),
+              }),
             }),
           );
         });
@@ -2548,7 +2611,6 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
-          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
@@ -2668,6 +2730,8 @@ describe('Session', () => {
             // Not a cancellation: the session is blocked.
             expect(await outcome).toMatchObject({
               code: -32603,
+              // No cause: the message is not suffixed with "(undefined)".
+              message: unknown.message,
               data: { errorKind: 'managed_runtime_outcome_unknown' },
             });
             expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
@@ -2779,6 +2843,27 @@ describe('Session', () => {
           ).not.toHaveBeenCalled();
         });
 
+        it('keeps the error kind of a raw unknown outcome that carries a cause', async () => {
+          // A raw error can reach the prompt catch by a route that bypasses
+          // the tool batch, such as a cancelled turn's settlement.
+          const unknown = new ManagedRuntimeOutcomeUnknownError(
+            'The Runtime worker stopped answering for a tool call.',
+            { cause: new Error('read ECONNRESET') },
+          );
+          mockChat.sendMessageStream = vi.fn().mockRejectedValue(unknown);
+
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'continue' }],
+            }),
+          ).rejects.toMatchObject({
+            code: -32603,
+            message: `${unknown.message} (read ECONNRESET)`,
+            data: { errorKind: 'managed_runtime_outcome_unknown' },
+          });
+        });
+
         it('refuses a turn in a session that is blocked', async () => {
           const unknown = new ManagedRuntimeOutcomeUnknownError(
             'A cancelled Runtime tool call did not settle.',
@@ -2803,12 +2888,6 @@ describe('Session', () => {
 
       describe('PostToolUseFailure hook', () => {
         it('fires PostToolUseFailure hook when tool execution fails', async () => {
-          pinLegacyLoop();
-          const startExecutionSpanSpy = vi.spyOn(
-            core,
-            'startToolExecutionSpan',
-          );
-          const endExecutionSpanSpy = vi.spyOn(core, 'endToolExecutionSpan');
           const messageBus = {
             request: vi
               .fn()
@@ -2892,33 +2971,21 @@ describe('Session', () => {
               errorType: core.ToolErrorType.UNHANDLED_EXCEPTION,
             }),
           );
-          expect(startExecutionSpanSpy).toHaveBeenCalledOnce();
-          expect(startExecutionSpanSpy).toHaveBeenCalledWith({
-            toolName: 'read_file',
-            callId: 'call-1',
-          });
-          expect(endExecutionSpanSpy).toHaveBeenCalledOnce();
-          expect(endExecutionSpanSpy).toHaveBeenCalledWith(
-            expect.anything(),
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
             expect.objectContaining({
-              executionStatus: 'error',
-              errorType: core.ToolErrorType.UNHANDLED_EXCEPTION,
-            }),
-          );
-          expect(mockClient.extNotification).toHaveBeenCalledWith(
-            'qwen/notify/session/artifact-event',
-            expect.objectContaining({
-              sessionId: 'test-session-id',
-              source: 'hook',
-              hookEventName: 'PostToolUseFailure',
-              toolName: 'read_file',
-              toolCallId: 'call-1',
-              artifacts: [
-                {
-                  title: 'Failure report',
-                  workspacePath: 'reports/failure.html',
-                },
-              ],
+              update: expect.objectContaining({
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'call-1',
+                status: 'failed',
+                _meta: expect.objectContaining({
+                  artifacts: [
+                    {
+                      title: 'Failure report',
+                      workspacePath: 'reports/failure.html',
+                    },
+                  ],
+                }),
+              }),
             }),
           );
         });
@@ -3066,7 +3133,6 @@ describe('Session', () => {
         });
 
         it('delivers Pre and failure context when the tool returns an error', async () => {
-          pinLegacyLoop();
           const execute = vi.fn().mockResolvedValue({
             llmContent: 'Error: disk gone',
             returnDisplay: 'disk gone',
@@ -3085,11 +3151,13 @@ describe('Session', () => {
 
           expect(count(message, 'P02A_PRE')).toBe(1);
           expect(count(message, 'P02A_FAIL')).toBe(1);
-          const text = JSON.stringify(response);
-          expect(text.indexOf('P02A_PRE')).toBeLessThan(
-            text.indexOf('P02A_FAIL'),
-          );
-          expect(uiUpdates()).not.toContain('P02A_FAIL');
+          // Failure context is part of the error, so the client shows it as
+          // well; PreToolUse context is not shown there.
+          expect(response).toEqual({
+            error: 'disk gone\n\nP02A_FAIL\n\nP02A_PRE &lt;x&gt;',
+          });
+          expect(uiUpdates()).toContain('disk gone\\n\\nP02A_FAIL');
+          expect(uiUpdates()).not.toContain('P02A_PRE');
           expect(
             mockChatRecordingService.recordToolResult,
           ).toHaveBeenCalledWith(
@@ -3097,13 +3165,12 @@ describe('Session', () => {
             expect.objectContaining({
               callId: 'call-ctx',
               status: 'error',
-              error: new Error('disk gone'),
+              error: new Error('disk gone\n\nP02A_FAIL'),
             }),
           );
         });
 
         it('delivers Pre and failure context when the tool throws', async () => {
-          pinLegacyLoop();
           const execute = vi.fn().mockRejectedValue(new Error('Tool failed'));
           const { message, response } = await runReadFile(
             contextBus({
@@ -3114,10 +3181,11 @@ describe('Session', () => {
           );
 
           expect(response).toEqual({
-            error: 'Tool failed\n\nP02A_PRE &lt;x&gt;\n\nP02A_FAIL',
+            error: 'Tool failed\n\nP02A_FAIL\n\nP02A_PRE &lt;x&gt;',
           });
           expect(count(message, 'P02A_FAIL')).toBe(1);
-          expect(uiUpdates()).not.toContain('P02A_FAIL');
+          expect(uiUpdates()).toContain('Tool failed\\n\\nP02A_FAIL');
+          expect(uiUpdates()).not.toContain('P02A_PRE');
           expect(
             mockChatRecordingService.recordToolResult,
           ).toHaveBeenCalledWith(
@@ -3126,7 +3194,7 @@ describe('Session', () => {
               callId: 'call-ctx',
               status: 'error',
               errorType: core.ToolErrorType.UNHANDLED_EXCEPTION,
-              error: new Error('Tool failed'),
+              error: new Error('Tool failed\n\nP02A_FAIL'),
             }),
           );
         });
@@ -3241,7 +3309,6 @@ describe('Session', () => {
         ] as const)(
           'drops PreToolUse context when the turn is cancelled while notifying %s',
           async (_label, decision, updateStatus, recordedStatus) => {
-            pinLegacyLoop();
             const execute = vi.fn().mockResolvedValue({
               llmContent: 'done',
               returnDisplay: 'done',
@@ -3291,9 +3358,12 @@ describe('Session', () => {
                 mockChatRecordingService.recordToolResult.mock.calls,
               ),
             ).not.toContain('P02A_PRE');
-            expect(
-              JSON.stringify(vi.mocked(mockChat.addHistory).mock.calls),
-            ).not.toContain('P02A_PRE');
+            // History keeps the result, only without the context.
+            const history = JSON.stringify(
+              vi.mocked(mockChat.addHistory).mock.calls,
+            );
+            expect(history).toContain('"id":"call-ctx"');
+            expect(history).not.toContain('P02A_PRE');
             expect(
               JSON.stringify(vi.mocked(mockChat.sendMessageStream).mock.calls),
             ).not.toContain('P02A_PRE');
@@ -3855,7 +3925,6 @@ describe('Session', () => {
       it.each([core.ToolNames.AGENT, 'task', core.ToolNames.TOOL_CALL])(
         'starts every %s call of a fan-out concurrently, past the loop-detection threshold',
         async (callName) => {
-          pinLegacyLoop();
           const previousMaxConcurrency =
             process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'];
           delete process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'];
@@ -3917,8 +3986,10 @@ describe('Session', () => {
                 }),
             };
 
+            // The registry holds the tool under its own name; the scheduler
+            // resolves a legacy alias to that name before looking it up.
             mockToolRegistry.getTool.mockImplementation((name: string) =>
-              name === callName ? agentTool : undefined,
+              name === core.ToolNames.AGENT ? agentTool : undefined,
             );
             if (callName === core.ToolNames.TOOL_CALL) {
               const { ToolCallTool } = await import(
@@ -4265,14 +4336,15 @@ describe('Session', () => {
         (mockChat.sendMessageStream as ReturnType<typeof vi.fn>) = vi
           .fn()
           .mockImplementation(async (_model, req) => {
-            capture.parts = req.message ?? [];
+            capture.parts = (req.message ?? []).map((part: Part | string) =>
+              typeof part === 'string' ? { text: part } : part,
+            );
             return createEmptyStream();
           });
         return capture;
       };
 
       it('prepends plan-mode reminder when approval mode is PLAN (#1151)', async () => {
-        pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
         const capture = captureFirstTurnMessage();
 

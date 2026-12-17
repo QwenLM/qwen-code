@@ -39,6 +39,8 @@ describe('Managed CSI checkpoint evidence entry', () => {
           cwd: fileURLToPath(new URL('../..', import.meta.url)),
           env: {
             ...process.env,
+            NODE_OPTIONS:
+              `${process.env['NODE_OPTIONS'] ?? ''} --disable-warning=UNDICI-EHPA`.trim(),
             TSX_TSCONFIG_PATH: fileURLToPath(
               new URL('../../tsconfig.json', import.meta.url),
             ),

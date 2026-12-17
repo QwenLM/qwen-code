@@ -43,7 +43,7 @@ public class JdbcWakeRecoveryStore
     private static final int PROOF_PAGES = 32;
     static final long RETRY_MS = 30_000;
     private static final String UNOWNED = " (h.state = 'SEALED' OR (h.state = 'ACTIVE'"
-            + " AND (h.writer_lease_until IS NULL OR h.writer_lease_until <= " + ManagedSchemaTime.SQL_NOW + ")))";
+            + " AND (h.writer_lease_until IS NULL OR " + HeadLiveness.writerLapsed("h") + ")))";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final ReentrantLock cacheLock = new ReentrantLock();
