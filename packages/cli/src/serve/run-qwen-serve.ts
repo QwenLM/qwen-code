@@ -65,7 +65,7 @@ import {
   validateServeTuningBounds,
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   acquireSessionScannerWorkerMode,
   isSessionScannerWorkerEnabled,
