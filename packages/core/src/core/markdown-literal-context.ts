@@ -155,6 +155,10 @@ function matchesHtmlEnd(kind: HtmlBlockKind, text: string): boolean {
       return text.includes(']]>');
     case 'blank':
       return false;
+    default: {
+      const exhaustiveCheck: never = kind;
+      return exhaustiveCheck;
+    }
   }
 }
 
