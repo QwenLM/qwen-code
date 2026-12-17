@@ -11,7 +11,6 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const TURN_BOOKMARKS_MESSAGES_EN: Record<string, MessageEntry> = {
-  'timeline.bookmarks': 'Bookmarks',
   'timeline.bookmarked': 'Bookmarked',
   'timeline.addBookmark': 'Add bookmark',
   'timeline.removeBookmark': 'Remove bookmark',
@@ -28,7 +27,6 @@ export const TURN_BOOKMARKS_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const TURN_BOOKMARKS_MESSAGES_ZH: Record<string, MessageEntry> = {
-  'timeline.bookmarks': '书签',
   'timeline.bookmarked': '已收藏',
   'timeline.addBookmark': '添加书签',
   'timeline.removeBookmark': '取消书签',
@@ -41,7 +39,6 @@ export const TURN_BOOKMARKS_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const TURN_BOOKMARKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
-  'timeline.bookmarks': '書籤',
   'timeline.bookmarked': '已收藏',
   'timeline.addBookmark': '加入書籤',
   'timeline.removeBookmark': '移除書籤',
@@ -54,7 +51,6 @@ export const TURN_BOOKMARKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const TURN_BOOKMARKS_MESSAGES_RU: Record<string, MessageEntry> = {
-  'timeline.bookmarks': 'Закладки',
   'timeline.bookmarked': 'В закладках',
   'timeline.addBookmark': 'Добавить закладку',
   'timeline.removeBookmark': 'Удалить закладку',
@@ -69,7 +65,6 @@ export const TURN_BOOKMARKS_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const TURN_BOOKMARKS_MESSAGES_AR: Record<string, MessageEntry> = {
-  'timeline.bookmarks': 'الإشارات المرجعية',
   'timeline.bookmarked': 'محفوظ في الإشارات',
   'timeline.addBookmark': 'إضافة إشارة مرجعية',
   'timeline.removeBookmark': 'إزالة الإشارة المرجعية',

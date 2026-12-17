@@ -19,7 +19,6 @@ import { Button } from './ui/button';
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { MessageDeletionToolbar } from './MessageDeletionToolbar';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
-import { TurnBookmarksPopover } from './TurnBookmarksPopover';
 import { requestToast } from './ToastHost';
 import type { Message } from '../adapters/types';
 import { createPortal } from 'react-dom';
@@ -570,40 +569,10 @@ const DaemonSessionTranscriptViewport = forwardRef<
     void viewport.selectOrdinal(ordinal);
   };
   selectTurnRef.current = selectTurn;
-  const hasNarrowBookmarks =
-    globalNavigation &&
-    !navigationVisible &&
-    viewport.navigation.bookmarks.length > 0;
   const hasNarrowOutlineAction =
-    globalNavigation &&
-    !navigationVisible &&
-    (Boolean(props.timelineAction) || hasNarrowBookmarks);
+    globalNavigation && !navigationVisible && Boolean(props.timelineAction);
   const narrowAction = hasNarrowOutlineAction ? (
-    <div className={styles.headerAction}>
-      {props.timelineAction}
-      {hasNarrowBookmarks && (
-        <TurnBookmarksPopover
-          bookmarks={viewport.navigation.bookmarks}
-          chapters={viewport.navigation.chapters}
-          store={viewport.store}
-          compact
-          onSelect={selectTurn}
-          onRemoveBookmark={
-            viewport.navigation.bookmarksSupported
-              ? (turnId, scope) => {
-                  void viewport.store.toggleBookmark(turnId).catch(() => {
-                    requestToast(
-                      'error',
-                      t('timeline.bookmarkUpdateFailed'),
-                      scope ?? root.current,
-                    );
-                  });
-                }
-              : undefined
-          }
-        />
-      )}
-    </div>
+    <div className={styles.headerAction}>{props.timelineAction}</div>
   ) : undefined;
 
   // Approval centers global navigation against the outer chat wrap instead.

@@ -246,10 +246,6 @@ export interface DaemonHistoryNavigationStore
     firstTurnId: string,
     lastTurnId: string,
   ): Promise<string | null>;
-  getCachedChapterTitle(
-    firstTurnId: string,
-    lastTurnId: string,
-  ): string | undefined;
   captureLiveBoundary(): LiveHistoryBoundary;
   hasLiveOverlap(rangeId: string): boolean;
   openBeforeLive(
@@ -337,7 +333,6 @@ export function createDaemonTurnNavigationStore(
     { desired: boolean; fallback?: DaemonSessionTurnBookmark }
   >();
   const bookmarkFlights = new Map<string, Promise<void>>();
-  const chapterTitleCache = new Map<string, string>();
   let pageTable = createPageTable();
   let viewportSnapshot: DaemonHistoryViewportSnapshot = Object.freeze({
     revision: 0,
@@ -510,7 +505,6 @@ export function createDaemonTurnNavigationStore(
     serverBookmarks = EMPTY_BOOKMARKS;
     pendingBookmarks.clear();
     bookmarkFlights.clear();
-    chapterTitleCache.clear();
     pageTable = createPageTable();
     snapshot = Object.freeze({
       ...EMPTY_SNAPSHOT,
@@ -526,7 +520,6 @@ export function createDaemonTurnNavigationStore(
     removedPromptIds.clear();
     livePromptAliases = new Map();
     headRetryPending = false;
-    chapterTitleCache.clear();
     pageTable.reset();
     syncLiveRecordIds();
     snapshot = Object.freeze({
@@ -575,7 +568,6 @@ export function createDaemonTurnNavigationStore(
         serverBookmarks = EMPTY_BOOKMARKS;
         pendingBookmarks.clear();
         bookmarkFlights.clear();
-        chapterTitleCache.clear();
         pageTable.reset();
         pageTable.setLiveRecordIds(liveRecordIds);
         publish({
@@ -2128,7 +2120,6 @@ export function createDaemonTurnNavigationStore(
     serverBookmarks = EMPTY_BOOKMARKS;
     pendingBookmarks.clear();
     bookmarkFlights.clear();
-    chapterTitleCache.clear();
     pageTable.reset();
     publish({
       mode: 'legacy',
@@ -2301,23 +2292,12 @@ export function createDaemonTurnNavigationStore(
     async getChapterTitle(firstTurnId, lastTurnId) {
       const activeClient = client;
       const revision = viewportSnapshot.revision;
-      const key = `${firstTurnId}\0${lastTurnId}`;
-      const cached = chapterTitleCache.get(key);
-      if (cached !== undefined) return cached;
       if (!activeClient?.getChapterTitle) return null;
       const title = await activeClient.getChapterTitle(firstTurnId, lastTurnId);
-      if (
-        title &&
-        isCurrentClient(activeClient) &&
+      return isCurrentClient(activeClient) &&
         viewportSnapshot.revision === revision
-      ) {
-        chapterTitleCache.set(key, title);
-        return title;
-      }
-      return null;
-    },
-    getCachedChapterTitle(firstTurnId, lastTurnId) {
-      return chapterTitleCache.get(`${firstTurnId}\0${lastTurnId}`);
+        ? title
+        : null;
     },
     scanConversation,
     resolveMessageRecord: async (recordId, request) =>

@@ -29,12 +29,11 @@ Preserve the left rail's `8px` edge-to-edge gap, `10px` single-turn row height, 
   - Conversation stream (primary): a `14px` `Bookmark` icon button at the trailing edge of user message actions (`MessageTimestamp`). Hollow on hover/focus when unbookmarked; solid amber and persistently visible at rest when bookmarked.
   - Chapter preview popover (secondary): a per-row `Bookmark` icon button (persisting when bookmarked, revealed on hover/focus when unbookmarked) that calls `stopPropagation()` to toggle without jumping. When a chapter contains bookmarks, show a clickable amber filter pill (`[Bookmark] N`) next to the turn-count badge to filter the popover list to bookmarked turns only.
   - Rail keyboard shortcut: pressing `B` while a single-turn rail button has focus toggles its bookmark and announces the change via an `aria-live="polite"` region.
-- **Single-turn tooltip and cross-chapter bookmarks overview**:
-  - Keep single-turn `TooltipContent` non-interactive (`pointer-events: none`), prepending a `12px` solid amber `Bookmark` icon inline before the title for bookmarked turns.
-  - Mount `TurnBookmarksPopover` alongside the search action in the rail bottom action group (and narrow-viewport action slot) only when the session has at least one bookmark. Clicking the amber icon button with its count badge (`tabular-nums`, `99+` cap) opens an aligned popover (`min(320px, calc(100vw - 2rem))`, `14px` radius) listing bookmarks grouped by chapter when multiple chapters exist (flat otherwise), supporting direct `selectOrdinal` navigation and one-click removal.
+- **Single-turn tooltip**:
+  - Keep single-turn `TooltipContent` non-interactive (`pointer-events: none`), prepending a `12px` solid amber `Bookmark` icon inline before the title for bookmarked turns. Keep the bottom rail action slot unchanged (no extra floating bookmark badge button below the search icon).
 
 ## Verification
 
 - Core unit tests: sidecar round-trip, deduplication, cap enforcement, symlink/oversize rejection, empty-file cleanup, archive/unarchive/move/delete/conflict lifecycle in `SessionService`, and bookmark resolution/deleted-turn pruning in `SessionTranscriptReader.readTurnIndexPage`.
 - Daemon route tests: default and workspace-qualified `PUT`/`DELETE` routes, untrusted secondary rejection, 404 on unknown `turnId`, 409 on cap overflow, idempotent repeated `PUT`/`DELETE`, concurrent writes, and route-table parity.
-- SDK and Web Shell tests: public surface exports, store optimistic toggle, per-turn request coalescing, failure rollback, reconnect/deletion sync, rail amber dot and chapter filter rendering, `B` shortcut, `TurnBookmarksPopover` grouping/jump/remove, `MessageTimestamp` persistent bookmarked state, i18n parity across all five locales, and browser E2E verification.
+- SDK and Web Shell tests: public surface exports, store optimistic toggle, per-turn request coalescing, failure rollback, reconnect/deletion sync, rail amber dot and chapter filter rendering, `B` shortcut, `MessageTimestamp` persistent bookmarked state, i18n parity across all five locales, and browser E2E verification.

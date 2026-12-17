@@ -659,7 +659,7 @@ it('keeps individual marks when chapter stacks would use more space', async () =
   expect(container.querySelector('ol')?.style.height).toBe('400px');
 });
 
-it('renders Plan A amber bookmark indicators, B shortcut, chapter filter pill, and bookmarks overview popover', async () => {
+it('renders Plan A amber bookmark indicators, B shortcut, and chapter filter pill', async () => {
   const { state, store, select } = await setup(50, false);
   const toggleBookmark = vi
     .spyOn(store, 'toggleBookmark')
@@ -729,9 +729,6 @@ it('renders Plan A amber bookmark indicators, B shortcut, chapter filter pill, a
       createdAt: '2026-12-10T10:20:00.000Z',
     },
   ];
-
-  // Zero bookmarks renders no overview button.
-  expect(container.querySelector('[data-turn-bookmarks-trigger]')).toBeNull();
 
   await act(async () =>
     root.render(
@@ -833,44 +830,11 @@ it('renders Plan A amber bookmark indicators, B shortcut, chapter filter pill, a
     expect.objectContaining({ ordinal: 5 }),
   );
   expect(select).not.toHaveBeenCalled();
-  toggleBookmark.mockClear();
 
-  // Cross-chapter bookmarks overview trigger shows count badge and grouped list.
-  const overviewTrigger = container.querySelector<HTMLButtonElement>(
-    '[data-turn-bookmarks-trigger]',
+  // Selecting the filtered bookmarked row jumps to ordinal 5.
+  const rowJump = document.querySelector<HTMLButtonElement>(
+    '[data-chapter-turn-ordinal="5"]',
   )!;
-  expect(overviewTrigger).not.toBeNull();
-  expect(overviewTrigger.textContent).toBe('2');
-
-  await act(async () => overviewTrigger.click());
-  const overviewPopover = document.querySelector(
-    '[data-turn-bookmarks-popover]',
-  )!;
-  expect(overviewPopover).not.toBeNull();
-  expect(overviewPopover.textContent).toContain('Early finding');
-  expect(overviewPopover.textContent).toContain('Current chapter bookmark');
-
-  // Hovering a collapsed chapter while the bookmarks overview is open must not cover it.
-  await act(async () => {
-    const enter = new MouseEvent('pointerover', { bubbles: true });
-    Object.defineProperty(enter, 'pointerType', { value: 'mouse' });
-    firstChapterBtn.dispatchEvent(enter);
-  });
-  expect(document.querySelector('[data-turn-chapter-preview]')).toBeNull();
-
-  // Removing from overview calls toggle without selecting turn.
-  const removeBtn = overviewPopover.querySelector<HTMLButtonElement>(
-    '[data-bookmark-remove-turn="turn-45"]',
-  )!;
-  await act(async () => removeBtn.click());
-  expect(toggleBookmark).toHaveBeenCalledWith('turn-45', undefined);
-  expect(select).not.toHaveBeenCalled();
-
-  // Selecting from overview closes popover and calls onSelect with ordinal.
-  const jumpBtn = overviewPopover.querySelector<HTMLButtonElement>(
-    '[data-bookmark-turn-ordinal="5"]',
-  )!;
-  await act(async () => jumpBtn.click());
+  await act(async () => rowJump.click());
   expect(select).toHaveBeenCalledExactlyOnceWith(5);
-  expect(document.querySelector('[data-turn-bookmarks-popover]')).toBeNull();
 });

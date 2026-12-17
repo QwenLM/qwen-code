@@ -29,7 +29,7 @@ function recordEvent(turnIndex: number, isAssistant: boolean, text: string) {
   };
 }
 
-test('bookmarks toggle from messages, tint collapsed chapters, filter chapter previews, and jump via overview popover', async ({
+test('bookmarks toggle from messages, tint collapsed chapters, filter chapter previews, and jump to bookmarked turns', async ({
   page,
   baseURL,
 }) => {
@@ -212,22 +212,18 @@ test('bookmarks toggle from messages, tint collapsed chapters, filter chapter pr
   const rail = page.locator('[data-global-turn-navigation]');
   await expect(rail).toBeVisible();
 
-  // Collapsed first chapter carries bookmark state; bookmarks overview button shows badge 1.
+  // Collapsed first chapter carries bookmark state.
   const firstChapter = rail.locator('[data-turn-chapter="turn-0"]');
   await expect(firstChapter).toHaveAttribute(
     'data-chapter-has-bookmark',
     'true',
   );
-  const overviewTrigger = rail.locator('[data-turn-bookmarks-trigger]');
-  await expect(overviewTrigger).toBeVisible();
-  await expect(overviewTrigger).toHaveText('1');
 
   // Toggle bookmark from a live user message in the conversation stream.
   const lastToggle = page.locator('[data-message-bookmark-toggle]').last();
   await lastToggle.click({ force: true });
   await expect(lastToggle).toHaveAttribute('aria-pressed', 'true');
   await expect(lastToggle).toHaveAttribute('data-bookmarked', 'true');
-  await expect(overviewTrigger).toHaveText('2');
   const lastRailButton = rail.locator(`[data-turn-ordinal="${TURNS - 1}"]`);
   await expect(lastRailButton).toHaveAttribute('data-turn-bookmarked', 'true');
 
@@ -312,7 +308,7 @@ test('bookmarks toggle from messages, tint collapsed chapters, filter chapter pr
     });
   await page.mouse.move(0, 0);
 
-  // Open collapsed first chapter preview, filter to bookmarked turns only, verify turn-6 appears.
+  // Open collapsed first chapter preview, filter to bookmarked turns only, and jump to turn 6.
   await firstChapter.focus();
   await page.keyboard.press('Enter');
   const chapterPreview = page.locator('[data-turn-chapter-preview]');
@@ -323,34 +319,28 @@ test('bookmarks toggle from messages, tint collapsed chapters, filter chapter pr
   await expect(
     chapterPreview.locator('[data-chapter-turn-ordinal]'),
   ).toHaveCount(1);
-  await expect(
-    chapterPreview.locator('[data-chapter-turn-ordinal="6"]'),
-  ).toContainText('Question for turn 6');
-  await page.keyboard.press('Escape');
+  const bookmarkedRow = chapterPreview.locator(
+    '[data-chapter-turn-ordinal="6"]',
+  );
+  await expect(bookmarkedRow).toContainText('Question for turn 6');
+  await bookmarkedRow.click();
+
   await expect(chapterPreview).toBeHidden();
-
-  // Open cross-chapter bookmarks overview popover and jump to historical bookmarked turn 6.
-  await overviewTrigger.click();
-  const overviewPopover = page.locator('[data-turn-bookmarks-popover]');
-  await expect(overviewPopover).toBeVisible();
-  await expect(overviewPopover).toContainText('Question for turn 6');
-  await expect(overviewPopover).toContainText(`Question for turn ${TURNS - 1}`);
-  await overviewPopover.locator('[data-bookmark-turn-ordinal="6"]').click();
-
-  await expect(overviewPopover).toBeHidden();
   await expect.poll(() => anchoredRequests).toContain('turn-6');
   await expect(
     page.locator('[data-history-viewport="historical"]'),
   ).toBeVisible();
   await expect(page.getByText('Question for turn 6').first()).toBeVisible();
 
-  // Remove both bookmarks via the overview popover and confirm trigger disappears.
-  await overviewTrigger.click();
-  await expect(overviewPopover).toBeVisible();
-  await overviewPopover.locator('[data-bookmark-remove-turn="turn-6"]').click();
-  await expect(overviewTrigger).toHaveText('1');
-  await overviewPopover
-    .locator(`[data-bookmark-remove-turn="turn-${TURNS - 1}"]`)
-    .click();
-  await expect(overviewTrigger).toBeHidden();
+  // Unbookmark turn 6 from the historical user message and verify its rail mark clears.
+  const historicalToggle = page
+    .locator('[data-message-bookmark-toggle]')
+    .first();
+  await expect(historicalToggle).toHaveAttribute('aria-pressed', 'true');
+  await historicalToggle.click({ force: true });
+  await expect(historicalToggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(rail.locator('[data-turn-ordinal="6"]')).not.toHaveAttribute(
+    'data-turn-bookmarked',
+    'true',
+  );
 });

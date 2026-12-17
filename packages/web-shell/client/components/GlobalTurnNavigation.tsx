@@ -27,7 +27,6 @@ import type {
 import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../constants/sessions';
 import { useI18n } from '../i18n';
 import { Button } from './ui/button';
-import { TurnBookmarksPopover } from './TurnBookmarksPopover';
 import { TurnChapterMarker } from './TurnChapterMarker';
 import { requestToast } from './ToastHost';
 import {
@@ -115,12 +114,7 @@ export function GlobalTurnNavigation({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [bookmarkAnnouncement, setBookmarkAnnouncement] = useState('');
-  const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const bookmarks = state.bookmarks;
-  useEffect(() => {
-    if (bookmarks.length === 0) setBookmarksOpen(false);
-  }, [bookmarks.length]);
-  const suppressRailHover = bookmarksOpen && bookmarks.length > 0;
   const bookmarkedByOrdinal = useMemo(
     () => new Map(bookmarks.map((bookmark) => [bookmark.ordinal, bookmark])),
     [bookmarks],
@@ -492,7 +486,6 @@ export function GlobalTurnNavigation({
                       entries={entries}
                       bookmarks={bookmarksByChapter.get(chapter)}
                       bookmarksSupported={state.bookmarksSupported}
-                      suppressHover={suppressRailHover}
                       store={store}
                       triggerWidth={triggerWidth}
                       buttonProps={buttonProps}
@@ -560,44 +553,42 @@ export function GlobalTurnNavigation({
                           )}
                         </button>
                       </TooltipTrigger>
-                      {!suppressRailHover && (
-                        <TooltipContent
-                          side={isRtl ? 'left' : 'right'}
-                          sideOffset={36 - triggerWidth}
-                          collisionPadding={12}
-                          className={`${timelineStyles.sessionTimelinePreview} !animate-none max-w-none ring-0 [&_[data-slot=tooltip-arrow]]:hidden!`}
-                        >
-                          {isBookmarked ? (
-                            <span className="flex items-start gap-1.5">
-                              <BookmarkIcon
-                                width={12}
-                                height={12}
-                                fill="currentColor"
-                                className={`${bookmarkStyles.bookmarkIcon} mt-0.5 shrink-0`}
-                                aria-hidden="true"
-                              />
-                              <span className="line-clamp-2 text-sm font-semibold">
-                                {label ??
-                                  t('timeline.turnPrefix', {
-                                    index: ordinal + 1,
-                                  })}
-                              </span>
-                            </span>
-                          ) : (
+                      <TooltipContent
+                        side={isRtl ? 'left' : 'right'}
+                        sideOffset={36 - triggerWidth}
+                        collisionPadding={12}
+                        className={`${timelineStyles.sessionTimelinePreview} !animate-none max-w-none ring-0 [&_[data-slot=tooltip-arrow]]:hidden!`}
+                      >
+                        {isBookmarked ? (
+                          <span className="flex items-start gap-1.5">
+                            <BookmarkIcon
+                              width={12}
+                              height={12}
+                              fill="currentColor"
+                              className={`${bookmarkStyles.bookmarkIcon} mt-0.5 shrink-0`}
+                              aria-hidden="true"
+                            />
                             <span className="line-clamp-2 text-sm font-semibold">
                               {label ??
                                 t('timeline.turnPrefix', {
                                   index: ordinal + 1,
                                 })}
                             </span>
-                          )}
-                          {entry?.detail && (
-                            <span className="line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
-                              {entry.detail}
-                            </span>
-                          )}
-                        </TooltipContent>
-                      )}
+                          </span>
+                        ) : (
+                          <span className="line-clamp-2 text-sm font-semibold">
+                            {label ??
+                              t('timeline.turnPrefix', {
+                                index: ordinal + 1,
+                              })}
+                          </span>
+                        )}
+                        {entry?.detail && (
+                          <span className="line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
+                            {entry.detail}
+                          </span>
+                        )}
+                      </TooltipContent>
                     </Tooltip>
                   )}
                 </li>
@@ -605,27 +596,7 @@ export function GlobalTurnNavigation({
             })}
           </ol>
         </div>
-        {bookmarks.length > 0 ? (
-          <div className={bookmarkStyles.railActions}>
-            {action}
-            <TurnBookmarksPopover
-              bookmarks={bookmarks}
-              chapters={state.chapters}
-              store={store}
-              standaloneAction={!action}
-              onOpenChange={setBookmarksOpen}
-              onSelect={onSelect}
-              onRemoveBookmark={
-                state.bookmarksSupported
-                  ? (turnId, scope) =>
-                      handleToggleBookmark(turnId, undefined, scope)
-                  : undefined
-              }
-            />
-          </div>
-        ) : (
-          action
-        )}
+        {action}
         {failed && (
           <Button
             variant="ghost"

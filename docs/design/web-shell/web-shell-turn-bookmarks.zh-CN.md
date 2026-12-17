@@ -29,12 +29,11 @@
   - 对话流消息区（主入口）：用户消息操作区（`MessageTimestamp`）尾端的 `14px` `Bookmark` 图标按钮。未收藏时悬停或聚焦显示空心图标；已收藏时在静息态常驻显示实心琥珀图标。
   - 章节预览浮卡（次入口）：每条轮次行右侧提供 `Bookmark` 切换按钮（已收藏常驻实心，未收藏悬停/聚焦显现空心），点击调用 `stopPropagation()` 仅切换收藏不触发跳转。当该章含书签时，头部轮数胶囊旁显示可点击的琥珀筛选胶囊（`[Bookmark] N`），一键切换仅看本章书签。
   - 轨道键盘快捷键：焦点位于单轮轨道按钮时按 `B` 切换书签状态，并通过 `aria-live="polite"` 区域轻量播报变更。
-- **单轮预览卡与跨章节书签总览**：
-  - 单轮 `TooltipContent` 保持 `pointer-events: none` 不粘滞，仅在已收藏轮次的标题前同行前置 `12px` 实心琥珀 `Bookmark` 图标。
-  - 仅当当前会话书签数大于 0 时，在轨道底部操作区搜索按钮旁（以及窄屏头部操作槽）挂载 `TurnBookmarksPopover`。点击带数字角标（`tabular-nums`，超过 99 显示 `99+`）的琥珀书签按钮，打开水平对齐的书签总览浮卡（`min(320px, calc(100vw - 2rem))`，圆角 `14px`）；多章节时按章节分组展示，单章节平铺，支持直接 `selectOrdinal` 跳转与一键取消收藏。
+- **单轮预览卡**：
+  - 单轮 `TooltipContent` 保持 `pointer-events: none` 不粘滞，仅在已收藏轮次的标题前同行前置 `12px` 实心琥珀 `Bookmark` 图标。轨道底部操作区保持原有简洁形态，不在搜索按钮下方额外增加书签角标按钮。
 
 ## 验证
 
 - Core 单元测试：sidecar 读写去重、500 条上限、符号链接与超大文件拒绝、空列表删文件，`SessionService` 归档/解档/迁移/删除/冲突生命周期，以及 `SessionTranscriptReader.readTurnIndexPage` 书签解析与已删除轮次自动过滤。
 - Daemon 路由测试：默认与 workspace 限定 `PUT`/`DELETE` 路由、未信任次级 workspace 拒绝、未知 `turnId` 返回 404、超限返回 409、重复 `PUT`/`DELETE` 幂等、并发写入串行化以及路由表一致性校验。
-- SDK 与 Web Shell 测试：公共导出面、store 乐观更新、同 `turnId` 并发合并、失败回滚、重连与删消息同步、轨道琥珀微点与章节筛选、键盘 `B` 快捷键、`TurnBookmarksPopover` 分组跳转与移除、`MessageTimestamp` 常驻收藏态、五语种 i18n 完备性及浏览器端到端验证。
+- SDK 与 Web Shell 测试：公共导出面、store 乐观更新、同 `turnId` 并发合并、失败回滚、重连与删消息同步、轨道琥珀微点与章节筛选、键盘 `B` 快捷键、`MessageTimestamp` 常驻收藏态、五语种 i18n 完备性及浏览器端到端验证。

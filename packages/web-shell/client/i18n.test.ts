@@ -1466,7 +1466,6 @@ describe('web-shell zh-TW locale', () => {
       expect(t('timeline.chapterTurns', { count: 12 })).not.toBe(
         en('timeline.chapterTurns', { count: 12 }),
       );
-      expect(t('timeline.bookmarks')).not.toBe(en('timeline.bookmarks'));
       expect(t('timeline.bookmarked')).not.toBe(en('timeline.bookmarked'));
       expect(t('timeline.addBookmark')).not.toBe(en('timeline.addBookmark'));
       expect(t('timeline.removeBookmark')).not.toBe(

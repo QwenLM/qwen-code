@@ -32,7 +32,6 @@ export function TurnChapterMarker({
   entries,
   bookmarks,
   bookmarksSupported = false,
-  suppressHover = false,
   store,
   triggerWidth = 0,
   buttonProps,
@@ -43,7 +42,6 @@ export function TurnChapterMarker({
   entries: ReadonlyMap<number, DaemonSessionTurnIndexEntry>;
   bookmarks?: readonly DaemonSessionTurnBookmark[];
   bookmarksSupported?: boolean;
-  suppressHover?: boolean;
   store: DaemonHistoryNavigationStore;
   triggerWidth?: number;
   buttonProps: ComponentProps<'button'>;
@@ -126,13 +124,6 @@ export function TurnChapterMarker({
   }, [missing, store]);
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
-    if (!suppressHover || !open) return;
-    clearTimeout(timer.current);
-    openedByActivation.current = false;
-    setOpen(false);
-    setFilterBookmarksOnly(false);
-  }, [suppressHover, open]);
-  useEffect(() => {
     if (!open || !closed || title !== undefined) return;
     let current = true;
     const delay = setTimeout(() => {
@@ -194,7 +185,6 @@ export function TurnChapterMarker({
           data-chapter-has-bookmark={hasBookmarks || undefined}
           onPointerEnter={(event) => {
             if (
-              !suppressHover &&
               event.pointerType === 'mouse' &&
               !(open && openedByActivation.current)
             )
