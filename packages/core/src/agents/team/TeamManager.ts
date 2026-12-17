@@ -1443,13 +1443,20 @@ export class TeamManager {
         for (const from of new Set(
           newMessages.map((message) => message.from),
         )) {
+          const expiredNotice =
+            'Your report expired before the leader could read it. The leader can no longer accept this queued report. Wait for fresh instructions before resending it.';
+          // A recovered team writes `members: []`, so `sendMessage` cannot
+          // resolve the sender; the mailbox still can.
           this.fireAndForget(
             'expireLeaderReport',
-            this.sendMessage(
-              from,
-              'Your report expired before the leader could read it. The leader can no longer accept this queued report. Wait for fresh instructions before resending it.',
-              LEADER_NAME,
-            ),
+            findMemberByName(this.teamFile.members, from)
+              ? this.sendMessage(from, expiredNotice, LEADER_NAME)
+              : writeMessage(this.teamFile.name, from, {
+                  from: LEADER_NAME,
+                  text: expiredNotice,
+                  timestamp: new Date().toISOString(),
+                  read: false,
+                }),
           );
         }
       },

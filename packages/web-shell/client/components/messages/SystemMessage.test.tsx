@@ -1279,6 +1279,38 @@ describe('background continuation', () => {
     expect(details).not.toHaveBeenCalled();
   });
 
+  it('names a teammate report and offers no details to open', () => {
+    const details = vi.fn();
+    const container = render(
+      <SubagentDetailsProvider onOpen={vi.fn()} onOpenBackground={details}>
+        <SystemMessage
+          content="Report from the teammate"
+          variant="info"
+          source="background_notification_turn_started"
+          data={{
+            turnId: 'turn-2',
+            taskId: 'team:crew',
+            kind: 'teammate',
+            startedAt: 100,
+            label: 'researcher: done',
+            backgroundTask: { status: 'completed' },
+          }}
+        />
+      </SubagentDetailsProvider>,
+    );
+    expect(container.textContent).toContain(
+      'Teammate message·researcher: done',
+    );
+    // A teammate report carries the team name as its task id, so the task
+    // registry has nothing to open for it either.
+    expect(
+      [...container.querySelectorAll('button')].map((button) =>
+        button.textContent?.trim(),
+      ),
+    ).not.toContain('View details');
+    expect(details).not.toHaveBeenCalled();
+  });
+
   it('names a teammate message without offering unrelated task details', () => {
     const container = render(
       <SubagentDetailsProvider onOpen={vi.fn()} onOpenBackground={vi.fn()}>

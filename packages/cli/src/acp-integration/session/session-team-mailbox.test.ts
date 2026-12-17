@@ -629,6 +629,9 @@ describe('Session', () => {
             notificationAbortController: AbortController;
           }
         ).notificationAbortController.signal;
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
         const foreground = session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'Run in the foreground.' }],
