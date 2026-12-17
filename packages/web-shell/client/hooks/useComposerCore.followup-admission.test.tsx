@@ -171,4 +171,41 @@ describe('follow-up chip admission', () => {
       'sync false',
     );
   });
+
+  it('commits once when the host calls back synchronously and again after settlement', async () => {
+    let repeat: (() => void) | undefined;
+    const onSubmit = vi.fn((...args: unknown[]) => {
+      const commit = args[3] as (() => void) | undefined;
+      commit?.();
+      repeat = commit;
+      return false;
+    });
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={null}>
+            <Harness onSubmit={onSubmit} />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    const commitAccepted = vi.fn();
+    act(() => {
+      expect(
+        latest!.selectFollowupChip('sync and repeat', commitAccepted),
+      ).toBe(true);
+    });
+    expect(commitAccepted).toHaveBeenCalledOnce();
+    await act(async () => {
+      repeat?.();
+      await Promise.resolve();
+    });
+    expect(commitAccepted).toHaveBeenCalledOnce();
+    expect(
+      JSON.parse(localStorage.getItem(getPromptHistoryStorageKey()) ?? '[]'),
+    ).toEqual(['sync and repeat']);
+  });
 });

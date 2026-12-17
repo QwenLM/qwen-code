@@ -510,6 +510,7 @@ type MockComposerHandle = {
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
   setText: (text: string) => void;
+  saveCurrentDraftToHistory: () => void;
   restoreImages: (
     images: readonly { data: string; media_type: string }[],
   ) => void;
@@ -1056,6 +1057,8 @@ const {
       workspaceRuntime: undefined as typeof mockWorkspace | undefined,
       recoveryVersion: 0,
       prompt: 'hello',
+      savedDrafts: [] as string[],
+      shellMode: false,
       inputAnnotations: undefined as DaemonInputAnnotation[] | undefined,
       promptImages: undefined as
         | { data: string; media_type: string }[]
@@ -1957,7 +1960,7 @@ vi.mock('../components/ChatEditor', async () => {
                   testState.inputAnnotations?.length,
               ),
             hasInput: () => testState.prompt.trim().length > 0,
-            isShellMode: () => false,
+            isShellMode: () => testState.shellMode,
             addTags: editorAddTags,
             carryDraftToWorkspace: editorCarryDraft,
             insertText: (text, options) => {
@@ -1981,6 +1984,9 @@ vi.mock('../components/ChatEditor', async () => {
             getText: () => testState.prompt,
             setText: (text) => {
               testState.prompt = text;
+            },
+            saveCurrentDraftToHistory: () => {
+              testState.savedDrafts.push(testState.prompt);
             },
             restoreImages: editorRestoreImages,
             restoreFiles: editorRestoreFiles,
@@ -4662,6 +4668,8 @@ beforeEach(() => {
     new Error('Subagent details unavailable'),
   );
   testState.prompt = 'hello';
+  testState.savedDrafts = [];
+  testState.shellMode = false;
   testState.inputAnnotations = undefined;
   testState.promptImages = undefined;
   testState.streamingState = 'idle';

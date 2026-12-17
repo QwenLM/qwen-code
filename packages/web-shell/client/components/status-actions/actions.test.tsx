@@ -435,6 +435,9 @@ it.each(WEB_SHELL_LANGUAGES)(
       act(() => host.querySelector('button')!.click());
       expect(editor.insertText).not.toHaveBeenCalled();
       expect(expand).not.toHaveBeenCalled();
+      expect(host.querySelector('[role=status]')?.textContent).toBe(
+        text.draftRefused,
+      );
       editor.isShellMode.mockReturnValueOnce(true);
       act(() => host.querySelector('button')!.click());
       expect(editor.insertText).not.toHaveBeenCalled();
