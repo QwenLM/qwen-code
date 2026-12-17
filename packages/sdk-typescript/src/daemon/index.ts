@@ -5,8 +5,15 @@
  */
 
 export type {
+  DaemonCleanupCategory,
+  DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
+  DaemonCleanupReason,
+  DaemonCleanupReport,
+  DaemonCleanupRunRequest,
+  DaemonCleanupRunResponse,
   DaemonCleanupSnapshot,
+  DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
 export type {
   ManagedPackageManifest,
@@ -808,6 +815,12 @@ export type {
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';
+export type {
+  AutofixFleetAuditEntry,
+  AutofixFleetAuditTriggerResponse,
+  AutofixFleetCollisionGroupSummary,
+  PrWatchAuditPhase,
+} from './autofix-fleet-types.js';
 export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
