@@ -9,6 +9,7 @@
  * lists it (`GET /autofix-pr/watches`, advertised as `autofix_pr_watches`).
  */
 export interface DaemonAutofixPrWatch {
+  strict?: boolean;
   health?:
     | 'initializing'
     | 'watching'

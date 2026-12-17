@@ -428,6 +428,8 @@ export function isPrOpenForAutofix(state?: string): boolean {
 
 export interface IndexedAutofixPrWatch {
   watch: DaemonAutofixPrWatch;
+  strictInOtherClone?: boolean;
+  cloneHeadMismatch?: boolean;
   phase: AutofixPrWatchPhase;
   workspaceKey: string;
   workspaceCwd?: string;
@@ -530,6 +532,16 @@ export function indexAutofixPrWatches(
         const totalIdleCheckedOnce = terminal
           ? false
           : existing.idleCheckedOnce || cloneIdleCheckedOnce;
+        const cloneHeadMismatch =
+          existing.cloneHeadMismatch ||
+          !existing.watch.headSha ||
+          !watch.headSha ||
+          existing.watch.headSha !== watch.headSha;
+        const strictInOtherClone =
+          existing.strictInOtherClone ||
+          (PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]
+            ? existing.watch.strict === true
+            : watch.strict === true);
         if (PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]) {
           index.set(key, {
             watch,
@@ -537,6 +549,8 @@ export function indexAutofixPrWatches(
             workspaceKey,
             ...(workspaceCwd ? { workspaceCwd } : {}),
             ...(listRoot ? { listRoot } : {}),
+            ...(strictInOtherClone ? { strictInOtherClone } : {}),
+            ...(cloneHeadMismatch ? { cloneHeadMismatch } : {}),
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
             idleCheckedOnce: totalIdleCheckedOnce,
@@ -544,6 +558,8 @@ export function indexAutofixPrWatches(
         } else {
           index.set(key, {
             ...existing,
+            ...(strictInOtherClone ? { strictInOtherClone } : {}),
+            ...(cloneHeadMismatch ? { cloneHeadMismatch } : {}),
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
             idleCheckedOnce: totalIdleCheckedOnce,

@@ -252,6 +252,22 @@ describe('web-shell i18n catalog', () => {
     },
   );
 
+  it.each([
+    ['en', 'Brand name', 'Brand logo'],
+    ['zh-CN', '品牌名称', '品牌 Logo'],
+    ['zh-TW', '品牌名稱', '品牌 Logo'],
+    ['ru', 'Название бренда', 'Логотип бренда'],
+    ['ar', 'اسم العلامة التجارية', 'شعار العلامة التجارية'],
+  ] as const)('localizes brand settings in %s', (locale, name, logo) => {
+    const t = getTranslator(locale);
+    expect(t('settings.label.ui.brand.name')).toBe(name);
+    expect(t('settings.label.ui.brand.logoPath')).toBe(logo);
+    expect(t('settings.description.ui.brand.name')).toContain('80');
+    expect(t('settings.description.ui.brand.logoPath')).toContain(
+      'brand/team.svg',
+    );
+  });
+
   it('provides the traditional Chinese retention setting', () => {
     expect(getTranslator('zh-TW')('settings.label.worktree.maxRetained')).toBe(
       '保留的會話 Worktree 上限',

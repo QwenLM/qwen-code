@@ -369,8 +369,7 @@ import {
 } from './components/panels/EnvironmentPanel';
 import {
   AgentsManagerPage,
-  ChannelEventsPage,
-  ChannelsManagerPage,
+  ChannelsHubPage,
   DaemonConnectionsSettings,
   DaemonStatusDialog,
   ExtensionsManagerPage,
@@ -765,6 +764,7 @@ import {
 } from './i18n';
 import { CapacityRecoveryDialog } from './components/workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from './hooks/useCapacityRecovery';
+import { useCapacityRecoveryDraftRestore } from './hooks/use-capacity-recovery-draft-restore';
 import {
   getWorktreeGitLockedError,
   getWorktreeRestoreIntegrityError,
@@ -840,6 +840,7 @@ import {
   shouldShowPendingWelcomePrompt,
   type PendingWelcomePrompt,
 } from './utils/pending-welcome-prompt';
+import { createEarlyPromptCommit } from './utils/early-prompt-commit';
 import { titleFromPrompt } from './utils/sessionTitleFromPrompt';
 import {
   getComposerPlaceholderKey,
@@ -4589,12 +4590,15 @@ export function App({
   const {
     intent: capacityRecovery,
     offer: offerCapacityRecovery,
-    dismiss: dismissCapacityRecovery,
+    dismiss: dismissCapacityRecoveryDialog,
   } = useCapacityRecovery(
     workspace.client,
     workspace.capabilities?.features,
     connection,
     sessionActions,
+  );
+  const capacityRecoveryDraft = useCapacityRecoveryDraftRestore(
+    dismissCapacityRecoveryDialog,
   );
   const reloadTranscript = useCallback(
     async (signal: AbortSignal) => {
@@ -12023,7 +12027,17 @@ export function App({
     sidebarOptions.primaryNav?.items?.includes('live') !== false;
   const channelNavigationEnabled =
     projectFeaturesAvailable &&
-    (sidebarOptions.primaryNav?.items?.includes('channelEvents') ?? true);
+    sidebarOptions.primaryNav?.items?.includes('channelEvents') === true;
+  const channelEventsRouteAllowed =
+    projectFeaturesAvailable &&
+    (sidebarOptions.primaryNav?.items?.some(
+      (item) => item === 'channels' || item === 'channelEvents',
+    ) ??
+      false);
+  // `/channel-events` is the legacy deep link into the Channels hub's logs
+  // tab; both panels render and key the same hub instance.
+  const channelsHubActive =
+    activePanel === 'channels' || activePanel === 'channel-events';
   useEffect(() => {
     setSidebarSection((current) =>
       liveSidebarEnabled && connection.sessionContext?.kind === 'live'
@@ -12038,8 +12052,12 @@ export function App({
     liveSidebarEnabled,
   ]);
   useEffect(() => {
-    if (activePanel === 'channels' || activePanel === 'live') {
-      setSidebarSection(activePanel);
+    if (channelsHubActive) {
+      setSidebarSection('channels');
+      return;
+    }
+    if (activePanel === 'live') {
+      setSidebarSection('live');
       return;
     }
     // Closing a panel returns to the chat. Keep a still-valid current
@@ -12061,6 +12079,7 @@ export function App({
     }
   }, [
     activePanel,
+    channelsHubActive,
     channelSidebarEnabled,
     connection.sessionContext?.kind,
     liveSidebarEnabled,
@@ -12083,7 +12102,9 @@ export function App({
     activePanel === 'agents' ||
     activePanel === 'extensions'
       ? 'home'
-      : activePanel) ??
+      : channelsHubActive && !channelNavigationEnabled
+        ? 'channels'
+        : activePanel) ??
     (mainView === 'chat' || mainView === 'cockpit' || mainView === 'split'
       ? (sidebarSection === 'channels' && channelSidebarEnabled) ||
         (sidebarSection === 'live' && liveSidebarEnabled)
@@ -12192,9 +12213,11 @@ export function App({
             (page !== 'live' || liveSidebarEnabled) &&
             (page !== 'pr-watches' || prWatchesAvailable) &&
             (page !== 'artifacts' || workspaceArtifactLibraryAvailable) &&
-            (page !== 'channel-events' || channelNavigationEnabled) &&
-            (hostSidebar?.primaryNav?.items?.some(
-              (item) => item === primaryItem,
+            (page !== 'channel-events' || channelEventsRouteAllowed) &&
+            (hostSidebar?.primaryNav?.items?.some((item) =>
+              page === 'channel-events'
+                ? item === 'channels' || item === 'channelEvents'
+                : item === primaryItem,
             ) ??
               true)) ||
           // An explicit scheduled-tasks opening can also come from the task
@@ -12253,7 +12276,7 @@ export function App({
     liveSidebarEnabled,
     prWatchesAvailable,
     workspaceArtifactLibraryAvailable,
-    channelNavigationEnabled,
+    channelEventsRouteAllowed,
     workspaceCapabilitiesReady,
   ]);
   useEffect(() => {
@@ -13017,7 +13040,7 @@ export function App({
     activePanel === 'skills' ||
     activePanel === 'agents' ||
     activePanel === 'plugins' ||
-    activePanel === 'channels' ||
+    channelsHubActive ||
     activePanel === 'event-inbox' ||
     activePanel === 'live' ||
     activePanel === 'workspaces' ||
@@ -13026,7 +13049,7 @@ export function App({
     activePanel === 'plugins'
       ? pluginTabRef
       : activePanel === 'extensions' ||
-          activePanel === 'channels' ||
+          channelsHubActive ||
           activePanel === 'event-inbox' ||
           activePanel === 'live' ||
           activePanel === 'workspaces'
@@ -21499,6 +21522,7 @@ export function App({
     ],
   );
   const autofixPrFleet = useAutofixPrFleet({
+    strictUnavailableMessage: t('watchFleet.option.strictUnavailable'),
     enabled: autofixPrEnabled,
     activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
     baseUrl: workspace.baseUrl,
@@ -22695,6 +22719,28 @@ export function App({
         let submittedExtraBlocks: PromptContentBlock[] | undefined;
         let admitted = false;
         let admissionStarted = false;
+        let earlyAllocatedSessionId: string | undefined;
+        const earlyCommit = createEarlyPromptCommit({
+          startedWithoutSession,
+          deferred: deferComposerCommit,
+          commit: commitComposerAccepted,
+          optimisticUserMessage: opts?.optimisticUserMessage,
+          retry: opts?.retry,
+          overloadPaused: overloadPausedRef.current && !managedModeRef.current,
+          managedMode: managedModeRef.current,
+          text: promptText,
+          images: promptImages,
+          files: promptFiles,
+          getText: () => submittedPromptText,
+          getInputAnnotations: () => submittedInputAnnotations,
+          getEditor: () => editorRef.current,
+          owner: admissionOwner,
+          getCurrentSessionId: () => connectionRef.current.sessionId,
+          getCurrentSourceVersion: () => composerSourceVersionRef.current,
+          getAllocatedSessionId: () => earlyAllocatedSessionId,
+        });
+        const clearOnPromptStart =
+          clearComposerOnPromptStart && !earlyCommit.committed;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
         const releaseUnusedImages = () =>
           discardSubmittedPastedImages(promptImages);
@@ -22712,8 +22758,8 @@ export function App({
               ...sendOptions,
               inputAnnotations: submittedInputAnnotations,
               idempotencyKey: submissionIdempotencyKey,
-              clearComposerOnPromptStart:
-                !recovering && clearComposerOnPromptStart,
+              clearComposerOnPromptStart: !recovering && clearOnPromptStart,
+              onCancelledBeforeAdmission: earlyCommit.restoreIfCommitted,
               ...(recovering
                 ? {
                     ...(submittedExtraBlocks
@@ -22721,7 +22767,6 @@ export function App({
                       : {}),
                     skipPrepareSubmit: true,
                     skipSubmitBefore: true,
-                    onSessionAllocated,
                     beforeAdmission: async () => {
                       if (
                         !metadata?.isCurrentDraft?.({
@@ -22744,8 +22789,12 @@ export function App({
                 submittedExtraBlocks =
                   extraBlocks.length > 0 ? [...extraBlocks] : undefined;
               },
+              onSessionAllocated: (sessionId: string) => {
+                earlyAllocatedSessionId = sessionId;
+                onSessionAllocated?.(sessionId);
+              },
               commitComposerAccepted:
-                !recovering && clearComposerOnPromptStart
+                !recovering && clearOnPromptStart
                   ? commitComposerAccepted
                   : undefined,
               onAdmissionStarted: () => {
@@ -22754,7 +22803,8 @@ export function App({
               onAdmitted: () => {
                 admitted = true;
                 acknowledgeReminder?.();
-                if (recovering) commitComposerAccepted?.();
+                if (recovering && !earlyCommit.committed)
+                  commitComposerAccepted?.();
               },
               ...(trackSendFailure
                 ? {
@@ -22767,7 +22817,9 @@ export function App({
                 : {}),
             },
           ).catch((error: unknown) => {
-            if (!admissionOwnerIsCurrent()) return;
+            if (!admissionOwnerIsCurrent()) {
+              return earlyCommit.restore();
+            }
             if (
               !recovering &&
               !admissionStarted &&
@@ -22778,6 +22830,7 @@ export function App({
                 isCurrent: () =>
                   admissionOwnerIsCurrent() && metadata.isCurrentDraft!(),
                 resume: () => {
+                  capacityRecoveryDraft.schedule(undefined);
                   const retry = (
                     onSessionAllocated?: (sessionId: string) => void,
                   ) =>
@@ -22789,8 +22842,10 @@ export function App({
                     : retry();
                 },
               })
-            )
+            ) {
+              capacityRecoveryDraft.schedule(earlyCommit.restore);
               return;
+            }
             const failedMessage = optimisticUserMessage;
             const definitelyRejected =
               isDefinitelyRejectedPromptAdmission(error);
@@ -22842,15 +22897,7 @@ export function App({
               !admissionStarted &&
               (startedWithoutSession || !failedMessage)
             ) {
-              const editor = editorRef.current;
-              if (editor && !editor.hasInput()) {
-                editor.setText(submittedPromptText);
-                if (promptImages?.length) editor.restoreImages(promptImages);
-                if (promptFiles?.length) editor.restoreFiles(promptFiles);
-                if (submittedInputAnnotations?.length) {
-                  editor.restoreInputAnnotations?.(submittedInputAnnotations);
-                }
-              }
+              earlyCommit.restore();
             }
             reportError(error, errorMessage);
           });
@@ -24167,6 +24214,7 @@ export function App({
     },
     [
       offerCapacityRecovery,
+      capacityRecoveryDraft,
       beginPromptPreparation,
       refuseModelSetup,
       sendPrompt,
@@ -26542,13 +26590,13 @@ export function App({
     sidebarPage,
   });
   const { leadingTail, prDetails, hasStatusActions } = useStatusTail({
+    language: selectedLanguage,
     prOptions:
       sessionIsStandalone ||
       hasQueuedPrompts ||
       !canStartAutofixInWorkspace(activeWorkspaceCwd)
         ? undefined
         : {
-            language: selectedLanguage,
             watch: autofixPrContextValue,
             // Keep every action in the tail when the header details surface
             // cannot render; only truncate when that sheet holds the full list.
@@ -27667,7 +27715,7 @@ export function App({
         >
           <GeneratedUiRuntimeProvider>
           {mcpAppMessages.review}
-          {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={dismissCapacityRecovery} />}
+          {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={capacityRecoveryDraft.onClose} onCancel={capacityRecoveryDraft.onCancel} />}
           {!onToast && (
             <ToastHost
               toasts={toasts}
@@ -29081,6 +29129,8 @@ export function App({
                                 ? t('plugins.title')
                               : activePanel === 'channels'
                                 ? t('sidebar.channelSettings')
+                              : activePanel === 'channel-events'
+                                ? t('channels.tabs.logs')
                               : activePanel === 'live'
                                 ? t('sidebar.liveSettings')
                                 : activePanel === 'workspaces'
@@ -29195,7 +29245,10 @@ export function App({
                         ? styles.customPanelBody
                         : styles.panelBody
                     }
-                    key={activeCustomPanel?.panelKey ?? activePanel}
+                    key={
+                      activeCustomPanel?.panelKey ??
+                      (channelsHubActive ? 'channels' : activePanel)
+                    }
                   >
                     <ShadowDomBoundary
                       enabled={
@@ -29449,26 +29502,24 @@ export function App({
                           workspaceId: managedWorkspaceId ?? undefined,
                         } : undefined}
                       />
-                    ) : activePanel === 'channels' ? (
-                      <ChannelsManagerPage
+                    ) : channelsHubActive ? (
+                      <ChannelsHubPage
                         channelSetupTypes={channelSetupTypes}
+                        activeTab={
+                          activePanel === 'channel-events' ? 'logs' : 'settings'
+                        }
+                        onTabChange={(tab) =>
+                          openPanel(tab === 'logs' ? 'channel-events' : 'channels')
+                        }
                         onClose={
-                          channelSidebarEnabled && navigationRailVisible
+                          (channelSidebarEnabled || channelNavigationEnabled) &&
+                          navigationRailVisible
                             ? undefined
                             : returnToChat
                         }
                         initialFocusRef={panelHeadingRef}
                         initialWorkspaceCwd={channelsWorkspaceCwd}
                         navigationRequest={channelsNavigationRequest}
-                      />
-                    ) : activePanel === 'channel-events' ? (
-                      <ChannelEventsPage
-                        onClose={
-                          channelNavigationEnabled && navigationRailVisible
-                            ? undefined
-                            : returnToChat
-                        }
-                        initialFocusRef={panelHeadingRef}
                       />
                     ) : activePanel === 'live' ? (
                       <div className="-mx-5 -mt-4" data-testid="live-settings-page">

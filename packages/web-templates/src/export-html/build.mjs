@@ -472,11 +472,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // reasoning labels hidden) plus the S2 user-shell card fixes measures
 // 2,167,514 injected JS bytes on Node 22.23.4 x64 (component CSS 1,998,917),
 // tracked with the same 713 / 1,713 margins.
+// Rebased onto main f72a1b0d0158 (after #20961 and #21061) with desktop icon
+// turn headers and TurnSummaryTooltip stubbed out of transcript mode measures
+// 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
+// unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
+// margins.
 // Watch reliability adds the localized PR-watch health labels and their shared
-// phase mapping to the transcript-reachable Web Shell catalogs. Merging main
-// 12def2ed927f on top measures 2,170,321 injected JS bytes (component CSS
-// 2,006,868). Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_170_321;
+// phase mapping to the transcript-reachable Web Shell catalogs. Merged with
+// main including #20969 measures 2,167,514 injected JS bytes (component CSS
+// 2,009,288). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_514;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

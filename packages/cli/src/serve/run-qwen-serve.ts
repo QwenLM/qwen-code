@@ -8981,8 +8981,6 @@ async function runQwenServeImpl(
                   workspaceRegistry,
                   getCentralDriver: () =>
                     resolvePrWatchDeps()?.autofixCentralDriver,
-                  getWatchDir: () => resolvePrWatchDeps()?.watch.watchDir,
-                  getLocks: () => resolvePrWatchDeps()?.watch.locks,
                 });
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
@@ -8992,6 +8990,8 @@ async function runQwenServeImpl(
                 depsMod.resolveGithubChannelWatchHost;
               prWatchSources = {
                 workspaceRegistry,
+                strictVerifier: opts.strictVerifier,
+                strictVerifierEnv: daemonRuntimeBaseEnv,
                 wakeDormant: sessionPrWatchConfig.wakeDormant,
                 language: sessionPrWatchLanguage,
                 archiveCoordinator: () =>

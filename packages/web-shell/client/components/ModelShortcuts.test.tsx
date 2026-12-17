@@ -28,12 +28,10 @@ let container: HTMLDivElement;
 function Picker({
   scope,
   available = models,
-  disabled = false,
   routes,
 }: {
   scope?: string;
   available?: typeof models;
-  disabled?: boolean;
   routes?: ReadonlyMap<string, string>;
 }) {
   const items = useModelShortcuts(
@@ -52,7 +50,7 @@ function Picker({
           mobile
         >
           <button
-            disabled={disabled || item.disabled}
+            disabled={item.disabled}
             data-id={item.id}
             data-section={'section' in item ? item.section : undefined}
             onClick={() => select(item.id)}
@@ -67,19 +65,13 @@ function Picker({
 function render(
   scope?: string,
   available = models,
-  disabled = false,
   routes?: ReadonlyMap<string, string>,
   language: 'zh-CN' | 'ar' = 'zh-CN',
 ) {
   act(() =>
     root.render(
       <I18nProvider language={language}>
-        <Picker
-          scope={scope}
-          available={available}
-          disabled={disabled}
-          routes={routes}
-        />
+        <Picker scope={scope} available={available} routes={routes} />
       </I18nProvider>,
     ),
   );
@@ -123,9 +115,9 @@ describe('model shortcuts', () => {
     expect(select).toHaveBeenCalledExactlyOnceWith(models[1].id);
     const saved = key + localStorage.getItem(key);
     expect(saved).not.toMatch(/secret|project|host|Same|qwen-route/);
-    render(key, models.slice(1), true);
+    render(key, models.slice(1));
     expect(shortcuts()).toHaveLength(1);
-    expect(shortcuts()[0].disabled).toBe(true);
+    expect(shortcuts()[0].disabled).toBe(false);
     act(() => stars()[0].click());
     expect(shortcuts()).toHaveLength(0);
   });
@@ -150,12 +142,16 @@ describe('model shortcuts', () => {
     expect(shortcuts()[1].dataset['section']).toBe('model.recent');
     act(() => recordModelSwitch(key, 'offline'));
     expect(ids().at(-1)).toBe('offline');
+    const offline = buttons('[data-id="offline"]')[0];
+    expect(offline.disabled).toBe(true);
+    act(() => offline.click());
+    expect(select).not.toHaveBeenCalled();
     expect(stars()).toHaveLength(6);
     expect(container.textContent).toContain('最近使用');
   });
   it('moves a repeated recent switch to the front without duplicating it', () => {
     const routes = modelRouteKeys(models);
-    render(key, models, false, routes);
+    render(key, models, routes);
     act(() => {
       recordModelSwitch(key, models[0].id, routes);
       recordModelSwitch(key, models[1].id, routes);
@@ -271,16 +267,16 @@ describe('model shortcuts', () => {
         },
       ]);
     const routes = routeMap('https://two.example/v1');
-    render(key, routed, false, routes);
+    render(key, routed, routes);
     act(() => stars()[1].click());
     expect(JSON.parse(localStorage.getItem(key)!).favorites).toEqual([
       routes.get('route-two'),
     ]);
     act(() => shortcuts()[0].click());
     expect(select).toHaveBeenCalledExactlyOnceWith('route-two');
-    render(key, [...routed].reverse(), false, routes);
+    render(key, [...routed].reverse(), routes);
     expect(ids()[0]).toBe('route-two');
-    render(key, routed, false, routeMap('https://other.example/v1'));
+    render(key, routed, routeMap('https://other.example/v1'));
     expect(shortcuts()).toHaveLength(0);
     expect(stars()[1].getAttribute('aria-pressed')).toBe('false');
   });
@@ -307,7 +303,7 @@ describe('model shortcuts', () => {
     expect(JSON.parse(localStorage.getItem(key)!).recent).toEqual([
       routes.get('route-two'),
     ]);
-    render(key, routed, false, routes);
+    render(key, routed, routes);
     expect(shortcuts()).toHaveLength(1);
     act(() => shortcuts()[0].click());
     expect(select).toHaveBeenCalledExactlyOnceWith('route-two');
@@ -372,7 +368,7 @@ describe('model shortcuts', () => {
     expect(route({ envKey: 'SECOND' })).not.toBe(original);
   });
   it('renders Arabic group labels and favorite actions', () => {
-    render(key, models, false, undefined, 'ar');
+    render(key, models, undefined, 'ar');
     act(() => stars()[1].click());
     expect(container.textContent).toContain('المفضلة');
     expect(stars()[0].getAttribute('aria-label')).toBe(

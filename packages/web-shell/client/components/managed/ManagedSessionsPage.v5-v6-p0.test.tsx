@@ -1657,4 +1657,44 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     });
     expect(provider.cancel).toHaveBeenCalledOnce();
   });
+
+  it('renders the Managed header phase badge shrinkable and truncated inside chat-header-location', async () => {
+    const summary = makeRunningSummary('s-badge', {
+      title: 'Very Long Managed Session Title For Header Overlap Check',
+      phase: 'running',
+      lifecycleStatus: 'active',
+    });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-header-badge',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s-badge"
+            hostSessionOnly
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const locationSlot = container.querySelector(
+      '[data-testid="chat-header-location"]',
+    );
+    expect(locationSlot).not.toBeNull();
+    const badge = locationSlot?.querySelector('[data-slot="badge"]');
+    expect(badge).not.toBeNull();
+    const badgeTokens = badge?.className.split(/\s+/) ?? [];
+    expect(badgeTokens).toContain('min-w-0');
+    expect(badgeTokens).toContain('max-w-full');
+    expect(badgeTokens).toContain('shrink');
+    expect(badgeTokens).not.toContain('shrink-0');
+    const textNode = badge?.querySelector('.truncate');
+    expect(textNode).not.toBeNull();
+    expect(badge?.getAttribute('title')).toBe(textNode?.textContent);
+  });
 });

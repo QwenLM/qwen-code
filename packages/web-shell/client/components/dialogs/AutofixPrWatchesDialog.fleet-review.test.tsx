@@ -92,6 +92,7 @@ function makeFleet(
     preferences: { mode: 'auto', auditOnStart: false },
     setMode: vi.fn(),
     setAuditOnStart: vi.fn(),
+    setStrict: vi.fn(),
     snapshot: null,
     fleetApiAvailable: false,
     fleetMutationAvailable: true,

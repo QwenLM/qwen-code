@@ -11,7 +11,7 @@
 
 .content {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   color: var(--foreground);
   font-size: var(
     --web-shell-text-base,
@@ -277,6 +277,16 @@ button.stackEntry:focus-visible {
   }
 }
 
+.location {
+  display: flex;
+  min-width: 0;
+  max-width: 40%;
+  flex: 0 1 auto;
+  align-items: center;
+  overflow: hidden;
+  margin-inline: 8px;
+}
+
 .actions {
   display: flex;
   flex: 0 0 auto;
@@ -470,6 +480,10 @@ button.workspaceIcon {
 @media (max-width: 420px) {
   .header {
     padding-inline: 2px 4px;
+  }
+
+  .location {
+    margin-inline: 4px;
   }
 
   .actions {
