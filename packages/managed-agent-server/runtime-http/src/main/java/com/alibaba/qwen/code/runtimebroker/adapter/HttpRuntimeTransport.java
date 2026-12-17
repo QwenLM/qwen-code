@@ -1888,7 +1888,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     }
                     return Collections.unmodifiableSet(present);
                 });
-        result.whenCompleteAsync((value, error) -> {
+        result.whenComplete((value, error) -> {
             if (error != null || result.isCancelled()) {
                 exchange.cancel(true);
             }
@@ -1989,7 +1989,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 }
             }
         }, inCaller);
-        result.whenCompleteAsync((value, error) -> {
+        result.whenComplete((value, error) -> {
             if (error != null || result.isCancelled()) {
                 if (spanEnded.compareAndSet(false, true)) {
                     if (error != null) {

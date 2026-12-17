@@ -128,6 +128,28 @@ function pause(signal: AbortSignal, ms: number): Promise<void> {
   });
 }
 
+function waitUntilVisible(signal: AbortSignal): Promise<void> {
+  if (
+    typeof document === 'undefined' ||
+    document.visibilityState !== 'hidden'
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const done = () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== 'hidden') done();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    signal.addEventListener('abort', done, { once: true });
+    if (signal.aborted || document.visibilityState !== 'hidden') done();
+  });
+}
+
 interface ManagedSessionState {
   sessionId?: string;
   summary?: ManagedAgentSessionSummary;
@@ -838,6 +860,7 @@ export function useManagedSession(
       let failures = 0;
       while (!abort.signal.aborted) {
         await pause(abort.signal, failureRetryDelayMs(failures));
+        await waitUntilVisible(abort.signal);
         if (abort.signal.aborted) return;
         try {
           update({

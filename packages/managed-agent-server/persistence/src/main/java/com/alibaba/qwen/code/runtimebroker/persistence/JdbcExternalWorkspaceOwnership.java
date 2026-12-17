@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
@@ -65,7 +66,9 @@ public final class JdbcExternalWorkspaceOwnership {
         JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant);
         RegisteredExternalStorage registration;
         boolean fenced;
-        try (var statement = connection.prepareStatement("SELECT * FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
+        try (var statement = connection.prepareStatement(
+                "SELECT " + ManagedSchemaProjection.STORAGE.columns()
+                        + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
                 + JdbcLockClauses.share(connection))) {
             JdbcRepositorySupport.setIdentity(statement, 1, tenant);
             JdbcRepositorySupport.setIdentity(statement, 2, storage);
@@ -96,7 +99,9 @@ public final class JdbcExternalWorkspaceOwnership {
             }
         }
         requireBoot(binding, registration);
-        try (var statement = connection.prepareStatement("SELECT * FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE")) {
+        try (var statement = connection.prepareStatement(
+                "SELECT " + ManagedSchemaProjection.STORAGE_OWNER.columns()
+                        + " FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, registration.ownerKey());
             try (var row = statement.executeQuery()) {
                 if (!row.next() || !registration.ownerKey().equals(ManagedSchemaRows.identity(row, "physical_id"))
@@ -237,7 +242,9 @@ public final class JdbcExternalWorkspaceOwnership {
                 && isSharedStorageRetirement(connection, binding, acquiring);
         ContextBinding saved;
         boolean deleted;
-        try (var statement = connection.prepareStatement("SELECT * FROM ma_session WHERE tenant_id = ? AND session_id = ?"
+        try (var statement = connection.prepareStatement(
+                "SELECT " + ManagedSchemaProjection.SESSION.columns()
+                        + " FROM ma_session WHERE tenant_id = ? AND session_id = ?"
                 + JdbcLockClauses.share(connection))) {
             JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, harness);
@@ -390,7 +397,9 @@ public final class JdbcExternalWorkspaceOwnership {
 
     private static boolean member(Connection connection, RuntimeBindingRecord binding,
             RuntimeSessionRecord session, String physical, boolean acquiring) throws SQLException {
-        try (var statement = connection.prepareStatement("SELECT * FROM ma_runtime_session WHERE binding_id = ?"
+        try (var statement = connection.prepareStatement(
+                "SELECT " + ManagedSchemaProjection.RUNTIME_SESSION.columns()
+                        + " FROM ma_runtime_session WHERE binding_id = ?"
                 + " AND runtime_generation = ? AND runtime_session_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, binding.getBindingId());
             statement.setLong(2, binding.getGeneration());
