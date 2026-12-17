@@ -3232,10 +3232,11 @@ export async function buildHookTurnAggregate(params: {
   initialPartial: boolean;
   hasTurnPromptId: () => boolean;
   forEachRecord: (onRecord: (record: ChatRecord) => void) => Promise<void>;
+  extraRecords?: readonly ChatRecord[];
 }): Promise<CachedHookTurnAggregate | undefined> {
   const executionsById = new Map<string, HookExecutionEntry>();
   let partial = params.initialPartial;
-  await params.forEachRecord((record) => {
+  const collect = (record: ChatRecord): void => {
     const value = (record.systemPayload as UiTelemetryRecordPayload | undefined)
       ?.uiEvent;
     if (value?.['event.name'] !== 'hook_lifecycle') return;
@@ -3256,7 +3257,9 @@ export async function buildHookTurnAggregate(params: {
         'replay',
       ),
     );
-  });
+  };
+  await params.forEachRecord(collect);
+  for (const record of params.extraRecords ?? []) collect(record);
   if (executionsById.size === 0 && !params.hasTurnPromptId()) {
     return undefined;
   }

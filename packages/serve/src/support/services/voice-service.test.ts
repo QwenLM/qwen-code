@@ -11,8 +11,8 @@ import {
   LoadedSettings,
   SettingScope,
   type SettingsFile,
-} from '../config/settings.js';
-import type { Settings } from '../config/settingsSchema.js';
+} from '@qwen-code/settings/config/settings.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import {
   buildWorkspaceVoiceSettingsWrites,
   buildWorkspaceVoiceStatus,
