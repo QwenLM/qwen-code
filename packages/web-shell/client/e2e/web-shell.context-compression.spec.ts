@@ -105,8 +105,8 @@ for (const theme of ['light', 'dark']) {
     });
     const ring = page.locator('[data-web-shell-context-usage]');
     await expect(ring).toHaveAttribute('aria-label', '64.0% context used');
-    // The ring opens the details panel, so the transcript snapshot this
-    // scenario asserts on comes from the slash command instead.
+    // The transcript snapshot this scenario asserts on comes from the slash
+    // command, while the popover exposes the details panel entry.
     const snapshotEditor = page.locator(
       '[data-web-shell-composer-surface] .cm-content[contenteditable="true"]',
     );
@@ -185,14 +185,22 @@ for (const theme of ['light', 'dark']) {
       name: 'View details',
       exact: true,
     });
+    const thirdAction = hover.getByRole('button', {
+      name: '+ Add focus instructions (optional)',
+      exact: true,
+    });
     await expect(firstAction).toBeFocused();
     await firstAction.press('Tab');
     await expect(settingsAction).toBeFocused();
     await settingsAction.press('Tab');
     await expect(detailsAction).toBeFocused();
     await detailsAction.press('Tab');
+    await expect(thirdAction).toBeFocused();
+    await thirdAction.press('Tab');
     await expect(firstAction).toBeFocused();
     await firstAction.press('Shift+Tab');
+    await expect(thirdAction).toBeFocused();
+    await thirdAction.press('Shift+Tab');
     await expect(detailsAction).toBeFocused();
     await detailsAction.press('Shift+Tab');
     await expect(settingsAction).toBeFocused();
@@ -213,6 +221,7 @@ for (const theme of ['light', 'dark']) {
     await firstAction.press('Tab');
     await expect(settingsAction).toBeFocused();
     await settingsAction.press('Tab');
+    await expect(detailsAction).toBeFocused();
     await detailsAction.press('Enter');
     await expect(hover).not.toBeVisible();
     await expect(ring).toBeFocused();
