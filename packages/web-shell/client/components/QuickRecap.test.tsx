@@ -278,6 +278,56 @@ it('excludes projected background tool groups from recent progress', () => {
   });
 });
 
+it('keeps foreground progress when background and foreground tools interleave', () => {
+  const backgroundTurn = {
+    turnId: 'auto-4',
+    taskId: 'task-4',
+    kind: 'agent' as const,
+    startedAt: 100,
+  };
+  const start = {
+    id: 'bg-start',
+    kind: 'status',
+    source: 'background_notification_turn_started',
+    text: '',
+    clientReceivedAt: 100,
+    createdAt: 100,
+    updatedAt: 100,
+    backgroundTurn,
+  } as DaemonTranscriptBlock;
+  const tool = (
+    id: string,
+    toolCallId: string,
+    toolName: string,
+    turn?: typeof backgroundTurn,
+  ) =>
+    ({
+      id,
+      kind: 'tool',
+      toolCallId,
+      toolName,
+      title: 'Tool',
+      status: 'completed',
+      preview: { kind: 'generic' },
+      clientReceivedAt: 101,
+      createdAt: 101,
+      updatedAt: 101,
+      ...(turn ? { backgroundTurn: turn } : {}),
+    }) as DaemonTranscriptBlock;
+  const foreground = tool('tool-fg', 'read-1', 'read_file');
+  const background = tool('tool-bg', 'write-2', 'write_file', backgroundTurn);
+  expect(
+    quickRecap(
+      transcriptBlocksToDaemonMessages([start, foreground, background]),
+    ).tool?.callId,
+  ).toBe('read-1');
+  expect(
+    quickRecap(
+      transcriptBlocksToDaemonMessages([start, background, foreground]),
+    ).tool?.callId,
+  ).toBe('read-1');
+});
+
 it('requires a unique durable boundary and ordinary assistant evidence beyond it', () => {
   const block = {
     id: 'b',

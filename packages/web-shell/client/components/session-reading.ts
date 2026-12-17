@@ -88,13 +88,12 @@ function capture(
   }
   let tailRecordId: string | undefined;
   if (atTail) {
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const ids = messages[index]?.sourceRecordIds;
-      if (ids?.length) {
-        tailRecordId = ids.at(-1);
-        break;
-      }
+    let index = messages.length - 1;
+    for (; index >= 0; index--) {
+      const row = messages[index];
+      if (row?.role !== 'system' || row.source !== 'recap') break;
     }
+    tailRecordId = messages[index]?.sourceRecordIds?.at(-1);
   }
   return {
     tailRecordId,

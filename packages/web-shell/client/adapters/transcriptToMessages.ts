@@ -1253,7 +1253,11 @@ export function transcriptBlocksToDaemonMessages(
       case 'shell': {
         const shellBlock = block as DaemonShellTranscriptBlock;
         const lastMsg = messages[messages.length - 1];
-        if (lastMsg && lastMsg.role === 'tool_group') {
+        if (
+          lastMsg &&
+          lastMsg.role === 'tool_group' &&
+          lastMsg.backgroundTurn?.turnId === backgroundTurn?.turnId
+        ) {
           const targetIdx = findShellOutputTargetIndex(lastMsg.tools);
           const targetTool = lastMsg.tools[targetIdx];
           if (targetTool) {
@@ -1720,6 +1724,7 @@ function appendToolCallMessage(
     last &&
     last.role === 'tool_group' &&
     last.id.startsWith('tg-') &&
+    last.backgroundTurn?.turnId === backgroundTurn?.turnId &&
     !isStandalone(toolCall) &&
     !last.tools.some(isStandalone)
   ) {

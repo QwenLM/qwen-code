@@ -405,6 +405,56 @@ describe('switching with a read-only preview', () => {
     expect(evidence()).toBe('new');
   });
 
+  it('does not attribute a live reply already visible at departure', () => {
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show('a', [
+      message('prompt'),
+      { role: 'assistant', id: 'live-reply', content: 'Live reply.' },
+    ]);
+    show('b');
+    show('a', [
+      message('prompt', 'prompt-renumbered'),
+      {
+        role: 'assistant',
+        id: 'saved-live',
+        content: 'Live reply.',
+        sourceRecordIds: ['live-record'],
+      },
+    ]);
+    expect(evidence()).toBeUndefined();
+  });
+
+  it('attributes the reply after a live tail followed by a local recap row', () => {
+    const reply = (id: string, content: string): Message => ({
+      role: 'assistant',
+      id,
+      content,
+      sourceRecordIds: [id],
+    });
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show('a', [
+      message('prompt'),
+      { role: 'assistant', id: 'live-reply', content: 'Live reply.' },
+      {
+        role: 'system',
+        id: 'local-recap-1',
+        content: 'Recap',
+        variant: 'info',
+        source: 'recap',
+      },
+    ]);
+    show('b');
+    show('a', [
+      message('prompt', 'prompt-renumbered'),
+      reply('live-record', 'Live reply.'),
+      message('Away prompt', 'away-prompt'),
+      reply('new-record', 'new answer'),
+    ]);
+    expect(evidence()).toBe('new-record');
+  });
+
   it('recovers the boundary when the departure tail is a streaming assistant row', () => {
     const evidence = () =>
       container.querySelector('output')?.dataset.returnedReply;
