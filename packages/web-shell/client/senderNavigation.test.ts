@@ -63,4 +63,36 @@ describe('canOpenSenderSession', () => {
       }),
     ).toBe(false);
   });
+
+  it('blocks a daemon-link remote caller whose workspace path collides with a local workspace', () => {
+    const linked = {
+      ...host,
+      currentSessionSummary: {
+        sessionId: 'self',
+        workspaceCwd: '/work/primary',
+        parentSessionId: 'daemon-link:grant-1:caller-1',
+      },
+    };
+    expect(
+      canOpenSenderSession({
+        ...linked,
+        targetWorkspaceCwd: '/work/primary',
+        targetSessionId: 'caller-1',
+      }),
+    ).toBe(false);
+    expect(
+      canOpenSenderSession({
+        ...linked,
+        targetWorkspaceCwd: '/work/foreign',
+        targetSessionId: 'caller-1',
+      }),
+    ).toBe(false);
+    expect(
+      canOpenSenderSession({
+        ...linked,
+        targetWorkspaceCwd: '/work/primary',
+        targetSessionId: 'local-session-uuid',
+      }),
+    ).toBe(true);
+  });
 });

@@ -138,6 +138,12 @@ describe('useMessageSenderContextValue', () => {
     expect(value?.parentSessionId).toBeUndefined();
   });
 
+  it('leaves navigation undefined without an openSessionPanel or host opener', () => {
+    const captured: SenderValue[] = [];
+    render(<Host onValue={(value) => captured.push(value)} />);
+    expect(captured[captured.length - 1]?.onOpenSession).toBeUndefined();
+  });
+
   it('drops a stale parentSessionId from another session', () => {
     const captured: SenderValue[] = [];
     render(

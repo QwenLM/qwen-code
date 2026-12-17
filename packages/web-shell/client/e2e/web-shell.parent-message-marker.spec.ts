@@ -52,18 +52,26 @@ function sourcedUserEvent(
   };
 }
 
-function childSummary(scenario: { sessionId: string; workspaceCwd: string }) {
+function childSummary(
+  scenario: { sessionId: string; workspaceCwd: string },
+  parentSessionId = PARENT_SESSION_ID,
+) {
   return [
     {
       sessionId: scenario.sessionId,
       workspaceCwd: scenario.workspaceCwd,
       displayName: 'Child session',
-      parentSessionId: PARENT_SESSION_ID,
+      parentSessionId,
     },
   ];
 }
 
-async function replay(page: Page, info: TestInfo, events: DaemonEvent[]) {
+async function replay(
+  page: Page,
+  info: TestInfo,
+  events: DaemonEvent[],
+  options: { parentSessionId?: string } = {},
+) {
   const scenario = createWebShellDaemonScenario({
     displayName: 'Child session',
     events,
@@ -71,7 +79,7 @@ async function replay(page: Page, info: TestInfo, events: DaemonEvent[]) {
   // The status route reads the addressed entry from the session list; give the
   // current session a parent so the sender pill resolves the parent label.
   scenario.sessions = [
-    ...childSummary(scenario),
+    ...childSummary(scenario, options.parentSessionId),
     {
       sessionId: PARENT_SESSION_ID,
       workspaceCwd: scenario.workspaceCwd,
@@ -155,4 +163,26 @@ test('title-less annotations resolve through the catalog, fall back to the short
   await expect(pills.nth(0)).toHaveRole('button');
   await pills.nth(0).click();
   await expect(page.getByTestId('session-panel')).toBeVisible();
+});
+
+test('a daemon-link remote caller stays static even when its workspace path collides with the local workspace @smoke', async ({
+  page,
+}, info) => {
+  await replay(
+    page,
+    info,
+    [
+      sourcedUserEvent('Linked dispatch', 1, 'agent', {
+        sessionId: 'caller-1',
+      }),
+      assistantTextEvent('Working on it.', { id: 2 }),
+      turnCompleteEvent('one', { id: 3 }),
+    ],
+    { parentSessionId: 'daemon-link:grant-1:caller-1' },
+  );
+
+  const pill = page.locator('[data-web-shell-user-sent-from]');
+  await expect(pill).toContainText('From qwen-web-shell-e2e · Parent title');
+  expect(await pill.evaluate((element) => element.tagName)).toBe('DIV');
+  await expect(page.getByTestId('session-panel')).toHaveCount(0);
 });

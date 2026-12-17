@@ -20,7 +20,11 @@ import { resolveSessionPrWorkspaceScope } from './components/sidebar/session-pr-
  */
 interface SenderNavigationHost {
   currentSessionId?: string;
-  currentSessionSummary?: { sessionId?: string; workspaceCwd?: string };
+  currentSessionSummary?: {
+    sessionId?: string;
+    workspaceCwd?: string;
+    parentSessionId?: string;
+  };
   currentWorkspaceCwd?: string;
   workspaces?: readonly DaemonWorkspaceCapability[];
   workspace?: ParentNavigationContext;
@@ -34,7 +38,7 @@ export function createSenderNavigationGate(
   workspace: SenderNavigationHost['workspace'],
   connection: SenderNavigationHost['connection'],
   lockedWorkspaceCwd: SenderNavigationHost['lockedWorkspaceCwd'],
-): (request: { workspaceCwd?: string }) => boolean {
+): (request: { workspaceCwd?: string; sessionId?: string }) => boolean {
   return (request) =>
     canOpenSenderSession({
       currentSessionSummary,
@@ -43,12 +47,14 @@ export function createSenderNavigationGate(
       connection,
       lockedWorkspaceCwd,
       targetWorkspaceCwd: request.workspaceCwd,
+      targetSessionId: request.sessionId,
     });
 }
 
 export function canOpenSenderSession(
   options: SenderNavigationHost & {
     targetWorkspaceCwd: string | undefined;
+    targetSessionId?: string;
   },
 ): boolean {
   const targetCwd = options.targetWorkspaceCwd?.trim();
@@ -65,6 +71,14 @@ export function canOpenSenderSession(
     options.currentSessionSummary?.sessionId === currentSessionId
       ? options.currentSessionSummary
       : undefined;
+  const parentSessionId = matchingSummary?.parentSessionId;
+  if (
+    parentSessionId?.startsWith('daemon-link:') &&
+    options.targetSessionId !== undefined &&
+    parentSessionId.endsWith(`:${options.targetSessionId}`)
+  ) {
+    return false;
+  }
   const currentWorkspaceCwd = resolveSessionPrWorkspaceScope({
     sessionWorkspaceCwd:
       matchingSummary?.workspaceCwd ??
