@@ -65,7 +65,7 @@ import {
   validateServeTuningBounds,
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import {
   acquireSessionScannerWorkerMode,
   isSessionScannerWorkerEnabled,
@@ -275,7 +275,7 @@ import type {
   CurrentSessionScheduledTaskCreateHandler,
   ExternalToolGuardHandler,
 } from '@qwen-code/acp-bridge/bridgeOptions';
-import { getCliVersion } from '../utils/version.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
 import {
   disposeRateLimiters,
   getRateLimitRejectedTotal,
@@ -378,7 +378,7 @@ import {
 import type {
   ServiceInfo,
   ServiceInfoWorker,
-} from '../commands/channel/pidfile.js';
+} from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import {
@@ -1730,9 +1730,9 @@ let channelWorkerRuntimePromise: Promise<ChannelWorkerRuntime> | undefined;
 async function loadChannelWorkerRuntime(): Promise<ChannelWorkerRuntime> {
   channelWorkerRuntimePromise ??= Promise.all([
     import('./channel-worker-supervisor.js'),
-    import('../commands/channel/pidfile.js'),
+    import('@qwen-code/serve/support/commands/channel/pidfile.js'),
     import('../commands/channel/runtime.js'),
-    import('../commands/channel/cli-entry-path.js'),
+    import('@qwen-code/serve/support/commands/channel/cli-entry-path.js'),
     import('./channel-worker-group.js'),
     import('./channel-worker-manager.js'),
   ])
@@ -4315,7 +4315,7 @@ async function runQwenServeImpl(
       : undefined,
   };
 
-  const cliVersionPromise = getCliVersion();
+  const cliVersionPromise = getServeHost().getVersion();
   let cliVersion: string | undefined;
 
   const diagnosticSink = (line: string, level?: 'info' | 'warn' | 'error') =>

@@ -30,8 +30,8 @@ import {
   isLocalIdentity,
   readPidfileNamespaceId,
   readPidfileProcessToken,
-} from '../../commands/channel/pidfile.js';
-import { withChannelPidfileLockAsync } from '../../commands/channel/pidfile-lock.js';
+} from '@qwen-code/serve/support/commands/channel/pidfile.js';
+import { withChannelPidfileLockAsync } from '@qwen-code/serve/support/commands/channel/pidfile-lock.js';
 import {
   PR_TRANSITION_TYPES,
   type PrTransitionType,
