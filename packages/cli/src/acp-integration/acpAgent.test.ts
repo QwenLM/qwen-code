@@ -1247,7 +1247,7 @@ vi.mock('./session/Session.js', () => {
     }),
   };
 });
-vi.mock('../i18n/languageUtils.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/languageUtils.js', () => ({
   updateOutputLanguageFile: vi.fn(),
   writeOutputLanguageAndRegisterPath: vi.fn(
     (
@@ -1272,8 +1272,11 @@ vi.mock('../i18n/languageUtils.js', () => ({
   ),
   OUTPUT_LANGUAGE_AUTO: 'auto',
 }));
-vi.mock('../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../i18n/index.js')>();
+vi.mock('@qwen-code/serve/support/i18n/index.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/i18n/index.js')
+    >();
   return {
     ...actual,
     setLanguageAsync: vi.fn().mockResolvedValue(undefined),
@@ -1411,8 +1414,11 @@ import {
   resolveOutputLanguageOrPreserveAuto,
   updateOutputLanguageFile,
   writeOutputLanguageAndRegisterPath,
-} from '../i18n/languageUtils.js';
-import { getCurrentLanguage, setLanguageAsync } from '../i18n/index.js';
+} from '@qwen-code/serve/support/i18n/languageUtils.js';
+import {
+  getCurrentLanguage,
+  setLanguageAsync,
+} from '@qwen-code/serve/support/i18n/index.js';
 import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_MIN_INTERVAL_MS,
@@ -39751,6 +39757,33 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     expect(approveMcpServerForSession).toHaveBeenCalledWith('docs');
     expect(discoverToolsForServer).toHaveBeenCalledWith('docs');
 
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('revokes stored credentials on MCP clear-auth', async () => {
+    const { MCPOAuthProvider } = await import(
+      '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
+    );
+    const revoke = vi
+      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentials')
+      .mockResolvedValue(undefined);
+    const disconnectServer = vi.fn().mockResolvedValue(undefined);
+    const oauth = { enabled: true, clientId: 'cid' };
+    const url = 'https://mcp.example/mcp';
+    mockConfig = {
+      ...mockConfig,
+      getMcpServers: vi.fn().mockReturnValue({ docs: { httpUrl: url, oauth } }),
+      getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
+    } as unknown as Config;
+    const { agent, agentPromise } = await getAgent();
+    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+      serverName: 'docs',
+      action: 'clear-auth',
+    });
+    expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
+    expect(disconnectServer).toHaveBeenCalledWith('docs');
+    revoke.mockRestore();
     mockConnectionState.resolve();
     await agentPromise;
   });
