@@ -799,9 +799,11 @@ export function getFollowupCompletion(
   text: string,
   suggestion: string | null | undefined,
 ): string | null {
-  if (!suggestion) return null;
-  if (text.length === 0) return suggestion;
-  return suggestion.startsWith(text) ? suggestion : null;
+  return suggestion &&
+    suggestion.length > text.length &&
+    suggestion.startsWith(text)
+    ? suggestion
+    : null;
 }
 
 function getFollowupRemainder(
@@ -4420,6 +4422,52 @@ export function useComposerCore(
   };
   submitTextRef.current = submitComposerText;
 
+  const followupBlockedRef = useRef(false);
+  followupBlockedRef.current = !!(
+    disabled ||
+    dialogOpen ||
+    searchMode ||
+    atMenu.state
+  );
+  const acceptFollowupIntoEditor = useCallback(
+    (view: EditorView, method: 'tab' | 'right') => {
+      const followup = followupStateRef.current;
+      const { doc, selection } = view.state;
+      if (
+        !followup?.isVisible ||
+        followupBlockedRef.current ||
+        slashMenuRef.current ||
+        view.compositionStarted ||
+        completionStatus(view.state) !== null ||
+        selection.ranges.length !== 1 ||
+        !selection.main.empty ||
+        selection.main.head !== doc.length
+      )
+        return false;
+      const completion = getFollowupCompletion(
+        doc.toString(),
+        followup.suggestion,
+      );
+      const hint = view.contentDOM.querySelector('.cm-followup-ghost');
+      if (
+        !completion ||
+        !hint ||
+        hint.textContent !== completion.slice(doc.length) ||
+        hint.checkVisibility?.({ checkVisibilityCSS: true }) === false
+      )
+        return false;
+      view.dispatch({
+        changes: { from: doc.length, insert: completion.slice(doc.length) },
+        selection: { anchor: completion.length },
+        scrollIntoView: true,
+      });
+      view.focus();
+      onAcceptFollowupRef.current?.(method, { skipOnAccept: true });
+      return true;
+    },
+    [],
+  );
+
   // ---- Create CodeMirror EditorView ----
   useEffect(() => {
     if (!containerRef.current) return;
@@ -4488,29 +4536,7 @@ export function useComposerCore(
       return true;
     };
 
-    const acceptFollowupIntoEditor = (
-      view: EditorView,
-      method: 'tab' | 'right',
-    ): boolean => {
-      const followup = followupStateRef.current;
-      const suggestion = followup?.suggestion;
-      const completion = getFollowupCompletion(
-        view.state.doc.toString(),
-        suggestion,
-      );
-      if (!followup?.isVisible || !completion) {
-        return false;
-      }
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: completion },
-        selection: { anchor: completion.length },
-        scrollIntoView: true,
-      });
-      view.focus();
-      onAcceptFollowupRef.current?.(method, { skipOnAccept: true });
-      return true;
-    };
-
+    let imeKey = false;
     let attachmentKeyRepeat = false;
     const removeLastAttachment = (view: EditorView): boolean => {
       if (imageIngestionLaneRef.current.pendingBatches > 0) return false;
@@ -4823,6 +4849,7 @@ export function useComposerCore(
       {
         key: 'Tab',
         run: (view) => {
+          if (imeKey || view.compositionStarted) return false;
           if (atMenu.accept()) {
             return true;
           }
@@ -4882,15 +4909,7 @@ export function useComposerCore(
       },
       {
         key: 'ArrowRight',
-        run: (view) => {
-          if (
-            completionStatus(view.state) !== 'active' &&
-            acceptFollowupIntoEditor(view, 'right')
-          ) {
-            return true;
-          }
-          return false;
-        },
+        run: (view) => !imeKey && acceptFollowupIntoEditor(view, 'right'),
       },
       {
         key: 'Shift-Tab',
@@ -4985,6 +5004,7 @@ export function useComposerCore(
         Prec.highest(
           EditorView.domEventHandlers({
             keydown(event) {
+              imeKey = event.isComposing || event.keyCode === 229;
               attachmentKeyRepeat = event.repeat;
               return false;
             },
@@ -5714,62 +5734,22 @@ export function useComposerCore(
           activeRegion.contains(containerRef.current));
       if (!isWithinContainer && !isBodyFocused) return;
       const view = viewRef.current;
-      const followup = followupStateRef.current;
-      const followupCompletion = getFollowupCompletion(
-        view?.state.doc.toString() ?? '',
-        followup?.suggestion,
-      );
       if (
         view &&
         !view.hasFocus &&
-        followup?.isVisible &&
-        followupCompletion &&
-        !isEditableTarget(event.target)
+        isBodyFocused &&
+        (event.key === 'Tab' || event.key === 'ArrowRight') &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        !isEditableTarget(event.target) &&
+        acceptFollowupIntoEditor(view, event.key === 'Tab' ? 'tab' : 'right')
       ) {
-        if (
-          event.key === 'Tab' &&
-          !event.shiftKey &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.altKey &&
-          completionStatus(view.state) !== 'active'
-        ) {
-          event.preventDefault();
-          view.dispatch({
-            changes: {
-              from: 0,
-              to: view.state.doc.length,
-              insert: followupCompletion,
-            },
-            selection: { anchor: followupCompletion.length },
-            scrollIntoView: true,
-          });
-          view.focus();
-          onAcceptFollowupRef.current?.('tab', { skipOnAccept: true });
-          return;
-        }
-        if (
-          event.key === 'ArrowRight' &&
-          !event.shiftKey &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.altKey &&
-          completionStatus(view.state) !== 'active'
-        ) {
-          event.preventDefault();
-          view.dispatch({
-            changes: {
-              from: 0,
-              to: view.state.doc.length,
-              insert: followupCompletion,
-            },
-            selection: { anchor: followupCompletion.length },
-            scrollIntoView: true,
-          });
-          view.focus();
-          onAcceptFollowupRef.current?.('right', { skipOnAccept: true });
-          return;
-        }
+        event.preventDefault();
+        return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key.length !== 1) return;
@@ -5811,6 +5791,7 @@ export function useComposerCore(
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [
+    acceptFollowupIntoEditor,
     refreshAtMenuForView,
     closeSlashMenu,
     searchMode,
@@ -6010,14 +5991,14 @@ export function useComposerCore(
         verticalColumnRef.current = null;
         verticalLineStartRef.current = null;
         const followup = followupStateRef.current;
-        const completion = getFollowupCompletion(
-          text,
-          followup?.isVisible ? followup.suggestion : null,
-        );
-        // Only accept when there is an actual remainder: with the draft already
-        // equal to the suggestion, Right must move the caret, not re-set the
-        // same text and consume the suggestion.
-        if (completion && completion.length > text.length) {
+        const completion = followup?.isVisible && followup.suggestion;
+        if (
+          completion &&
+          !text &&
+          !el.value &&
+          !followupBlockedRef.current &&
+          !slashMenuRef.current
+        ) {
           historyBrowseActiveRef.current = false;
           setMobileText(completion);
           const restoreCaret = () => {
@@ -6562,7 +6543,7 @@ export function useComposerCore(
       };
       const accepted = onSubmitRef.current(text, undefined, undefined, commit);
       if (accepted !== false) commit();
-      return true;
+      return committed;
     },
     [isTouchComposer, submitGuardsBlock],
   );

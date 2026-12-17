@@ -8488,7 +8488,7 @@ describe('ChatEditor mobile composer actions', () => {
     expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(5);
   });
 
-  it('announces the accept on the right key exactly when a completion matches', () => {
+  it('announces caret movement for any non-empty draft', () => {
     mobileComposer('run');
     visibleFollowup();
     const container = renderChatEditor({ visibleToolbarActions: [] });
@@ -8496,7 +8496,7 @@ describe('ChatEditor mobile composer actions', () => {
       container
         .querySelector('[data-web-shell-mobile-caret-right]')
         ?.getAttribute('aria-label'),
-    ).toBe('Accept suggestion');
+    ).toBe('Move cursor right');
     mobileComposer('other');
     rerenderChatEditor(container, { visibleToolbarActions: [] });
     expect(
